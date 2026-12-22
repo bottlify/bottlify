@@ -291,43 +291,80 @@ export function createInPlace({ borrower, forward, takesIn = false }){
     };
 
     /**
-     * The memory where `[address, address + length)` lies, where every lend the call was
-     * given over it is read in place and no lend told over it holds other bytes: then it
-     * reads as the memory does, and no copy is made to lay the lends over. Else null.
+     * Where `[address, address + length)` is read as one run of the lending's memory: as the
+     * memory lies, where no lend over it holds other bytes, or in the newest lend the call was
+     * given, where that holds all of it. -1 where neither, and the reader copies.
      *
      * @param {number} address @param {number} length
      */
-    const inPlaceView = (address, length)=>{
-        const place = placed(address, length);
-        return place >= 0 && takenInPlace(address, length) && lends.over(place, length, over) === 0
-            ? lends.viewOf(place, length) : null;
+    const runAt = (address, length)=>{
+        const given = takenCount > 0 && reachesTaken(address, length);
+        if (!given || takenInPlace(address, length))
+        {
+            const place = placed(address, length);
+            if (place >= 0 && lends.over(place, length, over) === 0)
+            {
+                return place;
+            }
+        }
+        if (!given)
+        {
+            return -1;
+        }
+        // Newest of all: one given that holds the range reads it alone.
+        let newest = taken[0];
+        for (let t = 0; t < takenCount; t++)
+        {
+            const one = taken[t];
+            newest = one.address < address + length && one.address + one.length > address
+                ? one : newest;
+        }
+        if (newest.address > address || newest.address + newest.length < address + length)
+        {
+            return -1;
+        }
+        const where = whereOf(newest);
+        // Read in place, its pages held and its frames pinned: it lies where it was lent.
+        return where >= 0 ? where + address - newest.address : placed(address, length);
     };
 
     /** @param {number} signed @param {number} length */
     const window = (signed, length)=>{
         const address = wholeAddress(signed);
-        if (takenCount > 0 && reachesTaken(address, length))
+        const at = runAt(address, length);
+        if (at >= 0)
         {
-            const inPlace = inPlaceView(address, length);
-            if (inPlace !== null)
-            {
-                return inPlace;
-            }
-            // Newest of all: one given that holds the range reads it alone.
-            let newest = null;
-            for (let t = 0; t < takenCount; t++)
-            {
-                const one = taken[t];
-                newest = one.address < address + length && one.address + one.length > address
-                    ? one : newest;
-            }
-            const view = newest && newest.address <= address
-                && newest.address + newest.length >= address + length
-                ? takenView(newest, address, length) : null;
-            return view ?? copyOf(address, length);
+            return borrower.memory().subarray(at, at + length);
         }
-        const place = placed(address, length);
+        // Lends made ahead alone: the newest of them, where it holds the range.
+        const place = takenCount > 0 && reachesTaken(address, length) ? -1
+            : placed(address, length);
         return (place >= 0 ? lends.viewOf(place, length) : null) ?? copyOf(address, length);
+    };
+
+    /**
+     * The range where it lies, whole as one run or else a page at a time: a piece as a view
+     * was most of what a draw's indices read here left for the collector.
+     *
+     * @type {import('../../../system/port.js').FoldRuns}
+     */
+    const foldRuns = (signed, length, take, seed)=>{
+        const address = wholeAddress(signed);
+        for (let done = 0; done < length;)
+        {
+            const from = address + done;
+            let size = length - done;
+            let at = runAt(from, size);
+            if (at < 0)
+            {
+                size = Math.min(PAGE - from % PAGE, size);
+                at = runAt(from, size);
+            }
+            seed = at >= 0 ? take(seed, done, borrower.memory(), at, size)
+                : take(seed, done, window(from, size), 0, size);
+            done += size;
+        }
+        return seed;
     };
 
     /**
@@ -552,6 +589,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
         readBytes: (address, length)=>copyOf(wholeAddress(address), length),
         readInto,
         window,
+        foldRuns,
         // Every range here may be read and written: one where no RAM lies reads as zeros,
         // and a write goes on. A check that read its pieces made a view of each.
         assert: ()=>{},
@@ -577,6 +615,9 @@ export function createInPlace({ borrower, forward, takesIn = false }){
 
 /** A frame of the memory: a span lies together in it within one. */
 const FRAME = 0x10000;
+
+/** A page of the memory: what a lend is made of. */
+const PAGE = 0x1000;
 
 /** A lend the call was given, not read yet: where its bytes lie is asked at the first read. */
 const NOT_BEGUN = -100;

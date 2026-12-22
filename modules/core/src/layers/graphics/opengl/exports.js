@@ -471,6 +471,7 @@ const LIST_TYPES = new Map([
  *           A GDI DC for a pbuffer of this size (WGL_ARB_pbuffer), which
  *           `describeDrawable` names; absent, the pbuffers' DCs are WGL's own.
  * @property {(hdc: number) => void} [deleteDc]  a pbuffer's DC gone with it
+ * @property {(window: number) => boolean} [windowLives]  whether a window is one still
  * @property {() => void} [presented]  Told of every frame a program swaps.
  * @property {() => number} [currentThread]
  * @property {() => number} [currentTeb]
@@ -657,7 +658,15 @@ export function createOpengl(services){
 
     const wgl = createWgl({
         gdi: { describeDrawable, bitmapSurface: services.bitmapSurface,
-            createPbufferDc: services.createPbufferDc, deleteDc: services.deleteDc },
+            createPbufferDc: services.createPbufferDc, deleteDc: services.deleteDc,
+            windowLives: services.windowLives },
+        drawableGone: key=>{
+            swapIntervals.delete(key);
+            if (madeContext)
+            {
+                root.ForgetDrawable(key);
+            }
+        },
         currentThread: services.currentThread ?? (()=>0),
         setLastError: services.setLastError,
         memory: {
@@ -2664,7 +2673,7 @@ export function createOpengl(services){
         entry.handler = services.remote || !onDevice ? made : args=>{
             const answered = made(args);
             const sent = root.filled();
-            return sent ? sent.then(()=>answered) : answered;
+            return sent ? sent.then(()=>answered, ()=>answered) : answered;
         };
     }
 

@@ -14,7 +14,7 @@ import {
     repackRows,
 } from './textures.js';
 import { createFakeDevice } from './checked-device.js';
-import { bytesAllocatedBy } from '../../opengl/allocation.fixture.js';
+import { settledBytes } from '../../opengl/allocation.fixture.js';
 
 /** @param {any} [options] */
 function uploader(options = {}){
@@ -289,7 +289,8 @@ test('a texture upload makes nothing: its descriptors filled again, its texels f
         }
     };
     run();
-    const bytes = await bytesAllocatedBy(run, { interval: 64, within: '/internal/textures.js' });
+    const bytes = await settledBytes(run, calls - 1, { interval: 64,
+        within: '/internal/textures.js' });
     assert.ok(bytes < calls, `${(bytes / calls).toFixed(1)} bytes an upload`);
     assert.equal(told, 2 * calls, 'each told');
 });

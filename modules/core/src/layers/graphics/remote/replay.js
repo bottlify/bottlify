@@ -27,6 +27,8 @@ import { GuestSpan } from '../internal/guest-span.js';
 import { OP, SECTION, SERVICE_REF, WAIT, createReader, createSite, eachLend } from './wire.js';
 import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
 import { createDrawCheck } from './draw-check.js';
+import { NumberList } from '../internal/number-list.js';
+import { sizedList } from '../internal/sized-list.js';
 import { createInPlace } from './in-place.js';
 import { createLocker } from './fence.js';
 import { createPort } from '../../../system/port.js';
@@ -269,6 +271,9 @@ function refsTo(target, count){
 
 /** No arguments to look through. */
 const NOTHING = /** @type {readonly unknown[]} */ (Object.freeze([]));
+
+/** What a promise whose answer nobody reads is ended with. */
+const NOTHING_DONE = ()=>{};
 
 /** The objects found to be a device's: one never stops being one. @type {WeakSet<object>} */
 const DEVICE_OBJECTS = new WeakSet();
@@ -531,7 +536,7 @@ export function createRecording(options){
      * Lend by address. Only the optional draw checker needs to materialize
      * the bytes of a range that may span discontiguous pages.
      *
-     * @param {number} address @param {number} length @param {number[]} into
+     * @param {number} address @param {number} length @param {NumberList} into
      * @param {string} kind @param {boolean} [ahead]
      */
     const lendRange = (address, length, into, kind, ahead = false)=>{
@@ -539,18 +544,20 @@ export function createRecording(options){
         if (bytes < length)
         {
             refused();
-            into.push(address, length, READ_IN_PLACE);
+            into.push(address);
+            into.push(length);
+            into.push(READ_IN_PLACE);
         }
         checking()?.sent(address, length);
         return bytes;
     };
 
-    /** @param {number[]} ranges @param {number[]} into @param {string} kind */
+    /** @param {NumberList} ranges @param {NumberList} into @param {string} kind */
     const lendHeld = (ranges, into, kind)=>{
         let bytes = 0;
         for (let at = 0; at < ranges.length; at += 2)
         {
-            bytes += lendRange(ranges[at], ranges[at + 1], into, kind);
+            bytes += lendRange(ranges.at(at), ranges.at(at + 1), into, kind);
         }
         if (bytes > 0)
         {
@@ -558,7 +565,7 @@ export function createRecording(options){
         }
     };
 
-    /** @param {number} address @param {number} length @param {number[]} into @param {string} kind */
+    /** @param {number} address @param {number} length @param {NumberList} into @param {string} kind */
     const lendBefore = (address, length, into, kind)=>{
         const bytes = lendRange(address, length, into, kind, true);
         if (bytes > 0)
@@ -601,7 +608,7 @@ export function createRecording(options){
      */
     const lentAhead = (address, length, kind)=>{
         const lent = aheadLent;
-        lent.length = 0;
+        lent.clear();
         if (!lendBefore(address, length, lent, kind))
         {
             // No record is open here: what was lent goes, the played side catches up,
@@ -609,7 +616,7 @@ export function createRecording(options){
             // Refused still (past the stash, pages that cannot be held), the next
             // call fences.
             writeLent(lent);
-            lent.length = 0;
+            lent.clear();
             fenceDue = false;
             transport.fence();
             if (!lendBefore(address, length, lent, kind))
@@ -624,24 +631,20 @@ export function createRecording(options){
     /**
      * The lends made outside a call and inside one, each its address, length and slot,
      * kept from call to call: a call makes no array of them.
-     *
-     * @type {number[]}
      */
-    const aheadLent = [];
-    /** @type {number[]} */
-    const shippedLent = [];
-    /** @type {number[]} */
-    const callLent = [];
+    const aheadLent = new NumberList();
+    const shippedLent = new NumberList();
+    const callLent = new NumberList();
     /**
      * Lends made outside any call, as a record of their own.
      *
-     * @param {number[]} lent  address, length and slot each
+     * @param {NumberList} lent  address, length and slot each
      */
     const writeLent = lent=>{
         let count = 0;
         for (let at = 2; at < lent.length; at += 3)
         {
-            count += lent[at] === READ_IN_PLACE ? 0 : 1;
+            count += lent.at(at) === READ_IN_PLACE ? 0 : 1;
         }
         if (count === 0)
         {
@@ -651,11 +654,11 @@ export function createRecording(options){
         writer.u32(count);
         for (let at = 0; at < lent.length; at += 3)
         {
-            if (lent[at + 2] !== READ_IN_PLACE)
+            if (lent.at(at + 2) !== READ_IN_PLACE)
             {
-                writer.address(lent[at]);
-                writer.u32(lent[at + 1]);
-                writer.whole(lent[at + 2]);
+                writer.address(lent.at(at));
+                writer.u32(lent.at(at + 1));
+                writer.whole(lent.at(at + 2));
             }
         }
         transport.recorded();
@@ -738,16 +741,11 @@ export function createRecording(options){
     const blocks = { starts: /** @type {number[]} */ ([]), ends: /** @type {number[]} */ ([]) };
     // Nested device calls belong to the outer record. Keep its addresses
     // and its address/length pairs across calls, never views into guest memory.
-    /** @type {number[]} */
-    const allocs = [];
-    /** @type {number[]} */
-    const writes = [];
-    /** @type {number[]} */
-    const reads = [];
-    /** @type {number[]} */
-    const drawn = [];
-    /** @type {number[]} */
-    const handed = [];
+    const allocs = new NumberList();
+    const writes = new NumberList();
+    const reads = new NumberList();
+    const drawn = new NumberList();
+    const handed = new NumberList();
     /** How deep in calls the program is: a call the device makes back through the caller is part of its own. */
     let depth = 0;
     /**
@@ -830,14 +828,14 @@ export function createRecording(options){
      *
      * @param {Sent} sent
      * @param {number} from @param {number} to  in the buffer
-     * @param {number[]} into
+     * @param {NumberList} into
      */
     const changedIn = (sent, from, to, into)=>{
         const count = writtenSpans(/** @type {any} */ (sent), sent.base, sent.length, from, to);
         for (let index = 0; index < count; index += 2)
         {
-            into.push(sent.base + WRITTEN_SPANS[index],
-                WRITTEN_SPANS[index + 1] - WRITTEN_SPANS[index]);
+            into.push(sent.base + WRITTEN_SPANS[index]);
+            into.push(WRITTEN_SPANS[index + 1] - WRITTEN_SPANS[index]);
         }
     };
 
@@ -874,12 +872,12 @@ export function createRecording(options){
 
     /**
      * An argument as the recorded device takes it: its own objects rather than
-     * their proxies, one level into an array - a new one, or `into` where the
+     * their proxies, one level into an array - a new one, or one of `lists` where the
      * device reads the list for the call alone (a run's, `RUN_LIST`).
      *
-     * @param {any} value @param {any[] | null} [into] @returns {any}
+     * @param {any} value @param {any[][] | null} [lists] @returns {any}
      */
-    const unwrap = (value, into = null)=>{
+    const unwrap = (value, lists = null)=>{
         const object = raws.get(value);
         if (object)
         {
@@ -898,8 +896,7 @@ export function createRecording(options){
         {
             return value;
         }
-        const out = into ?? new Array(value.length);
-        out.length = value.length;
+        const out = lists ? sizedList(lists, value.length) : new Array(value.length);
         for (let index = 0; index < value.length; index++)
         {
             const one = value[index];
@@ -908,11 +905,11 @@ export function createRecording(options){
         return out;
     };
     /**
-     * A run's list of objects as its device takes it, one a depth of calls: the
+     * A run's list of objects as its device takes it, the lists of each depth of calls: the
      * device reads it for the run alone (`runCommands`), and a list made a run
      * was a frame's garbage, a slot a record of the run.
      *
-     * @type {any[][]}
+     * @type {any[][][]}
      */
     const runLists = [];
     /**
@@ -1269,7 +1266,7 @@ export function createRecording(options){
         const draws = run || name.startsWith('Draw');
         const bound = draws ? target.boundTextures : null;
         const all = draws && (!bound || (run && appliesBlock(target, args)));
-        shippedLent.length = 0;
+        shippedLent.clear();
         selecting = except;
         try
         {
@@ -1479,7 +1476,8 @@ export function createRecording(options){
                     continue;
                 }
             }
-            handed.push(range.address, extent);
+            handed.push(range.address);
+            handed.push(extent);
         }
     };
 
@@ -1690,23 +1688,31 @@ export function createRecording(options){
 
     /**
      * `applied` with the argument at `index` as the device takes it, copied
-     * from `args` the first time one differs; a run's list into `list`.
+     * from `args` the first time one differs; a run's list into one of `lists`.
      *
      * @param {any[]} applied @param {any[]} args @param {number} index
-     * @param {any[] | null} [list]
+     * @param {any[][] | null} [lists]
      */
-    const unwrapInto = (applied, args, index, list = null)=>{
+    const unwrapInto = (applied, args, index, lists = null)=>{
         const arg = args[index];
         if (arg === null || typeof arg !== 'object')
         {
             return applied;
         }
-        const own = unwrap(arg, list);
+        const own = unwrap(arg, lists);
         if (own === arg)
         {
             return applied;
         }
-        const copy = applied === args ? args.slice() : applied;
+        let copy = applied;
+        if (applied === args)
+        {
+            copy = listOf(ownLists, args.length);
+            for (let at = 0; at < args.length; at++)
+            {
+                copy[at] = args[at];
+            }
+        }
         copy[index] = own;
         return copy;
     };
@@ -1831,9 +1837,14 @@ export function createRecording(options){
         const kind = `${name}:${/** @type {any} */ (target).type ?? ''}`;
         const sites = sitesByMethod.get(kind) ?? sitesByMethod.set(kind, []).get(kind)
             ?? [];
-        /** @type {(...args: any[]) => any} */
-        const call = (...args)=>{
-            const count = args.length;
+        /**
+         * The call made of its arguments in `args`, a list kept for the next call (`listOf`):
+         * what outlives the call takes a copy, and is made in a function of its own, since a
+         * closure here has every call make a context for it.
+         *
+         * @param {any[]} args @param {number} count @returns {any}
+         */
+        const make = (args, count)=>{
             if (resetting && depth === 0)
             {
                 sendCrossings();
@@ -1846,7 +1857,7 @@ export function createRecording(options){
                     ? readbacks.get(unwrap(args[0])) : undefined;
             if (filling)
             {
-                return filling.then(()=>call(...args));
+                return madeAfter(filling, call, args.slice());
             }
             /** What the device is given: its own objects rather than their proxies. */
             let applied = args;
@@ -1954,7 +1965,7 @@ export function createRecording(options){
                 }
                 applied = unwrapInto(applied, args, index);
             }
-            handed.length = 0;
+            handed.clear();
             if (unlocking)
             {
                 // What a lock taken to read let the program see is the device's
@@ -1992,10 +2003,10 @@ export function createRecording(options){
                 }
                 unlocked.length = 0;
             }
-            allocs.length = 0;
-            writes.length = 0;
-            reads.length = 0;
-            drawn.length = 0;
+            allocs.clear();
+            writes.clear();
+            reads.clear();
+            drawn.clear();
             depth++;
             let result;
             let failed = true;
@@ -2008,7 +2019,7 @@ export function createRecording(options){
             {
                 depth--;
                 const lent = callLent;
-                lent.length = 0;
+                lent.clear();
                 if (reads.length)
                 {
                     lendHeld(reads, lent, readsAs?.(name) ?? 'other');
@@ -2037,7 +2048,7 @@ export function createRecording(options){
                     writer.u32(allocs.length);
                     for (let index = 0; index < allocs.length; index++)
                     {
-                        writer.address(allocs[index]);
+                        writer.address(allocs.at(index));
                     }
                 }
                 if (replies)
@@ -2053,9 +2064,9 @@ export function createRecording(options){
                     writer.u32(lent.length / 3);
                     for (let at = 0; at < lent.length; at += 3)
                     {
-                        writer.address(lent[at]);
-                        writer.u32(lent[at + 1]);
-                        writer.whole(lent[at + 2]);
+                        writer.address(lent.at(at));
+                        writer.u32(lent.at(at + 1));
+                        writer.whole(lent.at(at + 2));
                     }
                 }
                 // Which calls the batches are made of, for a report; a batch
@@ -2158,7 +2169,7 @@ export function createRecording(options){
             if (paced)
             {
                 const held = called(WAIT.PACED, name);
-                return held instanceof Promise ? held.then(()=>result) : result;
+                return held instanceof Promise ? answeredAfter(held, result) : result;
             }
             if (name === 'Issue')
             {
@@ -2194,26 +2205,7 @@ export function createRecording(options){
             if (name === 'GetRenderTargetData' && applied[1])
             {
                 const into = applied[1];
-                const filled = Promise.resolve(ask(name))
-                    .then(()=>{}, ()=>{});
-                // A texture's level is read through its texture as well; the
-                // copies back are answered in order, so the last one asked is
-                // the one to wait for.
-                const filledNow = [into, into.container].filter(
-                    one=>one !== null && typeof one === 'object');
-                for (const one of filledNow)
-                {
-                    readbacks.set(one, filled);
-                }
-                filled.then(()=>{
-                    for (const one of filledNow)
-                    {
-                        if (readbacks.get(one) === filled)
-                        {
-                            readbacks.delete(one);
-                        }
-                    }
-                });
+                fillLater(into, Promise.resolve(ask(name)).then(NOTHING_DONE, NOTHING_DONE));
                 return typeof result === 'object' ? answerOf(result) : result;
             }
             // A copy out of a render target is queued as GetRenderTargetData
@@ -2226,27 +2218,7 @@ export function createRecording(options){
             if (name === 'CopyRects' && applyMoves && copiesBack(applied[3]))
             {
                 const into = applied[3];
-                const filled = Promise.resolve(ask(name)).then(played=>{
-                    if (played.answer === 0)
-                    {
-                        applyMoves(played.outs[5]?.moves ?? []);
-                    }
-                }, ()=>{});
-                const filledNow = [into, into.container].filter(
-                    one=>one !== null && typeof one === 'object');
-                for (const one of filledNow)
-                {
-                    readbacks.set(one, filled);
-                }
-                filled.then(()=>{
-                    for (const one of filledNow)
-                    {
-                        if (readbacks.get(one) === filled)
-                        {
-                            readbacks.delete(one);
-                        }
-                    }
-                });
+                fillLater(into, movesLater(ask(name), applyMoves));
                 // The copies are made when the pixels come; made now, they
                 // would copy what the target's memory held before.
                 if (args[5] && typeof args[5] === 'object')
@@ -2259,61 +2231,159 @@ export function createRecording(options){
             }
             if (name === 'GetData' && /** @type {any} */ (target)?.type === D3DQUERYTYPE_OCCLUSION)
             {
-                const asking = { reply: /** @type {PlayedAnswer | null} */ (null), beside: false,
-                    sentAt: timed ? performance.now() : 0, cameAt: 0 };
-                counts.set(target, asking);
-                // Its answer is told (`whenCounted`) as it comes, a count or
-                // null for one to ask for again: a caller may poll it without
-                // asking here.
-                /** @type {any} */ (target).countsLater = true;
-                const asked = timed ? waiting.get(target) : undefined;
-                if (asked)
-                {
-                    asked.asks++;
-                    asked.events.push(['ask', sharedNow(), asked.polls]);
-                }
-                Promise.resolve(ask(name)).then(played=>{
-                    asking.cameAt = timed ? performance.now() : 0;
-                    asked?.events.push(['came', sharedNow(), asked.polls, played.answer]);
-                    // Still this measurement's; an answer that is not a count
-                    // yet is asked again at the next poll.
-                    if (counts.get(target) === asking)
-                    {
-                        if (played.answer === 0)
-                        {
-                            asking.reply = played;
-                            /** @type {any} */ (target).whenCounted?.(
-                                /** @type {any} */ (played.outs[0])?.value ?? 0);
-                        }
-                        else
-                        {
-                            counts.delete(target);
-                            /** @type {any} */ (target).whenCounted?.(null);
-                        }
-                    }
-                    takeCounts(target, played.counts, asking.sentAt, asking.cameAt);
-                }, ()=>{
-                    if (counts.get(target) === asking)
-                    {
-                        counts.delete(target);
-                        /** @type {any} */ (target).whenCounted?.(null);
-                    }
-                });
+                askCount(target, name);
                 return S_FALSE;
             }
-            /** @param {PlayedAnswer} played */
-            const take = played=>{
-                for (let index = 0; index < args.length; index++)
-                {
-                    copyOut(args[index], played.outs[index]);
-                }
-                return played.answer;
-            };
             const reply = /** @type {PlayedAnswer | Promise<PlayedAnswer>} */ (
                 ask(name));
-            return reply instanceof Promise ? reply.then(take) : take(reply);
+            return reply instanceof Promise ? tookLater(reply, args.slice())
+                : took(args, reply);
+        };
+        /** @type {(...args: any[]) => any} */
+        const call = function(){
+            const count = arguments.length;
+            const args = listOf(argLists, count);
+            for (let index = 0; index < count; index++)
+            {
+                args[index] = arguments[index];
+            }
+            nested++;
+            try
+            {
+                return make(args, count);
+            }
+            finally
+            {
+                // Nothing of the caller's is held past its call.
+                args.fill(null);
+                ownLists[nested]?.[count]?.fill(null);
+                nested--;
+            }
         };
         return call;
+    };
+
+    /**
+     * The arguments of the calls being made and what the device is given of them, a list for
+     * each depth of a call within a call and each count: a list a call was the engine's most
+     * for a run of commands. @type {any[][][]}
+     */
+    const argLists = [];
+    /** @type {any[][][]} */
+    const ownLists = [];
+    let nested = 0;
+    /** @param {any[][][]} lists @param {number} count @returns {any[]} */
+    const listOf = (lists, count)=>(lists[nested] ??= [])[count] ??= new Array(count).fill(null);
+
+    /**
+     * A call made again once `filling` has ended.
+     *
+     * @param {Promise<any>} filling @param {(...args: any[]) => any} call @param {any[]} args
+     */
+    const madeAfter = (filling, call, args)=>filling.then(()=>call(...args));
+
+    /** @param {Promise<any>} held @param {any} result */
+    const answeredAfter = (held, result)=>held.then(()=>result);
+
+    /**
+     * What the played device answered, in the structures the caller handed over.
+     *
+     * @param {any[]} args @param {PlayedAnswer} played
+     */
+    const took = (args, played)=>{
+        for (let index = 0; index < args.length; index++)
+        {
+            copyOut(args[index], played.outs[index]);
+        }
+        return played.answer;
+    };
+    /** @param {Promise<PlayedAnswer>} reply @param {any[]} args */
+    const tookLater = (reply, args)=>reply.then(played=>took(args, played));
+
+    /**
+     * A copy back from the GPU made once its answer comes.
+     *
+     * @param {PlayedAnswer | Promise<PlayedAnswer>} reply
+     * @param {(moves: any[]) => void} apply
+     */
+    const movesLater = (reply, apply)=>Promise.resolve(reply).then(played=>{
+        if (played.answer === 0)
+        {
+            apply(played.outs[5]?.moves ?? []);
+        }
+    }, NOTHING_DONE);
+
+    /**
+     * A surface a copy back fills until `filled`, and the texture its level is read through
+     * as well: copies back are answered in order, so the last one asked is the one to wait for.
+     *
+     * @param {any} into @param {Promise<any>} filled
+     */
+    const fillLater = (into, filled)=>{
+        const filledNow = [into, into.container].filter(
+            one=>one !== null && typeof one === 'object');
+        for (const one of filledNow)
+        {
+            readbacks.set(one, filled);
+        }
+        filled.then(()=>{
+            for (const one of filledNow)
+            {
+                if (readbacks.get(one) === filled)
+                {
+                    readbacks.delete(one);
+                }
+            }
+        });
+    };
+
+    /**
+     * An occlusion query's count asked for: told (`whenCounted`) as it comes, and answered
+     * from here to every poll after.
+     *
+     * @param {any} target @param {string} name
+     */
+    const askCount = (target, name)=>{
+        const asking = { reply: /** @type {PlayedAnswer | null} */ (null), beside: false,
+            sentAt: timed ? performance.now() : 0, cameAt: 0 };
+        counts.set(target, asking);
+        // Its answer is told (`whenCounted`) as it comes, a count or
+        // null for one to ask for again: a caller may poll it without
+        // asking here.
+        /** @type {any} */ (target).countsLater = true;
+        const asked = timed ? waiting.get(target) : undefined;
+        if (asked)
+        {
+            asked.asks++;
+            asked.events.push(['ask', sharedNow(), asked.polls]);
+        }
+        Promise.resolve(ask(name)).then(played=>{
+            asking.cameAt = timed ? performance.now() : 0;
+            asked?.events.push(['came', sharedNow(), asked.polls, played.answer]);
+            // Still this measurement's; an answer that is not a count
+            // yet is asked again at the next poll.
+            if (counts.get(target) === asking)
+            {
+                if (played.answer === 0)
+                {
+                    asking.reply = played;
+                    /** @type {any} */ (target).whenCounted?.(
+                        /** @type {any} */ (played.outs[0])?.value ?? 0);
+                }
+                else
+                {
+                    counts.delete(target);
+                    /** @type {any} */ (target).whenCounted?.(null);
+                }
+            }
+            takeCounts(target, played.counts, asking.sentAt, asking.cameAt);
+        }, ()=>{
+            if (counts.get(target) === asking)
+            {
+                counts.delete(target);
+                /** @type {any} */ (target).whenCounted?.(null);
+            }
+        });
     };
 
     /**
@@ -2468,7 +2538,8 @@ export function createRecording(options){
             if (depth > 0)
             {
                 // Shipped when the call ends, before anything else runs: the bytes where they lie.
-                writes.push(address, length);
+                writes.push(address);
+                writes.push(length);
                 return;
             }
             lentAhead(address, length, 'writes');
@@ -2499,7 +2570,8 @@ export function createRecording(options){
                     sentOf.set(storageOf(buffer), { base, length: buffer.length, watch,
                         dirty: pageMarksOf(base, buffer.length) });
                 }
-                drawn.push(address, length);
+                drawn.push(address);
+                drawn.push(length);
                 const now = checking();
                 now?.sent(address, length);
                 now?.drew(base + from, to - from, { buffer: buffer.length, from, to,
@@ -2523,7 +2595,7 @@ export function createRecording(options){
                 // them when it makes the draw.
                 for (let index = before; index < drawn.length; index += 2)
                 {
-                    now.sent(drawn[index], drawn[index + 1]);
+                    now.sent(drawn.at(index), drawn.at(index + 1));
                 }
                 now.drew(base + from, to - from, { buffer: buffer.length, from, to,
                     watched: true, dirty: sent.dirty.size });
@@ -2543,13 +2615,15 @@ export function createRecording(options){
                 // extends it, so the whole is lent as one rather than each piece
                 // being too small to lend and sent instead.
                 const last = reads.length - 2;
-                if (last >= 0 && address >= reads[last]
-                    && address <= reads[last] + reads[last + 1] + 0x1000)
+                if (last >= 0 && address >= reads.at(last)
+                    && address <= reads.at(last) + reads.at(last + 1) + 0x1000)
                 {
-                    reads[last + 1] = Math.max(reads[last + 1], address + length - reads[last]);
+                    reads.set(last + 1, Math.max(reads.at(last + 1),
+                        address + length - reads.at(last)));
                     return;
                 }
-                reads.push(address, length);
+                reads.push(address);
+                reads.push(length);
                 return;
             }
             lentAhead(address, length, readsAs ? 'outside' : 'reads');
@@ -2812,6 +2886,20 @@ export function createPlayer({ root, lend }){
         settled.then(done, done);
     };
 
+    /**
+     * What a call answered later hands back. Apart from `play`: the closure there would cost
+     * every call played a context.
+     *
+     * @param {Promise<any>} answer
+     * @param {any[]} args  the reader's list, which the next call is read into: copied
+     * @param {number} asked  the occlusion query answered beside the others' counts, or -1
+     */
+    const toCome = (answer, args, asked)=>{
+        const outs = args.slice();
+        return answer.then(value=>(asked >= 0 ? { answer: value, outs, counts: heldCounts(asked) }
+            : { answer: value, outs }));
+    };
+
     return {
         play(call){
             const target = /** @type {any} */ (objectAt(call.t));
@@ -2915,13 +3003,7 @@ export function createPlayer({ root, lend }){
             }
             if (answer instanceof Promise)
             {
-                // The reader's list is read into again by the next call: what an answer
-                // to come hands back is a copy.
-                const outs = args.slice();
-                const settled = answer.then((/** @type {any} */ value)=>{
-                    return beside ? { answer: value, outs, counts: heldCounts(asked) }
-                        : { answer: value, outs };
-                });
+                const settled = toCome(answer, args, beside ? asked : -1);
                 if (reading && viewsInto(args, reading))
                 {
                     keep(reading, settled);

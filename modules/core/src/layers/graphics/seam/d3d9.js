@@ -3625,8 +3625,8 @@ export function createDirect3D9Seam(
         parametersOf.set(held.device, wanted);
         if (allocate)
         {
-            /** The objects each run names, a list the device's runs share (`commandObjects`). */
-            const runObjects = /** @type {any[]} */ ([]);
+            /** The lists the objects each run names go into, the device's own (`commandObjects`). */
+            const runObjects = /** @type {any[][]} */ ([]);
             // Made before the interface is published, because publishing is
             // when the block's address is written one word past `this`.
             /** @type {ReturnType<typeof createShadow>} */

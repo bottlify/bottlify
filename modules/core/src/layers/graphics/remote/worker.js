@@ -93,6 +93,7 @@
  * and it moves between the two GPU devices without its bytes being read back.
  */
 
+import { bufferTotals } from '../buffer-totals.js';
 import { PLAYED_APIS } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
@@ -259,6 +260,8 @@ export function serveGraphics(scope, deps){
     let groupsBy = null;
     /** What its other caches of GPU objects hold (`cached`). @type {(() => any) | null} */
     let cachedBy = null;
+    /** What its dynamic buffers uploaded (`bufferTotals`). @type {(() => any) | null} */
+    let uploadsBy = null;
     /**
      * The backend's names in the run's cache, once the run hands them
      * (`backend`): an owner of its own, numbered by the keeper, for as long
@@ -359,12 +362,19 @@ export function serveGraphics(scope, deps){
      *
      * @param {any} backend @param {number | undefined} source
      */
-    const drawingFor = (backend, source)=>Object.create(backend, {
-        beginFrame: {
-            writable: true,
-            value: (/** @type {any[]} */ ...args)=>{
-                const frame = backend.beginFrame(...args);
-                return Object.create(frame, {
+    const drawingFor = (backend, source)=>{
+        // The backend's frame is one object, each begun in it, and so is the view of it.
+        /** @type {any} */
+        let begun = null;
+        /** @type {any} */
+        let view = null;
+        /** @param {any} [options] @param {any} [owner] */
+        const beginFrame = (options, owner)=>{
+            const frame = backend.beginFrame(options, owner);
+            if (frame !== begun)
+            {
+                begun = frame;
+                view = Object.create(frame, {
                     end: {
                         value: ()=>{
                             const before = playing;
@@ -380,9 +390,11 @@ export function serveGraphics(scope, deps){
                         },
                     },
                 });
-            },
-        },
-    });
+            }
+            return view;
+        };
+        return Object.create(backend, { beginFrame: { writable: true, value: beginFrame } });
+    };
     /** Whether a frame sent has not yet been shown by the program's thread. */
     let sending = false;
     /** The frames sent so far: each goes with its number, which its showing answers with. */
@@ -755,6 +767,7 @@ export function serveGraphics(scope, deps){
         heldBy = ()=>backend.dynamicHeld();
         groupsBy = ()=>backend.bindGroups();
         cachedBy = ()=>backend.cached();
+        uploadsBy = ()=>bufferTotals(backend);
         return { device, backend, adapter: {
             vendor: adapter.info?.vendor ?? '',
             architecture: adapter.info?.architecture ?? '',
@@ -993,7 +1006,7 @@ export function serveGraphics(scope, deps){
             latency: ()=>latency.diagnostics(),
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
-                cached: cachedBy?.() ?? null,
+                cached: cachedBy?.() ?? null, uploads: uploadsBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures() } : null),
             times: ()=>latency.times(),
             // A batch sent after the guest's memory grew may use what it gained:

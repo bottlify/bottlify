@@ -12,6 +12,7 @@ import { LockFlags, SPARE_FRAMES, alignOutward, carriedRanges, createDynamicBuff
     from './buffers.js';
 import { createFakeDevice } from './checked-device.js';
 import { testScratch } from '../../../cache/testing.fixture.js';
+import { bytesAllocatedBy } from '../../opengl/allocation.fixture.js';
 
 /** @param {number} size @param {number} [alignment] */
 function buffer(size, alignment = 4){
@@ -386,6 +387,36 @@ test('a NOOVERWRITE lock over bytes a draw not yet submitted reads renames, and 
     assert.equal(dynamic.diagnostics().overwrites, 1);
 });
 
+test('bytes rewritten under a draw not yet submitted leave it what it read, and the same bytes'
+    + ' or others beside it rename nothing', ()=>{
+    const { dynamic, endFrame } = carrying(4096);
+    fill(dynamic, 0, 4096, LockFlags.DISCARD, 0x22);
+    endFrame();
+    const lock = dynamic.lock(0, 4096, LockFlags.NONE);
+    dynamic.markRead(1024, 2048);
+    const read = dynamic.gpu;
+    dynamic.rewrite(1000, new Uint8Array(100).fill(0x22));
+    dynamic.rewrite(2048, new Uint8Array(64).fill(0x33));
+    assert.equal(dynamic.gpu, read, 'the same bytes, and others beside');
+    // The first of these the draw reads, the rest it does not.
+    dynamic.rewrite(2047, new Uint8Array(8).fill(0x44));
+    const second = dynamic.gpu;
+    assert.notEqual(second, read);
+    dynamic.markRead(2040, 2060);
+    dynamic.writeOver(lock);
+    assert.notEqual(dynamic.gpu, second, 'nor does the unlock write under a draw made inside');
+    const third = dynamic.gpu;
+    dynamic.writeOver(lock);
+    assert.equal(dynamic.gpu, third, 'once: nothing has read the new one');
+    lock.data.fill(0x55);
+    dynamic.unlock(lock);
+    endFrame();
+    assert.equal(read.bytes[2047], 0x22);
+    assert.equal(read.bytes[2048], 0x33, 'written before the rename');
+    assert.deepEqual([...second.bytes.subarray(2046, 2050)], [0x22, 0x44, 0x44, 0x44]);
+    assert.ok(third.bytes.every((/** @type {number} */ byte)=>byte === 0x55));
+});
+
 test('a submit forgets the ranges its frame read and keeps those of a frame recorded after it, '
     + 'so a NOOVERWRITE lock renames over these alone', ()=>{
     const { dynamic, endFrame } = carrying(4096);
@@ -403,6 +434,66 @@ test('a submit forgets the ranges its frame read and keeps those of a frame reco
     assert.equal(dynamic.gpu, read, 'a range the submitted frame read: in place');
     fill(dynamic, 1024, 256, LockFlags.NOOVERWRITE, 0x44);
     assert.notEqual(dynamic.gpu, read, 'a range a frame still to submit reads: renamed');
+});
+
+test('seeded reads of a frame rename a NOOVERWRITE lock over any byte of them and no other, and'
+    + ' noting them again makes nothing', async()=>{
+    let seed = 0x51ed27;
+    const next = (/** @type {number} */ below)=>{
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        return (seed >>> 8) % below;
+    };
+    for (let round = 0; round < 60; round++)
+    {
+        const { dynamic, endFrame } = carrying(1024);
+        fill(dynamic, 0, 1024, LockFlags.DISCARD, 0x22);
+        endFrame();
+        const read = new Uint8Array(1024);
+        for (let step = 0; step < 60; step++)
+        {
+            const start = next(1000);
+            const end = Math.min(1024, start + 1 + next(next(4) ? 24 : 200));
+            if (next(3))
+            {
+                dynamic.markRead(start, end);
+                read.fill(1, start, end);
+                continue;
+            }
+            const before = dynamic.gpu;
+            const from = start & ~3;
+            fill(dynamic, from, 4, LockFlags.NOOVERWRITE, step);
+            const over = read.subarray(from, from + 4).includes(1);
+            assert.equal(dynamic.gpu !== before, over, `round ${round} step ${step}`);
+            if (over)
+            {
+                // The renamed backing is read by nothing yet.
+                read.fill(0);
+            }
+        }
+    }
+    // Ranges apart, then joined, then a frame ended: a skinned model's draws each frame.
+    const { dynamic, endFrame } = carrying(1 << 16);
+    const frame = ()=>{
+        for (let n = 0; n < 200; n++)
+        {
+            dynamic.markRead(n * 96 % 6400 * 8, n * 96 % 6400 * 8 + 64);
+        }
+        dynamic.markRead(0, 1 << 15);
+        endFrame();
+    };
+    for (let n = 0; n < 60; n++)
+    {
+        frame();
+    }
+    const made = await bytesAllocatedBy(()=>{
+        for (let n = 0; n < 60; n++)
+        {
+            frame();
+        }
+    }, { windows: 5 });
+    // The fake device's own is 0.2 MB; a record a range and the list `splice` answers with
+    // made it 1.5 MB.
+    assert.ok(made < 500_000, `${made} bytes for 12000 reads`);
 });
 
 test('a buffer that keeps nothing renames on DISCARD with no carry and sends only what follows',

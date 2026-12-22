@@ -11,6 +11,7 @@ import { BytePieces, GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import assert from 'node:assert/strict';
 import { OP, SECTION, SERVICE_REF, WAIT, createReader, createSite, eachLend } from './wire.js';
+import { bytesAllocatedBy } from '../opengl/allocation.fixture.js';
 import { callFields, writerOverRing } from './wire.fixture.js';
 
 /**
@@ -801,7 +802,8 @@ test('a run\'s list of objects is read into the reading\'s one list, an answer\'
     ()=>{
         const writer = writerOverRing();
         const refOf = (/** @type {any} */ value)=>value?.number;
-        for (const run of [[{ number: 3 }, null, { number: 4 }], [{ number: 5 }]])
+        for (const run of [[{ number: 3 }, null, { number: 4 }], [{ number: 5 }],
+            [{ number: 6 }, { number: 7 }]])
         {
             writer.u8(OP.CALL);
             writer.u32(0);
@@ -822,8 +824,10 @@ test('a run\'s list of objects is read into the reading\'s one list, an answer\'
             lists.push(list);
             seen.push(list.map((/** @type {any} */ one)=>one?.ref ?? null));
         }, length);
-        assert.deepEqual(seen, [[3, null, 4], [5]], 'each run\'s objects, as many as it named');
-        assert.equal(lists[0], lists[1], 'one list, read into again by the next run');
+        assert.deepEqual(seen, [[3, null, 4], [5], [6, 7]],
+            'each run\'s objects, as many as it named');
+        assert.equal(lists[0], lists[2], 'one list, read into again by the next run about as'
+            + ' long');
 
         const answer = writerOverRing();
         answer.list([{ number: 9 }], refOf);
@@ -834,3 +838,75 @@ test('a run\'s list of objects is read into the reading\'s one list, an answer\'
         assert.deepEqual(first.map((/** @type {any} */ one)=>one.ref), [9]);
         assert.notEqual(first, owned.value(given.buffer, given.length), 'a list of its own');
     });
+
+test('batches of one memory are read with nothing made for each, a nested reading apart, and a'
+    + ' record cut short is refused', async()=>{
+    const memory = new SharedArrayBuffer(0x10000);
+    const writer = writerOverRing();
+    const calls = (/** @type {number} */ count)=>{
+        for (let n = 0; n < count; n++)
+        {
+            writer.u8(OP.CALL);
+            writer.u32(n);
+            writer.string('SetRenderState');
+            writer.u8(2);
+            writer.value(7, ()=>undefined);
+            writer.value(n, ()=>undefined);
+            writer.u8(0);
+            writer.u8(WAIT.NONE);
+        }
+        const { buffer: given, length: size } = writer.give();
+        return { buffer: given.slice(0, size), length: size };
+    };
+    // The first names the method; the batches after it name it by its number.
+    const naming = calls(1);
+    const { buffer, length } = calls(4);
+    const starts = [0x100, 0x4000, 0x8008];
+    for (const start of starts)
+    {
+        new Uint8Array(memory).set(new Uint8Array(buffer, 0, length), start);
+    }
+    let sum = 0;
+    const readerNow = ()=>{
+        const made = createReader({ ref: number=>number, service: ()=>null });
+        made.read(naming.buffer, ()=>{}, naming.length);
+        return made;
+    };
+    const reader = readerNow();
+    const count = (/** @type {any} */ call)=>{
+        sum += call.t + call.a[1];
+    };
+    reader.read(memory, call=>{
+        const before = [call.t, call.a?.[1]];
+        reader.read(new Uint8Array(memory).slice(0x4000, 0x4000 + length).buffer, count, length);
+        assert.deepEqual([call.t, call.a?.[1]], before, 'the outer call stays as read');
+    }, length, starts[0]);
+    assert.equal(sum, 4 * 12);
+    const batches = ()=>{
+        for (let n = 0; n < 3000; n++)
+        {
+            reader.read(memory, count, length, starts[n % 3]);
+        }
+    };
+    batches();
+    batches();
+    // Two views a batch and what the reading before held: 560 KB here.
+    const made = await bytesAllocatedBy(batches, { windows: 5 });
+    assert.ok(made < 65536, `${made} bytes for 3000 batches`);
+    for (let cut = 1; cut < length; cut++)
+    {
+        const whole = readerNow();
+        let read = 0;
+        try
+        {
+            whole.read(memory, ()=>{
+                read++;
+            }, cut, starts[0]);
+        }
+        catch (e){
+            assert.ok(e instanceof RangeError, `cut at ${cut}: ${e}`);
+            continue;
+        }
+        assert.ok(read < 4, `cut at ${cut}`);
+    }
+});

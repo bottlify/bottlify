@@ -696,14 +696,13 @@ export function createBackend(options){
      * pass made each of them again, and a frame opens many.
      */
     class Pass {
-        /**
-         * @param {any} raw @param {any} target
-         * @param {{ set: any, used: number } | null} occlusion
-         */
-        constructor(raw, target, occlusion){
-            this.raw = raw;
-            this.target = target;
-            this.occlusion = occlusion;
+        constructor(){
+            /** @type {any} */
+            this.raw = null;
+            /** @type {any} */
+            this.target = null;
+            /** @type {{ set: any, used: number } | null} */
+            this.occlusion = null;
             /** @type {any} */
             this.viewportNow = null;
             /** @type {any} */
@@ -720,6 +719,21 @@ export function createBackend(options){
             this.groupsBound = [];
             /** @type {number[][]} */
             this.groupOffsets = [];
+        }
+
+        /**
+         * A pass begun: one is open at a time, and its lists, made anew for each, were most
+         * of what a pass made. Not to be kept past the next.
+         *
+         * @param {any} raw @param {any} target
+         * @param {{ set: any, used: number } | null} occlusion
+         */
+        opened(raw, target, occlusion){
+            this.raw = raw;
+            this.target = target;
+            this.occlusion = occlusion;
+            this.viewportNow = null;
+            return this;
         }
 
         /**
@@ -986,8 +1000,16 @@ export function createBackend(options){
 
         end(){
             this.raw.end();
+            // Bound to nothing, and good for no call; what it drew into may still be asked.
+            this.raw = this.occlusion = this.pipeline = this.indexBound = null;
+            this.vertexBound.fill(null);
+            this.groupsBound.fill(null);
+            this.indexFormat = '';
+            this.indexOffset = -1;
         }
     }
+    /** The one pass, open or ended. */
+    const thePass = new Pass();
 
     /** Each target's whole viewport, made again only when its size is another. */
     const wholeViewports = new WeakMap();
@@ -1050,7 +1072,7 @@ export function createBackend(options){
         const raw = encoder.beginRenderPass(PASS);
         profiler.count('passes');
 
-        const pass = new Pass(raw, target, occlusion);
+        const pass = thePass.opened(raw, target, occlusion);
 
         // A successful target change resets both halves of the viewport to the
         // new target, so a small viewport left over from a downscale pass cannot
@@ -1092,6 +1114,581 @@ export function createBackend(options){
         }
         profiler.count('buffersReleased');
         return buffer.release();
+    };
+
+    // The open frame's own: there is one at a time, and an object with its twenty calls made
+    // for each was a frame's largest garbage. What a call hands out to be read after `end`
+    // keeps what it reads itself.
+    /** @type {any} */
+    let encoder = null;
+    /** @type {any} */
+    let timing = null;
+    /** @type {any} */
+    let currentPass = null;
+    /** @type {any} */
+    let presenting = null;
+    /** The cut it replays, as `beginFrame` takes it, and whose. @type {number | null | undefined} */
+    let replaying = null;
+    /** @type {any} */
+    let replayed = null;
+    /** What is destroyed once it is submitted. @type {any[]} */
+    const stagingBuffers = [];
+    /**
+     * Its occlusion queries: one set, made by the first pass that counts, its slots handed out
+     * in order across passes.
+     *
+     * @type {{ set: any, used: number, readback: any } | null}
+     */
+    let occlusion = null;
+    /** Who asked what they counted, told the set at the end. @type {{ occlusion: any } | null} */
+    let occlusionAsked = null;
+
+    const closeCurrentPass = ()=>{
+        if (!currentPass)
+        {
+            return;
+        }
+        currentPass.end();
+        currentPass = null;
+    };
+
+    const frame = {
+        index: 0,
+        ended: true,
+        stagingBuffers,
+
+        /** @param {any} source @param {any} destination @param {any} size */
+        encodeCopy(source, destination, size){
+            // A copy cannot be recorded inside a render pass, and the
+            // encoder is shared, so an upload mid-frame closes the pass
+            // it interrupted rather than corrupting the recording.
+            closeCurrentPass();
+            encoder.copyBufferToTexture(source, destination, size);
+        },
+
+        /**
+         * A texture's texels into a buffer, outside any pass.
+         *
+         * @param {any} source @param {any} destination @param {any} size
+         */
+        copyTextureToBuffer(source, destination, size){
+            closeCurrentPass();
+            encoder.copyTextureToBuffer(source, destination, size);
+        },
+
+        /**
+         * A region of one texture into another, outside any pass.
+         * The two must share a format; the copy is what a program
+         * that reads its own render target back into a texture asks
+         * for, and a draw between the two would see the old texels.
+         *
+         * @param {any} source @param {any} destination @param {any} size
+         */
+        copyTexture(source, destination, size){
+            closeCurrentPass();
+            encoder.copyTextureToTexture(source, destination, size);
+        },
+
+        /**
+         * A region of one texture into another of a different format
+         * with texels of the same size, byte for byte: WebGPU copies
+         * texture to texture only within one format, but a buffer
+         * between the two carries bytes of any.
+         *
+         * @param {any} source @param {any} destination @param {any} size
+         * @param {number} texelBytes
+         */
+        copyThroughBuffer(source, destination, size, texelBytes){
+            closeCurrentPass();
+            const bytesPerRow = Math.ceil(size.width * texelBytes / 256) * 256;
+            const layout = { bytesPerRow, rowsPerImage: size.height };
+            const buffer = device.createBuffer({ label: 'reinterpreted',
+                size: bytesPerRow * size.height * (size.depthOrArrayLayers ?? 1),
+                usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST });
+            encoder.copyTextureToBuffer(source, { buffer, ...layout }, size);
+            encoder.copyBufferToTexture({ buffer, ...layout }, destination, size);
+            stagingBuffers.push(buffer);
+        },
+
+        /**
+         * A compute shader run over a grid of thread groups, in a
+         * compute pass of its own between the frame's render passes,
+         * its one group bound as the shader declared it, or its
+         * groups (`groups`, numbered by their places).
+         *
+         * The grid is three numbers, or the buffer and offset the GPU
+         * reads three words of it from.
+         *
+         * @param {{ pipeline: any, layout?: any, entries?: any[], label?: string,
+         *     groups?: { layout: any, entries: any[] }[],
+         *     grid: number[] | { buffer: any, offset: number } }} work
+         */
+        dispatch(work){
+            closeCurrentPass();
+            const pass = /** @type {any} */ (encoder)
+                .beginComputePass({ label: work.label ?? 'dispatch' });
+            pass.setPipeline(work.pipeline);
+            (work.groups ?? [{ layout: work.layout, entries: work.entries ?? [] }])
+                .forEach((group, slot)=>pass.setBindGroup(slot,
+                    cache.get(group.layout, group.entries, work.label)));
+            if (Array.isArray(work.grid))
+            {
+                pass.dispatchWorkgroups(work.grid[0], work.grid[1], work.grid[2]);
+            }
+            else
+            {
+                pass.dispatchWorkgroupsIndirect(work.grid.buffer, work.grid.offset);
+            }
+            pass.end();
+        },
+
+        /**
+         * One buffer range into another, outside any pass.
+         *
+         * @param {any} source @param {number} sourceOffset
+         * @param {any} destination @param {number} destinationOffset
+         * @param {number} size
+         */
+        copyBuffer(source, sourceOffset, destination, destinationOffset, size){
+            closeCurrentPass();
+            encoder.copyBufferToBuffer(source, sourceOffset, destination,
+                destinationOffset, size);
+        },
+
+        /**
+         * Ranges of buffers, brought back to the processor once this
+         * frame has been submitted.
+         *
+         * What a draw read is what the GPU holds, and that is not
+         * necessarily what the program wrote: the bytes travel through
+         * a shadow, a rename and a flush, and a gap in any of them is
+         * invisible from the recorded command. This is the one way to
+         * put the two side by side. Diagnostic only -- it closes the
+         * pass in progress, and every range of a frame shares one
+         * staging buffer and one map, because a map per range costs a
+         * round trip each.
+         *
+         * @param {{ buffer: any, offset: number, size: number }[]} ranges
+         * @returns {() => Promise<Uint8Array[]>} to call after `end`
+         */
+        copyOut(ranges){
+            closeCurrentPass();
+            // Copies are in whole words at word offsets; each read takes
+            // in the bytes around its range and hands back the range.
+            let total = 0;
+            const placed = ranges.map(range=>{
+                const from = range.offset & ~3;
+                const length = (range.offset + range.size - from + 3) & ~3;
+                const at = total;
+                total += length;
+                return { ...range, from, length, at };
+            });
+            const staging = device.createBuffer({
+                label: 'copy-out',
+                size: Math.max(total, 4),
+                usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST,
+            });
+            for (const range of placed)
+            {
+                encoder.copyBufferToBuffer(
+                    range.buffer, range.from, staging, range.at, range.length);
+            }
+            return ()=>mappedRead(staging, mapped=>placed.map(range=>mapped.slice(
+                range.at + range.offset - range.from,
+                range.at + range.offset - range.from + range.size)));
+        },
+
+        /** @param {any} descriptor @returns {any} */
+        beginPass(descriptor){
+            if (frame.ended)
+            {
+                throw new Error('This frame has already ended');
+            }
+            closeCurrentPass();
+            profiler.phaseBegin('passes');
+            if (descriptor.occlusion && !occlusion)
+            {
+                occlusion = {
+                    set: device.createQuerySet({ label: `occlusion#${frame.index}`,
+                        type: 'occlusion', count: OCCLUSION_CAPACITY }),
+                    used: 0,
+                    readback: null,
+                };
+            }
+            currentPass = beginPass(encoder, descriptor,
+                descriptor.occlusion ? occlusion : null, timing);
+            profiler.phaseEnd('passes');
+            return currentPass;
+        },
+
+        /**
+         * What every occlusion query of the frame counted, by slot, for
+         * a reader after `end`: the set is resolved and copied out as
+         * the frame's last commands.
+         *
+         * @returns {() => Promise<number[]>}
+         */
+        occlusionResults(){
+            // Asked of a frame while later ones are recorded: the request keeps the set.
+            const asked = occlusionAsked ??= { occlusion: null };
+            return async()=>{
+                const readback = asked.occlusion?.readback;
+                if (!readback)
+                {
+                    return [];
+                }
+                await readback.buffer.mapAsync(MapMode.READ);
+                const counts = new BigUint64Array(
+                    readback.buffer.getMappedRange().slice(0, readback.count * 8));
+                readback.buffer.unmap();
+                readback.buffer.destroy();
+                return [...counts].map(Number);
+            };
+        },
+
+        /**
+         * The target's pixels as they are at this point of the frame,
+         * for a reader after `end`. The pass is closed for the copy;
+         * the caller reopens one that loads what is there. The level
+         * and layer are the surface's; its texels are as wide as its
+         * format makes them, unless it says otherwise.
+         *
+         * @param {import('./contract.js').Surface & { bytesPerTexel?: number }} surface
+         * @returns {() => Promise<{ width: number, height: number, data: Uint8Array }>}
+         */
+        snapshot(surface){
+            closeCurrentPass();
+            // A compressed surface is read as its blocks: rows of
+            // whole blocks over its physical size.
+            const info = surface.format ? blockInfo(surface.format) : null;
+            const compressed = info?.compressed === true;
+            const columns = compressed
+                ? Math.ceil(surface.width / /** @type {any} */ (info).blockWidth)
+                : surface.width;
+            const rows = compressed
+                ? Math.ceil(surface.height / /** @type {any} */ (info).blockHeight)
+                : surface.height;
+            const texel = surface.bytesPerTexel ?? (info ? info.bytesPerBlock : 4);
+            const bytesPerRow = Math.ceil(columns * texel / 256) * 256;
+            const size = bytesPerRow * rows;
+            let staging;
+            if (spareStaging && spareStaging.size === size)
+            {
+                staging = spareStaging.buffer;
+                spareStaging = null;
+            }
+            else
+            {
+                staging = device.createBuffer({
+                    label: 'snapshot',
+                    size,
+                    usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST,
+                });
+            }
+            encoder.copyTextureToBuffer(
+                { texture: surface.texture, mipLevel: surface.mipLevel ?? 0,
+                    origin: { x: 0, y: 0, z: surface.layer ?? 0 } },
+                { buffer: staging, bytesPerRow, rowsPerImage: rows },
+                { width: compressed ? columns * /** @type {any} */ (info).blockWidth
+                    : surface.width,
+                height: compressed ? rows * /** @type {any} */ (info).blockHeight
+                    : surface.height,
+                depthOrArrayLayers: 1 });
+            return async()=>{
+                await staging.mapAsync(MapMode.READ);
+                const mapped = new Uint8Array(staging.getMappedRange());
+                const rowBytes = columns * texel;
+                const data = new Uint8Array(rowBytes * rows);
+                for (let row = 0; row < rows; row++)
+                {
+                    data.set(mapped.subarray(row * bytesPerRow,
+                        row * bytesPerRow + rowBytes), row * rowBytes);
+                }
+                staging.unmap();
+                // A snapshot that was in flight when `dispose()` ran has
+                // nowhere left to park a buffer: `spareStaging` will never
+                // be drained again once this instance is closed.
+                if (disposed || spareStaging)
+                {
+                    staging.destroy();
+                }
+                else
+                {
+                    spareStaging = { buffer: staging, size };
+                }
+                return { width: surface.width, height: surface.height, data };
+            };
+        },
+
+        /**
+         * Read depths and optional stencil after frame submission.
+         * @param {import('./contract.js').Surface} surface
+         * @param {any} built  what `depthPipelines` built for its format
+         * @param {(depths: Float32Array, stencils: Uint8Array | null) => void} [consume]
+         *     Packs the result synchronously, before the mapping ends.
+         * @returns {() => Promise<void | { width: number, height: number,
+         *     depths: Float32Array, stencils: Uint8Array | null, release: () => void }>}
+         */
+        readDepth(surface, built, consume){
+            closeCurrentPass();
+            const count = surface.width * surface.height;
+            const size = Math.max(16, count * 4 * (built.stencil ? 2 : 1));
+            const words = device.createBuffer({ label: 'depth-read', size,
+                usage: BufferUsage.STORAGE | BufferUsage.COPY_SRC });
+            stagingBuffers.push(words);
+            /** @param {string} aspect */
+            const view = aspect=>surface.texture.createView({ label: `depth-read:${aspect}`,
+                dimension: '2d', aspect, baseMipLevel: surface.mipLevel ?? 0,
+                mipLevelCount: 1, baseArrayLayer: surface.layer ?? 0, arrayLayerCount: 1 });
+            // A group of its own, not the cache's: its views are new
+            // every read, and a cached group would be kept for nothing.
+            const group = device.createBindGroup({ label: 'depth-read',
+                layout: built.read.layout, entries: [
+                    { binding: 0, resource: view('depth-only') },
+                    ...(built.stencil ? [{ binding: 1, resource: view('stencil-only') }]
+                        : []),
+                    { binding: 2, resource: { buffer: words, offset: 0, size } },
+                ] });
+            const pass = /** @type {any} */ (encoder).beginComputePass({
+                label: 'depth-read' });
+            pass.setPipeline(built.read.gpu);
+            pass.setBindGroup(0, group);
+            const grid = depthReadGrid(count);
+            pass.dispatchWorkgroups(grid[0], grid[1], grid[2]);
+            pass.end();
+            const staging = device.createBuffer({ label: 'depth-readback', size,
+                usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST });
+            encoder.copyBufferToBuffer(words, 0, staging, 0, size);
+            return ()=>mappedRead(staging, bytes=>{
+                if (consume)
+                {
+                    const values = depthReadValues(bytes, count, built.stencil);
+                    consume(values.depths, values.stencils);
+                    return;
+                }
+                if (disposed)
+                {
+                    throw new Error('depth read after backend disposal');
+                }
+                // A retained result has its own lifetime. Another
+                // read must never overwrite a view still in use.
+                const scratch = options.scratches?.('webgpu/depth-read');
+                try
+                {
+                    const values = depthReadValues(bytes, count, built.stencil, true,
+                        scratch);
+                    if (scratch)
+                    {
+                        (depthReads ??= new Set()).add(scratch);
+                    }
+                    return { width: surface.width, height: surface.height, ...values,
+                        release(){
+                            if (scratch && depthReads?.delete(scratch))
+                            {
+                                scratch.release();
+                            }
+                        } };
+                }
+                catch (e){
+                    scratch?.release();
+                    throw e;
+                }
+            });
+        },
+
+        /**
+         * A depth surface given depths, and a stencil where it has one,
+         * at this point of the frame: drawn into it by a pass of its
+         * own, the stencil cleared and then written a bit at a time.
+         *
+         * @param {import('./contract.js').Surface} surface
+         * @param {Uint32Array} words  as `depthWriteBuffer` makes them
+         * @param {any} built  what `depthPipelines` built for its format
+         */
+        writeDepth(surface, words, built){
+            closeCurrentPass();
+            const buffer = device.createBuffer({ label: 'depth-write',
+                size: Math.max(16, words.byteLength),
+                usage: BufferUsage.STORAGE | BufferUsage.COPY_DST });
+            writeBufferFrom(queue, buffer, 0, words);
+            stagingBuffers.push(buffer);
+            const group = device.createBindGroup({ label: 'depth-write',
+                layout: built.write.layout, entries: [
+                    { binding: 0, resource: { buffer, offset: 0,
+                        size: Math.max(16, words.byteLength) } },
+                ] });
+            const pass = encoder.beginRenderPass({
+                label: 'depth-write',
+                colorAttachments: [],
+                depthStencilAttachment: {
+                    view: surface.texture.createView({ label: 'depth-write',
+                        dimension: '2d', baseMipLevel: surface.mipLevel ?? 0,
+                        mipLevelCount: 1, baseArrayLayer: surface.layer ?? 0,
+                        arrayLayerCount: 1 }),
+                    depthLoadOp: 'load',
+                    depthStoreOp: 'store',
+                    ...(built.stencil ? { stencilLoadOp: 'clear', stencilStoreOp: 'store',
+                        stencilClearValue: 0 } : {}),
+                },
+            });
+            pass.setPipeline(built.write.depth);
+            pass.setBindGroup(0, group);
+            pass.draw(3, 1, 0, 0);
+            if (built.write.bits.length > 0)
+            {
+                pass.setStencilReference(0xff);
+                for (const pipeline of built.write.bits)
+                {
+                    pass.setPipeline(pipeline);
+                    pass.draw(3, 1, 0, 0);
+                }
+            }
+            pass.end();
+        },
+
+        /** @param {import('./contract.js').Surface} surface */
+        present(surface){
+            if (frame.ended)
+            {
+                throw new Error('This frame has already ended');
+            }
+            presenting = surface;
+        },
+
+        /**
+         * The one path to the queue. Everything dirty is uploaded, the
+         * encoder is finished, and the result is submitted exactly once.
+         */
+        end(){
+            if (frame.ended)
+            {
+                throw new Error('This frame has already ended');
+            }
+            frame.ended = true;
+            closeCurrentPass();
+
+            /** @type {any} */
+            let resolved = null;
+            if (occlusion && occlusion.used > 0 && occlusionAsked)
+            {
+                occlusionAsked.occlusion = occlusion;
+                const size = occlusion.used * 8;
+                resolved = device.createBuffer({ label: 'occlusion-resolve', size,
+                    usage: BufferUsage.QUERY_RESOLVE | BufferUsage.COPY_SRC });
+                const readback = device.createBuffer({ label: 'occlusion', size,
+                    usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST });
+                encoder.resolveQuerySet(occlusion.set, 0, occlusion.used, resolved, 0);
+                encoder.copyBufferToBuffer(resolved, 0, readback, 0, size);
+                occlusion.readback = { buffer: readback, count: occlusion.used };
+            }
+
+            timing?.resolve(encoder);
+            profiler.phaseBegin('uploads');
+            for (let at = 0; at < touchedCount; at++)
+            {
+                touchedBuffers[at].flush();
+            }
+            uniforms.flush();
+            // The contents renames kept, copied old backing to new on
+            // the GPU, ahead of the frame's draws and after the
+            // uploads above, which the copies leave alone.
+            /** @type {any} */
+            let carried = null;
+            if (carries.length > 0)
+            {
+                const copier = device.createCommandEncoder({ label: 'carries' });
+                for (const carry of carries.splice(0))
+                {
+                    for (const range of carriedRanges(carry))
+                    {
+                        copier.copyBufferToBuffer(carry.from, range.start, carry.to,
+                            range.start, range.end - range.start);
+                    }
+                }
+                carried = copier.finish();
+            }
+            profiler.phaseEnd('uploads');
+
+            profiler.phaseBegin('submit');
+            if (!disposed)
+            {
+                queue.submit(carried ? [carried, encoder.finish()] : [encoder.finish()]);
+            }
+            timing?.settle();
+            profiler.count('submits');
+            profiler.phaseEnd('submit');
+
+            // Safe once the copies that read them are submitted, not
+            // before: a draw of a later frame never touches these, so
+            // there is no reader left to wait on.
+            while (stagingBuffers.length > 0)
+            {
+                stagingBuffers.pop().destroy();
+            }
+            resolved?.destroy();
+            occlusion?.set.destroy();
+
+            // Counted by the cut and not by the submit: a frame that
+            // replays no recording, or one sent ahead of its present,
+            // would otherwise count as a frame its recording has not
+            // reached, and hand back a backing a later frame's draws
+            // still read. Cuts are replayed in the order they are made.
+            if (typeof replaying === 'number')
+            {
+                replayed.submitted(replaying, presenting !== null);
+            }
+            else if (replaying === undefined)
+            {
+                const { cuts } = replayed;
+                for (let at = 0; at < cuts.length; at++)
+                {
+                    replayed.submitted(cuts[at], false);
+                }
+                if (presenting !== null)
+                {
+                    // A caller that records into its frames has none open past one.
+                    replayed.submitted(replayed.mark(), true);
+                }
+            }
+            sweep();
+            let retiring = 0;
+            for (let at = 0; at < touchedCount; at++)
+            {
+                const buffer = touchedBuffers[at];
+                buffer.endFrame();
+                if (buffer.retiring)
+                {
+                    touchedBuffers[retiring++] = buffer;
+                }
+                else
+                {
+                    buffer.touched = false;
+                }
+            }
+            touchedBuffers.fill(null, retiring, touchedCount);
+            touchedCount = retiring;
+            uniforms.endFrame();
+
+            // Nothing of the ended frame is held until the next, which showing this one
+            // may begin.
+            const shown = presenting;
+            const { index } = frame;
+            openFrame = null;
+            encoder = timing = presenting = replayed = occlusion = occlusionAsked = null;
+            if (shown)
+            {
+                profiler.phaseBegin('present');
+                lastPresented = { surface: shown, frameIndex: index };
+                if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+                {
+                    remember(presentLog, index, shown.label ?? 'surface');
+                }
+                profiler.count('presents');
+                presentTo(lastPresented);
+                profiler.phaseEnd('present');
+            }
+            profiler.endFrame();
+        },
     };
 
     const backend = {
@@ -1351,10 +1948,11 @@ export function createBackend(options){
          * promise rather than compiling twice.
          *
          * @param {import('./internal/pipeline.js').PipelineState} state
+         * @param {string} [key]  the state's `pipelineKey`, for a caller that keeps it
          * @returns {Promise<any>}
          */
-        pipelineFor(state){
-            return pipelines.get(state);
+        pipelineFor(state, key){
+            return pipelines.get(state, key);
         },
 
         uploadTexture,
@@ -1380,572 +1978,26 @@ export function createBackend(options){
                 throw new Error('the process has ended');
             }
             profiler.beginFrame();
-            const encoder = device.createCommandEncoder({ label: `frame#${frameIndex}` });
-            const timing = gpuTimer.frame();
-            /** @type {any} */
-            let currentPass = null;
-            /** @type {any} */
-            let presenting = null;
-            const index = frameIndex++;
-
-            // Staging buffers for copies issued between frames: encoded into
-            // this frame's encoder now, so it is this frame's submit that
-            // frees them.
-            const stagingBuffers = [];
-            /**
-             * The frame's occlusion queries: one set, made by the first pass
-             * that counts, its slots handed out in order across passes.
-             *
-             * @type {{ set: any, used: number, readback: any } | null}
-             */
-            let occlusion = null;
-            let occlusionWanted = false;
-            const endUploads = profiler.phase('uploads');
+            encoder = device.createCommandEncoder({ label: `frame#${frameIndex}` });
+            timing = gpuTimer.frame();
+            currentPass = null;
+            presenting = null;
+            replaying = cut;
+            replayed = frames;
+            occlusion = null;
+            occlusionAsked = null;
+            frame.index = frameIndex++;
+            frame.ended = false;
+            // Copies issued between frames: encoded into this frame's encoder now, so it is
+            // this frame's submit that frees their staging buffers.
+            profiler.phaseBegin('uploads');
             while (pendingCopies.length > 0)
             {
                 const copy = pendingCopies.shift();
                 encoder.copyBufferToTexture(copy.source, copy.destination, copy.size);
                 stagingBuffers.push(copy.source.buffer);
             }
-            endUploads();
-
-            const closeCurrentPass = ()=>{
-                if (!currentPass)
-                {
-                    return;
-                }
-                currentPass.end();
-                currentPass = null;
-            };
-
-            const frame = {
-                index,
-                ended: false,
-                stagingBuffers,
-
-                /** @param {any} source @param {any} destination @param {any} size */
-                encodeCopy(source, destination, size){
-                    // A copy cannot be recorded inside a render pass, and the
-                    // encoder is shared, so an upload mid-frame closes the pass
-                    // it interrupted rather than corrupting the recording.
-                    closeCurrentPass();
-                    encoder.copyBufferToTexture(source, destination, size);
-                },
-
-                /**
-                 * A texture's texels into a buffer, outside any pass.
-                 *
-                 * @param {any} source @param {any} destination @param {any} size
-                 */
-                copyTextureToBuffer(source, destination, size){
-                    closeCurrentPass();
-                    encoder.copyTextureToBuffer(source, destination, size);
-                },
-
-                /**
-                 * A region of one texture into another, outside any pass.
-                 * The two must share a format; the copy is what a program
-                 * that reads its own render target back into a texture asks
-                 * for, and a draw between the two would see the old texels.
-                 *
-                 * @param {any} source @param {any} destination @param {any} size
-                 */
-                copyTexture(source, destination, size){
-                    closeCurrentPass();
-                    encoder.copyTextureToTexture(source, destination, size);
-                },
-
-                /**
-                 * A region of one texture into another of a different format
-                 * with texels of the same size, byte for byte: WebGPU copies
-                 * texture to texture only within one format, but a buffer
-                 * between the two carries bytes of any.
-                 *
-                 * @param {any} source @param {any} destination @param {any} size
-                 * @param {number} texelBytes
-                 */
-                copyThroughBuffer(source, destination, size, texelBytes){
-                    closeCurrentPass();
-                    const bytesPerRow = Math.ceil(size.width * texelBytes / 256) * 256;
-                    const layout = { bytesPerRow, rowsPerImage: size.height };
-                    const buffer = device.createBuffer({ label: 'reinterpreted',
-                        size: bytesPerRow * size.height * (size.depthOrArrayLayers ?? 1),
-                        usage: BufferUsage.COPY_SRC | BufferUsage.COPY_DST });
-                    encoder.copyTextureToBuffer(source, { buffer, ...layout }, size);
-                    encoder.copyBufferToTexture({ buffer, ...layout }, destination, size);
-                    stagingBuffers.push(buffer);
-                },
-
-                /**
-                 * A compute shader run over a grid of thread groups, in a
-                 * compute pass of its own between the frame's render passes,
-                 * its one group bound as the shader declared it, or its
-                 * groups (`groups`, numbered by their places).
-                 *
-                 * The grid is three numbers, or the buffer and offset the GPU
-                 * reads three words of it from.
-                 *
-                 * @param {{ pipeline: any, layout?: any, entries?: any[], label?: string,
-                 *     groups?: { layout: any, entries: any[] }[],
-                 *     grid: number[] | { buffer: any, offset: number } }} work
-                 */
-                dispatch(work){
-                    closeCurrentPass();
-                    const pass = /** @type {any} */ (encoder)
-                        .beginComputePass({ label: work.label ?? 'dispatch' });
-                    pass.setPipeline(work.pipeline);
-                    (work.groups ?? [{ layout: work.layout, entries: work.entries ?? [] }])
-                        .forEach((group, slot)=>pass.setBindGroup(slot,
-                            cache.get(group.layout, group.entries, work.label)));
-                    if (Array.isArray(work.grid))
-                    {
-                        pass.dispatchWorkgroups(work.grid[0], work.grid[1], work.grid[2]);
-                    }
-                    else
-                    {
-                        pass.dispatchWorkgroupsIndirect(work.grid.buffer, work.grid.offset);
-                    }
-                    pass.end();
-                },
-
-                /**
-                 * One buffer range into another, outside any pass.
-                 *
-                 * @param {any} source @param {number} sourceOffset
-                 * @param {any} destination @param {number} destinationOffset
-                 * @param {number} size
-                 */
-                copyBuffer(source, sourceOffset, destination, destinationOffset, size){
-                    closeCurrentPass();
-                    encoder.copyBufferToBuffer(source, sourceOffset, destination,
-                        destinationOffset, size);
-                },
-
-                /**
-                 * Ranges of buffers, brought back to the processor once this
-                 * frame has been submitted.
-                 *
-                 * What a draw read is what the GPU holds, and that is not
-                 * necessarily what the program wrote: the bytes travel through
-                 * a shadow, a rename and a flush, and a gap in any of them is
-                 * invisible from the recorded command. This is the one way to
-                 * put the two side by side. Diagnostic only -- it closes the
-                 * pass in progress, and every range of a frame shares one
-                 * staging buffer and one map, because a map per range costs a
-                 * round trip each.
-                 *
-                 * @param {{ buffer: any, offset: number, size: number }[]} ranges
-                 * @returns {() => Promise<Uint8Array[]>} to call after `end`
-                 */
-                copyOut(ranges){
-                    closeCurrentPass();
-                    // Copies are in whole words at word offsets; each read takes
-                    // in the bytes around its range and hands back the range.
-                    let total = 0;
-                    const placed = ranges.map(range=>{
-                        const from = range.offset & ~3;
-                        const length = (range.offset + range.size - from + 3) & ~3;
-                        const at = total;
-                        total += length;
-                        return { ...range, from, length, at };
-                    });
-                    const staging = device.createBuffer({
-                        label: 'copy-out',
-                        size: Math.max(total, 4),
-                        usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST,
-                    });
-                    for (const range of placed)
-                    {
-                        encoder.copyBufferToBuffer(
-                            range.buffer, range.from, staging, range.at, range.length);
-                    }
-                    return ()=>mappedRead(staging, mapped=>placed.map(range=>mapped.slice(
-                        range.at + range.offset - range.from,
-                        range.at + range.offset - range.from + range.size)));
-                },
-
-                /** @param {any} descriptor @returns {any} */
-                beginPass(descriptor){
-                    if (frame.ended)
-                    {
-                        throw new Error('This frame has already ended');
-                    }
-                    closeCurrentPass();
-                    const endPhase = profiler.phase('passes');
-                    if (descriptor.occlusion && !occlusion)
-                    {
-                        occlusion = {
-                            set: device.createQuerySet({ label: `occlusion#${index}`,
-                                type: 'occlusion', count: OCCLUSION_CAPACITY }),
-                            used: 0,
-                            readback: null,
-                        };
-                    }
-                    currentPass = beginPass(encoder, descriptor,
-                        descriptor.occlusion ? occlusion : null, timing);
-                    endPhase();
-                    return currentPass;
-                },
-
-                /**
-                 * What every occlusion query of the frame counted, by slot, for
-                 * a reader after `end`: the set is resolved and copied out as
-                 * the frame's last commands.
-                 *
-                 * @returns {() => Promise<number[]>}
-                 */
-                occlusionResults(){
-                    occlusionWanted = true;
-                    return async()=>{
-                        const readback = occlusion?.readback;
-                        if (!readback)
-                        {
-                            return [];
-                        }
-                        await readback.buffer.mapAsync(MapMode.READ);
-                        const counts = new BigUint64Array(
-                            readback.buffer.getMappedRange().slice(0, readback.count * 8));
-                        readback.buffer.unmap();
-                        readback.buffer.destroy();
-                        return [...counts].map(Number);
-                    };
-                },
-
-                /**
-                 * The target's pixels as they are at this point of the frame,
-                 * for a reader after `end`. The pass is closed for the copy;
-                 * the caller reopens one that loads what is there. The level
-                 * and layer are the surface's; its texels are as wide as its
-                 * format makes them, unless it says otherwise.
-                 *
-                 * @param {import('./contract.js').Surface & { bytesPerTexel?: number }} surface
-                 * @returns {() => Promise<{ width: number, height: number, data: Uint8Array }>}
-                 */
-                snapshot(surface){
-                    closeCurrentPass();
-                    // A compressed surface is read as its blocks: rows of
-                    // whole blocks over its physical size.
-                    const info = surface.format ? blockInfo(surface.format) : null;
-                    const compressed = info?.compressed === true;
-                    const columns = compressed
-                        ? Math.ceil(surface.width / /** @type {any} */ (info).blockWidth)
-                        : surface.width;
-                    const rows = compressed
-                        ? Math.ceil(surface.height / /** @type {any} */ (info).blockHeight)
-                        : surface.height;
-                    const texel = surface.bytesPerTexel ?? (info ? info.bytesPerBlock : 4);
-                    const bytesPerRow = Math.ceil(columns * texel / 256) * 256;
-                    const size = bytesPerRow * rows;
-                    let staging;
-                    if (spareStaging && spareStaging.size === size)
-                    {
-                        staging = spareStaging.buffer;
-                        spareStaging = null;
-                    }
-                    else
-                    {
-                        staging = device.createBuffer({
-                            label: 'snapshot',
-                            size,
-                            usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST,
-                        });
-                    }
-                    encoder.copyTextureToBuffer(
-                        { texture: surface.texture, mipLevel: surface.mipLevel ?? 0,
-                            origin: { x: 0, y: 0, z: surface.layer ?? 0 } },
-                        { buffer: staging, bytesPerRow, rowsPerImage: rows },
-                        { width: compressed ? columns * /** @type {any} */ (info).blockWidth
-                            : surface.width,
-                        height: compressed ? rows * /** @type {any} */ (info).blockHeight
-                            : surface.height,
-                        depthOrArrayLayers: 1 });
-                    return async()=>{
-                        await staging.mapAsync(MapMode.READ);
-                        const mapped = new Uint8Array(staging.getMappedRange());
-                        const rowBytes = columns * texel;
-                        const data = new Uint8Array(rowBytes * rows);
-                        for (let row = 0; row < rows; row++)
-                        {
-                            data.set(mapped.subarray(row * bytesPerRow,
-                                row * bytesPerRow + rowBytes), row * rowBytes);
-                        }
-                        staging.unmap();
-                        // A snapshot that was in flight when `dispose()` ran has
-                        // nowhere left to park a buffer: `spareStaging` will never
-                        // be drained again once this instance is closed.
-                        if (disposed || spareStaging)
-                        {
-                            staging.destroy();
-                        }
-                        else
-                        {
-                            spareStaging = { buffer: staging, size };
-                        }
-                        return { width: surface.width, height: surface.height, data };
-                    };
-                },
-
-                /**
-                 * Read depths and optional stencil after frame submission.
-                 * @param {import('./contract.js').Surface} surface
-                 * @param {any} built  what `depthPipelines` built for its format
-                 * @param {(depths: Float32Array, stencils: Uint8Array | null) => void} [consume]
-                 *     Packs the result synchronously, before the mapping ends.
-                 * @returns {() => Promise<void | { width: number, height: number,
-                 *     depths: Float32Array, stencils: Uint8Array | null, release: () => void }>}
-                 */
-                readDepth(surface, built, consume){
-                    closeCurrentPass();
-                    const count = surface.width * surface.height;
-                    const size = Math.max(16, count * 4 * (built.stencil ? 2 : 1));
-                    const words = device.createBuffer({ label: 'depth-read', size,
-                        usage: BufferUsage.STORAGE | BufferUsage.COPY_SRC });
-                    stagingBuffers.push(words);
-                    /** @param {string} aspect */
-                    const view = aspect=>surface.texture.createView({ label: `depth-read:${aspect}`,
-                        dimension: '2d', aspect, baseMipLevel: surface.mipLevel ?? 0,
-                        mipLevelCount: 1, baseArrayLayer: surface.layer ?? 0, arrayLayerCount: 1 });
-                    // A group of its own, not the cache's: its views are new
-                    // every read, and a cached group would be kept for nothing.
-                    const group = device.createBindGroup({ label: 'depth-read',
-                        layout: built.read.layout, entries: [
-                            { binding: 0, resource: view('depth-only') },
-                            ...(built.stencil ? [{ binding: 1, resource: view('stencil-only') }]
-                                : []),
-                            { binding: 2, resource: { buffer: words, offset: 0, size } },
-                        ] });
-                    const pass = /** @type {any} */ (encoder).beginComputePass({
-                        label: 'depth-read' });
-                    pass.setPipeline(built.read.gpu);
-                    pass.setBindGroup(0, group);
-                    const grid = depthReadGrid(count);
-                    pass.dispatchWorkgroups(grid[0], grid[1], grid[2]);
-                    pass.end();
-                    const staging = device.createBuffer({ label: 'depth-readback', size,
-                        usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST });
-                    encoder.copyBufferToBuffer(words, 0, staging, 0, size);
-                    return ()=>mappedRead(staging, bytes=>{
-                        if (consume)
-                        {
-                            const values = depthReadValues(bytes, count, built.stencil);
-                            consume(values.depths, values.stencils);
-                            return;
-                        }
-                        if (disposed)
-                        {
-                            throw new Error('depth read after backend disposal');
-                        }
-                        // A retained result has its own lifetime. Another
-                        // read must never overwrite a view still in use.
-                        const scratch = options.scratches?.('webgpu/depth-read');
-                        try
-                        {
-                            const values = depthReadValues(bytes, count, built.stencil, true,
-                                scratch);
-                            if (scratch)
-                            {
-                                (depthReads ??= new Set()).add(scratch);
-                            }
-                            return { width: surface.width, height: surface.height, ...values,
-                                release(){
-                                    if (scratch && depthReads?.delete(scratch))
-                                    {
-                                        scratch.release();
-                                    }
-                                } };
-                        }
-                        catch (e){
-                            scratch?.release();
-                            throw e;
-                        }
-                    });
-                },
-
-                /**
-                 * A depth surface given depths, and a stencil where it has one,
-                 * at this point of the frame: drawn into it by a pass of its
-                 * own, the stencil cleared and then written a bit at a time.
-                 *
-                 * @param {import('./contract.js').Surface} surface
-                 * @param {Uint32Array} words  as `depthWriteBuffer` makes them
-                 * @param {any} built  what `depthPipelines` built for its format
-                 */
-                writeDepth(surface, words, built){
-                    closeCurrentPass();
-                    const buffer = device.createBuffer({ label: 'depth-write',
-                        size: Math.max(16, words.byteLength),
-                        usage: BufferUsage.STORAGE | BufferUsage.COPY_DST });
-                    writeBufferFrom(queue, buffer, 0, words);
-                    stagingBuffers.push(buffer);
-                    const group = device.createBindGroup({ label: 'depth-write',
-                        layout: built.write.layout, entries: [
-                            { binding: 0, resource: { buffer, offset: 0,
-                                size: Math.max(16, words.byteLength) } },
-                        ] });
-                    const pass = encoder.beginRenderPass({
-                        label: 'depth-write',
-                        colorAttachments: [],
-                        depthStencilAttachment: {
-                            view: surface.texture.createView({ label: 'depth-write',
-                                dimension: '2d', baseMipLevel: surface.mipLevel ?? 0,
-                                mipLevelCount: 1, baseArrayLayer: surface.layer ?? 0,
-                                arrayLayerCount: 1 }),
-                            depthLoadOp: 'load',
-                            depthStoreOp: 'store',
-                            ...(built.stencil ? { stencilLoadOp: 'clear', stencilStoreOp: 'store',
-                                stencilClearValue: 0 } : {}),
-                        },
-                    });
-                    pass.setPipeline(built.write.depth);
-                    pass.setBindGroup(0, group);
-                    pass.draw(3, 1, 0, 0);
-                    if (built.write.bits.length > 0)
-                    {
-                        pass.setStencilReference(0xff);
-                        for (const pipeline of built.write.bits)
-                        {
-                            pass.setPipeline(pipeline);
-                            pass.draw(3, 1, 0, 0);
-                        }
-                    }
-                    pass.end();
-                },
-
-                /** @param {import('./contract.js').Surface} surface */
-                present(surface){
-                    if (frame.ended)
-                    {
-                        throw new Error('This frame has already ended');
-                    }
-                    presenting = surface;
-                },
-
-                /**
-                 * The one path to the queue. Everything dirty is uploaded, the
-                 * encoder is finished, and the result is submitted exactly once.
-                 */
-                end(){
-                    if (frame.ended)
-                    {
-                        throw new Error('This frame has already ended');
-                    }
-                    frame.ended = true;
-                    closeCurrentPass();
-
-                    /** @type {any} */
-                    let resolved = null;
-                    if (occlusion && occlusion.used > 0 && occlusionWanted)
-                    {
-                        const size = occlusion.used * 8;
-                        resolved = device.createBuffer({ label: 'occlusion-resolve', size,
-                            usage: BufferUsage.QUERY_RESOLVE | BufferUsage.COPY_SRC });
-                        const readback = device.createBuffer({ label: 'occlusion', size,
-                            usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST });
-                        encoder.resolveQuerySet(occlusion.set, 0, occlusion.used, resolved, 0);
-                        encoder.copyBufferToBuffer(resolved, 0, readback, 0, size);
-                        occlusion.readback = { buffer: readback, count: occlusion.used };
-                    }
-
-                    timing?.resolve(encoder);
-                    const endUpload = profiler.phase('uploads');
-                    for (let at = 0; at < touchedCount; at++)
-                    {
-                        touchedBuffers[at].flush();
-                    }
-                    uniforms.flush();
-                    // The contents renames kept, copied old backing to new on
-                    // the GPU, ahead of the frame's draws and after the
-                    // uploads above, which the copies leave alone.
-                    /** @type {any[]} */
-                    const commands = [];
-                    if (carries.length > 0)
-                    {
-                        const copier = device.createCommandEncoder({ label: 'carries' });
-                        for (const carry of carries.splice(0))
-                        {
-                            for (const range of carriedRanges(carry))
-                            {
-                                copier.copyBufferToBuffer(carry.from, range.start, carry.to,
-                                    range.start, range.end - range.start);
-                            }
-                        }
-                        commands.push(copier.finish());
-                    }
-                    endUpload();
-
-                    const endSubmit = profiler.phase('submit');
-                    if (!disposed)
-                    {
-                        queue.submit([...commands, encoder.finish()]);
-                    }
-                    timing?.settle();
-                    profiler.count('submits');
-                    endSubmit();
-
-                    // Safe once the copies that read them are submitted, not
-                    // before: a draw of a later frame never touches these, so
-                    // there is no reader left to wait on.
-                    for (const staging of frame.stagingBuffers)
-                    {
-                        staging.destroy();
-                    }
-                    resolved?.destroy();
-                    occlusion?.set.destroy();
-
-                    // Counted by the cut and not by the submit: a frame that
-                    // replays no recording, or one sent ahead of its present,
-                    // would otherwise count as a frame its recording has not
-                    // reached, and hand back a backing a later frame's draws
-                    // still read. Cuts are replayed in the order they are made.
-                    if (typeof cut === 'number')
-                    {
-                        frames.submitted(cut, presenting !== null);
-                    }
-                    else if (cut === undefined)
-                    {
-                        frames.cuts.forEach((/** @type {number} */ waiting)=>
-                            frames.submitted(waiting, false));
-                        if (presenting !== null)
-                        {
-                            // A caller that records into its frames has none open past one.
-                            frames.submitted(frames.mark(), true);
-                        }
-                    }
-                    sweep();
-                    let retiring = 0;
-                    for (let at = 0; at < touchedCount; at++)
-                    {
-                        const buffer = touchedBuffers[at];
-                        buffer.endFrame();
-                        if (buffer.retiring)
-                        {
-                            touchedBuffers[retiring++] = buffer;
-                        }
-                        else
-                        {
-                            buffer.touched = false;
-                        }
-                    }
-                    touchedBuffers.fill(null, retiring, touchedCount);
-                    touchedCount = retiring;
-                    uniforms.endFrame();
-
-                    if (presenting)
-                    {
-                        const endPresent = profiler.phase('present');
-                        lastPresented = { surface: presenting, frameIndex: index };
-                        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
-                        {
-                            remember(presentLog, index, presenting.label ?? 'surface');
-                        }
-                        profiler.count('presents');
-                        presentTo(lastPresented);
-                        endPresent();
-                    }
-                    profiler.endFrame();
-                    openFrame = null;
-                },
-            };
+            profiler.phaseEnd('uploads');
 
             openFrame = frame;
             return frame;
@@ -2071,13 +2123,7 @@ export function createBackend(options){
             // rebuilt -- already has its copies' staging buffers on its list;
             // `end()` is what normally destroys them, so an ended-less frame
             // has to have this do it instead.
-            if (openFrame && !openFrame.ended)
-            {
-                for (const staging of openFrame.stagingBuffers)
-                {
-                    staging.destroy();
-                }
-            }
+            stagingBuffers.splice(0).forEach(staging=>staging.destroy());
             openFrame = null;
             lastPresented = null;
         },

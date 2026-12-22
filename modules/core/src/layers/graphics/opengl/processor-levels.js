@@ -63,7 +63,7 @@ export function createProcessorLevels(options){
          * hands its bytes to the store; what waits there of a texture no
          * longer alive is let go of.
          *
-         * @param {Set<import('./objects.js').TextureObject>} alive
+         * @param {Iterable<any> & Pick<Set<any>, 'has'>} alive
          */
         look(alive){
             counts.looks++;

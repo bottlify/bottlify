@@ -53,7 +53,9 @@ import { createDefaultStageStates } from '../d3d8/stagestates.js';
 import {
     IDENTITY, STAGE_COUNT, createRenderer, multiplyMatrices, vertexCountOf,
 } from '../d3d8/render.js';
-import { fullTarget, viewportState } from '../webgpu/internal/viewport.js';
+import { fullTarget } from '../webgpu/internal/viewport.js';
+import { copyLight, copyMaterial, createViewports, writeLight, writeMaterial }
+    from '../d3d8/state-values.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { validateDeviceTarget } from '../ddraw/caps.js';
 import { validateStages } from '../d3d8/validity.js';
@@ -264,15 +266,6 @@ function visibilityOf(status){
     }
     return result | (outside ? 2 : crossing ? 1 : 0);
 }
-
-/** @param {Material} material @returns {Material} */
-const copyMaterial = material=>({
-    Diffuse: { ...material.Diffuse },
-    Ambient: { ...material.Ambient },
-    Specular: { ...material.Specular },
-    Emissive: { ...material.Emissive },
-    Power: material.Power,
-});
 
 /** @returns {Light} what enabling an unwritten light brings into existence */
 function defaultLight(){
@@ -700,7 +693,8 @@ export function createDirect3D7(ddraw, services = {}){
         const transforms = new Map();
         /** @type {Map<number, { light: Light, enabled: boolean }>} */
         const lights = new Map();
-        let material = defaultMaterial();
+        const material = defaultMaterial();
+        const viewportOf = createViewports();
         /**
          * The last power SetMaterial gave that was not zero, which is what
          * ProcessVertices highlights a material of no power by.
@@ -1543,14 +1537,7 @@ export function createDirect3D7(ddraw, services = {}){
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                viewport = viewportState({
-                    x: value.X,
-                    y: value.Y,
-                    width: value.Width,
-                    height: value.Height,
-                    minDepth: value.MinZ,
-                    maxDepth: value.MaxZ,
-                });
+                viewport = viewportOf(value);
                 return D3D_OK;
             },
 
@@ -1574,7 +1561,7 @@ export function createDirect3D7(ddraw, services = {}){
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                material = copyMaterial(value);
+                writeMaterial(material, value);
                 if (material.Power !== 0)
                 {
                     processedPower = material.Power;
@@ -1595,7 +1582,14 @@ export function createDirect3D7(ddraw, services = {}){
                     return DDERR_INVALIDPARAMS;
                 }
                 const existing = lights.get(index);
-                lights.set(index, { light: { ...light }, enabled: existing?.enabled ?? false });
+                if (existing)
+                {
+                    writeLight(existing.light, light);
+                }
+                else
+                {
+                    lights.set(index, { light: copyLight(light), enabled: false });
+                }
                 return D3D_OK;
             },
 
@@ -1606,7 +1600,7 @@ export function createDirect3D7(ddraw, services = {}){
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                out.light = { ...entry.light };
+                out.light = copyLight(entry.light);
                 return D3D_OK;
             },
 
