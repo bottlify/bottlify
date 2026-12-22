@@ -249,6 +249,8 @@ const EMITTED = {
     219: 'b6af2a5ceb76e086',
     // An access whose frame entry has CHECK or SEAM leaves by inline tests, no call.
     221: '882e70e845f7f00b',
+    // An access over a frame's end leaves only where the frame has a seam.
+    223: '992b7e63261922b1',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

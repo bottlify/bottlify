@@ -283,8 +283,68 @@ function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap, at = 
         /** @type {number} */ (label), 10, view, layout);
 }
 
+/**
+ * Every kind of access, `before` bytes of it in one frame and the rest in the next. A run at
+ * once takes each frame's own entry (`takeFrames`), so a seam does not stop one of bytes.
+ * @type {{ name: string, before: number, code: number[], stack?: 'push' | 'pop',
+ *     bulk?: boolean }[]}
+ */
+const OVER_THE_END = [
+    { name: 'a word read', before: 1, code: [0x0f, 0xb7, 0x01] },
+    { name: 'a dword read', before: 2, code: [0x8b, 0x01] },
+    { name: 'a dword write', before: 2, code: [0x89, 0x01] },
+    { name: 'a read and write', before: 2, code: [0x01, 0x01] },
+    { name: 'an x87 load', before: 4, code: [0xdd, 0x01] },
+    { name: 'an x87 store', before: 4, code: [0xd9, 0xe8, 0xdd, 0x19] },
+    { name: 'an x87 extended store', before: 4, code: [0xd9, 0xe8, 0xdb, 0x39] },
+    { name: 'a vector read', before: 8, code: [0xf3, 0x0f, 0x6f, 0x01] },
+    { name: 'a vector write', before: 8, code: [0xf3, 0x0f, 0x7f, 0x01] },
+    { name: 'a rep movsb of 6', before: 2, code: [0xb9, 6, 0, 0, 0, 0xf3, 0xa4], bulk: true },
+    { name: 'a rep movsb of 100', before: 50, code: [0xb9, 100, 0, 0, 0, 0xf3, 0xa4], bulk: true },
+    { name: 'a rep stosd of 6', before: 6, code: [0xb9, 6, 0, 0, 0, 0xf3, 0xab] },
+    { name: 'a push', before: 2, code: [0x50], stack: 'push' },
+    { name: 'a pop', before: 2, code: [0x58], stack: 'pop' },
+    { name: 'a call', before: 2, code: [0xe8, 0, 0, 0, 0], stack: 'push' },
+];
+
 for (const bits of /** @type {const} */ ([32, 64]))
 {
+    test(`an access over a frame's end is held at a seam alone, never for a closed page (${bits})`,
+        ()=>{
+            const word = bits === 64 ? 8 : 4;
+            for (const { name, code, before, stack, bulk } of OVER_THE_END)
+            {
+                for (const entry of [FRAME_CHECK | FRAME_CLOSED, FRAME_SEAM,
+                    FRAME_CHECK | FRAME_CLOSED | FRAME_SEAM])
+                {
+                    const layout = ownLayout({ ramSize: 1 << 20, bits });
+                    const memory = new WebAssembly.Memory({ initial: pagesFor(layout,
+                        tablesSize(layout)) });
+                    const bytes = new Uint8Array(memory.buffer);
+                    const view = new DataView(memory.buffer);
+                    const pc = 0x10000;
+                    const at = 0x40000 - before;
+                    // mov ecx, at; mov esi, 20000h; mov edi, at; the access; hlt
+                    const setup = [0xb9, ...le(at), 0xbe, ...le(0x20000), 0xbf, ...le(at)];
+                    bytes.set([...setup, ...code, 0xf4], layout.ramBase + pc);
+                    view.setUint32(layout.eip, pc, true);
+                    view.setUint32(layout.regs + 4 * word, stack === 'push' ? at + word : at, true);
+                    view.setUint16(layout.x87Control, 0x37f, true);
+                    view.setUint8(layout.x87Empty, 0xff);
+                    // A page closed elsewhere in the frame, and the frame after it as the
+                    // entry says: next to it, or anywhere past a seam.
+                    view.setUint32(mmuAt(layout) + 3 * 4, entry, true);
+                    bytes[pageFlagsAt(layout) + 0x30] = entry & FRAME_CHECK
+                        ? PageFlag.INACCESSIBLE : 0;
+                    const which = `${name}, entry ${entry}`;
+                    // A stack here is no thread's own, whose run has one delta and no seam.
+                    const exit = translatedRead(memory, layout, bits, pc, stack ? 1 : 0)();
+                    const held = (entry & FRAME_SEAM) !== 0 && bulk !== true;
+                    assert.equal(exit, held ? Exit.UNTRANSLATED | HELD << 8 : Exit.HALT, which);
+                }
+            }
+        });
+
     test(`a read held at its frame's end hands over the flags the code after it reads (${bits})`,
         ()=>{
             for (const [left, below] of [[1, 1], [3, 0]])
