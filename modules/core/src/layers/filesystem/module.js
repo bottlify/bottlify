@@ -1325,8 +1325,14 @@ export function createFilesystemModule(){
                 readInto: (handle, length, put)=>live()
                     ? state.files.readInto(handle, length, put)
                     : 0,
-                /** @param {any} handle @param {Uint8Array} bytes @returns {number} */
-                write: (handle, bytes)=>live() ? state.files.write(handle, bytes) : 0,
+                /**
+                 * @param {any} handle @param {Uint8Array} bytes
+                 * @param {boolean} [urgent]  room is made of the programs' own frames where
+                 *     need be: only by a caller that borrows no guest memory
+                 * @returns {number}
+                 */
+                write: (handle, bytes, urgent)=>
+                    live() ? state.files.write(handle, bytes, urgent) : 0,
                 /** @param {any} handle @param {number} offset @param {string} [from] */
                 seek: (handle, offset, from)=>{
                     if (live())

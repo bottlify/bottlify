@@ -361,6 +361,41 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
             assert.match(touched.losses.join(), /block 0 not read again for a page mapped from it/);
         });
 
+    // Whoever writes is given the room of a view's clean frames: a copy of a file, whose bytes
+    // are the cache's, and the page, writing beside the program between two of its turns.
+    test(`CopyFile and a write of the page's own are given the room of a view's clean frames`
+        + ` (${bits}-bit)`, { timeout: 60000 }, async t=>{
+        const copied = patterned(40 * MIB);
+        const source = await countedBundle({ 'data.bin': patterned(64 * MIB),
+            'other.bin': copied });
+        t.after(()=>source.cleanup());
+        const run = (/** @type {Step[]} */ steps)=>createApp({ ...machine(bits),
+            memorySize: 128 * MIB, bundle: source.bundle, executable: programOf(bits, [
+                open('f', 'data.bin'), section('s', 'f'), map('v', 's'),
+                { sweep: 'v', at: 0, stride: 0x10000, count: 1024 }, ...steps]) });
+        const copying = await run([{ call: 'CopyFileA', into: 'ok',
+            with: [{ text: 'C:\\other.bin' }, { text: 'C:\\out.bin' }, 0] }, { note: 'ok' }]);
+        t.after(()=>copying.dispose());
+        assert.equal(await copying.run({ timeoutMs: 50000 }), 0);
+        assert.deepEqual(wordsOf(await copying.files.read(JOURNAL)),
+            [sweptOf(0, 0x10000, 1024), 1]);
+        const out = await copying.files.read('C:\\out.bin');
+        assert.ok(out && Buffer.compare(out, copied) === 0, 'the copy, byte for byte');
+
+        const beside = await run([{ call: 'CreateDirectoryA', with: [{ text: 'C:\\here' }, 0] },
+            { call: 'Sleep', with: [5000] }]);
+        t.after(()=>beside.dispose());
+        const running = beside.run({ timeoutMs: 40000 });
+        while (!beside.files.list('C:\\').some((/** @type {any} */ entry)=>entry.name === 'here'))
+        {
+            await new Promise(resolve=>setTimeout(resolve, 20));
+        }
+        await beside.files.write('C:\\page.bin', copied);
+        const page = await beside.files.read('C:\\page.bin');
+        assert.ok(page && Buffer.compare(page, copied) === 0, 'the page\'s, byte for byte');
+        assert.equal(await running, 0);
+    });
+
     // The page file is short of a run of pages while the view's clean frames could go. 80 MiB
     // at 32 bits is the case where room made in the middle of the write - the shortcut -
     // answered success with two frames of another's bytes in the file.

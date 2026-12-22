@@ -43,7 +43,8 @@ const hereAlready = {
     whenHere(action){
         return action({ readInto: this.readInto.bind(this),
             write: (/** @type {any} */ node, /** @type {number} */ offset,
-                /** @type {Uint8Array} */ data)=>writeAt(this, node, offset, data) });
+                /** @type {Uint8Array} */ data)=>writeAt(this, node, offset, data),
+            makeRoom: ()=>false, sayFull: ()=>{} });
     },
 };
 

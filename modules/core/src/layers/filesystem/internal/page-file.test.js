@@ -362,7 +362,13 @@ test('once the cache has no room to hold a piece, a write is a full disk: refuse
     assert.equal(store.stat('big.bin')?.size, size, 'the size as it was');
     const saidFull = ()=>said.filter(error=>/** @type {any} */ (error).code === 'DISK_FULL').length;
     assert.equal(saidFull(), 0, 'not said while room may still be made');
-    assert.deepEqual([pageFile.makeRoom(), pageFile.makeRoom()], [false, false], 'none can be');
+    assert.equal(pageFile.makeRoom(), false, 'none can be');
+    // A write that may take the programs' frames, with none to take: refused for good, and said.
+    for (let ask = 0; ask < 2; ask++)
+    {
+        assert.throws(()=>store.write('big.bin', 0, new Uint8Array(3 * PIECE_SIZE), true),
+            { code: 'DISK_FULL' });
+    }
     assert.equal(saidFull(), 1, 'a full disk said once');
     assert.ok(keeper.under('pages/').bytes <= 4 * PIECE_SIZE, 'nothing held past the budget');
     // The file goes: its bodies and held memory with it, and the next file's

@@ -76,7 +76,8 @@ import { grainsOf } from '@bottlify/cellar';
  * been created first, so a store never has to invent one.
  *
  * @typedef {Object} WritableStoreMethods
- * @property {(path: string, offset: number, bytes: Uint8Array) => void} write
+ * @property {(path: string, offset: number, bytes: Uint8Array, urgent?: boolean)
+ *     => void} write
  * @property {(path: string, size: number) => void} truncate
  * @property {(path: string) => void} remove
  * @property {(path: string) => void} mkdir
@@ -96,6 +97,7 @@ import { grainsOf } from '@bottlify/cellar';
  *           Makes a file of contents another store handed out.
  * @property {() => boolean} [makeRoom]  Room made after a write refused as a full
  *           disk (`createPageFile`), by a caller that borrows no guest memory.
+ * @property {() => void} [sayFull]  Such a write refused for good, said once.
  * @property {() => number} [heldBytes]  What the store holds of the tab's
  *           memory: the bytes of every piece it keeps, lent ones included.
  */

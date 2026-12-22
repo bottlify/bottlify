@@ -117,6 +117,8 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     let refused = null;
     /** The bytes the last write refused for a full disk had no room for. */
     let wanted = PIECE_SIZE;
+    /** Whether the write under way may take the programs' frames for its pieces. */
+    let urgent = false;
     /** The first write refused for a full disk, said once. @type {Error | null} */
     let full = null;
     /** The first piece the cache could not bring back to be read, said once. @type {Error | null} */
@@ -200,6 +202,32 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     };
 
     /**
+     * Memory of the cache's, zeroes, held for a piece; null where it has none.
+     *
+     * @param {number} length @param {typeof URGENT} [how]
+     */
+    const takeHeld = (length, how)=>{
+        try
+        {
+            const got = space.hold(`w${nextHold++}`, length, how);
+            if (got)
+            {
+                counts.holds++;
+                // The cache's shared memory: eight bytes a store.
+                zero(got.bytes, 0, got.bytes.length);
+            }
+            return got;
+        }
+        catch (e){
+            if (!(e instanceof NoRoom))
+            {
+                throw e;
+            }
+            return null;
+        }
+    };
+
+    /**
      * `length` bytes of zeroes held in the cache: room made by putting the
      * pieces being written, which a body may take to the disk and a hold may
      * not; a full disk (`DISK_FULL`) where none is left, which `makeRoom` may still make.
@@ -210,18 +238,24 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     const holdBytes = length=>{
         for (;;)
         {
-            const got = space.hold(`w${nextHold++}`, length);
+            const got = takeHeld(length);
             if (got)
             {
-                counts.holds++;
-                // The cache's shared memory: eight bytes a store.
-                zero(got.bytes, 0, got.bytes.length);
                 return got;
             }
             if (!putOldest())
             {
                 break;
             }
+        }
+        if (urgent)
+        {
+            const got = takeHeld(length, URGENT);
+            if (got)
+            {
+                return got;
+            }
+            sayFull();
         }
         counts.diskFull++;
         wanted = length;
@@ -231,38 +265,28 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
 
     /**
      * Room for the piece a write was refused as a full disk for, and for one more where there
-     * is any (a guest frame reaches into two at most): asked of the programs' frames
-     * (`URGENT`), so by a caller that borrows none and is in no section of a space - one it
-     * borrows would be given away under it. False where nothing can go, said once as a loss.
+     * is any (a guest frame reaches into two at most), for a caller that borrows the bytes it
+     * writes and has let go of them: a frame borrowed would be given away under it. Any other
+     * writes with `urgent`. False where nothing can go. `wanted` may be another write's by
+     * then: too little asked for is a refusal again, never a wrong byte.
      */
     const makeRoom = ()=>{
-        /** @type {{ release: () => void }[]} */
-        const held = [];
-        try
-        {
-            for (let piece = 0; piece < 2; piece++)
-            {
-                const one = space.hold(`w${nextHold++}`, wanted, URGENT);
-                one && held.push(one);
-            }
-        }
-        catch (e){
-            if (!(e instanceof NoRoom))
-            {
-                throw e;
-            }
-        }
-        for (const one of held)
+        const room = [0, 1].flatMap(()=>takeHeld(wanted, URGENT) ?? []);
+        for (const one of room)
         {
             one.release();
         }
-        if (held.length === 0 && !full)
+        return room.length > 0;
+    };
+
+    /** A write refused for good, said once as a loss: the disk is full. */
+    const sayFull = ()=>{
+        if (!full)
         {
             full = fsError(ErrorCode.DISK_FULL,
                 'the run\'s cache has no room for what the program writes, nor its frames any');
             onFailure?.(full, 'loss');
         }
-        return held.length > 0;
     };
 
     /**
@@ -594,6 +618,24 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         },
 
         makeRoom,
+        sayFull,
+
+        /**
+         * `work` with its pieces held of the programs' frames where need be.
+         *
+         * @param {() => void} work
+         */
+        urgently(work){
+            urgent = true;
+            try
+            {
+                work();
+            }
+            finally
+            {
+                urgent = false;
+            }
+        },
 
         /** Bytes of pieces being written, held in the cache. */
         workingBytes: ()=>workingTotal,
@@ -826,8 +868,16 @@ export function createPageFileStore(pageFile){
         return contents;
     };
 
+    /**
+     * @param {string} path @param {number} offset @param {Uint8Array} bytes
+     * @param {boolean} [urgent]  the room it needs is asked of the programs' frames too, by a
+     *     caller that borrows none (`makeRoom`), and a refusal is said: it is for good
+     */
+    const write = (path, offset, bytes, urgent = false)=>(urgent
+        ? pageFile.urgently(()=>writeNow(path, offset, bytes)) : writeNow(path, offset, bytes));
+
     /** @param {string} path @param {number} offset @param {Uint8Array} bytes */
-    const write = (path, offset, bytes)=>{
+    const writeNow = (path, offset, bytes)=>{
         if (offset < 0)
         {
             throw fsError(ErrorCode.INVALID_PARAMETER, `Negative offset writing "${path}"`);
@@ -1050,6 +1100,7 @@ export function createPageFileStore(pageFile){
         },
 
         makeRoom: ()=>pageFile.makeRoom(),
+        sayFull: ()=>pageFile.sayFull(),
 
         /** The page file's pieces held in memory, every store on it together. */
         heldBytes: ()=>pageFile.workingBytes(),

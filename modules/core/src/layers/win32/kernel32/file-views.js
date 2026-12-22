@@ -245,8 +245,11 @@ export function createFileViews(){
                 }
                 const start = Math.max(first * PAGE, from);
                 const stop = Math.min((first + count) * PAGE, end);
-                if (!store(view, files, start, stop - start))
+                // Its frames let go of between the two: room is made of them.
+                if (!store(view, files, start, stop - start)
+                    && !(files.makeRoom(view.node) && store(view, files, start, stop - start)))
                 {
+                    files.sayFull(view.node);
                     return false;
                 }
                 for (let page = first; page < first + count; page++)

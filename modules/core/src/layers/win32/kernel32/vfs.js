@@ -29,7 +29,8 @@ import { foldName } from '../../../system/text.js';
  *
  * @typedef {{ readInto: (node: any, offset: number, length: number,
  *         put: (bytes: Uint8Array, at: number) => void) => number,
- *     write: (node: any, offset: number, bytes: Uint8Array) => number }} FilesHere
+ *     write: (node: any, offset: number, bytes: Uint8Array) => number,
+ *     makeRoom: (node: any) => boolean, sayFull: (node: any) => void }} FilesHere
  */
 
 /**
@@ -584,13 +585,20 @@ export async function withHeldFile(files, memory, path, use){
     }
 }
 
+/** Whether bytes lie in the run's shared memory, where they may be lent. @param {Uint8Array} bytes */
+const inRun = bytes=>typeof SharedArrayBuffer !== 'undefined'
+    && bytes.buffer instanceof SharedArrayBuffer;
+
 /**
  * @param {any} fs  The filesystem layer's API.
  * @param {((blocks: any[]) => Promise<void>) | null} fetchBlocks
  *        Brings absent bundle blocks in. Absent itself when nothing is mounted
  *        from a bundle, in which case a miss is a fault rather than a wait.
+ * @param {<T>(work: () => T) => T} [outside]
+ *        Work done where the program's frames it puts out are free at once, no guest
+ *        memory borrowed (the memory layer's `outsideFrames`).
  */
-export function createVolume(fs, fetchBlocks){
+export function createVolume(fs, fetchBlocks, outside = work=>work()){
     const { ErrorCode, Disposition, SeekFrom } = fs;
 
     /**
@@ -1292,10 +1300,42 @@ export function createVolume(fs, fetchBlocks){
             return readIntoInPieces(node, offset, length, put);
         },
 
-        /** @param {any} node @param {number} offset @param {Uint8Array} bytes */
-        write(node, offset, bytes){
+        /**
+         * `bytes` written at `offset`. Refused as a full disk, it is asked again with room made
+         * of the program's frames, unless they lie in the run's memory: they may be a frame
+         * lent for the write, given away under it then. With `lent` its caller lets go of
+         * them, makes the room and says a refusal for good.
+         *
+         * @param {any} node @param {number} offset @param {Uint8Array} bytes
+         * @param {boolean} [lent]
+         * @returns {number}
+         */
+        write(node, offset, bytes, lent = false){
+            try
+            {
+                return this.writeOnce(node, offset, bytes);
+            }
+            catch (e){
+                if (lent || !diskFull(e))
+                {
+                    throw e;
+                }
+                if (inRun(bytes))
+                {
+                    this.sayFull(node);
+                    throw e;
+                }
+                return outside(()=>this.writeOnce(node, offset, bytes, true));
+            }
+        },
+
+        /**
+         * @param {any} node @param {number} offset @param {Uint8Array} bytes
+         * @param {boolean} [urgent]  as the filesystem's `write`
+         */
+        writeOnce(node, offset, bytes, urgent = false){
             fs.seek(node, offset, SeekFrom.BEGIN);
-            const written = fs.write(node, bytes);
+            const written = fs.write(node, bytes, urgent);
             viewsOf(node)?.wrote(node, offset, offset + written);
             const path = watches.size > 0 ? openedAt.get(node) : undefined;
             if (path !== undefined && bytes.length > 0)
@@ -1310,7 +1350,10 @@ export function createVolume(fs, fetchBlocks){
          *
          * @param {any} node
          */
-        makeRoom: node=>node.tree?.makeRoom?.() === true,
+        makeRoom: node=>outside(()=>node.tree?.makeRoom?.() === true),
+
+        /** A write to `node` refused for good as a full disk, said. @param {any} node */
+        sayFull: node=>node.tree?.sayFull?.(),
 
         /**
          * `action` over the volume as it is here, asked again once the blocks it missed
@@ -1321,9 +1364,11 @@ export function createVolume(fs, fetchBlocks){
          * @returns {T | Promise<T>}
          */
         whenHere(action){
-            const files = { readInto: here.readInto,
+            const files = { readInto: here.readInto, makeRoom: this.makeRoom,
+                sayFull: this.sayFull,
                 write: (/** @type {any} */ node, /** @type {number} */ offset,
-                    /** @type {Uint8Array} */ bytes)=>writeAt(this, node, offset, bytes) };
+                    /** @type {Uint8Array} */ bytes)=>writeAt({ write: (n, at, part)=>
+                    this.write(n, at, part, true) }, node, offset, bytes) };
             try
             {
                 return action(files);
@@ -1357,12 +1402,13 @@ export function createVolume(fs, fetchBlocks){
          * answers.
          *
          * @param {any} node @param {number} offset @param {Uint8Array} bytes
+         * @param {boolean} [lent]  as `write`'s
          * @returns {number | Promise<number>}
          */
-        writeOrFetch(node, offset, bytes){
+        writeOrFetch(node, offset, bytes, lent = false){
             try
             {
-                return this.write(node, offset, bytes);
+                return this.write(node, offset, bytes, lent);
             }
             catch (e){
                 const miss = /** @type {any} */ (e);
