@@ -6,7 +6,8 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { agreed, judge, settled, shrink } from './check-garbage.mjs';
+import { agreed, anew, judge, medianOf, nodesOwn, seesWhatItMade, settled, shrink }
+    from './check-garbage.mjs';
 
 const RUN = 'runHere modules/core/src/threads.js';
 /** A thread's measure. @param {Record<string, number>} sites @param {number} [numbers] */
@@ -42,8 +43,6 @@ test('a listed site that makes nothing now fails until it is taken off the list'
         [`engine: ${RUN} is listed with 64 bytes a step and makes none: take it off (--write)`]);
     // Too little for the run to have seen it for certain.
     assert.deepEqual(judge({ engine: { ...thread({}), grain: 8 } }, listed), []);
-    // Seen in one window of three, its median none, it is gone too.
-    assert.equal(judge({ engine: thread({ [RUN]: 0 }) }, listed).length, 1);
     // Seen now and then is neither: not steady enough to accuse, nor gone.
     const seen = thread({ [RUN]: 1 });
     /** @type {any} */ (seen.sites.get(RUN)).steady = false;
@@ -53,9 +52,13 @@ test('a listed site that makes nothing now fails until it is taken off the list'
 
 test('boxed numbers are held by thread', ()=>{
     const listed = { engine: { sites: {}, numbers: 40 } };
-    assert.deepEqual(judge({ engine: thread({}, 50) }, listed), []);
+    assert.deepEqual(judge({ engine: thread({}, 140) }, listed), [], 'within the floor');
     assert.deepEqual(judge({ engine: thread({}, 200) }, listed),
         ['engine: 200 bytes of boxed numbers a step, 40 listed']);
+    // A graphics worker's 939 a frame had become 2020, under a site's four times.
+    const frame = { graphics: { sites: {}, numbers: 939 } };
+    assert.deepEqual(judge({ graphics: thread({}, 1200) }, frame), []);
+    assert.equal(judge({ graphics: thread({}, 2020) }, frame).length, 1);
 });
 
 test('a thread that was listed and not measured, or opened unlisted, fails', ()=>{
@@ -83,6 +86,26 @@ test('the list only shrinks when it is written', ()=>{
         'a little less is how runs vary, not a site cut');
 });
 
+test('the list is written by the median of several runs, not by one low reading', ()=>{
+    const listed = { engine: { sites: { [RUN]: 64, 'gone a.js': 80 }, numbers: 40 } };
+    const runs = [60, 3, 70].map(bytes=>({ engine: thread({ [RUN]: bytes }, bytes) }));
+    assert.deepEqual(shrink(runs[1], listed).engine.sites, { [RUN]: 3 }, 'one run would');
+    const middle = medianOf(runs);
+    assert.deepEqual([middle.engine.sites.get(RUN)?.bytes, middle.engine.numbers], [60, 60]);
+    assert.deepEqual(shrink(middle, listed).engine.sites, { [RUN]: 64 });
+    // One run in three had it: its median is none, and it is not gone.
+    const once = medianOf([...runs, { engine: thread({ 'gone a.js': 50 }) },
+        { engine: thread({}) }]);
+    assert.equal(shrink(once, listed).engine.sites['gone a.js'], 80);
+});
+
+test('a list made anew has what most of the runs have, at its median', ()=>{
+    const runs = [40, 60, 0, 50, 55].map((bytes, at)=>({ engine: thread({ [RUN]: bytes,
+        ...at < 3 ? { 'seldom b.js': 9 } : {} }, 10 + at) }));
+    assert.deepEqual(anew(runs), { engine: { sites: { [RUN]: 55 }, numbers: 12 } });
+    assert.deepEqual(judge(medianOf(runs), anew(runs)), []);
+});
+
 test('a step\'s garbage is in every window, a lump in one', ()=>{
     const window = (/** @type {Record<string, [number, number]>} */ sites)=>({ steps: 100,
         sites: Object.entries(sites).map(([site, [bytes, samples]])=>
@@ -92,4 +115,30 @@ test('a step\'s garbage is in every window, a lump in one', ()=>{
     assert.deepEqual(found.get('step'), { bytes: 10, line: 7, steady: true });
     assert.equal(found.get('lump')?.steady, false);
     assert.equal(found.get('late')?.steady, false);
+});
+
+test('only a death in node\'s own timers is run again', ()=>{
+    const head = "TypeError: Cannot read properties of undefined (reading 'expiry')\n";
+    const own = '    at compareTimersLists (node:internal/timers:508:35)\n';
+    assert.equal(nodesOwn({ stderr: head + own }), true);
+    assert.equal(nodesOwn({ stderr: `${head + own}    at tick (file:///core/src/a.js:1:2)\n` }),
+        false);
+    assert.equal(nodesOwn({ stderr: `TypeError: x is not a function\n${own}` }), false);
+    assert.equal(nodesOwn({}), false);
+});
+
+test('a window that does not find what was made in it on purpose measured nothing', ()=>{
+    assert.equal(seesWhatItMade(56_000, 1000), true);
+    assert.equal(seesWhatItMade(40_000, 1000), true, 'sampled, it is near');
+    assert.equal(seesWhatItMade(1300, 1000), false, 'its maker was inlined into its caller');
+    assert.equal(seesWhatItMade(0, 0), false, 'nothing was made');
+});
+
+test('a listed site is gone only where no window of either run has it', ()=>{
+    // A frame's GPU times are asked for now and then: a median window of none is not gone.
+    const listed = { engine: { sites: { [RUN]: 80 }, numbers: 0 } };
+    const [none, some] = [{ engine: thread({}) }, { engine: thread({ [RUN]: 0 }) }];
+    assert.deepEqual(judge(some, listed), []);
+    assert.deepEqual(judge(agreed(none, some), listed), []);
+    assert.equal(judge(agreed(none, none), listed).length, 1);
 });

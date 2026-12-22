@@ -1284,22 +1284,14 @@ test('ntdll\'s handle calls are the ones kernel32 answers from: NtClose, NtDupli
     await win32Module.dispose();
 });
 
-test('Sleep(0) walks only as far as a ready peer of sufficient priority', async()=>{
-    const self = { state: 'ready', priority: 1 };
-    const peer = { state: 'ready', priority: 1, awaitingHost: true };
+test('Sleep(0) sits aside only where a thread is ready', async()=>{
+    const self = { state: 'running', priority: 1 };
+    let ready = 0;
     let blocks = 0;
     const { libraries } = await build({
         kernel: {
             currentThread: ()=>self,
-            /** @param {string} mode */
-            *threads(mode){
-                assert.equal(mode, 'walk');
-                yield self;
-                yield { state: 'blocked', priority: 2 };
-                yield { state: 'ready', priority: 0 };
-                yield peer;
-                assert.ok(peer.awaitingHost, 'a suitable peer ends the walk');
-            },
+            readyNow: ()=>ready,
             block: ()=>blocks++,
         },
     });
@@ -1308,7 +1300,7 @@ test('Sleep(0) walks only as far as a ready peer of sufficient priority', async(
         const sleep = libraries['KERNEL32.dll'].Sleep.handler;
         sleep([0]);
         assert.equal(blocks, 0);
-        peer.awaitingHost = false;
+        ready = 1;
         sleep([0]);
         assert.equal(blocks, 1);
     }

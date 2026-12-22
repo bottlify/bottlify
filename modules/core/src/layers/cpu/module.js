@@ -25,7 +25,8 @@ import {
 } from './internal/context.js';
 import { floatImages, restoreFloatImages } from './internal/fpu-image.js';
 import {
-    BUCKET_CAP, SAMPLE_COLUMNS, createSampleTable, creditSample, takeDue, topSamples,
+    BUCKET_CAP, SAMPLE_COLUMNS, SAMPLE_COUNTING, createSampleTable, creditSample, takeDue,
+    topSamples,
 } from './internal/samples.js';
 import { fileNameOf } from './internal/translation-store.js';
 
@@ -650,7 +651,7 @@ export function createCpuModule(){
             // Where the guest ran, by bucket, as the sampler credits it:
             // the keeper ranks them, so a live view costs this thread nothing.
             state.samples = createSampleTable(log.metrics.table('cpu', 'samples',
-                { rows: BUCKET_CAP, columns: SAMPLE_COLUMNS }));
+                { rows: BUCKET_CAP, columns: SAMPLE_COLUMNS, counting: SAMPLE_COUNTING }));
             log.metrics.onFrame(()=>{
                 if (!state.host)
                 {

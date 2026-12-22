@@ -759,9 +759,10 @@ function serveChannel(server, answer){
         now(){
             try
             {
-                if (!server.closed())
+                // Asked at every turn, and seldom with anything to serve.
+                if (!server.closed() && server.waiting() > 0)
                 {
-                    server.serve(handle, { timeoutMs: 0 });
+                    server.serve(handle);
                 }
             }
             catch (e){

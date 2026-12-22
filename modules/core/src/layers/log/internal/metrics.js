@@ -172,9 +172,11 @@ export function createMetrics(run, refused = ()=>{}){
          * as it runs.
          *
          * @param {string} layer @param {string[]} names
+         * @param {string[]} [counting]  those that only grow, added to and never set: a set
+         *     goes by a BigInt, an object each
          */
-        counters(layer, names){
-            const made = table(layer, 'counters', { rows: 1, columns: names });
+        counters(layer, names, counting = []){
+            const made = table(layer, 'counters', { rows: 1, columns: names, counting });
             made.use(1);
             return made;
         },

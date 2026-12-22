@@ -1016,18 +1016,24 @@ export function createShadow(deps){
         }
     };
 
+    /**
+     * What the device answers its scissor rectangle in, kept: it is asked every frame.
+     * @type {{ rect?: { left: number, top: number, right: number, bottom: number } }}
+     */
+    const scissor = { rect: undefined };
     /** Direct3D 9's scissor rectangle, as GetScissorRect answers it. */
     const mirrorScissor = ()=>{
-        /** @type {{ rect?: { left: number, top: number, right: number, bottom: number } }} */
-        const out = {};
-        if (typeof device.GetScissorRect !== 'function' || device.GetScissorRect(out) !== 0
-            || !out.rect)
+        scissor.rect = undefined;
+        if (typeof device.GetScissorRect !== 'function' || device.GetScissorRect(scissor) !== 0
+            || !scissor.rect)
         {
             return;
         }
-        const { left, top, right, bottom } = out.rect;
-        guest.set32s(address + SHADOW.SCISSOR, [left >>> 0, top >>> 0,
-            right >>> 0, bottom >>> 0]);
+        const { left, top, right, bottom } = scissor.rect;
+        guest.set32(address + SHADOW.SCISSOR, left >>> 0);
+        guest.set32(address + SHADOW.SCISSOR + 4, top >>> 0);
+        guest.set32(address + SHADOW.SCISSOR + 8, right >>> 0);
+        guest.set32(address + SHADOW.SCISSOR + 12, bottom >>> 0);
     };
 
     /** What GetCreationParameters answers in the guest, once: it never changes. */

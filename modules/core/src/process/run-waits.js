@@ -14,10 +14,40 @@
 /**
  * Microtasks a turn waits for a host call's answer before the next thread is
  * picked: a call that runs guest code chains a few promises before it builds
- * the frame. The limit is not measured yet: `hostTurns` counts the ticks taken and the
- * waits that ran out.
+ * the frame, 44 at most in the integration tests (`_CxxThrowException`). One that
+ * takes them all waits on another thread - a held Present, a file - and is given a
+ * short look from then on: 64 awaits a frame were most of the garbage of a Direct3D
+ * game's loop.
  */
-export const HOST_ANSWER_TICKS = 64;
+const HOST_ANSWER_TICKS = 64;
+
+/** And for the answer of a call last answered from outside: one served at once this time. */
+const SHORT_LOOK_TICKS = 4;
+
+/** Settled already: awaited, it lets the microtasks queued before it run. */
+const SETTLED = Promise.resolve();
+
+/**
+ * Lets the answer of the host call `thread` waits on arrive now, where it comes in microtasks,
+ * and tells the bridge whether it did.
+ *
+ * @param {{ awaitingHost?: boolean }} thread
+ * @param {{ hostCallOf: (thread: any) => string, answeredOutside: (call: string) => boolean,
+ *     noteAnswer: (call: string, fromOutside: boolean) => void }} bridge
+ * @returns {Promise<number>} the microtasks waited
+ */
+export async function answerSoon(thread, bridge){
+    const call = bridge.hostCallOf(thread);
+    const limit = bridge.answeredOutside(call) ? SHORT_LOOK_TICKS : HOST_ANSWER_TICKS;
+    let tick = 0;
+    while (tick < limit && thread.awaitingHost)
+    {
+        await SETTLED;
+        tick++;
+    }
+    bridge.noteAnswer(call, thread.awaitingHost === true);
+    return tick;
+}
 
 /**
  * The other executors answered while the run loop yields to the event loop,
