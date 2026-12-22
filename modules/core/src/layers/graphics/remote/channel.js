@@ -314,8 +314,70 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     /** Looks again whether `finish` waits any longer. @type {(() => void) | null} */
     let leaving = null;
     let presented = 0;
-    /** @type {{ count: number, release: () => void }[]} */
-    const held = [];
+    /**
+     * A present waiting for the played side, and the one after it: linked rather than listed,
+     * since a list emptied every frame is made again every frame.
+     *
+     * @typedef {{ count: number, name: string, said: string, since: number, result: any,
+     *     settle: (result: any) => void, next: Held | null }} Held
+     */
+    /** The first and the last waiting. @type {Held | null} */
+    let first = null;
+    /** @type {Held | null} */
+    let last = null;
+    /** Let go of, to be filled again. @type {Held | null} */
+    let passed = null;
+    /** What settles the promise made last. @type {(result: any) => void} */
+    let settling = ()=>{};
+    const settles = (/** @type {(result: any) => void} */ resolve)=>{
+        settling = resolve;
+    };
+    /**
+     * The promise made last settled with `result` once `count` presents are done.
+     *
+     * @param {number} count @param {string} name @param {any} result
+     */
+    const hold = (count, name, result)=>{
+        const one = passed ?? { count, name: '', said: '', since: 0, result, settle: settling,
+            next: null };
+        passed = one.next;
+        if (one.name !== name)
+        {
+            one.name = name;
+            one.said = `${name} (held)`;
+        }
+        one.count = count;
+        one.since = now();
+        one.result = result;
+        one.settle = settling;
+        one.next = null;
+        if (last)
+        {
+            last.next = one;
+        }
+        else
+        {
+            first = one;
+        }
+        last = one;
+    };
+    /** Those held for no more than `done` presents go on. @param {number} done */
+    const letPass = done=>{
+        while (first !== null && first.count <= done)
+        {
+            const one = first;
+            first = one.next;
+            if (first === null)
+            {
+                last = null;
+            }
+            waited(one.said, one.since);
+            one.settle(one.result);
+            one.result = undefined;
+            one.next = passed;
+            passed = one;
+        }
+    };
     /** What the played side's diagnostics said last. @type {any} */
     let diagnostics = null;
     /** Where the played side's time went, as it said last. @type {WorkerPhases | null} */
@@ -499,10 +561,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 frameTimes = message.times ?? frameTimes;
                 phases = message.phases ?? phases;
                 deviceFigures = message.figures ?? deviceFigures;
-                while (held.length > 0 && held[0].count <= presented)
-                {
-                    /** @type {{ release: () => void }} */ (held.shift()).release();
-                }
+                letPass(presented);
                 on.presented?.(presented);
                 break;
             case 'place':
@@ -562,10 +621,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             call.fail(error);
         }
         waiting.clear();
-        while (held.length > 0)
-        {
-            /** @type {{ release: () => void }} */ (held.shift()).release();
-        }
+        letPass(Infinity);
     };
     /** What the played side says back reads into values of their own: they outlive the record. */
     const replies = createReader({ ref: NO_REF, service: NO_REF, owned: true });
@@ -614,15 +670,6 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             fail: reject,
         }));
     };
-    /** Settles once `owed` presents are done. @param {number} owed @param {string} name */
-    const heldUntil = (owed, name)=>{
-        const since = now();
-        return new Promise(resolve=>held.push({ count: owed,
-            release: ()=>{
-                waited(`${name} (held)`, since);
-                resolve(0);
-            } }));
-    };
 
     return {
         writer,
@@ -630,9 +677,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
         /**
          * @param {number} wait @param {string} name
+         * @param {any} [result]  what a paced call answers once it is let on
          * @returns {any}
          */
-        called(wait, name){
+        called(wait, name, result){
             if (failure)
             {
                 throw new Error(`remote: the played device stopped: ${failure}`);
@@ -667,7 +715,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 {
                     return undefined;
                 }
-                return heldUntil(owed, name);
+                const passing = new Promise(settles);
+                hold(owed, name, result);
+                return passing;
             }
             // Lent bytes are claimed when the program locks them again, often
             // the next frame: the batch goes at once, so the played side has

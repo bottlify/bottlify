@@ -94,11 +94,12 @@ export function createProfiler(options){
     /** @param {any} entry  a frame's record, as `blankFrame` makes one but for its phases */
     const blank = entry=>{
         const { phases } = entry;
-        for (const name of Object.keys(entry))
+        // By `for in`: a list of the names each time was a frame's garbage.
+        for (const name in entry)
         {
             entry[name] = 0;
         }
-        for (const name of Object.keys(phases))
+        for (const name in phases)
         {
             phases[name] = NOT_RUN;
         }

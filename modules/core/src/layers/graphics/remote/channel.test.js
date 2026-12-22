@@ -606,10 +606,10 @@ test('losing the graphics worker rejects a pending call and releases paced frame
     sent.writer.u8(1);
     const pending = sent.called(WAIT.ANSWER, 'GetData');
     sent.writer.u8(2);
-    const paced = sent.called(WAIT.PACED, 'Present');
+    const paced = sent.called(WAIT.PACED, 'Present', 7);
     run.identities.gone(identity.id);
     await assert.rejects(pending, /played device stopped/);
-    assert.equal(await paced, 0);
+    assert.equal(await paced, 7);
     assert.equal(sent.closed(), true);
 });
 

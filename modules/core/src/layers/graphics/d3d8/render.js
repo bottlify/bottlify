@@ -3383,11 +3383,13 @@ const lockFlagsOf = (flags, LockFlags)=>{
 
 /** @param {any} surface @returns {import('../d3d9/resources.js').SurfaceDesc} */
 const describe = surface=>{
-    /** @type {{ desc?: any }} */
-    const out = {};
-    surface.GetDesc(out);
-    return out.desc;
+    surface.GetDesc(described);
+    const { desc } = described;
+    described.desc = undefined;
+    return desc;
 };
+/** What `describe` is answered in, one for all. @type {{ desc?: any }} */
+const described = { desc: undefined };
 
 /** One D3DRECT, clipped to another. @param {any} rect @param {any} bounds */
 const clip = (rect, bounds)=>({
@@ -3396,6 +3398,12 @@ const clip = (rect, bounds)=>({
     x2: Math.min(rect.x2, bounds.x2),
     y2: Math.min(rect.y2, bounds.y2),
 });
+
+/** What is left of each of some rects clipped to a bound. @param {readonly any[]} rects @param {any} bounds */
+const clippedTo = (rects, bounds)=>rects.map(rect=>clip(rect, bounds))
+    .filter(area=>area.x2 > area.x1 && area.y2 > area.y1);
+/** @type {any[]} */
+const NO_AREAS = [];
 
 /** Bytes to the next multiple of four, which every buffer offset here must be. */
 const alignUp = (/** @type {number} */ bytes)=>(bytes + 3) & ~3;
@@ -6985,26 +6993,30 @@ export function createRenderer(options){
     const sameExtras = (a, b)=>a === b || (a !== null && b !== null && a.length === b.length
         && a.every((surface, index)=>surface === b[index]));
 
+    /** The levels under a target's first are to be made again. @param {any} surface */
+    const drawsInto = surface=>{
+        const drawnInto = surface ? textures.get(surface) : undefined;
+        if (drawnInto && (surfaceLevels.get(surface) ?? 0) === 0)
+        {
+            markMips(drawnInto);
+        }
+    };
+
     /**
      * @param {RenderModel} model
-     * @param {{ clearColor?: any, clearDepth?: number, clearStencil?: number }} clearing
+     * @param {{ clearColor?: any, clearDepth?: number, clearStencil?: number } | null} clearing
      */
     const beginPass = (model, clearing)=>{
         const frame = ensureFrame();
         const target = surfaceFor(model.renderTarget);
-        for (const surface of [model.renderTarget, ...model.extraTargets ?? []])
-        {
-            const drawnInto = surface ? textures.get(surface) : undefined;
-            if (drawnInto && (surfaceLevels.get(surface) ?? 0) === 0)
-            {
-                markMips(drawnInto);
-            }
-        }
+        drawsInto(model.renderTarget);
+        model.extraTargets?.forEach(drawsInto);
         const depth = depthFor(model, target);
         const extra = extraSurfacesOf(model, target);
-        frame.commands.push({ kind: 'pass', target, depth, ...extra ? { extra } : {},
-            ...clearing,
-            ...(liveDump ? { targetId: textures.get(model.renderTarget)?.id ?? '' } : {}) });
+        frame.commands.push({ kind: 'pass', target, depth, extra,
+            clearColor: clearing?.clearColor, clearDepth: clearing?.clearDepth,
+            clearStencil: clearing?.clearStencil,
+            targetId: liveDump ? textures.get(model.renderTarget)?.id ?? '' : undefined });
         frame.pass = { target, depth, extra };
         frame.viewport = null;
         frame.scissor = '';
@@ -7018,7 +7030,7 @@ export function createRenderer(options){
         if (!frame.pass || frame.pass.target !== target || frame.pass.depth !== depth
             || !sameExtras(frame.pass.extra, extraSurfacesOf(model, target)))
         {
-            beginPass(model, {});
+            beginPass(model, null);
         }
         return frame;
     };
@@ -11660,8 +11672,8 @@ export function createRenderer(options){
                 x2: rect.x + rect.width,
                 y2: rect.y + rect.height,
             };
-            const areas = (rects.length > 0 ? rects.map(r=>clip(r, viewport)) : [viewport])
-                .filter(area=>area.x2 > area.x1 && area.y2 > area.y1);
+            const areas = rects.length > 0 ? clippedTo(rects, viewport)
+                : rect.width > 0 && rect.height > 0 ? [viewport] : NO_AREAS;
             if (areas.length === 0)
             {
                 return;
@@ -11714,10 +11726,9 @@ export function createRenderer(options){
                 // presented frame transparent. One with alpha, whichever format
                 // it is, keeps what the clear gives it.
                 const alpha = FORMAT_INFO[target.Format]?.alpha === true ? value.a : 1;
+                value.a = alpha;
                 beginPass(model, {
-                    clearColor: (flags & D3DCLEAR.TARGET) !== 0
-                        ? { ...value, a: alpha }
-                        : undefined,
+                    clearColor: (flags & D3DCLEAR.TARGET) !== 0 ? value : undefined,
                     clearDepth: (flags & D3DCLEAR.ZBUFFER) !== 0 ? z : undefined,
                     clearStencil: (flags & D3DCLEAR.STENCIL) !== 0 ? stencil : undefined,
                 });
@@ -12638,6 +12649,84 @@ export function createRenderer(options){
         }
     }
 
+    // What only a snapshot or a read back asks for is made in functions of its own: a closure in
+    // `replay` has every replay make a context for it.
+    /** The readers of the surfaces asked for, one or a list. @param {any} frame @param {any} asked */
+    function snapshotsOf(frame, asked){
+        if (!Array.isArray(asked))
+        {
+            return frame.snapshot(asked);
+        }
+        const readers = asked.map(one=>frame.snapshot(one));
+        return ()=>Promise.all(readers.map(reader=>reader()));
+    }
+    /** What the checked draws read, copied out. @param {any} frame @param {any[]} checks */
+    function checksOut(frame, checks){
+        return frame.copyOut(checks.flatMap(check=>[
+            {
+                buffer: check.vertices.gpu,
+                offset: check.vertices.offset + check.offset,
+                size: check.bytes.byteLength,
+            },
+            {
+                buffer: check.block.buffer,
+                offset: check.block.offset + (check.block.dynamicOffset ?? 0),
+                size: check.uniforms.byteLength,
+            },
+            ...(check.indices
+                ? [{
+                    buffer: check.indices.buffer.gpu,
+                    offset: check.indices.buffer.offset,
+                    size: check.indices.bytes.byteLength,
+                }]
+                : []),
+        ]));
+    }
+    /**
+     * Each check's words with what the GPU held.
+     *
+     * @param {any} recorded @param {any[]} checks @param {Uint8Array[]} held
+     */
+    async function writeChecks(recorded, checks, held){
+        let next = 0;
+        for (const check of checks)
+        {
+            recorded.dump[check.dump] += ` ${check.bound}`
+                + ` ${describeCheck(check, held[next++])}`
+                + ` ${describeBytes('ugpu', check.uniforms, held[next++])}`
+                + (check.indices
+                    ? ` ${describeBytes('igpu', check.indices.bytes, held[next++])}`
+                    : '')
+                + (check.before
+                    ? ` ${describeSnapshot(await check.before()).replace('after=', 'before=')}`
+                    : '')
+                + (check.snapshot ? ` ${describeSnapshot(await check.snapshot())}` : '')
+                + (check.sampledShot
+                    ? ` tex${describeSnapshot(await check.sampledShot())
+                        .replace('after=', '=')}`
+                    : '')
+                + (check.again
+                    ? ` again${describeSnapshot(await check.again()).replace('after=', '=')}`
+                    : '')
+                + (check.copy
+                    ? ` copy${describeSnapshot(await check.copy()).replace('after=', '=')}`
+                    : '')
+                + (check.host
+                    ? ` host${describeSnapshot(await check.host()).replace('after=', '=')}`
+                    : '')
+                + (check.quadShot
+                    ? ` quad${describeSnapshot(await check.quadShot()).replace('after=', '=')}`
+                    : '')
+                + (await Promise.all(
+                    ['hostidx', 'hostuni', 'newpipe', 'newview', 'newsampler', 'newshader',
+                        'mirrorsampler', 'clampsampler', 'smallview']
+                        .map(async name=>check[name]
+                            ? ` ${name}${describeSnapshot(await check[name]())
+                                .replace('after=', '=')}`
+                            : ''))).join('');
+        }
+    }
+
     /**
      * @param {any} recorded
      * @param {any} surface what to present, or null for a flush
@@ -12699,12 +12788,7 @@ export function createRenderer(options){
             }
             else if (snapshot)
             {
-                shot = Array.isArray(snapshot)
-                    ? (()=>{
-                        const readers = snapshot.map(one=>frame.snapshot(one));
-                        return ()=>Promise.all(readers.map(reader=>reader()));
-                    })()
-                    : frame.snapshot(snapshot);
+                shot = snapshotsOf(frame, snapshot);
             }
             if (again === null)
             {
@@ -12726,25 +12810,7 @@ export function createRenderer(options){
             }
             if (checks.length > 0)
             {
-                read = frame.copyOut(checks.flatMap(check=>[
-                    {
-                        buffer: check.vertices.gpu,
-                        offset: check.vertices.offset + check.offset,
-                        size: check.bytes.byteLength,
-                    },
-                    {
-                        buffer: check.block.buffer,
-                        offset: check.block.offset + (check.block.dynamicOffset ?? 0),
-                        size: check.uniforms.byteLength,
-                    },
-                    ...(check.indices
-                        ? [{
-                            buffer: check.indices.buffer.gpu,
-                            offset: check.indices.buffer.offset,
-                            size: check.indices.bytes.byteLength,
-                        }]
-                        : []),
-                ]));
+                read = checksOut(frame, checks);
             }
         }
         finally
@@ -12794,44 +12860,7 @@ export function createRenderer(options){
         const pixels = shot ? await shot() : undefined;
         if (read)
         {
-            const held = await read();
-            let next = 0;
-            for (const check of checks)
-            {
-                recorded.dump[check.dump] += ` ${check.bound}`
-                    + ` ${describeCheck(check, held[next++])}`
-                    + ` ${describeBytes('ugpu', check.uniforms, held[next++])}`
-                    + (check.indices
-                        ? ` ${describeBytes('igpu', check.indices.bytes, held[next++])}`
-                        : '')
-                    + (check.before
-                        ? ` ${describeSnapshot(await check.before()).replace('after=', 'before=')}`
-                        : '')
-                    + (check.snapshot ? ` ${describeSnapshot(await check.snapshot())}` : '')
-                    + (check.sampledShot
-                        ? ` tex${describeSnapshot(await check.sampledShot())
-                            .replace('after=', '=')}`
-                        : '')
-                    + (check.again
-                        ? ` again${describeSnapshot(await check.again()).replace('after=', '=')}`
-                        : '')
-                    + (check.copy
-                        ? ` copy${describeSnapshot(await check.copy()).replace('after=', '=')}`
-                        : '')
-                    + (check.host
-                        ? ` host${describeSnapshot(await check.host()).replace('after=', '=')}`
-                        : '')
-                    + (check.quadShot
-                        ? ` quad${describeSnapshot(await check.quadShot()).replace('after=', '=')}`
-                        : '')
-                    + (await Promise.all(
-                        ['hostidx', 'hostuni', 'newpipe', 'newview', 'newsampler', 'newshader',
-                            'mirrorsampler', 'clampsampler', 'smallview']
-                            .map(async name=>check[name]
-                                ? ` ${name}${describeSnapshot(await check[name]())
-                                    .replace('after=', '=')}`
-                                : ''))).join('');
-            }
+            await writeChecks(recorded, checks, await read());
         }
         return pixels;
     }
@@ -12910,6 +12939,103 @@ export function createRenderer(options){
     }
 
     /**
+     * A pass for the frame's draws, one its draws can count in when the
+     * frame counts.
+     *
+     * @param {any} frame @param {any} descriptor
+     */
+    function countingPass(frame, descriptor){
+        return frame.beginPass(frameOcclusion
+            ? { ...descriptor, occlusion: true }
+            : descriptor);
+    }
+
+    /**
+     * One surface's top-left corner into another's.
+     *
+     * @param {any} frame @param {any} from @param {any} into
+     * @param {any} size  the smaller of the two
+     */
+    function copyCorner(frame, from, into, size){
+        return frame.copyTexture(
+            { texture: from.texture, mipLevel: from.mipLevel ?? 0,
+                origin: { x: 0, y: 0, z: from.layer ?? 0 } },
+            { texture: into.texture, mipLevel: into.mipLevel ?? 0,
+                origin: { x: 0, y: 0, z: into.layer ?? 0 } },
+            { width: size.width, height: size.height, depthOrArrayLayers: 1 });
+    }
+
+    /**
+     * A colour target's stand-in of a depth surface's size.
+     *
+     * @param {any} target @param {any} depth
+     */
+    function standInOf(target, depth){
+        let sizes = colourStandIns.get(target);
+        if (!sizes)
+        {
+            sizes = new Map();
+            colourStandIns.set(target, sizes);
+        }
+        const key = `${depth.width}x${depth.height}`;
+        let standIn = sizes.get(key);
+        if (!standIn)
+        {
+            const made = backend.createSurface({
+                width: depth.width,
+                height: depth.height,
+                format: target.format,
+                label: 'colour-stand-in',
+                usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC
+                    | TextureUsage.COPY_DST,
+            });
+            sizes.set(key, made);
+            standIn = made;
+        }
+        return standIn;
+    }
+
+    /**
+     * The pass a command opens, drawing into a colour stand-in when its
+     * depth surface is larger than its target (`colourStandIns`).
+     *
+     * @param {any} command
+     */
+    function widened(command){
+        const { target, depth } = command;
+        if (!depth || (depth.width === target.width && depth.height === target.height))
+        {
+            return command;
+        }
+        // Direct3D 9's targets past the first are drawn through stand-ins
+        // of their own, given back as the first's is.
+        return { ...command, target: standInOf(target, depth), within: target,
+            ...command.extra ? {
+                extra: command.extra.map((/** @type {any} */ one)=>(one
+                    ? standInOf(one, depth) : null)),
+                extraWithin: command.extra,
+            } : {} };
+    }
+
+    /**
+     * A pass's colour targets: the first alone, or with Direct3D 9's
+     * targets past it (`extra`), every one cleared to the colour a clear
+     * gives.
+     *
+     * @param {any} command @param {any} clearColor  undefined for no clear
+     */
+    function colourTargetsOf(command, clearColor){
+        if (!command.extra)
+        {
+            return { target: command.target, clear: clearColor !== undefined,
+                clearValue: clearColor };
+        }
+        const targets = [command.target, ...command.extra];
+        return clearColor === undefined ? { targets }
+            : { targets, clearValues: targets.map(()=>clearColor) };
+    }
+
+    /**
      * @param {any} frame @param {any[]} pipelines
      * @param {any} recorded @param {any} surface
      * @param {number} [cut]  draws played before the rest are passed over; -1 all
@@ -12918,15 +13044,6 @@ export function createRenderer(options){
         const droppedShaders = skipShaders();
         /** Draws reached so far, against `cut`. */
         let drawsReached = 0;
-        /**
-         * A pass for the frame's draws, one its draws can count in when the
-         * frame counts.
-         *
-         * @param {any} descriptor
-         */
-        const countingPass = descriptor=>frame.beginPass(frameOcclusion
-            ? { ...descriptor, occlusion: true }
-            : descriptor);
         /** @type {any} */
         let pass = null;
         /** @type {any} */
@@ -12935,68 +13052,6 @@ export function createRenderer(options){
         let viewport = null;
         /** @type {any} */
         let scissor = null;
-        /**
-         * One surface's top-left corner into another's.
-         *
-         * @param {any} from @param {any} into @param {any} size  the smaller of the two
-         */
-        const copyCorner = (from, into, size)=>frame.copyTexture(
-            { texture: from.texture, mipLevel: from.mipLevel ?? 0,
-                origin: { x: 0, y: 0, z: from.layer ?? 0 } },
-            { texture: into.texture, mipLevel: into.mipLevel ?? 0,
-                origin: { x: 0, y: 0, z: into.layer ?? 0 } },
-            { width: size.width, height: size.height, depthOrArrayLayers: 1 });
-        /**
-         * The pass a command opens, drawing into a colour stand-in when its
-         * depth surface is larger than its target (`colourStandIns`).
-         *
-         * @param {any} command
-         */
-        /**
-         * A colour target's stand-in of a depth surface's size.
-         *
-         * @param {any} target @param {any} depth
-         */
-        const standInOf = (target, depth)=>{
-            let sizes = colourStandIns.get(target);
-            if (!sizes)
-            {
-                sizes = new Map();
-                colourStandIns.set(target, sizes);
-            }
-            const key = `${depth.width}x${depth.height}`;
-            let standIn = sizes.get(key);
-            if (!standIn)
-            {
-                const made = backend.createSurface({
-                    width: depth.width,
-                    height: depth.height,
-                    format: target.format,
-                    label: 'colour-stand-in',
-                    usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC
-                        | TextureUsage.COPY_DST,
-                });
-                sizes.set(key, made);
-                standIn = made;
-            }
-            return standIn;
-        };
-        /** @param {any} command */
-        const widened = command=>{
-            const { target, depth } = command;
-            if (!depth || (depth.width === target.width && depth.height === target.height))
-            {
-                return command;
-            }
-            // Direct3D 9's targets past the first are drawn through stand-ins
-            // of their own, given back as the first's is.
-            return { ...command, target: standInOf(target, depth), within: target,
-                ...command.extra ? {
-                    extra: command.extra.map((/** @type {any} */ one)=>(one
-                        ? standInOf(one, depth) : null)),
-                    extraWithin: command.extra,
-                } : {} };
-        };
         /**
          * Every target of a stand-in pass into its stand-in (`toStandIn`), or
          * back out of it.
@@ -13011,26 +13066,9 @@ export function createRenderer(options){
             {
                 if (standIn && real)
                 {
-                    copyCorner(toStandIn ? real : standIn, toStandIn ? standIn : real, real);
+                    copyCorner(frame, toStandIn ? real : standIn, toStandIn ? standIn : real, real);
                 }
             }
-        };
-        /**
-         * A pass's colour targets: the first alone, or with Direct3D 9's
-         * targets past it (`extra`), every one cleared to the colour a clear
-         * gives.
-         *
-         * @param {any} command @param {any} clearColor  undefined for no clear
-         */
-        const colourTargetsOf = (command, clearColor)=>{
-            if (!command.extra)
-            {
-                return { target: command.target, clear: clearColor !== undefined,
-                    clearValue: clearColor };
-            }
-            const targets = [command.target, ...command.extra];
-            return clearColor === undefined ? { targets }
-                : { targets, clearValues: targets.map(()=>clearColor) };
         };
         // A pass drawing into a stand-in gives the target its pixels back as
         // it closes: before anything else reads or writes the target.
@@ -13053,7 +13091,7 @@ export function createRenderer(options){
             {
                 copyStandIns(true);
             }
-            pass = countingPass({
+            pass = countingPass(frame, {
                 ...colourTargetsOf(opened, undefined),
                 depthStencilAttachment: opened.depth
                     ? depthAttachment({ depth: opened.depth })
@@ -13102,7 +13140,7 @@ export function createRenderer(options){
                 {
                     copyStandIns(true);
                 }
-                pass = countingPass({
+                pass = countingPass(frame, {
                     ...colourTargetsOf(opened, command.clearColor),
                     depthStencilAttachment: command.depth
                         ? depthAttachment(command)
@@ -13232,7 +13270,7 @@ export function createRenderer(options){
                 // What the target held before this draw: a draw that seems to
                 // paint what was already there painted nothing.
                 command.check.before = frame.snapshot(opened.target);
-                pass = countingPass({
+                pass = countingPass(frame, {
                     target: opened.target,
                     clear: false,
                     depthStencilAttachment: opened.depth
@@ -13541,7 +13579,7 @@ export function createRenderer(options){
                     pass.draw(6, 1, 0);
                     check.quadShot = frame.snapshot(scratch.target);
                 }
-                pass = countingPass({
+                pass = countingPass(frame, {
                     target: opened.target,
                     clear: false,
                     depthStencilAttachment: opened.depth
