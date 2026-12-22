@@ -5,17 +5,19 @@
  */
 
 /**
- * A program that never yields, its ring of calls full, while the graphics worker holds its
+ * A program turn after turn, its ring of calls full, while the graphics worker holds its
  * reading until a recording is sent (`remote/opengl.js` `spent`), which waits for a shader to
  * compile. The two are threads here, as in a run: with both on one the program's sleep for
- * room keeps the worker's promise from ever settling. This thread only watches.
+ * room keeps the worker's promise from ever settling. This thread watches, and has the shader
+ * compiled only once it has seen both: the reading held, the program asleep.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 
-const DRAWS = 60_000;
+/** The draws the program gives up at, its ring never full. */
+const MOST_DRAWS = 1_000_000;
 const DEADLINE_MS = 60_000;
 
 const PLAYED = `
@@ -29,12 +31,13 @@ Promise.all([at('./opengl.js'), at('./channel.js'), at('./lending.js'), at('./ri
     const { memory, lending, places, ramAt } = workerData;
     const run = openMemory(memory);
     const gpu = createFakeDevice({ quiet: true });
+    const compiled = new Promise(resolve=>parentPort.once('message', resolve));
     const { createShaderModule } = gpu.device;
     gpu.device.createShaderModule = descriptor=>{
         const module = createShaderModule(descriptor);
         const { getCompilationInfo } = module;
         module.getCompilationInfo = async()=>{
-            await new Promise(resolve=>setTimeout(resolve, workerData.compileMs));
+            await compiled;
             return getCompilationInfo();
         };
         return module;
@@ -50,12 +53,14 @@ Promise.all([at('./opengl.js'), at('./channel.js'), at('./lending.js'), at('./ri
     let held = 0;
     root.filled = ()=>{
         const sent = filled();
-        held += sent ? 1 : 0;
+        if (sent && ++held === 1)
+        {
+            parentPort.postMessage({ held });
+        }
         return sent;
     };
     createReceiver({ played, rings: ringsAt(memory, places), run });
-    const said = setInterval(()=>parentPort.postMessage({ draws: gpu.stats.draws, held }), 50);
-    parentPort.on('message', ()=>clearInterval(said));
+    setInterval(()=>parentPort.postMessage({ draws: gpu.stats.draws }), 50);
     parentPort.postMessage('ready');
 }).catch(e=>parentPort.postMessage({ error: String(e?.stack ?? e) }));`;
 
@@ -80,7 +85,8 @@ Promise.all([at('./opengl.js'), at('./channel.js'), at('./lending.fixture.js'), 
         watchWrites: shared.watchWrites, holds: roomy.api.hold,
         screen: ()=>({ width: 8, height: 8 }), present: ()=>{}, presenter: ()=>({ claim: ()=>{} }),
         remote: (factory, services)=>{
-            sender = createSender({ rings, lending: lent, run: shared.run });
+            sender = createSender({ rings, lending: lent, run: shared.run,
+                whileFull: ()=>Atomics.store(workerData.asleep, 0, 1) });
             return recordedOpengl(factory, services, sender, shared.holdPages);
         } });
     const gl = (name, ...args)=>table[name].handler(args);
@@ -92,15 +98,23 @@ Promise.all([at('./opengl.js'), at('./channel.js'), at('./lending.fixture.js'), 
     gl('glBufferDataARB', GL.ARRAY_BUFFER, 256, 0x1000, GL.STATIC_DRAW);
     gl('glVertexPointer', 2, GL.FLOAT, 0, 0);
     gl('glEnableClientState', GL.VERTEX_ARRAY);
-    // One turn of the program: it goes on until the ring has it wait for room.
-    for (let draw = 0; draw < workerData.draws; draw++)
+    // It draws on until the shader is compiled, which is once it was asleep for room. Its
+    // calls are sent as a turn's end sends them: a batch is played only once it is whole.
+    let made = 0;
+    while (Atomics.load(workerData.asleep, 1) === 0 && made < workerData.most)
     {
-        gl('glColor4ub', draw & 255, 0, 0, 255);
+        gl('glColor4ub', made & 255, 0, 0, 255);
         gl('glDrawArrays', GL.TRIANGLES, 0, 3);
+        made++;
+        if (made % 500 === 0)
+        {
+            sender.flush();
+        }
+        Atomics.store(workerData.asleep, 0, 0);
     }
     await gl('wglSwapBuffers', 0x900d);
     sender.flush();
-    parentPort.postMessage({ made: workerData.draws, waited: sender.sent().waited });
+    parentPort.postMessage({ made, waited: sender.sent().waited });
 }).catch(e=>parentPort.postMessage({ error: String(e?.stack ?? e) }));`;
 
 /**
@@ -129,23 +143,38 @@ const heard = (worker, wanted)=>new Promise((resolve, reject)=>{
 test('a program that fills its ring while a full recording waits for a shader goes on once it is'
     + ' compiled: every draw is sent, once', { timeout: 2 * DEADLINE_MS }, async()=>{
     const here = import.meta.url;
-    const program = new Worker(PROGRAM, { eval: true, workerData: { here, draws: DRAWS } });
+    /** Whether the program is asleep for room, and whether the shader is compiled. */
+    const asleep = new Int32Array(new SharedArrayBuffer(8));
+    const program = new Worker(PROGRAM, { eval: true, workerData: { here, asleep,
+        most: MOST_DRAWS } });
     /** @type {Worker | null} */
     let played = null;
     try
     {
         const { shared } = await heard(program, data=>data.shared);
-        played = new Worker(PLAYED, { eval: true, workerData: { ...shared, here, compileMs: 500,
+        played = new Worker(PLAYED, { eval: true, workerData: { ...shared, here,
             cellar: import.meta.resolve('@bottlify/cellar') } });
         await heard(played, data=>data === 'ready');
         const done = heard(program, data=>data.made);
+        const held = heard(played, data=>data.held);
         program.postMessage('go');
+        await held;
+        // Held, nothing is read: a program asleep from here on sleeps until the shader comes.
+        const gaveUp = Date.now() + DEADLINE_MS;
+        while (Atomics.load(asleep, 0) === 0 && Date.now() < gaveUp)
+        {
+            await new Promise(resolve=>{
+                setTimeout(resolve, 1);
+            });
+        }
+        assert.equal(Atomics.load(asleep, 0), 1, 'the program sleeps for room');
+        Atomics.store(asleep, 1, 1);
+        played.postMessage('compiled');
+        const { made, waited } = await done;
+        assert.ok(waited > 0, 'and its sender counted the wait');
         // The frame shown is a draw as well.
-        const drawn = await heard(played, data=>data.draws >= DRAWS + 1);
-        const { waited } = await done;
-        assert.equal(drawn.draws, DRAWS + 1);
-        assert.ok(drawn.held > 0, 'the reading was held for a full recording');
-        assert.ok(waited > 0, 'the program waited for room');
+        const { draws } = await heard(played, data=>data.draws >= made + 1);
+        assert.equal(draws, made + 1);
     }
     finally
     {
