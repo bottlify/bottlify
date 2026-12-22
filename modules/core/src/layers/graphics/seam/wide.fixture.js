@@ -89,6 +89,8 @@ export function processAt(pointerSize, base){
         base,
         memory,
         publisher,
+        // For an object that is no seam's: it is published here as it is.
+        vtables,
         allocate,
         far,
         seen,
