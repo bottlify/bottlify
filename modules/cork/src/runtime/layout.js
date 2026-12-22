@@ -726,6 +726,15 @@ export const nullFrameOf = layout=>Math.ceil((mmuAt(layout) + mmuBytes(layout) -
     / 0x10000) * 0x10000;
 
 /**
+ * Whether this executor lays out the tables its process shares, the page flags and the
+ * frame table: the first alone. Another opens over them in use, and closing what lies past
+ * the RAM's size there took from the program the pages it held.
+ *
+ * @param {{ processor?: number }} layout
+ */
+export const laysTables = layout=>(layout.processor ?? 0) === 0;
+
+/**
  * The frame table made whole (`roadmap/mmu.md`): a frame past the RAM that has
  * no entry yet maps to the null frame with CHECK, so an access there reaches the
  * page flags and faults, not past the memory's end.
@@ -734,6 +743,10 @@ export const nullFrameOf = layout=>Math.ceil((mmuAt(layout) + mmuBytes(layout) -
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  */
 export function closeFramesPastRam(memory, layout){
+    if (!laysTables(layout))
+    {
+        return;
+    }
     const table = frameTableOf(memory, layout);
     const nullFrame = nullFrameOf(layout);
     const first = Math.ceil(layout.ramSize / 0x10000);
