@@ -3072,7 +3072,7 @@ export function createWin32Module(){
             lazyLibraries.serve('MMDevAPI.dll', ({ registerMmDevApiClasses })=>{
                 mmDevApi = registerMmDevApiClasses({
                     registry: com, vtables: comVtables, heap, guest,
-                    pointerSize, windows, divergence: config?.divergence,
+                    windows, divergence: config?.divergence,
                     // A stream plays into the mixer waveOut writes to, against the
                     // guest's clock where nothing listens, and an event-driven one is
                     // woken by the multimedia timers.

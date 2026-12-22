@@ -64,7 +64,6 @@ function setup(pointerSize = 4, com = {}){
         heap: { allocate: size=>(nextBlock += size + 16) - size - 16, free: ()=>{} },
         ...com,
         guest: guestOver(bytes, pointerSize),
-        pointerSize,
         divergence: (api, detail)=>reported.push(`${api}: ${detail}`),
     });
     const object = /** @type {any} */ (registry.create(CLSID_MMDEVICE_ENUMERATOR));
@@ -104,7 +103,8 @@ test('Windows XP has no device enumerator to make; Vista and later have one', ()
     for (const [major, registered] of [[5, false], [6, true], [10, true]])
     {
         const registry = createComRegistry();
-        registerMmDevApiClasses(/** @type {any} */ ({ registry, windows: { major } }));
+        registerMmDevApiClasses(/** @type {any} */ ({ registry, windows: { major },
+            guest: guestOver(new Uint8Array(16)) }));
         assert.equal(registry.isRegistered(CLSID_MMDEVICE_ENUMERATOR), registered,
             `major ${major}`);
     }

@@ -667,7 +667,8 @@ export function createAudioClients(host, endpoint){
      * event context after each level, and refuses a null as a remote call
      * does, where the stream's answers E_POINTER.
      *
-     * @param {string} id @param {(stream: any) => number[]} levels @param {number} context
+     * @param {string} id @param {(stream: any) => number[]} levels
+     * @param {string} context  the parameter after a level, as a signature has it
      * @param {number} nullError
      * @returns {import('./objects.js').ComInterfaceDescriptor}
      */
@@ -683,19 +684,20 @@ export function createAudioClients(host, endpoint){
                     guest.set32(out, levels(stream).length);
                     return S_OK;
                 } },
-            { sig: 'HRESULT SetChannelVolume(UINT32 dwIndex, const float fLevel[, LPCGUID])',
-                name: 'SetChannelVolume', argBytes: 12 + context, invoke: (object, [index, bits])=>{
-                    const stream = object.state;
-                    const list = levels(stream);
-                    const level = floatOf(bits);
-                    if ((index >>> 0) >= list.length || !(level >= 0 && level <= 1))
-                    {
-                        return E_INVALIDARG;
-                    }
-                    list[index >>> 0] = level;
-                    stream.session.streams.forEach(applyVolume);
-                    return S_OK;
-                } },
+            { sig: 'HRESULT SetChannelVolume(UINT32 dwIndex, const float fLevel'
+                + `${context})`,
+            name: 'SetChannelVolume', invoke: (object, [index, bits])=>{
+                const stream = object.state;
+                const list = levels(stream);
+                const level = floatOf(bits);
+                if ((index >>> 0) >= list.length || !(level >= 0 && level <= 1))
+                {
+                    return E_INVALIDARG;
+                }
+                list[index >>> 0] = level;
+                stream.session.streams.forEach(applyVolume);
+                return S_OK;
+            } },
             { sig: 'HRESULT GetChannelVolume(UINT32 dwIndex, float *pfLevel)',
                 name: 'GetChannelVolume', invoke: ({ state: stream }, [index, out])=>{
                     const list = levels(stream);
@@ -710,29 +712,30 @@ export function createAudioClients(host, endpoint){
                     guest.setF32(out, list[index >>> 0]);
                     return S_OK;
                 } },
-            { sig: 'HRESULT SetAllVolumes(UINT32 dwCount, const float *pfVolumes[, LPCGUID])',
-                name: 'SetAllVolumes', argBytes: 12 + context, invoke: (object, [count, at])=>{
-                    const stream = object.state;
-                    const list = levels(stream);
-                    if (at === 0)
-                    {
-                        return nullError;
-                    }
-                    if ((count >>> 0) !== list.length)
-                    {
-                        return E_INVALIDARG;
-                    }
-                    const wanted = list.map((_, index)=>guest.f32(at + index * 4));
-                    if (!wanted.every(level=>level >= 0 && level <= 1))
-                    {
-                        return E_INVALIDARG;
-                    }
-                    wanted.forEach((level, index)=>{
-                        list[index] = level;
-                    });
-                    stream.session.streams.forEach(applyVolume);
-                    return S_OK;
-                } },
+            { sig: 'HRESULT SetAllVolumes(UINT32 dwCount, const float *pfVolumes'
+                + `${context})`,
+            name: 'SetAllVolumes', invoke: (object, [count, at])=>{
+                const stream = object.state;
+                const list = levels(stream);
+                if (at === 0)
+                {
+                    return nullError;
+                }
+                if ((count >>> 0) !== list.length)
+                {
+                    return E_INVALIDARG;
+                }
+                const wanted = list.map((_, index)=>guest.f32(at + index * 4));
+                if (!wanted.every(level=>level >= 0 && level <= 1))
+                {
+                    return E_INVALIDARG;
+                }
+                wanted.forEach((level, index)=>{
+                    list[index] = level;
+                });
+                stream.session.streams.forEach(applyVolume);
+                return S_OK;
+            } },
             { sig: 'HRESULT GetAllVolumes(UINT32 dwCount, float *pfVolumes)',
                 name: 'GetAllVolumes', invoke: ({ state: stream }, [count, at])=>{
                     const list = levels(stream);
@@ -749,10 +752,10 @@ export function createAudioClients(host, endpoint){
                 } },
         ],
     });
-    const streamVolume = channelVolume(IID_IAUDIO_STREAM_VOLUME, stream=>stream.volumes, 0,
+    const streamVolume = channelVolume(IID_IAUDIO_STREAM_VOLUME, stream=>stream.volumes, '',
         E_POINTER);
     const sessionChannels = channelVolume(IID_ICHANNEL_AUDIO_VOLUME,
-        stream=>stream.session.channels, 4, E_NULL_REFERENCE);
+        stream=>stream.session.channels, ', LPCGUID EventContext', E_NULL_REFERENCE);
 
 
     /** A session's identifier. @param {any} session */
@@ -938,7 +941,7 @@ export function createAudioClients(host, endpoint){
             name: 'Initialize', invoke: (object, args)=>{
                 const stream = object.state;
                 const [mode, flags, durationLow, durationHigh, , , format, session] = args;
-                if ((format >>> 0) === 0)
+                if (format === 0)
                 {
                     return E_POINTER;
                 }
@@ -998,7 +1001,7 @@ export function createAudioClients(host, endpoint){
                 {
                     stream.track.paused = true;
                 }
-                stream.session = sessionOf((session >>> 0) === 0 ? GUID_NULL
+                stream.session = sessionOf(session === 0 ? GUID_NULL
                     : guest.guid(session));
                 stream.session.streams.add(stream);
                 applyVolume(stream);
@@ -1290,7 +1293,7 @@ export function createAudioClients(host, endpoint){
         return S_OK;
     };
     /** The session a manager's call names: GUID_NULL, or none, is the default one. @param {number} at */
-    const namedSession = at=>sessionOf((at >>> 0) === 0 ? GUID_NULL : guest.guid(at));
+    const namedSession = at=>sessionOf(at === 0 ? GUID_NULL : guest.guid(at));
     /** The session interfaces a control is made of, whoever hands it out. */
     const controlInterfaces = ()=>[sessionControl, sessionControl2, simpleVolume, sessionChannels];
 

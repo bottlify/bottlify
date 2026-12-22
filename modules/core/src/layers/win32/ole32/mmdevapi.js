@@ -37,6 +37,7 @@ import { IID_IAUDIO_CLIENT, IID_IAUDIO_SESSION_MANAGER, createAudioClients }
 import { SOUND_DEVICE_GUID } from '../devices.js';
 import { IID_IUNKNOWN } from './objects.js';
 import { parseGuid } from '../../../system/guid.js';
+import { VARIANT } from '../common/variant.js';
 import { IID_IAUDIO_ENDPOINT_VOLUME, createEndpointVolume } from './endpoint-volume.js';
 
 export const CLSID_MMDEVICE_ENUMERATOR = '{BCDE0395-E52F-467C-8E3D-C4579291692E}';
@@ -88,7 +89,6 @@ const DEVICE_STATE_ACTIVE = 0x1;
 const ROLES = 3;
 
 /** PROPVARIANT's types written here. */
-const VT_EMPTY = 0;
 const VT_UI4 = 19;
 const VT_LPWSTR = 31;
 const VT_BLOB = 65;
@@ -175,8 +175,6 @@ const deviceFormat = ()=>endpointFormat(16, SUBTYPE_PCM);
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => void }} heap
  *     The task allocator's memory.
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
- * @property {4 | 8} [pointerSize]  8 in a 64-bit process, whose pointers and
- *     PROPVARIANT are wider
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {{ major: number }} [windows]  The Windows the machine says it is:
  *     MMDevAPI came with Vista, and an XP has no such class to make
@@ -211,8 +209,8 @@ export function registerMmDevApiClasses(host){
     {
         return;
     }
-    const pointerSize = host.pointerSize ?? 4;
     const { guest } = host;
+    const PV = VARIANT.at(guest.pointerSize);
     /** A string in task memory, its terminator after it; 0 when none is left. @param {string} text */
     const taskString = text=>{
         const at = host.heap.allocate(text.length * 2 + 2);
@@ -266,14 +264,11 @@ export function registerMmDevApiClasses(host){
     const readKey = at=>`${guest.guid(at)} ${guest.u32(at + 16)}`;
 
     /**
-     * A PROPVARIANT written: its type, and at 8 its value -- a number, a pointer to
-     * task memory, or a BLOB's size and pointer (the pointer on its own boundary).
+     * A PROPVARIANT written: a number, a string in task memory, or a BLOB there.
      *
      * @param {number} out @param {string} key
      */
     const writeProperty = (out, key)=>{
-        const variant = new Uint8Array(pointerSize === 8 ? 24 : 16);
-        const view = new DataView(variant.buffer);
         const text = key === KEYS.FRIENDLY_NAME ? `${SPEAKERS.name} (${SPEAKERS.adapter})`
             : key === KEYS.DEVICE_DESC ? SPEAKERS.name
                 : key === KEYS.INTERFACE_FRIENDLY_NAME ? SPEAKERS.adapter
@@ -286,13 +281,15 @@ export function registerMmDevApiClasses(host){
             {
                 return E_OUTOFMEMORY;
             }
-            view.setUint16(0, VT_LPWSTR, true);
-            view.setUint32(8, at, true);
+            guest.fill(out, 0, PV.SIZE);
+            guest.set16(out, VT_LPWSTR);
+            guest.setPtr(out + PV.pvRecord, at);
         }
         else if (key === KEYS.FORM_FACTOR)
         {
-            view.setUint16(0, VT_UI4, true);
-            view.setUint32(8, 1, true);
+            guest.fill(out, 0, PV.SIZE);
+            guest.set16(out, VT_UI4);
+            guest.set32(out + PV.value, 1);
         }
         else if (key === KEYS.DEVICE_FORMAT)
         {
@@ -303,16 +300,16 @@ export function registerMmDevApiClasses(host){
                 return E_OUTOFMEMORY;
             }
             guest.setBytes(at, format);
-            view.setUint16(0, VT_BLOB, true);
-            view.setUint32(8, format.length, true);
-            view.setUint32(8 + pointerSize, at, true);
+            guest.fill(out, 0, PV.SIZE);
+            guest.set16(out, VT_BLOB);
+            guest.set32(out + PV.cElems, format.length);
+            guest.setPtr(out + PV.pElems, at);
         }
         else
         {
             // A property the endpoint does not have: VT_EMPTY, and S_OK, as Windows.
-            view.setUint16(0, VT_EMPTY, true);
+            guest.fill(out, 0, PV.SIZE);
         }
-        guest.setBytes(out, variant);
         return S_OK;
     };
 
@@ -474,7 +471,7 @@ export function registerMmDevApiClasses(host){
         {
             return hr;
         }
-        const object = guest.u32(out);
+        const object = guest.ptr(out);
         const guid = host.heap.allocate(16);
         if (guid === 0)
         {
@@ -583,18 +580,19 @@ export function registerMmDevApiClasses(host){
                             }
                             return ENDPOINT_ID.test(asked) ? E_NOTFOUND : E_INVALIDARG;
                         } },
-                    { sig: 'HRESULT RegisterEndpointNotificationCallback(IMMNotificationClient *)',
-                        name: 'RegisterEndpointNotificationCallback', invoke: (_, [client])=>{
-                            if (client === 0)
-                            {
-                                return E_POINTER;
-                            }
-                            // No endpoint ever comes or goes here: nothing is sent.
-                            clients.push(client);
-                            return S_OK;
-                        } },
+                    { sig: 'HRESULT RegisterEndpointNotificationCallback('
+                        + 'IMMNotificationClient *pClient)',
+                    name: 'RegisterEndpointNotificationCallback', invoke: (_, [client])=>{
+                        if (client === 0)
+                        {
+                            return E_POINTER;
+                        }
+                        // No endpoint ever comes or goes here: nothing is sent.
+                        clients.push(client);
+                        return S_OK;
+                    } },
                     { sig: 'HRESULT Unregis'
-                        + 'terEndpointNotificationCallback(IMMNotificationClient *)',
+                        + 'terEndpointNotificationCallback(IMMNotificationClient *pClient)',
                     name: 'UnregisterEndpointNotificationCallback', invoke: (_, [client])=>{
                         if (client === 0)
                         {
