@@ -12,7 +12,7 @@ import {
 } from './kept-ranges.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
-import { bytesAllocatedBy } from './allocation.fixture.js';
+import { bytesMadeIn } from './allocation-by-file.fixture.js';
 import { lendingOver } from '../remote/lending.fixture.js';
 import { createWriteStamps } from '../remote/write-stamps.js';
 
@@ -236,8 +236,7 @@ test('a range kept again is handed the span it was handed before, and lent only 
         {
             keeps();
         }
-        const bytes = await bytesAllocatedBy(keeps, { within: 'opengl/kept-ranges.js',
-            windows: 5 });
+        const bytes = await bytesMadeIn('opengl/kept-ranges.js', keeps, { windows: 5 });
         // A span made at every keep came to 170 KB here.
         assert.ok(bytes < 8192, `${bytes} bytes for 2000 keeps`);
         assert.equal(keep('indices', 0x10000, 0x400).bytes, first);

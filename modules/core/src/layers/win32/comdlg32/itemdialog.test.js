@@ -36,6 +36,10 @@ function dialogs(width = /** @type {4 | 8} */ (4)){
                 called.push([object, slot]);
                 return 1;
             } }))),
+        callMethod: async(object, slot)=>{
+            called.push([object, slot]);
+            return 0;
+        },
         allocate: n=>{
             const at = heap;
             heap += n;
@@ -156,3 +160,23 @@ test('in a 64-bit process COMDLG_FILTERSPEC is two pointers of eight, and a name
         assert.equal(methods.GetFileName(OUT), 0);
         assert.equal(d.readWide(Number(d.view.getBigUint64(OUT, true))), 'save1.dat');
     });
+
+test('a dialog let go of lets go of its site and of each sink never unadvised', async()=>{
+    const [ADD_REF, RELEASE] = [1, 2];
+    const d = dialogs();
+    const { methods, definition } = d.make(CLSID_FILE_OPEN_DIALOG);
+    for (const sink of [0x4444, 0x5555, 0x6666])
+    {
+        await methods.Advise(sink, OUT);
+    }
+    await methods.Unadvise(d.view.getUint32(OUT, true));
+    const site = definition.interfaces.find((/** @type {any} */ each)=>
+        each.id === '{FC4801A3-2BA9-11CF-A229-00AA003D7352}').methods[0];
+    await site.invoke({ state: definition.state }, [0x7777]);
+    assert.deepEqual(d.called.splice(0), [[0x4444, ADD_REF], [0x5555, ADD_REF], [0x6666, ADD_REF],
+        [0x6666, RELEASE], [0x7777, ADD_REF]]);
+    await definition.lastRelease();
+    assert.deepEqual(d.called.splice(0), [[0x7777, RELEASE], [0x4444, RELEASE], [0x5555, RELEASE]]);
+    await definition.lastRelease();
+    assert.deepEqual(d.called, [], 'once');
+});

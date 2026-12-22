@@ -6,12 +6,11 @@
 
 import assert from 'node:assert/strict';
 import { guestOver, testAtWidths } from '../common/guest.fixture.js';
+import { ENDED, RAN, RUN } from '../common/job-loop.js';
 import { createThreadPool } from './pool.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const PARKED = Object.freeze({ parked: true });
-const RUN = 0x10000;
-const RAN = 0x20000;
 const INVALID_HANDLE_VALUE = 0xffffffff;
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_IO_PENDING = 997;
@@ -1083,7 +1082,7 @@ testAtWidths('a closed pool\'s threads end: the idle at once, the busy once idle
     m.fns.CloseThreadpoolWork.handler([work]);
     m.fns.CloseThreadpool.handler([pool]);
     assert.equal(m.freed.includes(pool), false, 'its work still runs');
-    assert.equal(m.ask(busy), 0, 'the busy thread ends once its callback returned');
+    assert.equal(m.ask(busy), ENDED, 'the busy thread ends once its callback returned');
     assert.ok(m.freed.includes(pool));
     assert.deepEqual(m.woken.at(-1), { thread: idle, result: 0 }, 'the idle one ends');
 });

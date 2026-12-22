@@ -23,7 +23,7 @@
 
 import { EACCES, EBADF, EEXIST, EINVAL, ENOENT, ENOTEMPTY, ERANGE } from './globals.js';
 import { encodeAnsi } from '../kernel32/locale.js';
-import { wholeAddress } from '../common/pointers.js';
+import { lowDword, wholeAddress } from '../common/pointers.js';
 import { fieldOf, struct, write as writeField } from '../../../system/layout.js';
 import { bufferPort } from '../../../system/port.js';
 import { signed } from '../../../system/signature.js';
@@ -528,7 +528,7 @@ export function createPathFunctions(host){
         argBytes: 8,
         /** @param {number[]} args */
         handler: ([handle, data])=>{
-            const search = searches.get(handle | 0);
+            const search = searches.get(lowDword(handle) | 0);
             if (!search || search.next >= search.entries.length)
             {
                 fail(ENOENT);
@@ -1180,6 +1180,6 @@ export function createPathFunctions(host){
         /** EBADF for a handle not open. */
         _findclose: signed(
             'int _findclose(intptr_t handle)',
-            operation(4, ([handle])=>(searches.delete(handle | 0) ? 0 : EBADF), 0)),
+            operation(4, ([handle])=>(searches.delete(lowDword(handle) | 0) ? 0 : EBADF), 0)),
     };
 }

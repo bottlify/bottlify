@@ -175,7 +175,7 @@ test('ImmIsUIMessage knows the IME messages and hands them to the window it is g
     const sent = [];
     const imm = /** @type {any} */ (createImmFunctions({
         guest: guestOver(new Uint8Array(16)),
-        sendMessage: (hwnd, message, wParam, lParam)=>{
+        sendMessage: ([hwnd, message, wParam, lParam])=>{
             sent.push([hwnd, message, wParam, lParam]);
             return 0;
         },

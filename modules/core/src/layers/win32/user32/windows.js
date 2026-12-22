@@ -60,7 +60,7 @@ import {
     writeFields,
     writeMessage,
     writeRect,
-    writeWindowClass,
+    writeWindowClass, lowLevelBytes,
     BSMINFO, COPYDATASTRUCT, FLASHWINFO, TRACKMOUSEEVENT, structIn,
 } from './structs.js';
 import { convertCharacter, readText, translated, writeText } from './unicode.js';
@@ -69,8 +69,10 @@ import { sameState } from './manager.js';
 import { createClassRegistry } from './classes.js';
 import { boundsOf, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
-import { addressParams, forwarded, paramsOf, pointerWidth, wholeAddress, wideOf }
-    from '../common/pointers.js';
+import {
+    addressParams, forwarded, halvesOf, messageAddress, messageOf, paramsOf, passedOn, pointerWidth,
+    wholeAddress, wideOf,
+} from '../common/pointers.js';
 import { afterWait } from './after-wait.js';
 import { withGuestBlock } from '../common/kept.js';
 import { foldName } from '../../../system/text.js';
@@ -348,10 +350,10 @@ const lowLevelMessage = (kind, message)=>{
 
 /**
  * A low-level hook's structure as its process lays it out. The structures are
- * put together as a 32-bit process's, dwords one after another with
- * dwExtraInfo last; in a 64-bit process dwExtraInfo is a ULONG_PTR on an
- * eight-byte boundary - 24 bytes into an MSLLHOOKSTRUCT of 32, 16 into a
- * KBDLLHOOKSTRUCT of 24 - its upper half zero.
+ * put together as a 32-bit process's, dwords one after another, with a
+ * dwExtraInfo of eight bytes last (`lowLevelBytes`): a 32-bit process has its
+ * low half, a 64-bit one the whole on an eight-byte boundary - 24 bytes into an
+ * MSLLHOOKSTRUCT of 32, 16 into a KBDLLHOOKSTRUCT of 24.
  *
  * @param {number} type  WH_MOUSE_LL or WH_KEYBOARD_LL
  * @param {Uint8Array} bytes @param {boolean} wide
@@ -359,9 +361,9 @@ const lowLevelMessage = (kind, message)=>{
 export const lowLevelLayout = (type, bytes, wide)=>{
     if (!wide)
     {
-        return bytes;
+        return bytes.subarray(0, bytes.length - 4);
     }
-    const extraFrom = bytes.length - 4;
+    const extraFrom = bytes.length - 8;
     const extraAt = type === WH_MOUSE_LL ? 24 : 16;
     const laid = new Uint8Array(extraAt + 8);
     laid.set(bytes.subarray(0, extraFrom));
@@ -387,8 +389,8 @@ const lowLevelStructure = (kind, message)=>{
         const WM_MOUSEHWHEEL = 0x020e;
         const carries = [WM_MOUSEWHEEL, WM_MOUSEHWHEEL, 0x020b, 0x020c, 0x020d]
             .includes(message.message);
-        return new Uint8Array(new Uint32Array([(message.x ?? 0) >>> 0, (message.y ?? 0) >>> 0,
-            carries ? (message.wParam & 0xffff0000) >>> 0 : 0, 0, time, 0]).buffer);
+        return lowLevelBytes([(message.x ?? 0) >>> 0, (message.y ?? 0) >>> 0,
+            carries ? (message.wParam & 0xffff0000) >>> 0 : 0, 0, time]);
     }
     const LLKHF_EXTENDED = 0x01, LLKHF_ALTDOWN = 0x20, LLKHF_UP = 0x80;
     const VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12, RIGHT_SHIFT_SCAN = 0x36;
@@ -410,7 +412,7 @@ const lowLevelStructure = (kind, message)=>{
     const flags = (extended ? LLKHF_EXTENDED : 0)
         | (((message.lParam >>> 29) & 1) !== 0 ? LLKHF_ALTDOWN : 0)
         | ((message.lParam >>> 31) !== 0 ? LLKHF_UP : 0);
-    return new Uint8Array(new Uint32Array([vk, scan, flags, time, 0]).buffer);
+    return lowLevelBytes([vk, scan, flags, time]);
 };
 const GLOBAL_ONLY_HOOKS = [WH_JOURNALRECORD, WH_JOURNALPLAYBACK, WH_SYSMSGFILTER, WH_KEYBOARD_LL,
     WH_MOUSE_LL];
@@ -3650,11 +3652,12 @@ export function createWindowFunctions(host){
      * SetWindowLongPtr: its value whole in the extra bytes, its low half in a
      * field GWLP_ names; answers the long it replaced.
      *
-     * @param {number} hwnd @param {number} index @param {number} low @param {number} high
+     * @param {number} hwnd @param {number} index @param {number | bigint} value
      * @param {boolean} unicode
      * @returns {bigint | Promise<bigint>}
      */
-    const changeWindowLongPtr = (hwnd, index, low, high, unicode)=>{
+    const changeWindowLongPtr = (hwnd, index, value, unicode)=>{
+        const [low, high] = halvesOf(value);
         const record = live(hwnd);
         if (!record)
         {
@@ -3667,11 +3670,9 @@ export function createWindowFunctions(host){
         {
             // A procedure or an instance of an image past 4 GiB: whole, as
             // the bridge joins a declared address (a high half that names one).
-            const high32 = high >>> 0;
-            const value = (at !== GWL_USERDATA && at !== GWL_ID && at !== GWL_STYLE
-                && at !== GWL_EXSTYLE) && high32 !== 0
-                && high32 < 2 ** 21 ? high32 * 2 ** 32 + (low >>> 0) : low;
-            return andThen(changeWindowLong(record, index, value, unicode), done=>{
+            const address = at === GWL_WNDPROC || at === GWL_HINSTANCE || dialogProcedure;
+            const field = address && high !== 0 && high < 2 ** 21 ? high * 2 ** 32 + low : low | 0;
+            return andThen(changeWindowLong(record, index, field, unicode), done=>{
                 if (done === false)
                 {
                     return 0n;
@@ -4598,7 +4599,7 @@ export function createWindowFunctions(host){
         const thread = caller ?? host.callerThread?.();
         // Kept for a procedure on this side that reads it (the MDI client's
         // CLIENTCREATESTRUCT), which is handed no CREATESTRUCT.
-        record.createParams = wholeAddress(params ?? 0);
+        record.createParams = wholeAddress(Number(params ?? 0));
         // The CBT hook sees the styles asked for, the window edge already
         // following the frame; the procedure, from WM_NCCREATE on, sees the
         // window as the window manager has settled it.
@@ -6593,7 +6594,7 @@ export function createWindowFunctions(host){
                 return procReads(record) ? NFR_UNICODE : NFR_ANSI;
             case WM_NCCALCSIZE: {
                 // The client area inside the frame the style describes.
-                const at = message.lParam >>> 0;
+                const at = messageAddress(message);
                 if (at !== 0)
                 {
                     const edges = geometry.styleFrame(record);
@@ -6607,8 +6608,8 @@ export function createWindowFunctions(host){
                 // lays itself out by: the client area's corner -- on the
                 // screen, or in the parent's client area for a child -- if it
                 // moved, and its size if that or the window's state changed.
-                const flags = (message.lParam >>> 0) === 0 ? 0
-                    : guest.i32(wholeAddress(message.lParam) + L.WINDOWPOS.flags);
+                const position = messageAddress(message);
+                const flags = position === 0 ? 0 : guest.i32(position + L.WINDOWPOS.flags);
                 const client = geometry.clientRect(record);
                 const parent = isChild(record) ? live(record.parent) : null;
                 const base = parent ? geometry.clientRect(parent) : { left: 0, top: 0 };
@@ -6754,7 +6755,7 @@ export function createWindowFunctions(host){
                     ? send(record.parent, WM_CONTEXTMENU, message.wParam, message.lParam, thread)
                     : 0;
             case WM_SETTEXT: {
-                const address = message.lParam >>> 0;
+                const address = messageAddress(message);
                 record.title = address === 0 ? '' : guest.cstr(address, MAX_WINDOW_TEXT);
                 tell(record);
                 // The caption is drawn again now, and no WM_PAINT is owed for it.
@@ -6767,7 +6768,7 @@ export function createWindowFunctions(host){
             }
             case WM_GETTEXT: {
                 const room = message.wParam >>> 0;
-                const out = message.lParam >>> 0;
+                const out = messageAddress(message);
                 if (room === 0 || out === 0)
                 {
                     return 0;
@@ -7291,15 +7292,16 @@ export function createWindowFunctions(host){
      * @param {boolean} wide @param {unknown} thread
      * @returns {number | Promise<number>}
      */
-    const defaultFor = ([hwnd, message, wParam, lParam], wide, thread)=>{
+    const defaultFor = (args, wide, thread)=>{
+        const [hwnd, message] = args;
         const record = windows.get(hwnd >>> 0);
         if (!record)
         {
             return (message >>> 0) === WM_NCCREATE ? 1 : 0;
         }
         return translated(host, {
-            hwnd: hwnd >>> 0, message: message >>> 0, wParam: wParam >>> 0,
-            lParam: lParam >>> 0, ...wide ? { unicode: true } : {},
+            hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3),
+            ...wide ? { unicode: true } : {},
         }, false, ansi=>defWindowProc(record, ansi, thread));
     };
 
@@ -8182,9 +8184,8 @@ export function createWindowFunctions(host){
      * @param {boolean} unicode
      */
     const postTo = (args, unicode)=>{
-        const [hwnd, message, wParam, lParam] = args;
-        // What a 64-bit poster passed that the dwords do not say (`wideOf`).
-        const wide = wideOf(args, 2, 3);
+        const [hwnd, message] = args;
+        const { wParam, lParam, wide } = messageOf(args, 2, 3);
         const target = wholeAddress(hwnd);
         if (target === HWND_BROADCAST)
         {
@@ -8193,11 +8194,11 @@ export function createWindowFunctions(host){
                 if (live(each))
                 {
                     host.queue.post({ hwnd: each, message, wParam, lParam,
-                        ...unicode ? { unicode } : {} });
+                        ...unicode ? { unicode } : {}, ...wide ? { wide } : {} });
                 }
                 else
                 {
-                    directory.post(processId, each, message, wParam, lParam);
+                    directory.post(processId, each, message, wParam, lParam, wide);
                 }
             }
             return 1;
@@ -8209,7 +8210,7 @@ export function createWindowFunctions(host){
         {
             // Or it is another process's, which takes it into the queue of
             // the thread that made it.
-            return directory.post(processId, target, message, wParam, lParam) ? 1 : 0;
+            return directory.post(processId, target, message, wParam, lParam, wide) ? 1 : 0;
         }
         // No window is a message for the poster's own thread, as
         // PostThreadMessage to itself would post it.
@@ -8301,12 +8302,12 @@ export function createWindowFunctions(host){
                 parent: record.parent ?? 0, owner: record.owner ?? 0,
                 style: record.style >>> 0 } : null;
         },
-        post: (hwnd, message, wParam, lParam)=>{
+        post: (hwnd, message, wParam, lParam, wide)=>{
             if (!live(hwnd))
             {
                 return false;
             }
-            host.queue.post({ hwnd, message, wParam, lParam });
+            host.queue.post({ hwnd, message, wParam, lParam, ...wide ? { wide } : {} });
             return true;
         },
         send: receiveElsewhere,
@@ -9366,19 +9367,13 @@ export function createWindowFunctions(host){
             },
             SetWindowLongPtrA: {
                 sig: 'LONG_PTR SetWindowLongPtrA(HWND hWnd, int nIndex, LONG_PTR dwNewLong)',
-                argBytes: 16,
-                quadwords: [2],
                 /** @param {number[]} args */
-                handler: ([hwnd, index, low, high])=>changeWindowLongPtr(hwnd, index, low, high,
-                    false),
+                handler: ([hwnd, index, value])=>changeWindowLongPtr(hwnd, index, value, false),
             },
             SetWindowLongPtrW: {
                 sig: 'LONG_PTR SetWindowLongPtrW(HWND hWnd, int nIndex, LONG_PTR dwNewLong)',
-                argBytes: 16,
-                quadwords: [2],
                 /** @param {number[]} args */
-                handler: ([hwnd, index, low, high])=>changeWindowLongPtr(hwnd, index, low, high,
-                    true),
+                handler: ([hwnd, index, value])=>changeWindowLongPtr(hwnd, index, value, true),
             },
         } : {},
 
@@ -10531,15 +10526,15 @@ export function createWindowFunctions(host){
         DefWindowProcA: {
             sig: 'LRESULT DefWindowProcA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
-            handler: ([hwnd, message, wParam, lParam])=>{
+            handler: args=>{
+                const [hwnd, message] = args;
                 const record = windows.get(hwnd >>> 0);
                 if (!record)
                 {
                     return (message >>> 0) === WM_NCCREATE ? 1 : 0;
                 }
                 return defWindowProc(record, {
-                    hwnd: hwnd >>> 0, message: message >>> 0,
-                    wParam: wParam >>> 0, lParam: lParam >>> 0,
+                    hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3),
                 }, host.callerThread?.());
             },
         },
@@ -10552,11 +10547,7 @@ export function createWindowFunctions(host){
         DefWindowProcW: {
             sig: 'LRESULT DefWindowProcW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
-            handler: ([hwnd, message, wParam, lParam])=>translated(host, {
-                hwnd: hwnd >>> 0, message: message >>> 0, wParam: wParam >>> 0,
-                lParam: lParam >>> 0, unicode: true,
-            }, false, ansi=>table.DefWindowProcA.handler(
-                [ansi.hwnd, ansi.message, ansi.wParam, ansi.lParam])),
+            handler: args=>defaultFor(args, true, host.callerThread?.()),
         },
 
         /**
@@ -10569,7 +10560,8 @@ export function createWindowFunctions(host){
                 + 'WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>mdi.defFrame(args, host.callerThread?.())
-                ?? table.DefWindowProcA.handler([args[0], args[2], args[3], args[4]]),
+                ?? table.DefWindowProcA.handler(
+                    passedOn([0, 0, 0, 0], args, { 0: 0, 1: 2, 2: 3, 3: 4 })),
         },
 
         DefFrameProcW: {
@@ -10577,7 +10569,8 @@ export function createWindowFunctions(host){
                 + 'WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
             handler: args=>mdi.defFrame(args, host.callerThread?.())
-                ?? table.DefWindowProcW.handler([args[0], args[2], args[3], args[4]]),
+                ?? table.DefWindowProcW.handler(
+                    passedOn([0, 0, 0, 0], args, { 0: 0, 1: 2, 2: 3, 3: 4 })),
         },
 
         /**

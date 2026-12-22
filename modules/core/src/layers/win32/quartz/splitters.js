@@ -22,7 +22,7 @@
  */
 
 import { formatGuid } from '../../../system/guid.js';
-import { describe } from './describe.js';
+import { describe } from '../common/com-interface.js';
 import {
     IID_IMEDIA_POSITION, IID_IMEDIA_SEEKING, IMEDIA_POSITION_SLOTS, IMEDIA_SEEKING_SLOTS,
 } from './interfaces.js';
@@ -579,8 +579,7 @@ export function createParsers(base, host){
      * @param {number} length @param {number} buffer
      */
     const readInto = (reader, streaming, offset, length, buffer)=>{
-        const args = [offset % 0x1_0000_0000 >>> 0, Math.floor(offset / 0x1_0000_0000) >>> 0,
-            length, buffer];
+        const args = [...base.quad(BigInt(offset)), length, buffer];
         return streaming ? base.callStreaming(reader, READER.SyncRead, args)
             : base.call(reader, READER.SyncRead, args);
     };
@@ -757,7 +756,7 @@ export function createParsers(base, host){
      */
     const seeking = filter=>({
         GetCapabilities: (pin, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -765,7 +764,7 @@ export function createParsers(base, host){
             return S_OK;
         },
         CheckCapabilities: (pin, [caps])=>{
-            if ((caps >>> 0) === 0)
+            if (caps === 0)
             {
                 return E_POINTER;
             }
@@ -779,7 +778,7 @@ export function createParsers(base, host){
             return have !== 0 ? S_FALSE : E_FAIL;
         },
         IsFormatSupported: (pin, [format])=>{
-            if ((format >>> 0) === 0)
+            if (format === 0)
             {
                 return E_POINTER;
             }
@@ -788,7 +787,7 @@ export function createParsers(base, host){
                 ? S_OK : S_FALSE;
         },
         QueryPreferredFormat: (pin, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -796,7 +795,7 @@ export function createParsers(base, host){
             return S_OK;
         },
         GetTimeFormat: (pin, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -804,14 +803,14 @@ export function createParsers(base, host){
             return S_OK;
         },
         IsUsingTimeFormat: (pin, [format])=>{
-            if ((format >>> 0) === 0)
+            if (format === 0)
             {
                 return E_POINTER;
             }
             return guest.guid(format) === stateOf(filter).format ? S_OK : S_FALSE;
         },
         SetTimeFormat: (pin, [format])=>{
-            if ((format >>> 0) === 0)
+            if (format === 0)
             {
                 return E_POINTER;
             }
@@ -824,7 +823,7 @@ export function createParsers(base, host){
             return S_OK;
         },
         GetDuration: (pin, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -832,7 +831,7 @@ export function createParsers(base, host){
             return S_OK;
         },
         GetStopPosition: (pin, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -840,7 +839,7 @@ export function createParsers(base, host){
             return S_OK;
         },
         GetCurrentPosition: (pin, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -848,13 +847,13 @@ export function createParsers(base, host){
             return S_OK;
         },
         ConvertTimeFormat: (pin, [target, targetFormat, low, high, sourceFormat])=>{
-            if ((target >>> 0) === 0)
+            if (target === 0)
             {
                 return E_POINTER;
             }
             const using = stateOf(filter).format;
-            const into = (targetFormat >>> 0) === 0 ? using : guest.guid(targetFormat);
-            const from = (sourceFormat >>> 0) === 0 ? using : guest.guid(sourceFormat);
+            const into = targetFormat === 0 ? using : guest.guid(targetFormat);
+            const from = sourceFormat === 0 ? using : guest.guid(sourceFormat);
             const intoUnit = unitOf(filter, into);
             const fromUnit = unitOf(filter, from);
             if (intoUnit === undefined || fromUnit === undefined)
@@ -886,18 +885,18 @@ export function createParsers(base, host){
                 !== AM_SEEKING_NO_POSITIONING;
             const stopping = (stopFlags & AM_SEEKING_POSITIONING_BITS)
                 !== AM_SEEKING_NO_POSITIONING;
-            if ((moving && (current >>> 0) === 0) || (stopping && (stop >>> 0) === 0))
+            if ((moving && current === 0) || (stopping && stop === 0))
             {
                 return E_POINTER;
             }
             state.current = Math.max(0, Math.min(duration, position(current, currentFlags,
                 state.current)));
             state.stop = Math.max(0, Math.min(duration, position(stop, stopFlags, state.stop)));
-            if ((currentFlags & AM_SEEKING_RETURN_TIME) !== 0 && (current >>> 0) !== 0)
+            if ((currentFlags & AM_SEEKING_RETURN_TIME) !== 0 && current !== 0)
             {
                 guest.set64(current, Math.trunc(outward(filter, state.current)));
             }
-            if ((stopFlags & AM_SEEKING_RETURN_TIME) !== 0 && (stop >>> 0) !== 0)
+            if ((stopFlags & AM_SEEKING_RETURN_TIME) !== 0 && stop !== 0)
             {
                 guest.set64(stop, Math.trunc(outward(filter, state.stop)));
             }
@@ -909,22 +908,22 @@ export function createParsers(base, host){
         },
         GetPositions: (pin, [current, stop])=>{
             const state = stateOf(filter);
-            if ((current >>> 0) !== 0)
+            if (current !== 0)
             {
                 guest.set64(current, Math.trunc(outward(filter, state.current)));
             }
-            if ((stop >>> 0) !== 0)
+            if (stop !== 0)
             {
                 guest.set64(stop, Math.trunc(outward(filter, state.stop)));
             }
             return S_OK;
         },
         GetAvailable: (pin, [earliest, latest])=>{
-            if ((earliest >>> 0) !== 0)
+            if (earliest !== 0)
             {
                 guest.set64(earliest, 0);
             }
-            if ((latest >>> 0) !== 0)
+            if (latest !== 0)
             {
                 guest.set64(latest,
                     Math.trunc(outward(filter, stateOf(filter).file?.duration ?? 0)));
@@ -944,7 +943,7 @@ export function createParsers(base, host){
             return S_OK;
         },
         GetRate: (pin, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -954,7 +953,7 @@ export function createParsers(base, host){
             return S_OK;
         },
         GetPreroll: (pin, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -981,16 +980,16 @@ export function createParsers(base, host){
     const position = filter=>{
         /** @param {number} out @param {number} value */
         const give = (out, value)=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            guest.setF64(out >>> 0, value);
+            guest.setF64(out, value);
             return S_OK;
         };
         /** @param {number} out @param {number} value */
         const giveLong = (out, value)=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }

@@ -90,7 +90,8 @@ function publishOver(env, kind, shared, start, out){
             id: kind.iid,
             methods: [
                 {
-                    name: 'Next', argBytes: 16,
+                    sig: 'HRESULT Next(ULONG celt, void *rgelt, ULONG *pceltFetched)',
+                    name: 'Next',
                     // A NULL count is allowed only for one element, where
                     // the answer alone says whether it came.
                     invoke: async(_self, [celt, rgelt, fetched])=>{
@@ -101,7 +102,7 @@ function publishOver(env, kind, shared, start, out){
                         }
                         const thread = env.callerThread();
                         let count = 0;
-                        const first = wholeAddress(rgelt);
+                        const first = rgelt;
                         while (count < wanted && position < items.length)
                         {
                             if (!(await shared.snapshot.write(first + count * kind.size,
@@ -124,7 +125,8 @@ function publishOver(env, kind, shared, start, out){
                     },
                 },
                 {
-                    name: 'Skip', argBytes: 8,
+                    sig: 'HRESULT Skip(ULONG celt)',
+                    name: 'Skip',
                     invoke: (_self, [celt])=>{
                         if ((celt >>> 0) > items.length - position
                             || ((celt >>> 0) === 0 && kind.skipNothingEnds))
@@ -137,21 +139,23 @@ function publishOver(env, kind, shared, start, out){
                     },
                 },
                 {
-                    name: 'Reset', argBytes: 4,
+                    sig: 'HRESULT Reset(void)',
+                    name: 'Reset',
                     invoke: ()=>{
                         position = 0;
                         return S_OK;
                     },
                 },
                 {
-                    name: 'Clone', argBytes: 8,
+                    sig: 'HRESULT Clone(IUnknown **ppenum)',
+                    name: 'Clone',
                     invoke: (_self, [ppenum])=>{
                         if (ppenum === 0)
                         {
                             return E_INVALIDARG;
                         }
                         guest.setPtr(ppenum, 0);
-                        return publishOver(env, kind, shared, position, wholeAddress(ppenum));
+                        return publishOver(env, kind, shared, position, ppenum);
                     },
                 },
             ],

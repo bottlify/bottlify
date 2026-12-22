@@ -28,7 +28,7 @@ import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { COMMAND_RING_BYTES, SHADOW } from './block.js';
 import { guidBytes } from '../../../system/guid.js';
 import {
-    IDIRECT3D8_SLOTS, IDIRECT3D9_SLOTS, IDIRECT3DBASETEXTURE8_SLOTS, IDIRECT3DCUBETEXTURE8_SLOTS,
+    IDIRECT3D8_SLOTS, IDIRECT3DBASETEXTURE8_SLOTS, IDIRECT3DCUBETEXTURE8_SLOTS,
     IDIRECT3DDEVICE8_SLOTS, IDIRECT3DSURFACE8_SLOTS, IDIRECT3DTEXTURE8_SLOTS,
     IDIRECT3DVERTEXBUFFER8_SLOTS, IDIRECT3DVOLUME8_SLOTS, IDIRECT3DVOLUMETEXTURE8_SLOTS,
 } from './vtables.js';
@@ -39,6 +39,7 @@ import {
     IID_IDirect3DVolumeTexture8,
 } from './iids.js';
 import {
+    IDIRECT3D9_SLOTS,
     IDIRECT3DBASETEXTURE9_SLOTS, IDIRECT3DCUBETEXTURE9_SLOTS, IDIRECT3DDEVICE9_SLOTS,
     IDIRECT3DQUERY9_SLOTS, IDIRECT3DSTATEBLOCK9_SLOTS, IDIRECT3DSURFACE9_SLOTS,
     IDIRECT3DTEXTURE9_SLOTS, IDIRECT3DVERTEXBUFFER9_SLOTS, IDIRECT3DVOLUME9_SLOTS,
@@ -105,7 +106,7 @@ export const u32 = value=>[
     value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff, (value >>> 24) & 0xff,
 ];
 
-/** @param {[string, number][]} slots @param {string} name */
+/** @param {readonly [string, number, string?][]} slots @param {string} name */
 export const slotIn = (slots, name)=>{
     const index = slots.findIndex(([entry])=>entry === name);
     assert.ok(index >= 0, `${name} is a slot`);
@@ -137,9 +138,9 @@ export const random = (/** @type {number} */ seed)=>{
  * @property {string} library
  * @property {string} entry
  * @property {(caps?: object) => any} root
- * @property {[string, number][]} rootSlots
+ * @property {readonly [string, number, string?][]} rootSlots
  * @property {number[]} presentParameters
- * @property {Record<string, [string, number][]>} slots  by kind
+ * @property {Record<string, readonly [string, number, string?][]>} slots  by kind
  * @property {Record<string, string[]>} queries  by kind: the interfaces asked for
  * @property {Record<string, { method: string, args: (number | string)[] }>} creates
  * @property {(records: import('../internal/guest-span.js').ByteSource,

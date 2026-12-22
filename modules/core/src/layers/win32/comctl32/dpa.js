@@ -429,8 +429,7 @@ export function createDataStructureFunctions(host){
             sig: 'void *DPA_GetPtr(HDPA hdpa, INT_PTR i)',
             handler: (/** @type {number[]} */ [handle, index])=>{
                 const dpa = wholeAddress(handle);
-                return dpa !== 0 && (index | 0) >= 0 && (index | 0) < count(dpa)
-                    ? item(dpa, index | 0) : 0;
+                return dpa !== 0 && index >= 0 && index < count(dpa) ? item(dpa, index) : 0;
             },
         },
 

@@ -24,7 +24,7 @@
 
 import { createComObject } from '../ole32/objects.js';
 import { guidBytes, parseGuid } from '../../../system/guid.js';
-import { describe } from '../quartz/describe.js';
+import { describe, handlersOf } from '../common/com-interface.js';
 import { safeArrayLayout } from '../common/safearray.js';
 import { utf16z } from '../common/utf16.js';
 
@@ -62,37 +62,50 @@ const VT_UI1 = 17;
 const VT_ARRAY = 0x2000;
 const E_OUTOFMEMORY = 0x8007000e;
 
-/** @type {[string, number][]} */
-const ICREATE_DEV_ENUM_SLOTS = [['CreateClassEnumerator', 3]];
-/** @type {[string, number][]} */
-const IENUM_MONIKER_SLOTS = [['Next', 3], ['Skip', 1], ['Reset', 0], ['Clone', 1]];
-/** IPersist, IPersistStream, then IMoniker's own. @type {[string, number][]} */
-const IMONIKER_SLOTS = [
-    ['GetClassID', 1],
-    ['IsDirty', 0],
-    ['Load', 1],
-    ['Save', 2],
-    ['GetSizeMax', 1],
-    ['BindToObject', 4],
-    ['BindToStorage', 4],
-    ['Reduce', 4],
-    ['ComposeWith', 3],
-    ['Enum', 2],
-    ['IsEqual', 1],
-    ['Hash', 1],
-    ['IsRunning', 3],
-    ['GetTimeOfLastChange', 3],
-    ['Inverse', 1],
-    ['CommonPrefixWith', 2],
-    ['RelativePathTo', 2],
-    ['GetDisplayName', 3],
-    ['ParseDisplayName', 5],
-    ['IsSystemMoniker', 1],
+const ICREATE_DEV_ENUM_SLOTS = [
+    'HRESULT CreateClassEnumerator(REFCLSID clsidDeviceClass, IEnumMoniker **ppEnumMoniker, '
+        + 'DWORD dwFlags)',
 ];
-/** @type {[string, number][]} */
-const IPROPERTY_BAG_SLOTS = [['Read', 3], ['Write', 2]];
-/** @type {[string, number][]} */
-const IPARSE_DISPLAY_NAME_SLOTS = [['ParseDisplayName', 4]];
+const IENUM_MONIKER_SLOTS = [
+    'HRESULT Next(ULONG celt, IMoniker **rgelt, ULONG *pceltFetched)',
+    'HRESULT Skip(ULONG celt)',
+    'HRESULT Reset(void)',
+    'HRESULT Clone(IEnumMoniker **ppenum)',
+];
+/** IPersist, IPersistStream, then IMoniker's own. */
+const IMONIKER_SLOTS = [
+    'HRESULT GetClassID(CLSID *pClassID)',
+    'HRESULT IsDirty(void)',
+    'HRESULT Load(IStream *pStm)',
+    'HRESULT Save(IStream *pStm, BOOL fClearDirty)',
+    'HRESULT GetSizeMax(ULARGE_INTEGER *pcbSize)',
+    'HRESULT BindToObject(IBindCtx *pbc, IMoniker *pmkToLeft, REFIID riidResult, void '
+        + '**ppvResult)',
+    'HRESULT BindToStorage(IBindCtx *pbc, IMoniker *pmkToLeft, REFIID riid, void **ppvObj)',
+    'HRESULT Reduce(IBindCtx *pbc, DWORD dwReduceHowFar, IMoniker **ppmkToLeft, IMoniker '
+        + '**ppmkReduced)',
+    'HRESULT ComposeWith(IMoniker *pmkRight, BOOL fOnlyIfNotGeneric, IMoniker **ppmkComposite)',
+    'HRESULT Enum(BOOL fForward, IEnumMoniker **ppenumMoniker)',
+    'HRESULT IsEqual(IMoniker *pmkOtherMoniker)',
+    'HRESULT Hash(DWORD *pdwHash)',
+    'HRESULT IsRunning(IBindCtx *pbc, IMoniker *pmkToLeft, IMoniker *pmkNewlyRunning)',
+    'HRESULT GetTimeOfLastChange(IBindCtx *pbc, IMoniker *pmkToLeft, FILETIME *pFileTime)',
+    'HRESULT Inverse(IMoniker **ppmk)',
+    'HRESULT CommonPrefixWith(IMoniker *pmkOther, IMoniker **ppmkPrefix)',
+    'HRESULT RelativePathTo(IMoniker *pmkOther, IMoniker **ppmkRelPath)',
+    'HRESULT GetDisplayName(IBindCtx *pbc, IMoniker *pmkToLeft, LPOLESTR *ppszDisplayName)',
+    'HRESULT ParseDisplayName(IBindCtx *pbc, IMoniker *pmkToLeft, LPOLESTR pszDisplayName, ULONG '
+        + '*pchEaten, IMoniker **ppmkOut)',
+    'HRESULT IsSystemMoniker(DWORD *pdwMksys)',
+];
+const IPROPERTY_BAG_SLOTS = [
+    'HRESULT Read(LPCOLESTR pszPropName, VARIANT *pVar, IErrorLog *pErrorLog)',
+    'HRESULT Write(LPCOLESTR pszPropName, VARIANT *pVar)',
+];
+const IPARSE_DISPLAY_NAME_SLOTS = [
+    'HRESULT ParseDisplayName(IBindCtx *pbc, LPOLESTR pszDisplayName, ULONG *pchEaten, IMoniker '
+        + '**ppmkOut)',
+];
 
 /**
  * A pin as a registration describes it, for matching a request against.
@@ -274,7 +287,7 @@ export function createDeviceEnumeration(host, store){
     const propertyBag = {
         /** HRESULT Read(LPCOLESTR pszPropName, VARIANT *pVar, IErrorLog *pErrorLog) */
         Read: async(filter, [name, variant])=>{
-            if ((name >>> 0) === 0 || (variant >>> 0) === 0)
+            if (name === 0 || variant === 0)
             {
                 return E_POINTER;
             }
@@ -310,7 +323,7 @@ export function createDeviceEnumeration(host, store){
         },
         /** HRESULT Write(LPCOLESTR pszPropName, VARIANT *pVar) */
         Write: (filter, [name, variant])=>{
-            if ((name >>> 0) === 0 || (variant >>> 0) === 0)
+            if (name === 0 || variant === 0)
             {
                 return E_POINTER;
             }
@@ -372,7 +385,7 @@ export function createDeviceEnumeration(host, store){
         GetClassID: (filter, [out])=>{
             // Windows' device moniker answers a missing out pointer here as a
             // bad argument, where its other methods answer E_POINTER.
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -382,7 +395,7 @@ export function createDeviceEnumeration(host, store){
         IsDirty: ()=>S_FALSE,
         /** HRESULT BindToObject(IBindCtx*, IMoniker *pmkToLeft, REFIID, void **ppv) */
         BindToObject: (filter, [, , iid, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -396,7 +409,7 @@ export function createDeviceEnumeration(host, store){
         },
         /** HRESULT BindToStorage(IBindCtx*, IMoniker *pmkToLeft, REFIID, void **ppv) */
         BindToStorage: (filter, [, , iid, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -412,13 +425,13 @@ export function createDeviceEnumeration(host, store){
             guest.setPtr(out, host.publish(bag, IID_IPROPERTY_BAG));
             return S_OK;
         },
-        Reduce: (filter, [, , , out])=>((out >>> 0) === 0 ? E_POINTER : MK_S_REDUCED_TO_SELF),
+        Reduce: (filter, [, , , out])=>(out === 0 ? E_POINTER : MK_S_REDUCED_TO_SELF),
         /**
          * HRESULT IsEqual(IMoniker *pmkOtherMoniker): another device moniker
          * naming the same registration; a moniker the program made is not one.
          */
         IsEqual: (filter, [other])=>{
-            if ((other >>> 0) === 0)
+            if (other === 0)
             {
                 return E_INVALIDARG;
             }
@@ -429,7 +442,7 @@ export function createDeviceEnumeration(host, store){
         },
         /** HRESULT Hash(DWORD *pdwHash) */
         Hash: (filter, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -443,7 +456,7 @@ export function createDeviceEnumeration(host, store){
         },
         /** HRESULT GetDisplayName(IBindCtx*, IMoniker *pmkToLeft, LPOLESTR *ppszDisplayName) */
         GetDisplayName: (filter, [, , out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -455,7 +468,7 @@ export function createDeviceEnumeration(host, store){
         },
         /** HRESULT IsSystemMoniker(DWORD *pdwMksys) */
         IsSystemMoniker: (filter, [out])=>{
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
                 guest.set32(out, MKSYS_NONE);
             }
@@ -468,8 +481,10 @@ export function createDeviceEnumeration(host, store){
         state: filter,
         interfaces: [
             describe(IID_IMONIKER, IMONIKER_SLOTS, moniker),
-            describe(IID_IPERSIST_STREAM, IMONIKER_SLOTS.slice(0, 5), moniker),
-            describe(IID_IPERSIST, IMONIKER_SLOTS.slice(0, 1), moniker),
+            describe(IID_IPERSIST_STREAM, IMONIKER_SLOTS.slice(0, 5),
+                handlersOf(IMONIKER_SLOTS.slice(0, 5), moniker)),
+            describe(IID_IPERSIST, IMONIKER_SLOTS.slice(0, 1),
+                handlersOf(IMONIKER_SLOTS.slice(0, 1), moniker)),
         ],
     }), IID_IMONIKER);
 
@@ -483,7 +498,7 @@ export function createDeviceEnumeration(host, store){
     const enumMoniker = {
         /** HRESULT Next(ULONG celt, IMoniker **rgelt, ULONG *pceltFetched) */
         Next: (state, [count, out, fetched])=>{
-            if ((out >>> 0) === 0 || ((fetched >>> 0) === 0 && (count >>> 0) > 1))
+            if (out === 0 || (fetched === 0 && (count >>> 0) > 1))
             {
                 return E_POINTER;
             }
@@ -495,7 +510,7 @@ export function createDeviceEnumeration(host, store){
                 state.at++;
                 given++;
             }
-            if ((fetched >>> 0) !== 0)
+            if (fetched !== 0)
             {
                 guest.set32(fetched, given);
             }
@@ -511,7 +526,7 @@ export function createDeviceEnumeration(host, store){
             return S_OK;
         },
         Clone: (state, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -536,7 +551,7 @@ export function createDeviceEnumeration(host, store){
     const createDevEnum = {
         /** HRESULT CreateClassEnumerator(REFCLSID clsidDeviceClass, IEnumMoniker **ppEnumMoniker, DWORD dwFlags) */
         CreateClassEnumerator: (state, [category, out])=>{
-            if ((category >>> 0) === 0 || (out >>> 0) === 0)
+            if (category === 0 || out === 0)
             {
                 return E_POINTER;
             }

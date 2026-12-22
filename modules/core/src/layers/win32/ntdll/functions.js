@@ -271,9 +271,6 @@ const alias = (table, names)=>Object.fromEntries(
 const PROCESS_ENTRIES = ['ResumeThread', 'OpenProcess', 'FindResourceExW', 'LoadResource',
     'SizeofResource', 'OpenThread', 'GetProcessId', 'GetThreadId'];
 
-/** Where a thread block keeps its process's block. */
-const TEB_PEB = 0x30;
-
 /** TEB.LastStatusValue: where the last status turned into an error is kept. */
 const LAST_STATUS = { 4: 0xbf4, 8: 0x1250 };
 /** The option bits NtOpenKeyEx knows: REG_OPTION_BACKUP_RESTORE and REG_OPTION_OPEN_LINK. */
@@ -1008,7 +1005,7 @@ export function createNtdllFunctions(host){
                 {
                     return 0;
                 }
-                return guest.u32(teb + TEB_PEB);
+                return guest.ptr(teb + blockLayouts(guest.pointerSize).teb.PEB);
             },
         },
 

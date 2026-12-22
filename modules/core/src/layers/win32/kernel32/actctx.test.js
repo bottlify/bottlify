@@ -376,6 +376,30 @@ test('COM, type library and WinRT sections are laid out as on Windows', async()=
         0xc0150008, 'STATUS_SXS_KEY_NOT_FOUND');
 });
 
+test('a 64-bit thread\'s activation stack is at 0x2c8 of its block, its frames in quadwords',
+    async()=>{
+        const t = setup({ 'C:\\app\\test1.manifest': MANIFEST1 }, { pointerSize: 8 });
+        const quad = (/** @type {number} */ at)=>Number(t.view.getBigUint64(at, true));
+        const handle = await t.create('test1.manifest');
+        t.bytes.fill(0, TEB, TEB + 0x400);
+        assert.equal(t.functions.ActivateActCtx.handler([handle, 0x318]), 1);
+        const stack = quad(TEB + 0x2c8);
+        const frame = quad(stack);
+        assert.equal(frame, quad(0x318), 'the cookie is the frame');
+        assert.deepEqual([quad(frame), quad(frame + 8), t.dword(frame + 16) & 8], [0, handle, 8]);
+        assert.equal(quad(TEB + 0x1a8), 0, 'the 32-bit offset is another field here');
+
+        const extended = 0x1000;
+        const fast = t.natives.RtlActivateActivationContextUnsafeFast;
+        assert.equal(fast.handler([extended, handle]), extended + 16);
+        assert.deepEqual([quad(extended + 16), quad(extended + 24)], [frame, handle]);
+        assert.equal(quad(stack), extended + 16);
+        t.natives.RtlDeactivateActivationContextUnsafeFast.handler([extended]);
+        assert.equal(quad(stack), frame);
+        assert.equal(t.functions.DeactivateActCtx.handler([0, frame]), 1);
+        assert.equal(quad(stack), 0);
+    });
+
 test('a caller\'s own frame goes on the stack as it is; the stack can be freed whole', async()=>{
     const t = setup({ 'C:\\app\\test1.manifest': MANIFEST1 });
     const handle = await t.create('test1.manifest');

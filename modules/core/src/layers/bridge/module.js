@@ -458,9 +458,53 @@ export function createBridgeModule(){
                 comMissing.set(label, count);
                 if (count === 1 || count % 256 === 0)
                 {
-                    /** @type {any} */ (host.requireApi('log')).write('warn', 'unimplemented',
+                    /** @type {any} */ (host.requireApi('log')).warn('unimplemented',
                         '{0} answered E_NOTIMPL, call {1}', label, count);
                 }
+            };
+
+            /**
+             * `register`'s work (below): the trap taken and the function put behind it.
+             *
+             * @param {string} name @param {any} spec
+             * @returns {number}
+             */
+            const registered = (name, spec)=>{
+                const {
+                    convention = Convention.STDCALL, handler,
+                    preserveResult = false, lastError = true,
+                } = spec;
+                const { argBytes, quadwords, floats, structs, returns, addresses, sizes,
+                    numbers } = shapeOf(spec, { thiscall: convention === Convention.THISCALL,
+                    // `library!export`: a C++ export's decorated name is a declaration.
+                    name: name.slice(name.indexOf('!') + 1) });
+                if (argBytes === undefined)
+                {
+                    throw new Error(`bridge: ${name} declares neither sig nor argBytes`);
+                }
+                if (convention === Convention.FASTCALL)
+                {
+                    // Only `hook`'s stub pushes EDX before it traps; a
+                    // `register` stub built for FASTCALL would hand a handler
+                    // the return address as its second argument instead.
+                    throw new Error('bridge: register does not support FASTCALL, use hook');
+                }
+                if (!live())
+                {
+                    return 0;
+                }
+                // Before the first import, so the slot a callback returns to is
+                // in the table that gets written into guest memory.
+                state.callbacks.reserve();
+                const { id, address } = cpu.registerTrap(
+                    name, calleeCleanup(convention, argBytes), { preserveResult });
+                state.dispatcher.register(id, { name, convention, argBytes, handler, lastError,
+                    ...quadwords ? { quadwords } : {}, ...floats ? { floats } : {},
+                    ...structs ? { structs } : {}, ...returns ? { returns } : {},
+                    ...addresses ? { addresses } : {}, ...sizes ? { sizes } : {},
+                    ...numbers ? { numbers } : {} });
+                state.dispatcher.placed(address, name);
+                return address;
             };
 
             // Claimed here rather than by whoever assembles the process: a trap that
@@ -559,43 +603,18 @@ export function createBridgeModule(){
                  *     this instance is disposed -- there is no guest left to place
                  *     one in.
                  */
-                register(
-                    name, /** @type {any} */ spec)
-                {
-                    const {
-                        convention = Convention.STDCALL, handler,
-                        preserveResult = false, lastError = true,
-                    } = spec;
-                    const { argBytes, quadwords, floats, structs, returns, addresses, sizes } =
-                        shapeOf(spec, { thiscall: convention === Convention.THISCALL,
-                            // `library!export`: a C++ export's decorated name is a declaration.
-                            name: name.slice(name.indexOf('!') + 1) });
-                    if (argBytes === undefined)
+                register(name, /** @type {any} */ spec){
+                    try
                     {
-                        throw new Error(`bridge: ${name} declares neither sig nor argBytes`);
+                        return registered(name, spec);
                     }
-                    if (convention === Convention.FASTCALL)
-                    {
-                        // Only `hook`'s stub pushes EDX before it traps; a
-                        // `register` stub built for FASTCALL would hand a handler
-                        // the return address as its second argument instead.
-                        throw new Error('bridge: register does not support FASTCALL, use hook');
+                    catch (e){
+                        // It ends the program that imports the function, so it is said here:
+                        // from a worker its death alone is seen.
+                        log.error('refused', 'a function was not registered: {0}',
+                            String(/** @type {Error} */ (e).message));
+                        throw e;
                     }
-                    if (!live())
-                    {
-                        return 0;
-                    }
-                    // Before the first import, so the slot a callback returns to is
-                    // in the table that gets written into guest memory.
-                    state.callbacks.reserve();
-                    const { id, address } = cpu.registerTrap(
-                        name, calleeCleanup(convention, argBytes), { preserveResult });
-                    state.dispatcher.register(id, { name, convention, argBytes, handler, lastError,
-                        ...quadwords ? { quadwords } : {}, ...floats ? { floats } : {},
-                        ...structs ? { structs } : {}, ...returns ? { returns } : {},
-                        ...addresses ? { addresses } : {}, ...sizes ? { sizes } : {} });
-                    state.dispatcher.placed(address, name);
-                    return address;
                 },
 
                 /**

@@ -20,6 +20,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bridgeModule } from './module.js';
+import { Level } from '../log/internal/journal.js';
 import { withPointers } from '../memory/pointers.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
 
@@ -126,6 +127,7 @@ async function bridge(){
 
     return {
         api,
+        log: apis.log,
         main,
         worker,
         resumed,
@@ -169,6 +171,21 @@ test('a handler holding the processor calls back onto its own thread', async()=>
     assert.equal(built.thread, 'main');
     assert.ok(built.esp < MAIN.top && built.esp > MAIN.limit,
         `the frame at 0x${built.esp.toString(16)} is on main's own stack`);
+});
+
+test('a function the bridge cannot register is named in the journal, and thrown', async()=>{
+    // It ends the program that imports it; from a worker nothing else says which one it was.
+    const { api, log } = await bridge();
+    for (const [name, spec, why] of /** @type {[string, any, RegExp][]} */ ([
+        ['TEST.dll!TwoThings', { argBytes: 8, quadwords: [0], addresses: [0] }, /addresses 0/],
+        ['TEST.dll!NoShape', {}, /neither sig nor argBytes/]]))
+    {
+        assert.throws(()=>api.register(name, { ...spec, handler: ()=>0 }), why);
+        const said = log.recent().at(-1);
+        assert.equal(said.level, Level.ERROR);
+        assert.match(said.text, why);
+        assert.ok(said.text.includes(name), said.text);
+    }
 });
 
 test('a handler that awaited is refused a callback it has not named a thread for', async()=>{

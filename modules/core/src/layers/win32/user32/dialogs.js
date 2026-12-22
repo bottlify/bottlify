@@ -57,7 +57,9 @@ import {
     DLGC_WANTTAB, DLGWINDOWEXTRA, dialogLongs, IDCANCEL, IDOK, WM_GETDLGCODE, WM_SETFONT,
     WM_SETTEXT,
 } from './controls.js';
-import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import {
+    lParamOf, lowDword, messageOf, pointerWidth, wholeAddress, wholeAnswer, wholeNumber, wideOf,
+} from '../common/pointers.js';
 
 /** DLGTEMPLATE, the fixed part before the variable-length names. */
 const DLGTEMPLATE = Object.freeze({
@@ -276,6 +278,8 @@ const MAX_INTEGER_RESOURCE = 0x10000;
 /** The longest resource name read out of guest memory. */
 const MAX_RESOURCE_NAME = 256;
 
+/** @typedef {import('../common/pointers.js').WideParams} WideParams */
+
 /**
  * @typedef {Object} DialogHost
  * @property {number} [pointerSize]  8 in a 64-bit process, whose structures
@@ -286,9 +290,10 @@ const MAX_RESOURCE_NAME = 256;
  * @property {ReturnType<typeof import('./messages.js').createMessageQueue>} queue
  * @property {{ width: number, height: number, bitsPerPixel: number }} [screen]
  * @property {(hwnd: number, message: number, wParam: number, lParam: number,
- *     thread?: unknown, unicode?: boolean) => number | Promise<number>} send
+ *     thread?: unknown, unicode?: boolean, wide?: WideParams) => number | Promise<number>} send
  * @property {(hwnd: number, message: number, wParam: number, lParam: number,
- *     thread?: unknown, unicode?: boolean) => number | Promise<number | null>} [sendAcross]
+ *     thread?: unknown, unicode?: boolean, how?: { wide?: WideParams })
+ *     => number | Promise<number | null>} [sendAcross]
  *           SendMessage as a program calls it: to another thread's window it
  *           waits for that thread to take it.
  * @property {(record: any, message: { hwnd: number, message: number, wParam: number,
@@ -612,6 +617,28 @@ export function createDialogFunctions(options){
     };
 
     /**
+     * SendDlgItemMessage in either encoding.
+     *
+     * @param {number[]} args  hDlg, nIDDlgItem, Msg, wParam, lParam.
+     * @param {boolean} unicode
+     */
+    const sendToItem = (args, unicode)=>{
+        const control = controlOf(args[0], args[1]);
+        if (!control)
+        {
+            return 0;
+        }
+        const { wParam, lParam } = messageOf(args, 3, 4);
+        const wide = wideOf(args, 3, 4, true);
+        const thread = host.callerThread?.();
+        return after(host.sendAcross
+            ? host.sendAcross(control.hwnd, args[2] >>> 0, wParam, lParam, thread, unicode,
+                wide ? { wide } : {})
+            : host.send(control.hwnd, args[2] >>> 0, wParam, lParam, thread, unicode, wide),
+        (/** @type {number | null} */ answer)=>wholeAnswer(answer, wide));
+    };
+
+    /**
      * A dialog from a template already in memory, shared by the two ways a
      * program hands one over: pointed at directly, or named in its resources.
      *
@@ -629,6 +656,10 @@ export function createDialogFunctions(options){
     const createDialog = (instance, template, parent, dialogFunc, initParam, unicode = false,
         caller = undefined, modal = false)=>
     {
+        // WM_INITDIALOG's lParam and the CREATESTRUCT's lpCreateParams, whole in a 64-bit process.
+        const long = host.guest.pointerSize === 8;
+        const param = long ? lParamOf(initParam) : { lParam: lowDword(initParam), wide: undefined };
+        const createParam = long ? BigInt.asUintN(64, BigInt(initParam)) : param.lParam;
         const thread = caller ?? host.callerThread?.();
         const described = (template >>> 0) === 0
             ? null
@@ -838,7 +869,8 @@ export function createDialogFunctions(options){
                 const answered = host.send(dialog.hwnd, WM_INITDIALOG,
                     // The control that takes the focus unless the procedure says
                     // otherwise: the first that stops the Tab key.
-                    nextTabStop(dialog, 0, true)?.hwnd ?? 0, initParam >>> 0, thread);
+                    nextTabStop(dialog, 0, true)?.hwnd ?? 0, param.lParam, thread, false,
+                    param.wide);
                 return after(answered, ()=>{
                     // A template that said WS_VISIBLE is shown only now, after the
                     // procedure has had its say. A procedure that ended the dialog
@@ -857,7 +889,7 @@ export function createDialogFunctions(options){
             return after(after(createFrom(0), ()=>setFonts()), initialise);
         };
         return after(announce(dialog, [exStyle, 0, 0, dialog.style, x, y, width, height,
-            parent >>> 0, 0, instance >>> 0, initParam >>> 0], false, thread),
+            parent >>> 0, 0, instance >>> 0, createParam], false, thread),
         (/** @type {number} */ made)=>(made === 0 ? 0 : build()));
     };
 
@@ -1393,15 +1425,15 @@ export function createDialogFunctions(options){
         DefDlgProcA: {
             sig: 'LRESULT DefDlgProcA(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
-            handler: ([hwnd, message, wParam, lParam])=>{
+            handler: args=>{
+                const [hwnd, message] = args;
                 const record = windows.get(hwnd >>> 0);
                 if (!record)
                 {
                     return 0;
                 }
                 return host.defDlgProc(record, {
-                    hwnd: hwnd >>> 0, message: message >>> 0,
-                    wParam: wParam >>> 0, lParam: lParam >>> 0,
+                    hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3),
                 }, host.callerThread?.());
             },
         },
@@ -1414,15 +1446,16 @@ export function createDialogFunctions(options){
         DefDlgProcW: {
             sig: 'LRESULT DefDlgProcW(HWND hDlg, UINT Msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
-            handler: ([hwnd, message, wParam, lParam])=>{
+            handler: args=>{
+                const [hwnd, message] = args;
                 const record = windows.get(hwnd >>> 0);
                 if (!record)
                 {
                     return 0;
                 }
                 return host.defDlgProc(record, {
-                    hwnd: hwnd >>> 0, message: message >>> 0, wParam: wParam >>> 0,
-                    lParam: lParam >>> 0, unicode: true,
+                    hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3),
+                    unicode: true,
                 }, host.callerThread?.());
             },
         },
@@ -1444,7 +1477,8 @@ export function createDialogFunctions(options){
                 {
                     return 0;
                 }
-                record.dialogResult = result | 0;
+                record.dialogResult = host.guest.pointerSize === 8 ? wholeNumber(result)
+                    : lowDword(result) | 0;
                 record.dialogEnded = true;
                 // The window it belongs to -- its parent, or the owner of one
                 // on the desktop -- is enabled, whoever disabled it.
@@ -1676,30 +1710,15 @@ export function createDialogFunctions(options){
             sig: 'LRESULT SendDlgItemMessageA(HWND hDlg, int nIDDlgItem, UINT Msg, '
                 + 'WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
-            handler: ([hwnd, id, message, wParam, lParam])=>{
-                const control = controlOf(hwnd, id);
-                if (!control)
-                {
-                    return 0;
-                }
-                return (host.sendAcross ?? host.send)(control.hwnd, message >>> 0,
-                    wParam >>> 0, lParam >>> 0, host.callerThread?.());
-            },
+            handler: args=>sendToItem(args, false),
         },
 
-        /** LRESULT SendDlgItemMessageW(...), with wide text in the message. */
+        /** With wide text in the message. */
         SendDlgItemMessageW: {
-            argBytes: 20,
+            sig: 'LRESULT SendDlgItemMessageW(HWND hDlg, int nIDDlgItem, UINT Msg, '
+                + 'WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
-            handler: ([hwnd, id, message, wParam, lParam])=>{
-                const control = controlOf(hwnd, id);
-                if (!control)
-                {
-                    return 0;
-                }
-                return (host.sendAcross ?? host.send)(control.hwnd, message >>> 0,
-                    wParam >>> 0, lParam >>> 0, host.callerThread?.(), true);
-            },
+            handler: args=>sendToItem(args, true),
         },
 
         /**

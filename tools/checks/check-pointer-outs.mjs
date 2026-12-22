@@ -14,8 +14,9 @@
  *
  * The signature is the comment above the spec (`/** HRESULT Name(...) *\/`) or its text (`sig`),
  * the parameters the names its handler or method destructures, by their dword in the 32-bit
- * layout, as the bridge hands them. A helper handed the pointer is not followed: its test at
- * both widths (`testAtWidths`) is what holds it.
+ * layout, as the bridge hands them. A helper of the same file that writes a dword through its
+ * first parameter is such a write; one of another file is not followed, and its test at both
+ * widths (`testAtWidths`) is what holds it.
  *
  * What is there today is the baseline (`pointer-outs-baseline.json`), by file; it only shrinks.
  *
@@ -40,6 +41,7 @@ const ARGUMENTS = [
     /\binvoke\s*:\s*(?:async\s*)?\(\s*[\w$]+\s*,\s*(?:\/\*\*[^*]*\*\/\s*)?\[([^\]]*)\]/,
     /^\s*[\w$]+\s*:\s*(?:async\s*)?\(\s*[\w$]+\s*,\s*\[([^\]]*)\]/,
     /\bfn\(\s*\d+\s*,\s*\(\[([^\]]*)\]/,
+    /\bconst\s*\[([^\]]*)\]\s*=\s*args\b/,
 ];
 
 /**
@@ -176,6 +178,34 @@ function signatures(text){
     return found;
 }
 
+/** A dword's writers and readers. */
+const DWORD = String.raw`(?:\.(?:set32s?|u32)|(?<![\w.$])(?:putU32s?|writeU32|setU32|readU32))`;
+
+/**
+ * The file's helpers that write a dword through their first parameter: `answerOut(out, value)`.
+ *
+ * @param {string} text
+ */
+function dwordHelpers(text){
+    /** @type {string[]} */
+    const found = [];
+    const helper = /\bconst ([\w$]+)\s*=\s*\(\s*([\w$]+)\s*,[^()]*\)\s*=>\s*(\{?)/g;
+    for (const match of text.matchAll(helper))
+    {
+        const from = (match.index ?? 0) + match[0].length;
+        const body = text.slice(from,
+            match[3] ? blockEnd(text, from - 1) : text.indexOf(';', from));
+        const write = new RegExp(String.raw`(?:\.set32|(?<![\w.$])(?:putU32|writeU32|setU32))\(\s*`
+            + String.raw`(?:wholeAddress\(\s*)?${match[2].replace(/[$]/g, '\\$&')}\s*\)?\s*,`);
+        // One that has both writes chooses by its caller's word.
+        if (body.length < 600 && write.test(body) && !/\.set(?:Ptr|Iptr|64)\(/.test(body))
+        {
+            found.push(match[1]);
+        }
+    }
+    return found;
+}
+
 /**
  * Each value of the pointer's width a file's handlers and methods pass as a dword.
  *
@@ -185,6 +215,9 @@ function signatures(text){
 export function dwordOuts(text){
     /** @type {{ name: string, line: number, write: string }[]} */
     const found = [];
+    const helpers = dwordHelpers(text).map(name=>name.replace(/[$]/g, '\\$&'));
+    const writers = helpers.length === 0 ? DWORD
+        : String.raw`(?:${DWORD}|(?<![\w.$])(?:${helpers.join('|')}))`;
     for (const { name: called, list, from, to } of signatures(text))
     {
         const outs = wideOuts(list);
@@ -203,8 +236,7 @@ export function dwordOuts(text){
             {
                 continue;
             }
-            const write = new RegExp(String.raw`(?:\.(?:set32s?|u32)|(?<![\w.$])(?:putU32|writeU32`
-                + String.raw`|setU32|readU32))\(\s*(?:wholeAddress\(\s*)?`
+            const write = new RegExp(String.raw`${writers}\(\s*(?:wholeAddress\(\s*)?`
                 + String.raw`${name.replace(/[$]/g, '\\$&')}\b(?!\s*\)?\s*\+)[^;]*`, 'g');
             for (const one of segment.matchAll(write))
             {

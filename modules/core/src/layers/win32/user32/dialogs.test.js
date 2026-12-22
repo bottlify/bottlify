@@ -1426,7 +1426,7 @@ test('a 64-bit dialog keeps its answer, its procedure and the program\'s word ap
         width: 8,
         dispatch: (wndProc, message)=>{
             heard += wndProc === DIALOGPROC && message.message === WM_APP_MESSAGE ? 1 : 0;
-            fns?.SetWindowLongPtrA.handler([message.hwnd, 0, 0x55, 0]);
+            fns?.SetWindowLongPtrA.handler([message.hwnd, 0, 0x55]);
             return 1;
         },
     });
@@ -1436,7 +1436,7 @@ test('a 64-bit dialog keeps its answer, its procedure and the program\'s word ap
     const long = (/** @type {number} */ index)=>
         BigInt(fns.GetWindowLongPtrA.handler([dialog, index]));
     assert.equal(long(8), BigInt(DIALOGPROC));
-    fns.SetWindowLongPtrA.handler([dialog, 16, 0x2000, 1]);
+    fns.SetWindowLongPtrA.handler([dialog, 16, 0x1_0000_2000]);
     for (let turn = 1; turn <= 2; turn++)
     {
         assert.equal(fns.SendMessageA.handler([dialog, WM_APP_MESSAGE, 0, 0]), 0x55);

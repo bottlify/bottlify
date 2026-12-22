@@ -92,9 +92,16 @@ export function createShellItems(host, namespace){
     const { guest } = host;
     /** A DWORD answered through an out-parameter the caller may leave NULL. @param {number} at @param {number} value */
     const answerOut = (at, value)=>{
-        if ((at >>> 0) !== 0)
+        if (at !== 0)
         {
             guest.set32(at, value);
+        }
+    };
+    /** An address or a handle, the same way. @param {number} at @param {number} value */
+    const answerPtr = (at, value)=>{
+        if (at !== 0)
+        {
+            guest.setPtr(at, value);
         }
     };
 
@@ -171,7 +178,7 @@ export function createShellItems(host, namespace){
     const taskString = async text=>{
         const alloc = host.library?.('ole32.dll')?.CoTaskMemAlloc;
         const bytes = utf16z(text);
-        const at = alloc ? /** @type {number} */ (await alloc.handler([bytes.length])) >>> 0 : 0;
+        const at = alloc ? wholeAddress(await alloc.handler([bytes.length])) : 0;
         if (at)
         {
             guest.setBytes(at, bytes);
@@ -189,7 +196,7 @@ export function createShellItems(host, namespace){
 
     /** @param {number} pointer @returns {ItemState | null} */
     const itemAt = pointer=>{
-        const object = handedOut.get(pointer >>> 0);
+        const object = handedOut.get(wholeAddress(pointer));
         return object && !object.destroyed ? object.state : null;
     };
 
@@ -199,7 +206,7 @@ export function createShellItems(host, namespace){
      * @param {Uint8Array} list @param {string | null} iid @param {number} out
      */
     const handOut = (list, iid, out)=>{
-        answerOut(out, 0);
+        answerPtr(out, 0);
         if (iid === null || !INTERFACES[iid])
         {
             return E_NOINTERFACE;
@@ -211,12 +218,12 @@ export function createShellItems(host, namespace){
             return E_OUTOFMEMORY;
         }
         handedOut.set(pointer, object);
-        answerOut(out, pointer);
+        answerPtr(out, pointer);
         return S_OK;
     };
 
     /** @param {number} riid */
-    const iidAt = riid=>((riid >>> 0) === 0 ? null : guest.guid(riid));
+    const iidAt = riid=>(riid === 0 ? null : guest.guid(riid));
 
     /**
      * The name a SIGDN asks for: for parsing, the item's path (or, in its
@@ -290,11 +297,11 @@ export function createShellItems(host, namespace){
          */
         { sig: 'HRESULT BindToHandler(IBindCtx *pbc, REFGUID bhid, REFIID riid, void **ppv)',
             name: 'BindToHandler', invoke: (object, [, bhid, riid, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 if (iidAt(bhid) !== BHID_SFOBJECT)
                 {
                     return MK_E_NOOBJECT;
@@ -305,25 +312,25 @@ export function createShellItems(host, namespace){
         /** The desktop has none. */
         { sig: 'HRESULT GetParent(IShellItem **ppsi)',
             name: 'GetParent', invoke: (object, [out])=>{
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const parent = parentList(object.state.list);
                 return parent === null ? E_FAIL : handOut(parent, IID_ISHELLITEM, out);
             } },
         /** In task memory. */
         { sig: 'HRESULT GetDisplayName(SIGDN sigdnName, LPWSTR *ppszName)',
             name: 'GetDisplayName', invoke: async(object, [sigdn, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const name = nameOf(object.state.list, sigdn >>> 0);
                 if (name === null)
                 {
                     return E_INVALIDARG;
                 }
                 const at = await taskString(name);
-                answerOut(out, at);
+                answerPtr(out, at);
                 return at ? S_OK : E_OUTOFMEMORY;
             } },
         /**
@@ -350,7 +357,7 @@ export function createShellItems(host, namespace){
         { sig: 'HRESULT Compare(IShellItem *psi, SICHINTF hint, int *piOrder)',
             name: 'Compare', invoke: (object, [other, , out])=>{
                 const theirs = itemAt(other);
-                if (!theirs || (out >>> 0) === 0)
+                if (!theirs || out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -367,7 +374,7 @@ export function createShellItems(host, namespace){
         ...IUNKNOWN_METHODS,
         { sig: 'HRESULT GetClassID(CLSID *pClassID)',
             name: 'GetClassID', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -377,7 +384,7 @@ export function createShellItems(host, namespace){
         /** The item becomes the list's. */
         { sig: 'HRESULT SetIDList(PCIDLIST_ABSOLUTE pidl)',
             name: 'SetIDList', invoke: (object, [pidl])=>{
-                const list = (pidl >>> 0) === 0 ? null : listAt(pidl);
+                const list = pidl === 0 ? null : listAt(pidl);
                 if (list === null)
                 {
                     return E_INVALIDARG;
@@ -388,12 +395,12 @@ export function createShellItems(host, namespace){
         /** A copy, the caller's to ILFree. */
         { sig: 'HRESULT GetIDList(PIDLIST_ABSOLUTE *ppidl)',
             name: 'GetIDList', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const at = placed(object.state.list);
-                answerOut(out, at);
+                answerPtr(out, at);
                 return at ? S_OK : E_OUTOFMEMORY;
             } },
     ];
@@ -558,7 +565,7 @@ export function createShellItems(host, namespace){
                 {
                     return E_INVALIDARG;
                 }
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const own = wholeAddress(child) === 0 ? null : listAt(child);
                 if (own === null)
                 {
@@ -588,7 +595,7 @@ export function createShellItems(host, namespace){
             sig: 'HRESULT SHCreateItemFromIDList(PCIDLIST_ABSOLUTE pidl, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([pidl, riid, out])=>{
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const list = wholeAddress(pidl) === 0 ? null : listAt(pidl);
                 return list === null || wholeAddress(out) === 0 ? E_INVALIDARG
                     : handOut(list, iidAt(riid), out);
@@ -604,7 +611,7 @@ export function createShellItems(host, namespace){
                 + 'REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([name, , riid, out])=>{
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const text = wholeAddress(name) === 0 ? null
                     : guest.wstr(name, 0x8000) ?? null;
                 if (text === null || wholeAddress(out) === 0)
@@ -625,7 +632,7 @@ export function createShellItems(host, namespace){
                 + 'IBindCtx *pbc, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([parent, name, , riid, out])=>{
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const above = itemAt(parent);
                 const text = wholeAddress(name) === 0 ? null
                     : guest.wstr(name, 0x8000) ?? null;
@@ -652,7 +659,7 @@ export function createShellItems(host, namespace){
                 {
                     return E_INVALIDARG;
                 }
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 if (wholeAddress(object) === 0)
                 {
                     return E_NOINTERFACE;
@@ -666,7 +673,7 @@ export function createShellItems(host, namespace){
                     return E_NOINTERFACE;
                 }
                 const at = placed(list);
-                answerOut(out, at);
+                answerPtr(out, at);
                 return at ? S_OK : E_OUTOFMEMORY;
             },
         },
@@ -679,7 +686,7 @@ export function createShellItems(host, namespace){
                 {
                     return E_INVALIDARG;
                 }
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const item = itemAt(object);
                 const folder = item ? undefined : namespace.folderAt(object);
                 const list = item ? item.list

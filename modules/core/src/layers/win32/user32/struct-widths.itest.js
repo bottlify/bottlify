@@ -136,21 +136,17 @@ for (const [bits, AT] of /** @type {[32 | 64, number][]} */ ([[32, 0x2000_0000],
             steps.push({ call: 'RtlMoveMemory', with: [AT, { to: 'v:status' }, wide ? 8 : 4] },
                 { peek: 'm', at: 4 });
             expected.push(['LB_GETITEMDATA, its high dword', [wide ? 1 : 0]]);
-            // DefWindowProc takes its LPARAM as a dword still, so past 4 GiB it is not asked.
-            if (AT < 2 ** 32)
+            // WM_NCCALCSIZE of a bare RECT and of NCCALCSIZE_PARAMS: a caption, an edge.
+            steps.push({ call: 'CreateWindowExA', dll: 'USER32.dll', into: 'w', with: [0,
+                { text: 'STATIC' }, 0, 0x80c00000, 0, 0, 200, 100, 0, 0, 0, 0] });
+            const rect = { 0: 0, 4: 0, 8: 200, 12: 100 };
+            for (const wParam of [0, 1])
             {
-                // WM_NCCALCSIZE of a bare RECT and of NCCALCSIZE_PARAMS: a caption, an edge.
-                steps.push({ call: 'CreateWindowExA', dll: 'USER32.dll', into: 'w', with: [0,
-                    { text: 'STATIC' }, 0, 0x80c00000, 0, 0, 200, 100, 0, 0, 0, 0] });
-                const rect = { 0: 0, 4: 0, 8: 200, 12: 100 };
-                for (const wParam of [0, 1])
-                {
-                    user('DefWindowProcA', rect, [w, 0x83, wParam, AT], 0,
-                        [[0, 'any'], [4, 'any'], [8, 'any']]);
-                }
-                // WINDOWPOS: SWP_NOMOVE | SWP_NOSIZE tells of neither.
-                user('DefWindowProcA', { [at(24, 32)]: 3 }, [w, 0x47, 0, AT], 0, [[at(24, 32), 3]]);
+                user('DefWindowProcA', rect, [w, 0x83, wParam, AT], 0,
+                    [[0, 'any'], [4, 'any'], [8, 'any']]);
             }
+            // WINDOWPOS: SWP_NOMOVE | SWP_NOSIZE tells of neither.
+            user('DefWindowProcA', { [at(24, 32)]: 3 }, [w, 0x47, 0, AT], 0, [[at(24, 32), 3]]);
             const app = await createApp({ ...wide ? { machine: 'amd64' } : {}, windows: 'win10',
                 executable: programOf(bits, steps) });
             t.after(()=>app.dispose());

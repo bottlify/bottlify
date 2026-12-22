@@ -956,7 +956,7 @@ export function createProcessPolicyFunctions(host){
                     const frames = backTrace(skip >>> 0, Math.min(wanted >>> 0, 0xffff));
                     let sum = 0;
                     frames.forEach((address, index)=>{
-                        guest.set32(wholeAddress(out) + index * 4, address);
+                        guest.setPtr(wholeAddress(out) + index * guest.pointerSize, address);
                         sum = (sum + address) >>> 0;
                     });
                     if (wholeAddress(hash) !== 0)

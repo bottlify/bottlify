@@ -16,7 +16,7 @@ import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
 import { ByteWindow } from '../internal/guest-span.js';
-import { bytesAllocatedBy } from './allocation.fixture.js';
+import { bytesMadeIn } from './allocation-by-file.fixture.js';
 
 /**
  * A context over one memory whose every read is logged, on the renderer
@@ -185,11 +185,8 @@ test('a client-array draw on the model renderer makes no record of its slots, bo
         {
             drawMany();
         }
-        let made = 0;
-        for (const within of ['opengl/gpu-model.js', 'opengl/gpu-layout.js'])
-        {
-            made += await bytesAllocatedBy(drawMany, { within, windows: 5 });
-        }
+        const made = await bytesMadeIn(['opengl/gpu-model.js', 'opengl/gpu-layout.js'], drawMany,
+            { windows: 5 });
         // A copy of the slots, the range, the reads and the bounds, each draw's own: 480 KB.
         assert.ok(made < 16384, `${made} bytes for 2000 draws`);
     });

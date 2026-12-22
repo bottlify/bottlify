@@ -2517,7 +2517,6 @@ export function createWin32Module(){
             /** The WASAPI endpoint's account, once registered. @type {{ streams: () => any[] } | undefined} */
             let mmDevApi;
             const mmTimers = createTimerService({
-                long: pointerSize === 8,
                 /** @param {number} bytes */
                 allocate: bytes=>heap.allocate(bytes),
                 guest,
@@ -2730,9 +2729,12 @@ export function createWin32Module(){
                     callFunclet: ({ entry, rcx = 0, rdx = 0, r8 = 0, r9 = 0, stack, thread })=>
                         raxOf(bridge.callGuest({ entry, args: [rcx, rdx, r8, r9], thread,
                             stackAtRest: stack })),
+                    callGuest: call=>bridge.callGuest(call),
+                    stackPointer: thread=>restingStack(thread),
+                    callbackFrame: thread=>thread.callbackFrames.at(-1).frameBase >>> 0,
                     /** @param {any} where */
                     continueAt: where=>bridge.continueAt({ eip: where.rip, esp: where.rsp,
-                        long: where.long }, { below: where.rsp }),
+                        long: where.long }, { below: where.below ?? where.rsp }),
                     currentThread: ()=>kernel.currentThread(),
                     isMapped,
                     stackOverflowed: (/** @type {number} */ rsp)=>kernel.stackOverflowed(rsp),
@@ -2969,7 +2971,10 @@ export function createWin32Module(){
             registerTaskbarListClass(com);
             registerFileDialogClasses(com, { ...shortcutHost, publish: comVtables.publish,
                 callerThread: ()=>bridge.callerThread(),
-                behind: use=>arrived('COMDLG32.dll', comdlg32=>use(comdlg32[ITEM_DIALOGS])) });
+                behind: use=>arrived('COMDLG32.dll', comdlg32=>use(comdlg32[ITEM_DIALOGS])),
+                callMethod: (object, slot, args, thread = bridge.callerThread())=>
+                    bridge.callGuest({ entry: guest.method(object, slot),
+                        args: [object, ...args], thread }) });
             // The `.url` beside it: a setup's link to its publisher's site.
             registerInternetShortcutClass(com, /** @type {any} */ (shortcutHost));
 
@@ -3068,7 +3073,7 @@ export function createWin32Module(){
             lazyLibraries.serve('MMDevAPI.dll', ({ registerMmDevApiClasses })=>{
                 mmDevApi = registerMmDevApiClasses({
                     registry: com, vtables: comVtables, heap, guest,
-                    pointerSize, divergence: config?.divergence,
+                    divergence: config?.divergence,
                     // A stream plays into the mixer waveOut writes to, against the
                     // guest's clock where nothing listens, and an event-driven one is
                     // woken by the multimedia timers.
@@ -3390,7 +3395,7 @@ export function createWin32Module(){
                 /** @param {any} call */
                 callGuest: call=>bridge.callGuest(call),
                 currentThread: ()=>kernel.currentThread(),
-                writeU32: (address, value)=>memory.writeU32(address, value),
+                guest,
                 setLastError: setError,
                 call: name=>{
                     const entry = libraries['KERNEL32.dll']?.[name]
@@ -3410,11 +3415,10 @@ export function createWin32Module(){
                 thread?.hostCalls?.at(-1)?.restingStack ?? Infinity,
                 Infinity) >>> 0 || cpuRegisters.read('esp') >>> 0;
 
-            // Every DllMain and TLS callback this layer or the loader calls
-            // with DLL_PROCESS_DETACH goes through the loader's own frame, so
-            // an exception out of one ends it rather than reaching the
-            // program's handlers.
-            const callEntryPoint = createEntryPointCaller({
+            // A routine called inside a frame of the host's own, which takes what it raises:
+            // a method a COM stub runs for another process is answered to the caller as
+            // RPC_E_SERVERFAULT rather than ending the server.
+            const callGuarded = seh64?.guarded ?? createGuardedCaller({
                 register: (name, fn)=>bridge.register(name, fn),
                 callGuest: call=>bridge.callGuest(call),
                 continueAt: (registers, options)=>bridge.continueAt(registers, options),
@@ -3423,23 +3427,13 @@ export function createWin32Module(){
                 writeU32: (address, value)=>memory.writeU32(address, value),
                 stackPointer: restingStack,
                 teb: thread=>(thread?.tebAddress ?? kernel.currentThread()?.tebAddress ?? 0) >>> 0,
-                divergence: detail=>config?.divergence?.('DllMain', detail),
             });
 
-            // And every method a COM stub runs for another process, whose
-            // exception is answered to the caller as RPC_E_SERVERFAULT rather
-            // than ending the server. The stub has awaited by then, so the
-            // thread's stack is where its suspended calls left it.
-            const callGuarded = createGuardedCaller({
-                register: (name, fn)=>bridge.register(name, fn),
-                callGuest: call=>bridge.callGuest(call),
-                continueAt: (registers, options)=>bridge.continueAt(registers, options),
-                unwind: (frame, address, options)=>seh.unwind(frame, address, options),
-                readU32: address=>memory.readU32(address),
-                writeU32: (address, value)=>memory.writeU32(address, value),
-                stackPointer: restingStack,
-                teb: thread=>(thread?.tebAddress ?? kernel.currentThread()?.tebAddress ?? 0) >>> 0,
-            });
+            // Every DllMain and TLS callback this layer or the loader calls with
+            // DLL_PROCESS_DETACH goes through it, so an exception out of one ends it rather
+            // than reaching the program's handlers.
+            const callEntryPoint = createEntryPointCaller({ call: callGuarded,
+                divergence: detail=>config?.divergence?.('DllMain', detail) });
 
             /** Set once the process has begun to end, so that it ends only once. */
             let ending = false;
@@ -5001,13 +4995,8 @@ export function createWin32Module(){
                     guest, setLastError: setError,
                     // ImmIsUIMessage hands an IME message to the window named,
                     // through user32's SendMessageA, looked up when called.
-                    /**
-                     * @param {number} hwnd @param {number} message
-                     * @param {number} wParam @param {number} lParam
-                     */
-                    sendMessage: (hwnd, message, wParam, lParam)=>
-                        libraries['USER32.dll'].SendMessageA
-                            .handler([hwnd, message, wParam, lParam]),
+                    /** @param {number[]} args */
+                    sendMessage: args=>libraries['USER32.dll'].SendMessageA.handler(args),
                 }),
 
                 'SHLWAPI.dll': ({ createShlwapiFunctions, createUnknownFunctions })=>
@@ -5995,7 +5984,7 @@ export function createWin32Module(){
                         {
                             return;
                         }
-                        journal.write('trace', 'input.message',
+                        journal.trace('input.message',
                             'hwnd=0x{0} msg=0x{1} wParam=0x{2} lParam=0x{3}',
                             message.hwnd.toString(16), message.message.toString(16),
                             message.wParam.toString(16), message.lParam.toString(16));
@@ -6003,7 +5992,7 @@ export function createWin32Module(){
                     traceActivation: text=>{
                         if (journal.enabled('input.activate', journal.Level.TRACE))
                         {
-                            journal.write('trace', 'input.activate', '{0}', text);
+                            journal.trace('input.activate', '{0}', text);
                         }
                     },
                     dispatch: (wndProc, message, thread, guarded)=>{
@@ -6342,7 +6331,7 @@ export function createWin32Module(){
                         handles,
                         // A program's error event in the run's journal, as Event
                         // Viewer would show it: a runtime says there why it stops.
-                        reportError: (source, id, strings)=>journal.write('error', 'eventlog',
+                        reportError: (source, id, strings)=>journal.error('eventlog',
                             '{0} event {1}: {2}', source, id, strings.join(' | ')),
                         // The logs and their sources are named in the registry,
                         // and a backup is a file of the volume.
@@ -6686,7 +6675,7 @@ export function createWin32Module(){
                     files: volume,
                     vtables: comVtables,
                     hive,
-                    /** @param {number} entry @param {number[]} args @param {unknown} [thread] */
+                    /** @param {number} entry @param {(number | bigint)[]} args @param {unknown} [thread] */
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     callerThread: ()=>bridge.callerThread(),
                     // A picture is drawn and made with GDI and user32's calls.

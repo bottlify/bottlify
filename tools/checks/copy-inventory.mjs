@@ -636,6 +636,25 @@ export const sourceFile = (file, under)=>{
         && !/\.(?:test|itest|fixture|x86)\.js$/.test(name) && !name.includes('/testing');
 };
 
+/**
+ * The sites counted by file and by kind, each in the order of its name: the order the program's
+ * files are read in changes with an import, and a baseline written in it conflicts at a merge.
+ *
+ * @param {Pick<Site, 'file' | 'kind'>[]} sites @returns {Record<string, Record<string, number>>}
+ */
+export function countByFile(sites){
+    /** @type {Record<string, Record<string, number>>} */
+    const files = {};
+    const ordered = sites.map(site=>[site.file, site.kind])
+        .sort(([a, x], [b, y])=>(a === b ? Number(x > y) - Number(x < y) : a < b ? -1 : 1));
+    for (const [file, kind] of ordered)
+    {
+        const kinds = files[file] ??= {};
+        kinds[kind] = (kinds[kind] ?? 0) + 1;
+    }
+    return files;
+}
+
 if (isMain(import.meta.url))
 {
     const args = process.argv.slice(2);
@@ -650,13 +669,7 @@ if (isMain(import.meta.url))
     {
         writeFileSync(json, JSON.stringify(sites, null, 1));
     }
-    /** @type {Record<string, Record<string, number>>} */
-    const files = {};
-    for (const site of sites)
-    {
-        const kinds = files[site.file] ??= {};
-        kinds[site.kind] = (kinds[site.kind] ?? 0) + 1;
-    }
+    const files = countByFile(sites);
     if (args.includes('--write'))
     {
         writeFileSync(BASELINE, `${JSON.stringify({ about: 'Sites where core makes bytes'
