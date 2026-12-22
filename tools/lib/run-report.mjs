@@ -38,7 +38,39 @@ export function describeKept(cork){
         + `; puts refused for room ${cork.keptNotStored ?? 'not measured'}`
         + `; relinks held for functions on the disk ${waits ? `${waits.chunks} chunks, `
             + `${waits.ms.toFixed(0)} ms, longest ${waits.longestMs.toFixed(0)} ms, `
-            + `${waits.notBack} of ${waits.away} functions not back` : 'not measured'}`;
+            + `${waits.notBack} of ${waits.away} functions not back` : 'not measured'}`
+        + bodiesOf(cork.kept?.bodies);
+}
+
+/** The kept functions by how often each was read again (cork's `kept.bodies`), for a run
+ * under `timings`. @param {any} bodies */
+function bodiesOf(bodies){
+    if (bodies === undefined)
+    {
+        return '; read again: not measured';
+    }
+    /** @param {{ bodies: number, bytes: number }} one */
+    const said = one=>`${one.bodies} (${mib(one.bytes)} MiB)`;
+    return `; written ${said(bodies.written)}: never read ${said(bodies.neverRead)}, once`
+        + ` ${said(bodies.readOnce)}, more ${said(bodies.readMore)}, of regions relinked`
+        + ` ${said(bodies.relinked)}; another runtime's ${bodies.elsewhere.bodies}, read`
+        + ` ${bodies.elsewhere.reads} times`;
+}
+
+/**
+ * Where the translator's batches were made, in one line (cork's `batchRooms`): in ranges of
+ * the run's free pages, or in arrays of their own.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeBatchRooms(cork){
+    const rooms = cork?.batchRooms;
+    return rooms === undefined ? 'batch rooms: not measured'
+        : `batch rooms: ${rooms.batches} batches lent, ${rooms.none} of them nothing;`
+            + ` ${rooms.ranges} ranges, ${mib(rooms.bytes)} MiB; ${mib(rooms.ownBytes)} MiB in`
+            + ` arrays of their own; takes ${rooms.takeMs.toFixed(1)} ms, longest`
+            + ` ${rooms.longestMs.toFixed(2)} ms`;
 }
 
 /**

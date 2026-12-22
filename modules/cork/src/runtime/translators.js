@@ -145,7 +145,8 @@ export function createTranslators(state){
     };
     const batchRooms = createBatchRooms(runOfWorkspace, reason=>{
         refused[`batch room: ${reason.slice(0, 120)}`] = 1;
-    });
+    }, import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true
+        ? ()=>performance.now() : undefined);
     /** The functions translation workers took from the run's cache, and handed over to keep. */
     const keptCounts = { workerHits: 0, handed: 0, notStored: 0 };
     /** What emitting inline keeps for a relink to take again: the run's cache, and nothing
@@ -213,7 +214,7 @@ export function createTranslators(state){
      * @param {Translator} translator
      * @param {{ id: number, batch: import('./emit-built.js').BuiltBatch | null,
      *     compiled?: WebAssembly.Module | null, compileError?: string, message?: string,
-     *     busyMs?: number, made?: number,
+     *     busyMs?: number, made?: { needed: number, own: number },
      *     compileMs?: number, packMs?: number }} data
      */
     const onWorkerResults = (translator, data)=>{

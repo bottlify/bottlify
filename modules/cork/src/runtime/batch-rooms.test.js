@@ -7,14 +7,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createMemory } from '@bottlify/cellar';
+import { PAGE_BYTES, createMemory } from '@bottlify/cellar';
 import { createCacheTranslationStore }
     from '../../../core/src/layers/cpu/internal/translation-store.js';
+import { fullOfFrames } from '../../../core/src/process/full-of-frames.fixture.js';
 import { openRunCache } from '../../../core/src/process/run-cache.js';
 import { corpus, HOST } from '../../../../tools/lib/emit-corpus.mjs';
 import { MODE_64 } from '../decode/decoder.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
-import { WORKER_WORKSPACE_BYTES } from '../emit/workspace.js';
 import { formRegion } from '../region.js';
 import { machine, observe, piece, random, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
@@ -28,40 +28,53 @@ import { ownLayout } from './layout.js';
 const turn = ()=>new Promise(resolve=>setImmediate(resolve));
 
 /**
- * A run whose ranges are counted, and full of ones as they go back: bytes read after
- * that are not the batch's. `none`: gives no range but a worker's workspace.
+ * A run whose free pages' takes are counted, and full of ones as they go back: bytes read
+ * after that are not the batch's. `apart`: its free pages lie in runs of one to three;
+ * `none`: none is ever free.
  *
- * @param {{ none?: boolean }} [options]
+ * @param {{ none?: boolean, apart?: boolean }} [options]
  */
-async function watchedRun({ none = false } = {}){
-    const run = await createMemory({ memory: { hot: 32 << 20 } });
-    /** @type {Map<number, { bytes: number, workspace: boolean }>} */
-    const out = new Map();
-    let placed = 0;
+async function watchedRun({ none = false, apart = false } = {}){
+    const run = await createMemory({ memory: { hot: 64 << 20 } });
+    const next = random(0xa9a27);
+    const end = apart ? run.pages.first + run.pages.count : 0;
+    // A page held, then the run left free after it.
+    for (let page = run.pages.first; page < end; page += 2 + Math.floor(next() * 3))
+    {
+        run.pages.takeAt(page, 1);
+    }
+    /** @type {Set<number>} */
+    const out = new Set();
+    let taken = 0;
     return {
         memory: run.memory,
-        rooms: ()=>[...out.values()].filter(one=>!one.workspace).length,
-        placed: ()=>placed,
-        /** @param {number} bytes */
-        place(bytes){
-            // An own worker's, a word past its tables.
-            const workspace = bytes === WORKER_WORKSPACE_BYTES + 4;
-            if (none && !workspace)
-            {
-                throw new RangeError('no room');
-            }
-            const at = run.place(bytes);
-            placed += workspace ? 0 : 1;
-            out.set(at, { bytes, workspace });
-            return at;
-        },
-        /** @param {number} at */
-        give(at){
-            const one = out.get(at);
-            assert.ok(one, 'a range given back twice');
-            out.delete(at);
-            new Uint8Array(run.memory.buffer, at, one.bytes).fill(0xff);
-            run.give(at);
+        place: run.place,
+        give: run.give,
+        rooms: ()=>out.size,
+        taken: ()=>taken,
+        pages: {
+            free: run.pages.free,
+            demand: run.pages.demand,
+            run: run.pages.run,
+            /** @param {number} length */
+            takeRun(length){
+                const got = none ? null : run.pages.takeRun(length);
+                if (got !== null)
+                {
+                    taken++;
+                    for (let k = 0; k < length; k++)
+                    {
+                        out.add(got.page + k);
+                    }
+                }
+                return got;
+            },
+            /** @param {number} page */
+            give(page){
+                assert.ok(out.delete(page), 'a page given back twice');
+                new Uint8Array(run.memory.buffer, page * PAGE_BYTES, PAGE_BYTES).fill(0xff);
+                run.pages.give(page);
+            },
         },
     };
 }
@@ -87,12 +100,13 @@ function* seededBatches(bits, batches){
  * @param {Uint8Array} bytes */
 const hashOf = bytes=>createHash('sha256').update(bytes).digest('hex');
 
-for (const bits of /** @type {const} */ ([32, 64]))
+for (const [bits, apart] of /** @type {[32 | 64, boolean][]} */ ([[32, false], [64, false],
+    [32, true], [64, true]]))
 {
     test(`a batch made in the run's memory is the one made in its own arrays, stored and read back`
-        + ` the same, ${bits} bits`, async()=>{
+        + ` the same, ${bits} bits, its free pages ${apart ? 'apart' : 'in a row'}`, async()=>{
         const layout = ownLayout({ ramSize: 16 << 20, bits });
-        const run = await watchedRun();
+        const run = await watchedRun({ apart });
         /** @type {string[]} */
         const refused = [];
         const rooms = createBatchRooms(run, reason=>refused.push(reason));
@@ -138,17 +152,19 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 // Every piece an array of its own: what a range holding all of it comes to.
                 const single = piecesOf(null);
                 const arms = [arm('here', rooms.here), arm('single', single.take)];
-                // A range that holds all of it, and one the batch outgrows part of the way.
-                for (const share of [1, fits])
+                // Room for all of it, ranges it outgrows part of the way, and scraps.
+                for (const cut of [Infinity, fits * PAGE_BYTES, 5000])
                 {
-                    const range = rooms.forBatch(jobs.length);
-                    assert.ok(range);
-                    const pieces = piecesOf(range.subarray(0, Math.floor(share * 65536)
-                        + (share === 1 ? range.length : 0)));
+                    const ranges = rooms.forBatch(jobs.length);
+                    assert.ok(ranges);
+                    const pieces = piecesOf(cut === 5000
+                        ? ranges.flatMap(range=>[range.subarray(0, 4096),
+                            range.subarray(4096, 4096 + 20000), range.subarray(24096)])
+                        : ranges.map(range=>range.subarray(0, cut)));
                     const made = arm('pieces', pieces.take);
                     arms.push(made);
                     assert.equal(pieces.needed, single.needed, 'as many bytes wherever they lie');
-                    rooms.answered(range, jobs.length, pieces.needed);
+                    rooms.answered(ranges, jobs.length, pieces);
                 }
                 for (const { batch, seen } of arms)
                 {
@@ -175,7 +191,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
                         plain.seen.digest);
                 }
             }
-            assert.ok(lent > 40 && own > 5, `${lent} lent and ${own} own modules met`);
+            assert.ok(lent > (apart ? 20 : 40) && own > 5,
+                `${lent} lent and ${own} own modules met`);
             assert.deepEqual(refused, []);
         }
         finally
@@ -207,22 +224,68 @@ test('a range is held until the last put reading it settles', async()=>{
     assert.equal(run.rooms(), 0);
 });
 
-test('with no range to be had a batch goes into arrays of its own, and says so', async()=>{
-    /** @type {string[]} */
-    const refused = [];
-    const rooms = createBatchRooms(await watchedRun({ none: true }), reason=>refused.push(reason));
+test('with no page to spare a batch goes into arrays of its own', async()=>{
+    const rooms = createBatchRooms(await watchedRun({ none: true }), reason=>assert.fail(reason));
     assert.ok(rooms.here(100).buffer instanceof ArrayBuffer);
     assert.equal(rooms.forBatch(4), null);
-    assert.equal(refused.length, 2);
+    const { batches, none, ranges, ownBytes } = rooms.figures();
+    assert.deepEqual({ batches, none, ranges, ownBytes },
+        { batches: 1, none: 1, ranges: 0, ownBytes: 100 });
     // A run of one thread has no memory a worker could write in.
+    const fail = ()=>assert.fail('asked');
     const single = createBatchRooms({ memory: new WebAssembly.Memory({ initial: 1 }),
-        place: ()=>assert.fail('placed'), give(){} }, ()=>{});
+        place: fail, give: fail, pages: { free: fail, takeRun: fail, give: fail, demand: fail,
+            run: fail } }, ()=>{});
     assert.equal(single.forBatch(4), null);
+});
+
+test('a batch takes only pages free now, a share of them: no frame of the program goes and'
+    + ' nothing is waited for', async t=>{
+    const { home, space, run, close } = await fullOfFrames();
+    t.after(close);
+    const rooms = createBatchRooms(run, reason=>assert.fail(reason));
+    const { wait } = Atomics;
+    t.after(()=>{ Atomics.wait = wait; });
+    Atomics.wait = /** @type {any} */ (()=>assert.fail('waited'));
+    // What the program and the cache have in memory and lost of it, and what is asked.
+    const figures = ()=>{
+        const { resident, evictions, pagesOut, gaveForRun } = space.figures();
+        return { resident, evictions, pagesOut, gaveForRun, cache: home.reader.names('').length,
+            demand: run.pages.demand(), run: run.pages.run() };
+    };
+    const emits = ()=>{
+        const before = figures();
+        const here = rooms.here(PAGE_BYTES);
+        const ranges = rooms.forBatch(32) ?? [];
+        assert.equal(here.length, PAGE_BYTES);
+        assert.deepEqual(figures(), before);
+        rooms.answered(ranges, 32, undefined);
+        return { here: here.buffer === run.memory.buffer,
+            pages: ranges.reduce((sum, { length })=>sum + length / PAGE_BYTES, 0) };
+    };
+    assert.equal(run.pages.free(), 0);
+    assert.deepEqual(emits(), { here: false, pages: 0 });
+    // Every other frame let go: their pages are free, no two in a row.
+    for (let frame = 0; frame < 48; frame += 2)
+    {
+        assert.equal(space.unmap(frame * PAGE_BYTES, PAGE_BYTES), true);
+    }
+    space.settle();
+    assert.equal(run.pages.takeRun(2), null, 'none in a row');
+    // The keeper asked for a page as the fixture filled the memory: one free is its own.
+    assert.equal(run.pages.run()?.length, 1);
+    assert.deepEqual(emits(), { here: false, pages: 0 }, 'a run asked for left to its asker');
+    run.pages.dropRun();
+    const free = run.pages.free();
+    assert.ok(free >= 17 && free <= 24, `${free} pages free`);
+    assert.deepEqual(emits(), { here: true, pages: 2 }, 'an eighth of those free each time');
+    await turn();
+    assert.equal(run.pages.free(), free, 'given back');
 });
 
 test('functions handed over in a range are put from there', async()=>{
     const range = new Uint8Array(new SharedArrayBuffer(4096));
-    const pieces = piecesOf(range);
+    const pieces = piecesOf([range]);
     /** @type {Map<string, Uint8Array>} */
     const bodies = new Map();
     const entries = ['a', 'b'].map((name, i)=>({ name, bytes: pieces.take(100).fill(i + 1) }));
@@ -246,7 +309,7 @@ for (const none of [false, true])
             assert.ok(!worker.runs.includes('untranslated'));
             await turn();
             assert.equal(run.rooms(), 0, 'every range given back');
-            assert.equal(run.placed() > 0, !none);
+            assert.equal(run.taken() > 0, !none);
         }
     });
 }

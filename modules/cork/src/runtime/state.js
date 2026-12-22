@@ -331,7 +331,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * cannot claim their entries. A new job advances the silence clock.
  * @typedef {{ id: number, metas?: any[], relink?: RegionRecord[], store: any,
  *     at: number, alone: boolean, covers?: number[], heard?: number, doing?: number,
- *     room?: Uint8Array | null }} Pending
+ *     room?: Uint8Array[] | null }} Pending
  *     room: what the run's memory lends it (`batch-rooms.js`)
  */
 

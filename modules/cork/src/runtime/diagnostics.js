@@ -608,6 +608,8 @@ export function createDiagnostics(state){
             keptBatch: { ...counts.keptBatch },
             keptRelink: { ...counts.keptRelink },
             keptWaits: { ...counts.keptWaits },
+            // Where batches' bytes were made (`batch-rooms.js`).
+            batchRooms: rt.batchRooms.figures(),
             keptNotStored: rt.keptCounts.notStored,
             merges: counts.merges,
             // The regions those merges built again, of `relinked`.

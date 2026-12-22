@@ -108,7 +108,7 @@ function connection(send, loan = null){
     /**
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
-     *     doorbell?: any, storeVersion?: number, room?: Uint8Array | null,
+     *     doorbell?: any, storeVersion?: number, room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     kept?: { shared: import('@bottlify/cellar').SharedIndex, prefix: string } | null }} data
      */
@@ -191,7 +191,8 @@ function connection(send, loan = null){
             // and encoding are `emitMs` and `encodeMs`).
             const compileMs = packAt - compileAt;
             const packMs = started + busyMs - packAt;
-            send({ id, record, compiled, compileError, busyMs, compileMs, packMs, made: room.needed,
+            send({ id, record, compiled, compileError, busyMs, compileMs, packMs,
+                made: { needed: room.needed, own: room.own },
                 keptHits: (cache?.hits ?? 0) - hitsBefore }, transferOf(batch, handed));
             if (loan)
             {

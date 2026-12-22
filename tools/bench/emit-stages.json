@@ -33,12 +33,12 @@
     "64.shared": 177000,
     "32.answer": 102,
     "64.answer": 170,
-    "32.workerMade": 0.546,
-    "32.workerCopied": 3.44,
-    "32.inlineMade": 0.064,
-    "32.inlineCopied": 2.289,
-    "64.workerMade": 0.732,
-    "64.workerCopied": 3.475,
-    "64.inlineMade": 0.066,
-    "64.inlineCopied": 2.312
+    "32.workerMade": 0.594,
+    "32.workerCopied": 3.463,
+    "32.inlineMade": 0.067,
+    "32.inlineCopied": 2.299,
+    "64.workerMade": 0.758,
+    "64.workerCopied": 3.499,
+    "64.inlineMade": 0.069,
+    "64.inlineCopied": 2.328
 }

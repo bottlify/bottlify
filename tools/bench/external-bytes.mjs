@@ -10,10 +10,10 @@
  * A loop writing byte by byte is not counted.
  */
 
+import { createMemory } from '@bottlify/cellar';
 import { createCacheTranslationStore } from '../../modules/core/src/layers/cpu/internal/translation-store.js';
 import { cacheSpace } from '../../modules/core/src/layers/cache/module.js';
 import { openRunCache } from '../../modules/core/src/process/run-cache.js';
-import { workspaceRun } from '../../modules/cork/src/emit/workspace.js';
 import { createBatchRooms, piecesOf } from '../../modules/cork/src/runtime/batch-rooms.js';
 import { CACHE_VERSION, moduleDigest, packRegion } from '../../modules/cork/src/runtime/cache.js';
 import { keptEmitCache, putAll, readingSpace } from '../../modules/cork/src/runtime/kept.js';
@@ -99,7 +99,8 @@ export async function countExternal(work){
  * @returns {Promise<Record<'worker' | 'inline', External & { wasm: number, modules: number }>>}
  */
 export async function externalOf(batches, emit, jobsOf){
-    const rooms = createBatchRooms(workspaceRun(), reason=>{
+    // A machine with pages to spare: a batch is lent a share of those free.
+    const rooms = createBatchRooms(await createMemory({ memory: { hot: 256 << 20 } }), reason=>{
         throw new Error(`external bytes not measured - ${reason}`);
     });
     /** @param {boolean} worker */
@@ -113,8 +114,8 @@ export async function externalOf(batches, emit, jobsOf){
             const counted = await countExternal(async()=>{
                 for (const batch of batches)
                 {
-                    const range = worker ? rooms.forBatch(jobsOf(batch)) : null;
-                    const pieces = piecesOf(range);
+                    const ranges = worker ? rooms.forBatch(jobsOf(batch)) : null;
+                    const pieces = piecesOf(ranges);
                     const handing = readingSpace(space.with, undefined, pieces.take);
                     const { module, results } = emit(batch, worker ? pieces.take : rooms.here,
                         keptEmitCache(worker ? handing
@@ -131,7 +132,7 @@ export async function externalOf(batches, emit, jobsOf){
                         throw new Error('external bytes not measured - the cache is full');
                     }
                     rooms.readUntil(module, store.put(`module/${moduleDigest(module)}`, record));
-                    rooms.answered(range, jobsOf(batch), pieces.needed);
+                    rooms.answered(ranges, jobsOf(batch), pieces);
                     await new Promise(resolve=>setImmediate(resolve));
                 }
             });
