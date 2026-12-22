@@ -106,7 +106,7 @@ test('a Direct3D 9 frame leaves under a bound of garbage on each side of the gra
  */
 const FILLED = new RegExp('(stageTransforms|inverseRotation|hybridBlocks|prepareMixed|eyePosition'
     + '|viewerDirection|samplerFlagsOf|stageFlags|putPointLimits|boundBindings|multiplyMatrices) '
-    + '|(builtDraw|pipelineStateOf|stageCascade|decodeFvf) |^play replay');
+    + '|(get stageProcessing|builtDraw|pipelineStateOf|stageCascade|decodeFvf) |^play replay');
 
 /** The worker's KB a frame of them: 458 on 0dea0158d, 383 on b0d617ba6, 308 on fb3c7cf16, 125 now. */
 const CASES_KB = 145;

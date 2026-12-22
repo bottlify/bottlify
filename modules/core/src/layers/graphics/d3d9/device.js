@@ -63,6 +63,7 @@ import {
 } from './constants.js';
 import { D3DCLEAR, D3DLOCK, D3DTS } from '../d3d8/constants.js';
 import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
+import { createStageProcessing } from '../d3d8/stage-processing.js';
 import { vertexCountOf } from '../d3d8/primitives.js';
 import {
     STAGE_COUNT, WORD_COLOUR, createRenderer, gpuFormatOf, srgbViewFormats,
@@ -1112,11 +1113,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * the shader objects and the declaration record, each replaced, never
      * written into, when it changes.
      *
-     * @type {{ vertexShader: unknown, pixelShader: unknown, declaration: unknown,
-     *     answer: any }}
+     * @type {{ vertexShader: unknown, pixelShader: unknown, declaration: unknown }}
      */
-    const heldProcessing = { vertexShader: null, pixelShader: null, declaration: null,
-        answer: null };
+    const heldProcessing = { vertexShader: null, pixelShader: null, declaration: null };
     /**
      * The declarations SetFVF has made, one per format, so that setting the
      * same format twice hands back the same object.
@@ -1130,6 +1129,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     let pixelShader = null;
     const vertexConstants = createConstantFile(CONSTANT_FILE.vertex);
     const pixelConstants = createConstantFile(CONSTANT_FILE.pixel);
+    /** The record `stageProcessing` answers with. */
+    const stages = createStageProcessing(vertexConstants, pixelConstants);
 
     /** @type {Map<number, { buffer: any, offset: number, stride: number }>} */
     const streams = new BindingMap();
@@ -3815,37 +3816,31 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             // Asked for by every draw: the answer is kept while the shaders and
             // the declaration it was made from are the ones bound.
             const held = heldProcessing;
-            if (held.answer !== null && held.vertexShader === vertexShader
-                && held.pixelShader === pixelShader && held.declaration === vertexDeclaration)
+            const { answer, program } = stages;
+            if (held.vertexShader === vertexShader && held.pixelShader === pixelShader
+                && held.declaration === vertexDeclaration)
             {
-                return held.answer;
+                return answer;
             }
             held.vertexShader = vertexShader;
             held.pixelShader = pixelShader;
             held.declaration = vertexDeclaration;
             const vertex = drawnVertexShader();
-            held.answer = {
-                vertexShader: vertex ? vertex.id : 0,
-                fvf: effectiveFvf(),
-                fixedFunctionLayout: fixedFunctionLayout(),
-                fixedFunctionVertex: !vertex,
-                pixelShader: pixelShader ? pixelShader.id : 0,
-                program: vertex || pixelShader
-                    ? {
-                        vertex: vertex?.parsed ?? null,
-                        vertexShader: vertex ?? null,
-                        vertexId: vertex?.id ?? 0,
-                        pixel: pixelShader?.parsed ?? null,
-                        pixelShader: pixelShader ?? null,
-                        pixelId: pixelShader?.id ?? 0,
-                        declaration: vertexDeclaration.declaration?.elements ?? null,
-                        declarationId: vertexDeclaration.declaration?.id ?? 0,
-                        vertexConstants,
-                        pixelConstants,
-                    }
-                    : null,
-            };
-            return held.answer;
+            answer.vertexShader = vertex ? vertex.id : 0;
+            answer.fvf = effectiveFvf();
+            answer.fixedFunctionLayout = fixedFunctionLayout();
+            answer.fixedFunctionVertex = !vertex;
+            answer.pixelShader = pixelShader ? pixelShader.id : 0;
+            answer.program = vertex || pixelShader ? program : null;
+            program.vertex = vertex?.parsed ?? null;
+            program.vertexShader = vertex ?? null;
+            program.vertexId = vertex?.id ?? 0;
+            program.pixel = pixelShader?.parsed ?? null;
+            program.pixelShader = pixelShader ?? null;
+            program.pixelId = pixelShader?.id ?? 0;
+            program.declaration = vertexDeclaration.declaration?.elements ?? null;
+            program.declarationId = vertexDeclaration.declaration?.id ?? 0;
+            return answer;
         },
 
         /**

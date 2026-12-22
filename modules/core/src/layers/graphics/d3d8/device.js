@@ -49,6 +49,7 @@ import {
 } from './constants.js';
 import { GAMMA_RAMP_ENTRIES } from './structs.js';
 import { DEFAULT_RENDER_STATES, createDefaultRenderStates } from './renderstates.js';
+import { createStageProcessing } from './stage-processing.js';
 import { createDefaultStageStates } from './stagestates.js';
 import { IDENTITY } from './matrix.js';
 import { vertexCountOf } from './primitives.js';
@@ -855,10 +856,11 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      * bound the same way are the same answer.
      *
      * @type {{ vertexShader: number, pixelShader: number, shader: unknown, pixel: unknown,
-     *     answer: any }}
+     *     known: boolean }}
      */
     const heldProcessing = { vertexShader: 0, pixelShader: 0, shader: null, pixel: null,
-        answer: null };
+        known: false };
+    const stages = createStageProcessing(vertexConstants, pixelConstants);
     let nextStateBlock = 1;
 
     // Whoever lets the last reference go -- the program, or a resource or
@@ -3903,11 +3905,12 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             // Asked for by every draw: the answer is kept while the bindings
             // and the shader objects they name are the ones it was made from.
             const held = heldProcessing;
-            if (held.answer !== null && held.vertexShader === boundVertexShader
+            const { answer, program } = stages;
+            if (held.known && held.vertexShader === boundVertexShader
                 && held.pixelShader === boundPixelShader && held.shader === shader
                 && held.pixel === pixel)
             {
-                return held.answer;
+                return answer;
             }
             // A handle naming no live shader -- a block applied after a
             // delete -- is a stage nothing can draw, so it has no program.
@@ -3916,33 +3919,28 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             held.pixelShader = boundPixelShader;
             held.shader = shader;
             held.pixel = pixel;
-            held.answer = {
-                vertexShader: programmed || (handle && !shader) ? boundVertexShader : 0,
-                fvf: handle ? 0 : boundVertexShader,
-                fixedFunctionLayout: shader && !programmed ? shader.layout : null,
-                fixedFunctionVertex: !programmed,
-                pixelShader: fvfAlone ? 0 : boundPixelShader,
-                program: drawable && (programmed || pixel)
-                    ? {
-                        vertex: programmed?.parsed ?? null,
-                        vertexShader: programmed,
-                        vertexId: programmed?.handle ?? 0,
-                        pixel: pixel?.parsed ?? null,
-                        pixelShader: pixel,
-                        pixelId: pixel?.handle ?? 0,
-                        // The declaration a handle carries, or the one its
-                        // vertex format spells; a format is never odd, so its
-                        // number is never a handle's.
-                        declaration: shader
-                            ? shader.declaration.elements
-                            : elementsOfFormat(boundVertexShader),
-                        declarationId: shader ? shader.handle : boundVertexShader,
-                        vertexConstants,
-                        pixelConstants,
-                    }
-                    : null,
-            };
-            return held.answer;
+            held.known = true;
+            answer.vertexShader = programmed || (handle && !shader) ? boundVertexShader : 0;
+            answer.fvf = handle ? 0 : boundVertexShader;
+            answer.fixedFunctionLayout = shader && !programmed ? shader.layout : null;
+            answer.fixedFunctionVertex = !programmed;
+            answer.pixelShader = fvfAlone ? 0 : boundPixelShader;
+            answer.program = drawable && (programmed || pixel) ? program : null;
+            if (answer.program)
+            {
+                program.vertex = programmed?.parsed ?? null;
+                program.vertexShader = programmed;
+                program.vertexId = programmed?.handle ?? 0;
+                program.pixel = pixel?.parsed ?? null;
+                program.pixelShader = pixel;
+                program.pixelId = pixel?.handle ?? 0;
+                // The declaration a handle carries, or the one its vertex format
+                // spells; a format is never odd, so its number is never a handle's.
+                program.declaration = shader ? shader.declaration.elements
+                    : elementsOfFormat(boundVertexShader);
+                program.declarationId = shader ? shader.handle : boundVertexShader;
+            }
+            return answer;
         },
     };
 
