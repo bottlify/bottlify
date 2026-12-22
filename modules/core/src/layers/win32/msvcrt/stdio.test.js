@@ -10,6 +10,7 @@ import { createStdioFunctions } from './stdio.js';
 import { createDescriptors, createIoFunctions } from './io.js';
 import { fakeHandles, fakeMemory, fakeVolume } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { heapGuest } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 // The volume fake lives with the rest of the harness; other layers' tests
@@ -1352,4 +1353,49 @@ test('at 64 bits past 4 GiB: fopen_s writes a whole FILE *, and that FILE is the
     assert.equal(fns.fgetpos.handler([stream, pos]), 0);
     assert.equal(view.getBigInt64(0x300, true), 4n);
     assert.equal(fns.fclose.handler([stream]), 0);
+});
+
+test('fread of a whole text file holds a piece of it at a time, what ungetc gave back first', ()=>{
+    const line = 'abcdefg\r\nhi\rj\r\r\nk\n';
+    const count = 60000;
+    const raw = Uint8Array.from(line.repeat(count), character=>character.charCodeAt(0));
+    const folded = Buffer.from(line.replaceAll('\r\n', '\n').repeat(count));
+    const flat = new Uint8Array(0x20000 + raw.length);
+    const guest = heapGuest(flat);
+    const files = fakeVolume({ 'C:\\big.txt': raw });
+    let largest = 0;
+    const { read } = files;
+    files.read = (node, at, length)=>{
+        largest = Math.max(largest, length);
+        return read(node, at, length);
+    };
+    let next = 0x1000;
+    const fns = /** @type {any} */ (createStdioFunctions(/** @type {any} */ ({
+        guest, files, free: ()=>true, write: ()=>{}, iob: ()=>IOB, errno: ()=>{},
+        // Room for the stream's record; none for a window, so the volume is asked.
+        allocate: (/** @type {number} */ size)=>(size > 0x1000 ? 0 : (next += 0x1000)),
+    })));
+    flat.set(Buffer.from('C:\\big.txt\0r\0'), 0x100);
+    const stream = fns.fopen.handler([0x100, 0x10b]);
+    const first = fns.fgetc.handler([stream]);
+    assert.equal(first, 0x61);
+    fns.ungetc.handler([0x7a, stream]);
+    const BUFFER = 0x20000;
+    assert.equal(fns.fread.handler([BUFFER, 1, raw.length, stream]), folded.length);
+    assert.equal(flat[BUFFER], 0x7a);
+    assert.ok(Buffer.from(flat.buffer, BUFFER + 1, folded.length - 1).equals(folded.subarray(1)));
+    assert.equal(fns.feof.handler([stream]) !== 0, true, 'fewer than asked: the end');
+    assert.ok(largest <= 0x10000 + 8, `${largest} bytes held at once`);
+});
+
+test('a line that ends in what ungetc gave back leaves the file for the next', ()=>{
+    const { memory, fns } = build();
+    const stream = fns.fopen.handler([memory.put('C:\\data.bin'), memory.put('r')]);
+    const buffer = memory.allocate(16);
+    fns.ungetc.handler([0x0a, stream]);
+    assert.equal(fns.fgets.handler([buffer, 16, stream]), buffer);
+    assert.deepEqual([...memory.bytes.subarray(buffer, buffer + 2)], [0x0a, 0]);
+    assert.equal(fns.ftell.handler([stream]), 0);
+    assert.equal(fns.fgets.handler([buffer, 16, stream]), buffer);
+    assert.deepEqual([...memory.bytes.subarray(buffer, buffer + 8)], [1, 2, 3, 4, 5, 6, 7, 0]);
 });

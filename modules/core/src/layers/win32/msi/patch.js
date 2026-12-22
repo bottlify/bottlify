@@ -24,6 +24,8 @@ import {
 } from './transform.js';
 import { extractCabinet } from '../cabinet/stream.js';
 import { NO_ROOM, withFile } from '../kernel32/vfs.js';
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
+import { writeRange } from '../../../system/port.js';
 import {
     ERROR_INSTALL_FAILURE, errorMessage, installing, schedule, writeFile,
 } from './steps.js';
@@ -217,8 +219,6 @@ export async function patchFiles(engine){
             const holder = media.find(entry=>Number(entry[1] ?? 0) >= sequence);
             const cabinet = holder?.[3] === null || holder?.[3] === undefined ? ''
                 : String(holder[3]);
-            const delta = cabinet.startsWith('#')
-                ? await entryOf(session.db, cabinet.slice(1), file.key) : null;
             const target = /** @type {string} */ (file.target);
             if (!host.applyDelta)
             {
@@ -226,24 +226,45 @@ export async function patchFiles(engine){
                 return ERROR_INSTALL_FAILURE;
             }
             const apply = host.applyDelta;
-            // The old file read into the process, as the Patch API maps the file it patches.
-            const result = delta && await withFile(host.files, host.memory, target,
-                old=>apply(old, delta));
-            if (!result)
+            // The old file, its delta and the new one lie in the process, as
+            // the Patch API maps the files it works on.
+            const delta = new ByteRange(host.memory.guest.run);
+            const output = new ByteRange(host.memory.guest.run);
+            try
             {
-                await errorMessage(engine, 1334, [file.key, cabinet]);
+                const result = cabinet.startsWith('#')
+                    && await entryInto(session.db, cabinet.slice(1), file.key, delta)
+                    ? await withFile(host.files, host.memory, target,
+                        old=>apply(old, delta.bytes.subarray(0, delta.used), output)) : null;
+                if (!result)
+                {
+                    await errorMessage(engine, 1334, [file.key, cabinet]);
+                    return ERROR_INSTALL_FAILURE;
+                }
+                const code = result === NO_ROOM ? ERROR_NOT_ENOUGH_MEMORY : result.code;
+                if (result === NO_ROOM || code !== ERROR_SUCCESS || !result.bytes)
+                {
+                    await errorMessage(engine, 1328, [target, String(code)]);
+                    return ERROR_INSTALL_FAILURE;
+                }
+                if (!writeFile(host.files, target, result.bytes))
+                {
+                    await errorMessage(engine, 1304, [target]);
+                    return ERROR_INSTALL_FAILURE;
+                }
+            }
+            catch (e){
+                if (!roomDenied(e))
+                {
+                    throw e;
+                }
+                await errorMessage(engine, 1328, [target, String(ERROR_NOT_ENOUGH_MEMORY)]);
                 return ERROR_INSTALL_FAILURE;
             }
-            const code = result === NO_ROOM ? ERROR_NOT_ENOUGH_MEMORY : result.code;
-            if (result === NO_ROOM || code !== ERROR_SUCCESS || !result.bytes)
+            finally
             {
-                await errorMessage(engine, 1328, [target, String(code)]);
-                return ERROR_INSTALL_FAILURE;
-            }
-            if (!writeFile(host.files, target, result.bytes))
-            {
-                await errorMessage(engine, 1304, [target]);
-                return ERROR_INSTALL_FAILURE;
+                delta.dispose();
+                output.dispose();
             }
         }
         return ERROR_SUCCESS;
@@ -251,19 +272,17 @@ export async function patchFiles(engine){
 }
 
 /**
- * One file's bytes out of a cabinet stored in the database.
+ * One file out of a cabinet stored in the database, into `range`: false where
+ * the cabinet or the file is not there.
  *
- * @param {Database} db @param {string} stream @param {string} name
- * @returns {Promise<Uint8Array | null>}
+ * @param {Database} db @param {string} stream @param {string} name @param {ByteRange} range
  */
-async function entryOf(db, stream, name){
+async function entryInto(db, stream, name, range){
     const size = db.streamSize(stream);
     if (size === null)
     {
-        return null;
+        return false;
     }
-    /** @type {Uint8Array[]} */
-    const parts = [];
     let found = false;
     await extractCabinet({ size, read: async(offset, length)=>
         (await db.readStreamRange(stream, offset, length)) ?? new Uint8Array(0) }, async entry=>{
@@ -272,25 +291,10 @@ async function entryOf(db, stream, name){
             return null;
         }
         found = true;
-        return {
-            write: (/** @type {number} */ offset, /** @type {Uint8Array} */ bytes)=>{
-                parts.push(bytes.slice());
-                void offset;
-            },
-            close: async()=>{},
-        };
+        range.reserve(entry.size);
+        range.used = entry.size;
+        return { write: (offset, bytes)=>writeRange(range.bytes, offset, bytes),
+            close: async()=>{} };
     }, { eager: true });
-    if (!found)
-    {
-        return null;
-    }
-    const total = parts.reduce((sum, part)=>sum + part.length, 0);
-    const bytes = new Uint8Array(total);
-    let at = 0;
-    for (const part of parts)
-    {
-        bytes.set(part, at);
-        at += part.length;
-    }
-    return bytes;
+    return found;
 }

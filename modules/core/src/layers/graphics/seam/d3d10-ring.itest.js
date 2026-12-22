@@ -24,6 +24,7 @@
  * would compare nothing.
  */
 
+import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
@@ -33,7 +34,7 @@ import * as cork from '../../../../../cork/src/index.js';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { createGraphicsLibraries } from './exports.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { createDirect3D10 } from '../d3d10/root.js';
 import { playedAtOnce } from '../remote/direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from '../remote/d3d10.js';
@@ -239,7 +240,6 @@ function machineOn(space, guestCode, worker, eleven = false){
             now: ()=>0 }),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
-        createTexture: gpu.device.createTexture,
     };
     const libraries = createGraphicsLibraries({
         scratches: testScratch,

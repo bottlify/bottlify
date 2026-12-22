@@ -52,6 +52,7 @@ const RESERVED = 2;
 
 /**
  * @typedef {Object} WriterAccount
+ * @property {() => string | null} current
  * @property {(text: string) => number} writer
  *     The number a name's writes are charged under. Not a row in the table:
  *     a row is scarce and is taken when the name first writes.
@@ -136,6 +137,8 @@ export function createWriterAccount({ table, intern }){
         },
 
         slot,
+
+        current: ()=>slot[0] === NO_CALL ? null : names[slot[0]],
 
         charging(id){
             const was = slot[0];

@@ -14,7 +14,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMPILED } from './inguest.x86.js';
+import { COMPILED } from './inguest.calls.js';
 import * as sources from './inguest.js';
 import { createSecureFunctions } from './secure.js';
 import { fakeMemory } from './harness.test.js';

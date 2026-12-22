@@ -33,7 +33,7 @@
 import { AF, CF, DF, OF, PF, SF, ZF } from './decode/table.js';
 import { Fault, Unsupported, condition } from './ir.js';
 import { cpuidLeaf, topologyOf } from './cpuid.js';
-import { evaluateSimd, isSimdOp, mmxState } from './ir-simd.js';
+import { evaluateSimd, isSimdOp, mmxState, storeVector } from './ir-simd.js';
 import { evaluateX87, isX87Op } from './ir-x87.js';
 
 const ARITH = CF | PF | AF | ZF | SF | OF;
@@ -71,6 +71,7 @@ const signOf = size=>signs[size];
  * @property {Uint32Array} xmm     the sixteen XMM registers, four words each
  * @property {number} mxcsr
  * @property {Memory64} memory
+ * @property {typeof storeVector} storeVector
  * @property {boolean} halted
  * @property {number} retired
  * @property {number[]} trapped    the values written to the trap port, in order
@@ -118,7 +119,7 @@ export function createState64(memory, { rip = 0n, rsp = 0n, fsBase = 0n, gsBase 
     const r = new BigUint64Array(16);
     r[4] = rsp;
     return { r, rip, rflags: IF | 2, fsBase, gsBase, xmm: new Uint32Array(64), mxcsr: 0x1f80,
-        x87: freshX87(), memory, halted: false, retired: 0, trapped: [] };
+        x87: freshX87(), memory, storeVector, halted: false, retired: 0, trapped: [] };
 }
 
 /** @param {bigint} value */
@@ -1232,6 +1233,7 @@ function vectorView(state){
     const reg = new Uint32Array(state.r.buffer, state.r.byteOffset, state.r.length * 2);
     const view = /** @type {import('./ir.js').EvalState} */ (/** @type {unknown} */ ({
         reg, regStride: 2, xmm: state.xmm, memory: narrow.memory,
+        storeVector: state.storeVector,
     }));
     return { view, address: narrow.address, registers: state.r, busy: false };
 }

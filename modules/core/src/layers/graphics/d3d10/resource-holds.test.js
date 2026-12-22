@@ -28,7 +28,7 @@ import {
 import { D3D10CreateDevice, D3D11CreateDevice } from './device.js';
 import { defaultSwapChainDesc } from './dxgi.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { createScratches } from '../../cache/scratch.js';
 import { deviceRooms, testCache, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -103,7 +103,6 @@ function deviceOf(api, holds, guest, divergence){
     const options = {
         backend,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
-        createTexture: gpu.device.createTexture,
         divergence,
         holds: holds ?? deviceRooms().holds,
         ...(guest ? { guest } : {}),

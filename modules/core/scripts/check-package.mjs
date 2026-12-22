@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /**
  * Publish gate: asserts the tarball npm would upload actually contains every
- * file the package promises through `exports`.
+ * file the package promises through `exports`, and every chunk they load.
  *
  * The failure this exists to prevent is a package that installs cleanly and
  * then cannot start a machine, because a file it needs was left out of the
@@ -149,10 +149,42 @@ export function closureProblems(files, manifest, read){
         .map(path=>`${path}: imported by a source entry, not in the tarball`);
 }
 
+/** A chunk's name in a built module: its hash is what tells it from a source file's. */
+const CHUNK_NAME = /\b(?:core|cork)-[\w.-]+?-[A-Z0-9]{8}\.js\b/g;
+
+/**
+ * The chunks the built entries are split into that the tarball leaves out,
+ * and those an earlier build left in it.
+ *
+ * @param {{ path: string }[]} files  what `npm pack` would include
+ * @param {(path: string) => string} [read]
+ * @returns {string[]}
+ */
+export function chunkProblems(files, read = path=>readFileSync(join(ROOT, path), 'utf8')){
+    const built = files.map(file=>file.path.replaceAll('\\', '/'))
+        .filter(path=>path.startsWith('dist/') && path.endsWith('.js'));
+    /** @type {Map<string, string>} */
+    const named = new Map();
+    for (const path of built)
+    {
+        for (const [name] of read(path).matchAll(CHUNK_NAME))
+        {
+            named.set(posix.join(dirname(path), name), path);
+        }
+    }
+    return [
+        ...[...named].filter(([chunk])=>!built.includes(chunk))
+            .map(([chunk, by])=>`${chunk}: named by ${by}, not in the tarball`),
+        ...built.filter(path=>posix.basename(path).replace(CHUNK_NAME, '') === ''
+            && !named.has(path)).map(path=>`${path}: a chunk no built module names`),
+    ];
+}
+
 function main(){
     const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
     const files = packedFiles();
-    const problems = [...packageProblems(files, manifest), ...closureProblems(files, manifest)];
+    const problems = [...packageProblems(files, manifest), ...closureProblems(files, manifest),
+        ...chunkProblems(files)];
     if (problems.length > 0)
     {
         console.error(`@bottlify/core is not publishable:\n  ${problems.join('\n  ')}\n`

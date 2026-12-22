@@ -12,8 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMPILED } from './inguest-int64.x86.js';
-import { COMPILED as LONG } from './inguest-int64.x64.js';
+import { COMPILED } from './inguest-int64.calls.js';
 import * as sources from './inguest-int64.js';
 import { createConversionFunctions } from './convert.js';
 import { guestThrough } from './guest-window.fixture.js';
@@ -21,7 +20,7 @@ import { decodeAnsi } from '../kernel32/locale.js';
 import { DATA, DATA_END, equivalence, random } from
     '../../../../scripts/guest-code/equivalence.mjs';
 
-const { same } = equivalence(COMPILED, sources, undefined, LONG);
+const { same } = equivalence(COMPILED, sources);
 
 /**
  * The conversion handlers over a case's memory, their i64 answer whole: EAX
@@ -183,5 +182,5 @@ test('_i64toa, _ui64toa and the wide forms: ten signed, the powers of two by bit
 });
 
 test('every function has x86-64 code, none refused at 64 bits', ()=>{
-    assert.deepEqual(Object.keys(COMPILED).filter(name=>!Object.hasOwn(LONG, name)), []);
+    assert.deepEqual(Object.entries(COMPILED).filter(([, { wide }])=>!wide), []);
 });

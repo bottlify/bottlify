@@ -1,0 +1,528 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * A managed vertex buffer's bytes lie in guest memory once, and its copy on the GPU is
+ * written from there: a seeded program that locks, writes, draws and presents must have
+ * the GPU draw the vertices its memory held at each draw, on a device of its own and on
+ * one played a while after the program went on. The same program over buffers of the
+ * default pool, which keep a copy to upload from, shows the count of copies sees one.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { deviceRooms } from '../../cache/testing.fixture.js';
+import { D3DCLEAR, D3DFILL, D3DFMT_INDEX, D3DLOCK, D3DPT, D3DRS } from '../d3d8/constants.js';
+import { createDirect3D8 } from '../d3d8/device.js';
+import { createReceiver, createSender } from '../remote/channel.js';
+import { playedDirect3D, recordedDirect3D } from '../remote/direct3d.js';
+import { sharedGuest } from '../remote/lending.fixture.js';
+import { random } from '../remote/played-fixtures.js';
+import { placeRings } from '../remote/ring.js';
+import { createBackend } from '../webgpu/backend.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { FVF } from '../webgpu/internal/vertexformat.js';
+import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK } from './constants.js';
+import { createDirect3D9 } from './device.js';
+import { D3DLOCK_NO_DIRTY_UPDATE } from './resources.js';
+
+const STRIDE = 16;
+/** Of the buffers' vertices: under a diffed unlock's 64 KB, past it, and between pages. */
+const SIZES = [300, 6000, 1111];
+const INDICES = 600;
+/** A write lock's flags; what a discard leaves undefined on a dynamic buffer a managed one keeps. */
+const WRITE_FLAGS = [0, 0, D3DLOCK.NOOVERWRITE, D3DLOCK.DISCARD, D3DLOCK.NOSYSLOCK,
+    D3DLOCK_NO_DIRTY_UPDATE];
+
+/** The rooms of a device whose dynamic buffers' copies on the processor are counted. */
+function countedRooms(){
+    const rooms = deviceRooms();
+    /** @type {Map<object, number>} */
+    const copies = new Map();
+    return { copies, services: { ...rooms, scratches: (/** @type {string} */ name)=>{
+        const room = rooms.scratches(name);
+        return { release: ()=>{
+            copies.delete(room);
+            room.release();
+        }, bytes: (/** @type {number} */ length)=>{
+            if (name === 'webgpu/dynamic-buffer')
+            {
+                copies.set(room, length);
+            }
+            return room.bytes(length);
+        } };
+    } } };
+}
+
+/**
+ * What each draw's vertices held, in the order the GPU was given the draws.
+ *
+ * @param {{ calls: any[] }} gpu @param {any} queue  wrapped: read as each submit lands,
+ *     before anything is written over what its draws read
+ */
+function drawnVertices(gpu, queue){
+    /** @type {string[]} */
+    const drawn = [];
+    let from = 0;
+    /** @type {any} */
+    let vertices = null;
+    /** @type {any} */
+    let indices = null;
+    /** Whether the pipeline steps a vertex an instance: a point list, a quad a point. */
+    let points = false;
+    const submit = queue.submit.bind(queue);
+    queue.submit = (/** @type {any} */ buffers)=>{
+        submit(buffers);
+        for (; from < gpu.calls.length; from++)
+        {
+            const call = gpu.calls[from];
+            if (call.op === 'setVertexBuffer' && call.slot === 0)
+            {
+                vertices = call;
+            }
+            else if (call.op === 'setPipeline')
+            {
+                points = call.pipeline.descriptor.vertex.buffers[0]?.stepMode === 'instance';
+            }
+            else if (call.op === 'setIndexBuffer')
+            {
+                indices = call;
+            }
+            else if ((call.op === 'draw' || call.op === 'drawIndexed') && call.args[0] > 0)
+            {
+                const [corners, instances = 1, start = 0, base = 0] = call.args;
+                const count = points ? instances : corners;
+                const first = points ? base : start;
+                const named = call.op === 'drawIndexed' ? new Uint16Array(
+                    indices.buffer.bytes.buffer, indices.offset ?? 0).subarray(first, first + count)
+                    : Uint16Array.from({ length: count }, (_, k)=>first + k);
+                const at = (vertices.offset ?? 0)
+                    + (call.op === 'drawIndexed' ? base * STRIDE : 0);
+                drawn.push(Array.from(named, vertex=>Buffer.from(vertices.buffer.bytes.buffer,
+                    at + vertex * STRIDE, STRIDE).toString('hex')).join());
+            }
+        }
+    };
+    return drawn;
+}
+
+/**
+ * The write watch of the program's own stores, as the memory layer's is: the run's table
+ * (`sharedGuest`) also marks what is lent, and every lend would read as a store.
+ */
+function storeWatch(){
+    /** @type {Map<number, number>} */
+    const pages = new Map();
+    let stores = 0;
+    /** @param {number} at @param {number} size @param {(page: number) => void} each */
+    const eachPage = (at, size, each)=>{
+        for (let page = at >>> 12; page < Math.ceil((at + size) / 4096); page++)
+        {
+            each(page);
+        }
+    };
+    return {
+        /** @param {number} at @param {number} size */
+        mark: (at, size)=>eachPage(at, size, page=>pages.set(page, ++stores)),
+        watch: ()=>{
+            /** @type {Map<number, number>} */
+            const seen = new Map(pages);
+            return { take: (/** @type {number} */ from, /** @type {number} */ bytes)=>{
+                /** @type {number[]} */
+                const found = [];
+                eachPage(from, bytes, page=>{
+                    if (pages.get(page) !== seen.get(page))
+                    {
+                        found.push(page);
+                        seen.set(page, /** @type {number} */ (pages.get(page)));
+                    }
+                });
+                return found;
+            } };
+        },
+    };
+}
+
+/**
+ * A device over buffers of `pool` and what a program does with them.
+ *
+ * @param {ReturnType<typeof random>} next @param {number} pool
+ * @param {boolean} lagging  recorded, and played only at `take`
+ * @param {8 | 9} [version]  Direct3D's
+ */
+async function program(next, pool, lagging, version = 9){
+    const factory = version === 8 ? createDirect3D8 : createDirect3D9;
+    const shared = await sharedGuest({ ramBytes: 4 << 20 });
+    const { ram } = shared;
+    const gpu = createFakeDevice();
+    const { copies, services: rooms } = countedRooms();
+    const drawn = drawnVertices(gpu, gpu.queue);
+    let heap = 0x10000;
+    const services = { ...rooms, guest: shared.guest, watchWrites: shared.watchWrites,
+        backend: createBackend({ scratches: rooms.scratches, device: gpu.device,
+            queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 }),
+        createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
+        allocate: (/** @type {number} */ bytes)=>{
+            const at = heap;
+            heap += (bytes + 0xfff) & ~0xfff;
+            return at;
+        } };
+    const stored = storeWatch();
+    let take = ()=>{};
+    let close = ()=>{};
+    /** @type {any} */
+    let d3d;
+    if (lagging)
+    {
+        const rings = placeRings(shared.run);
+        const receiver = createReceiver({ rings, run: shared.run, played: playedDirect3D(
+            factory, { ...services, borrower: shared.borrower,
+                writeBack: shared.raw.setBytes }) });
+        const sender = createSender({ rings, run: shared.run, lending: shared.lent,
+            whileFull: ()=>receiver.take() });
+        take = ()=>{
+            sender.flush();
+            receiver.take();
+        };
+        close = ()=>{
+            sender.close();
+            receiver.close();
+            shared.borrower.close();
+        };
+        d3d = recordedDirect3D(factory, { ...services, holdPages: shared.holdPages,
+            watchWrites: stored.watch }, sender);
+    }
+    else
+    {
+        d3d = factory(services);
+    }
+    const ok = (/** @type {number} */ hr)=>assert.equal(hr, D3D_OK);
+    /** @type {any} */
+    const made = {};
+    const parameters = { swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+        backBufferWidth: 64, backBufferHeight: 64, backBufferFormat: D3DFMT.X8R8G8B8 };
+    ok(d3d.CreateDevice(parameters, made));
+    const device = made.device;
+    /** @param {any} buffer @param {number} from @param {number} size @param {number} [flags] */
+    const lock = (buffer, from, size, flags = 0)=>{
+        /** @type {{ pBits?: number }} */
+        const out = {};
+        ok(buffer.Lock(from, size, out, flags));
+        return /** @type {number} */ (out.pBits);
+    };
+    let fill = 0;
+    /** The program stores `size` bytes no other store of its made. @param {number} at @param {number} size */
+    const store = (at, size)=>{
+        shared.writing(at, size);
+        stored.mark(at, size);
+        for (let k = at; k < at + size; k++)
+        {
+            // The low byte of one count, then the high one of the same.
+            ram[k] = (k & 1) === 0 ? ++fill : fill >>> 8;
+        }
+    };
+    /** @type {any[]} */
+    const buffers = [];
+    for (const count of SIZES)
+    {
+        ok(device.CreateVertexBuffer(count * STRIDE, 0, 0, pool, made));
+        store(lock(made.buffer, 0, 0), count * STRIDE);
+        ok(made.buffer.Unlock());
+        buffers.push(made.buffer);
+    }
+    ok(device.CreateIndexBuffer(INDICES * 2, 0, D3DFMT_INDEX.INDEX16, D3DPOOL.MANAGED, made));
+    const indexed = made.buffer;
+    const at = lock(indexed, 0, 0);
+    shared.writing(at, INDICES * 2);
+    const order = Uint16Array.from({ length: INDICES }, ()=>next.below(200));
+    ram.set(new Uint8Array(order.buffer), at);
+    ok(indexed.Unlock());
+    /** A scene begun with the states its draws take, which a Reset sets back. */
+    const begin = ()=>{
+        const fvf = FVF.XYZ | FVF.DIFFUSE;
+        ok(version === 8 ? device.SetVertexShader(fvf) : device.SetFVF(fvf));
+        ok(version === 8 ? device.SetIndices(indexed, 0) : device.SetIndices(indexed));
+        ok(device.SetRenderState(D3DRS.LIGHTING, 0));
+        ok(device.BeginScene());
+    };
+    begin();
+    /** What the program's memory held of each draw's vertices as it drew. @type {string[]} */
+    const wanted = [];
+    /**
+     * @param {any} buffer @param {number} offset @param {number} first  in vertices
+     * @param {number} primitives @param {number} [start]  the first index, of an indexed draw
+     * @param {number} [type]
+     */
+    const draw = (buffer, offset, first, primitives, start = -1, type = D3DPT.TRIANGLELIST)=>{
+        const byIndex = start >= 0;
+        if (version === 8)
+        {
+            // Direct3D 8 has no stream offset, and its base vertex is set with the indices.
+            first += offset;
+            offset = 0;
+            ok(device.SetStreamSource(0, buffer, STRIDE));
+            ok(device.SetIndices(indexed, first));
+        }
+        else
+        {
+            ok(device.SetStreamSource(0, buffer, offset * STRIDE, STRIDE));
+        }
+        ok(byIndex ? version === 8
+            ? device.DrawIndexedPrimitive(type, 0, 200, start, primitives)
+            : device.DrawIndexedPrimitive(type, first, 0, 200, start, primitives)
+            : device.DrawPrimitive(type, first, primitives));
+        const vertices = type === D3DPT.POINTLIST ? primitives : primitives * 3;
+        wanted.push(Array.from({ length: vertices }, (_, k)=>{
+            const vertex = offset + first + (byIndex ? order[start + k] : k);
+            return Buffer.from(ram.buffer, ram.byteOffset + buffer.base + vertex * STRIDE, STRIDE)
+                .toString('hex');
+        }).join());
+    };
+    return { device, parameters, buffers, ok, lock, store, draw, begin, take: ()=>take(),
+        /** The last frame shown: what each draw read, and the copies its buffers kept. */
+        finish: async()=>{
+            ok(device.EndScene());
+            const shown = device.Present();
+            take();
+            await shown;
+            await device.idle?.();
+            close();
+            assert.deepEqual(gpu.errors, []);
+            return { drawn, wanted, kept: [...copies.values()] };
+        } };
+}
+
+/**
+ * One seeded program over buffers of `pool`.
+ *
+ * @param {number} seed @param {number} pool
+ * @param {{ lagging: boolean, points: boolean, version: 8 | 9 }} how  `points`: some draws
+ *     are indexed point lists, whose vertices the processor gathers
+ */
+async function run(seed, pool, { lagging, points, version }){
+    const next = random(seed);
+    const { device, buffers, ok, lock, store, draw, take, finish } =
+        await program(next, pool, lagging, version);
+    /** @param {any} buffer @param {number} count */
+    const drawSome = (buffer, count)=>{
+        ok(device.SetRenderState(D3DRS.FILLMODE, next.pick([D3DFILL.SOLID, D3DFILL.POINT])));
+        const gathered = points && next.below(3) === 0;
+        draw(buffer, next.below(3), next.below(count - 210), 1 + next.below(9),
+            gathered || next.below(2) === 0 ? next.below(100) * 3 : -1,
+            gathered ? D3DPT.POINTLIST : D3DPT.TRIANGLELIST);
+    };
+    for (let step = 0; step < 120; step++)
+    {
+        const which = next.below(SIZES.length);
+        const buffer = buffers[which];
+        const count = SIZES[which];
+        const does = next.below(10);
+        if (does < 4)
+        {
+            const first = next.below(count);
+            // Now and then from and to the middle of a word, which the queue takes whole.
+            const skew = next.below(2) * next.below(4);
+            const size = next.below(4) === 0 ? 0
+                : (1 + next.below(count - first)) * STRIDE - skew - next.below(2) * skew;
+            const from = size === 0 ? 0 : first * STRIDE + skew;
+            if (next.below(5) === 0)
+            {
+                lock(buffer, from, size, D3DLOCK.READONLY);
+                if (next.below(2) === 0)
+                {
+                    // One to write inside it, the same bytes or more.
+                    store(lock(buffer, next.pick([from, 0]), size), STRIDE);
+                    ok(buffer.Unlock());
+                }
+                ok(buffer.Unlock());
+                continue;
+            }
+            const bits = lock(buffer, from, size, next.pick(WRITE_FLAGS));
+            const room = size || count * STRIDE;
+            // Some of the lock's range, in two places: what lies between was not written.
+            store(bits, Math.min(room, next.below(3) * STRIDE));
+            store(bits + room - Math.min(room, STRIDE), Math.min(room, STRIDE));
+            const during = next.below(4);
+            if (during === 0)
+            {
+                // Another buffer locked and let go meanwhile, larger or smaller.
+                const other = (which + 1) % SIZES.length;
+                store(lock(buffers[other], 0, 0), STRIDE * 5);
+                ok(buffers[other].Unlock());
+            }
+            else if (during === 1 && !lagging)
+            {
+                // Drawn while locked, which Direct3D 9 does not allow and drivers draw.
+                drawSome(buffer, count);
+                store(bits, STRIDE);
+                drawSome(buffer, count);
+            }
+            else if (during === 2)
+            {
+                store(lock(buffer, 0, STRIDE * 2), STRIDE * 2);
+                ok(buffer.Unlock());
+            }
+            ok(buffer.Unlock());
+        }
+        else if (does < 9)
+        {
+            drawSome(buffer, count);
+        }
+        else
+        {
+            ok(device.EndScene());
+            device.Present();
+            await Promise.resolve();
+            ok(device.BeginScene());
+            ok(device.Clear(0, null, D3DCLEAR.TARGET, step, 1, 0));
+        }
+        if (next.below(6) === 0)
+        {
+            take();
+        }
+    }
+    return finish();
+}
+
+test('a managed buffer\'s unlock sends none of what lies between the parts written, which the'
+    + ' program may have gone on to write', async()=>{
+    const { buffers, ok, lock, store, draw, take, finish } =
+        await program(random(1), D3DPOOL.MANAGED, true);
+    const large = buffers[1];
+    const page = 4096;
+    const middle = 5 * page / STRIDE;
+    take();
+    const bits = lock(large, 0, 0);
+    store(bits, page);
+    store(bits + 10 * page, page);
+    ok(large.Unlock());
+    draw(large, 0, middle, 4);
+    store(lock(large, 5 * page, page), page);
+    ok(large.Unlock());
+    draw(large, 0, middle, 4);
+    const { drawn, wanted } = await finish();
+    assert.notEqual(wanted[0], wanted[1]);
+    assert.deepEqual(drawn, wanted);
+});
+
+/**
+ * What a program locked and wrote, its draw, and what it went on to write before a device
+ * played behind it read anything: each case is one an unlock read bytes nothing had lent it.
+ *
+ * @type {Record<string, (p: Awaited<ReturnType<typeof program>>, buffer: any) => void>}
+ */
+const WENT_ON = {
+    'two locks, let go of one after the other': ({ ok, lock, store }, buffer)=>{
+        store(lock(buffer, 0, 0), 256);
+        store(lock(buffer, 0, 64), 64);
+        ok(buffer.Unlock());
+        ok(buffer.Unlock());
+    },
+    'a lock to read inside one to write': ({ ok, lock, store }, buffer)=>{
+        store(lock(buffer, 0, 0), 256);
+        lock(buffer, 0, 0, D3DLOCK.READONLY);
+        ok(buffer.Unlock());
+        ok(buffer.Unlock());
+    },
+    'a lock to write inside one to read': ({ ok, lock, store }, buffer)=>{
+        lock(buffer, 0, 0, D3DLOCK.READONLY);
+        store(lock(buffer, 0, 256), 256);
+        ok(buffer.Unlock());
+        ok(buffer.Unlock());
+    },
+    'a page sent in part before': ({ ok, lock, store, take }, buffer)=>{
+        store(lock(buffer, 0, 128), 128);
+        ok(buffer.Unlock());
+        take();
+        lock(buffer, 0, 0);
+        ok(buffer.Unlock());
+    },
+    'a page locked and not written': ({ ok, lock }, buffer)=>{
+        lock(buffer, 0, 0);
+        ok(buffer.Unlock());
+    },
+    'the middle of a word': ({ ok, lock, store }, buffer)=>{
+        store(lock(buffer, 5, 123), 123);
+        ok(buffer.Unlock());
+    },
+};
+
+for (const [name, write] of Object.entries(WENT_ON))
+{
+    for (const [kind, pool] of [['managed', D3DPOOL.MANAGED], ['default', D3DPOOL.DEFAULT]])
+    {
+        for (const which of [0, 1])
+        {
+            test(`a ${kind} buffer of ${SIZES[which]} vertices, ${name}, is drawn as it was at the`
+                + ' draw', async()=>{
+                const made = await program(random(3), /** @type {number} */ (pool), true);
+                const { buffers, ok, lock, store, draw, take, finish } = made;
+                const buffer = buffers[which];
+                take();
+                write(made, buffer);
+                draw(buffer, 0, 0, 5);
+                store(lock(buffer, 0, 5), 5);
+                ok(buffer.Unlock());
+                store(lock(buffer, 16, 240), 240);
+                ok(buffer.Unlock());
+                draw(buffer, 0, 0, 5);
+                const { drawn, wanted } = await finish();
+                assert.equal(drawn.length, 2);
+                assert.deepEqual(drawn, wanted);
+            });
+        }
+    }
+}
+
+test('managed vertex buffers draw what they held after a Reset and an eviction, with no lock'
+    + ' between', async()=>{
+    const { device, parameters, buffers, ok, lock, store, draw, begin, finish } =
+        await program(random(2), D3DPOOL.MANAGED, false);
+    const [buffer] = buffers;
+    draw(buffer, 0, 3, 5);
+    ok(device.EndScene());
+    await device.Present();
+    ok(device.Reset({ ...parameters, backBufferWidth: 32 }));
+    begin();
+    draw(buffer, 0, 3, 5);
+    ok(device.EvictManagedResources());
+    draw(buffer, 0, 30, 5);
+    store(lock(buffer, 0, 0), 40 * STRIDE);
+    ok(buffer.Unlock());
+    draw(buffer, 0, 30, 5);
+    const { drawn, wanted } = await finish();
+    assert.equal(drawn.length, 4);
+    assert.deepEqual(drawn, wanted);
+});
+
+for (const version of /** @type {const} */ ([8, 9]))
+{
+    for (const lagging of [false, true])
+    {
+        test(`Direct3D ${version}: managed vertex buffers draw what memory held with no copy of`
+            + ` their bytes, ${lagging ? 'played after the program went on' : 'drawn at once'}`,
+        async()=>{
+            for (const seed of [1, 2, 3, 4, 5, 6])
+            {
+                // Points are gathered from memory as it is when the draw is played (A302).
+                const how = { lagging, points: !lagging, version };
+                const kept = await run(seed, D3DPOOL.DEFAULT, how);
+                const managed = await run(seed, D3DPOOL.MANAGED, how);
+                // Drawn at once, some are drawn while locked, which only a managed one keeps
+                // apart from what is written after.
+                assert.deepEqual(lagging ? kept.drawn : [], lagging ? kept.wanted : []);
+                assert.ok(managed.drawn.length > 40, `seed ${seed}: ${managed.drawn.length} draws`);
+                assert.deepEqual(managed.drawn, managed.wanted, `seed ${seed}`);
+                for (const count of SIZES)
+                {
+                    assert.ok(kept.kept.includes(count * STRIDE), 'a default buffer keeps a copy');
+                    assert.ok(!managed.kept.includes(count * STRIDE),
+                        `seed ${seed}: a managed buffer of ${count} vertices keeps a copy`);
+                }
+            }
+        });
+    }
+}

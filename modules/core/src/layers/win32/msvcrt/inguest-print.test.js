@@ -17,15 +17,14 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMPILED } from './inguest-print.x86.js';
-import { COMPILED as LONG } from './inguest-print.x64.js';
+import { COMPILED } from './inguest-print.calls.js';
 import * as sources from './inguest-print.js';
 import { formatToString } from './format.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 
 // The i386 alone, on 4-byte slots; the x86-64 apart, on its own layout.
 const { same } = equivalence(COMPILED, sources, undefined, {});
-const { sameAt64 } = equivalence(COMPILED, sources, undefined, LONG);
+const { sameAt64 } = equivalence(COMPILED, sources);
 /** The host's printer, as a stand-in: an answer of its own, nothing written. */
 const HANDED = { host: ()=>0x7ffffff0 };
 

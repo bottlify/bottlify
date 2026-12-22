@@ -135,7 +135,6 @@ const PREDICATE_QUERIES = new Set([
  * @property {import('./dxgi.js').FactoryOptions} [factoryOptions]
  * @property {any} [backend]   The GPU backend; absent, the device keeps state and never draws.
  * @property {(descriptor: object) => any} [createSampler]
- * @property {(descriptor: object) => any} [createTexture]
  * @property {(api: string, detail: string, severity?: 'loss') => void} [divergence]
  *     Where a call that succeeded without doing all it promises is reported.
  * @property {() => number} [now]  Milliseconds, for a timestamp query.
@@ -742,7 +741,6 @@ function createDevice(options = {}){
     const renderer = createRenderer({
         backend: options.backend ?? null,
         createSampler: options.createSampler ?? (()=>null),
-        createTexture: options.createTexture ?? (()=>null),
         divergence: options.divergence,
         compressedTextures: textureOptions.compressed,
         depthClipControl: options.depthClipControl ?? false,
@@ -762,6 +760,8 @@ function createDevice(options = {}){
         pending: resource=>renderer.pendingReadback(resource),
         readBack: resource=>renderer.readBack(resource),
         guest: resource=>renderer.guestOf(resource),
+        retain: (resource, holder)=>renderer.retain(resource, holder),
+        letGo: (resource, holder)=>renderer.letGo(resource, holder),
         addStorage: resource=>renderer.addStorage(resource),
         unmapStorage: (resource, base, discard, noOverwrite)=>
             renderer.unmapStorage(resource, base, discard, noOverwrite),
@@ -1047,6 +1047,7 @@ function createDevice(options = {}){
             retainDevice,
             releaseDevice,
             device: deviceHandle,
+            storage,
         });
         return S_OK;
     };
@@ -2628,7 +2629,15 @@ function createDevice(options = {}){
                 onLastRef: request.onLastRef,
             });
             /** @type {any} */ (buffer).backBufferIndex = request.index ?? 0;
-            return backResource({ resource: buffer }, null) === S_OK ? buffer : null;
+            if (backResource({ resource: buffer }, null) !== S_OK)
+            {
+                return null;
+            }
+            // The chain holds it, whatever the program does, until it leaves it.
+            const chain = {};
+            renderer.retain(buffer, chain);
+            /** @type {any} */ (buffer).leaveSwapChain = ()=>renderer.letGo(buffer, chain);
+            return buffer;
         },
     }, {
         // Direct3D 10's device is Direct3D 11's too; one made by Direct3D 11
@@ -2651,6 +2660,7 @@ function createDevice(options = {}){
                 currentState = null;
                 dropBinding(last);
             }
+            renderer.dispose();
             adapter.release();
         },
     });

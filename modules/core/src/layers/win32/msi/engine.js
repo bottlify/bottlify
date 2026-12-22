@@ -64,9 +64,11 @@
  * @property {(productCode: string, folder: string) => Promise<void>} [registerPatches]
  *     Records the patches the installation applied -- each new one kept in the machine's
  *     Installer folder -- and forgets the ones it removed.
- * @property {(old: Uint8Array, delta: Uint8Array)
+ * @property {(old: Uint8Array, delta: Uint8Array,
+ *     output: import('../../../system/byte-range.js').ByteRange)
  *     => { code: number, bytes: Uint8Array | null }} [applyDelta]
- *     The Patch API's application of a delta to the file it was made against, at once.
+ *     The Patch API's application of a delta to the file it was made against, at once,
+ *     the new file made in `output`.
  * @property {(script: { language: 'jscript' | 'vbscript', text: string, entry: string | null,
  *     data: string | null, action: string }) => Promise<number>} [runScript]
  *     A script custom action run with the Session object; its answer as a library's.

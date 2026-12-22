@@ -125,7 +125,8 @@ const reportsAsked = [];
 const executorAccount = cork=>{
     const account = { ...cork, prediction: cork.prediction && { ...cork.prediction } };
     for (const [from, key] of [[account, 'blockCounts'], [account, 'regionBytes'],
-        [account, 'storeTrace'], [account.prediction, 'formed'], [account.prediction, 'sites']])
+        [account, 'storeTrace'], [account, 'writeWatch'],
+        [account.prediction, 'formed'], [account.prediction, 'sites']])
     {
         delete from?.[key];
     }

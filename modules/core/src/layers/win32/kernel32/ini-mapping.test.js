@@ -62,8 +62,16 @@ function setup(){
             /** @type {Uint8Array} */ (nodes.get(node.path)).slice(offset, offset + length)),
         /** @param {{ path: string }} node @param {number} offset @param {Uint8Array} data */
         write(node, offset, data){
-            nodes.set(node.path, data.slice());
+            const held = /** @type {Uint8Array} */ (nodes.get(node.path));
+            const grown = new Uint8Array(Math.max(held.length, offset + data.length));
+            grown.set(held);
+            grown.set(data, offset);
+            nodes.set(node.path, grown);
             return data.length;
+        },
+        /** @param {{ path: string }} node @param {number} size */
+        truncate(node, size){
+            nodes.set(node.path, /** @type {Uint8Array} */ (nodes.get(node.path)).slice(0, size));
         },
         close(){},
         currentDirectory: ()=>'C:\\WORK',

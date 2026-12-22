@@ -14,7 +14,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMPILED } from './inguest-float.x86.js';
+import { COMPILED } from './inguest-float.calls.js';
 import * as sources from './inguest-float.js';
 import { DATA, doubleWords, equivalence } from '../../../../scripts/guest-code/equivalence.mjs';
 

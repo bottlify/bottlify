@@ -10,10 +10,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     TestCooperativeLevel: {
-        convention: 'stdcall',
-        params: ['ptr'],
-        returns: 'u32',
-        uses: ['u32', 'host', 'pointerBytes'],
         host: 36,
         code: Uint8Array.of(
             0x8b, 0x44, 0x24, 0x04, 0x8b, 0x50, 0x04, 0x85, 0xd2, 0x74, 0x18, 0x8b,
@@ -23,10 +19,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     GetCreationParameters: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'host', 'pointerBytes'],
         host: 73,
         code: Uint8Array.of(
             0x53, 0x8b, 0x54, 0x24, 0x0c, 0x8b, 0x44, 0x24, 0x08, 0x8b, 0x58, 0x04,
@@ -39,10 +31,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     QueryGetType: {
-        convention: 'stdcall',
-        params: ['ptr'],
-        returns: 'u32',
-        uses: ['u32', 'host', 'pointerBytes'],
         host: 18,
         code: Uint8Array.of(
             0x8b, 0x44, 0x24, 0x04, 0x8b, 0x50, 0x04, 0x85, 0xd2, 0x74, 0x06, 0x8b,
@@ -50,10 +38,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     QueryGetDataSize: {
-        convention: 'stdcall',
-        params: ['ptr'],
-        returns: 'u32',
-        uses: ['u32', 'host', 'pointerBytes'],
         host: 20,
         code: Uint8Array.of(
             0x8b, 0x44, 0x24, 0x04, 0x8b, 0x40, 0x04, 0x85, 0xc0, 0x74, 0x08, 0xb8,
@@ -61,10 +45,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     QueryIssue: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'host', 'pointerBytes'],
         host: 36,
         code: Uint8Array.of(
             0x8b, 0x44, 0x24, 0x04, 0x8b, 0x50, 0x04, 0x85, 0xd2, 0x74, 0x18, 0x8b,
@@ -74,10 +54,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     QueryGetData: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'host', 'pointerBytes'],
         host: 214,
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x83, 0xec, 0x04, 0x8b, 0x5c, 0x24, 0x1c, 0x8b,

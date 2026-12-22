@@ -23,14 +23,14 @@ import { doubleArg, returningDouble } from './float.js';
 import { EINVAL, ERANGE } from './globals.js';
 import { guestEntry } from './guest-code.js';
 import * as inGuest from './inguest.js';
-import { COMPILED } from './inguest.x86.js';
+import { COMPILED } from './inguest.calls.js';
 import { cvtDigits } from './format.js';
 import { wholeAddress } from '../common/pointers.js';
 import { decimalToExtended, extendedDigits } from './ldouble.js';
 import * as inGuestFloat from './inguest-float.js';
-import { COMPILED as FLOAT_CODE } from './inguest-float.x86.js';
+import { COMPILED as FLOAT_CODE } from './inguest-float.calls.js';
 import * as inGuest64 from './inguest-int64.js';
-import { COMPILED as INT64_CODE } from './inguest-int64.x86.js';
+import { COMPILED as INT64_CODE } from './inguest-int64.calls.js';
 import { signed as signedSpec } from '../../../system/signature.js';
 
 /** A double as the first argument, which a 64-bit caller passes in XMM0. */

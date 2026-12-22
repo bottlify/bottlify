@@ -10,7 +10,9 @@ source and one meaning.
 
 A function marked `@guestCode` in a module under `src/` is compiled to i386 code. The compiled
 bytes are committed in a module beside the source: `inguest-vector.js` produces
-`inguest-vector.x86.js`. The JavaScript function stays the export's handler and the reference
+`inguest-vector.x86.js`. The engine imports neither width by name but `inguest-vector.calls.js`,
+which declares what each function takes and answers and loads the bytes of the width a process
+runs (`src/system/guest-code.js`). The JavaScript function stays the export's handler and the reference
 the x86 is checked against.
 
 ```js
@@ -152,7 +154,7 @@ the i386 one: `inguest.js` into `inguest.x64.js` (and so `inguest-math.js`, `ing
   for a pointer its source lays out as four bytes. Each stays a trap into its handler there.
 
 `guestEntry` and `guestExport` carry the x86-64 as the export's `long`, bound as `code` is;
-`longCodeOf` finds it by the i386 record. [`long.mjs`](long.mjs) is cork's long-mode machine
+either is read as it is bound. [`long.mjs`](long.mjs) is cork's long-mode machine
 for the tests: `equivalence` runs every case through the x86-64 too where there is any, and
 [`long.test.js`](long.test.js) holds every function of every 64-bit module to its JavaScript.
 
@@ -171,6 +173,7 @@ for the tests: `equivalence` runs every case through the x86-64 too where there 
 | [`answers.test.js`](answers.test.js) | RAX from 2^31 up, the x86-64 code against the handler through the bridge's 64-bit trap |
 | [`shaped-inputs.mjs`](shaped-inputs.mjs) | the gate's inputs for a function whose arguments agree only in a shape of their own (a C++ object and the delta it is held by), which its random text, counts and pointers never meet |
 | [`class-graph.mjs`](class-graph.mjs) | a class hierarchy laid out as Visual C++ lays out its RTTI, 32-bit or 64-bit, for what reads it |
+| [`loaded.mjs`](loaded.mjs) | both widths loaded, for a test that places guest code with no process made |
 | `../build-guest-code.mjs` | compiles every `@guestCode` module under `src/` |
 
 At run time `guestEntry` in `src/layers/win32/msvcrt/guest-code.js` binds the two: an export
@@ -180,12 +183,12 @@ whose code is the compiled bytes and whose handler is the JavaScript.
 
 1. Write or change the `@guestCode` function.
 2. `npm run build` (or `node scripts/build-guest-code.mjs` in [`modules/core`](../..)) rewrites the
-   `*.x86.js` modules, and the `*.x64.js` ones. `node scripts/build-guest-code.mjs --check` fails
+   `*.x86.js` modules, the `*.x64.js` ones and the `*.calls.js` that declare them. `node scripts/build-guest-code.mjs --check` fails
    when one is stale.
 3. The module's test compiles the source again, fails when the committed bytes differ, and runs
    `equivalence` over random inputs and edge cases under several control words. See
    `src/layers/win32/d3dx9/inguest-vector.test.js` for the pattern.
-4. Wire it in: an export goes through `guestEntry`. A COM method takes code through the
+4. Wire it in from `*.calls.js`: an export goes through `guestEntry`. A COM method takes code through the
    `guest` slot of its method (`src/layers/bridge/internal/vtable.js`): given its own trap to
    fall back to, it answers the address the vtable slot holds.
 

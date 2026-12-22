@@ -85,7 +85,8 @@ import {
     createShadow, settledAfter, HOST_MIRRORS, appendCommand, createLevelLocks,
     levelIndex,
 } from './shadow.js';
-import { compiledAt, POLLS_BETWEEN, QUERY, COUNT_STATE } from './block.js';
+import { compiledAt } from '../../../system/guest-code.js';
+import { POLLS_BETWEEN, QUERY, COUNT_STATE } from './block.js';
 import {
     DRAWABLE_MIRRORS, RENDER_STATE_MIRROR, SAMPLER_STATE_MIRROR, TRANSFORM_MIRROR,
     DEPTH_STENCIL_MIRROR, RENDER_TARGET_MIRROR, VIEWPORT_GUARD_9, VIEWPORT_MIRROR, commandCode,
@@ -100,8 +101,7 @@ import { I386, X64 } from './routines/assemble.js';
 import {
     lockCode, moveCopyCode, unlockCode, lockLevelCode, unlockLevelCode,
 } from './routines/locks.js';
-import { COMPILED as IN_GUEST_I386 } from './inguest.x86.js';
-import { COMPILED as IN_GUEST_X64 } from './inguest.x64.js';
+import { COMPILED as IN_GUEST } from './inguest.calls.js';
 import { D3DTSS9 } from '../d3d9/samplerstates.js';
 import { COMMANDS, commandObjects, commandSlot } from '../d3d9/commands.js';
 import { loudRefusals } from './refusals.js';
@@ -302,6 +302,7 @@ export function createDirect3D9Seam(
     }
     /** What the guest routines are built for: the process's width (`routines/assemble.js`). */
     const routineWidth = long ? X64 : I386;
+    const bits = long ? 64 : 32;
     /**
      * A guest builder whose routine is built for `routineWidth`, which a 64-bit
      * process takes as a 32-bit one does (`createVtables`); every other one
@@ -312,8 +313,6 @@ export function createDirect3D9Seam(
      * @returns {F & { wide: true }}
      */
     const builtWide = build=>Object.assign(build, { wide: /** @type {true} */ (true) });
-    /** The methods compiled from `inguest.js`, for the process's width. */
-    const IN_GUEST = long ? IN_GUEST_X64 : IN_GUEST_I386;
     /**
      * An interface, an address or a handle written to an out parameter: in a
      * 64-bit process the parameter is eight bytes and its high half is
@@ -1519,7 +1518,7 @@ export function createDirect3D9Seam(
     }, guestsBut('queries', allocate
         ? Object.fromEntries(['GetType', 'GetDataSize', 'Issue', 'GetData'].map(name=>[name,
             builtWide((/** @type {{ trap: number }} */ { trap })=>placeCode(at=>compiledAt(
-                IN_GUEST[/** @type {keyof typeof IN_GUEST} */ (`Query${name}`)], at, trap)))]))
+                IN_GUEST[/** @type {keyof typeof IN_GUEST} */ (`Query${name}`)].at(bits), at, trap)))]))
         : {}))];
 
     /** @param {number} address */
@@ -3127,9 +3126,9 @@ export function createDirect3D9Seam(
             GetDepthStencilSurface: builtWide(({ trap })=>placeCode(at=>getTargetCode(at, trap,
                 { depth: true, indexed: false }, routineWidth))),
             TestCooperativeLevel: builtWide(({ trap })=>placeCode(at=>compiledAt(
-                IN_GUEST.TestCooperativeLevel, at, trap))),
+                IN_GUEST.TestCooperativeLevel.at(bits), at, trap))),
             GetCreationParameters: builtWide(({ trap })=>placeCode(at=>compiledAt(
-                IN_GUEST.GetCreationParameters, at, trap))),
+                IN_GUEST.GetCreationParameters.at(bits), at, trap))),
             ...Object.fromEntries(Object.entries(COMMANDS).map(([name, shape])=>[name,
                 builtWide((/** @type {{ trap: number }} */ { trap })=>placeCode(at=>commandCode(
                     at, trap, { ...shape, slot: commandSlot(name), mirror: COMMAND_MIRRORS[name] },

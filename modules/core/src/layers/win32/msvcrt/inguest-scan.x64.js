@@ -11,13 +11,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     scanInto: {
-        convention: 'cdecl',
-        params: ['ptr', 'ptr', 'ptr', 'u32'],
-        returns: 'i32',
-        uses: [
-            'u8', 'u32', 'setU8', 'setU16', 'setU32', 'setF32', 'setF64', 'controlWord',
-            'setControlWord', 'pointerBytes',
-        ],
         leaf: false,
         code: Uint8Array.of(
             0x48, 0x89, 0x4c, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10, 0x4c, 0x89,
@@ -452,13 +445,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     scanList: {
-        convention: 'cdecl',
-        params: ['ptr', 'ptr', 'ptr'],
-        returns: 'i32',
-        uses: [
-            'u8', 'u32', 'setU8', 'setU16', 'setU32', 'setF32', 'setF64', 'controlWord',
-            'setControlWord', 'host', 'pointerBytes',
-        ],
         host: 206,
         leaf: false,
         code: Uint8Array.of(

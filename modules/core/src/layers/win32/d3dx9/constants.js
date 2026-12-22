@@ -31,9 +31,12 @@ import { createComObject } from '../ole32/objects.js';
 import { BLOCK_BYTES, BLOCK_DEFAULTS, BLOCK_PIXEL, DEFAULT_BYTES,
     DEFAULT_TWIN, HANDLE_BYTES, HANDLE_DESC, HANDLE_ELEMENTS, HANDLE_TAG,
     HANDLE_TWIN } from './constants-setters.js';
-import { COMPILED } from './constants-setters.x86.js';
-import { COMPILED as COMPILED_LONG } from './constants-setters.x64.js';
+import { compiledAt } from '../../../system/guest-code.js';
+import { COMPILED } from './constants-setters.calls.js';
 import { wholeAddress } from '../common/pointers.js';
+
+/** @typedef {import('../../../system/guest-code.js').CompiledGuestCode} CompiledGuestCode */
+/** @typedef {import('../../../system/guest-code.js').GuestFunction} GuestFunction */
 
 const IID_ID3DXCONSTANTTABLE = '{AB3C758F-093E-4356-B762-4DB18F1B3A01}';
 
@@ -754,11 +757,10 @@ export function createConstantTableObjects(host){
      * @returns {import('../ole32/objects.js').ComMethod[]}
      */
     function inGuest(methods){
-        const records = /** @type {Record<string, any>} */ (POINTER === 8 ? COMPILED_LONG
-            : COMPILED);
+        const records = /** @type {Record<string, GuestFunction | undefined>} */ (COMPILED);
         return methods.map(method=>{
-            const compiled = records[method.name];
-            if (!compiled)
+            const built = records[method.name];
+            if (!built || (POINTER === 8 && !built.wide))
             {
                 return method;
             }
@@ -770,19 +772,14 @@ export function createConstantTableObjects(host){
                     return known;
                 }
                 const heap = /** @type {any} */ (host.heap);
-                const code = /** @type {Uint8Array} */ (compiled.code);
-                const at = heap ? (heap.allocateCode ?? heap.allocate)(code.length) : 0;
+                const compiled = /** @type {CompiledGuestCode} */ (
+                    built.at(POINTER === 8 ? 64 : 32));
+                const at = heap ? (heap.allocateCode ?? heap.allocate)(compiled.code.length) : 0;
                 if (at === 0)
                 {
                     return trap;
                 }
-                const bytes = code.slice();
-                // `return host()` jumps to the trap: an address after `mov eax`,
-                // else a displacement from the end of the jump.
-                new DataView(bytes.buffer).setUint32(compiled.host,
-                    bytes[compiled.host - 1] === 0xb8 ? trap >>> 0
-                        : (trap - (at + compiled.host + 4)) >>> 0, true);
-                guest.setBytes(at, bytes);
+                guest.setBytes(at, compiledAt(compiled, at, trap));
                 placed.set(method.name, (placed.get(method.name) ?? new Map()).set(trap, at));
                 return at;
             }, { wide: true }) });

@@ -115,18 +115,19 @@ function countMemories(t){
 }
 
 /**
- * `runParent(how, IMAGES)` on a thread of its own: its answer, or a failure where it gave none in
+ * `runParent(how, images)` on a thread of its own: its answer, or a failure where it gave none in
  * `ms` (the worker ended then) - a wait nothing ends holds its thread, not the test file.
  *
  * @param {import('./machine-memory.fixture.js').ParentRun} how @param {number} ms
+ * @param {typeof IMAGES} [images]
  * @returns {Promise<Awaited<ReturnType<typeof runParent>>>}
  */
-const runParentOnItsOwnThread = (how, ms)=>new Promise((resolve, reject)=>{
+const runParentOnItsOwnThread = (how, ms, images = IMAGES)=>new Promise((resolve, reject)=>{
     const url = JSON.stringify(new URL('./machine-memory.fixture.js', import.meta.url).href);
     const worker = new Worker(`const threads = require('node:worker_threads');
         import(${url}).then(fixture=>fixture.runParent(threads.workerData.how,
             threads.workerData.images)).then(answer=>threads.parentPort.postMessage(answer))`,
-    { eval: true, workerData: { how, images: IMAGES } });
+    { eval: true, workerData: { how, images } });
     const timer = setTimeout(()=>{
         void worker.terminate();
         reject(new Error(`the run did not end in ${ms} ms: a wait nothing ends`));
@@ -152,9 +153,13 @@ test('four children at once, twice, each have their block in frames of the run\'
             + ' run\'s memory alone');
 });
 
-const CASES = /** @type {[number, 1 | 2][]} */ ([[1, 1], [3, 1], [1, 2]])
-    .map(([cores, concurrency])=>({ cores, concurrency }));
-for (const { cores, concurrency } of CASES)
+/**
+ * The executors, the workers, and how many children of four hold their blocks at once: with
+ * three executors a process holds more, and two fit; else the first is gone as the last starts.
+ */
+const CASES = /** @type {[number, 1 | 2, number][]} */ ([[1, 1, 3], [3, 1, 2], [1, 2, 3]])
+    .map(([cores, concurrency, atOnce])=>({ cores, concurrency, atOnce }));
+for (const { cores, concurrency, atOnce } of CASES)
 {
     const executors = `${cores} executor${cores > 1 ? 's' : ''}`;
     test('a run never holds more than the machine\'s memory, its guests counted by their frames'
@@ -163,16 +168,23 @@ for (const { cores, concurrency } of CASES)
         // An account of 1.25 GiB over a bottle of 512 MiB and its page file: four blocks
         // at once fill its RAM, and a child whose block finds no page waited for one for
         // ever, the spaces that held the pages its own thread's or asleep.
+        const how = { account: { machineMemory: 1280 * MiB }, cores, concurrency, pageFile: true };
         const { codes, machine: report, tab } = /** @type {any} */ (
-            await runParentOnItsOwnThread({ account: { machineMemory: 1280 * MiB }, cores,
-                concurrency, pageFile: true }, 120_000));
+            await runParentOnItsOwnThread(how, 120_000));
         assert.equal(codes.length, 8, 'every child ran');
         assert.ok(codes.every(told), `codes ${codes}`);
         assert.ok(codes.includes(0), 'a child had its block');
         const limit = /** @type {number} */ (report.limit);
         assert.ok(report.usedPeak <= limit, `peak ${report.usedPeak / MiB} MiB of ${limit / MiB}`);
-        assert.ok(report.usedPeak > 400 * MiB,
-            `the budget counted the guests: ${report.usedPeak / MiB} MiB`);
+        // What a process holds beside its block, measured: a parent and its one child.
+        const one = /** @type {any} */ (await runParentOnItsOwnThread(how, 120_000,
+            { parent: parentOf(1, 1), child }));
+        assert.deepEqual(one.codes, [0]);
+        const process = (one.machine.kinds.guest.bytesPeak - BLOCK) / 2;
+        const guests = atOnce * BLOCK + (atOnce + 1) * process;
+        const counted = report.kinds.guest.bytesPeak;
+        assert.ok(process > 0 && counted >= guests - MiB, `the budget counted the guests:`
+            + ` ${counted / MiB} MiB of ${guests / MiB}`);
         // What is kept with the run is its keepers': the cache's segments and
         // their own records and index beside them.
         assert.deepEqual([report.holders, tab.holders], [{}, {}],
@@ -276,21 +288,50 @@ for (const { megabytes, refused } of [
 
 test("a guest growing past the machine's memory has the run's cache let cold bodies go first, "
     + 'then its allocation answers NULL and the journal says a loss',
-{ timeout: 120_000 }, ()=>checkColdBodies(312 * MiB));
+{ timeout: 120_000 }, async()=>{
+    await checkColdBodies(await machineWith(COLD_BLOCKS, 1), COLD_BLOCKS, true);
+});
 
 test('a guest in a space reclaims cold cache pages only if that admits another block',
     { timeout: 120_000 }, async()=>{
-        // About 317 MiB is held before the next 16 MiB request, of which
-        // 8 MiB can leave. Check both sides of that boundary.
-        const short = await checkColdBodies(324 * MiB, false);
-        const reclaimed = await checkColdBodies(328 * MiB, true);
-        assert.equal(reclaimed, short + 1);
+        // A MiB less than the block needs with every piece gone, and a MiB more.
+        await checkColdBodies(await machineWith(COLD_BLOCKS, -1), COLD_BLOCKS - 1, false);
+        await checkColdBodies(await machineWith(COLD_BLOCKS, 1), COLD_BLOCKS, true);
     });
 
-/** @param {number} machineMemory @param {boolean} [reclaims] */
-async function checkColdBodies(machineMemory, reclaims = true){
-    const STEP = 16 * MiB;
-    const DATA = 8 * MiB;
+/** The blocks the program of `runColdBodies` takes, and the file whose pieces are in the cache. */
+const COLD_STEP = 16 * MiB;
+const COLD_DATA = 8 * MiB;
+/** The block that fits only once the file's pieces leave. */
+const COLD_BLOCKS = 17;
+
+/** What a run of `runColdBodies` holds beside its blocks: asked once. @type {Promise<number> | null} */
+let coldFixed = null;
+/**
+ * A machine in which block `blocks` fits only once the file's pieces leave the cache, with
+ * `spare` MiB over: what a run holds beside its blocks is measured, as it changes with every
+ * change of what a process starts with.
+ *
+ * @param {number} blocks @param {number} spare
+ */
+const machineWith = async(blocks, spare)=>{
+    coldFixed ??= runColdBodies(256 * MiB).then(({ blocks: had, cache })=>{
+        const { guest, cache: pieces, keeper } = cache.account.kinds;
+        assert.ok(pieces.bytesPeak >= COLD_DATA, 'the file\'s pieces were in the cache');
+        return guest.bytesPeak - had * COLD_STEP + pieces.bytesPeak + keeper.bytesPeak;
+    });
+    return await coldFixed + blocks * COLD_STEP - COLD_DATA + spare * MiB;
+};
+
+/**
+ * A program over a machine of `machineMemory` that has a file's pieces in the run's cache and
+ * then takes blocks until one is refused: how many it had, and the run's figures at its end.
+ *
+ * @param {number} machineMemory
+ */
+async function runColdBodies(machineMemory){
+    const STEP = COLD_STEP;
+    const DATA = COLD_DATA;
     // A file of 8 MiB, its pieces the run's cache's (the page file's, in a segment of
     // their own), read twice; then HeapAlloc(heap, 0, 16 MiB) until NULL, a byte
     // written in each block; exit with how many it had.
@@ -328,40 +369,49 @@ async function checkColdBodies(machineMemory, reclaims = true){
         const losses = [];
         app.on('loss', (/** @type {any} */ event)=>losses.push(event));
         const blocks = await app.run({ timeoutMs: 60_000 });
-        assert.ok(blocks >= 1 && blocks < machineMemory / STEP, `${blocks} blocks`);
         const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
-        assert.equal(cpu.metrics.guestMemory.inRun, true);
         const cache = /** @type {any} */ (app.runCache());
-        assert.ok(cache.roomAsked >= 1);
-        assert.ok(cache.account.usedPeak <= machineMemory);
-        if (reclaims)
-        {
-            assert.ok(cache.roomMade >= 1, 'the cache made room first');
-            assert.ok(cache.segmentsLetGo >= 1, 'its segments let go for the guest');
-            assert.ok(cache.cooled >= 1, 'the file pieces went to the run folder');
-        }
-        else
-        {
-            assert.equal(cache.roomMade, 0);
-            assert.ok(cache.roomRefused >= 1);
-            assert.equal(cache.segmentsLetGo, 0);
-            assert.equal(cache.cooled, 0, 'no disk write for a request that cannot fit');
-        }
-        assert.ok(cache.account.refused >= 1, 'then the account refused the guest');
-        const said = losses.filter(loss=>loss.api === 'cpu' && /no room for \d+ bytes of guest/
-            .test(loss.detail));
-        assert.ok(said.length >= 1,
-            `the refusal is a loss in the journal: ${JSON.stringify(losses)}`);
-        const report = await app.report();
-        const zones = report.diagnostics.find((/** @type {any} */ table)=>table.name === 'zones');
-        assert.equal(zones.metrics.limit, machineMemory);
-        assert.ok(zones.metrics.account.used <= machineMemory);
-        return blocks;
+        return { blocks, losses, cpu, cache, report: await app.report() };
     }
     finally
     {
         await app.dispose();
     }
+}
+
+/**
+ * The run of `runColdBodies` checked: it had `expected` blocks, the file's pieces let go for
+ * the last of them (`reclaims`), or kept where their going would admit none.
+ *
+ * @param {number} machineMemory @param {number} expected @param {boolean} reclaims
+ */
+async function checkColdBodies(machineMemory, expected, reclaims){
+    const { blocks, losses, cpu, cache, report } = await runColdBodies(machineMemory);
+    assert.equal(blocks, expected, `blocks in ${machineMemory / MiB} MiB`);
+    assert.equal(cpu.metrics.guestMemory.inRun, true);
+    assert.ok(cache.roomAsked >= 1);
+    assert.ok(cache.account.usedPeak <= machineMemory);
+    if (reclaims)
+    {
+        assert.ok(cache.roomMade >= 1, 'the cache made room first');
+        assert.ok(cache.segmentsLetGo >= 1, 'its segments let go for the guest');
+        assert.ok(cache.cooled >= 1, 'the file pieces went to the run folder');
+    }
+    else
+    {
+        assert.equal(cache.roomMade, 0);
+        assert.ok(cache.roomRefused >= 1);
+        assert.equal(cache.segmentsLetGo, 0);
+        assert.equal(cache.cooled, 0, 'no disk write for a request that cannot fit');
+    }
+    assert.ok(cache.account.refused >= 1, 'then the account refused the guest');
+    const said = losses.filter(loss=>loss.api === 'cpu' && /no room for \d+ bytes of guest/
+        .test(loss.detail));
+    assert.ok(said.length >= 1,
+        `the refusal is a loss in the journal: ${JSON.stringify(losses)}`);
+    const zones = report.diagnostics.find((/** @type {any} */ table)=>table.name === 'zones');
+    assert.equal(zones.metrics.limit, machineMemory);
+    assert.ok(zones.metrics.account.used <= machineMemory);
 }
 
 /**

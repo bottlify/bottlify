@@ -21,6 +21,7 @@
  *                                  [--keep-images N,M] [--watch-import LIB.dll[#ord+ord]]
  *                                  [--click x,y[,after]] [--key Code[,after]] [--coi]
  *                                  [--mode NAME] [--executors N] [--cork-config JSON]
+ *                                  [--watch-writes ADDRESS:LENGTH]...
  *                                  [--win32-config JSON] [--cpu-config JSON]
  *                                  [--placement spread|concentrate]
  *                                  [--graphics-worker] [--fake-gpu] [--journal-calls]
@@ -48,7 +49,7 @@
  */
 
 import { deflateSync } from 'node:zlib';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
     from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
@@ -67,7 +68,8 @@ import { diffLines, dumpMemory, followWorkers, memoryLines } from '../lib/memory
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBuffers, describeFrameAudit, describeFrames, describeKept, describeLinks,
-    describeModuleLives, describeProcesses, describeRunCache, describeStoreModules } from '../lib/run-report.mjs';
+    describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
+    describeWriteWatch, liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -269,6 +271,10 @@ function parse(argv){
     // The run mode by name, the player's own (`tools/run/play/modes.js`); an
     // explicit --executors or --cork-config goes over it.
     const mode = modeOf(argv.includes('--mode') ? argv[argv.indexOf('--mode') + 1] : null);
+    const cork = argv.includes('--cork-config')
+        ? { ...mode.cork, ...JSON.parse(argv[argv.indexOf('--cork-config') + 1]) }
+        : mode.cork;
+    const ranges = parseWriteWatches(argv);
     return {
         mode: mode.name,
         id,
@@ -434,9 +440,8 @@ function parse(argv){
         // run on another adapter, to tell a GPU's answer from the engine's.
         chromeFlags: argv.flatMap((arg, at)=>(arg === '--chrome-flag' ? [argv[at + 1]] : [])),
         // The translator's own settings as JSON ('{"countTransfers":true}').
-        corkConfig: argv.includes('--cork-config')
-            ? { ...mode.cork, ...JSON.parse(argv[argv.indexOf('--cork-config') + 1]) }
-            : mode.cork,
+        corkConfig: ranges.length
+            ? { ...cork, watchWrites: [...(cork?.watchWrites ?? []), ...ranges] } : cork,
         // createApp's `win32` as JSON ('{"handleWords":false}'): a run beside
         // an ordinary one that differs by a Win32 path and nothing else.
         win32Config: argv.includes('--win32-config') || argv.includes('--roots')
@@ -1525,6 +1530,15 @@ function describe(result, context, calls, symbols){
     {
         describeCork({ ...result.cork, staleAt: result.staleAt, staleTrail: result.staleTrail },
             say);
+        say('');
+    }
+
+    if (context.watchWrites || result.cork?.writeWatch)
+    {
+        for (const line of describeWriteWatch(result.cork?.writeWatch))
+        {
+            say('  ' + line);
+        }
         say('');
     }
 
@@ -2744,6 +2758,15 @@ export async function game(options){
             console.log(`call log: ${options.log}`);
         };
 
+        const watching = options.corkConfig?.watchWrites?.length;
+        /** @param {string[]} lines */
+        const logWatch = lines=>{
+            if (options.log)
+            {
+                appendFileSync(options.log, lines.map(line=>'\n# ' + line).join(''));
+            }
+        };
+
         // The report reads the last frame back, so it answers only once the
         // device has finished everything queued before that read: said as it
         // happens, so a wait for the device does not read as a page that hangs.
@@ -2993,7 +3016,8 @@ export async function game(options){
             await stopProfiling().catch(()=>{});
             await drainLog();
             const stampOut = new Date().toISOString().replace(/[:.]/g, '-');
-            const reason = await reportTimeout({
+            let liveReport;
+            let reason = await reportTimeout({
                 reason: `${e instanceof Error ? e.message : String(e)}`
                     + `${deviceWatched ? ` -- ${describeDevice(behind)}` : ''}`
                     + `${options.log ? ` -- call log drained to ${options.log}` : ''}`,
@@ -3019,7 +3043,8 @@ export async function game(options){
                     if (live?.result?.value)
                     {
                         const path = join(REPORTS_DIR, `game-${stampOut}-live.json`);
-                        writeFileSync(path, live.result.value);
+                        liveReport = live.result.value;
+                        writeFileSync(path, liveReport);
                         // And the frame presented last, which a page screenshot
                         // of a WebGPU canvas does not hold.
                         const shot = await cdp.send('Runtime.evaluate', {
@@ -3042,6 +3067,12 @@ the run as it stands: ${path}`;
                 write: data=>writeFileSync(join(REPORTS_DIR, `game-${stampOut}.png`),
                     Buffer.from(data, 'base64')),
             });
+            if (watching)
+            {
+                const lines = liveWriteWatch(liveReport);
+                logWatch(lines);
+                reason += '\n' + lines.join('\n');
+            }
             return { ok: false, measured: false, pageUrl, events: thrown, reason };
         }
         finally
@@ -3164,6 +3195,10 @@ the run as it stands: ${path}`;
         }
 
         await drainLog();
+        if (watching && options.log)
+        {
+            logWatch(describeWriteWatch(result.cork?.writeWatch));
+        }
 
         // Everything the program wrote, kept as files rather than as excerpts.
         // A game's own crash report is its account of what went wrong and beats
@@ -3198,6 +3233,7 @@ the run as it stands: ${path}`;
             version: manifest.version,
             entry: manifest.entry,
             executableBytes: executable.length,
+            watchWrites: watching,
             mode: `${options.mode}, ${options.executors || 1} executor(s), cork`
                 + ` ${JSON.stringify(options.corkConfig ?? {})}`,
         }, options.calls, symbols);

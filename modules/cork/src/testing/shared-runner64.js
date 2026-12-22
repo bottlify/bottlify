@@ -32,14 +32,13 @@ import { interpret64 } from '../interp64.js';
  * @param {{ memory: WebAssembly.Memory,
  *     layout: import('../../../core/src/layers/cpu/engine.js').StateLayout,
  *     precise?: boolean, leafCalls?: boolean, looseStacks?: boolean,
- *     callTargets?: Map<number, number[]> }} settings
- *     looseStacks: with precise false, the stack's accesses untested, as the runtime
- *     emits them until code is translated on a stack; callTargets: the callees each
- *     indirect call is predicted to, by the call's address, as the runtime's samples name
- *     them (`formRegion`)
+ *     callTargets?: Map<number, number[]>, inside?: boolean }} settings
+ *     looseStacks: with precise false, the stack untested, as the runtime emits it until code
+ *     lies on a stack; callTargets: each indirect call's predicted callees, by its address;
+ *     inside: an address a region has a label for is entered there, as the runtime does
  */
 export function createSharedRunner64({ memory, layout, precise = true, leafCalls = true,
-    looseStacks = false, callTargets = undefined })
+    looseStacks = false, callTargets = undefined, inside = false })
 {
     const found = features();
     const flagsAt = pageFlagsAt(layout);
@@ -56,6 +55,9 @@ export function createSharedRunner64({ memory, layout, precise = true, leafCalls
     /** @param {number} address */
     const read = address=>(address < 2 ** 32 && open(address >>> 12)
         ? bytes()[layout.ramBase + address] : 0xf4);
+
+    /** The first region formed that has the address for a label. @param {number} at */
+    const within = at=>[...regions.values()].find(unit=>unit?.labels.has(at));
 
     /** @param {number} entry */
     const form = entry=>{
@@ -111,7 +113,8 @@ export function createSharedRunner64({ memory, layout, precise = true, leafCalls
             while (state.retired - before < budget && !state.halted)
             {
                 const at = Number(view().getBigUint64(layout.eip, true));
-                const unit = regions.has(at) ? regions.get(at) : form(at);
+                const unit = (inside ? within(at) : undefined)
+                    ?? (regions.has(at) ? regions.get(at) : form(at));
                 const label = unit?.labels.get(at);
                 if (unit === null || unit === undefined || label === undefined)
                 {
