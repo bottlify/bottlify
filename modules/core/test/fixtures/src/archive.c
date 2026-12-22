@@ -23,6 +23,11 @@
  * way the entry is looked up through the shared handle, and the shared state
  * copied after. Nothing guards that. A header that is another entry's was read
  * inside the other thread's lookup.
+ *
+ * `stream`: two threads read records through one file, the seek and the read each
+ * under the file's lock as fseek and fread are. What keeps a record whole is only
+ * that a thread which lets go of the lock and takes it again has it, tens of
+ * nanoseconds later, before one that waits for it is awake.
  */
 
 #include "rt.h"
@@ -265,7 +270,28 @@ static unsigned __stdcall opening(void *which)
     return 0;
 }
 
-static void opens(void)
+static unsigned __stdcall streaming(void *which)
+{
+    unsigned me = (unsigned)(unsigned __int64)which, i, got;
+    for (i = 0; i < rounds; i++)
+    {
+        unsigned entry = (i * 2u + me) * 37u % entries;
+        volatile unsigned work;
+        lock(1);
+        SetFilePointer(shared.file, (int)(directory + entry * RECORD), 0, 0);
+        lock(0);
+        lock(1);
+        ReadFile(shared.file, pages[me], RECORD, &got, 0);
+        lock(0);
+        wrong[me] += got != RECORD || *(unsigned *)pages[me] != entry;
+        for (work = 0; work < spin; work++)
+        {
+        }
+    }
+    return 0;
+}
+
+static void both(unsigned(__stdcall *work)(void *))
 {
     void *threads[2];
     unsigned i;
@@ -278,7 +304,7 @@ static void opens(void)
     }
     for (i = 0; i < 2; i++)
     {
-        threads[i] = CreateThread(0, 0, opening, (void *)(unsigned __int64)i, 0, 0);
+        threads[i] = CreateThread(0, 0, work, (void *)(unsigned __int64)i, 0, 0);
     }
     for (i = 0; i < 2; i++)
     {
@@ -303,7 +329,8 @@ static unsigned argument(const char **at)
     return value;
 }
 
-/* archive.exe |window ROUNDS SPIN [1 or 2: who counts] or archive.exe |opens ROUNDS SPIN [1: no lock, 2: SRW] */
+/* archive.exe |window ROUNDS SPIN [1 or 2: who counts] or
+   archive.exe |opens or |stream ROUNDS SPIN [1: no lock, 2: SRW] */
 void mainCRTStartup(void)
 {
     const char *line = GetCommandLineA();
@@ -330,7 +357,7 @@ void mainCRTStartup(void)
     }
     else
     {
-        opens();
+        both(mode == 's' ? streaming : opening);
     }
     ExitProcess(0);
 }

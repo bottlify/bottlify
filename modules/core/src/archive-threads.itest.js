@@ -9,8 +9,8 @@
  * they share but the lock on its file (`test/fixtures/src/archive.c`). The
  * program is wrong by itself, and right nearly always on Windows, where a
  * lookup is microseconds and gives up nothing: a read of bytes that are here
- * keeps its thread's turn, and a section left and entered again is the
- * running thread's though another waits for it.
+ * keeps its thread's turn, and a lock let go of and taken again is the running
+ * thread's though another waits for it.
  */
 
 import { test } from 'node:test';
@@ -77,6 +77,15 @@ for (const name of ['archive', 'archive64'])
                     assert.ok(said.wrong <= 150,
                         `${said.wrong} of 3000 read another entry's header`);
                 });
+            // On several processors some are lost to the program's own race, as natively.
+            test(`${name}: a seek and its read, each under the ${lock}, stay together (cores ${
+                cores === 1 ? 1 : 3})`, { timeout: 90_000 }, async()=>{
+                const said = await measured(name, `stream 3000 2000 ${variant}`,
+                    cores === 1 ? 1 : 3);
+                assert.equal(said.opened, 6000);
+                assert.ok(said.wrong <= (cores === 1 ? 30 : 60),
+                    `${said.wrong} of 6000 read where another thread had sought`);
+            });
         }
     }
 }

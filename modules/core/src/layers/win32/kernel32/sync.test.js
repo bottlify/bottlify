@@ -9,7 +9,9 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { WAIT_WITH_INPUT, createSyncFunctions } from './sync.js';
 import { floatImages, restoreFloatImages } from '../../cpu/internal/fpu-image.js';
-import { createCriticalSections, enterCode, leaveCode, tryEnterCode } from './critical.js';
+import { createCriticalSections } from './critical.js';
+import { sectionCode } from './lock-code.js';
+import { linkedAt } from '../../../system/x86.js';
 import { INTERLOCKED, INTERLOCKED_64 } from './interlocked.js';
 import { childThread } from './cross-process.js';
 import { kernelLayerAnswers } from '../kernel.fixture.js';
@@ -278,8 +280,6 @@ function fakeHost(base = 0, pointerSize = 4){
             kernel.state.woken.push(thread);
             return true;
         },
-        // Every thread woken here has run by the next call.
-        rewait: ()=>false,
         now: ()=>0,
         park: ()=>PARKED,
         allocate: host.allocate,
@@ -344,12 +344,13 @@ test('entering, leaving and trying a section are guest code, placed once', ()=>{
     assert.deepEqual(builder.registered.map(one=>one.label), ['<cs-wait>', '<cs-wake>']);
     assert.ok(enter !== leave && leave !== attempt && enter !== attempt, 'three places');
     const counters = host.critical.counters();
-    assert.deepEqual([...host.bytes.slice(enter, enter + enterCode(enter, 0, 0).length)],
-        [...enterCode(enter, 0x105010, counters)], 'the entry falls back to the wait trap');
-    assert.deepEqual([...host.bytes.slice(leave, leave + leaveCode(leave, 0, 0).length)],
-        [...leaveCode(leave, 0x105020, counters)], 'the release falls back to the wake trap');
-    assert.deepEqual([...host.bytes.slice(attempt, attempt + tryEnterCode(0).length)],
-        [...tryEnterCode(counters)], 'the try counts itself where the entry does');
+    const code = sectionCode(false, counters);
+    for (const [at, routine] of /** @type {const} */ ([[enter, code.enter], [leave, code.leave],
+        [attempt, code.tryEnter]]))
+    {
+        assert.deepEqual([...host.bytes.slice(at, at + routine.code.length)],
+            [...linkedAt(routine, at, { wait: 0x105010, wake: 0x105020 })]);
+    }
 
     assert.equal(fns.EnterCriticalSection.guest(builder), enter, 'the same place again');
     assert.equal(builder.registered.length, 2, 'and no more traps');
@@ -378,7 +379,7 @@ test('the fast paths are placed where the host keeps code, not in the heap besid
         assert.deepEqual([enter, leave, attempt], placed, 'every fast path from the code pages');
     });
 
-test('the traps behind the fast paths queue a loser and hand the section to it', ()=>{
+test('the traps behind the fast paths queue a loser and wake it', ()=>{
     const host = fakeHost();
     const fns = createSyncFunctions(host);
     const builder = fakeBuilder();
@@ -386,19 +387,26 @@ test('the traps behind the fast paths queue a loser and hand the section to it',
     const [wait, wake] = builder.registered.map(one=>one.trap);
     const section = 0x200;
 
-    // The first thread holds it; the second lost the increment and traps.
+    // The first thread holds it; the second lost the bit and traps.
+    host.run(host.threads.first);
+    fns.InitializeCriticalSection.handler([section]);
+    fns.EnterCriticalSection.handler([section]);
     host.run(host.threads.second);
     assert.equal(wait.handler([section]), PARKED);
     assert.equal(host.kernel.state.blocked.length, 1);
     assert.equal(host.kernel.state.blocked[0].thread, host.threads.second);
 
-    // The owner's release found the count saying somebody waited.
+    // The owner's release found the count saying somebody waits.
     host.run(host.threads.first);
+    new DataView(host.bytes.buffer).setInt32(section + CS_LOCK_COUNT, -5, true);
     assert.equal(wake.handler([section]), 0);
     assert.deepEqual(host.kernel.state.woken, [host.threads.second]);
-    assert.equal(host.readI32(section + CS_OWNING_THREAD), host.threads.second.id,
-        'the structure names the new owner before it runs');
-    assert.equal(host.readI32(section + CS_RECURSION_COUNT), 1);
+    assert.equal(host.readI32(section + CS_LOCK_COUNT), -3, 'free, one on its way');
+    // It runs to find the first in again, and says so.
+    fns.EnterCriticalSection.handler([section]);
+    host.run(host.threads.second);
+    assert.equal(wait.handler([section, 1]), PARKED);
+    assert.equal(host.critical.diagnostics().lost, 1);
 });
 
 test('initialising or deleting a section forgets whoever was queued on it', ()=>{
@@ -408,6 +416,11 @@ test('initialising or deleting a section forgets whoever was queued on it', ()=>
     fns.EnterCriticalSection.guest(builder);
     const [wait] = builder.registered.map(one=>one.trap);
 
+    for (const section of [0x200, 0x300])
+    {
+        fns.InitializeCriticalSection.handler([section]);
+        fns.EnterCriticalSection.handler([section]);
+    }
     host.run(host.threads.second);
     wait.handler([0x200]);
     assert.equal(host.critical.diagnostics().queued, 1);
@@ -929,27 +942,28 @@ test('SetThreadIdealProcessor refuses a processor the machine does not have', ()
 
 test('a thread resumed while queued behind a released section takes it', ()=>{
     // Suspended behind a section, a thread is passed over by the release that
-    // nobody else could take; resuming it hands it the section then.
+    // nobody else could take; resuming it wakes it then.
     const host = fakeHost();
     const fns = createSyncFunctions(host);
     const builder = fakeBuilder();
     fns.EnterCriticalSection.guest(builder);
     fns.LeaveCriticalSection.guest(builder);
-    const [wait, wake] = builder.registered.map(one=>one.trap);
+    const [wait] = builder.registered.map(one=>one.trap);
     const section = 0x200;
     const waiter = host.threads.second;
     host.register(0x20, 'thread', waiter);
+    fns.InitializeCriticalSection.handler([section]);
+    fns.EnterCriticalSection.handler([section]);
 
     host.run(waiter);
     wait.handler([section]);
     host.run(host.threads.first);
     fns.SuspendThread.handler([0x20]);
-    wake.handler([section]);
+    fns.LeaveCriticalSection.handler([section]);
     assert.deepEqual(host.kernel.state.woken, [], 'nobody could take it');
 
     assert.equal(fns.ResumeThread.handler([0x20]), 1);
     assert.deepEqual(host.kernel.state.woken, [waiter]);
-    assert.equal(host.readI32(section + CS_OWNING_THREAD), waiter.id);
 });
 
 test('a thread that has ended cannot be suspended', ()=>{

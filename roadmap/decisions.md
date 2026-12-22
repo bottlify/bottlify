@@ -3001,16 +3001,16 @@ worker plays that draw, its points stand where the new vertices are. Index buffe
 a strip is looked through for WebGPU's restart value and a fan rewritten as a list from what the
 unlock sent. *2026-12-21.*
 
-**A304. A critical section is not first come, first served, on every Windows this machine can be.**
-Windows XP handed a section left to its first waiter; since Server 2003 SP1 a thread that enters
-before the waiter has run takes it. Handing it over made a pattern that keeps itself going where
-threads take turns on one processor: the thread that left finds the section taken at its next entry
-and gives its turn away there, every time. Two threads that look up files in one archive as Call of
-Duty 4 does (`archive.c`) read another entry's header in 2942 of 3000 lookups on one processor, and
-now in under 1 %. An SRW lock is the same (2580 of 3000), handed to a writer or to readers; those
-are documented as neither fair nor first come, first served. A waiter passed over for 100 ms of the
-guest's clock keeps the lock it is handed (the bound is chosen, not Windows'). An XP program that
-counts on the order does not get it. *2026-12-22.*
+**A304. A lock let go of is handed to nobody, on every Windows this machine can be.**
+Windows XP handed a critical section left to its first waiter; since Server 2003 SP1 the leave frees
+it and wakes one waiter, which has it only if nobody took it by the time it runs. LockCount is kept as
+it has been since (a free bit, a bit for no waiter on its way, the waiters counted down; -1 free, -2
+held), also for an XP program, which finds -2 where it had 0. Handed over, a thread that lets go and
+takes again at once lost its lock in between: a seek and a read of one file, each under the file's
+section, read another's record in 4 200 of 6 000 on one processor and in 16 on three (`archive.c`,
+`stream`); now in 0 to 2, and in 7, where a native program with an unfair mutex loses some too. SRW locks are
+the same, woken as a writer or as the readers before the next. A waiter passed over for 100 ms of the
+guest's clock is handed the lock (the bound is chosen, not Windows'). *2026-12-22.*
 
 ## Graphics replies under pressure (2026-12-15)
 
