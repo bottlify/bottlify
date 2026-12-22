@@ -23,7 +23,7 @@ import { NO_FACTS } from './region-facts.js';
 import { formRegion, formationOf, formedWith, releaseBlocks } from '../region.js';
 import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
-import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion, summaryOfShape, textOfSummary,
+import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion,
     unpackRegion } from './cache.js';
 import { regionOfSummary, summaryOf } from './summary.js';
 import { usesX87 } from './variants.js';
@@ -31,6 +31,7 @@ import { StoredBlocks } from './stored-blocks.js';
 import { usedAt, usedSlot } from './layout.js';
 
 /** @typedef {import('./state.js').Lookup} Lookup */
+/** Null: none to be had. @typedef {import('./summary.js').RegionSummary | null} MaybeSummary */
 /** @typedef {import('./state.js').Forming} Forming */
 
 /**
@@ -186,7 +187,7 @@ export function createStore(state){
      *     targets?: [number, number[]][],
      *     wide?: boolean, narrow?: boolean, floats?: boolean, checked?: boolean,
      *     frameFallback?: number, ownWindows?: boolean,
-     *     copies?: boolean, summaryText?: string | null }} one
+     *     copies?: boolean, summary?: import('./summary.js').RegionSummary | null }} one
      * @returns {import('./cache.js').RegionShape}
      */
     const shapeOf = one=>({ hash: one.region.hash,
@@ -214,7 +215,7 @@ export function createStore(state){
     const storedOf = record=>({
         region: { entry: record.entry, hash: record.hash, stops: record.stops,
             bases: record.bases },
-        summaryText: record.summaryText,
+        summary: record.summary,
         entryTop: record.entryTop, wide: record.wide, narrow: record.narrow,
         floats: record.floats, checked: record.checked, copies: record.copies,
         frameFallback: record.frameFallback, ownWindows: record.ownWindows,
@@ -228,12 +229,12 @@ export function createStore(state){
      * record of the region now, or one of other bytes; a promise where it is fetched.
      *
      * @param {ReturnType<typeof storedOf>} one
-     * @returns {string | null | Promise<string | null>}
+     * @returns {MaybeSummary | Promise<MaybeSummary>}
      */
-    const summaryKept = one=>one.summaryText ?? storeHere()?.readCurrent?.(storeKey(one),
+    const summaryKept = one=>one.summary ?? storeHere()?.readCurrent?.(storeKey(one),
         (/** @type {Uint8Array} */ bytes)=>{
             const shape = unpackRegion(bytes, cacheVersion)?.shape;
-            return shape?.hash === one.region.hash ? shape.summaryText ?? null : null;
+            return shape?.hash === one.region.hash ? shape.summary ?? null : null;
         }) ?? null;
     /** @param {unknown} a @param {unknown} b @returns {boolean} */
     const same = (a, b)=>a === b || Array.isArray(a) && Array.isArray(b)
@@ -246,7 +247,7 @@ export function createStore(state){
     const sameCode = (shape, one)=>{
         const code = /** @type {Record<string, unknown>} */ (codeShapeOf(one));
         const theirs = /** @type {Record<string, unknown>} */ ({ ...shape, hash: undefined,
-            moved: undefined, summary: undefined, summaryText: undefined });
+            moved: undefined, summary: undefined });
         return shape.hash === one.region.hash
             && Object.keys(theirs).every(name=>same(theirs[name], code[name]))
             && Object.keys(code).every(name=>name in theirs);
@@ -308,21 +309,11 @@ export function createStore(state){
         return { waiting, left };
     };
     /** A region's summary as its record's shape holds it: the formed region's, or
-     * the one a running region's record kept (`RegionRecord.summaryText`).
-     * @param {{ region: any, entryTop: number,
-     *     summaryText?: string | null }} one  null: none to be had */
-    const summed = one=>{
-        if (settings.summaries === false || one.summaryText === null)
-        {
-            return {};
-        }
-        if (one.summaryText !== undefined)
-        {
-            return { summaryText: one.summaryText };
-        }
-        const summary = summaryOf(one.region, one.entryTop);
-        return summary === null ? {} : { summaryText: textOfSummary(summary) };
-    };
+     * the one a running region's record kept (`RegionRecord.summary`).
+     * @param {{ region: any, entryTop: number, summary?: MaybeSummary }} one  null: none to be
+     *     had */
+    const summed = one=>(settings.summaries === false || one.summary === null ? {}
+        : { summary: one.summary ?? summaryOf(one.region, one.entryTop) });
     /**
      * A region formed at `eip` as a record, job or shape says it was (`formedWith`).
      *
@@ -496,7 +487,7 @@ export function createStore(state){
      */
     const regionOfRecord = (record, eip)=>{
         const summary = settings.summaries === false || record === null ? undefined
-            : summaryOfShape(record.shape);
+            : record.shape.summary;
         if (record === null || summary === undefined)
         {
             return null;

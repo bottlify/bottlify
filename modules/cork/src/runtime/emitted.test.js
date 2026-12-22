@@ -251,6 +251,8 @@ const EMITTED = {
     220: 'd1328024ab0c8ae0',
     // An access whose frame entry has CHECK or SEAM leaves by inline tests, no call.
     221: 'f3b3851a0b4bf910',
+    // The same code as 221: a region's record holds its summary as words.
+    226: 'f3b3851a0b4bf910',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

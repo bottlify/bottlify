@@ -3179,7 +3179,7 @@ export function codeSpans({ blocks }){
  * @param {Block[]} blocks
  * @returns {readonly { address: number, length: number }[]}
  */
-function helpersOf(blocks){
+export function helpersOf(blocks){
     // Made only where there are some: most regions have none, asked of each twice.
     /** @type {Map<number, { address: number, length: number }> | null} */
     let found = null;
@@ -3212,7 +3212,7 @@ const NO_HELPERS = Object.freeze([]);
  * @param {Block[]} blocks
  * @returns {readonly [number, number][]}
  */
-function slotsOf(blocks){
+export function slotsOf(blocks){
     /** @type {Map<number, number> | null} */
     let found = null;
     for (let i = 0; i < blocks.length; i++)

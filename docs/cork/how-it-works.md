@@ -92,11 +92,12 @@ The run's [function record](../../modules/cork/src/runtime/kept.js) has its own 
 It holds the complete key, numeric shape, wasm bodies, declarations, hints, publication
 data and optional formation proof. The encoder records the call operands that may move
 as it writes them. A hit copies the bodies into the new module before the loan ends.
-The persistent [region record](../../modules/cork/src/runtime/cache.js) keeps its summary
-as text. Publication and relinking pass that text through. Only a reader that needs
-the summary's fields parses it. What the runtime asks of a running region all the time -
-its blocks, labels and pages, and what its hash is taken over - lies in
-[one run of words](../../modules/cork/src/runtime/region-facts.js) from publication until the
+The persistent [region record](../../modules/cork/src/runtime/cache.js) keeps its
+[summary](../../modules/cork/src/runtime/summary.js) as words, written once from the region's
+blocks. A relink passes them through, a later run reads what it needs of them where they lie, and
+publication copies the parts a running region shares with them. What the runtime asks of a
+running region all the time - its blocks, labels and pages, and what its hash is taken over -
+lies in [one run of words](../../modules/cork/src/runtime/region-facts.js) from publication until the
 region is taken out. An executor whose journal of code writes was lapped checks every region
 against those words, without the store.
 

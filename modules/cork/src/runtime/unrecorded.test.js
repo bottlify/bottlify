@@ -21,8 +21,9 @@ import { formRegion, instructionCount, keptRecords, markAt, recorded, releaseBlo
     withRecords } from '../region.js';
 import { CODE, POOL, bodyOf, preambleOf, programBytes, random } from '../testing/sequences.js';
 import { nested, pool } from '../testing/long-machine.js';
-import { callsOf, codeSpansOf, crtOf, emptiesOf, regionOfSummary, spansOf, summaryOf,
-    throughStack, usesX87 } from './summary.js';
+import { regionOfSummary, summaryOf, usesX87 } from './summary.js';
+import { listsOfBlocks, listsOfWords } from '../testing/summary-lists.js';
+import { packRegion, unpackRegion } from './cache.js';
 import { NO_FACTS } from './region-facts.js';
 import { afterBlock, isX87, stackUse, stackUseRecord } from '../emit/x87-stack.js';
 import { step } from '../emit/x87.js';
@@ -39,17 +40,17 @@ const REGIONS = 40;
 /** Code held elsewhere at every third address, for `stopsOf`. @param {number} address */
 const holderAt = address=>(address % 3 === 0 ? 0 : NO_FACTS);
 
-/** What publishing asks of a region. @param {Region} region @param {number} top */
-const published = (region, top)=>({
-    x87: usesX87(region),
-    stack: throughStack(region),
-    calls: callsOf(region, top),
-    spans: spansOf(region),
-    code: codeSpansOf(region),
-    empties: [...emptiesOf(region)],
-    crt: crtOf(region),
-    summary: summaryOf(region, top),
-});
+/** What publishing asks of a region, of its summary's words; formed, they say what its
+ * blocks do.
+ * @param {import('./summary.js').SummedRegion} region @param {number} top */
+function published(region, top){
+    const said = listsOfWords(summaryOf(region, top), top);
+    if (region.summary === undefined)
+    {
+        assert.deepEqual(said, listsOfBlocks(region, top));
+    }
+    return said;
+}
 
 /** @param {Region} region @param {number} top */
 const answers = (region, top)=>({ stops: stopsOf(region, top, holderAt, ()=>true),
@@ -162,8 +163,12 @@ function transitions(region, full, where, next){
  * @param {string} where
  */
 function stored(full, top, read, where){
+    // By way of a record, its header of every length from a word's edge.
+    const record = unpackRegion(packRegion({ module: new Uint8Array(3), labels: [], cut: [],
+        entryTop: top, instructions: 0, exportName: 'r'.repeat(full.entry & 3),
+        shape: { hash: full.hash, summary: summaryOf(full, top) } }));
     const summed = /** @type {Region} */ (regionOfSummary(full.entry, full.hash,
-        /** @type {import('./summary.js').RegionSummary} */ (summaryOf(full, top)), {
+        /** @type {import('./summary.js').RegionSummary} */ (record?.shape?.summary), {
             read,
             bytesOf: (start, end)=>Uint8Array.from({ length: end - start },
                 (_, k)=>read(start + k)),
@@ -171,7 +176,8 @@ function stored(full, top, read, where){
             form: ()=>assert.fail(`${where}: a stored region formed`),
         }));
     const job = (/** @type {Region} */ region)=>relinkJob(region, { entryTop: top }, {});
-    assert.deepEqual([summed.entries, job(summed)], [full.entries, job(full)],
+    assert.deepEqual([summed.entries, job(summed), summed.sources, summed.bytes],
+        [full.entries, job(full), full.sources, full.bytes],
         `${where}, top ${top}: stored, answered otherwise`);
     assert.deepEqual(published(summed, top), published(full, top),
         `${where}, top ${top}: stored, answered otherwise`);
@@ -301,6 +307,20 @@ function stacks(){
     return { ...program(Uint8Array.from(code), at, 'stacks', {}), entries: [at, back] };
 }
 
+/**
+ * Functions that do nothing: a return alone, by way of a jump, of two, and popping its
+ * arguments; and one whose jump goes to code that does something.
+ * @returns {Body}
+ */
+function empties(){
+    // 0: jmp 4; 4: jmp 8; 8: ret; 12: ret 8; 16: jmp 20; 20: inc eax; ret
+    const code = new Uint8Array(24).fill(0xcc);
+    [[0, 0xeb, 2], [4, 0xeb, 2], [8, 0xc3], [12, 0xc2, 8, 0], [16, 0xeb, 2], [20, 0xff, 0xc0, 0xc3]]
+        .forEach(([at, ...bytes])=>code.set(bytes, at));
+    return { ...program(code, CODE, 'empties', {}),
+        entries: [0, 4, 8, 12, 16].map(at=>CODE + at) };
+}
+
 /** @param {Body[]} bodies */
 function judge(bodies){
     let regions = 0;
@@ -353,7 +373,7 @@ test('a region formed without records is formed and answers as with them: 32-bit
         const sequences = Array.from({ length: 200 }, (_, i)=>program(
             programBytes([...preambleOf(next), ...bodyOf(next, { pool: POOL })]), CODE,
             `sequence ${i}`, {}));
-        const found = judge([helped(), mmx(), stacks(), ...images(32), ...sequences]);
+        const found = judge([helped(), mmx(), stacks(), empties(), ...images(32), ...sequences]);
         console.log(found);
         // Not hollow: x87 regions, blocks that move and reset the stack, switch tables, calls
         // formed as helpers, and many others.
@@ -368,7 +388,8 @@ test('a region formed without records is formed and answers as with them: 64-bit
             const { code } = nested(instructions, 0x2005 + i);
             return program(Buffer.from(code, 'hex'), 0x10000, `nested ${i}`, { mode: MODE_64 });
         });
-        const found = judge([...images(64), ...programs]);
+        const found = judge([...images(64), { ...empties(), form: { mode: MODE_64 } },
+            ...programs]);
         console.log(found);
         assert.ok(found.regions > 500 && found.tables > 0, JSON.stringify(found));
     });

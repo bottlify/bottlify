@@ -67,9 +67,8 @@ test('engine allocation per slice taking shared code writes', async t=>{
 test('engine allocation taking a lap of local writes', async t=>{
     const at = run.place(SHARED_CODE_BYTES);
     const own = createSharedCode(run.memory, at, 0, run.identity);
-    const summaryText = JSON.stringify({ plan: { spans: [[0, 4]], named: [], tables: [],
-        helpers: [] } });
-    const regions = new Set(Array.from({ length: 64 }, ()=>({ summaryText })));
+    // Its own writes check no region: one looked at here throws, as these have no facts.
+    const regions = new Set(Array.from({ length: 64 }, ()=>({})));
     const writes = createCodeWrites({ codeShared: own, regions, read: ()=>0, byPage: new Map() });
     let taken = 0;
     const bytes = await heapPerCall(()=>{

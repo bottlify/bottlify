@@ -190,10 +190,8 @@ reads, which do not test their page, are not made to test from then on.
   nothing. A run that meets a stored region's entry takes it by that summary without forming
   it: the bytes are hashed as the record names them, and the region is formed only when
   something asks for an instruction of it, or when the record is refused. A record with no
-  summary is formed as the record says and taken when the bytes hash the same. The summary
-  lies apart after the record's header, read as text and parsed only for the record taken
-  (`summaryOfShape`): a lookup reads many records it does not take, and parsing every
-  summary was 6.7 % of the engine thread's garbage in Doom 3. The engine thread forms a region
+  summary is formed as the record says and taken when the bytes hash the same. The summary is
+  words, read where they are needed: nothing of a record looked up and not taken is parsed. The engine thread forms a region
   without instruction records ([`region.js`](../../modules/cork/src/region.js) `records`): each
   instruction is decoded into one record rewritten by the next, and its blocks keep where their
   instructions start and what they are (x87, through esp, a call, MMX, what it does to the x87

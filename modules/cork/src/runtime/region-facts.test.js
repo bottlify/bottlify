@@ -9,12 +9,15 @@ import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { hashOfPlan } from '../region.js';
 import { random } from '../testing/sequences.js';
+import { summaryOfLists } from '../testing/summary-lists.js';
 import { Tables } from './layout.js';
 import { PAGE_WORDS } from './paged-words.js';
 import { NO_FACTS, createRegionFacts } from './region-facts.js';
 import { createWordRuns, roomOf } from './word-runs.js';
 
-/** @typedef {import('./region-facts.js').Facts} Facts */
+/** @typedef {{ pages: Set<number>, reads?: Set<number>, formable?: Set<number>,
+ *     labels: [number, number][], closed: number[],
+ *     plan: import('../region.js').HashPlan }} Facts */
 /** @typedef {ReturnType<typeof createRegionFacts>} RegionFacts */
 
 const GRANULE = 1 << Tables.CODE_GRANULE_SHIFT;
@@ -32,6 +35,9 @@ function covered(code){
     }
     return [...said].sort();
 }
+
+/** @param {RegionFacts} facts @param {Facts} of */
+const putOf = (facts, of)=>facts.put(summaryOfLists(of), of.labels, of.closed);
 
 /** What the runtime asks of a region's facts, of the words. @param {RegionFacts} facts
  * @param {number} at @param {number[]} probes @param {(address: number) => number} read */
@@ -92,7 +98,8 @@ function made(next){
     return { pages: own, plan: { spans, named: some(4, ()=>pick(2 ** 32)),
         // A slot of a 64-bit image can lie anywhere, below its base too.
         tables: some(3, ()=>[pick(2 ** 40) - 2 ** 36, 4 * pick(20)]),
-        helpers: some(3, ()=>[pick(0xf0000000), pick(6000)]) },
+        // Each once, by address, as forming names them.
+        helpers: some(3, ()=>[pick(0xf0000000), pick(6000)]).sort((a, b)=>a[0] - b[0]) },
     labels: spans.map(([start], i)=>[start, i]), closed: some(4, ()=>pick(2 ** 32)),
     ...pick(4) === 0 ? {} : { reads: new Set([...own, ...some(6, page)]),
         formable: new Set([...some(6, page), ...own]) } };
@@ -124,7 +131,7 @@ for (const where of ['spare pages', 'arrays of its own'])
                     assert.throws(()=>facts.pages(gone.facts), /taken out/);
                 }
                 const of = made(next);
-                live.push({ facts: facts.put(of), of });
+                live.push({ facts: putOf(facts, of), of });
                 // One just made and one that others were put and dropped around.
                 for (const one of [live[live.length - 1], live[pick(live.length)]])
                 {
@@ -149,7 +156,7 @@ for (const where of ['spare pages', 'arrays of its own'])
             {
                 live.forEach(facts.drop);
                 live.reverse().forEach(one=>{
-                    one.facts = facts.put(one.of);
+                    one.facts = putOf(facts, one.of);
                 });
             }
             const { shared, own } = facts.bytes();

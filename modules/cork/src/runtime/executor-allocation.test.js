@@ -15,6 +15,7 @@ import { StoredBlocks } from './stored-blocks.js';
 import { keyOf } from './entries.js';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { random } from '../testing/sequences.js';
+import { summaryOfLists } from '../testing/summary-lists.js';
 import { stopsOf, unrunStops } from './translated-once.js';
 import { NO_FACTS, createRegionFacts } from './region-facts.js';
 
@@ -23,8 +24,8 @@ const absent = ()=>NO_FACTS;
 const seen = ()=>true;
 const facts = createRegionFacts();
 /** @param {number} start @param {number} end */
-const factsOf = (start, end)=>facts.put({ pages: new Set([start >>> 12]), labels: [], closed: [],
-    plan: { spans: [[start, end]], named: [], tables: [], helpers: [] } });
+const factsOf = (start, end)=>facts.put(summaryOfLists({ pages: new Set([start >>> 12]),
+    plan: { spans: [[start, end]], named: [], tables: [], helpers: [] } }), [], []);
 const holder = factsOf(ENTRY, ENTRY + 512);
 const held = ()=>holder;
 

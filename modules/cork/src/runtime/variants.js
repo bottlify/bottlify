@@ -21,7 +21,7 @@ import { keyOf } from './entries.js';
 import { flatAddressing, frameTableOf } from './layout.js';
 import { GUEST_PAGE } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
-import { throughStack, usesX87 } from './summary.js';
+import { usesX87 } from './summary.js';
 
 /** @typedef {import('../emit/region.js').X87Precision} X87Precision */
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
@@ -520,7 +520,6 @@ export function createVariants(state, onStackChecks){
         get loose(){ return loose; },
         stackPages,
         watchable,
-        throughStack,
         stackCodeSeen,
         readsFaulted,
         precisionMissed,
