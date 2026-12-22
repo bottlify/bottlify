@@ -1,0 +1,41 @@
+diff --git a/modules/cork/src/runtime/diagnostics.js b/modules/cork/src/runtime/diagnostics.js
+index fb1b7f518..e84c2b940 100644
+--- a/modules/cork/src/runtime/diagnostics.js
++++ b/modules/cork/src/runtime/diagnostics.js
+@@ -260,6 +260,7 @@ export function createDiagnostics(state){
+         // The regions taken from the store this run and forgotten at its end, never entered.
+         forgotten: 0,
+         chargeRefused: 0, overdrawnBytes: 0,
++        longestForming: { ms: 0, entry: 0, blocks: 0, bytes: 0, first: false },
+         formingMs: 0, lookupMs: 0, emitMs: 0, encodeMs: 0, storeMs: 0, instantiateMs: 0,
+         publishMs: 0,
+         // Emitting and encoding the worker did: reported apart from
+@@ -659,6 +660,7 @@ export function createDiagnostics(state){
+             translateMs: counts.formingMs + counts.lookupMs + counts.emitMs
+                 + counts.encodeMs + counts.storeMs + counts.instantiateMs + counts.publishMs,
+             formingMs: counts.formingMs,
++            longestForming: counts.longestForming,
+             lookupMs: counts.lookupMs,
+             emitMs: counts.emitMs,
+             encodeMs: counts.encodeMs,
+diff --git a/modules/cork/src/runtime/forming.js b/modules/cork/src/runtime/forming.js
+index 27fe13f1c..25946d1ed 100644
+--- a/modules/cork/src/runtime/forming.js
++++ b/modules/cork/src/runtime/forming.js
+@@ -466,8 +466,16 @@ export function createForming(state){
+                 }
+                 codeShared.markForming(key);
+             }
++            const formingAt = performance.now();
+             const region = regionOfRecord(record, eip) ?? (record === null
+                 ? formNew(eip, entryTop, shared) : formAt(eip, record.shape, shared));
++            const formingTook = performance.now() - formingAt;
++            if (formingTook > counts.longestForming.ms)
++            {
++                counts.longestForming = { ms: formingTook, entry: eip, blocks: region.blocks.length,
++                    bytes: region.blocks.reduce((sum, one)=>sum + one.end - one.start, 0),
++                    first: record === null };
++            }
+             const { seen } = rt;
+             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && seen !== null
+                 && record === null)
