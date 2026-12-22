@@ -385,7 +385,10 @@ export function createDiagnostics(state){
                         return 'other-top';
                     }
                 }
-                return 'translated since';
+                // Still left for with its region there: no wait for one.
+                return rt.exitTargets.get(address)?.back === true
+                    ? 'translated, entered by the host: a thread come back, no caller waiting'
+                    : 'translated since';
             }
         }
         if (typeof read === 'function' && 'refused' in decode(byte=>read(byte), address))
@@ -771,7 +774,7 @@ export function createDiagnostics(state){
             // leaving and went back to rounding from doubles (`floatSingles`).
             floatMisses: counts.floatMisses,
             floatsRounded: counts.floatsRounded,
-            // Regions translated again with each block testing its own windows after
+            // Regions translated again with each access a window of its own after
             // they kept leaving held (`heldMissed`).
             windowsOwn: counts.windowsOwn,
             // Translated x87 status-word reads that may see what `precise`

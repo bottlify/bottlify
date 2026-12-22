@@ -1828,13 +1828,16 @@ export class RegionEmitter {
         this.labels = this.structure.edges;
         this.sources = planned?.sources
             ?? describeAccesses(this.region.blocks, this.width.bits === 64);
-        // A grouped test can leave several instructions before the store.
-        this.memoryPlan = context.watchWrites ? null : planned !== null ? planned.memoryPlan
-            : planInTables(this.region.blocks, { entry: this.region.entry, sources: this.sources,
-                edges: this.labels, returns: this.returns, masked: readsWrapped(context),
-                heads: headsOf(this.structure.loops, this.x87Plan?.cut),
-                long: this.width.bits === 64, reach: !ownWindows,
-                frames: context.flat !== true, codeBase: this.layout.codeBase ?? 0 });
+        // A grouped test can leave several instructions before the store, and at a seam of the
+        // frames leaves for accesses that lie on either side of it.
+        this.memoryPlan = context.watchWrites || ownWindows ? null
+            : planned !== null ? planned.memoryPlan
+                : planInTables(this.region.blocks, { entry: this.region.entry,
+                    sources: this.sources, edges: this.labels, returns: this.returns,
+                    masked: readsWrapped(context),
+                    heads: headsOf(this.structure.loops, this.x87Plan?.cut),
+                    long: this.width.bits === 64, frames: context.flat !== true,
+                    codeBase: this.layout.codeBase ?? 0 });
         // Room for what a region's code comes to, a good sixteen bytes of wasm
         // for each of its bytes, rather than doubling up to it.
         this.b = context.m.draft(Math.min(1 << 16, 2 ** Math.ceil(Math.log2(Math.max(64,
@@ -6141,10 +6144,14 @@ export class RegionEmitter {
     }
 
     /**
-     * A loop's checked copy groups just this block, including reads.
+     * A loop's checked copy groups just this block, including reads; none of `ownWindows`.
      * @param {import('../region.js').Block} block @param {number} index
      */
     checkedPlan(block, index){
+        if (this.options.ownWindows)
+        {
+            return null;
+        }
         const { startOf, descriptors } = this.sources;
         const blocks = [block];
         const sources = describeAccesses(blocks, false,

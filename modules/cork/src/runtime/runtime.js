@@ -347,7 +347,7 @@ export function createCorkRuntime(env){
             let target = exitTargets.get(address);
             if (target === undefined)
             {
-                target = { count: 0, held: 0, tops: 0, first: -1, last: -1 };
+                target = { count: 0, held: 0, tops: 0, first: -1, last: -1, back: false };
                 exitTargets.set(address, target);
             }
             target.count++;
@@ -359,6 +359,8 @@ export function createCorkRuntime(env){
                 const now = Math.round(performance.now() - bornAt);
                 target.first = target.first < 0 ? now : target.first;
                 target.last = now;
+                // Left for a thousand times and translated: the host goes in there each time.
+                target.back = target.count > 1 && entries.entryOf(address, at) >= 0;
             }
             if (held)
             {

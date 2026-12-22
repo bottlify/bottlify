@@ -257,6 +257,8 @@ const EMITTED = {
     229: '253fdf3112b87e32',
     // A loop of more than 32 blocks takes the dispatch: the digest's code has none.
     231: '253fdf3112b87e32',
+    // A region kept held by a window tests each access by itself.
+    232: '253fdf3112b87e32',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

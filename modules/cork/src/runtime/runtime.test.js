@@ -612,7 +612,7 @@ test('a page whose regions partly go keeps the code range of the ones left on it
 });
 
 test('a region that leaves a block inside its loop to the host on purpose is formed again once'
-    + ' for it, each block testing its own windows, and never copied', async()=>{
+    + ' for it, each access a window of its own, and never copied', async()=>{
     const m = machine();
     // mov ecx, 10; L: inc edx; test dl, 1; jz N; mov [ebx], eax; mov [ebx+4], esi; N: dec
     // ecx; jnz L; hlt -- the stores a block of their own inside the loop, with no entry, one
@@ -626,15 +626,16 @@ test('a region that leaves a block inside its loop to the host on purpose is for
     {
         if (m.runtime.entryOf(CODE) < 0)
         {
-            // Gone once it kept leaving (`heldMissed`): translated again, it tests
-            // the window where the stores are and leaves there as before.
+            // Gone once it kept leaving (`heldMissed`): translated again, the first
+            // store tests itself and faults there, with no window to hold it for.
             m.runtime.noteHot(CODE);
             await m.runtime.translatePending();
         }
         m.setReg(2, 0);
         m.setReg(3, 0x800000);
+        const own = m.runtime.diagnostics().windowsOwn === 1;
         const exit = m.runtime.run(m.runtime.entryOf(CODE), 1000);
-        assert.equal(exit.kind, 'untranslated');
+        assert.equal(exit.kind, own ? 'fault' : 'untranslated');
         assert.equal(m.eip(), CODE + 0xb);
     }
     await m.runtime.translatePending();
@@ -1448,7 +1449,7 @@ test('a region the store answers for at once is formed once, as its record says'
 });
 
 test('a region that keeps leaving held for a window behind a branch it does not take is'
-    + ' translated again with each block testing its own windows', async()=>{
+    + ' translated again with each access a window of its own', async()=>{
     // A second array written only where the caller gave one (ebx): the window off
     // ebp opens in the first conditional block, and the join after it tests it at
     // its start for the second - which a caller with no array never reaches.
@@ -3058,6 +3059,12 @@ test('a variant for another x87 top the machine keeps reaching goes before cold 
     }
     await m.runtime.translatePending();
     assert.equal(reason(), 'translated since');
+    // Left for on and on with its region there: a thread come back from its wait.
+    for (let i = 0; i < 1100; i++)
+    {
+        m.runtime.missAt(CODE, 2);
+    }
+    assert.match(reason() ?? '', /^translated, entered by the host/);
 });
 
 test('the untranslated exits are told apart by what left, and a target only ever left on'
@@ -5385,7 +5392,7 @@ for (const late of [false, true])
     });
 }
 
-test('repeated held exits allocate no list of regions', async()=>{
+test('an exit made again and again allocates no list of regions, held or a fault', async()=>{
     const m = machine();
     m.write(CODE, [0x40, 0x89, 0x03, 0x89, 0x43, 4, 0xf4]);
     m.setReg(3, 0x800000);
@@ -5402,11 +5409,13 @@ test('repeated held exits allocate no list of regions', async()=>{
         {
             entry = await translate();
         }
-        assert.equal(m.runtime.run(entry, 100).vector, 1);
+        // Held for the window, then the store's own fault (`heldMissed`).
+        const own = m.runtime.diagnostics().windowsOwn === 1;
+        assert.equal(m.runtime.run(entry, 100).vector, own ? 13 : 1);
     }
     assert.equal(m.runtime.diagnostics().windowsOwn, 1);
     const bytes = await bytesPerCall(()=>{
         m.runtime.run(entry, 100);
     });
-    assert.ok(bytes < 8, `${bytes.toFixed(1)} bytes a held exit`);
+    assert.ok(bytes < 8, `${bytes.toFixed(1)} bytes an exit`);
 });
