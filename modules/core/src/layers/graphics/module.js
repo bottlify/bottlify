@@ -288,12 +288,6 @@ export function uncoveredRegion(windows, owner, exclusive, screen){
  * up rather than fail at assembly time.
  */
 
-/**
- * The owner GDI's device ramp is set under. One for every machine, because
- * the ramp is the display's rather than a process's: the next process on the
- * same canvas replaces it rather than stacking another on top.
- */
-/** What a pool says when nothing here can measure it. */
 /** The API the graphics worker plays for each library a program draws through. */
 const API_OF = Object.freeze(/** @type {Record<string, string>} */ ({ 'DDRAW.dll': 'd3d7',
     'D3D8.dll': 'd3d8', 'D3D9.dll': 'd3d9', 'D3D10.dll': 'd3d10', 'D3D10_1.dll': 'd3d10',
@@ -353,6 +347,11 @@ const bytesHeldOf = ledgers=>{
     };
 };
 
+/**
+ * The owner GDI's device ramp is set under. One for every machine, because
+ * the ramp is the display's rather than a process's: the next process on the
+ * same canvas replaces it rather than stacking another on top.
+ */
 const DISPLAY_RAMP = 'display';
 
 /**
