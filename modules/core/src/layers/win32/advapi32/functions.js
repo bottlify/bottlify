@@ -505,8 +505,8 @@ export function createRegistryFunctions(host){
             {
                 return '';
             }
-            const length = guest.u32(address) & 0xffff;
-            const buffer = guest.u32(address + 4);
+            const length = guest.u16(address);
+            const buffer = guest.ptr(address + guest.pointerSize);
             let text = '';
             const end = buffer === 0 ? 0 : length & ~1;
             for (let at = 0; at + 1 < end; at += 2)

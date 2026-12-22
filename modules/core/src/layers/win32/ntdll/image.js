@@ -83,7 +83,7 @@ export function createImageFunctions(host){
         }
         if (mapped || rva < guest.u32(optional + OPTIONAL_SIZE_OF_HEADERS))
         {
-            return (base + rva) >>> 0;
+            return base + rva;
         }
         // A file laid out as on disk: the RVA is found through the section
         // that holds it, and the answer is where that section's bytes sit.
@@ -96,7 +96,7 @@ export function createImageFunctions(host){
                 guest.u32(section + SECTION_RAW_SIZE));
             if (rva >= start && rva < start + span)
             {
-                return (base + guest.u32(section + SECTION_RAW_POINTER) + rva - start) >>> 0;
+                return base + guest.u32(section + SECTION_RAW_POINTER) + rva - start;
             }
         }
         return 0;

@@ -40,8 +40,10 @@ const BLOCK_LIMIT = 0x100000;
 export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
     /** @param {number} address @param {number} units */
     const readUnits = (address, units)=>guest.text(address, true, units * 2, true);
+    /** Where a UNICODE_STRING's characters are. @param {number} address */
+    const bufferOf = address=>guest.ptr(address + guest.pointerSize);
     /** A UNICODE_STRING's text. @param {number} address */
-    const counted = address=>readUnits(guest.u32(address + 4), guest.u16(address) >>> 1);
+    const counted = address=>readUnits(bufferOf(address), guest.u16(address) >>> 1);
 
     /**
      * The entries of a block, in order.
@@ -213,7 +215,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
                 }
                 const room = guest.u16(wholeAddress(value) + 2);
                 guest.set16(wholeAddress(value), found.length * 2);
-                return put(found, guest.u32(wholeAddress(value) + 4), room);
+                return put(found, bufferOf(wholeAddress(value)), room);
             },
         },
 
@@ -253,7 +255,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
             handler: ([block, source, destination, returned])=>{
                 const pieces = expand(wholeAddress(block), counted(wholeAddress(source)));
                 const room = guest.u16(wholeAddress(destination) + 2) >>> 1;
-                const total = writeExpanded(pieces, guest.u32(wholeAddress(destination) + 4),
+                const total = writeExpanded(pieces, bufferOf(wholeAddress(destination)),
                     room);
                 if (wholeAddress(returned) !== 0)
                 {

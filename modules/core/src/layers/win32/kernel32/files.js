@@ -5194,8 +5194,8 @@ export function createFileFunctions(host){
             let pattern = directory.listing?.pattern ?? '*';
             if (mask !== 0)
             {
-                const units = guest.u32(mask) & 0xffff;
-                const buffer = guest.u32(mask + layout.word);
+                const units = guest.u16(mask);
+                const buffer = guest.ptr(mask + layout.word);
                 pattern = buffer === 0 ? '' : guest.text(buffer, true, units, true);
             }
             // The mask is a native expression, matched as the system matches

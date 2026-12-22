@@ -127,17 +127,17 @@
   "src/layers/filesystem/internal/tree.js": {
    "block copied (.slice)": 1
   },
+  "src/layers/graphics/webgpu/internal/uploadable.js": {
+   "block into block (.set)": 1
+  },
+  "src/layers/graphics/webgpu/internal/textures.js": {
+   "block into block (.set)": 2
+  },
   "src/layers/graphics/webgpu/internal/buffers.js": {
    "block into block (.set)": 1
   },
   "src/layers/graphics/webgpu/internal/bindings.js": {
    "block copied (.slice)": 1,
-   "block into block (.set)": 2
-  },
-  "src/layers/graphics/webgpu/internal/uploadable.js": {
-   "block into block (.set)": 1
-  },
-  "src/layers/graphics/webgpu/internal/textures.js": {
    "block into block (.set)": 2
   },
   "src/layers/graphics/webgpu/internal/depth.js": {
@@ -300,8 +300,14 @@
   "src/layers/graphics/d3d7/device.js": {
    "block copied (TypedArray.from)": 3
   },
+  "src/layers/graphics/opengl/texture.js": {
+   "block into block (.set)": 3
+  },
   "src/layers/graphics/opengl/objects.js": {
    "block copied (.slice)": 1
+  },
+  "src/layers/graphics/opengl/gpu-layout.js": {
+   "block into a JS array ([...])": 1
   },
   "src/layers/graphics/opengl/texture-transfer.js": {
    "block into block (.set)": 1
@@ -309,14 +315,8 @@
   "src/layers/graphics/opengl/texture-levels.js": {
    "block into block (.set)": 3
   },
-  "src/layers/graphics/opengl/texture.js": {
-   "block into block (.set)": 3
-  },
   "src/layers/graphics/opengl/texture-views.js": {
    "block into block (.set)": 1
-  },
-  "src/layers/graphics/opengl/gpu-layout.js": {
-   "block into a JS array ([...])": 1
   },
   "src/layers/graphics/opengl/level-spill.js": {
    "block into block (.set)": 1,
@@ -614,7 +614,7 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/ntdll/query.js": {
-   "host -> guest (writeMemory)": 9
+   "host -> guest (writeMemory)": 8
   },
   "src/layers/win32/kernel32/threading.js": {
    "guest -> host, string": 2,
@@ -683,6 +683,9 @@
    "host -> guest (writeMemory)": 2,
    "guest -> new host destination": 2
   },
+  "src/layers/win32/ntdll/strings.js": {
+   "guest -> host, string": 5
+  },
   "src/layers/win32/kernel32/thread-info.js": {
    "guest -> host, string": 1
   },
@@ -733,9 +736,6 @@
    "guest read use": 2,
    "guest -> host (readMemory)": 2,
    "block into a JS array ([...])": 1
-  },
-  "src/layers/win32/ntdll/strings.js": {
-   "guest -> host, string": 5
   },
   "src/layers/win32/ntdll/paths.js": {
    "guest -> host, string": 6,
@@ -2029,7 +2029,7 @@
   "src/layers/win32/ntdll/functions.js": {
    "guest -> host (readMemory)": 1,
    "guest read use": 2,
-   "guest -> host, string": 3
+   "guest -> host, string": 2
   },
   "src/layers/win32/module.js": {
    "guest -> host, string": 9,
