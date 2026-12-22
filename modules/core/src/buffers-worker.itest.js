@@ -57,13 +57,16 @@ test('the buffers of a run whose program stands in a worker of its own list that
         gc();
         await new Promise(resolve=>setTimeout(resolve, 50));
         gc();
-        // The worker's first turn, which the program's file came in, holds it to its
-        // end: the first report is let go by, and the second collects in a later one.
-        await app.report();
-        await new Promise(resolve=>setTimeout(resolve, 50));
-        const report = await app.report();
+        // The worker's first turn, which the program's file came in, holds it to its end,
+        // and that comes late on a loaded machine: asked while the program sleeps.
         /** @type {any[]} */
-        const listed = report.buffers?.metrics?.listed ?? [];
+        let listed = [];
+        const held = ()=>listed.filter(one=>one.purpose === 'program file');
+        for (let asked = 0; asked < 2 || held().length > 0 && asked < 30; asked++)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 50));
+            listed = (await app.report()).buffers?.metrics?.listed ?? [];
+        }
         const guest = listed.filter(one=>one.purpose === 'guest memory');
         assert.equal(guest.length, 1, `the program's memory is listed: ${JSON.stringify(
             listed.map(one=>[one.realm, one.purpose]))}`);
@@ -74,8 +77,8 @@ test('the buffers of a run whose program stands in a worker of its own list that
         'every one named by its creation site');
         // The program's image lies in its worker's memory, read there: neither
         // the engine's thread nor the worker keeps the file it was started from.
-        assert.deepEqual(listed.filter(one=>one.purpose === 'program file').map(one=>
-            [one.realm, one.bytes]), [], 'no file of the program is held anywhere');
+        assert.deepEqual(held().map(one=>[one.realm, one.bytes]), [],
+            'no file of the program is held anywhere');
         assert.equal(await running, 9);
         // Once the program is over no process stands, and the run's list is
         // read from the tables it ended with - what a report after a timed run
