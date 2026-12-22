@@ -328,7 +328,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             const instance = new WebAssembly.Instance(new WebAssembly.Module(built.module.slice()),
                 { env });
             const fn = /** @type {import('./entries.js').Entry['fn']} */ (instance.exports.r0);
-            const exit = enterRegion(fn, result.region.labels[0][1], 1000,
+            const exit = enterRegion(fn, result.region.labels[1], 1000,
                 new DataView(memory.buffer), state);
             assert.ok(bytes[state.ramBase + data] || bytes[state.ramBase + data + 1]);
             return { exit, memory: bytes.slice() };

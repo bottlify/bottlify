@@ -158,13 +158,15 @@ test('a predicted call in a loop checks its own copy of a shared callee', requir
                 assert.ok(bytes);
                 const saved = unpackRegion(bytes);
                 assert.ok(saved?.privateLabels);
-                assert.equal(saved.privateLabels.length, 2);
-                assert.equal(saved.labels.filter(([at])=>at === TARGET).length, 1);
+                assert.equal(saved.privateLabels.length, 4);
+                assert.equal(Array.from(saved.labels).filter((at, i)=>i % 2 === 0
+                    && at === TARGET).length, 1);
                 const { module, labels, cut, closed, entryTop, instructions, exportName, moduleKey,
-                    linked, shape, privateLabels: [first, second] } = saved;
+                    linked, shape, privateLabels: [label, , ...second] } =
+                    /** @type {{ privateLabels: Uint32Array } & typeof saved} */ (saved);
                 await store.put(key, packRegion({ module, labels, cut, closed, entryTop,
                     instructions, exportName, moduleKey, linked, shape,
-                    privateLabels: [[first[0], CALLER], second] }));
+                    privateLabels: [label, CALLER, ...second] }));
             }
         }
     });

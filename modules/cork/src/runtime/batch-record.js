@@ -62,7 +62,7 @@ class RecordWords {
         return this.get(this.at++);
     }
 
-    /** @param {number[] | undefined} list */
+    /** @param {ArrayLike<number> | undefined} list */
     numbers(list){
         this.put(list?.length ?? -1);
         if (list)
@@ -247,7 +247,7 @@ export function writeAnswer(words, batch){
         row.put(r.entryTop);
         row.put(r.instructions);
         row.put(r.x87RelaxedReads);
-        row.pairs(r.labels);
+        row.numbers(r.labels);
         row.numbers(r.cut);
         row.numbers(r.closed);
         row.pairs(r.unsupported, text);
@@ -255,7 +255,7 @@ export function writeAnswer(words, batch){
         row.pairs(r.relaxedReads, text);
         if (r.privateLabels)
         {
-            row.pairs(r.privateLabels);
+            row.numbers(r.privateLabels);
         }
     }
     return { module, packed, framed, digest, options, emitMs, encodeMs, count, text, how,
@@ -277,12 +277,12 @@ export function readAnswer(words, { count, end, text, how, tail, module, packed,
         results[i] = row.take() === 0 ? { ok: false, message: text[i] }
             : { ok: true, region: { exportName: text[i], entryTop: row.take(),
                 instructions: row.take(), x87RelaxedReads: row.take(),
-                labels: row.readPairs() ?? empty,
+                labels: row.readNumbers() ?? empty,
                 cut: row.readNumbers() ?? empty, closed: row.readNumbers() ?? empty,
                 unsupported: row.readPairs(text) ?? empty,
                 refusals: row.readPairs(text) ?? empty,
                 relaxedReads: row.readPairs(text) ?? empty,
-                ...row.at < limit ? { privateLabels: row.readPairs() } : {} } };
+                ...row.at < limit ? { privateLabels: row.readNumbers() } : {} } };
     }
     return { results, ...how ? { how } : {}, module, packed, framed, digest, options, emitMs,
         encodeMs };

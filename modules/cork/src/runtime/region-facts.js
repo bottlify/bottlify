@@ -67,18 +67,18 @@ export function createRegionFacts(run){
 
     return {
         /** A region published: its summary's shared parts copied, and what translating it made.
-         * @param {import('./summary.js').RegionSummary} summary @param {[number, number][]} labels
+         * @param {import('./summary.js').RegionSummary} summary @param {ArrayLike<number>} labels
          * @param {number[]} closed @returns {number} where they lie */
         put(summary, labels, closed){
             const shared = partAt(summary, 0, 0, SHARED);
-            const facts = runs.take(HEADER + shared + 2 * labels.length + closed.length);
+            const facts = runs.take(HEADER + shared + labels.length + closed.length);
             const words = pages[facts >>> PAGE_SHIFT];
             let at = facts & PAGE_MASK;
             for (let part = 0; part < SHARED; part++)
             {
                 words[at++] = summary[part];
             }
-            words[at++] = labels.length;
+            words[at++] = labels.length / 2;
             words[at++] = closed.length;
             for (let i = SUMMARY_PARTS; i < SUMMARY_PARTS + shared; i++)
             {
@@ -86,8 +86,7 @@ export function createRegionFacts(run){
             }
             for (let i = 0; i < labels.length; i++)
             {
-                words[at++] = labels[i][0];
-                words[at++] = labels[i][1];
+                words[at++] = labels[i];
             }
             for (let i = 0; i < closed.length; i++)
             {
@@ -151,13 +150,17 @@ export function createRegionFacts(run){
             return low < blocks && words[first + 2 * low] <= address;
         },
         /** Whether its labels are these, in this order. @param {number} facts
-         * @param {[number, number][]} labels */
+         * @param {ArrayLike<number>} labels */
         labelled(facts, labels){
             const words = wordsAt(facts);
             const at = facts & PAGE_MASK;
             const first = labelsAt(words, at);
-            return labels.length === words[at + LABELS] && labels.every(([start, label], i)=>
-                words[first + 2 * i] === start && words[first + 2 * i + 1] === label);
+            let same = labels.length === 2 * words[at + LABELS];
+            for (let i = 0; same && i < labels.length; i++)
+            {
+                same = words[first + i] === labels[i];
+            }
+            return same;
         },
         /**
          * The code granules each piece of its code covers, page by page, `[from, to)`: as

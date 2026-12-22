@@ -129,8 +129,9 @@ export function moduleKey(of, bytes, digest = moduleDigest(bytes)){
  * @property {string} [options]        what else its function was emitted under, hashed
  *     (`optionsOf`): a relink takes it only for the same
  * @property {boolean} [linked]        the module is a relinked one, which gathers many regions
- * @property {[number, number][]} labels  block start -> label
- * @property {[number, number][]} [privateLabels]  copy label -> guest address, checked code only
+ * @property {ArrayLike<number>} labels  each block's start and its label, one after another
+ * @property {ArrayLike<number>} [privateLabels]  likewise a copy's label and the guest address it
+ *     is of, checked code only
  * @property {number[]} cut            labels of blocks that leave at once
  * @property {number[]} [closed]       starts of the blocks inside the loops that have no entry
  *     (`closed` of a translation)
@@ -220,16 +221,22 @@ export function packRegion(region, version = CACHE_VERSION, inPlace = false){
     page[INSTRUCTIONS] = region.instructions;
     page[EXPORT] = region.exportName === undefined ? 0 : exportNumber(region.exportName) + 1;
     putHash(OPTIONS, region.options ?? '');
-    page[LABELS] = labels.length;
+    page[LABELS] = labels.length / 2;
     page[CUT] = cut.length;
     page[CLOSED] = closed.length;
-    putPairs(labels);
+    for (let i = 0; i < labels.length; i++)
+    {
+        put(labels[i]);
+    }
     cut.forEach(put);
     closed.forEach(put);
     if (privateLabels)
     {
-        page[PRIVATE] = privateLabels.length + 1;
-        putPairs(privateLabels);
+        page[PRIVATE] = privateLabels.length / 2 + 1;
+        for (let i = 0; i < privateLabels.length; i++)
+        {
+            put(privateLabels[i]);
+        }
     }
     if (shape !== undefined)
     {
@@ -264,15 +271,6 @@ export function packRegion(region, version = CACHE_VERSION, inPlace = false){
         out.set(module, head);
     }
     return out;
-}
-
-/** @param {[number, number][]} pairs */
-function putPairs(pairs){
-    for (let i = 0; i < pairs.length; i++)
-    {
-        put(pairs[i][0]);
-        put(pairs[i][1]);
-    }
 }
 
 /** @param {number} at @param {string} hash  sixteen digits, or none */
@@ -332,8 +330,6 @@ class StoredRegion {
         this.module = module;
         /** @type {RegionShape | null | undefined} */
         this.made = undefined;
-        /** @type {[number, number][] | undefined} */
-        this.starts = undefined;
     }
 
     get entryTop(){
@@ -353,7 +349,7 @@ class StoredRegion {
     }
 
     get labels(){
-        return this.starts ??= pairsOf(this.words, LABELS);
+        return pairsOf(this.words, LABELS);
     }
 
     get privateLabels(){
@@ -404,15 +400,11 @@ function placeOf(words, list){
     return place;
 }
 
-/** @param {Uint32Array} words @param {number} list @returns {[number, number][]} */
+/** A list of pairs, one after another, where they lie. @param {Uint32Array} words
+ * @param {number} list */
 function pairsOf(words, list){
     const from = placeOf(words, list);
-    const pairs = new Array(countOf(words, list));
-    for (let i = 0; i < pairs.length; i++)
-    {
-        pairs[i] = [words[from + 2 * i], words[from + 2 * i + 1]];
-    }
-    return pairs;
+    return words.subarray(from, from + 2 * countOf(words, list));
 }
 
 /** @param {Uint32Array} words @param {number} list @returns {number[]} */

@@ -15,7 +15,7 @@ import { NO_FACTS, createRegionFacts } from './region-facts.js';
 import { createWordRuns, roomOf } from './word-runs.js';
 
 /** @typedef {{ pages: Set<number>, reads?: Set<number>, formable?: Set<number>,
- *     labels: [number, number][], closed: number[],
+ *     labels: number[], closed: number[],
  *     plan: import('../region.js').HashPlan }} Facts */
 /** @typedef {ReturnType<typeof createRegionFacts>} RegionFacts */
 
@@ -97,7 +97,7 @@ function made(next){
         tables: some(3, ()=>[pick(2 ** 40) - 2 ** 36, 4 * pick(20)]),
         // Each once, by address, as forming names them.
         helpers: some(3, ()=>[pick(0xf0000000), pick(6000)]).sort((a, b)=>a[0] - b[0]) },
-    labels: spans.map(([start], i)=>[start, i]), closed: some(4, ()=>pick(2 ** 32)),
+    labels: spans.flatMap(([start], i)=>[start, i]), closed: some(4, ()=>pick(2 ** 32)),
     ...pick(4) === 0 ? {} : { reads: new Set([...own, ...some(6, page)]),
         formable: new Set([...some(6, page), ...own]) } };
 }
@@ -138,11 +138,11 @@ for (const where of ['spare pages', 'arrays of its own'])
                     assert.deepEqual(asked(facts, one.facts, probes),
                         plain(one.of, probes));
                     const { labels } = one.of;
-                    assert.ok(facts.labelled(one.facts, labels.map(([a, b])=>[a, b])));
-                    const other = labels.map(([a, b])=>/** @type {[number, number]} */ ([a, b]));
-                    other[pick(other.length)][pick(2)]++;
+                    assert.ok(facts.labelled(one.facts, [...labels]));
+                    const other = [...labels];
+                    other[pick(other.length)]++;
                     assert.ok(!facts.labelled(one.facts, other));
-                    assert.ok(!facts.labelled(one.facts, labels.slice(1)));
+                    assert.ok(!facts.labelled(one.facts, labels.slice(2)));
                 }
             }
             // All dropped and put again, in another order, they need no more room.

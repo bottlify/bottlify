@@ -205,6 +205,10 @@ const SIMD_LOAD = 0;
 const SIMD_STORE = 11;
 /** An i64's high half, as a mask. */
 const HIGH_HALF = -(2n ** 32n);
+/** A function's locals where its body says them (`whole`). @type {never[]} */
+const SAID_IN_BODY = [];
+Object.freeze(SAID_IN_BODY);
+
 /** No bytes, shared and never written: a body's touched locals before it touches one, a
  * released body's buffer. */
 const NONE = new Uint8Array(0);
@@ -1532,6 +1536,13 @@ export class ModuleBuilder {
             this.exportFunction(exportAs, index);
         }
         return index;
+    }
+
+    /** A function as another module has it, its locals' declarations and its code in one, copied.
+     * @param {number} typeIndex @param {Uint8Array} bytes
+     * @param {number[]} hints  counted from the declarations on */
+    whole(typeIndex, bytes, hints){
+        this.functions.push({ typeIndex, locals: SAID_IN_BODY, body: this.stored(bytes), hints });
     }
 
     /**
