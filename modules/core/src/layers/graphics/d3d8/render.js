@@ -6763,6 +6763,11 @@ export function createRenderer(options){
 
     // --- recording ---
 
+    /** What each pipeline came to, by its promise. @type {WeakMap<any, PromiseSettledResult<any>>} */
+    const settledPipelines = new WeakMap();
+    /** `outcomesOf`'s answer. @type {any[]} */
+    const outcomes = [];
+
     /** Arenas of frames already replayed, for the next recording to take. @type {any[]} */
     const arenas = [];
     /** Every arena made, for their memory to go with the device. @type {any[]} */
@@ -12692,6 +12697,46 @@ export function createRenderer(options){
     }
 
     /**
+     * Settles once each of `pipelines` has, or null where all have: a frame's were built
+     * frames before, and `Promise.allSettled` made several objects of each every time.
+     *
+     * @param {any[]} pipelines  promises of them
+     * @returns {Promise<any> | null}
+     */
+    function unsettled(pipelines){
+        /** @type {Set<any> | null} */
+        let owed = null;
+        for (let index = 0; index < pipelines.length; index++)
+        {
+            if (!settledPipelines.has(pipelines[index]))
+            {
+                (owed ??= new Set()).add(pipelines[index]);
+            }
+        }
+        return owed && Promise.all([...owed].map(async pipeline=>{
+            const [outcome] = await Promise.allSettled([pipeline]);
+            settledPipelines.set(pipeline, outcome);
+        }));
+    }
+
+    /**
+     * What each of a frame's pipelines came to, in a list filled again for the next frame.
+     *
+     * @param {any[]} pipelines
+     */
+    function outcomesOf(pipelines){
+        while (outcomes.length > pipelines.length)
+        {
+            outcomes.pop();
+        }
+        for (let index = 0; index < pipelines.length; index++)
+        {
+            outcomes[index] = settledPipelines.get(pipelines[index]);
+        }
+        return outcomes;
+    }
+
+    /**
      * @param {any} recorded
      * @param {any} surface what to present, or null for a flush
      * @param {any} [snapshot] a backend surface to read back after the replay
@@ -12703,7 +12748,7 @@ export function createRenderer(options){
      */
     async function replay(recorded, surface, snapshot = null, again = null){
         const waitFrom = clock();
-        const pipelines = await Promise.allSettled(recorded.pipelines);
+        await unsettled(recorded.pipelines);
         // A read of depths (`readDepth`) through the pipelines of its format.
         const depthRead = snapshot?.depthOf
             ? await Promise.allSettled([snapshot.built]).then(([made])=>made)
@@ -12738,7 +12783,8 @@ export function createRenderer(options){
         let shot = null;
         try
         {
-            replayInto(frame, pipelines, recorded, surface, again?.cut ?? -1);
+            replayInto(frame, outcomesOf(recorded.pipelines), recorded, surface,
+                again?.cut ?? -1);
             if (occlusion && occlusion.touched.size > 0)
             {
                 counted = frame.occlusionResults();
