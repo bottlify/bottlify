@@ -19,9 +19,9 @@
  * stacks need no carrying.
  */
 
-import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, lookFor, signalStopped }
-    from './executor-channel.js';
-import { openDoorbell, openWords, serveWhileWaiting } from '@bottlify/cellar';
+import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, framesPrefix, lookFor,
+    signalStopped } from './executor-channel.js';
+import { frameName, openDoorbell, openWords, serveWhileWaiting } from '@bottlify/cellar';
 import { sharedRecords } from './translation-store.js';
 import { answerStoreAsks } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
@@ -101,7 +101,7 @@ const FAILED_ONLY = Object.freeze({ only: { executor: ['failed'] } });
 const MEMORY_ONLY = Object.freeze({ only: { executor: ['held', 'fault'] } });
 /** What an executor asks of the process's account alone, no thread of its put on the process. */
 const ACCOUNT_ONLY = Object.freeze({ only: { executor: ['room', 'refused', 'evict', 'restore',
-    'drop', 'warm', 'lost'] } });
+    'drop', 'warm', 'lost'], frames: ['evict', 'restore', 'drop'] } });
 
 /** How a step answers when nothing is run about it. @param {() => void} reply */
 const DIRECT = reply=>reply();
@@ -459,6 +459,35 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     };
     /** A frame's bytes where they lie in the memory. @param {number} at @param {number} length */
     const frameView = (at, length)=>new Uint8Array(reaching(memory, at + length), at, length);
+    /**
+     * Its frames' page file asked by numbers (`FRAME_CALLS`), handed on so where the process's
+     * takes them, else by the name and the view its keeper needs.
+     *
+     * @type {Record<string, (space: number, frame: number, generation: number, at: number,
+     *     length: number) => number | void>}
+     */
+    const frameHandlers = {
+        evict(space, frame, generation, at, length){
+            const file = account.pageFile;
+            const prefix = framesPrefix(space);
+            return (file?.byFrame ? file.byFrame.evict(prefix, frame, generation, at, length)
+                : file?.evict(frameName(prefix, frame, generation), frameView(at, length)))
+                ? 1 : 0;
+        },
+        restore(space, frame, generation, at, length){
+            const file = account.pageFile;
+            const prefix = framesPrefix(space);
+            return (file?.byFrame ? file.byFrame.restore(prefix, frame, generation, at, length)
+                : file?.restore(frameName(prefix, frame, generation), frameView(at, length)))
+                ? 1 : 0;
+        },
+        drop(space, frame, generation){
+            const file = account.pageFile;
+            const prefix = framesPrefix(space);
+            file?.byFrame ? file.byFrame.drop(prefix, frame, generation)
+                : file?.drop(frameName(prefix, frame, generation));
+        },
+    };
     // Two words a call each way: a slice's budget, answered with what it retired
     // and how it ended; a trap's value, answered with what the answer did to it.
     /** @type {import('@bottlify/cellar').Link} */
@@ -508,7 +537,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 lose(message, false);
             },
             built: ()=>built.settle(),
-        }, store: storeAsks.handlers } });
+        }, frames: frameHandlers, store: storeAsks.handlers } });
     try
     {
         // A cold parent sends nothing. A warm one can pass the actual wasm

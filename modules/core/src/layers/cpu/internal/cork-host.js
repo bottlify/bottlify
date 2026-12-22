@@ -38,6 +38,7 @@ import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
 import { exceptionName, hostFault } from './faults.js';
 import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
+import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
 import { openTsc } from './tsc.js';
 import { bitsFloat } from '../../../system/floats.js';
@@ -1072,7 +1073,7 @@ export function createCorkHost(config){
         at: framesAt, nullFrame: engine.nullFrameOf(layout),
         pages: /** @type {NonNullable<typeof spacePages>} */ (spacePages),
         quiet: /** @type {NonNullable<typeof section>} */ (section).quiet,
-        pageFile: config.pageFile ?? null, prefix: `frames/${framesAt / 65536}/` });
+        pageFile: config.pageFile ?? null, prefix: framesPrefix(framesAt / 65536) });
     // The process's own opening is among this thread's spaces until its space ends.
     if (frames !== null && executor === 0)
     {

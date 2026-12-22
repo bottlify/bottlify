@@ -41,7 +41,7 @@
  */
 
 import { ChannelClosed, SPIN_MS, answerKeeper, bufferReaching, channelBytes, createChannel,
-    createReader, keeperWords,
+    createReader, frameName, keeperWords,
     linkCarrier, mayWait, openKeeper, openKeeperClient, openServer, serveWhileWaiting }
     from '@bottlify/cellar';
 import { RUN_CACHE_BYTES } from '../layers/cache/account.js';
@@ -927,6 +927,15 @@ export function remoteCache(joined, link){
             evict: (name, view)=>client.evict(name, view.byteOffset, view.length),
             restore: (name, view)=>client.restore(name, view.byteOffset, view.length),
             drop: name=>client.keeper.drop(name),
+            // The keeper knows its bodies by name: made here, and no view of the page.
+            byFrame: {
+                evict: (prefix, frame, generation, at, length)=>client.evict(
+                    frameName(prefix, frame, generation), at, length),
+                restore: (prefix, frame, generation, at, length)=>client.restore(
+                    frameName(prefix, frame, generation), at, length),
+                drop: (prefix, frame, generation)=>client.keeper.drop(
+                    frameName(prefix, frame, generation)),
+            },
         },
         /** @type {import('../layers/cache/module.js').Own} */
         own: name=>{
