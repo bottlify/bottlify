@@ -1296,7 +1296,10 @@ function putColour(block, at, colour){
  * @param {Float32Array} block @param {number} at @param {number} dword
  */
 function putD3DColor(block, at, dword){
-    putColour(block, at, colorToFloats(dword));
+    block[at] = (dword >>> 16 & 0xff) / 255;
+    block[at + 1] = (dword >>> 8 & 0xff) / 255;
+    block[at + 2] = (dword & 0xff) / 255;
+    block[at + 3] = (dword >>> 24 & 0xff) / 255;
 }
 
 /**
@@ -1312,8 +1315,8 @@ function putD3DColor(block, at, dword){
  * @property {boolean} [affineProjection]
  *     Whether the projection's fourth column is (0, 0, 0, 1), which makes
  *     table fog take the pixel's z rather than its w.
- * @property {number[]} [stages]     Packed sampler state per stage; see `samplerFlagsOf`.
- * @property {(readonly number[])[]} [textureTransforms]
+ * @property {ArrayLike<number>} [stages]     Packed sampler state per stage; see `samplerFlagsOf`.
+ * @property {ArrayLike<number>[]} [textureTransforms]
  *     Per stage, the sixteen elements in `PLANAR_ROWS` order; identity when absent.
  * @property {ArrayLike<number>} [worldView]  Identity unless a stage generates coordinates.
  * @property {ArrayLike<number>} [normalMatrix]  See `normalMatrixOf`; identity unless lit.
@@ -1321,7 +1324,7 @@ function putD3DColor(block, at, dword){
  *     `normalMatrixOf` world then view; identity unless a stage generates from the normal.
  * @property {number} [ambient]      D3DCOLOR, the scene's own ambient light.
  * @property {readonly number[]} [eye]     Camera position in world space.
- * @property {readonly number[]} [points]
+ * @property {ArrayLike<number>} [points]
  *     POINTSIZE, POINTSIZE_MIN, POINTSIZE_MAX, then POINTSCALE_A, B, C and the
  *     viewport's height: eight floats.
  * @property {readonly Light[]} [lights]
@@ -1337,14 +1340,33 @@ function putD3DColor(block, at, dword){
  *     each: past the bump rows, for a fixed vertex stage that clips.
  */
 
+/** A state held as a float's bits. @param {RenderModel} model @param {number} state */
+const floatState = (model, state)=>bitsFloat(model.renderStates.get(state) ?? 0);
+
 /**
- * A point's size, its minimum and its maximum, as the state holds them.
+ * A point's size, its minimum and its maximum, as the state holds them, and a zero.
  *
+ * @param {ArrayLike<number> & { [index: number]: number }} into @param {number} at
  * @param {RenderModel} model
  */
-function pointLimits(model){
-    const rs = (/** @type {number} */ state)=>bitsFloat(model.renderStates.get(state) ?? 0);
-    return [rs(D3DRS.POINTSIZE), rs(D3DRS.POINTSIZE_MIN), rs(D3DRS.POINTSIZE_MAX), 0];
+function putPointLimits(into, at, model){
+    into[at] = floatState(model, D3DRS.POINTSIZE);
+    into[at + 1] = floatState(model, D3DRS.POINTSIZE_MIN);
+    into[at + 2] = floatState(model, D3DRS.POINTSIZE_MAX);
+    into[at + 3] = 0;
+}
+
+/**
+ * What scales a point by its distance, and the viewport's height it is scaled over.
+ *
+ * @param {ArrayLike<number> & { [index: number]: number }} into @param {number} at
+ * @param {RenderModel} model
+ */
+function putPointScale(into, at, model){
+    into[at] = floatState(model, D3DRS.POINTSCALE_A);
+    into[at + 1] = floatState(model, D3DRS.POINTSCALE_B);
+    into[at + 2] = floatState(model, D3DRS.POINTSCALE_C);
+    into[at + 3] = model.viewport.rect.height;
 }
 
 /** What a block carries for points when nothing says: one pixel, unscaled. */
@@ -1830,44 +1852,47 @@ function minorOf(m, row, column){
  * only the inverse for a matrix with no scale in it, and a view matrix that
  * mirrors or scales would otherwise put the camera somewhere else entirely.
  *
- * @param {ArrayLike<number>} view
- * @returns {number[]} x, y, z
+ * @param {ArrayLike<number>} view @param {number[]} [out]
+ * @returns {number[]} `out`: x, y, z
  */
-export function eyePosition(view){
+export function eyePosition(view, out = [0, 0, 0]){
     const inverse = inverseRotation(view);
-    if (!inverse)
+    for (let column = 0; column < 3; column++)
     {
-        return [0, 0, 0];
-    }
-    const t = [view[12], view[13], view[14]];
-    return [0, 1, 2].map(column=>{
-        const along = t[0] * inverse[column] + t[1] * inverse[3 + column]
-            + t[2] * inverse[6 + column];
+        const along = inverse === null ? 0 : view[12] * inverse[column]
+            + view[13] * inverse[3 + column] + view[14] * inverse[6 + column];
         // Negating zero gives negative zero, which is the same camera and a
         // worse thing to read in a diagnostic.
-        return along === 0 ? 0 : -along;
-    });
+        out[column] = along === 0 ? 0 : -along;
+    }
+    return out;
 }
 
 /**
  * The direction towards a viewer infinitely far along the line of sight, in
  * world space: what D3DRS_LOCALVIEWER off lights a highlight by.
  *
- * @param {ArrayLike<number>} view
- * @returns {number[]} x, y, z
+ * @param {ArrayLike<number>} view @param {number[]} [out]
+ * @returns {number[]} `out`: x, y, z
  */
-export function viewerDirection(view){
+export function viewerDirection(view, out = [0, 0, 0]){
     // Camera space's (0, 0, -1) -- towards a viewer infinitely far along the
     // line of sight -- through the inverse of the view's rotation, rows as
     // Direct3D multiplies them.
     const inverse = inverseRotation(view);
-    if (!inverse)
+    out[0] = 0;
+    out[1] = 0;
+    out[2] = -1;
+    if (inverse !== null)
     {
-        return [0, 0, -1];
+        const length = Math.sqrt(inverse[6] * inverse[6] + inverse[7] * inverse[7]
+            + inverse[8] * inverse[8]) || 1;
+        for (let k = 0; k < 3; k++)
+        {
+            out[k] = inverse[6 + k] === 0 ? 0 : -inverse[6 + k] / length;
+        }
     }
-    const direction = [-inverse[6], -inverse[7], -inverse[8]];
-    const length = Math.hypot(...direction) || 1;
-    return direction.map(value=>(value === 0 ? 0 : value / length));
+    return out;
 }
 
 /**
@@ -1875,24 +1900,36 @@ export function viewerDirection(view){
  * for a singular one.
  *
  * @param {ArrayLike<number>} view
- * @returns {number[] | null}
+ * @returns {Float64Array | null}  its own, filled again by the next
  */
 function inverseRotation(view){
     const a = view[0], b = view[1], c = view[2];
     const d = view[4], e = view[5], f = view[6];
     const g = view[8], h = view[9], i = view[10];
-    const cofactor = [e * i - f * h, f * g - d * i, d * h - e * g];
-    const determinant = a * cofactor[0] + b * cofactor[1] + c * cofactor[2];
+    const out = INVERSE;
+    out[0] = e * i - f * h;
+    out[3] = f * g - d * i;
+    out[6] = d * h - e * g;
+    const determinant = a * out[0] + b * out[3] + c * out[6];
     if (determinant === 0)
     {
         return null;
     }
-    return [
-        cofactor[0], c * h - b * i, b * f - c * e,
-        cofactor[1], a * i - c * g, c * d - a * f,
-        cofactor[2], b * g - a * h, a * e - b * d,
-    ].map(value=>value / determinant);
+    out[1] = c * h - b * i;
+    out[2] = b * f - c * e;
+    out[4] = a * i - c * g;
+    out[5] = c * d - a * f;
+    out[7] = b * g - a * h;
+    out[8] = a * e - b * d;
+    for (let k = 0; k < 9; k++)
+    {
+        out[k] /= determinant;
+    }
+    return out;
 }
+
+/** `inverseRotation`'s answer, read before the next is asked for. */
+const INVERSE = new Float64Array(9);
 
 /**
  * @typedef {Object} RenderModel
@@ -2193,8 +2230,16 @@ export function pixelUniformsOf(model, take, mips = true, tail = undefined){
     }, take);
 }
 
-/** The fog factors `pixelUniformsOf` hands on, written over for each block. */
+/** The fog factors, the eye and the points a block is filled from, written over for each. */
 const PIXEL_FOG = [0, 1, 1];
+const EYE = [0, 0, 0];
+const POINTS = new Float32Array(8);
+/** @param {RenderModel} model */
+const pointValuesOf = model=>{
+    putPointLimits(POINTS, 0, model);
+    putPointScale(POINTS, 4, model);
+    return POINTS;
+};
 
 /**
  * @param {RenderModel} model
@@ -2233,16 +2278,12 @@ export function uniformsOf(model, lighting, take, mips = true, tail = undefined)
         textureTransforms: stageTransforms(model),
         material: model.material,
         ambient: rs('AMBIENT'),
-        eye: lighting?.localViewer === false ? viewerDirection(view) : eyePosition(view),
+        eye: lighting?.localViewer === false ? viewerDirection(view, EYE) : eyePosition(view, EYE),
         ...(lighting ? { normalMatrix: normalMatrixFor(model, world, NORMAL_MATRIX) } : {}),
         ...(generatesFromNormal(model)
             ? { cameraNormalMatrix: normalMatrixOf(worldView, CAMERA_NORMAL_MATRIX) }
             : {}),
-        points: [
-            ...pointLimits(model),
-            bitsFloat(rs('POINTSCALE_A')), bitsFloat(rs('POINTSCALE_B')),
-            bitsFloat(rs('POINTSCALE_C')), model.viewport.rect.height,
-        ],
+        points: pointValuesOf(model),
         // The shader declares an array exactly as long as the lighting state
         // said, so a block that carried lights it does not know about would be
         // read past its own end.
@@ -2261,18 +2302,28 @@ export function uniformsOf(model, lighting, take, mips = true, tail = undefined)
  * @param {RenderModel} model
  */
 const stageTransforms = model=>{
-    /** @type {(readonly number[])[]} */
-    const transforms = [];
+    const transforms = STAGE_TRANSFORMS;
     for (let index = 0; index < TRANSFORM_STAGES; index++)
     {
         const flags = model.stageStates(index)?.get(D3DTSS.TEXTURETRANSFORMFLAGS) ?? 0;
         const matrix = model.transforms.get(D3DTS.TEXTURE0 + index);
-        transforms.push((coordinateTransformOf(flags) & 0xff) !== 0 && matrix
-            ? PLANAR_ROWS.map(at=>matrix[at])
-            : PLANAR_IDENTITY);
+        if ((coordinateTransformOf(flags) & 0xff) === 0 || !matrix)
+        {
+            transforms[index] = PLANAR_IDENTITY_FLOATS;
+            continue;
+        }
+        const rows = transforms[index] = STAGE_ROWS[index];
+        for (let k = 0; k < 16; k++)
+        {
+            rows[k] = matrix[PLANAR_ROWS[k]];
+        }
     }
     return transforms;
 };
+
+/** `stageTransforms`' list and the rows of its stages, filled again for each block. */
+const STAGE_TRANSFORMS = /** @type {Float32Array[]} */ ([]);
+const STAGE_ROWS = Array.from({ length: TRANSFORM_STAGES }, ()=>new Float32Array(16));
 
 /**
  * The level of detail a managed texture was set to: the most detailed level a
@@ -2378,14 +2429,15 @@ const sampledView = (surface, model, stage)=>(srgbHonoured.value && surface.srgb
 
 /** @param {RenderModel} model @param {boolean} mips */
 const stageFlags = (model, mips)=>{
-    const flags = [];
     for (let index = 0; index < SAMPLED_STAGES; index++)
     {
-        flags.push(samplerFlagsOf(model.stageStates(index), mips,
-            lodOf(model.textures.get(index))));
+        STAGE_FLAGS[index] = samplerFlagsOf(model.stageStates(index), mips,
+            lodOf(model.textures.get(index)));
     }
-    return flags;
+    return STAGE_FLAGS;
 };
+/** `stageFlags`' answer, filled again for each block. */
+const STAGE_FLAGS = new Uint32Array(SAMPLED_STAGES);
 
 /** Scratch for the two products every draw forms; copied into the block at once. */
 const WORLD_VIEW = new Float32Array(16);
@@ -7448,8 +7500,6 @@ export function createRenderer(options){
      * @returns {any[]}
      */
     const samplerBindingsOf = (model, pieces, samplerPlan)=>{
-        const last = pieces.samplerBindings;
-        let same = last !== null && last.length === samplerPlan.length;
         for (let index = 0; index < samplerPlan.length; index++)
         {
             const planned = samplerPlan[index];
@@ -7476,8 +7526,25 @@ export function createRenderer(options){
             boundTextures[index] = texture;
             boundViews[index] = view;
             boundSamplers[index] = sampler;
-            same = same && last[index].texture === texture && last[index].view === view
-                && last[index].sampler === sampler;
+        }
+        return boundBindings(pieces, samplerPlan);
+    };
+
+    /**
+     * `boundTextures`, `boundViews` and `boundSamplers` as the bindings of a plan: the list its
+     * pieces handed out last where it is the same, one of the plan's last, or a new one.
+     *
+     * @param {any} pieces @param {any[]} samplerPlan
+     * @returns {any[]}
+     */
+    const boundBindings = (pieces, samplerPlan)=>{
+        const last = pieces.samplerBindings;
+        let same = last !== null && last.length === samplerPlan.length;
+        for (let index = 0; same && index < samplerPlan.length; index++)
+        {
+            same = last[index].texture === boundTextures[index]
+                && last[index].view === boundViews[index]
+                && last[index].sampler === boundSamplers[index];
         }
         if (same)
         {
@@ -8247,23 +8314,24 @@ export function createRenderer(options){
             counters.prepared.reused++;
         }
         reportCascade(pieces);
-        /** @type {(any | null)[]} */
-        const sampled = pieces.sampling.map((/** @type {boolean} */ samples,
-            /** @type {number} */ stage)=>(samples ? model.textures.get(stage) ?? null : null));
-        const samplerBindings = sampled.map((texture, index)=>({
-            stage: index,
-            texture,
-            record: texture ? textures.get(texture) : null,
-            view: texture ? stageViewOf(texture, model, index) : placeholderView(),
-            sampler: pieces.samplers[index],
-            placeholder: !texture,
-        }));
+        const plan = pieces.plan;
+        const sampled = pieces.sampled;
+        for (let index = 0; index < plan.length; index++)
+        {
+            const texture = pieces.sampling[index] ? model.textures.get(index) ?? null : null;
+            sampled[index] = texture;
+            boundTextures[index] = texture;
+            boundViews[index] = texture ? stageViewOf(texture, model, index) : placeholderView();
+            boundSamplers[index] = plan[index].sampler;
+        }
+        const samplerBindings = boundBindings(pieces, plan);
         const arena = ensureFrame().arena;
         const take = arena.take;
         const vertexBlocks = shaderVertexBlocks(model, program, pieces.vertex, take, arena.serial);
-        const pixelBlocks = [pixelUniformsOf(model, take, mipsApplied, pieces.tail), take(64),
-            take(16)];
-        return preparedThrough(pieces, vertexBlocks, pixelBlocks, samplerBindings, sampled);
+        mixedList[0] = pixelUniformsOf(model, take, mipsApplied, pieces.tail);
+        mixedList[1] = take(64);
+        mixedList[2] = take(16);
+        return preparedThrough(pieces, vertexBlocks, mixedList, samplerBindings, sampled);
     };
 
     /**
@@ -8374,9 +8442,13 @@ export function createRenderer(options){
             state,
             truncated: cascade.truncated,
             sampling: cascade.textures.map(texture=>texture !== null),
-            samplers: cascade.stages.map((stage, index)=>(stage.dimension === 'shadow'
-                ? comparisonSamplerFor(model.stageStates(index))
-                : samplerFor(model.stageStates(index)))),
+            // The textures the draw being prepared samples, by stage.
+            sampled: [],
+            samplerBindings: null,
+            plan: cascade.stages.map((stage, index)=>({ stage: index, binding: undefined,
+                sampler: stage.dimension === 'shadow'
+                    ? comparisonSamplerFor(model.stageStates(index))
+                    : samplerFor(model.stageStates(index)) })),
             source: {
                 key: `${state.vertexShader}/ffp/${program.declarationId}/${shapes}/${stride}`
                     + `${streamsKey(layout)}/${pipelineKey(state)}`,
@@ -8549,7 +8621,7 @@ export function createRenderer(options){
         }
         if (vertex.pointRegister !== undefined)
         {
-            blocks[0].set(pointLimits(model), vertex.pointRegister * 4);
+            putPointLimits(blocks[0], vertex.pointRegister * 4, model);
         }
         if (vertex.fogRegister !== undefined)
         {
@@ -8588,9 +8660,9 @@ export function createRenderer(options){
         const floats = take(vertex.constants * 4);
         const world = transformOf(model, D3DTS.WORLD);
         const view = transformOf(model, D3DTS.VIEW);
-        const worldView = multiplyMatrices(world, view);
-        floats.set(multiplyMatrices(worldView, transformOf(model, D3DTS.PROJECTION)),
-            HYBRID_CONSTANTS.MATRIX * 4);
+        const worldView = multiplyMatrices(world, view, WORLD_VIEW);
+        floats.set(multiplyMatrices(worldView, transformOf(model, D3DTS.PROJECTION),
+            WORLD_VIEW_PROJECTION), HYBRID_CONSTANTS.MATRIX * 4);
         floats.set(model.viewport.offset, HYBRID_CONSTANTS.VIEWPORT * 4);
         floats.set(model.viewport.scale, HYBRID_CONSTANTS.VIEWPORT * 4 + 2);
         floats.set(worldView, HYBRID_CONSTANTS.WORLD_VIEW * 4);
@@ -8599,9 +8671,10 @@ export function createRenderer(options){
             floats.set(normalMatrixOf(worldView, CAMERA_NORMAL_MATRIX),
                 HYBRID_CONSTANTS.CAMERA_NORMAL * 4);
         }
-        for (const [index, rows] of stageTransforms(model).entries())
+        const transforms = stageTransforms(model);
+        for (let index = 0; index < transforms.length; index++)
         {
-            floats.set(rows, (HYBRID_CONSTANTS.TRANSFORMS + index * 4) * 4);
+            floats.set(transforms[index], (HYBRID_CONSTANTS.TRANSFORMS + index * 4) * 4);
         }
         // The fog the fixed vertex stage computes and carries to a fogged
         // pixel shader: its range and colour, beside the transform it already
@@ -8609,11 +8682,8 @@ export function createRenderer(options){
         const rs = (/** @type {string} */ name)=>model.renderStates.get(D3DRS[name]) ?? 0;
         putFogRange(floats, HYBRID_CONSTANTS.FOG * 4, model);
         putD3DColor(floats, HYBRID_CONSTANTS.FOG_COLOR * 4, rs('FOGCOLOR'));
-        floats.set(pointLimits(model), HYBRID_CONSTANTS.POINT * 4);
-        floats.set([
-            bitsFloat(rs('POINTSCALE_A')), bitsFloat(rs('POINTSCALE_B')),
-            bitsFloat(rs('POINTSCALE_C')), model.viewport.rect.height,
-        ], HYBRID_CONSTANTS.POINT_SCALE * 4);
+        putPointLimits(floats, HYBRID_CONSTANTS.POINT * 4, model);
+        putPointScale(floats, HYBRID_CONSTANTS.POINT_SCALE * 4, model);
         // The user planes through the world, into the vertex's own space,
         // where the stage takes their distances.
         if (vertex.clipRegister !== undefined)
@@ -8636,7 +8706,7 @@ export function createRenderer(options){
             putColour(floats, colours + 12, material.Emissive);
             putD3DColor(floats, at + HYBRID_LIGHTING.AMBIENT * 4, rs('AMBIENT'));
             const eye = (model.renderStates.get(D3DRS.LOCALVIEWER) ?? 1) === 0
-                ? viewerDirection(view) : eyePosition(view);
+                ? viewerDirection(view, EYE) : eyePosition(view, EYE);
             put4(floats, at + HYBRID_LIGHTING.EYE * 4, eye[0], eye[1], eye[2], material.Power);
             const lights = enabledLights(model);
             for (let index = 0; index < lights.length; index++)
@@ -8646,8 +8716,16 @@ export function createRenderer(options){
                     + index * HYBRID_LIGHTING.LIGHT_ROWS) * 4, light);
             }
         }
-        return [floats, take(64), take(16)];
+        hybridList[0] = floats;
+        hybridList[1] = take(64);
+        hybridList[2] = take(16);
+        return hybridList;
     };
+    /** The blocks `hybridBlocks` answers and the pixel ones of `prepareMixed`: a draw's command copies each list. */
+    /** @type {Float32Array[]} */
+    const hybridList = [];
+    /** @type {Float32Array[]} */
+    const mixedList = [];
 
     /**
      * The levels of each texture a draw samples that makes its own and whose

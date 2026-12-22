@@ -93,3 +93,23 @@ test('a Direct3D 9 frame leaves under a bound of garbage on each side of the gra
         }
     }
 });
+
+/**
+ * What a draw through one shader and one fixed stage, or none, fills its blocks with: on
+ * 0dea0158d `stageTransforms` made 12 KB a frame of forty such cases and its lists 3,
+ * `inverseRotation` 6 and 5, `hybridBlocks` 6 and its iterator 4, the eye 4, the points 4.
+ */
+const FILLED = new RegExp('(stageTransforms|inverseRotation|hybridBlocks|prepareMixed|eyePosition'
+    + '|viewerDirection|stageFlags|putPointLimits|boundBindings|multiplyMatrices) ');
+
+test('a frame of fixed-function and half-shaded draws fills its blocks with nothing made for'
+    + ' each', { skip: REALTIME ? false : ALONE }, ()=>{
+    const out = execFileSync(process.execPath, [BENCH, '--runs', '1', '--sites', '400',
+        '--cases', '40', '--warm', '25', '--frames', '50'], { encoding: 'utf8' });
+    const sites = [...out.matchAll(/^ {2}worker +(\d+) KB {2}(.+)$/gm)];
+    assert.ok(sites.some(([, , site])=>/^uniformsOf /.test(site)), 'such draws were made');
+    for (const [, kb, site] of sites)
+    {
+        assert.ok(!FILLED.test(site) || Number(kb) <= 2, `${site}: ${kb} KB a frame`);
+    }
+});
