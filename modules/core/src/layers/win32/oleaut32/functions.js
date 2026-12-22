@@ -61,7 +61,7 @@ import {
 } from './vartypes.js';
 import { wholeAddress } from '../common/pointers.js';
 import { WHOLE } from '../common/guest.js';
-import { VARIANT as VARIANT_LAYOUT, setScalarVariant } from '../common/variant.js';
+import { addressIn, VARIANT as VARIANT_LAYOUT, setScalarVariant } from '../common/variant.js';
 import { safeArrayLayout } from '../common/safearray.js';
 import { utf16, utf16z } from '../common/utf16.js';
 import { compareGuestBytes, verifyGuestRange } from '../../../system/port.js';
@@ -5160,7 +5160,7 @@ export function createAutomationFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                guest.fill(wholeAddress(out), 0, 4);
+                guest.setPtr(wholeAddress(out), 0);
                 return pictureAtPath(guest.wstr(wholeAddress(path), WHOLE),
                     (riid >>> 0) === 0 ? IID_IPICTURE : guest.guid(wholeAddress(riid)),
                     wholeAddress(out));
@@ -5174,18 +5174,20 @@ export function createAutomationFunctions(host){
         OleLoadPictureFile: {
             sig: 'HRESULT OleLoadPictureFile(VARIANT varFileName, LPDISPATCH *lplpdispPicture)',
             /** @param {number[]} args */
-            handler: ([type, , name, , out])=>{
+            handler: args=>{
+                const [type, , , , out] = args;
                 if (wholeAddress(out) === 0)
                 {
                     return E_POINTER;
                 }
-                guest.fill(wholeAddress(out), 0, 4);
+                guest.setPtr(wholeAddress(out), 0);
                 if ((type & 0xffff) !== VT_BSTR)
                 {
                     return CTL_E_FILENOTFOUND;
                 }
                 // A file's path, never a URL: a name with a scheme is no path.
-                const file = wholeAddress(name) === 0 ? '' : guest.wstr(wholeAddress(name), WHOLE);
+                const name = addressIn(args, guest.pointerSize);
+                const file = name === 0 ? '' : guest.wstr(name, WHOLE);
                 if (/^[a-z][a-z0-9+.-]+:\/\//i.test(file))
                 {
                     return CTL_E_PATHFILEACCESSERROR;

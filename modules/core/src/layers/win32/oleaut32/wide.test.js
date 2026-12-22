@@ -16,6 +16,7 @@ import { test } from 'node:test';
 import { processAt, wrongAddresses } from '../../graphics/seam/wide.fixture.js';
 import { guestOf, methodsOf, oleEnv, programOf, slotOf } from '../ole32/wide-ole.fixture.js';
 import { createErrorInfoObjects } from './errorinfo.js';
+import { createAutomationFunctions } from './functions.js';
 import { createAdapter, createTypeLibraryObjects } from './objects.js';
 import { PICTYPE, createPictureObjects } from './picture.js';
 import { createRecordInfoObjects } from './recordinfo.js';
@@ -286,6 +287,26 @@ for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, ABOVE_2_GIB],
             }
             process.end();
         });
+}
+
+for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, ABOVE_2_GIB],
+    [8, PAST_4_GIB]]))
+{
+    test(`OleLoadPictureFile reads the name in its VARIANT whole, ${width * 8}-bit`, async()=>{
+        const process = processAt(width, base);
+        const guest = guestOf(process);
+        const { OleLoadPictureFile: load } = createAutomationFunctions(
+            /** @type {any} */ ({ ...hostOf(process), registry: oleEnv(process).ole.registry }));
+        const [name, out] = [process.allocateFar(64), process.allocateFar(8)];
+        // Read whole, it is a URL, which is no path; 32-bit code leaves anything in the value's
+        // high dword.
+        guest.writeWide(name, 'http://example.com/a.bmp');
+        guest.fill(out, 0xff, 8);
+        assert.equal(await load.handler([VT_BSTR, 0, name | 0,
+            width === 8 ? Math.floor(name / 2 ** 32) : -1, out]) | 0, 0x800a004b | 0);
+        assert.equal(guest.ptr(out), 0);
+        process.end();
+    });
 }
 
 test('a record of a 32-bit library is laid out again for 64 bits, packed as it was', ()=>{
