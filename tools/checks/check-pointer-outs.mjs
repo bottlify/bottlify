@@ -40,6 +40,7 @@ const ARGUMENTS = [
     /\binvoke\s*:\s*(?:async\s*)?\(\s*[\w$]+\s*,\s*(?:\/\*\*[^*]*\*\/\s*)?\[([^\]]*)\]/,
     /^\s*[\w$]+\s*:\s*(?:async\s*)?\(\s*[\w$]+\s*,\s*\[([^\]]*)\]/,
     /\bfn\(\s*\d+\s*,\s*\(\[([^\]]*)\]/,
+    /\bconst\s*\[([^\]]*)\]\s*=\s*args\b/,
 ];
 
 /**
@@ -203,8 +204,8 @@ export function dwordOuts(text){
             {
                 continue;
             }
-            const write = new RegExp(String.raw`(?:\.(?:set32s?|u32)|(?<![\w.$])(?:putU32|writeU32`
-                + String.raw`|setU32|readU32))\(\s*(?:wholeAddress\(\s*)?`
+            const write = new RegExp(String.raw`(?:\.(?:set32s?|u32)|(?<![\w.$])(?:putU32s?`
+                + String.raw`|writeU32|setU32|readU32))\(\s*(?:wholeAddress\(\s*)?`
                 + String.raw`${name.replace(/[$]/g, '\\$&')}\b(?!\s*\)?\s*\+)[^;]*`, 'g');
             for (const one of segment.matchAll(write))
             {

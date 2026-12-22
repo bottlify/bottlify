@@ -38,8 +38,10 @@ import { wholeAddress } from '../../../system/address.js';
  * arguments: RSP holds the routine's quadword, the four registers' quadwords,
  * then the routine's frame. The routine comes off the stack whole: one in an
  * image a 64-bit program keeps past 4 GiB is not its low dword, which is all
- * a register set through the thread's context could carry.
+ * a register set through the thread's context could carry. Each of the four goes into its XMM
+ * register too, where a routine that takes a double there reads it.
  *
+ *     movq xmm0, [rsp+8]     ; and xmm1, xmm2, xmm3 from the next three
  *     pop rax                ; the routine
  *     pop rcx
  *     pop rdx
@@ -48,6 +50,8 @@ import { wholeAddress } from '../../../system/address.js';
  *     jmp rax
  */
 export const LONG_CALL_CODE = Object.freeze([
+    0xf3, 0x0f, 0x7e, 0x44, 0x24, 0x08, 0xf3, 0x0f, 0x7e, 0x4c, 0x24, 0x10,
+    0xf3, 0x0f, 0x7e, 0x54, 0x24, 0x18, 0xf3, 0x0f, 0x7e, 0x5c, 0x24, 0x20,
     0x58, 0x59, 0x5a, 0x41, 0x58, 0x41, 0x59, 0xff, 0xe0,
 ]);
 

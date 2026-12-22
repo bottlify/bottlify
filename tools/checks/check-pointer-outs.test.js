@@ -31,6 +31,22 @@ test('a pointer out written as a dword is counted, in a handler and in a method'
         [['CoCreate', 3], ['GetFont', 8]]);
 });
 
+test('a signature in the spec itself is read, across its lines and past `args`', ()=>{
+    const code = [
+        '{ sig: \'HRESULT Lock(BYTE **data, \'',
+        '    + \'DWORD *max)\',',
+        '    name: \'Lock\', invoke: (object, [data, max])=>{',
+        '        putU32s(data, [object.state.data]);',
+        '        putU32s(max, [8]);',
+        '    } },',
+        'Create: { sig: \'HRESULT Create(REFIID iid, void **out)\', handler: args=>{',
+        '    const [, out] = args;',
+        '    guest.set32(wholeAddress(out), 0);',
+        '} },',
+    ].join('\n');
+    assert.deepEqual(dwordOuts(code).map(one=>[one.name, one.line]), [['Lock', 4], ['Create', 9]]);
+});
+
 test('a count, a structure\'s address and a write past the spec are left', ()=>{
     const code = [
         '/** HRESULT GetCount(UINT32 *count, RECT* bounds, FILETIME *time) */',

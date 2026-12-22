@@ -56,6 +56,8 @@ for (const [concurrency, fixture] of /** @type {const} */ ([[1, 'com'], [2, 'com
         assert.match(lines, /ok {3}server: class object registered/);
         assert.match(lines, /ok {3}client: an instance from the server it started/);
         assert.match(lines, /ok {3}client: a call made in the server, its answer written back/);
+        assert.match(lines, /ok {3}client: a method that faults in the server is answered RPC/);
+        assert.match(lines, /ok {3}client: and the server goes on serving/);
         assert.doesNotMatch(lines, /FAIL/);
         assert.equal(servers.length, 1, 'one server started');
         assert.match(servers[0].clsid, /6B2F0C1E-3D4A-4E8B-9A51-2C7D10E348B6/i);

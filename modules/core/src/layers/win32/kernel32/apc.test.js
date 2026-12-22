@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 import { createApcs, WAIT_IO_COMPLETION } from './apc.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -15,14 +16,13 @@ const STUB = 0x00100400;
  * A thread, a kernel that knows whether it is waiting alertably, and the
  * calls the Ex waits make underneath.
  */
-function machine(){
+function machine(/** @type {4 | 8} */ width = 4){
     const main = { name: 'main', state: 'running', alertable: false };
     const worker = {
         name: 'worker', state: 'blocked', alertable: true,
-        parkedReturn: 0x00401234, resumeStack: 0x002ff010,
+        parkedReturn: 0x00401234, resumeStack: 0xf10,
     };
-    /** @type {Map<number, number>} */
-    const words = new Map();
+    const memory = guestOver(new Uint8Array(0x1000), width);
     /** @type {Map<number, any>} */
     const reserves = new Map();
     /** @type {any[]} */
@@ -98,7 +98,7 @@ function machine(){
             return 0;
         },
         currentThread: ()=>current,
-        writeU32: (address, value)=>words.set(address >>> 0, value >>> 0),
+        guest: memory,
         setLastError: code=>errors.push(code),
         call: name=>(/** @type {number[]} */ args)=>{
             calls.push({ name, args, alertable: entering });
@@ -106,7 +106,7 @@ function machine(){
         },
     });
     return {
-        apcs, main, worker, words, guest, calls, alerted, errors,
+        apcs, main, worker, memory, guest, calls, alerted, errors,
         registered: ()=>registered,
         /** @param {any} thread */
         run: thread=>{
@@ -115,25 +115,26 @@ function machine(){
     };
 }
 
-test('a routine queued to a thread in an alertable wait ends the wait and runs there', async()=>{
-    const m = machine();
+testAtWidths('a routine queued to a thread waiting alertably ends the wait and runs there',
+    async width=>{
+        const m = machine(width);
 
-    assert.equal(m.apcs.table.QueueUserAPC.handler([0x00405000, 0x44, 7]), 1);
+        assert.equal(m.apcs.table.QueueUserAPC.handler([0x00405000, 0x44, 7]), 1);
 
-    assert.deepEqual(m.alerted, [['worker', WAIT_IO_COMPLETION]]);
-    // The wait's return address goes back on the stack under where the call's
-    // arguments were, and the thread resumes in the stub standing on it.
-    assert.equal(m.words.get(0x002ff00c), 0x00401234);
-    assert.equal(m.worker.parkedReturn, STUB);
-    assert.equal(m.worker.resumeStack, 0x002ff00c);
+        assert.deepEqual(m.alerted, [['worker', WAIT_IO_COMPLETION]]);
+        // The wait's return address goes back on the stack under where the call's
+        // arguments were, and the thread resumes in the stub standing on it.
+        assert.equal(m.memory.ptr(0xf10 - width), 0x00401234);
+        assert.equal(m.worker.parkedReturn, STUB);
+        assert.equal(m.worker.resumeStack, 0xf10 - width);
 
-    // The stub is where the routines run: on that thread, with their argument.
-    m.run(m.worker);
-    const answer = await m.apcs.deliver(m.worker);
-    assert.equal(answer, WAIT_IO_COMPLETION);
-    assert.deepEqual(m.guest, [{ entry: 0x00405000, args: [7], thread: 'worker' }]);
-    assert.equal(m.apcs.pending(m.worker), 0);
-});
+        // The stub is where the routines run: on that thread, with their argument.
+        m.run(m.worker);
+        const answer = await m.apcs.deliver(m.worker);
+        assert.equal(answer, WAIT_IO_COMPLETION);
+        assert.deepEqual(m.guest, [{ entry: 0x00405000, args: [7], thread: 'worker' }]);
+        assert.equal(m.apcs.pending(m.worker), 0);
+    });
 
 test('a routine queued to a thread that is not waiting alertably only waits in its queue', ()=>{
     const m = machine();
@@ -301,7 +302,7 @@ test('NtQueueApcThreadEx queues in a user APC reserve object, one APC at a time'
     assert.equal(m.apcs.pending(m.main), 0);
 
     assert.equal(natives.NtAllocateReserveObject.handler([0x700, 0, 0]), 0);
-    const reserve = m.words.get(0x700) ?? 0;
+    const reserve = m.memory.ptr(0x700);
     assert.equal(ex(reserve), 0);
     assert.equal(ex(reserve), 0xc00000f0, 'in use: STATUS_INVALID_PARAMETER_2');
     assert.equal(await natives.NtTestAlert.handler(), 0);
@@ -309,7 +310,7 @@ test('NtQueueApcThreadEx queues in a user APC reserve object, one APC at a time'
     assert.equal(ex(reserve), 0, 'free again once delivered');
 
     assert.equal(natives.NtAllocateReserveObject.handler([0x704, 0, 1]), 0);
-    assert.equal(ex(m.words.get(0x704) ?? 0), 0xc0000024, 'an I/O completion reserve');
+    assert.equal(ex(m.memory.ptr(0x704)), 0xc0000024, 'an I/O completion reserve');
     assert.equal(natives.NtAllocateReserveObject.handler([0x708, 0, 7]), 0xc000000d);
     assert.equal(ex(0), 0, 'none: NtQueueApcThread');
     assert.deepEqual([argBytesOf(natives.NtQueueApcThreadEx),

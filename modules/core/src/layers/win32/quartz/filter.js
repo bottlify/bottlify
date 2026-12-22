@@ -179,12 +179,13 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  Task memory, CoTaskMemFree's.
  * @property {(address: number) => void} free
- * @property {(entry: number, args: number[], thread: any) => Promise<number>} callGuest
+ * @property {(entry: number, args: any[], thread: any) => Promise<number>} callGuest
+ *           Its arguments numbers, or a quadword by value a bigint in a 64-bit process.
  * @property {() => any} currentThread
  * @property {(object: import('../ole32/objects.js').ComObject, iid: string) => number} publish
  * @property {(clsid: string, iid: string) => number | Promise<number>} createInstance
  *           A class of this process made for an interface, one reference held; 0 refused.
- * @property {{ deliver: (entry: number, args: number[], done?: (answer: number) => void,
+ * @property {{ deliver: (entry: number, args: any[], done?: (answer: number) => void,
  *     tag?: any) => void }} [notices]
  *           The graph's streaming thread: a sample pushed downstream, an end of
  *           stream, is a call made from it, in order, never from the thread
@@ -321,7 +322,7 @@ export function createFilterBase(host){
     /**
      * A method of one of the program's objects, on the thread the program is in.
      *
-     * @param {number} self @param {number} slot @param {number[]} [args]
+     * @param {number} self @param {number} slot @param {(number | bigint)[]} [args]
      */
     const call = async(self, slot, args = [])=>(await host.callGuest(guest.method(self, slot),
         [self, ...args], host.currentThread())) >>> 0;
@@ -350,7 +351,8 @@ export function createFilterBase(host){
      * every other call made from it; what it answers. With no streaming thread
      * (a host that gives none) it is called as any other.
      *
-     * @param {number} self @param {number} slot @param {number[]} [args] @param {any} [tag]
+     * @param {number} self @param {number} slot @param {(number | bigint)[]} [args]
+     * @param {any} [tag]
      * @returns {Promise<number>}
      */
     const callStreaming = (self, slot, args = [], tag)=>{
@@ -363,11 +365,14 @@ export function createFilterBase(host){
             answer=>resolve(answer >>> 0), tag));
     };
 
-    /** @param {number} value @returns {[number, number]} a LONGLONG's two words */
-    const quad = value=>{
-        const whole = Math.trunc(value);
-        return [whole % 0x1_0000_0000 >>> 0, Math.floor(whole / 0x1_0000_0000) >>> 0];
-    };
+    /**
+     * Eight bytes by value as a method's arguments: the two words an i386 stack takes, or the
+     * one quadword of x86-64.
+     *
+     * @param {bigint} bits @returns {(number | bigint)[]}
+     */
+    const quad = bits=>(guest.pointerSize === 8 ? [BigInt.asUintN(64, bits)]
+        : [Number(BigInt.asUintN(32, bits)), Number(BigInt.asUintN(32, bits >> 32n))]);
 
     /**
      * How a delivery is called: from the streaming thread, for a filter that
@@ -376,7 +381,7 @@ export function createFilterBase(host){
      * caller is the streaming thread already.
      *
      * @param {Pin} pin @param {boolean} direct
-     * @returns {(self: number, slot: number, args?: number[]) => Promise<number>}
+     * @returns {(self: number, slot: number, args?: (number | bigint)[]) => Promise<number>}
      */
     const caller = (pin, direct)=>(direct ? call
         : (self, slot, args = [])=>callStreaming(self, slot, args, pin.filter));
@@ -510,8 +515,9 @@ export function createFilterBase(host){
         }
         const double = new DataView(new ArrayBuffer(8));
         double.setFloat64(0, rate, true);
-        return caller(pin, direct)(pin.peer, PIN_STREAM.NewSegment, [...quad(start),
-            ...quad(stop), double.getUint32(0, true), double.getUint32(4, true)]);
+        return caller(pin, direct)(pin.peer, PIN_STREAM.NewSegment, [
+            BigInt(Math.trunc(start)), BigInt(Math.trunc(stop)), double.getBigUint64(0, true),
+        ].flatMap(quad));
     };
 
     /**

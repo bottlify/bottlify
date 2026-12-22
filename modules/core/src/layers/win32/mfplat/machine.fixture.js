@@ -18,10 +18,13 @@ const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
 
 /**
  * @param {{ propVariant?: any, files?: import('./bytestream.js').FileCalls,
- *     notices?: import('./async.js').AsyncHost['notices'] }} [options]
+ *     notices?: import('./async.js').AsyncHost['notices'], width?: 4 | 8 }} [options]
+ *     width: a pointer's bytes in the process
  */
 export function mfMachine(options = {}){
+    const { width = 4 } = options;
     const memory = new Uint8Array(1 << 20);
+    const guest = guestOver(memory, width);
     const view = new DataView(memory.buffer);
     let next = 0x10000;
     /** @type {Set<number>} */
@@ -65,7 +68,7 @@ export function mfMachine(options = {}){
             {
                 byId.set(key, nextPointer);
                 owners.set(nextPointer, { object, id: key });
-                nextPointer += 16;
+                nextPointer += 64;
             }
             return /** @type {number} */ (byId.get(key));
         },
@@ -92,7 +95,7 @@ export function mfMachine(options = {}){
     const registers = {};
 
     const host = {
-        guest: guestOver(memory),
+        guest,
         heap,
         vtables,
         /** @param {number} pointer */
@@ -162,8 +165,14 @@ export function mfMachine(options = {}){
         }
         return text;
     };
-    /** Room for an out argument, filled with a pattern. @param {number} [bytes] */
-    const out = (bytes = 16)=>{
+    /**
+     * Room for an out argument, a pointer's at least, filled with a pattern: a pointer written
+     * as a dword keeps half of it.
+     *
+     * @param {number} [size]
+     */
+    const out = (size = 16)=>{
+        const bytes = Math.max(size, 8);
         const at = heap.allocate(bytes);
         memory.fill(0xee, at, at + bytes);
         return at;
@@ -223,7 +232,7 @@ export function mfMachine(options = {}){
         {
             throw new Error(`${name} answered ${hr}`);
         }
-        return u32(at);
+        return guest.ptr(at);
     };
 
     /**
@@ -234,8 +243,8 @@ export function mfMachine(options = {}){
      */
     const foreign = methods=>{
         const self = heap.allocate(8);
-        const table = heap.allocate((methods.length + 3) * 4);
-        putU32(self, table);
+        const table = heap.allocate((methods.length + 3) * width);
+        guest.setPtr(self, table);
         const state = { refs: 1 };
         const all = [
             ()=>0x80004002,
@@ -245,11 +254,12 @@ export function mfMachine(options = {}){
         ];
         all.forEach((fn, i)=>{
             entries.set(nextEntry, args=>fn(args.slice(1)));
-            putU32(table + i * 4, nextEntry++);
+            guest.setPtr(table + i * width, nextEntry++);
         });
         return { pointer: self, state };
     };
 
-    return { memory, view, heap, freed, host, mf, said, u32, putU32, guid, guidAt, wide, wideAt,
+    return { memory, view, heap, freed, host, mf, said, u32, putU32, ptr: guest.ptr,
+        setPtr: guest.setPtr, guid, guidAt, wide, wideAt,
         out, call, make, foreign, owners, IID_IUNKNOWN, registers };
 }
