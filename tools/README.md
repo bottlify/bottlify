@@ -917,6 +917,19 @@ From `node tools/checks/unused-code.mjs on this repository, 2026-11-26, before t
 
 From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-26 (copies cut to three a cluster)`. Each cluster is one body, its names renamed to the order they appear in and its literals kept, found in more than one file: the first line is the lines one shared function would save (a copy's lines times the copies past the first), then where each copy is and what it is called. A copy inside a larger listed copy is left to it. Two copies kept apart on purpose say so where they are (mix.js and worklet.js: the build checks that the worklet's copy is the mixer's); the rest are candidates for one mechanism. Alike but not equal is not seen.
 
+### Which test files end with no finalizer running in their process any more?
+
+[`checks/finalizers.preload.mjs`](checks/finalizers.preload.mjs): `FINALIZERS_SAID=said.txt node --import ../cork/src/testing/workspace.preload.js --import ../../tools/checks/finalizers.preload.mjs --test <files>`
+
+```
+starts src/layers/filesystem/internal/page-file.old.test.js
+none src/layers/filesystem/internal/page-file.old.test.js
+starts src/layers/filesystem/internal/page-file.test.js
+runs src/layers/filesystem/internal/page-file.test.js
+```
+
+From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840, Node 24.22.3, 2026-12-22`. Two lines a file, as it starts and as it ends. `none`: a registry with a dead target was dropped in it, and any finalizer's test after that tests nothing or fails; end what holds the registry instead of dropping it. A file with only `starts` exited by itself and was not measured.
+
 ## Everything else
 
 ### `run/`
