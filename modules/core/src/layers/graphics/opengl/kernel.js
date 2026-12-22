@@ -40,6 +40,8 @@
  * @property {(query: number) => import('./state.js').StateRecord} record
  * @property {(query: number, values: number[]) => void} setState
  * @property {(query: number, value: number) => void} setValue  `setState` of one value
+ * @property {(query: number, a: number, b: number, c: number, d: number) => void} setFour
+ *     of four, written in place
  * @property {(detail: string) => void} diverge
  * @property {(detail: string) => void} lose  what a program made that did not happen -- a draw,
  *     data -- said as a loss each time

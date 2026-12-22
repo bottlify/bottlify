@@ -176,6 +176,8 @@ function keyHash(state){
 
 /** @type {readonly UniformBlockBinding[]} */
 const NO_BLOCKS = Object.freeze([]);
+/** The order of a primitive with no vertex. */
+const NO_ORDER = new Uint32Array(0);
 /** A draw's slots where its vertices come out of passes before it. @type {readonly any[]} */
 const NO_SLOTS = Object.freeze([]);
 
@@ -1434,7 +1436,8 @@ export function createGpuRenderer(services){
         /** Where `writeNow` and `putNow` answer, filled again by each. */
         const now = { gpu: /** @type {any} */ (null), offset: 0 };
         /**
-         * @param {number} length @param {ByteSource | ((bytes: Uint8Array) => void)} input
+         * @param {number} length
+         * @param {ByteSource | Uint8Array[] | ((bytes: Uint8Array) => void)} input
          * @param {{ gpu: any, offset: number } | null} [into]  filled and answered
          * @param {number} [from]  where in `input` its bytes begin
          * @returns {{ gpu: any, offset: number }}
@@ -1464,7 +1467,14 @@ export function createGpuRenderer(services){
                 }
                 else
                 {
-                    putBytes(lock.bytes, lock.offset, input, from, length);
+                    // One source, or the pieces it lies in one after another.
+                    for (let k = 0, at = 0; at < length; k++)
+                    {
+                        const part = Array.isArray(input) ? input[k] : input;
+                        const bytes = Math.min(length - at, part.length - from);
+                        putBytes(lock.bytes, lock.offset + at, part, from, bytes);
+                        at += bytes;
+                    }
                 }
             }
             catch (e){
@@ -6029,6 +6039,31 @@ export function createGpuRenderer(services){
         return !image.compressed && !(storage && (!storage.renderable || storage.depth));
     };
 
+    /** The one list a packed draw names its vertices in. @type {{ gpu: any, offset: number }[]} */
+    const packedSlots = [{ gpu: null, offset: 0 }];
+    /**
+     * Draws `count` vertices of the canonical layout, on the processor's side in `source`.
+     *
+     * @param {object} context
+     * @param {() => import('./pipeline.js').Scene} scene  built when the draw is recorded
+     * @param {number} mode
+     * @param {Uint8Array[] | ((bytes: Uint8Array) => void)} source @param {number} count
+     */
+    const drawCanonical = (context, scene, mode, source, count)=>{
+        const expanded = count > 0 ? expandIndices(mode, null, count) : NO_ORDER;
+        if (expanded?.length === 0)
+        {
+            // A fan, a strip or a polygon too short for a triangle draws nothing.
+            return;
+        }
+        recordingInto(context);
+        scratchVertices.put(count * CANONICAL_STRIDE, source, packedSlots[0]);
+        const indices = expanded
+            ? boundIndices(scratchIndices.writeNow(expanded), 'uint32', expanded.length) : null;
+        record(context, scene(), CANONICAL_LAYOUT, packedSlots, indices,
+            expanded ? expanded.length : count, 0, 0, topologyOf(mode));
+    };
+
     /**
      * Draws vertices assembled on the processor, packed into the canonical
      * layout.
@@ -6038,28 +6073,29 @@ export function createGpuRenderer(services){
      * @param {number} mode
      * @param {readonly import('./pipeline.js').PipelineVertex[]} vertices
      */
-    const drawPacked = (context, scene, mode, vertices)=>{
-        if (vertices.length === 0)
-        {
-            return;
-        }
-        const expanded = expandIndices(mode, null, vertices.length);
-        if (expanded?.length === 0)
-        {
-            // A fan, a strip or a polygon too short for a triangle draws nothing.
-            return;
-        }
-        recordingInto(context);
+    const drawAssembled = (context, scene, mode, vertices)=>{
         packedSample = dumpDraws ? vertices[0] : null;
-        const packed = scratchVertices.put(vertices.length * CANONICAL_STRIDE, bytes=>{
-            const out = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4);
-            packVertices(vertices, out);
-        });
-        const indices = expanded
-            ? { ...scratchIndices.write(expanded), format: 'uint32', count: expanded.length }
-            : null;
-        record(context, scene(), CANONICAL_LAYOUT, [packed], indices,
-            indices ? indices.count : vertices.length, 0, 0, topologyOf(mode));
+        drawCanonical(context, scene, mode, bytes=>packVertices(vertices,
+            new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4)), vertices.length);
+    };
+
+    /**
+     * Draws what glBegin and glEnd held, packed as the calls came (`immediate.js`).
+     *
+     * @param {object} context
+     * @param {() => import('./pipeline.js').Scene} scene  built when the draw is recorded
+     * @param {number} mode @param {Uint8Array[]} pieces @param {number} count
+     */
+    const drawImmediate = (context, scene, mode, pieces, count)=>{
+        packedSample = null;
+        if (dumpDraws && count > 0)
+        {
+            const [{ buffer, byteOffset }] = pieces;
+            const at = new Float32Array(buffer, byteOffset, CANONICAL_STRIDE / 4);
+            packedSample = { color: [at[4], at[5], at[6], at[7]],
+                texCoords: [[at[16], at[17], at[18], at[19]]] };
+        }
+        drawCanonical(context, scene, mode, pieces, count);
     };
 
     /**
@@ -8058,7 +8094,8 @@ export function createGpuRenderer(services){
             stats.assembled.vertices += vertices;
             stats.assembled.byReason[why] = (stats.assembled.byReason[why] ?? 0) + 1;
         },
-        draw: drawPacked,
+        draw: drawAssembled,
+        drawImmediate,
         copyToTexture,
         copyImage,
 

@@ -687,6 +687,24 @@ export function installTextureCalls(context, kernel){
     Object.assign(kernel.side, {
         units,
         texCoords,
+        /** Raised where one of them changes. */
+        texCoordsVersion: 0,
+        /**
+         * A unit's current coordinates, written in place: a reader that keeps them copies.
+         * @param {number} unit @param {number} s @param {number} t @param {number} r
+         * @param {number} q
+         */
+        setTexCoord(unit, s, t, r, q){
+            const coords = texCoords[unit];
+            if (!holdsValues(coords, s, t, r, q))
+            {
+                coords[0] = s;
+                coords[1] = t;
+                coords[2] = r;
+                coords[3] = q;
+                kernel.side.texCoordsVersion++;
+            }
+        },
         activeUnit: ()=>active,
 
         /**
@@ -5082,10 +5100,7 @@ export function installTextureCalls(context, kernel){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            if (!holdsValues(texCoords[unit - GL.TEXTURE0], s, t, r, q))
-            {
-                texCoords[unit - GL.TEXTURE0] = [s, t, r, q];
-            }
+            kernel.side.setTexCoord(unit - GL.TEXTURE0, s, t, r, q);
         },
 
         // --- GL_ARB_texture_compression ---
