@@ -776,6 +776,7 @@ export function createStore(state){
     const storeModule = (store, batch)=>{
         const key = moduleKey(namespace, batch.module, batch.digest);
         const { module, packed, framed } = batch;
+        rt.moduleTally?.put(key, module.length);
         const put = store.put(key, packed ?? packRegion({ module, labels: [], cut: [], entryTop: 0,
             instructions: 0 }, cacheVersion, true), framed ? { framed } : undefined).catch(()=>{});
         rt.batchRooms.readUntil(module, put);
@@ -935,6 +936,7 @@ export function createStore(state){
      * @returns {WebAssembly.Module | import('./state.js').Compiling | null}
      */
     const compileStored = (store, key, module)=>{
+        rt.moduleTally?.read(key, module.length);
         if (rt.holding())
         {
             return { length: module.length, start: async()=>{

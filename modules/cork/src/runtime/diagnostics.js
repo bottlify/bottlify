@@ -610,6 +610,8 @@ export function createDiagnostics(state){
             keptWaits: { ...counts.keptWaits },
             // Where batches' bytes were made (`batch-rooms.js`).
             batchRooms: rt.batchRooms.figures(),
+            // Whether the modules stored were read again (`module-tally.js`), under `timings`.
+            storedModules: rt.moduleTally?.figures(),
             keptNotStored: rt.keptCounts.notStored,
             merges: counts.merges,
             // The regions those merges built again, of `relinked`.

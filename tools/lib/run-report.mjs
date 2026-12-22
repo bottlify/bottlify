@@ -80,6 +80,30 @@ export function describeBatchRooms(cork){
 }
 
 /**
+ * Whether the modules a runtime stored were read again, in one line (cork's `storedModules`,
+ * for a run under `timings`).
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeStoredModules(cork){
+    const stored = cork?.storedModules;
+    if (stored === undefined)
+    {
+        return 'stored modules: not measured';
+    }
+    /** @param {{ modules: number, bytes: number }} one */
+    const said = one=>`${one.modules} (${mib(one.bytes)} MiB)`;
+    const { replaced } = stored;
+    return `stored modules: put ${said(stored.put)}; read first here, put in this run`
+        + ` ${said(stored.read)}, in an earlier one ${said(stored.readFromEarlierRun)};`
+        + ` replaced by a relink ${said(replaced)}, no one having read`
+        + ` ${said(stored.replacedUnread)}, after`
+        + ` ${(stored.replacedMs / 1000 / Math.max(1, replaced.modules)).toFixed(1)} s on average,`
+        + ` ${(stored.replacedLongestMs / 1000).toFixed(1)} s at most`;
+}
+
+/**
  * The translator's wasm modules in one line: the instances and compiled modules made, how
  * many the engine collected, and of those alive how many no region holds (cork's
  * `moduleLives`, `heldModules`). Alive past held is code something keeps after a relink
