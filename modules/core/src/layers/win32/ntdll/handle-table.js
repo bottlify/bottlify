@@ -4,29 +4,25 @@
  * See LICENSE for details
  */
 
+import { struct } from '../../../system/layout.js';
 import { wholeAddress } from '../common/pointers.js';
 
 /**
  * The Rtl handle tables: fixed-size records a program allocates from one
  * reservation and names by index.
  *
- * RTL_HANDLE_TABLE (32-bit): MaxHandleCount, HandleSize, Unused[2], NextFree,
- * FirstHandle, ReservedMemory, MaxHandle. Every record starts with an
- * RTL_HANDLE, whose Next links the free ones; the caller marks a record in use
+ * Every record starts with an RTL_HANDLE, whose Next links the free ones; the caller marks a
+ * record in use
  * by setting the low bit of that first word (RtlpMakeHandleAllocated), which
  * RtlIsValidIndexHandle and RtlFreeHandle read. The records are carved from the
  * reservation in order, the first unused field counting how many have been
  * given out, and a freed one goes on the free list to be given out first.
  */
 
-const MAX_HANDLE_COUNT = 0;
-const HANDLE_SIZE = 4;
-const HANDED_OUT = 8;
-const NEXT_FREE = 16;
-const FIRST_HANDLE = 20;
-const RESERVED_MEMORY = 24;
-const MAX_HANDLE = 28;
-const TABLE_SIZE = 32;
+/** RTL_HANDLE_TABLE. */
+const handleTable = struct([['MAX_HANDLE_COUNT', 'u32'], ['HANDLE_SIZE', 'u32'],
+    ['HANDED_OUT', 'u32'], [null, 'u32'], ['NEXT_FREE', 'ptr'], ['FIRST_HANDLE', 'ptr'],
+    ['RESERVED_MEMORY', 'ptr'], ['MAX_HANDLE', 'ptr']]);
 
 /** The record's first word's low bit: in use. */
 const ALLOCATED = 1;
@@ -45,6 +41,8 @@ const STATUS_SUCCESS = 0;
  */
 export function createHandleTableFunctions(host){
     const { guest } = host;
+    const { MAX_HANDLE_COUNT, HANDLE_SIZE, HANDED_OUT, NEXT_FREE, FIRST_HANDLE, RESERVED_MEMORY,
+        MAX_HANDLE, SIZE: TABLE_SIZE } = handleTable.at(guest.pointerSize);
 
     /**
      * The record at an index, where one has been given out and is in use.
@@ -56,7 +54,7 @@ export function createHandleTableFunctions(host){
         {
             return 0;
         }
-        const record = guest.u32(table + FIRST_HANDLE) + index * guest.u32(table + HANDLE_SIZE);
+        const record = guest.ptr(table + FIRST_HANDLE) + index * guest.u32(table + HANDLE_SIZE);
         return (guest.u32(record) & ALLOCATED) !== 0 ? record : 0;
     };
 
@@ -84,22 +82,22 @@ export function createHandleTableFunctions(host){
                 const table = wholeAddress(given);
                 const size = guest.u32(table + HANDLE_SIZE);
                 const count = guest.u32(table + MAX_HANDLE_COUNT);
-                if (guest.u32(table + RESERVED_MEMORY) === 0)
+                if (guest.ptr(table + RESERVED_MEMORY) === 0)
                 {
                     const reserved = size * count === 0 ? 0 : host.allocate(size * count);
                     if (reserved === 0)
                     {
                         return 0;
                     }
-                    guest.set32(table + RESERVED_MEMORY, reserved);
-                    guest.set32(table + FIRST_HANDLE, reserved);
-                    guest.set32(table + MAX_HANDLE, reserved + size * count);
+                    guest.setPtr(table + RESERVED_MEMORY, reserved);
+                    guest.setPtr(table + FIRST_HANDLE, reserved);
+                    guest.setPtr(table + MAX_HANDLE, reserved + size * count);
                 }
-                const first = guest.u32(table + FIRST_HANDLE);
-                let record = guest.u32(table + NEXT_FREE);
+                const first = guest.ptr(table + FIRST_HANDLE);
+                let record = guest.ptr(table + NEXT_FREE);
                 if (record !== 0)
                 {
-                    guest.set32(table + NEXT_FREE, guest.u32(record));
+                    guest.setPtr(table + NEXT_FREE, guest.ptr(record));
                 }
                 else
                 {
@@ -126,14 +124,14 @@ export function createHandleTableFunctions(host){
             handler: ([handed, given])=>{
                 const table = wholeAddress(handed);
                 const record = wholeAddress(given);
-                const first = guest.u32(table + FIRST_HANDLE);
-                if (record < first || record >= guest.u32(table + MAX_HANDLE)
+                const first = guest.ptr(table + FIRST_HANDLE);
+                if (record < first || record >= guest.ptr(table + MAX_HANDLE)
                     || (guest.u32(record) & ALLOCATED) === 0)
                 {
                     return 0;
                 }
-                guest.set32(record, guest.u32(table + NEXT_FREE));
-                guest.set32(table + NEXT_FREE, record);
+                guest.setPtr(record, guest.ptr(table + NEXT_FREE));
+                guest.setPtr(table + NEXT_FREE, record);
                 return 1;
             },
         },
@@ -143,7 +141,7 @@ export function createHandleTableFunctions(host){
             handler: ([handed, given])=>{
                 const table = wholeAddress(handed);
                 const record = wholeAddress(given);
-                const first = guest.u32(table + FIRST_HANDLE);
+                const first = guest.ptr(table + FIRST_HANDLE);
                 const size = guest.u32(table + HANDLE_SIZE);
                 if (size === 0 || record < first || (record - first) % size !== 0)
                 {
@@ -162,7 +160,7 @@ export function createHandleTableFunctions(host){
                 {
                     return 0;
                 }
-                guest.set32(wholeAddress(out), record);
+                guest.setPtr(wholeAddress(out), record);
                 return 1;
             },
         },
@@ -171,7 +169,7 @@ export function createHandleTableFunctions(host){
             /** @param {number[]} args */
             handler: ([handed])=>{
                 const table = wholeAddress(handed);
-                const reserved = guest.u32(table + RESERVED_MEMORY);
+                const reserved = guest.ptr(table + RESERVED_MEMORY);
                 if (reserved !== 0)
                 {
                     host.free(reserved);

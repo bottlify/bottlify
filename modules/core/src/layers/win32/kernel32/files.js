@@ -3328,13 +3328,13 @@ export function createFileFunctions(host){
         // Length padded to one; a UNICODE_STRING's Buffer lies a pointer in.
         const word = layout.word;
         const root = guest.u32(attributes + word);
-        const string = guest.u32(attributes + 2 * word);
+        const string = guest.ptr(attributes + 2 * word);
         if (string === 0)
         {
             return null;
         }
         const length = guest.u16(string);
-        const buffer = guest.u32(string + word);
+        const buffer = guest.ptr(string + word);
         const name = buffer === 0 ? '' : guest.text(buffer, true, length, true);
         return { root, name };
     };
@@ -3497,7 +3497,7 @@ export function createFileFunctions(host){
             {
                 return NATIVE_FAILURES[client.error] ?? STATUS_UNSUCCESSFUL;
             }
-            guest.set32(wholeAddress(out), client.handle);
+            guest.setPtr(wholeAddress(out), client.handle);
             if ((status >>> 0) !== 0)
             {
                 statusBlock(status >>> 0, STATUS_SUCCESS, FILE_OPENED);
@@ -3513,12 +3513,11 @@ export function createFileFunctions(host){
             {
                 return STATUS_INVALID_PARAMETER;
             }
-            guest.set32(wholeAddress(out), host.handles.open('device',
+            guest.setPtr(wholeAddress(out), host.handles.open('device',
                 { device, mode: (options >>> 0) & SYNCHRONOUS_MODES }, access >>> 0));
             if ((status >>> 0) !== 0)
             {
-                guest.set32(wholeAddress(status), STATUS_SUCCESS);
-                guest.set32(wholeAddress(status) + 4, FILE_OPENED);
+                statusBlock(wholeAddress(status), STATUS_SUCCESS, FILE_OPENED);
             }
             return STATUS_SUCCESS;
         }
@@ -3541,7 +3540,7 @@ export function createFileFunctions(host){
         }
         /** @param {number} handle @param {number} information */
         const opened = (handle, information)=>{
-            guest.set32(wholeAddress(out), handle);
+            guest.setPtr(wholeAddress(out), handle);
             if ((status >>> 0) !== 0)
             {
                 statusBlock(status >>> 0, STATUS_SUCCESS, information);
@@ -4915,7 +4914,7 @@ export function createFileFunctions(host){
                     const held = host.handles.typeOf?.(handle >>> 0) ?? '';
                     const fileObject = held === 'pipe' || FILE_OBJECT_KINDS.has(held);
                     const bound = fileObject && host.ports?.bind?.(handle >>> 0,
-                        guest.u32(wholeAddress(from)), guest.u32(wholeAddress(from) + layout.word));
+                        guest.u32(wholeAddress(from)), guest.ptr(wholeAddress(from) + layout.word));
                     // A handle no port takes is refused before any I/O: the
                     // status block is left as it was.
                     return bound === 'synchronous' ? STATUS_INVALID_PARAMETER
@@ -5195,8 +5194,8 @@ export function createFileFunctions(host){
             let pattern = directory.listing?.pattern ?? '*';
             if (mask !== 0)
             {
-                const units = guest.u32(mask) & 0xffff;
-                const buffer = guest.u32(mask + layout.word);
+                const units = guest.u16(mask);
+                const buffer = guest.ptr(mask + layout.word);
                 pattern = buffer === 0 ? '' : guest.text(buffer, true, units, true);
             }
             // The mask is a native expression, matched as the system matches

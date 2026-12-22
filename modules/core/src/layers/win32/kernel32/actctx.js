@@ -1879,8 +1879,8 @@ export function createActivationContexts(host){
         {
             return null;
         }
-        const length = guest.u32(address) & 0xffff;
-        const buffer = guest.u32(address + 4);
+        const length = guest.u16(address);
+        const buffer = guest.ptr(address + guest.pointerSize);
         return guest.text(buffer, true, length, true);
     };
 

@@ -750,7 +750,7 @@ export function createUserenvFunctions(host){
                     return 0;
                 }
                 const block = host.block() >>> 0;
-                guest.set32(wholeAddress(out), block);
+                guest.setPtr(wholeAddress(out), block);
                 return block === 0 ? 0 : 1;
             },
         },

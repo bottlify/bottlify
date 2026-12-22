@@ -1121,7 +1121,7 @@ export function createMappingFunctions(host){
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                const given = readObjectAttributes(guest, attributes, host.pointerSize);
+                const given = readObjectAttributes(guest, attributes);
                 const walked = nameToWalk(given, true);
                 if ('status' in walked || given === null || walked.name === null)
                 {

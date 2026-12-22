@@ -694,6 +694,18 @@ test('a native call\'s packet carries its ApcContext as the completion value', (
         [3, 0x55, 0xc0de]);
 });
 
+test('a 64-bit completion key bound with a file comes back whole', ()=>{
+    const FILE = 0x90;
+    const KEY = 0x1_4000_0010;
+    const { fns, ports, memory } = setup({ pointerSize: 8 });
+    const port = makePort(fns);
+    ports.bind(FILE, port, KEY);
+    ports.posted(FILE, 3, 0, 0xc0de);
+    const [bytes, key, overlapped] = [0x100, 0x108, 0x110];
+    assert.equal(fns.GetQueuedCompletionStatus.handler([port, bytes, key, overlapped, 0]), 1);
+    assert.equal(new DataView(memory.bytes.buffer).getBigUint64(key, true), BigInt(KEY));
+});
+
 test('an alertable dequeue takes queued packets at once, and only a wait is the APC\'s', ()=>{
     // Windows removes an entry that is there; a user APC ends only the wait the
     // call would make: FALSE with WAIT_IO_COMPLETION, the packets left alone.

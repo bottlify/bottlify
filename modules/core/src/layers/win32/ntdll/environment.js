@@ -40,8 +40,10 @@ const BLOCK_LIMIT = 0x100000;
 export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
     /** @param {number} address @param {number} units */
     const readUnits = (address, units)=>guest.text(address, true, units * 2, true);
+    /** Where a UNICODE_STRING's characters are. @param {number} address */
+    const bufferOf = address=>guest.ptr(address + guest.pointerSize);
     /** A UNICODE_STRING's text. @param {number} address */
-    const counted = address=>readUnits(guest.u32(address + 4), guest.u16(address) >>> 1);
+    const counted = address=>readUnits(bufferOf(address), guest.u16(address) >>> 1);
 
     /**
      * The entries of a block, in order.
@@ -213,7 +215,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
                 }
                 const room = guest.u16(wholeAddress(value) + 2);
                 guest.set16(wholeAddress(value), found.length * 2);
-                return put(found, guest.u32(wholeAddress(value) + 4), room);
+                return put(found, bufferOf(wholeAddress(value)), room);
             },
         },
 
@@ -234,10 +236,10 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
                 // terminator needs too.
                 if (found.length + 1 > (valueLength >>> 0))
                 {
-                    guest.set32(wholeAddress(returned), found.length + 1);
+                    guest.setPtr(wholeAddress(returned), found.length + 1);
                     return STATUS.BUFFER_TOO_SMALL;
                 }
-                guest.set32(wholeAddress(returned), found.length);
+                guest.setPtr(wholeAddress(returned), found.length);
                 return put(found, wholeAddress(value), (valueLength >>> 0) * 2);
             },
         },
@@ -253,7 +255,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
             handler: ([block, source, destination, returned])=>{
                 const pieces = expand(wholeAddress(block), counted(wholeAddress(source)));
                 const room = guest.u16(wholeAddress(destination) + 2) >>> 1;
-                const total = writeExpanded(pieces, guest.u32(wholeAddress(destination) + 4),
+                const total = writeExpanded(pieces, bufferOf(wholeAddress(destination)),
                     room);
                 if (wholeAddress(returned) !== 0)
                 {
@@ -284,7 +286,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
                     destinationLength >>> 0);
                 if (wholeAddress(returned) !== 0)
                 {
-                    guest.set32(wholeAddress(returned), total);
+                    guest.setPtr(wholeAddress(returned), total);
                 }
                 return total > (destinationLength >>> 0) ? STATUS.BUFFER_TOO_SMALL
                     : STATUS.SUCCESS;
@@ -313,7 +315,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
                     set(key, text);
                     return STATUS.SUCCESS;
                 }
-                const old = guest.u32(wholeAddress(where));
+                const old = guest.ptr(wholeAddress(where));
                 const list = (old === 0 ? [] : entries(old))
                     .filter(([entry])=>foldName(entry) !== foldName(key));
                 if (text !== null)
@@ -325,7 +327,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
                 {
                     return STATUS.NO_MEMORY;
                 }
-                guest.set32(wholeAddress(where), fresh);
+                guest.setPtr(wholeAddress(where), fresh);
                 if (old !== 0)
                 {
                     free(old);
@@ -344,7 +346,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
                 {
                     return STATUS.NO_MEMORY;
                 }
-                guest.set32(wholeAddress(out), fresh);
+                guest.setPtr(wholeAddress(out), fresh);
                 return STATUS.SUCCESS;
             },
         },
@@ -370,7 +372,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
                 const before = processEntries();
                 if (wholeAddress(old) !== 0)
                 {
-                    guest.set32(wholeAddress(old), blockOf(before));
+                    guest.setPtr(wholeAddress(old), blockOf(before));
                 }
                 // No block is no variables at all.
                 const after = wholeAddress(block) === 0 ? [] : entries(wholeAddress(block));

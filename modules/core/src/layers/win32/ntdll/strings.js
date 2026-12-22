@@ -25,14 +25,11 @@ import { ANSI_PAGE, OEM_PAGE, decodeAnsi, decodeOem, writeSingleByte } from '../
 import { foldName } from '../../../system/text.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
+import { struct } from '../../../system/layout.js';
 
 /** UNICODE_STRING and ANSI_STRING, which differ only in what they point at. */
-export const COUNTED_STRING = Object.freeze({
-    LENGTH: 0x00,
-    MAXIMUM_LENGTH: 0x02,
-    BUFFER: 0x04,
-    SIZE: 0x08,
-});
+export const countedString = struct([['LENGTH', 'u16'], ['MAXIMUM_LENGTH', 'u16'],
+    ['BUFFER', 'ptr']]);
 
 /**
  * The largest a MaximumLength can be, and what that leaves for the characters
@@ -58,11 +55,12 @@ const MAX_WIDE_BYTES = 0xfffc;
  * @param {Pick<CountedStringHost, 'guest'>} host
  */
 export function countedStringAccess({ guest }){
+    const STRING = countedString.at(guest.pointerSize);
     /** @param {number} at */
     const readDescriptor = at=>({
-        length: guest.u16(at + COUNTED_STRING.LENGTH),
-        maximumLength: guest.u16(at + COUNTED_STRING.MAXIMUM_LENGTH),
-        buffer: guest.u32(at + COUNTED_STRING.BUFFER),
+        length: guest.u16(at + STRING.LENGTH),
+        maximumLength: guest.u16(at + STRING.MAXIMUM_LENGTH),
+        buffer: guest.ptr(at + STRING.BUFFER),
     });
 
     /**
@@ -70,10 +68,10 @@ export function countedStringAccess({ guest }){
      * @param {{ length: number, maximumLength: number, buffer: number }} string
      */
     const writeDescriptor = (at, string)=>{
-        guest.fill(at, 0, COUNTED_STRING.SIZE);
-        guest.set16(at + COUNTED_STRING.LENGTH, string.length);
-        guest.set16(at + COUNTED_STRING.MAXIMUM_LENGTH, string.maximumLength);
-        guest.set32(at + COUNTED_STRING.BUFFER, string.buffer);
+        guest.fill(at, 0, STRING.SIZE);
+        guest.set16(at + STRING.LENGTH, string.length);
+        guest.set16(at + STRING.MAXIMUM_LENGTH, string.maximumLength);
+        guest.setPtr(at + STRING.BUFFER, string.buffer);
     };
 
     /**

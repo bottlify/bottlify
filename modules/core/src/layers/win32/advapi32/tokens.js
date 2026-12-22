@@ -2286,7 +2286,7 @@ export function createTokenFunctions(host){
                             level = guest.u32(qos + 4);
                         }
                     }
-                    guest.set32(out, host.handles.open('token', {
+                    guest.setPtr(out, host.handles.open('token', {
                         ...token,
                         impersonationLevel: (type >>> 0) === TOKEN_IMPERSONATION ? level >>> 0
                             : undefined,
@@ -2822,7 +2822,7 @@ export function createTokenFunctions(host){
             /** @param {number[]} args */
             handler: ([threadPointer, tokenHandle])=>{
                 const thread = wholeAddress(threadPointer) === 0 ? callingThread()
-                    : threadNamed(guest.u32(threadPointer));
+                    : threadNamed(guest.ptr(threadPointer));
                 if (thread === null)
                 {
                     return fail(ERROR_INVALID_HANDLE);
@@ -2940,7 +2940,7 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                guest.set32(out, host.handles.open('token', {
+                guest.setPtr(out, host.handles.open('token', {
                     process: token.process,
                     impersonationLevel: level >>> 0,
                 }));
@@ -2968,7 +2968,7 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                guest.set32(out, host.handles.open('token', {
+                guest.setPtr(out, host.handles.open('token', {
                     ...token,
                     impersonationLevel: (type >>> 0) === TOKEN_IMPERSONATION ? level >>> 0
                         : undefined,
@@ -3010,7 +3010,7 @@ export function createTokenFunctions(host){
                     }
                     disabled.push(sid);
                 }
-                guest.set32(out, host.handles.open('token', {
+                guest.setPtr(out, host.handles.open('token', {
                     ...token, disabled: [...token.disabled ?? [], ...disabled],
                 }));
                 return 1;
@@ -3072,10 +3072,10 @@ export function createTokenFunctions(host){
                 if (((flags >>> 0) & SAFER_TOKEN_NULL_IF_EQUAL) !== 0
                     && held.level === SAFER_LEVELID_FULLYTRUSTED)
                 {
-                    guest.set32(out, 0);
+                    guest.setPtr(out, 0);
                     return 1;
                 }
-                guest.set32(out, host.handles.open('token',
+                guest.setPtr(out, host.handles.open('token',
                     { ...token, saferLevel: held.level }));
                 return 1;
             },
