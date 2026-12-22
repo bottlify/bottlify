@@ -594,6 +594,39 @@ test('what an owner lets go of waits for the recording it has open, whatever ano
         assert.deepEqual(gpu.errors, []);
     });
 
+test('what an owner within another held waits for its own frames when the outer one ends first',
+    ()=>{
+        // A process ends with a device's frame waiting for its pipelines: the buffer was
+        // stamped by the device's count and tried against the process's, which another
+        // device had taken further.
+        const { gpu, backend } = harness();
+        const process = backend.scope();
+        const [one, other] = [process.scope(), process.scope()];
+        const [buffer, renamed] = ['kept', 'renamed'].map(label=>
+            one.createDynamicBuffer({ size: 256, usage: 0, label }));
+        const { DISCARD } = backend.LockFlags;
+        renamed.unlock(renamed.lock(0, 64, DISCARD));
+        renamed.markRead();
+        const texture = one.createSurface({ width: 4, height: 4, format: 'rgba8unorm' });
+        const read = [buffer.gpu, renamed.gpu, texture.texture];
+        renamed.unlock(renamed.lock(0, 64, DISCARD));
+        read.push(renamed.gpu);
+        for (let frame = 0; frame < 3; frame++)
+        {
+            other.beginFrame({ cut: other.markPresent() }).end();
+        }
+        const cut = one.markPresent();
+        // Begun and never cut: it holds nothing once its owner ends.
+        one.openRecording();
+        process.giveBack();
+        assert.ok(read.every(object=>!object.destroyed), 'its frame still waits');
+        one.beginFrame({ cut }).end();
+        assert.ok(read.every(object=>object.destroyed), 'gone once it is submitted');
+        // The device's own end comes after, and finds nothing.
+        one.giveBack();
+        assert.deepEqual(gpu.errors, []);
+    });
+
 test('the snapshot is deep enough to find a regression that is not in the top rows', ()=>{
     const { backend } = harness();
     const vertices = backend.createDynamicBuffer({ size: 4096, usage: 0, label: 'vertices' });
