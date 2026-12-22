@@ -1790,7 +1790,11 @@ Call of Duty 4 run on an M4 with the trade made and held had frames of 34 ms at 
 second in its heaviest scene (the owner's observation, not a controlled A/B). The free host has
 been the default since 2026-10-21; the placement on gains, the trade and `cpu.freeHost: false`,
 the one way into them, are gone. `cpu.placement: 'concentrate'`, every thread taking turns on the
-process's executor, stays as a debugging switch. *2026-10-31.*
+process's executor, stays as a debugging switch. *2026-10-31.* A thread at home on the process's
+executor is not sent away for a visitor there that mostly runs under 2 ms between two waits
+(`VISIT_MS`, chosen): a sound thread's few microseconds sent a game's main thread to another
+executor for the whole run, each of its calls crossing back. It waits the visitor out; nothing is
+moved on a reckoned gain. *2026-12-22.*
 
 **Visual C++ 7.1's to 10's x87 transcendentals are the host's functions, not the runtime's SSE2
 code.** A call to `_CIsin`, `_CIcos`, `_CItan`, `_CIatan`, `_CIasin`, `_CIacos`, `_CIlog`,

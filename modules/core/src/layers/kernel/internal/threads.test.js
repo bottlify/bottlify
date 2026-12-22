@@ -1644,6 +1644,52 @@ function twoExecutors(){
     };
 }
 
+test('a thread at home on the process\'s executor waits for a short visitor there, and goes to'
+    + ' another executor for a long one', ()=>{
+    /**
+     * Main computes, a thread above it runs `ms` every ten and waits, or only gives its turn
+     * away (`yields`): where main is after.
+     * @param {number} ms @param {boolean} [yields]
+     */
+    const mainAfter = (ms, yields = false)=>{
+        let wall = 0;
+        const { cpu } = twoExecutors();
+        /** @type {any} */
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+            quantumMs: 5, wall: ()=>wall, now: ()=>wall });
+        const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+        const visitor = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'sound' });
+        visitor.priority = 2;
+        // Made before the other executor opened, so this one is its home too.
+        visitor.home = 0;
+        /** Where main ran, a turn. */
+        const at = [];
+        cpu.runSlice = max=>{
+            wall += sched.current() === visitor ? ms : 1;
+            if (sched.current() === visitor)
+            {
+                sched.block(visitor, 'a wait', { deadline: yields ? 0 : wall + 10, yields });
+            }
+            return max;
+        };
+        // Its first run, before anything is known of it: it has this executor alone.
+        main.suspendCount = 1;
+        sched.runOnce();
+        main.suspendCount = 0;
+        for (let turn = 0; turn < 40; turn++)
+        {
+            sched.runOnce();
+            at.push(sched.processorOf(main));
+        }
+        return at.includes(1) ? 'away' : 'home';
+    };
+    assert.equal(mainAfter(0.005), 'home', 'nothing but a look');
+    assert.equal(mainAfter(0.05), 'home', 'a tenth of a million instructions');
+    assert.equal(mainAfter(0.5), 'home', 'a million');
+    assert.equal(mainAfter(5), 'away', 'one that computes');
+    assert.equal(mainAfter(0.05, true), 'away', 'one that spins on Sleep(0) never waits');
+});
+
 test('a memory request runs as its thread and restores the interrupted crossing', ()=>{
     const { cpu } = twoExecutors();
     const [first] = cpu.executors();

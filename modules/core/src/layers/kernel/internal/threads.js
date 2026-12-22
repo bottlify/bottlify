@@ -159,6 +159,17 @@ const COUPLED_HALF_MS = 1000;
  */
 const COUPLED_WORK = 0.5;
 
+/**
+ * A visitor's length, in host ms: a thread that mostly runs less than this between two waits is
+ * waited for by the thread at home on the process's own executor, which is not sent to another for
+ * it (`waitsHere`). It stands for what the way there costs: the placement, and then every call into
+ * the host answered from here, as nothing calls the thread back while the visitor returns within
+ * `IDLE_RECALL_MS`. A game's main thread so displaced by its sound thread's few microseconds spent
+ * the run there, 45 s of 280 waiting on its calls, and drew a fifth fewer frames than with one
+ * executor. Chosen, not measured.
+ */
+const VISIT_MS = 2;
+
 /** How many turns of `turnMs` a deadline must be beyond for a turn to take one. */
 const TURN_CLEAR = 4;
 
@@ -1282,6 +1293,14 @@ export function createScheduler(options){
         next.boosted = false;
         next.takesTurn = false;
         next.quantumUsed += held;
+        next.sinceWait += held;
+        // A turn given away is no wait: a thread spinning on Sleep(0) is no short visitor.
+        if (next.state === ThreadState.BLOCKED && !next.gaveTurn)
+        {
+            next.betweenWaits = next.betweenWaits < 0 ? next.sinceWait
+                : next.betweenWaits * 0.75 + next.sinceWait * 0.25;
+            next.sinceWait = 0;
+        }
         if (next.state === ThreadState.RUNNING)
         {
             next.state = ThreadState.READY;
@@ -2415,6 +2434,25 @@ export function createScheduler(options){
         && (concentrated || coupledNow(thread) > COUPLED
         || thread.crossSeen === true && thread.crossRate > HOST_BOUND);
 
+    /** The thread that waits for this executor's visitor in the turn being chosen. @type {any} */
+    let staying = null;
+    /**
+     * Whether `thread`, at home here, waits for the one taken here rather than go to another
+     * executor: that one mostly waits again within `VISIT_MS`, and has not run as long this
+     * time. One thread at most: a second would find the first here after the visitor.
+     * @param {any} thread @param {any} visitor
+     */
+    const waitsHere = (thread, visitor)=>{
+        if (staying !== null || thread.home !== 0 || !allowedOn(thread, 0)
+            || visitor.betweenWaits < 0 || visitor.betweenWaits >= VISIT_MS
+            || visitor.sinceWait >= VISIT_MS)
+        {
+            return false;
+        }
+        staying = thread;
+        return true;
+    };
+
     /**
      * The ready threads in the usual order, each to its own executor while
      * that one is free. A thread whose own is taken then goes to an executor
@@ -2428,6 +2466,7 @@ export function createScheduler(options){
      */
     const choose = (remotes, bell)=>{
         awaitingExecutor = false;
+        staying = null;
         const candidates = runnable(chosenCandidates);
         // One whose processor this executor is about to play takes nothing new.
         const free = chosenFree;
@@ -2513,7 +2552,7 @@ export function createScheduler(options){
             if (here !== null && !keptHere(here) && allowedOn(next, 0)
                 && absolutePriority(next.priority) > absolutePriority(here.priority))
             {
-                const at = freeFor(free, here);
+                const at = waitsHere(here, next) ? -1 : freeFor(free, here);
                 if (at >= 0)
                 {
                     place(removeAt(free, at), here);
@@ -2531,6 +2570,10 @@ export function createScheduler(options){
                     place(removeAt(free, at), here);
                     here = next;
                 }
+                continue;
+            }
+            if (here !== null && waitsHere(next, here))
+            {
                 continue;
             }
             const at = freeFor(free, next);
@@ -2557,7 +2600,8 @@ export function createScheduler(options){
         }
         // Ready threads left without an executor: as many more opened, as the
         // process has (`wantExecutors`); until they open they take turns. One
-        // bound to the host waits for this executor and wants no other.
+        // bound to the host waits for this executor and wants no other, and so
+        // does one that waits for a visitor to go (`waitsHere`).
         let unplaced = 0;
         let left = false;
         for (let at = 0; at < candidates.length; at++)
@@ -2571,7 +2615,8 @@ export function createScheduler(options){
         for (let at = 0; at < waiting.length; at++)
         {
             const thread = waiting[at];
-            if (thread !== here && !keptHere(thread) && thread.state === ThreadState.READY)
+            if (thread !== here && thread !== staying && !keptHere(thread)
+                && thread.state === ThreadState.READY)
             {
                 left = true;
                 unplaced += placedElsewhere(thread) ? 0 : 1;
@@ -2966,6 +3011,10 @@ export function createScheduler(options){
                 readySince: now(),
                 /** Host ms it ran of the quantum it is owed before its equals (`quantumMs`). */
                 quantumUsed: 0,
+                /** Host ms it ran since its last wait, and mostly runs between two; below 0
+                 * before the first (`waitsHere`). */
+                sinceWait: 0,
+                betweenWaits: -1,
                 /** Back from a wait and not run since (`rejoin`). */
                 rejoined: false,
                 /** In a wait that gave its turn away: its place is behind its equals. */
