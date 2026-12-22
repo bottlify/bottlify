@@ -11,17 +11,19 @@ import { NumberList } from '../internal/number-list.js';
  * A guest write anywhere on a held page asks the lender to stash pending
  * reads and wait for active ones. The page reopens after its last reader.
  * If a store can skip the page check, as on some stacks, the lender stashes
- * the range immediately.
+ * the range immediately; a short range the program writes again soon after each
+ * lend it stashes too, which spares the write its fault.
  */
 
 /**
  * @typedef {Object} PageHold
  * @property {(address: number, length: number,
- *     reader: import('./lending.js').PageReader) => { lend: number, untested?: boolean }
- *     | null} hold
+ *     reader: import('./lending.js').PageReader, anyway?: boolean) => { lend: number,
+ *     untested?: boolean, rewritten?: boolean } | null} hold
  *     Hold all the aligned pages for the reader. Assign the lend to the returned
  *     handle. An untested store path returns `untested`, an unavailable page
- *     returns null. Neither result holds any pages.
+ *     returns null, and a range written again soon returns `rewritten` unless it
+ *     is to be held `anyway`. None of these holds any pages.
  */
 
 /**
@@ -55,7 +57,17 @@ export function createLocker({ lender, pages }){
         const first = Math.floor(address / 4096) * 4096;
         const end = Math.ceil((address + length) / 4096) * 4096;
         // Held first: a store between the lend and the hold would change what is lent.
-        const hold = pages.hold(first, end - first, lender.reader);
+        let hold = pages.hold(first, end - first, lender.reader);
+        if (hold?.rewritten)
+        {
+            const slot = lender.lend(address, length, kind, ahead, true);
+            if (slot >= 0)
+            {
+                return slot;
+            }
+            // No room for its copy now: held, as any other.
+            hold = pages.hold(first, end - first, lender.reader, true);
+        }
         if (hold === null)
         {
             return -1;

@@ -679,10 +679,9 @@ function join(worker, connection, run, link){
  * @param {import('./read-back.js').OpenWrite} [options.openWrite]
  * @param {(address: number, length: number) => void} [options.adoptMemory]
  *     told where the worker wrote the shared RAM, which this thread takes as its own write
- * @param {(address: number, length: number,
- *     reader: import('../../memory/internal/page-holds.js').PageReader) => { lend: number } | null}
- *     [options.holdPages]  the memory layer's hold of whole pages from the program's
- *     writes: an OpenGL root lends what its calls read where it lies through it
+ * @param {import('./fence.js').PageHold['hold']} [options.holdPages]  the memory layer's
+ *     hold of whole pages from the program's writes: a root lends what its calls read where
+ *     it lies through it
  * @param {number} [options.maxFrameLatency]  the frames a root's presents may leave the
  *     worker's GPU drawing (`graphics.maxFrameLatency`); absent, Direct3D's three, 0 no bound
  * @param {(api: string, detail: string, severity?: 'loss') => void} [options.divergence]

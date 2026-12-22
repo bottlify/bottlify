@@ -130,7 +130,7 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
         /** The engine's write watch (`watchWrites`): the pages stored to, by either way. */
         watchWrites: stamps.watch,
         /** The memory layer's hold (`holdPages`). @type {import('./fence.js').PageHold['hold']} */
-        holdPages: (address, length, until)=>holds.hold(address, length, until),
+        holdPages: (address, length, reader, anyway)=>holds.hold(address, length, reader, anyway),
         /** The sender's lending (`createSender({ lending })`). */
         lent: { lending, identity: run.identity, ramAt: ram.byteOffset, ramBytes: ram.length,
             base },
