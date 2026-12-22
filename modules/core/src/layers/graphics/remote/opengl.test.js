@@ -17,6 +17,7 @@ import { playedOpengl, recordedOpengl } from './opengl.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { sharedGuest } from './lending.fixture.js';
 import { glRun } from '../opengl/run.fixture.js';
+import { plain } from './plain.fixture.js';
 
 /** The dword a guest pushes for a GLfloat. @param {number} value */
 function floatBits(value){
@@ -30,46 +31,6 @@ function doubleBits(value){
     const view = new DataView(new ArrayBuffer(8));
     view.setFloat64(0, value, true);
     return [view.getUint32(0, true), view.getUint32(4, true)];
-}
-
-/**
- * A value as the GPU was asked it, comparable across two runs: the device's
- * objects by their ids, their bytes as numbers.
- *
- * @param {any} value @param {number} [depth]
- * @returns {any}
- */
-function plain(value, depth = 0){
-    if (value === null || typeof value !== 'object')
-    {
-        return value;
-    }
-    if (ArrayBuffer.isView(value))
-    {
-        return [...new Uint8Array(value.buffer, value.byteOffset, value.byteLength)].join(',');
-    }
-    if (typeof value.id === 'string' && typeof value.kind === 'string' && depth > 0)
-    {
-        return value.id;
-    }
-    if (depth > 6)
-    {
-        return '...';
-    }
-    if (Array.isArray(value))
-    {
-        return value.map(item=>plain(item, depth + 1));
-    }
-    /** @type {Record<string, any>} */
-    const out = {};
-    for (const key of Object.keys(value).sort())
-    {
-        if (typeof value[key] !== 'function')
-        {
-            out[key] = plain(value[key], depth + 1);
-        }
-    }
-    return out;
 }
 
 /**

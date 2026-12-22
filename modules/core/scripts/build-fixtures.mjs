@@ -143,6 +143,9 @@ const IMPORTS = {
             'glTranslated@24', 'glDepthRange@16', 'glLineWidth@4', 'glGetFloatv@8',
             'glGetDoublev@8', 'glVertexPointer@16', 'glGetPointerv@8', 'glBegin@4', 'glEnd@0',
             'glColor3f@12', 'glVertex2f@8', 'glFlush@0', 'glGetError@0',
+            'glEnableClientState@4', 'glDisableClientState@4', 'glColorPointer@16',
+            'glDrawElements@16', 'glLoadMatrixf@4', 'glGenTextures@8', 'glBindTexture@8',
+            'glTexImage2D@36', 'glGetTexImage@20',
         ],
     },
     'D3D9.dll': {
