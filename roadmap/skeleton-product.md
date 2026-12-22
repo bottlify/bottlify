@@ -8,12 +8,20 @@ gain claimed). Numbers marked (est.) are not measured.
 loop. A hint: it says what to form together, never what to leave out. Wrong or missing, it costs
 time; the interpreter and the checks of today stay.
 
-**Where the scan runs.** On a translation worker, a second kind of job beside a batch. The worker
-reads the image in place through the live frame table, as a relink does (`relinkPages`). The
-loader says an image is mapped or gone, through the cpu layer (new: `imageMapped(base, size)`,
-`imageGone(base)`); the translator does not search memory for headers as the prototype did. The
-job waits while batches wait, and is cut into pieces of a few milliseconds so that none waits long
-behind it. With no worker (a virtual clock) there is no scan, and regions form as today.
+**Where the scan runs.** On a translation worker, a second kind of job beside a batch. It reads
+the image from its file, not from the process: every image backed by a file is already described
+as plain data any thread reads (`LaidLayout` and its blocks' place, `system/laid-image.js`), and
+`mapFile` in `cork-host.js` is the one place they pass, their unmapping beside it. So the loader
+needs no new call; the cpu layer tells its runtime. An image with no such place - written by the
+program, unpacked to memory - gets no scan. The worker lays out the code sections, the relocations
+and the words those point at in its own workspace, at the image's preferred base, so the answer is
+the same wherever the image loads. No frame of the process is filled. What stays is the body below;
+the workspace is given back, and the file's blocks go cold as any body does.
+
+**When.** Not by the image's size but when it has formed 16 regions (est., to be measured): a late
+scan loses little ([below](#a-late-scan)), and most libraries of a process run a few regions only.
+The job waits behind waiting batches and is cut into pieces of a few milliseconds. With no worker (a
+virtual clock) there is no scan, and regions form as today.
 
 **What is kept, and where.** One flat body an image, in the run's cache beside the kept functions,
 kept for later runs as the store's records are, read in place by every executor:
@@ -24,8 +32,9 @@ kept for later runs as the store's records are, read in place by every executor:
   loop", two free.
 
 SQLite x64, 909 KB of code and 55 370 blocks, is 113 KB; about an eighth of the code (est. for
-games). Its name is a hash of the code as mapped with its base, so another build or another base is
-another body. No JS object is made for a function or a block.
+games). Its name is the file's blocks' own (the bundle's prefix, the first block, the size) and
+the version of the scan: nothing is hashed, and no byte of the image is read at a second start. No
+JS object is made for a function or a block.
 
 **Code that changes.** One bit a page in the process's shared memory, set by the path that drops a
 page's regions (`storeIntoBlock`, `takeCodeWrites`) and when an image goes. A page with its bit set
@@ -43,14 +52,15 @@ numbers: the second and third forming of one region (`formNew`), for functions t
 
 **Files.** New: the scan, the body's reader, a gate for each. Changed: `translators.js` and
 `translator.worker.js` (the job), `forming.js`, `translated-once.js`, `code-writes.js`,
-`shared-code.js` (the bits), the loader and `cork-host.js` (the two calls). Not touched: both
+`shared-code.js` (the bits), `cork-host.js` (an image mapped, an image gone). Not touched: both
 `region.js`. The dispatch commit before it touches `layoutBlocks` in `emit/region.js` alone, the
 jump tables `switchTable` in `src/region.js` alone.
 
 **Gates.** (1) Seeded programs with the skeleton, without it, and with a spoiled one (starts
 missing, false, shifted): registers, memory, exits and faults equal, at both widths; among them
 calls and jumps into the middle of functions, jump tables, tail calls, code written over inside a
-cut region. (2) Two executors reading a body while a third writes the page. (3) A second start
+cut region, an image unmapped and another mapped at its place, a library freed with its regions
+live. (2) Two executors reading a body while a third writes the page. (3) A second start
 scans nothing. (4) No forming step longer than today's longest, on the stand. Then instruction
 counts and time at both widths, the digest, and the games on maps.
 
@@ -58,8 +68,27 @@ counts and time at both widths, the digest, and the games on maps.
 with its body and its gate, used by nothing; the job and the two calls; the forming rules and the
 gates.
 
+**Regions stored in the old shapes.** They are right as code, so they are taken as today and
+nothing waits for them. A record says with one bit whether a skeleton stood behind its shape. A
+relink that takes a region without the bit, in an image that has a skeleton by then, forms it by
+the rules now and not as its record says, and stores that in its place. So an old shape lasts until
+the first relink that touches it, and no start pays for all of them at once.
+
+### A late scan
+
+2026-12-22, the prototype on SQLite and Lua, its answer held back from the first hot block of each
+image; three rounds, the median, output the same in every arm; dispatch and jump tables on from
+the start in all but "today". Other tests ran beside it, so its times are not read.
+
+| wasm made, MB | today | at once | 0.5 s | 1 s | 3 s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite x86 | 22.2 | 19.2 | 18.9 | 18.6 | 18.4 |
+| SQLite x64 | 33.7 | 25.6 | 25.3 | 25.6 | 26.2 |
+| Lua x86 | 8.8 | 6.4 | 6.4 | 6.4 | 6.6 |
+
+The runs last 16 to 30 seconds, so 3 s is a tenth of one or more. Transfers do not change.
+
 **Not known yet.**
-- What a scan that arrives late costs: until it comes, regions form in today's shapes and stay.
-  Measured first, by holding the prototype's scan back 0.5, 1 and 3 seconds.
-- How much memory reading a whole image raises from its file, and how soon it goes back.
-- How a second start's regions, stored in shapes formed before the scan came, meet the new rules.
+- A second start: the scan at once, the store filled by a run whose scan came late.
+- The 16 regions, and whether a game's many libraries reach them.
+- How the scan's reading of data words raises blocks of a large file, and for how long.
