@@ -17,7 +17,7 @@
 
 import { FRAME_OUT, FRAME_TRIMMED, deltaOf, reaches } from '@bottlify/cellar';
 import { decode } from './decode/decoder.js';
-import { Fault, Unsupported, createState, evaluate, operandAddress } from './ir.js';
+import { Fault, Unsupported, asChange, createState, evaluate, operandAddress } from './ir.js';
 import { ZF } from './decode/table.js';
 import { compileFast } from './fast.js';
 import { storeVector } from './ir-simd.js';
@@ -235,6 +235,8 @@ export function interpret(state, maxInstructions = 1, options = {}){
         cache = new Map();
         runsBy.set(state, cache);
     }
+    /** @type {import('./decode/decoder.js').Instruction | null} */
+    let running = null;
     try
     {
         while (state.retired < end && !state.halted)
@@ -244,6 +246,7 @@ export function interpret(state, maxInstructions = 1, options = {}){
                 break;
             }
             unasked = false;
+            running = null;
             const run = runAt(state, cache);
             if (run.refused !== null)
             {
@@ -267,6 +270,7 @@ export function interpret(state, maxInstructions = 1, options = {}){
             {
                 if (i === run.count)
                 {
+                    running = null;
                     if (alone || run.closed || !extendRun(state, run))
                     {
                         break;
@@ -275,6 +279,7 @@ export function interpret(state, maxInstructions = 1, options = {}){
                 }
                 const next = nexts[i];
                 const step = steps[i];
+                running = run.decoded[i];
                 // The instruction's own address, for a page fault raised from
                 // inside the step after eip has moved to the next instruction.
                 state.faultEip = starts[i];
@@ -306,7 +311,8 @@ export function interpret(state, maxInstructions = 1, options = {}){
         {
             e.eip = state.faultEip;
         }
-        throw e;
+        // Of its own access, not of its fetch.
+        throw running === null ? e : asChange(e, running);
     }
     finally
     {
