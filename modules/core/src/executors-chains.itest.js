@@ -730,9 +730,10 @@ test('a thread on another executor calling into the host is answered at the proc
         const shared = JSON.parse(scheduler?.sharedTime ?? '{}');
         assert.ok(shared.crossings >= CALLS, `${shared.crossings} calls crossed from the worker`);
         assert.ok(byName.cpu?.metrics?.interrupts > 0, 'the process\'s slices were interrupted');
-        // Counted, not timed: the turns a run takes go with how fast the worker
-        // makes its calls, and on a loaded machine 20 000 calls took 4 000.
-        assert.ok(shared.crossingsInTurn * 10 >= shared.crossings * 9,
+        // Most of them, not a share near all: how many meet the gap between two turns goes
+        // with the machine's speed (4 to 10 in a hundred). With the asks left to the turn's
+        // end, one of 20 002 was answered inside a turn.
+        assert.ok(shared.crossingsInTurn * 2 > shared.crossings,
             `${shared.crossingsInTurn} of ${shared.crossings} crossings answered inside the`
             + ' process\'s own turns');
     }
