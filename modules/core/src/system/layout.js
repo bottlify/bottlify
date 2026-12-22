@@ -25,7 +25,8 @@
  * whole; `handle`, a handle or a LONG_PTR (HWND, LPARAM, LRESULT), held by
  * the engine as its low dword and sign-extended into a 64-bit field, so
  * HWND_TOPMOST is -1 whole; `iptr`, a LONG_PTR whose number is the program's
- * own (an item's lParam, a pointer that may be -1), signed and whole; another
+ * own (an item's lParam, a pointer that may be -1), signed and whole: a number,
+ * or a bigint where a number would drop its low bits; another
  * layout, embedded; any of these with a count, an array (a fixed string is
  * `u8` or `u16` with its length). A field
  * whose name is null takes its room and has no name: a reserved field, or
@@ -244,7 +245,11 @@ export function read(port, address, table, name){
         case 'i32': return port.i32(at);
         // The field's width, not the port's: a structure of the other width is read as laid out.
         case 'ptr': return size === 8 ? port.u32(at) + port.u32(at + 4) * 2 ** 32 : port.u32(at);
-        case 'iptr': return size === 8 ? port.u32(at) + port.i32(at + 4) * 2 ** 32 : port.i32(at);
+        case 'iptr': {
+            const value = size === 8
+                ? port.u32(at) + port.i32(at + 4) * 2 ** 32 : port.i32(at);
+            return Number.isSafeInteger(value) ? value : port.i64(at);
+        }
         case 'f32': return port.f32(at);
         case 'f64': return port.f64(at);
         case 'u64': return port.u64(at);
@@ -289,6 +294,11 @@ export function write(port, address, table, name, value){
             return;
         }
         case 'iptr': {
+            if (typeof value === 'bigint' && size === 8)
+            {
+                port.set64(at, value);
+                return;
+            }
             const number = Number(value);
             const high = Math.floor(number / 2 ** 32);
             port.set32(at, number - high * 2 ** 32);

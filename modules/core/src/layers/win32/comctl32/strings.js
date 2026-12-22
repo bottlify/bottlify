@@ -25,7 +25,7 @@ export const LPSTR_TEXTCALLBACK = 0xffffffff;
  * @param {number} value  The field as an `iptr`, signed.
  */
 export const textPointer = value=>(value === -1 ? LPSTR_TEXTCALLBACK
-    : value < 0 ? value >>> 0 : value);
+    : value < 0 ? Number(value) >>> 0 : Number(value));
 
 /**
  * A string handed in, read up to its terminator or `max` characters.

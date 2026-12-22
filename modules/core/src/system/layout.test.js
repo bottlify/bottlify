@@ -146,3 +146,22 @@ test('windef.h: POINT is 8 and RECT 16 at both widths; guiddef.h: GUID 16, on fo
         assert.equal(GUID.alignOf(width), 4);
     }
 });
+
+test('a LONG_PTR of the program\'s own comes back every bit of it', ()=>{
+    // A double, a hash or two packed words: past 2^53 a number would drop the low bits.
+    const table = struct([['own', 'iptr']]).at(8);
+    const port = bufferPort(new Uint8Array(8), 8);
+    for (const value of [0x1234_5678_9abc_def1n, -0x1234_5678_9abc_def1n, 0x7fff_ffff_ffff_ffffn])
+    {
+        port.set64(0, value);
+        const held = read(port, 0, table, 'own');
+        port.set64(0, 0n);
+        write(port, 0, table, 'own', held);
+        assert.equal(port.i64(0), value);
+    }
+    for (const value of [-1, 0, 5, 0x7ff6_0000_1000, -(2 ** 40)])
+    {
+        write(port, 0, table, 'own', value);
+        assert.equal(read(port, 0, table, 'own'), value, 'a number, wherever a number holds it');
+    }
+});
