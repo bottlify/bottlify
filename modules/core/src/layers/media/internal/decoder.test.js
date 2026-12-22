@@ -78,6 +78,19 @@ test('a file the build cannot make sense of is refused by name', async t=>{
         /not recognised|neither video nor audio/);
 });
 
+test('a file FFmpeg complains of is refused, the complaint taken off its hands', async t=>{
+    const decoder = await loadDecoder();
+    if (!decoder)
+    {
+        return t.skip(MISSING);
+    }
+    // Its samples before what describes them.
+    const file = wav(new Int16Array(64), 22050);
+    const shuffled = file.slice();
+    shuffled.set(file.subarray(36), 12);
+    assert.throws(()=>decoder.open(shuffled), /media: the container was not recognised/);
+});
+
 test('an empty file is refused rather than opened', async t=>{
     const decoder = await loadDecoder();
     if (!decoder)

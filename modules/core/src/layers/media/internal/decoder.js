@@ -144,17 +144,32 @@ function namespace(real){
  * FFmpeg still *references* a handful of host entry points it never calls, and
  * which ones they are changes whenever the codec set does. Answering the whole
  * namespace with a function that returns zero keeps a rebuild from turning into
- * a link error here, and leaves the two that need real behaviour explicit.
+ * a link error here, and leaves the ones that need real behaviour explicit.
  *
+ * @param {() => WebAssembly.Memory} memory
  * @returns {WebAssembly.Imports}
  */
-function hostImports(){
+function hostImports(memory){
     return {
         wasi_snapshot_preview1: namespace({
             // A decoder that decides to exit has nothing left to say through a
             // return code, so it says it by failing the call it was inside.
             proc_exit: (/** @type {number} */ code)=>{
                 throw new Error(`media: the decoder aborted (exit ${code})`);
+            },
+            // What FFmpeg says of a damaged file. Nobody reads it - the failure
+            // comes back as a code - but C writes again what was not taken.
+            fd_write(/** @type {number} */ _fd, /** @type {number} */ parts,
+                /** @type {number} */ count, /** @type {number} */ taken)
+            {
+                const view = new DataView(memory().buffer);
+                let length = 0;
+                for (let at = parts; at < parts + count * 8; at += 8)
+                {
+                    length += view.getUint32(at + 4, true);
+                }
+                view.setUint32(taken, length, true);
+                return 0;
             },
         }),
         env: namespace({
@@ -166,7 +181,7 @@ function hostImports(){
 }
 
 /**
- * Compiles and instantiates the decoder.
+ * Compiles the decoder.
  *
  * What is returned is the shared half: the compiled module, the codec set, the
  * counters of everything decoded, and linear memory while a clip is open. It
@@ -177,7 +192,7 @@ function hostImports(){
  * @returns {Promise<any>}
  */
 export async function createDecoder(wasmBytes){
-    return decoderOver(await WebAssembly.instantiate(wasmBytes, hostImports()));
+    return decoderOver(await WebAssembly.compile(wasmBytes));
 }
 
 /**
@@ -193,10 +208,10 @@ export async function fetchDecoder(url, signal){
     {
         throw new Error(`media: decoder request returned HTTP ${response.status}`);
     }
-    if (typeof WebAssembly.instantiateStreaming === 'function'
+    if (typeof WebAssembly.compileStreaming === 'function'
         && response.headers.get('content-type')?.toLowerCase() === 'application/wasm')
     {
-        return decoderOver(await WebAssembly.instantiateStreaming(response, hostImports()));
+        return decoderOver(await WebAssembly.compileStreaming(response));
     }
     const bytes = await response.arrayBuffer();
     signal.throwIfAborted();
@@ -209,24 +224,13 @@ export async function fetchDecoder(url, signal){
  * film makes a new one. A closed clip a program still holds reaches the memory
  * through `wasm` alone, so it keeps nothing alive.
  *
- * @param {WebAssembly.WebAssemblyInstantiatedSource} built
+ * @param {WebAssembly.Module} module
  */
-function decoderOver({ module, instance }){
+function decoderOver(module){
     /** @type {DecoderExports} */
     let wasm;
     let infoBuffer = 0;
     let live = false;
-    /** @param {WebAssembly.Instance} made */
-    const start = made=>{
-        wasm = /** @type {DecoderExports} */ (/** @type {unknown} */ (made.exports));
-        infoBuffer = wasm.media_alloc(INFO_FIELDS * 4);
-        if (!infoBuffer)
-        {
-            throw new Error('media: the decoder would not give up its first allocation');
-        }
-        live = true;
-    };
-    start(instance);
 
     const counters = { opened: 0, frames: 0, audioBytes: 0 };
     /** @type {Set<{ close: () => void }>} */
@@ -236,7 +240,14 @@ function decoderOver({ module, instance }){
     const enter = ()=>{
         if (!live)
         {
-            start(new WebAssembly.Instance(module, hostImports()));
+            const instance = new WebAssembly.Instance(module, hostImports(()=>wasm.memory));
+            wasm = /** @type {DecoderExports} */ (/** @type {unknown} */ (instance.exports));
+            infoBuffer = wasm.media_alloc(INFO_FIELDS * 4);
+            if (!infoBuffer)
+            {
+                throw new Error('media: the decoder would not give up its first allocation');
+            }
+            live = true;
         }
         opening++;
     };
