@@ -61,7 +61,7 @@ import {
     D3D_OK, FORMAT_INFO, SIMULTANEOUS_TARGETS, blockAligned, isCompressed, storageBytes,
     surfaceBytes, surfacePitch, videoPoolAllowed,
 } from './constants.js';
-import { D3DCLEAR, D3DTS } from '../d3d8/constants.js';
+import { D3DCLEAR, D3DLOCK, D3DTS } from '../d3d8/constants.js';
 import {
     IDENTITY, STAGE_COUNT, WORD_COLOUR, createRenderer, gpuFormatOf, multiplyMatrices,
     srgbViewFormats,
@@ -85,7 +85,9 @@ import { runCommands } from './commands.js';
 import { validateStages } from '../d3d8/validity.js';
 import { processStreams } from '../d3d8/process.js';
 import { createBufferLocks } from '../d3d8/buffer-locks.js';
-import { createIndexRanges, reportDynamicReads, reportProcessorReads } from '../d3d8/drawn.js';
+import {
+    createIndexRanges, namesRestart, reportDynamicReads, reportProcessorReads,
+} from '../d3d8/drawn.js';
 import { storageCalls } from '../d3d8/storages.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { fullTarget, viewportState } from '../webgpu/internal/viewport.js';
@@ -626,6 +628,8 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     waits.
  * @property {boolean} [renderedElsewhere]  the device records for one that draws in
  *     another thread, which makes the GPU's copies there
+ * @property {() => void} [playedFirst]  a device that draws elsewhere's: the call being made
+ *     returns once every draw before it is played
  * @property {(address: number, length: number) => void} [drawReads]  what the processor of a
  *     device that draws elsewhere reads to make a draw (`drawn.js` reportProcessorReads)
  * @property {(buffer: any, from: number, to: number) => void} [drawsFrom]
@@ -664,7 +668,7 @@ export function createDirect3D9(options = {}){
         free: giveBack, divergence, dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing,
+        drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
         ...caps
     } = options;
@@ -677,7 +681,7 @@ export function createDirect3D9(options = {}){
         liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing,
+        drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
         watchWrites, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
     };
     if (backend && !guest)
@@ -1634,6 +1638,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 {
                     return D3DERR_INVALIDCALL;
                 }
+                if (buffer.strips.to > 0 && (flags & D3DLOCK.READONLY) === 0
+                    && namesRestart(services.guest, buffer))
+                {
+                    services.playedFirst?.();
+                }
                 // The storage it is on now: a move in the guest changes it.
                 out.pBits = buffer.base + offset;
                 return D3D_OK;
@@ -1645,6 +1654,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
             /** How many locks are held, which nest (`createBufferLocks`): its `lockCount`. */
             locks,
+            /** The bytes strips were drawn from since the last lock (`namesRestart`). */
+            strips: { from: 0, to: 0 },
 
             /** @param {{ desc?: any }} out */
             GetDesc(out){

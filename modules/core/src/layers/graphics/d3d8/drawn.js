@@ -102,11 +102,16 @@ export function reportProcessorReads(reads, states, type, stream, first, count, 
     if (!points && fill !== D3DFILL.WIREFRAME && type !== D3DPT.TRIANGLEFAN
         && !(type === D3DPT.TRIANGLESTRIP && states.get(D3DRS.SHADEMODE) === D3DSHADE.FLAT))
     {
+        if (indices.pool === D3DPOOL.MANAGED
+            && (type === D3DPT.TRIANGLESTRIP || type === D3DPT.LINESTRIP))
+        {
+            noteStrip(reads, indices, startIndex, indexCount);
+        }
         return;
     }
     if (indices.pool === D3DPOOL.MANAGED)
     {
-        const size = indices.format === D3DFMT_INDEX.INDEX32 ? 4 : 2;
+        const size = indexBytes(indices);
         reportRange(reads, indices, startIndex * size, (startIndex + indexCount) * size);
     }
     if (points && stream.buffer?.pool === D3DPOOL.MANAGED)
@@ -128,6 +133,54 @@ const reportRange = (reads, buffer, from, to)=>{
         reads(buffer.base + start, end - start);
     }
 };
+
+/** @param {{ format?: number }} indices */
+const indexBytes = indices=>(indices.format === D3DFMT_INDEX.INDEX32 ? 4 : 2);
+
+/**
+ * A strip the GPU draws as it is, unless WebGPU's restart value is among its indices: whether
+ * one is, is looked for when the program next locks the buffer (`namesRestart`), or never.
+ *
+ * @param {(address: number, length: number) => void} reads
+ * @param {any} indices @param {number} startIndex @param {number} indexCount
+ */
+const noteStrip = (reads, indices, startIndex, indexCount)=>{
+    const size = indexBytes(indices);
+    const from = startIndex * size;
+    const to = from + indexCount * size;
+    if (indices.locks.count > 0)
+    {
+        // Its bytes may change with no lock to come.
+        reportRange(reads, indices, from, to);
+        return;
+    }
+    const { strips } = indices;
+    strips.from = strips.to > strips.from ? Math.min(strips.from, from) : from;
+    strips.to = Math.max(strips.to, Math.min(to, indices.length));
+};
+
+/**
+ * Whether WebGPU's restart value is among the indices of the strips drawn from a buffer since
+ * this was last asked: such a strip is rewritten from guest memory where it is played, so the
+ * program may write there only after that.
+ *
+ * @param {import('../../../system/port.js').Port} guest @param {any} buffer
+ */
+export function namesRestart(guest, buffer){
+    const { strips } = buffer;
+    const { from, to } = strips;
+    strips.from = 0;
+    strips.to = 0;
+    const size = indexBytes(buffer);
+    for (let at = buffer.base + from; at + size <= buffer.base + to; at += size)
+    {
+        if (size === 2 ? guest.u16(at) === 0xffff : guest.u32(at) >>> 0 === 0xffffffff)
+        {
+            return true;
+        }
+    }
+    return false;
+}
 
 /** Index bytes read for each byte of vertices the scan would spare comparing, at most. */
 const SCAN_RATIO = 4;

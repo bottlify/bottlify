@@ -224,7 +224,7 @@ function ownViews(value){
  *     where the played side reads guest memory in place: the lender's options
  *     (`lending.js`), its losses said as the sender's
  * @param {() => void} [options.whileFull]  what this thread serves while the ring of calls
- *     has no room in a test driving both sides in one thread
+ *     has no room, or a fence waits, in a test driving both sides in one thread
  * @param {import('./ring.js').GatherRun | null} [options.run]  the run's memory, where what
  *     comes back in parts is gathered
  */
@@ -698,6 +698,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             sent.fences++;
             for (;;)
             {
+                whileFull?.();
                 const seen = back.seen();
                 back.drain();
                 if (fenced >= number || failure || ended)

@@ -2990,16 +2990,16 @@ the old bytes instead. A frame that cannot be zeroed is mapped again; a reservat
 takes none. `HEAP_ZERO_MEMORY` zeroes as before. Commit, `GetProcessMemoryInfo` and
 `VirtualQuery` answer by blocks and do not change. *2026-12-18.*
 
-**A302. A managed buffer's bytes are guest memory's alone, and a strip that names WebGPU's restart
-value is rewritten from them as they are when the draw is played.** Direct3D keeps a managed
-resource's system copy and one on the GPU. Here the lock hands out the system copy, guest memory, and
-the renderer kept a third in the run's cache to upload from; now it sends the unlock's bytes straight
-from guest memory. Reading them back from the GPU instead would make a lock wait for a frame. What
-the processor reads of such a buffer to make a draw - the indices of a fan, a flat-shaded strip, a
-wireframe or points, and the vertices of points - goes to the graphics worker with the draw. An
-indexed strip with 0xFFFF (0xFFFFFFFF in 32 bits) among its indices is rewritten too, which is known
-only where it is played, so nothing is sent for it: if the program writes those indices again before
-then, the strip is drawn through the new ones. *2026-12-21, indices 2026-12-22.*
+**A302. A managed buffer's bytes are guest memory's alone, and a lock waits where a draw not played
+yet has still to read them.** Direct3D keeps a managed resource's system copy and one on the GPU.
+Here the lock hands out the system copy, guest memory, and the renderer kept a third in the run's
+cache to upload from; now it sends the unlock's bytes straight from guest memory. Reading them back
+from the GPU instead would make a lock wait for a frame. What the processor reads of such a buffer to
+make a draw - the indices of a fan, a flat-shaded strip, a wireframe or points, and the vertices of
+points - goes to the graphics worker with the draw. An indexed strip with 0xFFFF (0xFFFFFFFF in 32
+bits) among its indices is rewritten too, and looking for one at every strip would cost each draw its
+indices: they are looked through when the program next locks the buffer to write, and if one is there
+the lock returns once the draws before it are played. *2026-12-21, indices 2026-12-22.*
 
 ## Graphics replies under pressure (2026-12-15)
 

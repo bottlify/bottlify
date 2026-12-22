@@ -192,6 +192,8 @@ async function program(next, pool, lagging, version = 9, { usage = 0, ofIndices 
     let take = ()=>{};
     let close = ()=>{};
     let lentBytes = ()=>0;
+    /** The calls that waited for the played side. */
+    let fences = 0;
     /** @type {any} */
     let d3d;
     if (lagging)
@@ -205,6 +207,11 @@ async function program(next, pool, lagging, version = 9, { usage = 0, ofIndices 
         take = ()=>{
             sender.flush();
             receiver.take();
+        };
+        const { fence } = sender;
+        sender.fence = ()=>{
+            fences++;
+            fence();
         };
         lentBytes = ()=>Object.values(sender.lentBy()).reduce((sum, bytes)=>sum + bytes, 0);
         close = ()=>{
@@ -318,8 +325,8 @@ async function program(next, pool, lagging, version = 9, { usage = 0, ofIndices 
         wanted.push(Buffer.from(ram.buffer, ram.byteOffset + buffer.base, count * 2)
             .toString('hex'));
     };
-    return { device, parameters, order, ram, lentBytes: ()=>lentBytes(), buffers, ok, lock,
-        store, draw, drawThrough, begin, take: ()=>take(),
+    return { device, parameters, order, ram, lentBytes: ()=>lentBytes(), fences: ()=>fences,
+        buffers, ok, lock, store, draw, drawThrough, begin, take: ()=>take(),
         /** The last frame shown: what each draw read, and the copies its buffers kept. */
         finish: async()=>{
             ok(device.EndScene());
@@ -735,9 +742,8 @@ test('an indexed point list draws the vertices of its draw, though its managed b
  * `pool`, which the program writes before each and goes on to write after.
  *
  * @param {number} seed @param {number} pool @param {boolean} lagging @param {8 | 9} version
- * @param {boolean} restarts  whether some indices are WebGPU's restart value
  */
-async function throughIndices(seed, pool, lagging, version, restarts){
+async function throughIndices(seed, pool, lagging, version){
     const next = random(seed);
     const { device, buffers, ok, ram, lock, store, take, finish } =
         await program(next, pool, lagging, version, { ofIndices: true });
@@ -758,7 +764,7 @@ async function throughIndices(seed, pool, lagging, version, restarts){
         for (let k = 0; k < 120; k++)
         {
             // Direct3D draws the restart value as a vertex.
-            const index = next.below(100) === 0 && restarts ? 0xffff : next.below(300);
+            const index = next.below(100) === 0 ? 0xffff : next.below(300);
             ram[at + k * 2] = index;
             ram[at + k * 2 + 1] = index >>> 8;
         }
@@ -798,15 +804,11 @@ for (const version of /** @type {const} */ ([8, 9]))
         {
             for (const lagging of [false, true])
             {
-                // A strip that names it, played later, is the departure below.
-                const restarts = !lagging;
-                const copied = await throughIndices(seed, D3DPOOL.DEFAULT, false, version,
-                    restarts);
+                const copied = await throughIndices(seed, D3DPOOL.DEFAULT, false, version);
                 assert.ok(copied.drawn.some(one=>one.startsWith('points')), 'points');
-                assert.equal(copied.drawn.some(one=>!one.startsWith('points')
-                    && /^(.{4})*ffff/.test(one)), restarts);
-                const managed = await throughIndices(seed, D3DPOOL.MANAGED, lagging, version,
-                    restarts);
+                assert.ok(copied.drawn.some(one=>!one.startsWith('points')
+                    && /^(.{4})*ffff/.test(one)), 'restart values');
+                const managed = await throughIndices(seed, D3DPOOL.MANAGED, lagging, version);
                 // The first that differs, not a diff of thousands of vertices.
                 const other = copied.drawn.findIndex((one, k)=>one !== managed.drawn[k]);
                 assert.equal(other, -1, `seed ${seed}, played later ${lagging}: `
@@ -824,11 +826,10 @@ for (const version of /** @type {const} */ ([8, 9]))
 }
 
 test('a strip through a managed index buffer that names WebGPU\'s restart value, written again'
-    + ' before a device played later draws it, draws the newer indices', async()=>{
-    // The departure decision A302 records: Windows draws the older ones either way.
+    + ' before a device played later draws it, draws the indices of its draw', async()=>{
     for (const lagging of [true, false])
     {
-        const { device, buffers: [buffer], ok, ram, lock, store, take, finish } =
+        const { device, buffers: [buffer], ok, ram, lock, store, take, fences, finish } =
             await program(random(4), D3DPOOL.MANAGED, lagging, 9, { ofIndices: true });
         take();
         /** @type {any} */
@@ -845,9 +846,21 @@ test('a strip through a managed index buffer that names WebGPU\'s restart value,
         };
         write([1, 0xffff, 2]);
         ok(device.DrawIndexedPrimitive(D3DPT.TRIANGLESTRIP, 0, 0, 3, 0, 1));
+        assert.equal(fences(), 0, 'nothing waits before the lock');
         write([4, 5, 6]);
+        assert.equal(fences(), lagging ? 1 : 0, 'the lock waited for the strip');
+        ok(device.DrawIndexedPrimitive(D3DPT.TRIANGLESTRIP, 0, 0, 3, 0, 1));
+        write([7, 5, 6]);
+        assert.equal(fences(), lagging ? 1 : 0, 'one without the value waits for nothing');
+        // Drawn while the lock is held: what is stored in it after is not the draw's.
+        const held = lock(buffer, 0, 6);
+        store(held, 6);
+        ram.set(new Uint8Array(Uint16Array.of(3, 0xffff, 8).buffer), held);
+        ok(device.DrawIndexedPrimitive(D3DPT.TRIANGLESTRIP, 0, 0, 3, 0, 1));
+        store(held, 6);
+        ok(buffer.Unlock());
         const { drawn } = await finish();
-        assert.deepEqual(drawn, [lagging ? '040005000600' : '0100ffff0200']);
+        assert.deepEqual(drawn, ['0100ffff0200', '040005000600', '0300ffff0800']);
     }
 });
 
