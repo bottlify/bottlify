@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createClock } from './time.js';
+import { createClock, createHostClock } from './time.js';
 
 /** A host clock we control, so intervals are exact rather than approximate. */
 function fakeHostClock(){
@@ -106,4 +106,22 @@ test('a wait nobody has to sit through is skipped, but never past real time', ()
     assert.equal(clock.skipTo(500), 0, 'with nothing left, the machine has to wait');
     assert.equal(clock.diagnostics().overtaken, 1, 'and says it refused');
     assert.equal(clock.diagnostics().skippedMs, 40);
+});
+
+test('the machine\'s clock has fractions of a millisecond and is not set back with the date', t=>{
+    const { now } = createHostClock(()=>null);
+    const at = now();
+    assert.ok(at > Date.UTC(2026, 0), 'milliseconds since 1970');
+    t.mock.method(Date, 'now', ()=>0);
+    /** @type {Set<number>} */
+    const steps = new Set();
+    let last = at;
+    while (last - at < 2)
+    {
+        const next = now();
+        assert.ok(next >= last);
+        steps.add(next);
+        last = next;
+    }
+    assert.ok(steps.size > 10, `${steps.size} different answers in 2 ms`);
 });

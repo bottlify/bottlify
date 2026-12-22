@@ -22,6 +22,13 @@
 const VIRTUAL_EPOCH = 1767225600000;
 
 /**
+ * The machine's clock, in milliseconds since 1970 and their fractions. Date.now's whole ones
+ * woke a sleep up to one early and told a frame's length one off; and it is set back when
+ * the machine's date is. Where a browser coarsens this clock, it coarsens that one as much.
+ */
+const machineNow = ()=>performance.timeOrigin + performance.now();
+
+/**
  * The clock the guest's is credited from. The machine's; or, on `clock: 'virtual'`,
  * the program's own instructions as time and the waits nothing else could run in
  * (`leap`), so that a run on one executor is the same whenever and wherever it is
@@ -34,7 +41,7 @@ export function createHostClock(virtualNow){
     let leapt = VIRTUAL_EPOCH;
     return {
         virtual,
-        now: virtual ? ()=>/** @type {number} */ (virtualNow()) + leapt : ()=>Date.now(),
+        now: virtual ? ()=>/** @type {number} */ (virtualNow()) + leapt : machineNow,
         /** Passes a wait on the virtual clock. @param {number} ms */
         leap(ms){
             leapt += ms;
@@ -49,7 +56,7 @@ export function createHostClock(virtualNow){
  * @param {number} [options.ceilingMs]      No single credit exceeds this.
  */
 export function createClock({
-    now = ()=>Date.now(),
+    now = machineNow,
     floorMs = 0.5,
     ceilingMs = 16,
 } = {})

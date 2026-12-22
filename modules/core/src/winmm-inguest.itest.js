@@ -95,10 +95,9 @@ function buildClockExe(){
             // 9: g2 >= t2
             pieces.push(load('g2'), [0x3b, 0x05, ...u32(at('t2'))]);
             failIf(JB);
-            // 10: the sleep moved timeGetTime by its length, short of the millisecond the
-            // host's clock is read in
+            // 10: the sleep moved timeGetTime by at least its length
             pieces.push(load('t2'), [0x2b, 0x05, ...u32(at('t1'))],      // sub eax, [t1]
-                [0x3d, ...u32(SLEEP - 1)]);                              // cmp eax, SLEEP - 1
+                [0x3d, ...u32(SLEEP)]);                                  // cmp eax, SLEEP
             failIf(JB);
             // 11: and by no more than a second
             pieces.push([0x3d, ...u32(1000)]);
