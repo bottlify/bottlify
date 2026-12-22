@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { IOINFO_LAYOUTS, createDescriptors, createIoFunctions, ioinfoExport } from './io.js';
 import { fakeHandles, fakeMemory, fakeVolume } from './harness.test.js';
 import { guestWindow } from './guest-window.fixture.js';
+import { heapGuest } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const O_RDONLY = 0x0000;
@@ -1420,4 +1421,291 @@ test('a full volume rejects a BOM, descriptor writes and growth with ENOSPC', ()
     assert.equal(tell(text), 3);
     assert.equal(fns._write.handler([fd, data, 2]), 2);
     assert.equal(tell(fd), 2);
+});
+
+/** The most a text read asks the volume for at once, and the bytes past it a fold looks at. */
+const TEXT_PIECE = 0x10000 + 8;
+
+/**
+ * Descriptors and streams over one file, the longest range any read asked
+ * the volume to answer with an array kept in `asked`.
+ *
+ * @param {Uint8Array} bytes @param {4 | 8} width @param {boolean} [late]
+ */
+function largeFile(bytes, width, late = false){
+    const size = 0x10000 + bytes.length * 2;
+    const flat = new Uint8Array(size);
+    const guest = heapGuest(flat, width);
+    const files = fakeVolume({ 'C:\\game\\big.txt': bytes },
+        { late, directories: ['C:\\', 'C:\\game'] });
+    const asked = { largest: 0 };
+    const read = files.read;
+    files.read = (node, at, length)=>{
+        asked.largest = Math.max(asked.largest, length);
+        return read(node, at, length);
+    };
+    const heap = { allocate: ()=>0, free(){} };
+    const descriptors = createDescriptors({ files, errno: ()=>{}, guest, heap });
+    const fns = /** @type {Record<string, any>} */ (createIoFunctions({ guest, files,
+        errno: ()=>{} }, descriptors));
+    flat.set(bytesOf('C:\\game\\big.txt\0'), 0x100);
+    /** @param {number} flags */
+    const open = flags=>fns._open.handler([0x100, flags, 0]);
+    return { flat, fns, descriptors, asked, open, BUFFER: 0x1000 };
+}
+
+for (const width of /** @type {const} */ ([4, 8]))
+{
+    for (const late of [false, true])
+    {
+        const name = `${width * 8}-bit${late ? ', its bytes on their way' : ''}`;
+
+        test(`a text _read of a whole file holds a piece of it at a time, ${name}`, async()=>{
+            // Every seventh line's CR LF moves against the pieces, and lone
+            // CRs end some of them; 1 MiB and a piece's half past it.
+            const line = 'abcdefg\r\nhi\rj\r\r\nk\n';
+            const bytes = bytesOf(line.repeat(Math.ceil((1 << 20) / line.length) + 1900));
+            const text = line.replaceAll('\r\n', '\n');
+            const expected = bytesOf(text.repeat(bytes.length / line.length));
+            const { flat, fns, asked, open, BUFFER } = largeFile(bytes, width, late);
+            const fd = await open(O_RDONLY | O_TEXT);
+            const count = await fns._read.handler([fd, BUFFER, bytes.length]);
+            assert.equal(count, expected.length);
+            assert.ok(Buffer.from(flat.buffer, BUFFER, count).equals(expected));
+            assert.equal(fns._tell.handler([fd]), bytes.length);
+            assert.ok(asked.largest <= TEXT_PIECE, `${asked.largest} bytes held at once`);
+        });
+
+        test(`a Unicode _read of a whole file holds a piece of it at a time, ${name}`, async()=>{
+            const line = 'añ😀\r\nb\r';
+            const text = line.repeat(60000);
+            const bytes = new TextEncoder().encode(`\ufeff${text}`);
+            const expected = Buffer.from(text.replaceAll('\r\n', '\n'), 'utf16le');
+            const { flat, fns, asked, open, BUFFER } = largeFile(bytes, width, late);
+            const fd = await open(O_RDONLY | O_U8TEXT);
+            const count = await fns._read.handler([fd, BUFFER, expected.length]);
+            assert.equal(count, expected.length);
+            assert.ok(Buffer.from(flat.buffer, BUFFER, count).equals(expected));
+            assert.ok(asked.largest <= 2 * TEXT_PIECE, `${asked.largest} bytes held at once`);
+        });
+    }
+}
+
+test('a text _read in pieces answers what one fold of the same bytes does', ()=>{
+    // The reference is the one-piece path: the same bytes read by counts below
+    // a piece, at every way a CR, an LF or a ^Z can fall around its end.
+    const edge = 0x10000;
+    for (const tail of ['\r\n', '\r', '\r\r\n', 'x\r', '\r\nx', '\x1axy', '\r\x1a', 'xy'])
+    {
+        for (let shift = -3; shift <= 1; shift++)
+        {
+            for (let cut = -1; cut <= tail.length; cut++)
+            {
+                const bytes = bytesOf('a'.repeat(edge + shift) + tail);
+                const count = edge + shift + cut;
+                const long = largeFile(bytes, 4);
+                const fd = long.open(O_RDONLY | O_TEXT);
+                const got = long.fns._read.handler([fd, long.BUFFER, count]);
+                const skip = 0x100;
+                const short = largeFile(bytes.subarray(skip), 4);
+                const other = short.open(O_RDONLY | O_TEXT);
+                const want = short.fns._read.handler([other, short.BUFFER, count - skip]);
+                const what = JSON.stringify([tail, shift, cut]);
+                assert.equal(got, want + skip, what);
+                assert.deepEqual(long.flat.subarray(long.BUFFER + skip, long.BUFFER + got),
+                    short.flat.subarray(short.BUFFER, short.BUFFER + want), what);
+                assert.equal(long.fns._tell.handler([fd]),
+                    short.fns._tell.handler([other]) + skip, what);
+                assert.equal(long.fns._read.handler([fd, long.BUFFER, 1]),
+                    short.fns._read.handler([other, short.BUFFER, 1]), what);
+            }
+        }
+    }
+});
+
+test('a line read by a call with a large limit holds a piece of the line, not the limit', ()=>{
+    const { descriptors, open, asked } = largeFile(bytesOf(`${'x'.repeat(9000)}\r\nnext\r\n`), 4);
+    const descriptor = /** @type {any} */ (descriptors.get(open(O_RDONLY | O_TEXT)));
+    const line = ()=>{
+        let text = '';
+        const count = descriptors.pullInto(descriptor, 1 << 24, (bytes, at)=>{
+            assert.equal(at, text.length);
+            assert.ok(bytes.buffer.byteLength <= 4096, `${bytes.buffer.byteLength} held`);
+            text += String.fromCharCode(...bytes);
+        }, { line: true });
+        assert.equal(count, text.length);
+        return text;
+    };
+    assert.equal(line(), `${'x'.repeat(9000)}\n`);
+    assert.equal(line(), 'next\n');
+    assert.ok(asked.largest <= 4097, `${asked.largest} bytes asked for a line`);
+});
+
+/**
+ * What one read of `count` bytes in text mode answers, as it was made whole:
+ * the range folded at once. The reference the pieces are held to.
+ *
+ * @param {Uint8Array} file @param {number} position @param {number} count
+ */
+function foldedWhole(file, position, count){
+    const raw = file.subarray(position, position + count);
+    /** @type {number[]} */
+    const out = [];
+    for (let at = 0; at < raw.length; at++)
+    {
+        if (raw[at] === 0x1a)
+        {
+            return { out, position: position + raw.length, ended: true };
+        }
+        if (raw[at] === 0x0d && at + 1 === raw.length)
+        {
+            const next = file[position + raw.length];
+            const alone = out.length === 0;
+            if (next !== 0x0a || alone)
+            {
+                out.push(next === 0x0a ? 0x0a : 0x0d);
+            }
+            return { out, position: position + raw.length + (next === 0x0a && alone ? 1 : 0),
+                ended: false };
+        }
+        if (raw[at] !== 0x0d || raw[at + 1] !== 0x0a)
+        {
+            out.push(raw[at]);
+        }
+    }
+    return { out, position: position + raw.length, ended: false };
+}
+
+/** Numbers below a bound, the same ones for the same seed. @param {number} seed */
+function randomFrom(seed){
+    /** @param {number} below */
+    return below=>{
+        seed ^= seed << 13;
+        seed ^= seed >>> 17;
+        seed ^= seed << 5;
+        return (seed >>> 0) % below;
+    };
+}
+
+test('random text files read by random counts answer as the range folded whole does', async()=>{
+    const random = randomFrom(0x2545f491);
+    const PIECE = 0x10000;
+    let ends = 0;
+    let marks = 0;
+    for (let run = 0; run < 60; run++)
+    {
+        const file = new Uint8Array(PIECE + random(2 * PIECE));
+        const dense = 2 + random(20);
+        for (let at = 0; at < file.length; at++)
+        {
+            file[at] = random(dense) === 0 ? [0x0d, 0x0a, 0x0d][random(3)] : 0x61 + random(26);
+        }
+        const start = random(4);
+        file.set([[0x0d, 0x0a], [0x0d, 0x61], [0x0d, 0x0d]][random(3)], start + PIECE - 1);
+        if (random(3) === 0)
+        {
+            file[random(file.length)] = 0x1a;
+            marks++;
+        }
+        const late = random(4) === 0;
+        const { flat, fns, open, BUFFER } = largeFile(file, random(2) ? 8 : 4, late);
+        const fd = await open(O_RDONLY | O_TEXT);
+        let expected = { out: /** @type {number[]} */ ([]), position: start, ended: false };
+        fns._lseek.handler([fd, start, SEEK_SET]);
+        for (let step = 0; step < 6 && !expected.ended; step++)
+        {
+            const count = step === 0 ? PIECE + random(3) * random(PIECE)
+                : 1 + random([3, 5000, 2 * PIECE][random(3)]);
+            expected = foldedWhole(file, expected.position, count);
+            const what = `run ${run} step ${step} count ${count}`;
+            assert.equal(await fns._read.handler([fd, BUFFER, count]), expected.out.length, what);
+            assert.ok(Buffer.from(flat.buffer, BUFFER, expected.out.length)
+                .equals(Uint8Array.from(expected.out)), what);
+            assert.equal(fns._tell.handler([fd]), expected.position, what);
+        }
+        if (expected.ended)
+        {
+            ends++;
+            assert.equal(await fns._read.handler([fd, BUFFER, 9]), 0, 'nothing past the ^Z');
+        }
+    }
+    assert.ok(marks > 5 && ends > 5, `${marks} files with a ^Z, ${ends} read to it`);
+});
+
+/**
+ * What a read of `limit` bytes of UTF-16 answers from a file's units, each
+ * with where it ends in the file: CR LF as LF, none past `end`.
+ *
+ * @param {{ units: number[], ends: number[] }} file @param {number} position
+ * @param {number} limit @param {number} end
+ */
+function unitsWhole({ units, ends }, position, limit, end){
+    let at = position === 0 ? 0 : ends.lastIndexOf(position) + 1;
+    /** @type {number[]} */
+    const out = [];
+    while (at < units.length && ends[at] <= end && out.length < limit >> 1)
+    {
+        const folds = units[at] === 0x0d && units[at + 1] === 0x0a && ends[at + 1] <= end;
+        // A pair of surrogates ends together, and goes together or not at all.
+        const pair = !folds && ends[at] === ends[at + 1];
+        if (pair && out.length + 2 > limit >> 1)
+        {
+            break;
+        }
+        out.push(...folds ? [0x0a] : units.slice(at, at + (pair ? 2 : 1)));
+        at += folds || pair ? 2 : 1;
+    }
+    return { out, position: at === 0 ? 0 : ends[at - 1] };
+}
+
+test('random UTF-16 and UTF-8 files read by random counts answer as the range whole', async()=>{
+    const random = randomFrom(0x1b873593);
+    for (let run = 0; run < 40; run++)
+    {
+        const utf16 = random(2) === 0;
+        const dense = 2 + random(12);
+        /** @type {string[]} */
+        const parts = [];
+        for (let at = 40000 + random(60000); at > 0; at--)
+        {
+            parts.push(random(dense) !== 0 ? String.fromCharCode(0x61 + random(26))
+                : ['\r\n', '\r\n', '\r', '\n', '\u00e9', '\u20ac', '\u{1f600}'][random(7)]);
+        }
+        /** The units and where each ends, the mark's included. */
+        const file = { units: /** @type {number[]} */ ([]), ends: /** @type {number[]} */ ([]) };
+        let length = 0;
+        for (const character of `\ufeff${parts.join('')}`)
+        {
+            const size = utf16 ? 2 * character.length : Buffer.byteLength(character);
+            length += size;
+            [...Array(character.length).keys()].forEach(index=>{
+                file.units.push(character.charCodeAt(index));
+                file.ends.push(utf16 ? length - 2 * (character.length - 1 - index) : length);
+            });
+        }
+        const bytes = new Uint8Array(Buffer.from(`\ufeff${parts.join('')}`,
+            utf16 ? 'utf16le' : 'utf8'));
+        const { flat, fns, descriptors, open, BUFFER } = largeFile(bytes, random(2) ? 8 : 4,
+            random(4) === 0);
+        const fd = await open(O_RDONLY | (utf16 ? O_U16TEXT : O_U8TEXT));
+        const descriptor = /** @type {any} */ (descriptors.get(fd));
+        let position = utf16 ? 2 : 3;
+        for (let step = 0; step < 4; step++)
+        {
+            const limit = 2 * (1 + random([4, 3000, 60000, 60000][random(4)]));
+            // _read takes what one read of its count spans; fread goes on to the count.
+            const once = random(2) === 0;
+            const span = (limit / 2 + 2) * (utf16 ? 2 : 3) + 2;
+            const expected = unitsWhole(file, position, limit, once ? position + span : Infinity);
+            const what = `run ${run} step ${step}: ${utf16 ? 16 : 8} ${limit} ${once}`;
+            const count = await (once ? fns._read.handler([fd, BUFFER, limit])
+                : descriptors.pullInto(descriptor, limit,
+                    (piece, at)=>flat.set(piece, BUFFER + at)));
+            assert.equal(count, expected.out.length * 2, what);
+            assert.ok(Buffer.from(flat.buffer, BUFFER, count)
+                .equals(Buffer.from(Uint16Array.from(expected.out).buffer)), what);
+            position = expected.position;
+            assert.equal(descriptor.position, position, what);
+        }
+    }
 });

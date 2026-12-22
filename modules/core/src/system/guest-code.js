@@ -1,0 +1,125 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import { createParts } from './parts.js';
+
+/**
+ * The machine code the build made of the `@guestCode` functions
+ * (`scripts/build-guest-code.mjs`), as the engine reaches it: what a function
+ * takes and answers is declared (`*.calls.js`) and always there, its bytes are
+ * a module for each width, loaded for the width of a process before its
+ * layers are made (`loadGuestCode`). A thread that runs 32-bit programs alone
+ * never loads x86-64.
+ */
+
+/**
+ * What a `@guestCode` function takes and answers; `uses`, the helpers its source takes.
+ *
+ * @typedef {Object} GuestCall
+ * @property {'cdecl' | 'stdcall' | 'thiscall'} convention
+ * @property {readonly ('i32' | 'u32' | 'ptr' | 'f64' | 'f32' | 'f32bits' | 'x87' | 'i64')[]} params
+ * @property {'i32' | 'u32' | 'ptr' | 'f64' | 'f32' | 'i64' | 'void'} returns
+ * @property {readonly string[]} uses
+ */
+
+/**
+ * The function at one width: `host`, where the jump to the host's trap takes its target
+ * (a `jmp rel32`'s displacement, or a `mov eax`'s address); `tables`, the addresses the
+ * placing fills in.
+ *
+ * @typedef {GuestCall & { code: Uint8Array, host?: number, leaf?: boolean,
+ *     tables?: Readonly<Record<string, number>> }} CompiledGuestCode
+ */
+
+/**
+ * The function whatever the width: `wide` where the build made x86-64 of it too, `at` its
+ * code for a width, undefined where there is none.
+ *
+ * @typedef {GuestCall & { wide: boolean }} GuestSignature
+ * @typedef {GuestSignature & { at: (bits: 32 | 64) => CompiledGuestCode | undefined }}
+ *     GuestFunction
+ */
+
+/** Every table declared on this thread. @type {ReturnType<typeof createParts<32 | 64, any>>[]} */
+const tables = [];
+
+/**
+ * Declares a module's functions, their code to be loaded by width.
+ *
+ * @template {Readonly<Record<string, GuestSignature>>} F
+ * @param {string} source  The `@guestCode` module, as an error names it.
+ * @param {F} functions
+ * @param {Record<32 | 64, () => Promise<{ COMPILED: Readonly<Record<string, any>> }>>} imports
+ * @returns {{ readonly [name in keyof F]: GuestFunction }}
+ */
+export function declareGuestCode(source, functions, imports){
+    const table = createParts(`guest code of ${source}`, imports);
+    tables.push(table);
+    /** @param {string} name @param {GuestSignature} signature */
+    const declared = (name, signature)=>{
+        const { wide, ...called } = signature;
+        /** @type {Partial<Record<32 | 64, CompiledGuestCode>>} */
+        const made = {};
+        /** @param {32 | 64} bits */
+        const at = bits=>{
+            const built = table.get(bits).COMPILED[name];
+            if (built === undefined && (bits === 32 || wide))
+            {
+                throw new Error(`guest code: ${source} has no ${name} at ${bits} bits`);
+            }
+            return built && (made[bits] ??= Object.freeze({ ...called, ...built }));
+        };
+        return Object.freeze({ ...signature, at });
+    };
+    return /** @type {any} */ (Object.freeze(Object.fromEntries(Object.entries(functions)
+        .map(([name, signature])=>[name, declared(name, signature)]))));
+}
+
+/**
+ * Loads a width's code of every table declared, before a process of that
+ * width is made.
+ *
+ * @param {32 | 64} bits
+ */
+export async function loadGuestCode(bits){
+    await Promise.all(tables.map(table=>table.load(bits)));
+}
+
+/**
+ * The function two compiled records are, for code compiled in hand.
+ *
+ * @param {CompiledGuestCode} i386 @param {CompiledGuestCode} [long]
+ * @returns {GuestFunction}
+ */
+export function guestFunctionOf(i386, long){
+    const { convention, params, returns, uses } = i386;
+    return Object.freeze({ convention, params, returns, uses, wide: long !== undefined,
+        at: (/** @type {32 | 64} */ bits)=>(bits === 64 ? long : i386) });
+}
+
+/**
+ * A function's code as bytes placed at `at`: its `return host()` goes to
+ * `trap`, the export's or method's own.
+ *
+ * @param {CompiledGuestCode | undefined} compiled
+ * @param {number} at @param {number} trap
+ * @returns {Uint8Array<ArrayBuffer>}
+ */
+export function compiledAt(compiled, at, trap){
+    if (compiled === undefined)
+    {
+        throw new Error('guest code: a function the build refused at this width is placed');
+    }
+    const bytes = new Uint8Array(compiled.code);
+    const { host } = compiled;
+    if (host !== undefined)
+    {
+        // An address after `mov eax`, else a displacement from the end of the jump.
+        new DataView(bytes.buffer).setUint32(host, bytes[host - 1] === 0xb8
+            ? trap >>> 0 : (trap - (at + host + 4)) >>> 0, true);
+    }
+    return bytes;
+}

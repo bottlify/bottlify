@@ -6,6 +6,7 @@
 
 import { corkArtifacts, engineVersion } from './system-host.js';
 import { SETTINGS, processorName } from '../settings.js';
+import { knownRoutines } from '../layers/win32/msvcrt/known-routines.js';
 import { TEB, TEB64 } from '../layers/win32/kernel32/teb.js';
 import {
     moduleKeyOf, walkFile, WHOLE_READ_BYTES, withLibraryExtension,
@@ -203,6 +204,8 @@ export async function layerConfig(deps){
             engineUrl: corkArtifacts(options.cork).moduleUrl,
             cork: {
                 cacheVersion: SETTINGS.cork.cacheVersion,
+                // Of this process's width, so none is kept for a child of the other.
+                helpersAlso: knownRoutines(processBits),
                 ...options.cork?.config,
                 store: translationStore,
                 bundleId: options.bundle?.id ?? options.id ?? 'bundle',

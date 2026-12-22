@@ -16,8 +16,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { COMPILED as compiled } from './d3d10-inguest.x86.js';
-import { COMPILED as LONG } from './d3d10-inguest.x64.js';
+import { COMPILED as compiled } from './d3d10-inguest.calls.js';
 
 /** @type {Record<string, any>} */
 const COMPILED = compiled;
@@ -28,8 +27,8 @@ import { ID3D10DEVICE_SLOTS } from './d3d10.js';
 import { BUFFER10 } from './d3d10-ring.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 
-const { same } = equivalence(COMPILED, sources);
-const { sameAt64 } = equivalence(COMPILED, sources, undefined, /** @type {any} */ (LONG));
+const { same } = equivalence(COMPILED, sources, undefined, {});
+const { sameAt64 } = equivalence(COMPILED, sources);
 /**
  * Each width a process has, with how one input is judged there: the i386 in a
  * 32-bit process; the x86-64 in a 64-bit one, where an interface's block is
@@ -136,7 +135,7 @@ for (const [pointer, judged] of WIDTHS)
             // A FLOAT by value in XMM3: a trap in a 64-bit process (d3d10.js NARROW).
                 continue;
             }
-            assert.ok(/** @type {Record<string, any>} */ (pointer === 8 ? LONG : COMPILED)[name],
+            assert.ok(COMPILED[name]?.at(pointer === 8 ? 64 : 32),
                 `${name} is compiled`);
             for (let round = 0; round < 150; round++)
             {

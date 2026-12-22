@@ -323,6 +323,7 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  * @typedef {Object} CorkHostConfig
  * @property {any} engine  The cork engine module: `{ createEngine, ownLayout,
  *     pagesFor, Tables, STATE_BLOCK_SIZE }`.
+ * @property {() => string | null} [writer]  Host call charged by the memory layer.
  * @property {number} memorySize   The guest's window: the RAM its address space
  *     reaches.
  * @property {number} [ramLimit]  What the guest may be given of it in all (images,
@@ -678,6 +679,12 @@ export function createCorkHost(config){
         : null;
     /** The frames of the space's frame table, and the bytes of its bits of pages kept closed. */
     const spaceTop = long && spaced ? space : 2 ** 32;
+    const ranges = corkConfig?.watchWrites;
+    if (ranges !== undefined && typeof engine.writeTraceBytes !== 'function')
+    {
+        throw new Error('cpu: this engine cannot measure watchWrites');
+    }
+    const traceBytes = ranges === undefined ? 0 : engine.writeTraceBytes(ranges, spaceTop);
     const spaceFrames = spaceTop / 0x10000;
     const keptClosedWords = spaceFrames * 16 / 32;
     const keptClosedBytes = wordsBytes({ count: keptClosedWords });
@@ -700,7 +707,7 @@ export function createCorkHost(config){
         && corkConfig?.lowBlock !== false;
     const lowPages = lowWanted ? Math.ceil(tables / 65536) : 0;
     /** The bytes of the process's own range: its first executor's pages, the others', their record. */
-    const slotBytes = !spaced ? 0 : (pagesFor(own, past + keptBytes)
+    const slotBytes = !spaced ? 0 : (pagesFor(own, past + keptBytes + traceBytes)
         + (executors - 1) * executorPages + sharedPages + lowPages + framesPages) * 65536;
     /**
      * Where the process's own range begins: a run of frames its first executor takes.
@@ -763,7 +770,8 @@ export function createCorkHost(config){
      * executor's tables; -1 elsewhere.
      */
     const keptAt = stateAt === undefined ? -1 : own.tables + past;
-    const firstPages = pagesFor(own, past + (keptAt < 0 ? 0 : keptBytes));
+    const traceOffset = past + (keptAt < 0 ? 0 : keptBytes);
+    const firstPages = pagesFor(own, traceOffset + traceBytes);
     /** The memory of its own a process outside a space is made with: every executor's pages. */
     const pages = firstPages + (executors - 1) * executorPages + sharedPages + lowPages;
     const lowLayout = lowWanted
@@ -2370,9 +2378,22 @@ export function createCorkHost(config){
     const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings
         ? ()=>performance.now() : ()=>0;
 
+    // A snapshot must not fault in a neighbouring frame or read the null frame for it.
+    const trace = traceBytes ? engine.createWriteTrace({ memory, layout, ranges,
+        at: own.tables + traceOffset,
+        read: (/** @type {number} */ address)=>{
+            if (mapped && (!isBacked(frameOf(address))
+                || (ramWords[entryWord(frameOf(address))] & FRAME_AWAY) !== 0))
+            {
+                return undefined;
+            }
+            return ram[placed(address)];
+        } }) : undefined;
+
     /** What every runtime of this host is made with: the image's code block's, and the
      * one below 4 GiB of a space (`lowLayout`) with its own layout. */
     const engineEnv = {
+        writeWatch: trace?.report,
         memory,
         layout,
         ...(features === undefined ? {} : { features }),
@@ -2984,7 +3005,7 @@ export function createCorkHost(config){
                     takeTieredFault(tier.exitValue());
                     break;
                 }
-                retired += interpretJs(at, left, false, false, true);
+                retired += tierFallback(at, left, false, false, true);
                 if (halted || stopped || runtime.entryOf(eip(), x87Top()) >= 0)
                 {
                     break;
@@ -3025,6 +3046,7 @@ export function createCorkHost(config){
             return interpretLong(address, budget, force || once, once);
         }
         interpreter ??= blockState({
+            writeTrace: trace,
             memory,
             layout,
             rdtsc: readTsc,
@@ -3077,6 +3099,30 @@ export function createCorkHost(config){
         return settle(state, state.retired - before, thrown);
     };
 
+    // Only the instruction handed back belongs to the tier. With no watch the
+    // ordinary dispatch and fallback stay in place, with no test at each exit.
+    /** @type {typeof interpretJs} */
+    const tierFallback = trace
+        ? at=>trace.runAs('wasm', ()=>interpretJs(at, 1, true, false, true)) : interpretJs;
+    const runner = trace ? {
+        /** @param {number} entry @param {number} budget */
+        run(entry, budget){
+            const exit = runtime.run(entry, budget);
+            if (exit.kind === 'watch')
+            {
+                const stepped = trace.runAs('translated', ()=>interpretJs(eip(), 1, true,
+                    false, true));
+                exit.retired += stepped;
+                if (!stepped)
+                {
+                    // A fault already settled by the interpreter needs no forced step.
+                    exit.kind = 'budget';
+                }
+            }
+            return exit;
+        },
+    } : runtime;
+
     /**
      * The long-mode interpreter over a range, as `interpretJs` runs the 32-bit
      * one: no translator to stop for and no hotness to count, nothing below
@@ -3090,6 +3136,7 @@ export function createCorkHost(config){
      */
     const interpretLong = (address, budget, force, once = false)=>{
         interpreter ??= engine.blockState64({
+            writeTrace: trace,
             memory,
             layout,
             rdtsc: readTsc,
@@ -3371,7 +3418,7 @@ export function createCorkHost(config){
                 const tierWatched = timings && tierInstalled && wasmTier !== null;
                 const tierBefore = tierWatched ? wasmTier?.entered() ?? 0 : 0;
                 const startsBefore = tierWatched ? wasmTier?.startIndex() ?? 0 : 0;
-                const exit = runtime.run(entry, remaining);
+                const exit = runner.run(entry, remaining);
                 if (tierWatched)
                 {
                     const inTier = ((wasmTier?.entered() ?? 0) - tierBefore) >>> 0;
@@ -4808,6 +4855,28 @@ export function createCorkHost(config){
         restoreBlockContext(host, context);
         entered = true;
     };
+    if (trace)
+    {
+        // Install before the frame guards so both snapshots stay inside the section.
+        host.traceWrite = (/** @type {number} */ address, /** @type {number} */ length,
+            /** @type {string} */ name, /** @type {() => boolean} */ store)=>
+            trace.write(hostAt(address), length, 'host', 0, config.writer?.() || name, store,
+                name);
+        host.traced = trace.overlaps;
+        for (const name of ['writePhysical', 'writeData', 'writePhysicalInto', 'writeU32Data',
+            'fillData', 'wrote', 'markWritten'])
+        {
+            const access = host[name];
+            host[name] = (/** @type {any[]} */ ...args)=>{
+                const length = name === 'writeU32Data' ? 4 : name === 'fillData' ? args[2]
+                    : name === 'writePhysical' || name === 'writeData' ? args[1].length : args[1];
+                host.traceWrite(args[0], length, name, ()=>{
+                    access(...args);
+                    return true;
+                });
+            };
+        }
+    }
     // A host access holds this thread's section while it reads the frame table and the
     // bytes: no frame it reads is written out or given back under it.
     if (section !== null)

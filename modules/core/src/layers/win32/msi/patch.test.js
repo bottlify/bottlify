@@ -15,7 +15,9 @@ import assert from 'node:assert/strict';
 import { createMsiFunctions } from './functions.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { databaseBytes } from './database-writer.js';
-import { EXECUTE_SEQUENCE, MACHINE, machine, packageDatabase, typed } from './install.fixture.js';
+import {
+    EXECUTE_SEQUENCE, MACHINE, machine, packageDatabase, run, typed,
+} from './install.fixture.js';
 import { readFile } from './actions.js';
 import { generateTransform, writeSummaryStream } from './transform.js';
 import { openCompound, bytesSource } from './compound.js';
@@ -197,3 +199,36 @@ test('a file a patch adds comes from the patch\'s cabinet, though not marked com
     // file it was looked for beside the package, and the install failed.
     await patchedAndRemoved(false, true);
 });
+
+test('a delta, the file it patches and the new one lie in the process, no host array of them',
+    async()=>{
+        const old = new Uint8Array((1 << 20) + 7).fill(0x41);
+        const content = new Uint8Array(70000).fill(0x42);
+        const host = await machine(['C:\\src', 'C:\\src\\Game'],
+            { 'C:\\src\\Game\\game.exe': old });
+        const patched = tables('1.1', old.length, 2, true);
+        const blocks = [];
+        for (let at = 0; at < content.length; at += 0x8000)
+        {
+            const packed = content.subarray(at, at + 0x8000);
+            blocks.push({ packed, size: packed.length });
+        }
+        const cabinet = buildCabinet({ folders: [{ compression: 0, blocks }],
+            files: [{ name: 'exe', size: content.length, offset: 0, folder: 0 }] });
+        /** @type {boolean[]} */
+        const inRun = [];
+        /** @type {NonNullable<import('./engine.js').EngineHost['applyDelta']>} */
+        const applyDelta = (before, delta, output)=>{
+            assert.equal(before.length, old.length);
+            assert.ok(Buffer.from(delta).equals(content));
+            inRun.push(delta.buffer instanceof SharedArrayBuffer);
+            output.reserve(10);
+            output.bytes.fill(0x43, 0, 10);
+            return { code: 0, bytes: output.bytes.subarray(0, 10) };
+        };
+        const { code } = await run(host, patched, '', { applyDelta }, { PATCH_CAB: cabinet });
+        assert.equal(code, 0);
+        assert.deepEqual(inRun, [true]);
+        assert.deepEqual(await readFile(host.files, 'C:\\Program Files\\Game\\game.exe'),
+            new Uint8Array(10).fill(0x43));
+    });

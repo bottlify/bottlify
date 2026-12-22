@@ -130,6 +130,7 @@ export function createStore(state){
         + (settings.callReturn === true ? 'R' : '') + (sharedMemory ? 'M' : '')
         + (settings.linkedCalls !== false ? 'L' : '')
         + (settings.crossTailCalls === false ? 'X' : '')
+        + (settings.watchWrites?.length ? 'V' : '')
         + (settings.atomic === true ? 'A' : '')
         + `p${(settings.trapPort ?? 0).toString(16)}`;
     const namespace = { version: cacheVersion, features: found, variant,

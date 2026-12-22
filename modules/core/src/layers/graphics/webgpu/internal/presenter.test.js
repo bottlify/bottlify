@@ -15,12 +15,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBackend } from '../backend.js';
-import { createFakeDevice } from './fake-device.js';
+import { createFakeDevice } from './checked-device.js';
 import {
     GAMMA_ENTRIES, GAMMA_WGSL, createPresenter, expandRow, gammaTable, isIdentityRamp,
 } from './presenter.js';
 import { createScratches } from '../../../cache/scratch.js';
-import { testCache } from '../../../cache/testing.fixture.js';
+import { testCache, testScratch } from '../../../cache/testing.fixture.js';
 
 /**
  * Where a sending presenter writes its frames, as a process in a worker of
@@ -1014,6 +1014,45 @@ test('a process\'s windows over its GPU frame that has the screen are laid over 
     assert.deepEqual(shown(), Array(4).fill('33 33 33 33 33 33 33 33'),
         'lifted, the frame kept is the frame as drawn');
     assert.ok(presenter.diagnostics().veiled >= 2);
+    const laid = gpu.of('createTexture').filter(call=>/^(desktop|windows)/.test(
+        call.descriptor.label));
+    assert.equal(laid.length, 2);
+    assert.ok(laid.every(call=>call.texture.destroyed), 'and what was laid over it given back');
+});
+
+test('a guest surface is uploaded into its own process\'s texture, which goes with it', ()=>{
+    const gpu = createFakeDevice();
+    const presenter = createPresenter({ scratches: roomy.api.scratch, device: gpu.device,
+        queue: gpu.queue, presentTo: ()=>{} });
+    /** A process's machine, showing a picture `side` texels square. */
+    const machine = ()=>{
+        const backend = createBackend({ scratches: testScratch, device: gpu.device,
+            queue: gpu.queue, presentTo: frame=>presenter.show(frame), now: ()=>0 });
+        const view = presenter.attach({ backend: ()=>backend,
+            readMemory: (_address, length)=>new Uint8Array(length) });
+        return { backend, view, show: (/** @type {number} */ side)=>{
+            view.present({ buffer: 0x1000, width: side, height: side, pitch: side * 4,
+                bitCount: 32, palette: null });
+            presenter.flush();
+        } };
+    };
+    const live = ()=>gpu.of('createTexture').filter(call=>!call.texture.destroyed)
+        .map(call=>call.descriptor.size.width);
+    const parent = machine();
+    const child = machine();
+    parent.show(4);
+    child.show(8);
+    parent.show(4);
+    assert.deepEqual(live(), [4, 8], 'one each, not made again as they take turns');
+    parent.show(16);
+    assert.deepEqual(live(), [8, 16], 'another size gives the old one back');
+    parent.view.detach();
+    parent.backend.dispose();
+    assert.deepEqual(live(), [8]);
+    child.show(8);
+    assert.deepEqual(live(), [8], 'and the process left draws on');
+    const uploads = gpu.of('writeTexture');
+    assert.ok(!uploads.at(-1).destination.texture.destroyed);
 });
 
 test('gate: a surface converted in a room of the run\'s cache, in a dirty one and in bytes of '

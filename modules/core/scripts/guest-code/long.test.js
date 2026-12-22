@@ -45,8 +45,12 @@ async function modules(){
     return Promise.all([...LONG.keys()].map(async path=>{
         const at = (/** @type {string} */ suffix)=>pathToFileURL(join(SRC,
             path.replace(/\.js$/, suffix))).href;
-        const { COMPILED: long, REFUSED: refused } = await import(at('.x64.js'));
-        const { COMPILED: i386 } = await import(at('.x86.js'));
+        const { COMPILED: declared } = await import(at('.calls.js'));
+        const { COMPILED: wide, REFUSED: refused } = await import(at('.x64.js'));
+        const recordsAt = (/** @type {32 | 64} */ bits, /** @type {string[]} */ names)=>
+            Object.fromEntries(names.map(name=>[name, declared[name].at(bits)]));
+        const i386 = recordsAt(32, Object.keys(declared));
+        const long = recordsAt(64, Object.keys(wide));
         const shaped = SHAPED_INPUTS[path] ?? {};
         return { path, sources: await import(at('.js')), i386, long, refused, shaped };
     }));

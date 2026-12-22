@@ -20,6 +20,7 @@
  */
 
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { saveFile } from '../common/save-file.js';
 import { utf16z } from '../common/utf16.js';
 
 const CLSID_INTERNET_SHORTCUT = '{FBF23B40-E3F0-101B-8488-00AA003E56F8}';
@@ -30,6 +31,8 @@ export const IID_IPERSIST_FILE = '{0000010B-0000-0000-C000-000000000046}';
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
 const E_FAIL = 0x80004005 | 0;
+/** HRESULT_FROM_WIN32(ERROR_DISK_FULL). */
+const E_DISK_FULL = 0x80070070 | 0;
 const E_INVALIDARG = 0x80070057 | 0;
 const E_OUTOFMEMORY = 0x8007000e | 0;
 const STG_E_FILENOTFOUND = 0x80030002 | 0;
@@ -70,11 +73,10 @@ const IPERSIST_FILE_SLOTS = [
  * @property {(bytes: number) => number} allocate
  *           Task memory: a string GetURL and GetCurFile hand back is the
  *           caller's to free with CoTaskMemFree.
- * @property {{ stat: (path: string) => any,
- *     open: (path: string, mode: object) => any,
- *     read: (node: any, offset: number, length: number) => Uint8Array | Promise<Uint8Array>,
- *     write: (node: any, offset: number, bytes: Uint8Array) => unknown,
- *     close: (node: any) => void }} [files]
+ * @property {Omit<import('../common/save-file.js').SaveVolume, 'stat'> & {
+ *     stat: (path: string) => any,
+ *     read: (node: any, offset: number, length: number)
+ *         => Uint8Array | Promise<Uint8Array> }} [files]
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
@@ -267,18 +269,10 @@ export function createInternetShortcut(host){
             {
                 return E_PATH_NOT_FOUND;
             }
-            const node = files.open(path, { write: true, create: true, truncate: true });
-            if (!node)
+            const saved = saveFile(files, path, encodeAnsi(shortcutText(state.url ?? '')));
+            if (!saved)
             {
-                return E_FAIL;
-            }
-            try
-            {
-                files.write(node, 0, encodeAnsi(shortcutText(state.url ?? '')));
-            }
-            finally
-            {
-                files.close(node);
+                return saved === null ? E_FAIL : E_DISK_FULL;
             }
             if (given === null || (remember | 0) !== 0)
             {

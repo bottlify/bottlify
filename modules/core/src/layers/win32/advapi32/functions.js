@@ -41,7 +41,8 @@ import { wholeAddress } from '../common/pointers.js';
 import { utf16 } from '../common/utf16.js';
 import { foldName, readGuestText, streamDecoder, utf8 } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
-import { ERROR_DISK_FULL, readInOrder, writeAndClose } from '../kernel32/vfs.js';
+import { saveFile } from '../common/save-file.js';
+import { ERROR_DISK_FULL, readInOrder } from '../kernel32/vfs.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -69,6 +70,7 @@ const ERROR_BADDB = 1009;
 const HIVE_SCRATCH = new Uint8Array(64 * 1024);
 const STATUS_SUCCESS = 0;
 const STATUS_ACCESS_DENIED = 0xc0000022;
+const STATUS_DISK_FULL = 0xc000007f;
 const STATUS_CANNOT_DELETE = 0xc0000121;
 
 /** What a file RegSaveKey writes starts with: the tree follows as JSON. */
@@ -194,7 +196,7 @@ export { USER_NAME };
  * @property {import('../ole32/storage.js').StorageFiles} [files]
  *           The volume a hive is saved to and loaded from. Without it a
  *           save is refused and a load finds no file.
- * @property {(api: string, detail: string) => void} [divergence]
+ * @property {(api: string, detail: string, kind?: 'loss') => void} [divergence]
  * @property {import('./named-security.js').FileSecurity} security  The run's file-security
  *     store (named-security.js).
  * @property {() => any} [services]  A service's security by name (named-security.js).
@@ -466,7 +468,12 @@ export function createRegistryFunctions(host){
         if (file !== undefined)
         {
             appKeys.delete(key);
-            writeHive(held, file, true);
+            const error = writeHive(held, file, true);
+            if (error !== ERROR_SUCCESS)
+            {
+                host.divergence?.('RegCloseKey',
+                    `${file} does not hold what the key did: error ${error}`, 'loss');
+            }
             hive.forget(held);
         }
         // A key closed while a change is awaited on it signals the wait.
@@ -1678,24 +1685,15 @@ export function createRegistryFunctions(host){
         {
             return ERROR_ACCESS_DENIED;
         }
-        const exists = files.stat(path)?.exists;
-        if (!replace && exists)
+        if (!replace && files.stat(path)?.exists)
         {
             return ERROR_ALREADY_EXISTS;
         }
-        const node = files.open(path, { write: true, create: true, truncate: true });
-        if (!node)
+        const saved = saveFile(files, path, utf8.encode(
+            `${HIVE_MAGIC}${JSON.stringify(exportTree(key))}`));
+        if (!saved)
         {
-            return ERROR_ACCESS_DENIED;
-        }
-        if (!writeAndClose(files, node, utf8.encode(
-            `${HIVE_MAGIC}${JSON.stringify(exportTree(key))}`)))
-        {
-            if (!exists)
-            {
-                files.remove(path);
-            }
-            return ERROR_DISK_FULL;
+            return saved === null ? ERROR_ACCESS_DENIED : ERROR_DISK_FULL;
         }
         if (!saidFormat)
         {
@@ -1815,7 +1813,8 @@ export function createRegistryFunctions(host){
      * Unloads a hive RegLoadKey mounted, writing what it holds now back to
      * its file: as an NTSTATUS, which RegUnLoadKey turns into a Win32 error.
      * A key that is no loaded hive is refused, as a hive the system keeps
-     * is; one a handle is still open on cannot go.
+     * is; one a handle is still open on cannot go, nor one whose file could
+     * not be written, which holds what is lost otherwise.
      *
      * @param {number} handle @param {string} name
      * @returns {number}
@@ -1832,7 +1831,11 @@ export function createRegistryFunctions(host){
         {
             return STATUS_CANNOT_DELETE;
         }
-        writeHive(key, record.file, true);
+        const error = writeHive(key, record.file, true);
+        if (error !== ERROR_SUCCESS)
+        {
+            return error === ERROR_DISK_FULL ? STATUS_DISK_FULL : STATUS_ACCESS_DENIED;
+        }
         removeTree(root, name);
         loaded.delete(loadedName(handle, name));
         return STATUS_SUCCESS;
@@ -1845,7 +1848,8 @@ export function createRegistryFunctions(host){
             return ERROR_INVALID_PARAMETER;
         }
         const status = unload(handle, name);
-        return status === STATUS_SUCCESS ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
+        return status === STATUS_SUCCESS ? ERROR_SUCCESS
+            : status === STATUS_DISK_FULL ? ERROR_DISK_FULL : ERROR_ACCESS_DENIED;
     };
 
     /**

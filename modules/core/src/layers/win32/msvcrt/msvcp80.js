@@ -22,7 +22,7 @@
 
 import { compareGuestBytes } from '../../../system/port.js';
 import { guestEntry } from './guest-code.js';
-import { COMPILED } from './inguest-string.x86.js';
+import { COMPILED } from './inguest-string.calls.js';
 import * as inGuest from './inguest-string.js';
 import { STRING_BUFFER, STRING_INLINE, STRING_RESERVED, STRING_SIZE } from './inguest-string.js';
 import { wholeAddress } from '../common/pointers.js';

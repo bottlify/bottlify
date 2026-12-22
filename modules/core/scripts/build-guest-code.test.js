@@ -35,7 +35,8 @@ test('every @guestCode module\'s x86 is its source compiled now', async()=>{
 });
 
 test('parallel dist builds preserve every compiled byte and export in its own buffer', async()=>{
-    const modules = await compiled;
+    // The two widths' tables: the modules declaring them have no bytes.
+    const modules = (await compiled).filter(({ target })=>/\.x(64|86)\.js$/.test(target));
     const plugin = binaryGuestCode(modules);
     const imports = modules.map(({ target }, index)=>
         `export * as table${index} from './${relative(ROOT, target).replaceAll('\\', '/')}';`);

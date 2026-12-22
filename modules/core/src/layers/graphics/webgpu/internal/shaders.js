@@ -20,6 +20,9 @@
  */
 
 /**
+ * A module is held while something builds from it, and weakly after: alive, one costs
+ * the GPU process 340 KB to 1.1 MB, the pipeline built from it 64 to 250 KB, and it is
+ * made again in a tenth of a pipeline's time (Chromium 158, its software adapter).
  * @param {Object} options
  * @param {import('../contract.js').GpuDeviceLike} options.device
  * @param {number} [options.ringSize]
@@ -38,8 +41,16 @@ export function createShaderCache(options){
     /** Milliseconds from a module's creation until the compiler answered, summed. */
     let buildMs = 0;
     const now = options.now ?? (()=>performance.now());
-    /** @type {Map<string, Promise<any>>} each shader's module, by its code */
+    /** Each shader's module by its code: its build, then the module held weakly.
+     * @type {Map<string, Promise<any> | WeakRef<any>>} */
     const built = new Map();
+    const collected = new FinalizationRegistry((/** @type {string} */ code)=>{
+        const held = built.get(code);
+        if (held instanceof WeakRef && held.deref() === undefined)
+        {
+            built.delete(code);
+        }
+    });
 
     /** @param {any} message */
     const record = message=>{
@@ -71,17 +82,21 @@ export function createShaderCache(options){
             // shader objects take it: a draw state is a pipeline, and a
             // program may make one shader again.
             // By the code alone: the label names the first shader that had it.
-            let made = built.get(request.code);
-            if (!made)
-            {
-                made = compile(label, request.code);
-                built.set(request.code, made);
-            }
-            else
+            const { code } = request;
+            const held = built.get(code);
+            const found = held instanceof WeakRef ? held.deref() : held;
+            if (found !== undefined)
             {
                 reused++;
+                return Promise.resolve(found);
             }
-            return made;
+            const building = compile(label, code);
+            built.set(code, building);
+            building.then(module=>{
+                built.set(code, new WeakRef(module));
+                collected.register(module, code);
+            }, ()=>built.delete(code));
+            return building;
         },
 
         /** @returns {any[]} oldest distinct message first. */

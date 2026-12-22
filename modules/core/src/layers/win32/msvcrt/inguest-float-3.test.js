@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { COMPILED } from './inguest-float.x86.js';
+import { COMPILED } from './inguest-float.calls.js';
 import * as sources from './inguest-float.js';
 import { scanDecimal } from './convert.js';
 import { DATA, equivalence, random } from

@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createConstantTables, registerValues } from './constants.js';

@@ -136,20 +136,21 @@ export function patchMost(domain, partitioning, output){
  * @property {any} backend
  * @property {any} BufferUsage
  * @property {(detail: string) => void} lose
- * @property {(entries: any[], label: string) => any} layoutFor
  * @property {(object: any) => number} idOf
  * @property {(shader: any, variant?: string) => any} translationOf
  * @property {(stage: any, entries: any[], uavs?: readonly any[]) => object[]} bindingsFor
  * @property {(inputLayout: any, program: any, strides: number[]) =>
  *     ({ buffers: any[], slots: number[] } | string)} vertexLayouts
  * @property {(resource: any) => any} backingOf
- * @property {Map<string, Promise<any>>} pipelines
+ * @property {(key: string, code: string, entryPoint: string, groups: any[][], label: string,
+ *     unsupported?: string[]) => Promise<{ gpu: any, layouts: any[] }>} computeFor  a compute
+ *     pipeline over several groups, built once for its key
  * @property {() => any} placeholder  A storage buffer of zeros, for a buffer not bound.
  */
 
 /** @param {TessellationServices} services */
 export function createTessellation(services){
-    const { backend, BufferUsage, lose, layoutFor, idOf } = services;
+    const { backend, BufferUsage, lose, computeFor, idOf } = services;
     /** @type {WeakMap<object, any>} hull shader -> its linked program */
     const hulls = new WeakMap();
     /** @type {Record<string, any>} the buffers between the passes, by name */
@@ -286,39 +287,6 @@ export function createTessellation(services){
         }
         blocks.markRead();
         return { gpu: blocks.gpu, at: drawnIndirect * INDIRECT_BLOCK };
-    };
-
-    /**
-     * A compute pipeline over several groups, built once for its key; it
-     * refuses to build what the translator could not translate.
-     *
-     * @param {string} key @param {string} code @param {string} entryPoint
-     * @param {any[][]} groups @param {string} label @param {string[]} [unsupported]
-     * @returns {Promise<{ gpu: any, layouts: any[] }>}
-     */
-    const computeFor = (key, code, entryPoint, groups, label, unsupported = [])=>{
-        let promise = services.pipelines.get(key);
-        if (!promise)
-        {
-            promise = (async()=>{
-                if (unsupported.length > 0)
-                {
-                    throw Object.assign(new Error(`the ${label} program cannot be translated:`
-                        + ` ${unsupported.join('; ')}`), { untranslatable: true });
-                }
-                const module = await backend.createShaderModule({ code, label });
-                const layouts = groups.map((entries, index)=>layoutFor(entries,
-                    `${label}:${index}`));
-                const gpu = await backend.createComputePipelineAsync({
-                    label,
-                    layout: backend.createPipelineLayout({ label, bindGroupLayouts: layouts }),
-                    compute: { module, entryPoint },
-                });
-                return { gpu, layouts };
-            })();
-            services.pipelines.set(key, promise);
-        }
-        return promise;
     };
 
     /**

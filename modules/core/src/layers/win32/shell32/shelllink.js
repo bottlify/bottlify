@@ -45,6 +45,8 @@ const IID_ISHELL_LINK_DATA_LIST = '{45E2B4AE-B1C3-11D0-B92F-00A0C90312E1}';
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
 const E_FAIL = 0x80004005 | 0;
+/** HRESULT_FROM_WIN32(ERROR_DISK_FULL). */
+const E_DISK_FULL = 0x80070070 | 0;
 /** HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION) */
 const E_SHARING_VIOLATION = 0x80070020 | 0;
 const E_INVALIDARG = 0x80070057 | 0;
@@ -790,7 +792,11 @@ function createShellLink(host){
                 /** @param {string} at @param {Record<string, boolean>} mode */
                 open: (at, mode)=>files.open(at, { ...mode, shareRead: true }),
                 write: files.write.bind(files),
+                truncate: files.truncate.bind(files),
                 close: files.close.bind(files),
+                remove: files.remove.bind(files),
+                rename: files.rename.bind(files),
+                setAttributes: files.setAttributes?.bind(files),
             };
             if (!writeShellLink(sharing, path, fieldsOf(state)))
             {
@@ -799,7 +805,9 @@ function createShellLink(host){
                     return E_SHARING_VIOLATION;
                 }
                 const parent = path.slice(0, path.lastIndexOf('\\'));
-                return host.files.stat(parent)?.isDirectory ? E_FAIL : E_PATH_NOT_FOUND;
+                return !files.stat(parent)?.isDirectory ? E_PATH_NOT_FOUND
+                    // Opened, and not all of it written.
+                    : files.refusal?.() === null ? E_DISK_FULL : E_FAIL;
             }
             if (given === null || (remember | 0) !== 0)
             {

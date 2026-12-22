@@ -25,7 +25,7 @@ import { EINVAL, ERANGE } from './globals.js';
 import * as inGuest from './inguest.js';
 import { LOWER, UPPER } from './inguest.js';
 import { guestEntry } from './guest-code.js';
-import { COMPILED } from './inguest.x86.js';
+import { COMPILED } from './inguest.calls.js';
 import { wholeAddress } from '../common/pointers.js';
 import { argBytesOf, signed as signedSpec } from '../../../system/signature.js';
 

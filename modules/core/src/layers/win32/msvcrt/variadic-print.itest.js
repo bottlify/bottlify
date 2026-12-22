@@ -14,6 +14,7 @@
  * keeps; and at a hand-over, the frame the `v` form's handler is given.
  */
 
+import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';

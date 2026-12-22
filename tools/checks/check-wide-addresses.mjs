@@ -146,6 +146,8 @@ export async function layerAt(base){
     const { createMemoryModule } = await load('memory/module.js');
     const { createFilesystemModule } = await load('filesystem/module.js');
     const { win32Module } = await load('win32/module.js');
+    // A handler that places its routine reads the code of the process's width.
+    await import('../../modules/core/scripts/guest-code/loaded.mjs');
     const window = new Uint8Array(WINDOW);
     /** @param {number} at @param {number} length */
     const slice = (at, length)=>{

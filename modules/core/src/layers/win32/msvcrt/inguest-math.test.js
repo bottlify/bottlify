@@ -18,7 +18,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { COMPILED } from './inguest-math.x86.js';
+import { COMPILED } from './inguest-math.calls.js';
 import * as sources from './inguest-math.js';
 import { DATA, doubleWords, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { loadModel } from '../../../../scripts/guest-code/model.mjs';

@@ -5,8 +5,7 @@
  */
 
 import { guestFields, guestBytesEqual, verifyGuestRange } from '../../../system/port.js';
-import { createExpander } from '../lz32/expand.js';
-import { readInOrder } from '../kernel32/vfs.js';
+import { expandFile } from '../lz32/expand.js';
 import { windowsVersion } from '../kernel32/versions.js';
 import { DIRECTX_VERSION } from '../advapi32/registry.js';
 import { ANSI_PAGE, writeSingleByte } from '../kernel32/locale.js';
@@ -59,6 +58,7 @@ const FIXED_FILE_INFO_SIZE = 52;
 
 /** VerInstallFile return flags; zero is success. */
 const VIF_SRCOLD = 0x00000004;
+const VIF_OUTOFSPACE = 0x00000100;
 const VIF_CANNOTCREATE = 0x00000800;
 const VIF_CANNOTREADSRC = 0x00010000;
 /** And what it is asked with. */
@@ -816,18 +816,18 @@ export function createVersionFunctions(host){
                     }
                     // Expanded as it is read and written as it expands, as
                     // LZCopy does: no copy of the file whole anywhere.
-                    let written = 0;
-                    const expander = createExpander(piece=>{
-                        files.write(output, written, piece);
-                        written += piece.length;
-                    });
                     const done = ()=>{
                         files.close(input);
                         files.close(output);
                     };
-                    const installed = ()=>{
-                        expander.end();
+                    /** @param {number | null} written */
+                    const installed = written=>{
                         done();
+                        if (written === null)
+                        {
+                            files.remove(destination);
+                            return VIF_OUTOFSPACE;
+                        }
                         // The temp-file out-parameters name no temp file, because
                         // none was left: an empty string and a length of zero, which
                         // is what a caller reads when the install completed on its own.
@@ -844,18 +844,16 @@ export function createVersionFunctions(host){
                     let read;
                     try
                     {
-                        read = readInOrder(files, input, 0, stat.size,
-                            bytes=>expander.push(bytes));
+                        read = expandFile(files, input, stat.size, output);
                     }
                     catch (e){
                         done();
                         throw e;
                     }
-                    return typeof read === 'number' ? installed()
-                        : read.then(installed, e=>{
-                            done();
-                            throw e;
-                        });
+                    return read instanceof Promise ? read.then(installed, e=>{
+                        done();
+                        throw e;
+                    }) : installed(read);
                 };
                 if (!files.stat(destination)?.exists
                     || ((flags >>> 0) & VIFF_FORCEINSTALL) !== 0)

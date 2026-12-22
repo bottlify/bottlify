@@ -11,10 +11,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     _strtoi64: {
-        convention: 'cdecl',
-        params: ['ptr', 'ptr', 'i32'],
-        returns: 'i64',
-        uses: ['u8', 'host', 'int64', 'setPtr'],
         host: 600,
         leaf: false,
         tables: { HIGH_BELOW_CARRY: 604, DIGITS_64: 752 },
@@ -106,10 +102,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _strtoui64: {
-        convention: 'cdecl',
-        params: ['ptr', 'ptr', 'i32'],
-        returns: 'i64',
-        uses: ['u8', 'host', 'int64', 'setPtr'],
         host: 556,
         leaf: false,
         tables: { HIGH_BELOW_CARRY: 560, DIGITS_64: 708 },
@@ -198,10 +190,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _atoi64: {
-        convention: 'cdecl',
-        params: ['ptr'],
-        returns: 'i64',
-        uses: ['u8', 'host', 'int64'],
         host: 360,
         leaf: false,
         code: Uint8Array.of(
@@ -239,10 +227,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     text64: {
-        convention: 'cdecl',
-        params: ['u32', 'u32', 'ptr', 'i32', 'i32', 'i32'],
-        returns: 'ptr',
-        uses: ['setU8', 'setU16'],
         leaf: false,
         tables: { TENS_LOW: 728, TENS_HIGH: 808 },
         code: Uint8Array.of(
@@ -323,10 +307,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _i64toa: {
-        convention: 'cdecl',
-        params: ['i64', 'ptr', 'i32'],
-        returns: 'ptr',
-        uses: ['setU8', 'setU16', 'host', 'low64', 'high64'],
         host: 164,
         leaf: false,
         code: Uint8Array.of(
@@ -421,10 +401,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _ui64toa: {
-        convention: 'cdecl',
-        params: ['i64', 'ptr', 'i32'],
-        returns: 'ptr',
-        uses: ['setU8', 'setU16', 'host', 'low64', 'high64'],
         host: 161,
         leaf: false,
         code: Uint8Array.of(
@@ -519,10 +495,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _i64tow: {
-        convention: 'cdecl',
-        params: ['i64', 'ptr', 'i32'],
-        returns: 'ptr',
-        uses: ['setU8', 'setU16', 'host', 'low64', 'high64'],
         host: 167,
         leaf: false,
         code: Uint8Array.of(
@@ -618,10 +590,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _ui64tow: {
-        convention: 'cdecl',
-        params: ['i64', 'ptr', 'i32'],
-        returns: 'ptr',
-        uses: ['setU8', 'setU16', 'host', 'low64', 'high64'],
         host: 164,
         leaf: false,
         code: Uint8Array.of(

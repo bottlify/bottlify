@@ -978,6 +978,21 @@ test('a distant access on one branch leaves the parent window open for its sibli
     }
 });
 
+test('reads at addresses the code fixes take the function\'s delta, not a window', ()=>{
+    /** The windows checked in one block's code. @param {number[]} bytes */
+    const windows = bytes=>[...planRegion(regionOf([...bytes, 0xf4]).blocks,
+        { masked: true, frames: true }).blocks[0].values()].flatMap(one=>one.checks ?? []).length;
+    /** mov eax, [address] @param {number} address */
+    const read = address=>[0xa1, ...new Uint8Array(Uint32Array.of(address).buffer)];
+    /** mov [address], eax @param {number} address */
+    const write = address=>[0xa3, ...new Uint8Array(Uint32Array.of(address).buffer)];
+    assert.equal(windows([...read(0x402000), ...read(0x402004)]), 0);
+    assert.equal(windows([0x8b, 0x03, 0x8b, 0x43, 0x04]), 1, 'reads off ebx share a lookup');
+    assert.equal(windows([...read(0x402000), ...write(0x402004)]), 1, 'a store tests its page');
+    assert.equal(windows([...read(0x40fff8), ...read(0x40fffe)]), 1,
+        'a read across its frame\'s end has no delta of the function\'s');
+});
+
 test('a seam follows the accesses of its window in instruction order', ()=>{
     const plan = planRegion(regionOf([
         0x8b, 0x03,                         // mov eax, [ebx]

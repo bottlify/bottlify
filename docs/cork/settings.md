@@ -82,6 +82,7 @@ the reference arm of a differential gate.
 | `traceStore` | `false` | Translation store keys put, missed and hit, as `entry:hash:top`. |
 | `checkTransfers` | `false` | Check direct transfers against the entry hash, live regions and code pages. `transferChecks` reports counts and the first eight mismatches per executor. |
 | `checkStale` | `false` | Regions still published whose bytes no longer form as they did (`staleRegions`). |
+| `watchWrites` | none | Array of guest `{address, length}` ranges. `writeWatch.ranges` gives the count and first and last 64 stores per range with the writer and bytes before and after. Watched stores step through the interpreter. |
 | `countTransfers` | `false` | Transfers between regions through the hash; `transfers` in the diagnostics only with it. |
 <!-- /settings -->
 

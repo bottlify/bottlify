@@ -11,13 +11,13 @@
  * A handle here is a small integer of this library's own, never a kernel
  * handle: the documented calls take and return `INT`, a program passes them
  * only back to this library, and LZClose is what releases them. A handle
- * keeps a name; its file is read when it is copied, into the program's heap
- * as Windows' LZ state is, and let go once written.
+ * keeps a name; its file is read when it is copied, expanded and written as it
+ * is read, as Windows' LZ state holds one buffer of it.
  */
 
-import { HEADER_SIZE, expand, expandedName, readHeader } from './expand.js';
+import { HEADER_SIZE, expandFile, expandedName, readHeader } from './expand.js';
 import { encodeAnsi } from '../kernel32/locale.js';
-import { NO_ROOM, fileRange, withFile, writeAndClose } from '../kernel32/vfs.js';
+import { NO_ROOM, readNamed, withFile } from '../kernel32/vfs.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -37,7 +37,7 @@ const LZERROR_BADINHANDLE = -1;
 const LZERROR_BADOUTHANDLE = -2;
 const LZERROR_READ = -3;
 const LZERROR_WRITE = -4;
-/** No room in the heap for the file or its expansion. */
+/** No room in the heap. */
 const LZERROR_GLOBALLOC = -5;
 
 /** OFSTRUCT: the size byte, and where the path goes. */
@@ -50,7 +50,7 @@ const OFSTRUCT_PATH_LENGTH = 128;
  * @property {import('../common/guest.js').Guest} guest
  * @property {any} files  The volume, as `vfs.js` speaks it.
  * @property {import('../kernel32/vfs.js').ProgramMemory['heap']} heap  Where a
- *     source and its expansion are put while copied.
+ *     header the volume holds in pieces is joined.
  */
 
 /**
@@ -81,51 +81,39 @@ export function createLzFunctions(host){
         return node !== null;
     };
 
+    /** Opened to be written whole, or null. @param {string} path */
+    const create = path=>files.open(path,
+        { read: true, write: true, create: true, truncate: true });
+
     /**
      * The source's bytes expanded into `to`: the count written, or an error.
      *
      * @param {string} path @param {string} to
      * @returns {number | Promise<number>}
      */
-    const copy = (path, to)=>{
-        /** @param {Uint8Array} bytes */
-        const written = bytes=>{
-            const header = readHeader(bytes);
-            if (!header)
-            {
-                return store(to, bytes) ? bytes.length : LZERROR_WRITE;
-            }
-            const out = fileRange(host, header.length);
-            if (!out)
-            {
-                return LZERROR_GLOBALLOC;
-            }
-            try
-            {
-                const expanded = expand(bytes, out.bytes);
-                return store(to, expanded) ? expanded.length : LZERROR_WRITE;
-            }
-            finally
-            {
-                out.dispose();
-            }
-        };
-        /** @param {number | null | typeof NO_ROOM} count */
-        const answer = count=>(count === null ? LZERROR_READ
-            : count === NO_ROOM ? LZERROR_GLOBALLOC : count) >>> 0;
-        const count = withFile(files, host, path, written);
-        return count instanceof Promise ? count.then(answer) : answer(count);
-    };
-
-    /** @param {string} path @param {Uint8Array} bytes */
-    const store = (path, bytes)=>{
-        const node = files.open(path, { read: true, write: true, create: true, truncate: true });
-        if (!node)
+    const copy = (path, to)=>readNamed(files, path, (input, size)=>{
+        const output = create(to);
+        if (!output)
         {
-            return false;
+            return LZERROR_WRITE >>> 0;
         }
-        return writeAndClose(files, node, bytes);
-    };
+        /** @param {number | null} count */
+        const answer = count=>(count ?? LZERROR_WRITE) >>> 0;
+        let count;
+        try
+        {
+            count = expandFile(files, input, size, output);
+        }
+        finally
+        {
+            if (!(count instanceof Promise))
+            {
+                files.close(output);
+            }
+        }
+        return count instanceof Promise ? count.then(answer).finally(()=>files.close(output))
+            : answer(count);
+    }) ?? LZERROR_READ >>> 0;
 
     /** @param {number} address @param {string} path */
     const writeOfStruct = (address, path)=>{
@@ -147,10 +135,12 @@ export function createLzFunctions(host){
         }
         if ((mode & OF_CREATE) !== 0)
         {
-            if (!store(asked, new Uint8Array(0)))
+            const node = create(asked);
+            if (!node)
             {
                 return LZERROR_BADOUTHANDLE;
             }
+            files.close(node);
             const handle = next++;
             open.set(handle, { path: asked, source: false, writable: true });
             writeOfStruct(reopen >>> 0, asked);
@@ -182,7 +172,7 @@ export function createLzFunctions(host){
 
     return {
         /**
-         * Opened for reading, the file is read whole and expanded when it
+         * Opened for reading, the file is expanded when it is copied if it
          * carries the compressed signature. A name that is not there is tried
          * with its last character replaced by an underscore, which is how a
          * program asking for `SETUP.DLL` finds the `SETUP.DL_` it shipped.

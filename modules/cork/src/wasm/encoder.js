@@ -198,6 +198,8 @@ const valueOf = kind=>(kind.startsWith('i64') ? ValType.i64 : kind.startsWith('f
 /** A float constant's little-endian bytes, written here and copied out. */
 const FLOAT_BYTES = new Uint8Array(8);
 const FLOAT_VIEW = new DataView(FLOAT_BYTES.buffer);
+/** A push taken off a body's end (`Body.lift`): an opcode and an operand, six bytes at most. */
+const LIFTED = new Uint8Array(6);
 /** v128 memory access, as SIMD opcodes: `v128.load` and `v128.store`. */
 const SIMD_LOAD = 0;
 const SIMD_STORE = 11;
@@ -344,6 +346,9 @@ export class Body {
         this.constantEnd = -1;
         /** @type {number | bigint | undefined} */
         this.constantKey = undefined;
+        /** Where the last push of a local or a constant starts and ends (`lift`). */
+        this.pushAt = -1;
+        this.pushEnd = -1;
         this.depth = 0;
         // A pair of bits per local, read or written and written.
         this.allocate = allocate;
@@ -411,7 +416,7 @@ export class Body {
 
     /** A position may mark a fixup, so a tee cannot fuse across it. */
     get length(){
-        this.setEnd = -1;
+        this.setEnd = this.pushEnd = -1;
         return this.size;
     }
 
@@ -501,6 +506,7 @@ export class Body {
         this.size = 0;
         this.setEnd = -1;
         this.constantEnd = -1;
+        this.pushEnd = -1;
         this.hints = [];
         this.ranged = false;
         this.range = -1;
@@ -666,7 +672,7 @@ export class Body {
         }
         source.spanStart = end;
         this.size = end + shift;
-        this.setEnd = this.constantEnd = -1;
+        this.setEnd = this.constantEnd = this.pushEnd = -1;
         this.ranged ||= source.ranged;
         return this;
     }
@@ -742,7 +748,9 @@ export class Body {
      */
     framed(above, twice, displacement){
         const frames = /** @type {NonNullable<Body['frames']>} */ (this.frames);
-        const top = above === undefined ? -1 : frames.scratch(above);
+        // A looked up frame writes locals the value may be read from: it is parked there.
+        const lifted = above === undefined || twice || frames.armed < 0 ? 0 : this.lift();
+        const top = above === undefined || lifted > 0 ? -1 : frames.scratch(above);
         const under = twice && above !== undefined ? frames.scratch(above, 1) : -1;
         if (top >= 0)
         {
@@ -777,7 +785,7 @@ export class Body {
         {
             this.localGet(top);
         }
-        return this;
+        return this.lower(lifted);
     }
 
     /**
@@ -978,7 +986,41 @@ export class Body {
             this.setEnd = -1;
             return this;
         }
-        return this.byte(0x20).u32(index);
+        this.pushAt = this.size;
+        this.byte(0x20).u32(index);
+        this.pushEnd = this.size;
+        return this;
+    }
+
+    /**
+     * Takes the last instruction off the body where it pushed a local or a constant and
+     * nothing else, answering its bytes' count (0 where it did not): code for what lies
+     * under it goes in, then `lower` puts it back. Parked in a scratch local meanwhile it
+     * was four bytes more at every store.
+     */
+    lift(){
+        if (this.pushEnd !== this.size)
+        {
+            return 0;
+        }
+        const count = this.size - this.pushAt;
+        for (let i = 0; i < count; i++)
+        {
+            LIFTED[i] = this.buffer[this.pushAt + i];
+        }
+        this.size = this.pushAt;
+        this.setEnd = this.constantEnd = this.pushEnd = -1;
+        return count;
+    }
+
+    /** The push `lift` took off, back on top. @param {number} count */
+    lower(count){
+        this.reserve(count);
+        for (let i = 0; i < count; i++)
+        {
+            this.buffer[this.size++] = LIFTED[i];
+        }
+        return this;
     }
 
     /** @param {number} index */
@@ -1167,7 +1209,9 @@ export class Body {
         {
             if (!this.teesConstant(value | 0))
             {
+                this.pushAt = this.size;
                 this.byte(0x41).s32(value);
+                this.pushEnd = this.size;
             }
             this.constantEnd = this.size;
             return this;
@@ -1204,7 +1248,9 @@ export class Body {
         {
             if (!this.teesConstant(value))
             {
+                this.pushAt = this.size;
                 this.byte(0x42).s32(Number(value));
+                this.pushEnd = this.size;
             }
             this.constantEnd = this.size;
             return this;

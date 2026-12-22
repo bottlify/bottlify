@@ -72,6 +72,28 @@ test('width edges of shifts run in the shared emitter\'s regions as interpreted'
     assert.ok(stats.translated >= cases.length, JSON.stringify(stats));
 }));
 
+test('a block entered inside its region tests a window its register has moved 4 GiB from',
+    ifRoom(()=>{
+        /** Three adds of 2 ** 32 to rbx, or subs of it. @param {string} op */
+        const move = op=>`48${op}ffffff7f48${op}ffffff7f4883${op.slice(2)}02`;
+        const raise = move('81c3');
+        const first = `8903${raise}85c07400`; // mov [rbx], eax; ...; test eax, eax; jz second
+        // second: rbx back; mov [rbx], eax; mov [rbx+8], eax; dec r15d; jz past the jump
+        const second = `${move('81eb')}890389430841ffcf74${(raise.length / 2 + 3).toString(16)}`;
+        const [one] = CORPUS.cases;
+        const regs = [...one.regs];
+        regs[3] = CORPUS.dataAt.toString(16);
+        regs[10] = (CORPUS.codeAt + first.length / 2).toString(16);
+        regs[15] = '8';
+        // Each turn but the first comes to `second` by jmp r10, rbx 4 GiB past the window.
+        const { failures, stats } = compare([{ ...one, text: 'moved 4 GiB', regs,
+            code: `${first}${second}${raise}41ffe2` }], { budget: 100000,
+            makeRunner: (memory, layout)=>createSharedRunner64({ memory, layout, inside: true }) });
+        assert.deepEqual(failures, []);
+        assert.equal(stats.regions, 1, 'the second block is entered in the first\'s region');
+        assert.equal(stats.interpreted, 0, 'its window is clean, and the region runs on');
+    }));
+
 test('width edges of rotations run in the shared emitter\'s regions as interpreted', ifRoom(()=>{
     const cases = edges([
         'd3c0', 'd3c8', 'd3d0', 'd3d8', 'c1c000', 'c1d000', 'c1d801', // rol/ror/rcl/rcr eax

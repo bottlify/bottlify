@@ -576,6 +576,30 @@ test('a guest access goes through the frame table by its address and its displac
 // The process's range's addresses are offsets from its place, which the instance is given as
 // the module's first global (`RANGE_GLOBAL`): an offset and a constant, in a body another was
 // inserted into; one module, compiled once, for every place.
+test('a store\'s value pushed alone goes over its frame\'s delta with no local between', ()=>{
+    const DELTA = 5;
+    const frames = { at: 0, base: 0, address: ()=>6, scratch: ()=>7, armed: DELTA };
+    /** @param {(b: Body) => void} value */
+    const stored = value=>{
+        const b = new Body();
+        b.frames = frames;
+        b.localGet(0);
+        value(b);
+        return [...b.store('i32', { guest: true }).bytes];
+    };
+    const delta = [0x20, DELTA, 0x6a];
+    const store = [0x36, 2, 0];
+    assert.deepEqual(stored(b=>b.localGet(300)),
+        [0x20, 0, ...delta, 0x20, 0xac, 0x02, ...store]);
+    assert.deepEqual(stored(b=>b.i32const(-65536)),
+        [0x20, 0, ...delta, 0x41, 0x80, 0x80, 0x7c, ...store]);
+    const parked = [0x21, 7, ...delta, 0x20, 7, ...store];
+    assert.deepEqual(stored(b=>b.localGet(1).localGet(2).op(0x6a)),
+        [0x20, 0, 0x20, 1, 0x20, 2, 0x6a, ...parked], 'a sum is parked');
+    assert.deepEqual(stored(b=>b.op(0x6a).localSet(1).localGet(1)),
+        [0x20, 0, 0x6a, 0x22, 1, ...parked], 'a tee\'s value is not a push alone');
+});
+
 test('placed addresses read where the range lies from the first global, one module for every '
     + 'place', ()=>{
     const memory = new WebAssembly.Memory({ initial: 2 });

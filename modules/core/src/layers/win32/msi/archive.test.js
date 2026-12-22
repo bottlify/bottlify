@@ -150,7 +150,7 @@ test('a stream is a file beside the archive, named for the archive and the row',
     const result = await exportTable(db, 'Binary');
     assert.equal(result.text, archive);
     assert.deepEqual(result.streams, [{ path: 'Binary\\filename1.ibd',
-        bytes: ascii('just some words') }]);
+        stream: 'Binary.filename1' }]);
     assert.equal(await importTable(createEmptyDatabase(), archive, ()=>null),
         ERROR_FUNCTION_FAILED, 'a stream file that is not there');
 });
@@ -202,7 +202,8 @@ test('imported tables are saved and read back as they were written out', async()
         assert.equal(await exported(reopened, name), await exported(db, name), name);
     }
     assert.deepEqual((await exportTable(reopened, 'Binary')).streams,
-        [{ path: 'Binary\\icon.ibd', bytes: ascii('pixels') }]);
+        [{ path: 'Binary\\icon.ibd', stream: 'Binary.icon' }]);
+    assert.deepEqual(await reopened.readStream('Binary.icon'), ascii('pixels'));
 });
 
 /**
