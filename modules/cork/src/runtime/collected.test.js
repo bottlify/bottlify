@@ -61,3 +61,26 @@ test('a runtime dropped once a module of its is dead leaves the thread\'s finali
         collect();
         assert.ok(await finalizersRun());
     });
+
+test('a runtime dropped is collected with its memory: the thread\'s registry holds none',
+    async()=>{
+        /** @type {WeakRef<object>[]} */
+        const dropped = [];
+        for (let made = 0; made < 4; made++)
+        {
+            await (async()=>{
+                const m = machine({ dispatch: false });
+                m.write(0x2000, piece(3, 50, 3).code);
+                m.runtime.noteHot(0x2000, 0, 2);
+                await translateUntil(m, ()=>m.runtime.entryOf(0x2000) >= 0);
+                await m.runtime.flush();
+                dropped.push(new WeakRef(m.memory), new WeakRef(m.runtime));
+            })();
+        }
+        for (let look = 0; look < 20 && dropped.some(ref=>ref.deref()); look++)
+        {
+            await turn();
+            collect();
+        }
+        assert.equal(dropped.filter(ref=>ref.deref()).length, 0);
+    });
