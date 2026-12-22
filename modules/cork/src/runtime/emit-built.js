@@ -364,6 +364,27 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
 
 /** @typedef {NonNullable<Parameters<typeof emitBatch>[0][number]>} EmitJob */
 
+/** Whether two lists hold the same numbers in the same order, or neither is given.
+ * @param {number[] | undefined} one @param {number[] | undefined} other */
+function sameNumbers(one, other){
+    if (one === other)
+    {
+        return true;
+    }
+    if (one === undefined || other === undefined || one.length !== other.length)
+    {
+        return false;
+    }
+    for (let k = 0; k < one.length; k++)
+    {
+        if (one[k] !== other[k])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 /** @type {any[]} */
 const NOTHING = [];
 
@@ -485,16 +506,15 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
                     : shape === null ? 'shape unknown'
                         : missedWhy(before?.[index], here, cache.missed)}`;
                 const { functions: made, types, globals, imports } = m;
-                const had = [made.length, types.length, globals.length, imports.length];
+                const madeBefore = made.length, typesBefore = types.length;
+                const globalsBefore = globals.length, importsBefore = imports.length;
                 // The emitter adds the function only once the region is written,
                 // so a region it fails on leaves the module as it was.
                 const formed = /** @type {import('../region.js').Region} */ (region);
                 const translation = emitRegion(context, formed,
-                    { entryTop, checked: checked === true, copies: copies === true,
-                        ...(precision === undefined ? {} : { precision }),
-                        ...(floats === true ? { floats } : {}),
-                        ...(frameFallback ? { frameFallback } : {}),
-                        ...(ownWindows === true ? { ownWindows } : {}) });
+                    { entryTop, checked: checked === true, copies: copies === true, precision,
+                        floats: floats === true, frameFallback: frameFallback || 0,
+                        ownWindows: ownWindows === true });
                 functionIndex = translation.functionIndex;
                 copiesIndex = translation.copiesIndex;
                 const { privateLabels } = translation;
@@ -514,13 +534,13 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
                 // when it has them, and nothing else to the module: what they name
                 // of it is then what `prepareModule` hands out alike in every
                 // module, and each other.
-                const first = m.importedFunctions + had[0];
+                const first = m.importedFunctions + madeBefore;
                 const keeping = cache === undefined ? 'no run cache'
                     : shape === null ? 'shape unknown'
-                        : made.length === had[0] + (copiesIndex >= 0 ? 2 : 1)
+                        : made.length === madeBefore + (copiesIndex >= 0 ? 2 : 1)
                             && functionIndex >= first
-                            && types.length === had[1] && globals.length === had[2]
-                            && imports.length === had[3]
+                            && types.length === typesBefore && globals.length === globalsBefore
+                            && imports.length === importsBefore
                             ? keptOf(m, first, functionIndex, built)
                             : 'adds more to the module';
                 if (typeof keeping === 'string')
@@ -764,35 +784,44 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
     // looked at for one is the same callee for the other only where both may form on it.
     /** @type {Map<string, ReturnType<typeof formShared>>} */
     const sharedBy = new Map();
+    /** The job's own pages it may form on, else the batch's; and what the last job shared. */
+    /** @type {number[] | undefined} */
+    let own;
+    /** @type {ReturnType<typeof formShared> | undefined} */
+    let lastShared;
+    /** @type {Parameters<typeof formRegion>[2]} */
+    const forming = { ...form, workspace,
+        // The pages the region was formed over are the translatable ones: a page
+        // it was refused at is not among them.
+        translatable(address){
+            const page = address >>> 12;
+            return own === undefined ? batchFormable.has(page) : own.includes(page);
+        } };
     /** @param {number} index */
     const formAt = index=>{
         lastPage = -1;
         const job = jobs[index];
-        const formablePages = job.formable === undefined ? batchFormable : new Set(job.formable);
         // A shared leaf must describe the very same reads. A new snapshot
         // for each job can see another thread's writes between jobs.
-        let shared;
         if (seen)
         {
             seen.clear();
             lastRun = NaN;
         }
-        else
+        else if (lastShared === undefined || !sameNumbers(own, job.formable))
         {
             const key = job.formable === undefined ? '*' : [...job.formable].sort((a, b)=>a - b)
                 .join();
-            shared = sharedBy.get(key);
-            if (shared === undefined)
-            {
-                shared = formShared();
-                sharedBy.set(key, shared);
-            }
+            lastShared = sharedBy.get(key) ?? formShared();
+            sharedBy.set(key, lastShared);
         }
-        // The pages the region was formed over are the translatable ones: a page
-        // it was refused at is not among them.
-        const translatable = (/** @type {number} */ address)=>formablePages.has(address >>> 12);
-        return formRegion(seen ? stable : read, job.entry, { ...form, translatable,
-            shared, workspace, ...formedWith(job) });
+        own = job.formable;
+        const { callTargets, stops, baseOf } = formedWith(job);
+        forming.shared = lastShared;
+        forming.callTargets = callTargets;
+        forming.stops = stops;
+        forming.baseOf = baseOf;
+        return formRegion(seen ? stable : read, job.entry, forming);
     };
     try
     {

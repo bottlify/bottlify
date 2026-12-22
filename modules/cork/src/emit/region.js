@@ -1601,6 +1601,9 @@ const AT = 0, DEPTH = 1, CODE = 2, EMPTY_RECORD = 3, POINT = 4, LINK = 5, EXIT_W
 const DYNAMIC = -1;
 const SOURCE = 0, SNAPSHOT = 1, STORES = 2, POINT_WORDS = 3;
 const RETURN_STORE = -1, FULL_STORE = -2;
+/** The columns of a tail's row (`exitTails`): the ways out alike, chained through `LINK`. */
+const TAIL_CODE = 0, TAIL_EMPTIED = 1, TAIL_ENTRY = 2, TAIL_HEAD = 3, TAIL_WAYS = 4;
+const TAIL_WORDS = 5;
 
 /** The columns of a fixup's row (`Fixups`): where in the body, its kind, how (the bits
  * below), its point in `points` or -1, the block whose window a stack check asks or -1, and
@@ -2251,6 +2254,8 @@ export class RegionEmitter {
         this.storedLocals = NO_WORDS;
         /** @type {Int32Array} */
         this.kindMasks = NO_WORDS;
+        /** The codes several ways out share (`exitTails`). @type {Int32Array} */
+        this.tails = NO_WORDS;
     }
 
     /** Its maps and sets nothing was put in go to the next emitter; what is left in the
@@ -3298,7 +3303,7 @@ export class RegionEmitter {
         const kinds = this.pathStores ? this.planPaths(onEntry) : 0;
         const tails = this.exitTails();
         /** The blocks between `$out` and the kinds', the tails' and the one past them. */
-        const tailBlocks = tails.length > 0 ? tails.length + 1 : 0;
+        const tailBlocks = tails > 0 ? tails + 1 : 0;
         const entryWindows = this.planFixupLocals();
         const b = this.b = this.context.m.layout(main);
         b.space = this.space;
@@ -3537,24 +3542,25 @@ export class RegionEmitter {
 
     /** `$out` past the tails; each tail's code, then on to its kind's stores (the first's:
      * past the tails' blocks); each kind's stores after its block's end.
-     * @param {ReturnType<RegionEmitter['exitTails']>} tails @param {number} kinds */
+     * @param {number} tails @param {number} kinds */
     fillKinds(tails, kinds){
         const { b, storedLocals, kindMasks } = this;
-        if (tails.length > 0)
+        if (tails > 0)
         {
-            b.br(tails.length);
+            b.br(tails);
         }
-        for (let k = 0; k < tails.length; k++)
+        for (let k = 0; k < tails; k++)
         {
-            const { code, emptied, entry } = tails[k];
+            const at = k * TAIL_WORDS;
+            const entry = this.tails[at + TAIL_ENTRY];
             b.byte(0x0b);
-            this.exitCode(code, emptied);
-            if (k < tails.length - 1 || entry > 0)
+            this.exitCode(this.tails[at + TAIL_CODE], this.tails[at + TAIL_EMPTIED] !== 0);
+            if (k < tails - 1 || entry > 0)
             {
-                b.br(tails.length - 1 - k + entry);
+                b.br(tails - 1 - k + entry);
             }
         }
-        if (tails.length > 0)
+        if (tails > 0)
         {
             b.byte(0x0b);
         }
@@ -4781,15 +4787,16 @@ export class RegionEmitter {
     /** Group equal constant exits in encounter order. The most frequent tails
      * get the shallowest branches. Sharing on returns to a call costs lua-x64
      * an eighth of its speed (cork-bench, 3 runs of 5 rounds).
+     * @returns {number}  how many `tails` are shared
      */
     exitTails(){
-        /** @type {{ code: number, emptied: boolean, entry: number, head: number, ways: number }[]} */
-        const groups = [];
         if (this.returnsToCall)
         {
-            return groups;
+            return 0;
         }
         const { exits } = this;
+        let groups = i32Table(16 * TAIL_WORDS);
+        let count = 0;
         for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
             const code = exits[row + CODE];
@@ -4797,45 +4804,65 @@ export class RegionEmitter {
             {
                 continue;
             }
-            const emptied = exits[row + EMPTY_RECORD] !== 0;
+            const emptied = exits[row + EMPTY_RECORD];
             const entry = this.exitEntry(row);
-            let k = 0;
-            while (k < groups.length && (groups[k].code !== code
-                || groups[k].emptied !== emptied || groups[k].entry !== entry))
+            let at = 0;
+            while (at < count * TAIL_WORDS && (groups[at + TAIL_CODE] !== code
+                || groups[at + TAIL_EMPTIED] !== emptied || groups[at + TAIL_ENTRY] !== entry))
             {
-                k++;
+                at += TAIL_WORDS;
             }
-            if (k === groups.length)
+            if (at === count * TAIL_WORDS)
             {
-                groups.push({ code, emptied, entry, head: -1, ways: 0 });
+                if (at === groups.length)
+                {
+                    const more = i32Table(2 * at);
+                    more.set(groups);
+                    groups = more;
+                }
+                count++;
+                groups[at + TAIL_CODE] = code;
+                groups[at + TAIL_EMPTIED] = emptied;
+                groups[at + TAIL_ENTRY] = entry;
+                groups[at + TAIL_HEAD] = -1;
             }
-            const group = groups[k];
-            exits[row + LINK] = group.head;
-            group.head = row;
-            group.ways++;
+            exits[row + LINK] = groups[at + TAIL_HEAD];
+            groups[at + TAIL_HEAD] = row;
+            groups[at + TAIL_WAYS]++;
         }
-        groups.sort((x, y)=>y.ways - x.ways);
+        const tails = i32Table(count * TAIL_WORDS);
         const recordBytes = this.recordFields.length * 2 + 1;
         let kept = 0;
-        for (let k = 0; k < groups.length; k++)
+        // The most ways first, equal ones as met: the most left is taken each time.
+        for (let k = 0; k < count; k++)
         {
-            const group = groups[k];
-            const own = (group.code < 64 ? 2 : 3) + 2 + (group.emptied ? recordBytes : 0);
-            const share = (group.ways - 1) * own - 6 >= 10;
+            let at = 0;
+            for (let other = TAIL_WORDS; other < count * TAIL_WORDS; other += TAIL_WORDS)
+            {
+                at = groups[other + TAIL_WAYS] > groups[at + TAIL_WAYS] ? other : at;
+            }
+            const ways = groups[at + TAIL_WAYS];
+            const own = (groups[at + TAIL_CODE] < 64 ? 2 : 3) + 2
+                + (groups[at + TAIL_EMPTIED] ? recordBytes : 0);
+            const share = (ways - 1) * own - 6 >= 10;
             if (share)
             {
-                groups[kept++] = group;
+                for (let word = 0; word < TAIL_WORDS; word++)
+                {
+                    tails[kept * TAIL_WORDS + word] = groups[at + word];
+                }
+                kept++;
             }
-            let row = group.head;
-            while (row >= 0)
+            groups[at + TAIL_WAYS] = -1;
+            for (let row = groups[at + TAIL_HEAD]; row >= 0;)
             {
                 const next = exits[row + LINK];
                 exits[row + LINK] = share ? kept : 0;
                 row = next;
             }
         }
-        groups.length = kept;
-        return groups;
+        this.tails = tails;
+        return kept;
     }
 
     /**
@@ -6788,18 +6815,6 @@ export class RegionEmitter {
         }
     }
 
-    /** Whether a block of the region starts at one of `targets`. @param {number[]} targets */
-    holdsOneOf(targets){
-        for (let k = 0; k < targets.length; k++)
-        {
-            if (this.labels.has(targets[k]))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
     /**
      * Whether a block's `cmp index, N; ja default` is a switch's bound test
      * that the switch's own `br_table` can take (`emitFusedSwitch`): the block
@@ -6828,7 +6843,7 @@ export class RegionEmitter {
         return into.kind === 'reg' && into.size === 4 && into.reg === table.index
             && by.kind === 'imm' && (/** @type {number} */ (by.value) >>> 0) + 1
                 === table.entries.length
-            && this.holdsOneOf(table.entries);
+            && startsAt(this.labels, table.entries);
     }
 
     /**
@@ -8136,6 +8151,19 @@ function reaching(work, count, edges, seen, bit, barrier){
     return count;
 }
 
+/** Whether a block starts at one of `targets`.
+ * @param {{ has(start: number): boolean }} index @param {number[]} targets */
+function startsAt(index, targets){
+    for (let k = 0; k < targets.length; k++)
+    {
+        if (index.has(targets[k]))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /**
  * The block a way out of this one comes back to from outside the region on
  * every turn, if any: the return address of a call that always leaves it -- a
@@ -8146,7 +8174,7 @@ function reaching(work, count, edges, seen, bit, barrier){
  * elsewhere, which its copy takes (`emitCopies`), and so does a call that
  * leaves under `callReturn` (`comesBackAt`).
  *
- * @param {import('../region.js').Block} block @param {Map<number, number>} index
+ * @param {import('../region.js').Block} block @param {import('../region.js').BlockIndex} index
  * @param {boolean} callReturn
  * @returns {number | undefined}  the block's index
  */
@@ -8156,7 +8184,7 @@ function comesBackTo(block, index, callReturn){
     const leaves = !(callReturn && callsOut(block, index)) && (kind === 'call'
         ? !index.has(targets[0])
         : kind === 'trap' || kind === 'indirect' && last?.op === 'call'
-            && !(predicted === true && targets.some(target=>index.has(target))));
+            && !(predicted === true && startsAt(index, targets)));
     return leaves ? index.get(next) : undefined;
 }
 
@@ -8171,7 +8199,7 @@ function comesBackTo(block, index, callReturn){
  * its copy from the start (`emitCopies`): closed, it was missed until the
  * region was formed again with copies all the same.
  *
- * @param {import('../region.js').Block} block @param {Map<number, number>} index
+ * @param {import('../region.js').Block} block @param {import('../region.js').BlockIndex} index
  * @param {boolean} callReturn
  * @returns {number | undefined}  the block's index
  */

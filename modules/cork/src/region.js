@@ -1420,6 +1420,8 @@ function switchTable(read, block, blocks, most = SWITCH_ENTRIES){
 
 /** @type {Set<number>} */
 const NO_PAGES = new Set();
+/** @type {{ callTargets?: Map<number, number[]>, stops?: number[],
+ *     baseOf?: (reg: number) => number | null }} */
 const NO_FORMATION = Object.freeze({});
 
 /** A start gets a row only when a block or a whole callee has room for it. */
@@ -1614,6 +1616,10 @@ export function formationOf(region, targets){
  *     baseOf?: (reg: number) => number | null }}
  */
 export function formedWith({ targets, stops, bases }){
+    if (targets === undefined && stops === undefined && bases === undefined)
+    {
+        return NO_FORMATION;
+    }
     const known = bases === undefined ? null : new Map(bases);
     return { ...targets === undefined ? {} : { callTargets: new Map(targets) },
         ...stops === undefined ? {} : { stops },

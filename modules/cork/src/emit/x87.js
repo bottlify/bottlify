@@ -1691,6 +1691,12 @@ function floatsAcross(instructions, state, held, numeric, stack){
     ACROSSED.end = state;
 }
 
+/** What a region with no x87 code holds of the plan: one for them all, which nothing writes.
+ * @type {{ list: any[], cut: Set<number>, guarded: Map<number, number>,
+ *     known: ReturnType<typeof unknown>, singles: ReturnType<typeof noSingles> }} */
+const UNUSED = { list: /** @type {any} */ (Object.freeze([])), cut: new Set(),
+    guarded: new Map(), known: Object.freeze(unknown()), singles: Object.freeze(noSingles()) };
+
 /**
  * Sets up the region's x87 emission: decides whether the region uses x87,
  * runs the tracker and allocates the locals. A region with MMX in it keeps
@@ -1714,13 +1720,15 @@ export function prepareX87(e, entryTop, checked = false,
     {
         return {
             active: false, hasMmx: false, base: 0, form: -1, temp: 0, temp2: 0, temp3: 0,
-            states: [], ends: [], cut: new Set(), guarded: new Map(), current: null, landed: null,
-            controlWritten: false, checkedPrecision: -1, precisionIn: null, known: unknown(),
-            shapes: [], needs: [],
+            states: UNUSED.list, ends: UNUSED.list, cut: UNUSED.cut, guarded: UNUSED.guarded,
+            current: null, landed: null,
+            controlWritten: false, checkedPrecision: -1, precisionIn: null,
+            known: UNUSED.known, shapes: UNUSED.list, needs: UNUSED.list,
             stack: NOTHING,
-            guards: 0, relaxedReads: 0, tracksExact: false, exact: 0, exactNaN: 0, shadow: [],
-            compared: false, carried: null,
-            dyn: -1, singles: noSingles(), single: [], floatTemps: [], floatsIn: null,
+            guards: 0, relaxedReads: 0, tracksExact: false, exact: 0, exactNaN: 0,
+            shadow: UNUSED.list, compared: false, carried: null,
+            dyn: -1, singles: UNUSED.singles, single: UNUSED.list, floatTemps: UNUSED.list,
+            floatsIn: null,
         };
     }
     const { hasMmx, tracksExact, states, ends, cut, guarded, shapes, needs } = analysis;

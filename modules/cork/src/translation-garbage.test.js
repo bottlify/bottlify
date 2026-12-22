@@ -41,8 +41,8 @@ const EMITTED = 4 * BATCH;
  * 32 bits, 1112 and 1036 at 64, before their tables were the workspace's.
  */
 const BOUNDS = {
-    x87: { decode: 260, form: 390, emit: 865, relink: 860, scout: 75 },
-    x64: { decode: 260, form: 405, emit: 835, relink: 785, scout: 95 },
+    x87: { decode: 260, form: 390, emit: 440, relink: 430, scout: 85 },
+    x64: { decode: 260, form: 405, emit: 490, relink: 445, scout: 95 },
 };
 
 /**
