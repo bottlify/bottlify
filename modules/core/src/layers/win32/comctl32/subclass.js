@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { forwarded, wholeAddress } from '../common/pointers.js';
 
 /**
  * comctl32's window subclassing: SetWindowSubclass (#410),
@@ -41,7 +41,8 @@ const PROPERTY = 'CC32SubclassInfo';
  * @typedef {Object} SubclassHost
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {(name: string) => ({ handler: (args: number[]) => any } | undefined)} [user32]
- * @property {(entry: number, args: number[], thread?: unknown) => number | Promise<number>} [call]
+ * @property {(entry: number, args: (number | bigint)[], thread?: unknown)
+ *     => number | Promise<number>} [call]
  * @property {() => unknown} [callerThread]
  * @property {(name: string, handler: (args: number[]) => number | Promise<number>) => number}
  *     [procedure]  An address the guest can call that runs `handler`.
@@ -53,8 +54,8 @@ const PROPERTY = 'CC32SubclassInfo';
 /**
  * @typedef {Object} Subclass
  * @property {number} proc
- * @property {number} id
- * @property {number} ref
+ * @property {number | bigint} id
+ * @property {number | bigint} ref
  * @property {number} order  When it was installed: an older one has a lower order.
  */
 
@@ -175,7 +176,10 @@ export function createSubclassFunctions(host){
             sig: 'BOOL SetWindowSubclass(HWND hWnd, SUBCLASSPROC pfnSubclass, '
                 + 'UINT_PTR uIdSubclass, DWORD_PTR dwRefData)',
             /** @param {number[]} args */
-            handler: ([hwnd, proc, id, ref])=>{
+            handler: args=>{
+                const [hwnd, proc] = args;
+                // The program's own words, handed back to its procedure whole.
+                const [id, ref] = [forwarded(args, 2), forwarded(args, 3)];
                 if (wholeAddress(proc) === 0 || (hwnd >>> 0) === 0 || !user32('IsWindow', [hwnd])
                     || !host.procedure)
                 {
@@ -187,20 +191,21 @@ export function createSubclassFunctions(host){
                     stub ||= host.procedure('comctl32 subclass', dispatch);
                     held = {
                         chain: [], running: [],
-                        original: user32('SetWindowLongW', [hwnd, GWLP_WNDPROC, stub]) >>> 0,
+                        original: wholeAddress(user32('SetWindowLongW',
+                            [hwnd, GWLP_WNDPROC, stub])),
                     };
                     windows.set(hwnd >>> 0, held);
                     property('SetPropA', hwnd, [1]);
                 }
                 const same = held.chain.find(each=>each.proc === wholeAddress(proc)
-                    && each.id === (id >>> 0));
+                    && each.id === id);
                 if (same)
                 {
-                    same.ref = ref >>> 0;
+                    same.ref = ref;
                 }
                 else
                 {
-                    held.chain.push({ proc: wholeAddress(proc), id: id >>> 0, ref: ref >>> 0,
+                    held.chain.push({ proc: wholeAddress(proc), id, ref,
                         order: ++installed });
                 }
                 return 1;
@@ -215,15 +220,15 @@ export function createSubclassFunctions(host){
             sig: 'BOOL GetWindowSubclass(HWND hWnd, SUBCLASSPROC pfnSubclass, '
                 + 'UINT_PTR uIdSubclass, DWORD_PTR *pdwRefData)',
             /** @param {number[]} args */
-            handler: ([hwnd, proc, id, out])=>{
+            handler: args=>{
+                const [hwnd, proc, , out] = args;
+                const id = forwarded(args, 2);
                 const found =
                     windows.get(hwnd >>> 0)?.chain.find(each=>each.proc === wholeAddress(proc)
-                    && each.id === (id >>> 0));
+                    && each.id === id);
                 if (wholeAddress(out) !== 0)
                 {
-                    const bytes = new Uint8Array(4);
-                    new DataView(bytes.buffer).setUint32(0, found?.ref ?? 0, true);
-                    guest.setBytes(out, bytes);
+                    guest.setPtr(wholeAddress(out), Number(found?.ref ?? 0));
                 }
                 return found ? 1 : 0;
             },
@@ -233,10 +238,12 @@ export function createSubclassFunctions(host){
             sig: 'BOOL RemoveWindowSubclass(HWND hWnd, SUBCLASSPROC pfnSubclass, '
                 + 'UINT_PTR uIdSubclass)',
             /** @param {number[]} args */
-            handler: ([hwnd, proc, id])=>{
+            handler: args=>{
+                const [hwnd, proc] = args;
+                const id = forwarded(args, 2);
                 const held = windows.get(hwnd >>> 0);
                 const at = held?.chain.findIndex(each=>each.proc === wholeAddress(proc)
-                    && each.id === (id >>> 0)) ?? -1;
+                    && each.id === id) ?? -1;
                 if (!held || at < 0)
                 {
                     return 0;

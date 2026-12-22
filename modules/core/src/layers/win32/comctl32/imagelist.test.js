@@ -12,6 +12,7 @@ import { IID_IIMAGELIST2 } from './imagelist-com.js';
 import { createGdiFunctions } from '../gdi32/functions.js';
 import { createGdiDrawing } from '../../graphics/gdi/context.js';
 import { surfaceForDdb, surfaceForDibSection } from '../../graphics/gdi/surface.js';
+import * as structs from './structs.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { testHold } from '../../cache/testing.fixture.js';
@@ -741,4 +742,14 @@ test('ImageList_GetIcon makes an icon of the image and its mask through CreateIc
     assert.equal(icon.handler([list, 1, 0]), 0, 'no such image');
     assert.equal(icon.handler([0xdeadbeef, 0, 0]), 0);
     assert.equal(argBytesOf(icon), 12);
+});
+
+test('IMAGELISTDRAWPARAMS and IMAGEINFO are as commctrl.h has them at either width', ()=>{
+    for (const [width, version3, size, info] of /** @type {[4 | 8, number, number, number][]} */ ([
+        [4, 56, 68, 32], [8, 72, 88, 40]]))
+    {
+        const drawn = structs.IMAGELISTDRAWPARAMS.at(width);
+        assert.deepEqual([drawn.fState, drawn.SIZE, structs.IMAGEINFO.sizeOf(width)],
+            [version3, size, info]);
+    }
 });

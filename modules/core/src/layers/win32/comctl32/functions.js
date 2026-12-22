@@ -17,6 +17,8 @@ import { createHelperFunctions } from './helpers.js';
 import { createImageListFunctions } from './imagelist-stream.js';
 import { createPropertySheetFunctions } from './propsheet.js';
 import { createSubclassFunctions } from './subclass.js';
+import { INITCOMMONCONTROLSEX, TRACKMOUSEEVENT } from './structs.js';
+import { userLayouts } from '../user32/structs.js';
 import { UDM_SETBUDDY, UDM_SETPOS, UDM_SETRANGE, UPDOWN_CLASS } from './updown.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
@@ -182,10 +184,7 @@ export function createComctlFunctions(host){
         InitCommonControlsEx: {
             sig: 'BOOL InitCommonControlsEx(const INITCOMMONCONTROLSEX *picce)',
             /** @param {number[]} args */
-            handler: ([controls])=>{
-                const size = guest.u32(controls);
-                return size === 8 ? 1 : 0;
-            },
+            handler: ([controls])=>(guest.u32(controls) === INITCOMMONCONTROLSEX.sizeOf() ? 1 : 0),
         },
 
         /**
@@ -204,8 +203,7 @@ export function createComctlFunctions(host){
                 {
                     return host.trackMouseEvent(wholeAddress(track));
                 }
-                const size = guest.u32(track);
-                return size === 16 ? 1 : 0;
+                return guest.u32(track) === TRACKMOUSEEVENT.sizeOf(guest.pointerSize) ? 1 : 0;
             },
         },
 
@@ -323,7 +321,7 @@ function registerClassName(host, classes){
         argBytes: 4,
         /** @param {number[]} args */
         handler: ([name])=>{
-            if (name >>> 0 === 0)
+            if (wholeAddress(name) === 0)
             {
                 return 0;
             }
@@ -332,10 +330,10 @@ function registerClassName(host, classes){
             {
                 return 0;
             }
-            const info = host.allocate(40);
+            const info = host.allocate(userLayouts(guest.pointerSize).WNDCLASSA.SIZE);
             try
             {
-                return host.user32('GetClassInfoW')?.handler([0, name >>> 0, info]) ? 1 : 0;
+                return host.user32('GetClassInfoW')?.handler([0, wholeAddress(name), info]) ? 1 : 0;
             }
             finally
             {

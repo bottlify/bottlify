@@ -34,6 +34,8 @@ import { guestFields } from '../../../system/port.js';
 import { CLSID_IMAGELIST, createImageListObjects } from './imagelist-com.js';
 import { STANDARD_STRIPS } from './strips.js';
 import { wholeAddress } from '../common/pointers.js';
+import { BITMAP_LAYOUT } from '../gdi32/structs.js';
+import { IMAGEINFO, IMAGELISTDRAWPARAMS, fieldsIn } from './structs.js';
 import { signed } from '../../../system/signature.js';
 
 /** ImageList_Add and friends report failure with this, not with zero. */
@@ -144,12 +146,6 @@ const BLACKNESS = 0x00000042;
 const WHITENESS = 0x00ff0062;
 const PSDPXAX = 0x00b8074a;
 
-/** IMAGELISTDRAWPARAMS, and the smallest size of it a caller may pass. */
-const IMAGELISTDRAWPARAMS = Object.freeze({
-    cbSize: 0, himl: 4, i: 8, hdcDst: 12, x: 16, y: 20, cx: 24, cy: 28, xBitmap: 32,
-    yBitmap: 36, rgbBk: 40, rgbFg: 44, fStyle: 48, dwRop: 52, V3_SIZE: 56,
-});
-
 /**
  * @typedef {Object} ImageListHost
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
@@ -221,6 +217,9 @@ export const FILE_HEADER = 14;
  */
 export function createImageLists(host){
     const { guest } = host;
+    const { get, put, putInts, putPoint, putRect } = fieldsIn(guest);
+    const [BITMAP, DRAWN, INFO] = [BITMAP_LAYOUT, IMAGELISTDRAWPARAMS, IMAGEINFO]
+        .map(layout=>layout.at(guest.pointerSize));
     /**
      * @typedef {Object} ImageList
      * @property {number} cx
@@ -603,7 +602,7 @@ export function createImageLists(host){
      * @param {ImageList} list @param {number} bitmap @param {number} from
      */
     const hasAlpha = (list, bitmap, from)=>{
-        const info = host.allocate?.(24) ?? 0;
+        const info = host.allocate?.(BITMAP.SIZE) ?? 0;
         if (info === 0)
         {
             return false;
@@ -624,18 +623,18 @@ export function createImageLists(host){
         }, false);
         try
         {
-            if (gdi('GetObjectA', bitmap, 24, info) === 0)
+            if (gdi('GetObjectA', bitmap, BITMAP.SIZE, info) === 0)
             {
                 return false;
             }
-            if (guest.u16(info + 18) !== 32)
+            if (get(info, BITMAP, 'bmBitsPixel') !== 32)
             {
                 return false;
             }
-            const stride = guest.i32(info + 12);
-            const rows = Math.min(Math.abs(guest.i32(info + 8)), list.cy);
-            const width = Math.min(list.cx, guest.i32(info + 4) - from);
-            const pointer = guest.u32(info + 20);
+            const stride = get(info, BITMAP, 'bmWidthBytes');
+            const rows = Math.min(Math.abs(get(info, BITMAP, 'bmHeight')), list.cy);
+            const width = Math.min(list.cx, get(info, BITMAP, 'bmWidth') - from);
+            const pointer = get(info, BITMAP, 'bmBits');
             if (pointer !== 0 && width > 0)
             {
                 // A DIB section's bits are in memory: its rows read in place.
@@ -1159,8 +1158,8 @@ export function createImageLists(host){
                 {
                     return 0;
                 }
-                guest.set32(cx, list.cx);
-                guest.set32(cy, list.cy);
+                putInts(cx, [list.cx]);
+                putInts(cy, [list.cy]);
                 return 1;
             },
         },
@@ -1329,11 +1328,11 @@ export function createImageLists(host){
                 }
                 if (wholeAddress(point) !== 0)
                 {
-                    guest.set32s(point, [drag.x, drag.y]);
+                    putPoint(point, drag);
                 }
                 if (wholeAddress(hotspot) !== 0)
                 {
-                    guest.set32s(hotspot, [drag.dx, drag.dy]);
+                    putPoint(hotspot, { x: drag.dx, y: drag.dy });
                 }
                 return drag.owned || drag.list;
             },
@@ -1370,25 +1369,26 @@ export function createImageLists(host){
                 {
                     return 0;
                 }
-                /** @param {number} at */
-                const field = at=>guest.i32(params + at);
-                if ((field(IMAGELISTDRAWPARAMS.cbSize) >>> 0) < IMAGELISTDRAWPARAMS.V3_SIZE)
+                /** @param {string} name */
+                const field = name=>get(wholeAddress(params), DRAWN, name);
+                // Its third version ends with dwRop.
+                if (field('cbSize') < DRAWN.fState)
                 {
                     return 0;
                 }
                 return drawImage({
-                    handle: field(IMAGELISTDRAWPARAMS.himl),
-                    index: field(IMAGELISTDRAWPARAMS.i),
-                    hdc: field(IMAGELISTDRAWPARAMS.hdcDst),
-                    x: field(IMAGELISTDRAWPARAMS.x),
-                    y: field(IMAGELISTDRAWPARAMS.y),
-                    cx: field(IMAGELISTDRAWPARAMS.cx),
-                    cy: field(IMAGELISTDRAWPARAMS.cy),
-                    xBitmap: field(IMAGELISTDRAWPARAMS.xBitmap),
-                    yBitmap: field(IMAGELISTDRAWPARAMS.yBitmap),
-                    background: field(IMAGELISTDRAWPARAMS.rgbBk) >>> 0,
-                    style: field(IMAGELISTDRAWPARAMS.fStyle),
-                    rop: field(IMAGELISTDRAWPARAMS.dwRop) >>> 0,
+                    handle: field('himl'),
+                    index: field('i'),
+                    hdc: field('hdcDst'),
+                    x: field('x'),
+                    y: field('y'),
+                    cx: field('cx'),
+                    cy: field('cy'),
+                    xBitmap: field('xBitmap'),
+                    yBitmap: field('yBitmap'),
+                    background: field('rgbBk'),
+                    style: field('fStyle'),
+                    rop: field('dwRop'),
                 }) ? 1 : 0;
             },
         },
@@ -1580,8 +1580,11 @@ export function createImageLists(host){
                     return 0;
                 }
                 const left = (index | 0) * list.cx;
-                guest.set32s(info, [list.image, list.mask, 0, 0,
-                    left, 0, left + list.cx, list.cy]);
+                const at = wholeAddress(info);
+                Object.entries({ hbmImage: list.image, hbmMask: list.mask, Unused1: 0, Unused2: 0 })
+                    .forEach(([name, value])=>put(at, INFO, name, value));
+                putRect(at + INFO.rcImage, { left, top: 0, right: left + list.cx,
+                    bottom: list.cy });
                 return 1;
             },
         },

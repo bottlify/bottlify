@@ -20,6 +20,8 @@ import { TBADDBITMAP, TB_ADDBITMAP, TB_ADDBUTTONSA, TB_BUTTONSTRUCTSIZE, TB_SETB
 import { createRefusals } from '../common/refusal.js';
 import { after } from '../user32/controls.js';
 import { STATUSBAR_CLASS } from './statusbar.js';
+import { fieldsIn } from './structs.js';
+import { BITMAP_LAYOUT } from '../gdi32/structs.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
@@ -80,6 +82,8 @@ const MAX_MAP = 0x100;
  */
 export function createHelperFunctions(host){
     const { guest } = host;
+    const { get } = fieldsIn(guest);
+    const BITMAP = BITMAP_LAYOUT.at(guest.pointerSize);
     const refuse = createRefusals(host);
 
     /**
@@ -292,15 +296,15 @@ export function createHelperFunctions(host){
                         'no gdi32 to reach the bits: the bitmap is not mapped');
                     return bitmap;
                 }
-                return withBlock(24, info=>{
-                    if ((api('gdi32', 'GetObjectA', [bitmap, 24, info]) ?? 0) === 0)
+                return withBlock(BITMAP.SIZE, info=>{
+                    if ((api('gdi32', 'GetObjectA', [bitmap, BITMAP.SIZE, info]) ?? 0) === 0)
                     {
                         return bitmap;
                     }
-                    const depth = guest.u16(info + 18);
-                    const rowBytes = guest.i32(info + 12);
-                    const across = guest.i32(info + 4);
-                    const size = rowBytes * Math.abs(guest.i32(info + 8));
+                    const depth = get(info, BITMAP, 'bmBitsPixel');
+                    const rowBytes = get(info, BITMAP, 'bmWidthBytes');
+                    const across = get(info, BITMAP, 'bmWidth');
+                    const size = rowBytes * Math.abs(get(info, BITMAP, 'bmHeight'));
                     if (depth !== 32 && depth !== 24)
                     {
                         host.divergence?.('CreateMappedBitmap',

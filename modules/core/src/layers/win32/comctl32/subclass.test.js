@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, recordingGuest } from '../common/guest.fixture.js';
 import { createSubclassFunctions } from './subclass.js';
 import { COMCTL32_ORDINALS } from './functions.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -94,7 +94,7 @@ function setup(){
     const fns = createSubclassFunctions({
         guest: guestOver(memory),
         user32: name=>(user32[name] ? { handler: user32[name] } : undefined),
-        call: (entry, args)=>run(entry, args),
+        call: (entry, args)=>run(entry, args.map(Number)),
         callerThread: ()=>null,
         allocate: ()=>(heap += 0x40) - 0x40,
         release: ()=>{},
@@ -288,4 +288,35 @@ test('RemoveWindowSubclass of what is not installed is FALSE; a window destroyed
         'DefSubclassProc from outside a subclass is only the default procedure');
     deliver(WM_NCDESTROY);
     assert.equal(fns.GetWindowSubclass.handler([HWND, SUB_PROC, 2, 0]), 0);
+});
+
+test('in a 64-bit process a subclass\'s id and data go to its procedure and back whole', ()=>{
+    // DWORD_PTRs: a framework hands its own object's address as the data.
+    const { guest } = recordingGuest({ pointerSize: 8 });
+    /** @type {(number | bigint)[][]} */
+    const called = [];
+    /** @type {((args: number[]) => any) | null} */
+    let stub = null;
+    const fns = createSubclassFunctions({
+        guest, allocate: ()=>0x1000, release: ()=>{}, callerThread: ()=>null,
+        user32: name=>({ handler: ()=>(name === 'IsWindow' ? 1 : name === 'SetWindowLongW'
+            ? 0x401000 : 0) }),
+        call: (_entry, args)=>(called.push(args), 5),
+        procedure: (_name, handler)=>{
+            stub = handler;
+            return 0x7f000000;
+        },
+    });
+    const [OWNER, PROC, INTO] = [0x10010, 0x402000, 0x2000];
+    /** A 64-bit call's arguments: their dwords, the high ones beside. @param {number[]} args */
+    const wide = args=>Object.assign(args.map(arg=>arg % 2 ** 32),
+        { high: args.map(arg=>Math.floor(arg / 2 ** 32)) });
+    const [ID, DATA] = [0x2_0000_0001, 0x1_4000_0010];
+    assert.equal(fns.SetWindowSubclass.handler(wide([OWNER, PROC, ID, DATA])), 1);
+    assert.equal(/** @type {any} */ (stub)([OWNER, 0x400, 1, 2]), 5);
+    assert.deepEqual(called[0].slice(-2).map(Number), [ID, DATA]);
+    assert.equal(fns.GetWindowSubclass.handler(wide([OWNER, PROC, ID, INTO])), 1);
+    assert.equal(guest.ptr(INTO), DATA);
+    assert.equal(fns.GetWindowSubclass.handler(wide([OWNER, PROC, 1, INTO])), 0, 'another id');
+    assert.equal(guest.ptr(INTO), 0);
 });

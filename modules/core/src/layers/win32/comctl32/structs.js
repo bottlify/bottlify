@@ -93,6 +93,19 @@ export const PROPSHEETHEADER = struct([['dwSize', 'u32'], ['dwFlags', 'u32'],
     ['hbmWatermark', 'ptr'], ['hplWatermark', 'handle'], ['hbmHeader', 'ptr']]);
 export const PSHNOTIFY = struct([['hdr', NMHDR], ['lParam', 'iptr']]);
 
+export const NMUPDOWN = struct([['hdr', NMHDR], ['iPos', 'i32'], ['iDelta', 'i32']]);
+export const PBRANGE = struct([['iLow', 'i32'], ['iHigh', 'i32']]);
+export const TRACKMOUSEEVENT = struct([['cbSize', 'u32'], ['dwFlags', 'u32'],
+    ['hwndTrack', 'handle'], ['dwHoverTime', 'u32']]);
+export const INITCOMMONCONTROLSEX = struct([['dwSize', 'u32'], ['dwICC', 'u32']]);
+/** What a list draws by, as long at least as its third version: up to dwRop, dwRop with it. */
+export const IMAGELISTDRAWPARAMS = struct([['cbSize', 'u32'], ['himl', 'ptr'], ['i', 'i32'],
+    ['hdcDst', 'handle'], ['x', 'i32'], ['y', 'i32'], ['cx', 'i32'], ['cy', 'i32'],
+    ['xBitmap', 'i32'], ['yBitmap', 'i32'], ['rgbBk', 'u32'], ['rgbFg', 'u32'], ['fStyle', 'u32'],
+    ['dwRop', 'u32'], ['fState', 'u32'], ['Frame', 'u32'], ['crEffect', 'u32']]);
+export const IMAGEINFO = struct([['hbmImage', 'handle'], ['hbmMask', 'handle'],
+    ['Unused1', 'i32'], ['Unused2', 'i32'], ['rcImage', RECT]]);
+
 /**
  * A control's reading and writing of its structures: a field by its name, in the structure's
  * table at the process's width, never by a number.

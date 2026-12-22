@@ -3,16 +3,14 @@
     "datetime.js": 8,
     "dpa.js": 63,
     "functions.js": 5,
-    "helpers.js": 16,
+    "helpers.js": 12,
     "imagelist-com.js": 11,
     "imagelist-stream.js": 6,
-    "imagelist.js": 21,
+    "imagelist.js": 10,
     "monthcal.js": 19,
     "pager.js": 44,
-    "progress.js": 2,
     "propsheet.js": 10,
     "rebar.js": 56,
-    "toolbar.js": 56,
-    "trackbar.js": 5,
-    "updown.js": 8
+    "subclass.js": 1,
+    "toolbar.js": 56
 }

@@ -34,6 +34,8 @@ import {
     COLOR_BTNTEXT, after,
 } from '../user32/controls.js';
 import { notifyWindow } from './notify.js';
+import { fieldsIn } from './structs.js';
+import { messageAddress } from '../common/pointers.js';
 
 /** The class name a program creates the control by. */
 export const TRACKBAR_CLASS = 'msctls_trackbar32';
@@ -133,6 +135,7 @@ const TIC_LENGTH = 3;
  *     => number | Promise<number>}
  */
 export function createTrackbarProcedure(host, tk){
+    const { putInts, putRect } = fieldsIn(host.guest);
     /** @param {any} record */
     const state = record=>{
         const held = tk.stateOf(record);
@@ -513,8 +516,7 @@ export function createTrackbarProcedure(host, tk){
                     }
                     held.ticArray = { address, capacity };
                 }
-                held.tics.forEach((/** @type {number} */ pos, /** @type {number} */ at)=>
-                    host.guest.set32(held.ticArray.address + at * 4, pos));
+                putInts(held.ticArray.address, held.tics);
                 return held.ticArray.address;
             }
             case TBM_CLEARTICS:
@@ -561,15 +563,12 @@ export function createTrackbarProcedure(host, tk){
                 return 0;
             case TBM_GETTHUMBRECT:
             case TBM_GETCHANNELRECT: {
-                const out = message.lParam >>> 0;
+                const out = messageAddress(message);
                 if (out !== 0)
                 {
                     const { channel, thumb } = layout(record);
                     const rect = message.message === TBM_GETTHUMBRECT ? thumb : channel;
-                    host.guest.set32(out, rect.left);
-                    host.guest.set32(out + 4, rect.top);
-                    host.guest.set32(out + 8, rect.right);
-                    host.guest.set32(out + 12, rect.bottom);
+                    putRect(out, rect);
                 }
                 return 0;
             }

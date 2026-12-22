@@ -1931,7 +1931,7 @@
    "guest -> host (readMemory)": 1
   },
   "src/layers/win32/comctl32/subclass.js": {
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/comctl32/updown.js": {
    "host -> guest (writeMemory)": 1,
