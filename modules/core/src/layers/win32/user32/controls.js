@@ -787,6 +787,37 @@ const shrink = (rect, by)=>({
 /** @param {Rect} rect @param {number} x @param {number} y */
 const contains = (rect, x, y)=>x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
 
+/**
+ * The rows a WM_VSCROLL moves a window by, for one that shows `page` rows from `top`.
+ *
+ * @param {number} wParam @param {number} page @param {number} top
+ */
+export const scrolledBy = (wParam, page, top)=>{
+    switch (wParam & 0xffff)
+    {
+        case SB_LINEUP: return -1;
+        case SB_LINEDOWN: return 1;
+        case SB_PAGEUP: return -page;
+        case SB_PAGEDOWN: return page;
+        case SB_TOP: return -Infinity;
+        case SB_BOTTOM: return Infinity;
+        case SB_THUMBPOSITION:
+        case SB_THUMBTRACK: return (wParam >>> 16) - top;
+        default: return 0;
+    }
+};
+
+/**
+ * The rows a wheel's turn scrolls a list by: three a notch, up for a turn away, and at least
+ * one for a turn smaller than a notch, which a touchpad sends.
+ *
+ * @param {number} wParam
+ */
+export const wheelRows = wParam=>{
+    const delta = (wParam >>> 16) << 16 >> 16;
+    return -Math.sign(delta) * Math.max(1, Math.round(Math.abs(delta) * WHEEL_ITEMS / 120));
+};
+
 /** @param {number} lParam @returns {{ x: number, y: number }} the packed point, signed */
 export const pointOf = lParam=>({
     x: (lParam & 0xffff) << 16 >> 16,
@@ -2668,17 +2699,10 @@ export function createControlProcedures(host){
                 }
                 return 0;
             }
-            case WM_VSCROLL: {
-                const code = message.wParam & 0xffff;
-                const rows = editGridRows(record);
-                const by = code === SB_LINEUP ? -1 : code === SB_LINEDOWN ? 1
-                    : code === SB_PAGEUP ? -rows : code === SB_PAGEDOWN ? rows
-                        : code === SB_TOP ? -Infinity : code === SB_BOTTOM ? Infinity
-                            : code === SB_THUMBPOSITION || code === SB_THUMBTRACK
-                                ? (message.wParam >>> 16) - state.firstLine : 0;
-                scrollEdit(record, by);
+            case WM_VSCROLL:
+                scrollEdit(record, scrolledBy(message.wParam, editGridRows(record),
+                    state.firstLine));
                 return 0;
-            }
             case WM_SETTEXT: {
                 const address = messageAddress(message);
                 record.title = address === 0 ? '' : guest.cstr(address, MAX_TEXT);
@@ -3472,18 +3496,6 @@ export function createControlProcedures(host){
         return always || (record.style & LBS_NOTIFY) !== 0 ? notify(record, code, thread) : 0;
     };
 
-    /**
-     * The rows a wheel's turn scrolls a list by: three a notch, up for a turn
-     * away, and at least one for a turn smaller than a notch, which a
-     * touchpad sends.
-     *
-     * @param {number} wParam
-     */
-    const wheelRows = wParam=>{
-        const delta = (wParam >>> 16) << 16 >> 16;
-        return -Math.sign(delta) * Math.max(1, Math.round(Math.abs(delta) * WHEEL_ITEMS / 120));
-    };
-
     /** The rows a list box shows whole. @param {any} record */
     const listRows = record=>Math.max(1, Math.floor(host.clientSize(record).height
         / (listState(record).itemHeight ?? editCell(record).height)));
@@ -3504,28 +3516,16 @@ export function createControlProcedures(host){
     };
 
     /**
-     * A list box's own vertical bar, kept as the list box keeps it: shown
-     * only while there are more items than rows -- or, with
-     * LBS_DISABLENOSCROLL, always -- its range the items, its page the rows
-     * and its position the top item.
+     * A list's own vertical bar, kept as the list keeps it: its range the rows, its page the
+     * ones that show, its position the top one. The style says whether it shows.
      *
-     * @param {any} record
+     * @param {any} record @param {boolean} needed
+     * @param {{ total: number, page: number, top: number }} rows
      */
-    const syncListBar = record=>{
-        const state = listState(record);
-        // The bar it was made with, which it then shows and hides.
-        state.bars ??= record.style & WS_VSCROLL;
-        if ((state.bars & WS_VSCROLL) === 0 || (record.style & LBS_MULTICOLUMN) !== 0
-            || record.destroyed)
-        {
-            return;
-        }
-        const rows = listRows(record);
-        const needed = state.items.length > rows || (record.style & LBS_DISABLENOSCROLL) !== 0;
+    const keepBar = (record, needed, { total, page, top })=>{
         const style = ((record.style & ~WS_VSCROLL) | (needed ? WS_VSCROLL : 0)) >>> 0;
         const held = scrollOf(record, SB_VERT_BAR);
-        const next = { min: 0, max: Math.max(0, state.items.length - 1), page: rows,
-            pos: state.top };
+        const next = { min: 0, max: Math.max(0, total - 1), page, pos: top };
         if (style === record.style && held.min === next.min && held.max === next.max
             && held.page === next.page && held.pos === next.pos)
         {
@@ -3534,6 +3534,25 @@ export function createControlProcedures(host){
         record.style = style;
         Object.assign(held, next, { trackPos: next.pos });
         host.frameChanged?.(record);
+    };
+
+    /**
+     * A list box's bar, where it was made with one: there only while there are more items than
+     * rows or, with LBS_DISABLENOSCROLL, always.
+     *
+     * @param {any} record
+     */
+    const syncListBar = record=>{
+        const state = listState(record);
+        state.bars ??= record.style & WS_VSCROLL;
+        if ((state.bars & WS_VSCROLL) === 0 || (record.style & LBS_MULTICOLUMN) !== 0
+            || record.destroyed)
+        {
+            return;
+        }
+        const [total, page] = [state.items.length, listRows(record)];
+        keepBar(record, total > page || (record.style & LBS_DISABLENOSCROLL) !== 0,
+            { total, page, top: state.top });
     };
 
     /**
@@ -3605,18 +3624,10 @@ export function createControlProcedures(host){
                     : index >= state.top + rows ? index - rows + 1 : state.top);
                 return chooseItem(record, index, LBN_SELCHANGE, false, thread, 'key');
             }
-            case WM_VSCROLL: {
-                const code = message.wParam & 0xffff;
-                const rows = listRows(record);
-                scrollList(record, code === SB_LINEUP ? state.top - 1
-                    : code === SB_LINEDOWN ? state.top + 1
-                        : code === SB_PAGEUP ? state.top - rows
-                            : code === SB_PAGEDOWN ? state.top + rows
-                                : code === SB_TOP ? 0 : code === SB_BOTTOM ? state.items.length
-                                    : code === SB_THUMBPOSITION || code === SB_THUMBTRACK
-                                        ? message.wParam >>> 16 : state.top);
+            case WM_VSCROLL:
+                scrollList(record, state.top + scrolledBy(message.wParam, listRows(record),
+                    state.top));
                 return 0;
-            }
             case WM_MOUSEWHEEL:
                 scrollList(record, state.top + wheelRows(message.wParam));
                 return 0;
@@ -4406,6 +4417,7 @@ export function createControlProcedures(host){
                 return 1;
             case WM_MOUSEMOVE:
             case WM_LBUTTONDOWN:
+            case WM_LBUTTONDBLCLK:
             case WM_LBUTTONUP: {
                 const point = pointOf(message.lParam);
                 const size = host.clientSize(record);
@@ -4432,7 +4444,7 @@ export function createControlProcedures(host){
                         * (state.items.length - visible)), visible);
                     return 0;
                 }
-                if (message.message === WM_LBUTTONDOWN)
+                if (message.message === WM_LBUTTONDOWN || message.message === WM_LBUTTONDBLCLK)
                 {
                     if (!inside)
                     {
@@ -4886,6 +4898,7 @@ export function createControlProcedures(host){
                 return 1;
             case WM_GETDLGCODE:
                 return DLGC_WANTARROWS;
+            case WM_LBUTTONDBLCLK:
             case WM_LBUTTONDOWN: {
                 const point = pointOf(message.lParam);
                 const rect = clientRect(record);
@@ -5349,7 +5362,7 @@ export function createControlProcedures(host){
         toolkit: {
             color, glyph, edge, buttonEdge, sunkenEdge, etchedFrame, drawText,
             clientRect, stateOf, notify, controlColor, background, painting,
-            common, disabled, scrollOf, itemHeight,
+            common, disabled, scrollOf, keepBar, itemHeight,
             paintScrollBar, scrollHit, shrink, contains, editProc,
         },
     };

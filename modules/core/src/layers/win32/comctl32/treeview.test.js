@@ -535,6 +535,37 @@ test('the check-box state lives in the state image mask and a click toggles it',
         assert.ok(context.notifications().includes(NM_CLICK));
     });
 
+test('the tree, the list and the status bar hear a double click, and one opens a tree item',
+    async()=>{
+        const [CS_DBLCLKS, GCL_STYLE, WM_LBUTTONDBLCLK] = [0x0008, -26, 0x0203];
+        const context = setup();
+        await context.makeHost();
+        const tree = await context.tree(0);
+        const classes = createCommonControls(/** @type {any} */ ({ guest: context.memory.guest }),
+            /** @type {any} */ ({}));
+        for (const name of ['SysTreeView32', 'SysListView32', 'msctls_statusbar32'])
+        {
+            assert.equal(classes.find(each=>each.name === name)?.style, CS_DBLCLKS, name);
+        }
+        assert.notEqual(context.fns.GetClassLongA.handler([tree, GCL_STYLE]) & CS_DBLCLKS, 0);
+        const root = context.insert(tree, TVI_ROOT, { text: 'Folder' });
+        context.insert(tree, root, { text: 'Child' });
+        const at = context.treeRow(tree, 0);
+        /** Whether the first row is open after a double click on it. */
+        const twice = async()=>{
+            await context.fns.SendMessageA.handler([tree, WM_LBUTTONDBLCLK, 0,
+                ((at.cy + 4) << 16 | at.cx + 30) >>> 0]);
+            context.memory.put32(OUT + TVITEM.hItem, root);
+            context.memory.put32(OUT + TVITEM.mask, TVIF_STATE);
+            context.memory.put32(OUT + TVITEM.stateMask, TVIS_EXPANDED);
+            context.fns.SendMessageA.handler([tree, TVM_GETITEMA, 0, OUT]);
+            return (context.memory.u32(OUT + TVITEM.state) & TVIS_EXPANDED) !== 0;
+        };
+        assert.equal(await twice(), true);
+        assert.ok(context.notifications().includes(NM_DBLCLK));
+        assert.equal(await twice(), false);
+    });
+
 test('space on the focused item toggles its check', async()=>{
     const context = setup();
     await context.makeHost();
@@ -744,7 +775,6 @@ test('a tree paints its rows, its selection and its check boxes', async()=>{
         'the selected row is highlighted');
     // A row below the painted ones is still the window colour.
     assert.equal(context.desktop.read(rect.left + 60, rect.bottom - 4), COLOR_WINDOW);
-    void NM_DBLCLK;
 });
 
 test('a tree keeps the colours set on it, -1 being the system\'s, and a new item image 0',

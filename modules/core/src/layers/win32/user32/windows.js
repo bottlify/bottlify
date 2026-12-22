@@ -157,6 +157,11 @@ const MA_ACTIVATE = 1;
 const MA_ACTIVATEANDEAT = 2;
 const MA_NOACTIVATE = 3;
 const MA_NOACTIVATEANDEAT = 4;
+/** How far a button's double click is from its press among the messages. */
+const DOUBLE_CLICK = 2;
+/** The double click's rectangle around the first press. */
+const SM_CXDOUBLECLK = 36;
+const SM_CYDOUBLECLK = 37;
 /** The presses, client and non-client, that activate the window they land in. */
 const PRESSES = new Set([WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, 0x020b,
     WM_NCLBUTTONDOWN, 0x00a4, 0x00a7, 0x00ab]);
@@ -529,6 +534,7 @@ const RESTORING = new Set([1, 9, 10]);
 const RESTORED_BY = new Set([...RESTORING, 3, 4, 0xcc]);
 const WS_MINIMIZE = 0x20000000;
 const WS_MAXIMIZE = 0x01000000;
+const WS_MAXIMIZEBOX = 0x00010000;
 const WS_EX_TOPMOST = 0x00000008;
 
 /**
@@ -6354,6 +6360,40 @@ export function createWindowFunctions(host){
         return walk();
     };
 
+    /** The last press of the mouse taken, which the next may be the second click of. */
+    let lastPress = /** @type {any} */ (null);
+    /**
+     * A press being retrieved as the program gets it: the second of two of one button, soon
+     * enough and near enough in one window, is its double click - in the frame always, in the
+     * client area for a class with CS_DBLCLKS. The press after a double click begins anew.
+     *
+     * @param {any} entry @param {boolean} remove  Taken, not only looked at.
+     */
+    const asClick = (entry, remove)=>{
+        const press = entry.message >>> 0;
+        if (!PRESSES.has(press) || !host.queue.fromInput(entry))
+        {
+            return entry;
+        }
+        /** @param {'x' | 'y'} axis @param {number} metric */
+        const near = (axis, metric)=>Math.abs(entry[axis] - lastPress[axis])
+            <= (/** @type {any} */ (table)).GetSystemMetrics.handler([metric]) / 2;
+        const second = lastPress !== null && lastPress.message === press
+            && lastPress.hwnd === entry.hwnd && lastPress.wParam >>> 16 === entry.wParam >>> 16
+            && (entry.time - lastPress.time >>> 0)
+                <= (/** @type {any} */ (table)).GetDoubleClickTime.handler([])
+            && near('x', SM_CXDOUBLECLK) && near('y', SM_CYDOUBLECLK);
+        const doubled = second && (press < WM_MOUSEMOVE
+            || ((live(entry.hwnd)?.cls ?? classNamed(live(entry.hwnd)?.className ?? ''))?.style
+                & CS_DBLCLKS) !== 0);
+        if (remove)
+        {
+            lastPress = doubled ? null : { ...entry };
+        }
+        return doubled ? Object.assign(remove ? entry : { ...entry },
+            { message: press + DOUBLE_CLICK }) : entry;
+    };
+
     /**
      * The next message a retrieval takes, placed where the program's
      * procedures say the pointer is, a press having activated its window
@@ -6384,7 +6424,7 @@ export function createWindowFunctions(host){
         }
         return andThen(mouseActivate(entry, thread), (/** @type {boolean} */ keep)=>(keep
             ? andThen(askCursor(entry, thread), ()=>andThen(
-                askInputHooks(entry, HC_ACTION, thread),
+                askInputHooks(asClick(entry, true), HC_ACTION, thread),
                 (/** @type {number} */ refused)=>((refused | 0) !== 0
                     ? takeThrough(filter, thread) : entry)))
             : takeThrough(filter, thread)));
@@ -6589,8 +6629,16 @@ export function createWindowFunctions(host){
                 const point = pointOf(message.lParam);
                 return hitTest(record, point.x, point.y) >>> 0;
             }
+            case WM_NCLBUTTONDOWN + DOUBLE_CLICK:
             case WM_NCLBUTTONDOWN: {
                 const hit = message.wParam | 0;
+                // A double click on the caption makes the window as large as the screen or back.
+                if (message.message !== WM_NCLBUTTONDOWN && hit === HTCAPTION)
+                {
+                    return (record.style & WS_MAXIMIZEBOX) === 0 ? 0
+                        : send(record.hwnd, WM_SYSCOMMAND, ((record.style & WS_MAXIMIZE) !== 0
+                            ? SC_RESTORE : SC_MAXIMIZE) | HTCAPTION, message.lParam, thread);
+                }
                 if (hit === HTCLOSE)
                 {
                     return send(record.hwnd, WM_SYSCOMMAND, SC_CLOSE, message.lParam, thread);
@@ -8382,7 +8430,7 @@ export function createWindowFunctions(host){
     /** @param {import('./messages.js').MessageFilter} filter @param {unknown} thread */
     const lookNext = (filter, thread)=>{
         const seen = host.queue.peek(filter);
-        return seen ? showLook(seen, thread) : seen;
+        return seen ? showLook(asClick(seen, false), thread) : seen;
     };
 
     /** A message looked at, shown to the input hooks. @param {any} seen @param {unknown} thread */

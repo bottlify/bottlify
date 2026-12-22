@@ -34,9 +34,7 @@ import {
     WM_LBUTTONDOWN, WM_LBUTTONDBLCLK, WM_VSCROLL,
     COLOR_WINDOW, COLOR_WINDOWTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
     COLOR_GRAYTEXT, COLOR_BTNTEXT, COLOR_3DFACE,
-    SB_LINEUP, SB_LINEDOWN, SB_PAGEUP, SB_PAGEDOWN, SB_TOP, SB_BOTTOM,
-    SB_THUMBPOSITION, SB_THUMBTRACK,
-    pointOf,
+    SB_THUMBTRACK, pointOf, scrolledBy,
 } from '../user32/controls.js';
 import {
     CCM_GETUNICODEFORMAT, CCM_SETUNICODEFORMAT, NF_REQUERY, NFR_ANSI, NFR_UNICODE, NMHDR,
@@ -984,18 +982,10 @@ export function createTreeViewProcedure(host, tk){
             case WM_KILLFOCUS:
                 host.invalidate(record);
                 return 0;
-            case WM_VSCROLL: {
-                const code = message.wParam & 0xffff;
-                const fit = fitting(record);
-                const total = rows(record).length;
-                const by = code === SB_LINEUP ? -1 : code === SB_LINEDOWN ? 1
-                    : code === SB_PAGEUP ? -fit : code === SB_PAGEDOWN ? fit
-                        : code === SB_TOP ? -total : code === SB_BOTTOM ? total
-                            : code === SB_THUMBPOSITION || code === SB_THUMBTRACK
-                                ? (message.wParam >>> 16) - held.top : 0;
-                setTop(record, held.top + by);
+            case WM_VSCROLL:
+                setTop(record, held.top + scrolledBy(message.wParam, fitting(record), held.top));
                 return 0;
-            }
+            case WM_LBUTTONDBLCLK:
             case WM_LBUTTONDOWN: {
                 const point = pointOf(message.lParam);
                 const area = tk.clientRect(record);
@@ -1010,17 +1000,16 @@ export function createTreeViewProcedure(host, tk){
                         right: width, bottom: depth }, true,
                     { min: 0, max: rows(record).length - 1, page: fitting(record),
                         pos: held.top }, point.x, point.y);
-                    const fit = fitting(record);
-                    const by = code === SB_LINEUP ? -1 : code === SB_LINEDOWN ? 1
-                        : code === SB_PAGEUP ? -fit : code === SB_PAGEDOWN ? fit : 0;
-                    setTop(record, held.top + by);
+                    setTop(record, held.top + (code === SB_THUMBTRACK ? 0
+                        : scrolledBy(code, fitting(record), held.top)));
                     return 0;
                 }
                 const hit = rowAtPoint(record, point.y, height);
+                const twice = message.message === WM_LBUTTONDBLCLK;
                 return after(host.setFocus(record.hwnd, thread), ()=>{
                     if (!hit)
                     {
-                        return 0;
+                        return twice ? tellPlain(record, NM_DBLCLK, thread) : 0;
                     }
                     const at = clientRow(record, hit.index, hit.depth, height);
                     // A click on the check box toggles the state image; the old
@@ -1043,11 +1032,16 @@ export function createTreeViewProcedure(host, tk){
                     {
                         return expand(record, hit.item, !hit.item.expanded, thread);
                     }
-                    return select(record, hit.item.handle, thread);
+                    if (!twice)
+                    {
+                        return select(record, hit.item.handle, thread);
+                    }
+                    // The parent's TRUE keeps a double click from opening the item or closing it.
+                    return after(tellPlain(record, NM_DBLCLK, thread), kept=>(kept === 0
+                        && hasChildren(hit.item) && !record.destroyed
+                        ? expand(record, hit.item, !hit.item.expanded, thread) : 0));
                 });
             }
-            case WM_LBUTTONDBLCLK:
-                return tellPlain(record, NM_DBLCLK, thread);
             case WM_KEYDOWN: {
                 const key = message.wParam & 0xff;
                 const listed = rows(record);
