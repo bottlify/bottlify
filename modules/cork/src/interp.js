@@ -15,7 +15,7 @@
  * instruction named.
  */
 
-import { FRAME_OUT, FRAME_TRIMMED, deltaOf } from '@bottlify/cellar';
+import { FRAME_OUT, FRAME_TRIMMED, deltaOf, reaches } from '@bottlify/cellar';
 import { decode } from './decode/decoder.js';
 import { Fault, Unsupported, createState, evaluate, operandAddress } from './ir.js';
 import { ZF } from './decode/table.js';
@@ -505,7 +505,23 @@ export class BlockMemory {
             this.faultFrameIn(address, write);
             entry = this.frames[frame];
         }
-        return (address + deltaOf(entry)) >>> 0;
+        const at = (address + deltaOf(entry)) >>> 0;
+        this.reachFrame(this.ramBase + at);
+        return at;
+    }
+
+    /**
+     * The views taken again where the frame at `at` lies past them: another thread grew the
+     * memory for it since they were, and a store past a view's end goes nowhere.
+     *
+     * @param {number} at  in the memory
+     */
+    reachFrame(at){
+        if (at >= this.bytes8.byteLength)
+        {
+            reaches(this.memory, at + 1);
+            this.fit();
+        }
     }
 
     /**
@@ -524,7 +540,9 @@ export class BlockMemory {
             entry = Atomics.load(/** @type {BigInt64Array} */ (this.wideFrames),
                 address >>> Tables.MMU_SHIFT);
         }
-        return this.blockBase + address + Number(entry - (entry & 0xffffn));
+        const at = this.blockBase + address + Number(entry - (entry & 0xffffn));
+        this.reachFrame(this.ramBase + at);
+        return at;
     }
 
     /**

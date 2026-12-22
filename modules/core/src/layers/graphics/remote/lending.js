@@ -21,6 +21,7 @@
 import { NumberList } from '../internal/number-list.js';
 import { CannotWait, FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, LendTimedOut,
     createLendingMemory, frameBits, frameDelta, lendingBytes, openBorrower, openLender,
+    viewReaching,
 } from '@bottlify/cellar';
 import { createWriteStamps } from './write-stamps.js';
 
@@ -447,7 +448,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places
  * @property {(address: number, length: number) => number} placed  where a span of guest
  *     memory lies whole in the lending's memory, or -1
- * @property {() => Uint8Array} memory  the lending's memory whole, a place an offset of it
+ * @property {(end: number) => Uint8Array} memory  the lending's memory, to `end` at least
  * @property {(detail: string) => void} lost  told what a call was to read and no place has
  * @property {() => void} close  the side ended and the lending given back to the run
  */
@@ -479,12 +480,8 @@ export function createBorrower(lending, placed, run, lost = ()=>{}){
         lost,
         stamps,
         placed,
-        memory: ()=>{
-            const memory = lending.memory;
-            const buffer = memory instanceof WebAssembly.Memory ? memory.buffer : memory;
-            return whole.buffer === buffer ? whole
-                : (whole = new Uint8Array(buffer, 0, buffer.byteLength));
-        },
+        memory: end=>(whole = viewReaching(whole, lending.memory instanceof WebAssembly.Memory
+            ? lending.memory : { buffer: lending.memory }, end)),
         close(){
             lends.close();
             stamps.close();

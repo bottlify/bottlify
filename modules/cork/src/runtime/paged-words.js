@@ -9,6 +9,7 @@
  * page a spare one of the run's memory, or an array of its own where none is to spare.
  */
 
+import { bufferReaching } from '@bottlify/cellar';
 import { giveSpare, sharesPages, spareCount, takeSpare } from './spare-pages.js';
 
 /** The words of a page, and the shift and mask that find one. */
@@ -27,8 +28,8 @@ export function createPagedWords(run){
     const add = ()=>{
         const at = sharesPages(run) && spareCount(run.pages) > 0 ? takeSpare(run, 1) : null;
         return pages.push(at === null ? new Uint32Array(PAGE_WORDS)
-            : new Uint32Array(/** @type {WorkspaceRun} */ (run).memory.buffer, at, PAGE_WORDS)
-                .fill(0)) - 1;
+            : new Uint32Array(bufferReaching(/** @type {WorkspaceRun} */ (run).memory,
+                at + PAGE_BYTES), at, PAGE_WORDS).fill(0)) - 1;
     };
     /** @param {Uint32Array} words */
     const own = words=>words.buffer instanceof ArrayBuffer;

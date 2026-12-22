@@ -528,8 +528,8 @@ const toldFrames = (run, frame)=>{
                 frame(counted);
                 return;
             }
-            const buffer = run.memory.buffer;
             const length = bytesPerRow * height;
+            const buffer = bufferReaching(run.memory, at + length);
             const { pixels } = readBack;
             if (pixels.buffer !== buffer || pixels.byteOffset !== at || pixels.length !== length)
             {

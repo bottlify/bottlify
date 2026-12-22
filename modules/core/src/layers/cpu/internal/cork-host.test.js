@@ -1371,6 +1371,29 @@ test('an executor reads frames another one was given past the end its stale buff
     assert.deepEqual([...second.readPhysical(last, 1)], [0x5a]);
 });
 
+test('the JavaScript interpreter stores into a frame past the end its stale buffer says', async()=>{
+    const run = await spaceRun();
+    const first = spaceHost({ executors: 2, run });
+    const second = spaceHost({ executors: 2, executor: 1, cork: { wasmInterpreter: false },
+        run: { ...run, memory: staleMemory(run.memory) }, slotAt: first.slotAt() });
+    first.back(0x20000, 0x30000);
+    // mov dword [0x400f0008], 0x5a; mov eax, [0x400f0008]; hlt
+    first.writePhysical(0x20000, Uint8Array.of(0xc7, 0x05, 8, 0, 0x0f, 0x40, 0x5a, 0, 0, 0,
+        0xa1, 8, 0, 0x0f, 0x40, 0xf4));
+    // The interpreter has its views before the memory grows.
+    second.writeReg32('eip', 0x2000f);
+    second.runSlice(1);
+    for (let k = 0; k < 16; k++)
+    {
+        assert.equal(first.back(0x40000000 + k * 0x10000, 0x40010000 + k * 0x10000), true);
+    }
+    second.writeReg32('eip', 0x20000);
+    second.runSlice(100);
+    assert.equal(second.fault(), null);
+    assert.equal(second.readReg32('eax'), 0x5a);
+    assert.equal(first.readPhysical(0x400f0008, 1)[0], 0x5a);
+});
+
 // Translated code keeps a frame's delta in a local while its region runs (Cellar's quiet): a
 // frame taken from the table is not given again while another executor is inside the
 // slice it was in when the frame was taken, so its stores land in a frame nobody holds.

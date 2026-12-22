@@ -16,6 +16,7 @@
  * (`copiesStep`). Each goes alone: it replaces regions that are running.
  */
 
+import { reaches } from '@bottlify/cellar';
 import { formRegion, formedWith } from '../region.js';
 import { relinkBatch, relinkJob, relinkPages } from './emit-built.js';
 import { readableFrameOffset } from './pages.js';
@@ -224,7 +225,7 @@ export function createRelink(state){
                     // shared too, and cannot be transferred to the translator.
                     // A page forming read past the memory -- an import slot that
                     // names nowhere -- read as zeros there, and is zeros here.
-                    copies.set(page, at >= 0 && at + 4096 <= ramOf.buffer.byteLength
+                    copies.set(page, at >= 0 && reaches(ramOf, at + 4096)
                         ? new Uint8Array(ramOf.buffer, at, 4096).slice() : new Uint8Array(4096));
                 }
             }

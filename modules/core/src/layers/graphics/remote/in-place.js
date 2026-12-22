@@ -137,11 +137,12 @@ export function createInPlace({ borrower, forward, takesIn = false }){
         if (where >= 0)
         {
             const at = where + address - one.address;
-            return borrower.memory().subarray(at, at + length);
+            return borrower.memory(at + length).subarray(at, at + length);
         }
         // Read in place, its pages held and its frames pinned: it lies where it was lent.
         const place = placed(address, length);
-        return place < 0 ? null : borrower.memory().subarray(place, place + length);
+        return place < 0 ? null
+            : borrower.memory(place + length).subarray(place, place + length);
     };
 
     /**
@@ -165,7 +166,8 @@ export function createInPlace({ borrower, forward, takesIn = false }){
                 {
                     take = Math.min(FRAME - at % FRAME, take);
                     const place = placed(at, take);
-                    view = place < 0 ? null : borrower.memory().subarray(place, place + take);
+                    view = place < 0 ? null
+                        : borrower.memory(place + take).subarray(place, place + take);
                 }
                 if (view)
                 {
@@ -343,7 +345,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
         const at = runAt(address, length);
         if (at >= 0)
         {
-            return borrower.memory().subarray(at, at + length);
+            return borrower.memory(at + length).subarray(at, at + length);
         }
         // Lends made ahead alone: the newest of them, where it holds the range.
         const place = takenCount > 0 && reachesTaken(address, length) ? -1
@@ -369,7 +371,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
                 size = Math.min(PAGE - from % PAGE, size);
                 at = runAt(from, size);
             }
-            seed = at >= 0 ? take(seed, done, borrower.memory(), at, size)
+            seed = at >= 0 ? take(seed, done, borrower.memory(at + size), at, size)
                 : take(seed, done, window(from, size), 0, size);
             done += size;
         }
