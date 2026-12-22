@@ -15,18 +15,12 @@ export const IDENTITY = Object.freeze([
 ]);
 
 /**
- * `a * b` for two row-major matrices, in the row-vector convention Direct3D
- * uses: a point goes through `a` first and then `b`, and the world, view and
- * projection matrices combine in that order.
+ * `a * b` for two row-major matrices in Direct3D's row-vector convention: a point goes through
+ * `a` first. WGSL reads the product's memory as column-major, which is its transpose, and its
+ * column-vector multiply then comes to the same: nothing is ever transposed on the way.
  *
- * The product is uploaded in memory order and read by WGSL as column-major,
- * which hands the shader the transpose -- and a column-vector multiply by the
- * transpose is exactly a row-vector multiply by the original. No transpose is
- * ever done explicitly, and doing one would be the error.
- *
- * @param {ArrayLike<number>} a
- * @param {ArrayLike<number>} b
- * @param {Float32Array} [out]  Where the product goes; fresh when not given.
+ * @param {ArrayLike<number>} a @param {ArrayLike<number>} b
+ * @param {Float32Array} [out]  where the product goes; fresh when not given
  * @returns {Float32Array}
  */
 export function multiplyMatrices(a, b, out = new Float32Array(16)){
