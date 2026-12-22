@@ -12,14 +12,24 @@
  */
 
 import { requireGraphicsWorker } from './graphics-worker.js';
-import { Worker } from 'node:worker_threads';
+import { MessageChannel, Worker } from 'node:worker_threads';
 import { createApp } from '../app.js';
 import { createFakeDevice } from '../layers/graphics/webgpu/internal/fake-device.js';
 
-/** @param {Record<string, unknown>} open  the `open` message's options */
-export function graphicsThread(open){
+/**
+ * @param {Record<string, unknown>} open  the `open` message's options
+ * @param {Uint8Array[]} [look]  bytes to look for in what the thread's device is given
+ */
+export function graphicsThread(open, look){
+    const { port1, port2 } = new MessageChannel();
     const thread = new Worker(new URL('../../../../tools/fixtures/fake-graphics-worker.mjs',
-        import.meta.url));
+        import.meta.url), look
+        ? { workerData: { look, port: port2 }, transferList: [port2] } : {});
+    /** Which of them it saw. @returns {Promise<boolean[]>} */
+    const saw = ()=>new Promise(resolve=>{
+        port1.once('message', resolve);
+        port1.postMessage('saw');
+    });
     /** @type {Map<Function, (data: any) => void>} */
     const listeners = new Map();
     const worker = {
@@ -44,21 +54,24 @@ export function graphicsThread(open){
         once: thread.once.bind(thread),
         terminate: ()=>thread.terminate(),
     };
-    return { thread, worker, openWorker: requireGraphicsWorker({ ...open, make: ()=>worker }) };
+    thread.once('exit', ()=>port1.close());
+    return { thread, saw, worker,
+        openWorker: requireGraphicsWorker({ ...open, make: ()=>worker }) };
 }
 
 /**
  * A program run to its end with its devices in such a thread: its exit code, what it
- * printed, what the run reported as lost or diverging, and the graphics layer's figures.
+ * printed, what the run reported as lost or diverging, the graphics layer's figures, and
+ * which of `look`'s bytes its device was given.
  *
- * @param {Uint8Array} executable
+ * @param {Uint8Array} executable @param {Uint8Array[]} [look]
  */
-export async function runInGraphicsThread(executable){
+export async function runInGraphicsThread(executable, look){
     const gpu = createFakeDevice();
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set();
     gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
-    const { thread, openWorker } = graphicsThread({ frames: 'none' });
+    const { thread, saw, openWorker } = graphicsThread({ frames: 'none' }, look);
     try
     {
         const app = await createApp({ executable, device: { device: gpu.device, queue: gpu.queue,
@@ -75,7 +88,8 @@ export async function runInGraphicsThread(executable){
         const graphics = app.diagnostics().find((/** @type {any} */ layer)=>
             layer.name === 'graphics')?.metrics;
         await app.dispose();
-        return { code, text: output.join(''), divergences, graphics };
+        return { code, text: output.join(''), divergences, graphics,
+            seen: look ? await saw() : [] };
     }
     finally
     {
