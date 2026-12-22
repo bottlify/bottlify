@@ -851,6 +851,17 @@
    ]
   },
   {
+   "path": "tools/gates/high-address-gate.mjs",
+   "category": "gates",
+   "kind": "gate",
+   "browser": true,
+   "question": "Does a frame leave the same garbage in Chromium wherever the program's memory lies, below 1 GB or above it? (CI)",
+   "command": "npm run cdp:high",
+   "tests": [
+    "tools/gates/high-address-gate.test.js"
+   ]
+  },
+  {
    "path": "tools/gates/gl-lighting-gate.mjs",
    "category": "gates",
    "kind": "gate",

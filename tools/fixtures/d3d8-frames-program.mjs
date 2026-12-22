@@ -48,10 +48,11 @@ const D3DLOCK_DISCARD = 0x2000;
 const VERTEX_BYTES = 120;
 
 /**
- * @param {{ frames?: number, draws?: number }} [shape]
+ * @param {{ frames?: number, draws?: number, reserve?: number }} [shape]  `reserve`,
+ *     `buildExe`'s
  * @returns {Uint8Array}
  */
-export function d3d8FramesProgram({ frames = 600, draws = 100 } = {}){
+export function d3d8FramesProgram({ frames = 600, draws = 100, reserve = 0 } = {}){
     /** Two triangles of XYZRHW | DIFFUSE vertices. @type {number[]} */
     const vertices = [];
     for (const [x, y] of [[0, 0], [60, 0], [0, 30], [60, 0], [60, 30], [0, 30]])
@@ -59,6 +60,7 @@ export function d3d8FramesProgram({ frames = 600, draws = 100 } = {}){
         vertices.push(...f32(x), ...f32(y), ...f32(0.5), ...f32(1), ...u32(0xff00ff00));
     }
     return buildExe({
+        reserve,
         imports: {
             'USER32.dll': ['RegisterClassA', 'CreateWindowExA', 'DefWindowProcA'],
             'D3D8.dll': ['Direct3DCreate8'],

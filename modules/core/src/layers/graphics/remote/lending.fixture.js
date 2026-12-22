@@ -114,7 +114,19 @@ export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize =
         }
         return length;
     };
-    const raw = portOver(ram, { readInto }, pointerSize, base);
+    /** As the memory layer's: where words lie together, the RAM one run here. @param {number} address @param {number} count @param {{ words: Int32Array, at: number }} into */
+    const placedWords = (address, count, into)=>{
+        const at = address - base;
+        if (ramWords.buffer !== ram.buffer)
+        {
+            ramWords = new Int32Array(ram.buffer, ram.byteOffset, ram.length >>> 2);
+        }
+        into.words = ramWords;
+        into.at = at / 4;
+        return at >= 0 && at % 4 === 0 && at + count * 4 <= ram.length;
+    };
+    let ramWords = new Int32Array(ram.buffer, ram.byteOffset, ram.length >>> 2);
+    const raw = portOver(ram, { readInto, placedWords }, pointerSize, base);
     const stamps = createWriteStamps(run);
     /** A store: after the holds over it, and seen by the watch. @param {number} address @param {number} length */
     const writing = (address, length)=>{

@@ -355,8 +355,12 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
          */
         faulted(address){
             const page = Math.floor(address / 4096) * 4096;
-            figures.faulted++;
-            found[page / 4096 % FOUND_PAGES] = page / 4096;
+            // One a writer held is no lend's, and none the next lend is to spare.
+            if (!overlaps(page, 4096))
+            {
+                figures.faulted++;
+                found[page / 4096 % FOUND_PAGES] = page / 4096;
+            }
             before(page, 4096);
             claim(page, 4096, 'the program\'s access', address);
             // The claim left the lends over the page stashed: a range closed over it that

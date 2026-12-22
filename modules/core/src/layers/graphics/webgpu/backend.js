@@ -1646,11 +1646,7 @@ export function createBackend(options){
             }
             else if (replaying === undefined)
             {
-                const { cuts } = replayed;
-                for (let at = 0; at < cuts.length; at++)
-                {
-                    replayed.submitted(cuts[at], false);
-                }
+                replayed.submittedAll();
                 if (presenting !== null)
                 {
                     // A caller that records into its frames has none open past one.

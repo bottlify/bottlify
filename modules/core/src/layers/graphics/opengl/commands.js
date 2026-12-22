@@ -41,9 +41,10 @@
  * each of its entries (`drawSources`).
  */
 
-import { commandSet, commandWord, recordWords, wordBase } from '../d3d8/commands.js';
+import { commandSet, commandWord, recordWords, walkWords, wordBase } from '../d3d8/commands.js';
+import { SpanWords } from '../internal/span-words.js';
 import { COMMAND } from '../seam/block.js';
-import { BytePieces, ByteWindow } from '../internal/guest-span.js';
+import { BytePieces, ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { GL_MIRRORS } from '../seam/routines/command.js';
 import { GL } from './constants.js';
 import { indicesAsTheyLie } from './gpu-layout.js';
@@ -664,7 +665,7 @@ export function markRing(records, since, keep){
     {
         return MARKED;
     }
-    const all = recordWords(records);
+    const all = walkWords(records, WALKED);
     const base = wordBase(records);
     const words = records.length >>> 2;
     for (let at = 0; at < words;)
@@ -702,6 +703,10 @@ export function markRing(records, since, keep){
     }
     return MARKED;
 }
+
+/** The words of `markRing`'s walk and then `ringRun`'s, and those `playPieces` reads. */
+const WALKED = new SpanWords();
+const PIECES = new SpanWords();
 
 /** `markRing`'s answer, its own. */
 const MARKED = { draws: /** @type {number[]} */ ([]), count: 0, written: 0 };
@@ -800,7 +805,7 @@ function ringRun(context, records, since, named){
         pieces.count = 1;
         return context.commands(pieces, null);
     }
-    const all = recordWords(records);
+    const all = walkWords(records, WALKED);
     const base = wordBase(records);
     const words = records.length >>> 2;
     /** @type {number[]} */
@@ -866,6 +871,9 @@ function ringRun(context, records, since, named){
 export function playPieces(context, pieces, copies, refused){
     let made = 0;
     const { records, cuts, marks, base, cutsAt, marksAt } = pieces;
+    // Its own where a run is made inside another, which walks its words on after it.
+    const near = records instanceof GuestSpan
+        ? (RUN.playing > 1 ? new SpanWords() : PIECES).of(records) : null;
     for (let piece = 0; piece < pieces.count; piece++)
     {
         const from = base + cuts[cutsAt + piece * 2];
@@ -876,7 +884,7 @@ export function playPieces(context, pieces, copies, refused){
             made += GL_COMMANDS.runCommands(context, records, NO_OBJECTS, refused, from, to);
             continue;
         }
-        const all = recordWords(records);
+        const all = near ?? recordWords(records);
         const at = wordBase(records) + (from >>> 2);
         const entry = ELEMENTS[commandWord(all, at)];
         const elements = entry?.elements;

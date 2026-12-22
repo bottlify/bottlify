@@ -289,10 +289,11 @@ const DS_LEAST = RATE * 2 / 100;
  * then it waits for the buffer to be heard and exits. `endless`: it starts the
  * tone again instead, for a run that is measured while it plays.
  *
- * @param {{ endless?: boolean }} [options]
+ * @param {{ endless?: boolean, reserve?: number }} [options]  `reserve`, `buildExe`'s
  */
-export function directSoundTone({ endless = false } = {}){
+export function directSoundTone({ endless = false, reserve = 0 } = {}){
     return buildExe({
+        reserve,
         imports: {
             'DSOUND.dll': ['DirectSoundCreate'],
             'KERNEL32.dll': ['Sleep', 'ExitProcess'],

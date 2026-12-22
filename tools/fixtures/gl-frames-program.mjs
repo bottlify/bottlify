@@ -13,10 +13,15 @@
  * then ExitProcess(0). The swap interval is set to 0 (wglSwapIntervalEXT,
  * through wglGetProcAddress) unless `vsync`: no vertical blank holds the
  * frames, which then measure the frame's own work, not the waits for it.
+ * With `buffered` a draw is a later game's (Doom 3's): its arrays in a buffer
+ * object, its state and eight program parameters set by many small calls, then
+ * glDrawElements by indices in the program's memory. The context's command ring
+ * carries all of it, so the host reads a frame's records together, where a draw
+ * of client arrays has it read a few at each. `reserve` is `buildExe`'s.
  * The calls an OpenGL game makes most a frame, for a node run that measures
  * what they cost (`tools/run/allocations.mjs`).
  *
- *     node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [vsync]
+ *     node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [vsync|buffered] [RESERVE]
  *
  * writes the program. Dev tooling, like `make-pe.mjs`: never imported by a package.
  */
@@ -33,20 +38,36 @@ const GL = {
     FLOAT: 0x1406,
     COLOR_BUFFER_BIT: 0x4000,
     DEPTH_BUFFER_BIT: 0x0100,
+    ARRAY_BUFFER: 0x8892,
+    STATIC_DRAW: 0x88e4,
+    VERTEX_PROGRAM: 0x8620,
+    UNSIGNED_INT: 0x1405,
+    SRC_ALPHA: 0x0302,
+    ONE: 1,
 };
 
+/** The extension functions a buffered frame calls, each through a slot of its own. */
+const EXTENSIONS = ['glGenBuffersARB', 'glBindBufferARB', 'glBufferDataARB',
+    'glProgramEnvParameter4fvARB'];
+const PARAMETERS = 8;
+
 /**
- * @param {{ frames?: number, draws?: number, vsync?: boolean }} [shape]
+ * @param {{ frames?: number, draws?: number, vsync?: boolean, buffered?: boolean,
+ *     reserve?: number }} [shape]
  * @returns {Uint8Array}
  */
-export function glFramesProgram({ frames = 600, draws = 100, vsync = false } = {}){
+export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
+    buffered = false, reserve = 0 } = {})
+{
     const f = floatBits;
     return buildExe({
+        reserve,
         imports: importsWith({
             'OPENGL32.dll': ['glClear', 'glLoadMatrixf', 'glColor4f', 'glBindTexture',
                 'glBegin', 'glEnd', 'glTexCoord2f', 'glVertex3f', 'glEnable',
                 'glEnableClientState', 'glVertexPointer', 'glDrawArrays', 'glGenTextures',
-                'wglGetProcAddress'],
+                'wglGetProcAddress', 'glDrawElements', 'glBlendFunc', 'glDepthMask',
+                'glScissor'],
         }),
         codeSize: 0x800,
         data: {
@@ -57,13 +78,33 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false } = {
             matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.25, 0.5, 0, 1].flatMap(v=>u32(f(v))),
             vertices: [0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]
                 .flatMap(v=>u32(f(v))),
+            indices: [0, 1, 2, 3, 4, 5].flatMap(u32),
+            buffer: u32(0),
+            ...Object.fromEntries(EXTENSIONS.flatMap(name=>[
+                [name, [...Buffer.from(name), 0]], [`${name} slot`, u32(0)]])),
         },
         code: ({ iat, at })=>{
             const triangle = [[0, 0], [1, 0], [0, 1]].flatMap(([x, y])=>[
                 ...call(iat, 'glTexCoord2f', [f(x), f(y)]),
                 ...call(iat, 'glVertex3f', [f(x), f(y), f(0)]),
             ]);
-            const draw = [
+            /** @param {string} name @param {number[]} words */
+            const extension = (name, words)=>call(()=>at(`${name} slot`), name, words);
+            const bufferedDraw = [
+                ...call(iat, 'glLoadMatrixf', [at('matrix')]),
+                ...call(iat, 'glColor4f', [f(1), f(0.5), f(-0.25), f(1)]),
+                ...call(iat, 'glScissor', [0, 0, 64, 64]),
+                ...call(iat, 'glBlendFunc', [GL.SRC_ALPHA, GL.ONE]),
+                ...call(iat, 'glDepthMask', [1]),
+                0xff, 0x35, ...u32(at('texture')), //                   push [texture]
+                ...call(iat, 'glBindTexture', [GL.TEXTURE_2D]),
+                ...Array.from({ length: PARAMETERS }, (_, k)=>extension(
+                    'glProgramEnvParameter4fvARB', [GL.VERTEX_PROGRAM, k, at('matrix')])).flat(),
+                ...call(iat, 'glVertexPointer', [3, GL.FLOAT, 0, 0]),
+                ...call(iat, 'glDrawElements', [GL.TRIANGLES, 6, GL.UNSIGNED_INT, at('indices')]),
+                0x4b, //                                                dec ebx
+            ];
+            const draw = buffered ? bufferedDraw : [
                 ...call(iat, 'glLoadMatrixf', [at('matrix')]),
                 ...call(iat, 'glColor4f', [f(1), f(0.5), f(0.25), f(1)]),
                 0xff, 0x35, ...u32(at('texture')), //                   push [texture]
@@ -89,6 +130,16 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false } = {
                 ...call(iat, 'glEnable', [GL.TEXTURE_2D]),
                 ...call(iat, 'glEnableClientState', [GL.VERTEX_ARRAY]),
                 ...call(iat, 'glVertexPointer', [3, GL.FLOAT, 0, at('vertices')]),
+                ...(buffered ? [
+                    ...EXTENSIONS.flatMap(name=>[
+                        ...call(iat, 'wglGetProcAddress', [at(name)]), 0xa3,
+                        ...u32(at(`${name} slot`))]), //                mov [slot], eax
+                    ...extension('glGenBuffersARB', [1, at('buffer')]),
+                    0xff, 0x35, ...u32(at('buffer')), //                push [buffer]
+                    ...extension('glBindBufferARB', [GL.ARRAY_BUFFER]),
+                    ...extension('glBufferDataARB', [GL.ARRAY_BUFFER, 72, at('vertices'),
+                        GL.STATIC_DRAW]),
+                ] : []),
                 ...frame,
                 0x0f, 0x85, ...u32(-(frame.length + 6)),
                 ...call(iat, 'ExitProcess', [0]),
@@ -99,13 +150,13 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false } = {
 
 if (isMain(import.meta.url))
 {
-    const [out, frames = '600', draws = '100', vsync = ''] = process.argv.slice(2);
+    const [out, frames = '600', draws = '100', shape = '', reserve = '0'] = process.argv.slice(2);
     if (!out)
     {
         console.error('usage: node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS]'
-            + ' [vsync]');
+            + ' [vsync|buffered] [RESERVE]');
         process.exit(2);
     }
     writeFileSync(out, glFramesProgram({ frames: Number(frames), draws: Number(draws),
-        vsync: vsync === 'vsync' }));
+        vsync: shape === 'vsync', buffered: shape === 'buffered', reserve: Number(reserve) }));
 }

@@ -258,6 +258,9 @@ export function commandPlacement(memory, address, length){
     return memory.framesAt() === -1 ? memory.placedRun(address, length) : -1;
 }
 
+/** The word of a record its length is in. */
+const LENGTH_WORD = COMMAND.BYTES >>> 2;
+
 /**
  * The host's end of a command ring (`commandCode`): what the guest wrote into
  * it since the host last read it, handed to `take` in order -- every record
@@ -310,9 +313,6 @@ export function createCommandReader(deps){
     const wordAt = address=>(ramWords !== null
         ? Atomics.load(ramWords, placeOf(address) / 4) >>> 0 : guest.u32(address));
     const readWord = ramWords !== null ? wordAt : guest.u32;
-    // A record's length, which the routines publish with `xchg`: read in order,
-    // so the record's words and what the program wrote before the call are seen.
-    const lengthAt = ramWords !== null ? wordAt : guest.load32;
     let tail = 0;
     let taken = 0;
     /**
@@ -320,6 +320,28 @@ export function createCommandReader(deps){
      * keeps none of them past `take`. One of its own for a take made inside another.
      */
     const span = new GuestSpan(guest, ring, 0);
+    /** Where the unread records' words lie, the ring read through the memory, and if they do. */
+    /** @type {{ words: Int32Array, at: number }} */
+    const unread = { words: new Int32Array(0), at: 0 };
+    let together = false;
+    /** Before `lengthAt` of `count` unread words. @param {number} count */
+    const findUnread = count=>{
+        if (ramWords !== null)
+        {
+            unread.words = ramWords;
+            unread.at = (ringAt + tail) / 4;
+        }
+        together = ramWords !== null || guest.placedWords(ring + tail, count, unread);
+    };
+    /**
+     * The length in words of the record `at` words into the unread ones, read in order as the
+     * routines publish it with `xchg`: the record's words and what the program wrote before
+     * the call are seen after it.
+     *
+     * @param {number} at
+     */
+    const lengthAt = at=>(together ? Atomics.load(unread.words, unread.at + at + LENGTH_WORD)
+        : guest.load32(ring + tail + (at + LENGTH_WORD) * 4)) >>> 2;
     let reading = false;
     /** @param {number} length */
     const takeSpan = length=>{
@@ -368,9 +390,10 @@ export function createCommandReader(deps){
             // vertices the program wrote before the call, were not there yet.
             const available = (head - tail) >>> 2;
             let whole = 0;
+            findUnread(available);
             while (whole < available)
             {
-                const length = lengthAt(ring + tail + whole * 4 + COMMAND.BYTES) >>> 2;
+                const length = lengthAt(whole);
                 if (length === 0)
                 {
                     break;
@@ -454,9 +477,10 @@ export function createCommandReader(deps){
             }
             const count = (head - tail) >>> 2;
             let records = 0;
+            findUnread(count);
             for (let at = 0; at < count;)
             {
-                const length = lengthAt(ring + tail + at * 4 + COMMAND.BYTES) >>> 2;
+                const length = lengthAt(at);
                 if (length < (COMMAND.ARGS >>> 2))
                 {
                     break;

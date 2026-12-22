@@ -152,6 +152,24 @@ export class Cuts {
         this.count();
     }
 
+    /** Every cut made, submitted now, the earliest first, with no frame of theirs shown. */
+    submittedAll(){
+        for (;;)
+        {
+            let first = -1;
+            for (let at = 0; at < this.out; at++)
+            {
+                first = this.outers[at] >= 0 && (first < 0 || this.waiting[at] < first)
+                    ? this.waiting[at] : first;
+            }
+            if (first < 0)
+            {
+                return;
+            }
+            this.submitted(first, false);
+        }
+    }
+
     /** Counts up to the lowest still waiting. */
     count(){
         let lowest = this.presents;

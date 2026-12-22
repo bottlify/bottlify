@@ -66,7 +66,7 @@ export function dynamicOffsetsOf(entries, arrays){
     // second when the entries already come in binding order, as a renderer
     // lays them out.
     let count = 0;
-    let last = -Infinity;
+    let last = -1;
     for (let i = 0; i < entries.length; i++)
     {
         const entry = entries[i];

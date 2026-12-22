@@ -868,11 +868,15 @@ export function createOpengl(services){
         {
             return;
         }
-        for (const other of tebsOf.keys())
+        // One context current is every call's case: walking the map makes an iterator a call.
+        if (tebsOf.size > (tebsOf.has(context) ? 1 : 0))
         {
-            if (other !== context && other.shareGroup === context.shareGroup)
+            for (const other of tebsOf.keys())
             {
-                readRing(rings.get(other));
+                if (other !== context && other.shareGroup === context.shareGroup)
+                {
+                    readRing(rings.get(other));
+                }
             }
         }
         readRing(rings.get(context));
