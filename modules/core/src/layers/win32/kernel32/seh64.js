@@ -1255,14 +1255,15 @@ export function createSeh64(host){
          * becomes a failure.
          *
          * @param {{ vector: number, eip: number, errorCode: number | null,
-         *     address?: number }} fault
+         *     address?: number, inPage?: number }} fault
          * @param {UnwindContext} faultContext  The faulting code's registers,
          *        RIP among them.
          * @returns {Promise<{ handled: boolean, continuation?: any }>}
          */
         async onFault(fault, faultContext){
-            const code = VECTOR_TO_STATUS[/** @type {keyof typeof VECTOR_TO_STATUS} */
-                (fault.vector)];
+            const code = fault.inPage !== undefined ? STATUS.IN_PAGE_ERROR
+                : VECTOR_TO_STATUS[/** @type {keyof typeof VECTOR_TO_STATUS} */
+                    (fault.vector)];
             if (code === undefined)
             {
                 return { handled: false };
@@ -1270,7 +1271,8 @@ export function createSeh64(host){
             const parameters = code === STATUS.ACCESS_VIOLATION
                 ? [(fault.errorCode ?? 0) & 2 ? 1 : 0,
                     fault.vector === 13 ? 0xffffffff : wholeAddress(fault.address ?? 0)]
-                : [];
+                : code === STATUS.IN_PAGE_ERROR ? [(fault.errorCode ?? 0) & 2 ? 1 : 0,
+                    wholeAddress(fault.address ?? 0), fault.inPage ?? 0] : [];
             const result = await dispatch({ code, address: faultContext.rip, parameters },
                 faultContext);
             if (result.handled)

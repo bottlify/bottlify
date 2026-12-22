@@ -58,7 +58,7 @@ import { createAtomFunctions } from './kernel32/atoms.js';
 import { createSeh } from './kernel32/seh.js';
 import { createUnwinder } from './kernel32/unwind.js';
 import { createSeh64, raxOf } from './kernel32/seh64.js';
-import { GUEST_EXCEPTION } from './common/raise.js';
+import { GUEST_EXCEPTION, accessRefused } from './common/raise.js';
 import { createEntryPointCaller, createGuardedCaller } from './kernel32/dllentry.js';
 import { createThreadCalls, DLL_THREAD_DETACH } from './kernel32/thread-calls.js';
 import { createCrtSeh } from './msvcrt/seh.js';
@@ -2758,8 +2758,15 @@ export function createWin32Module(){
             // A host call's refused guest access is the program's exception,
             // as Windows raises it in the DLL, not the end of the run; so is
             // an exception a handler raises (`common/raise.js`).
-            bridge.onGuestFault((/** @type {any} */ raised)=>(raised.code === GUEST_EXCEPTION
-                ? seh.raiseException(raised) : seh.raiseAccess(raised)));
+            bridge.onGuestFault((/** @type {any} */ raised)=>{
+                if (seh64 !== null)
+                {
+                    return seh64.raise(raised.code === GUEST_EXCEPTION
+                        ? { ...raised, code: raised.status } : accessRefused(raised));
+                }
+                return raised.code === GUEST_EXCEPTION
+                    ? seh.raiseException(raised) : seh.raiseAccess(raised);
+            });
 
             // The same, table-based, for a 64-bit process: no chain at FS:[0],
             // the handlers found through the images' unwind tables instead
