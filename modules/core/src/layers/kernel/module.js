@@ -26,7 +26,7 @@ const TURN_MS = 0.25;
 
 /**
  * Host ms of the processor a thread is owed before its equals, whatever number of turns that
- * is (`createScheduler`'s `quantumMs`, `roadmap/decisions.md` A306). Windows' is some 30 ms: that
+ * is (`createScheduler`'s `quantumMs`, `roadmap/decisions.md` A311). Windows' is some 30 ms: that
  * long, a renderer beside a thread that computes misses frames.
  */
 const QUANTUM_MS = 5;

@@ -306,6 +306,21 @@ function removeAt(list, at){
 }
 
 /**
+ * Moves the element at `from` to `to`, those between closing up: a queue's order changes at
+ * every turn, and an element taken out and put in again made an array of it, or a longer list.
+ * @param {any[]} list @param {number} from @param {number} to
+ */
+function moveTo(list, from, to){
+    const moved = list[from];
+    const step = from < to ? 1 : -1;
+    for (let at = from; at !== to; at += step)
+    {
+        list[at] = list[at + step];
+    }
+    list[to] = moved;
+}
+
+/**
  * Empties a list kept for reuse, keeping its room: an array's length set to 0
  * lets its store go, and the next push makes a new one (152 bytes a turn, a
  * list of three, node).
@@ -897,7 +912,7 @@ export function createScheduler(options){
      */
     const giveWay = thread=>{
         thread.quantumUsed = 0;
-        threads.push(removeAt(threads, threads.indexOf(thread)));
+        moveTo(threads, threads.indexOf(thread), threads.length - 1);
     };
     /**
      * The place of a thread whose wait has ended: before those that compute, as Windows'
@@ -921,13 +936,13 @@ export function createScheduler(options){
             giveWay(thread);
             return;
         }
-        removeAt(threads, threads.indexOf(thread));
+        const from = threads.indexOf(thread);
         let at = 0;
-        while (at < threads.length && threads[at].rejoined)
+        while (at < from && threads[at].rejoined)
         {
             at++;
         }
-        threads.splice(at, 0, thread);
+        moveTo(threads, from, at);
         thread.rejoined = true;
     };
 

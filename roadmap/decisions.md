@@ -3048,7 +3048,7 @@ turns counted in instructions left that thread some 4 % (a frame of 8000 host ca
 the thread done in 8.0 s and not in 14; medians of five runs). On two executors or three neither
 changes: 11.3 and 11.4 ms. *2026-12-22.*
 
-**A306. A thread keeps its place among its equals for 5 ms of the processor, however many turns
+**A311. A thread keeps its place among its equals for 5 ms of the processor, however many turns
 that is.** The host looks every quarter of a millisecond, and that is its own business: on Windows a
 thread runs until its quantum is used, it waits or it gives its turn away. Losing its place at each
 look, a thread was cut in half between two calls that belong together, a file's seek and its read.
