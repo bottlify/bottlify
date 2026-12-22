@@ -3390,7 +3390,7 @@ export function createWin32Module(){
                 /** @param {any} call */
                 callGuest: call=>bridge.callGuest(call),
                 currentThread: ()=>kernel.currentThread(),
-                writeU32: (address, value)=>memory.writeU32(address, value),
+                guest,
                 setLastError: setError,
                 call: name=>{
                     const entry = libraries['KERNEL32.dll']?.[name]

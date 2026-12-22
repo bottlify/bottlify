@@ -18,7 +18,7 @@ import { buildExe } from './make-pe.mjs';
 const HIGH = 2 ** 32;
 /** Where the first routine is, and how far apart they are. */
 const ROUTINES_AT = 0x900;
-const ROUTINE_BYTES = 0x80;
+const ROUTINE_BYTES = 0x100;
 
 /** @param {number} value @param {number} bytes */
 export const le = (value, bytes)=>Array.from({ length: bytes },
