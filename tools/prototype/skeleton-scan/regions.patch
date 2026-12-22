@@ -135,7 +135,7 @@ index e997b8d3f..98179e786 100644
      if (jump.op !== 'jmp' || operand.kind !== 'mem' || operand.size !== 4
          || (operand.base ?? -1) >= 0 || (operand.index ?? -1) < 0 || operand.scale !== 4
 diff --git a/modules/cork/src/runtime/forming.js b/modules/cork/src/runtime/forming.js
-index 27fe13f1c..0e328565f 100644
+index 27fe13f1c..0de0aa873 100644
 --- a/modules/cork/src/runtime/forming.js
 +++ b/modules/cork/src/runtime/forming.js
 @@ -428,7 +428,15 @@ export function createForming(state){
@@ -146,7 +146,7 @@ index 27fe13f1c..0e328565f 100644
 +            let owner = storedOwner(eip, key % 16, true);
 +            const skeleton = globalThis.SKEL?.owner(eip) ?? -1;
 +            if (owner < 0 && skeleton >= 0 && skeleton !== eip
-+                && globalThis.SKEL.ran(eip) && entries.entryOf(skeleton, key % 16) < 0
++                && (globalThis.SKEL.ran?.(eip) ?? true) && entries.entryOf(skeleton, key % 16) < 0
 +                && translatable(skeleton) && !globalThis.SKEL.tried.has(skeleton))
 +            {
 +                globalThis.SKEL.tried.add(skeleton);
@@ -169,7 +169,7 @@ index d3ffa19bf..3e1dcf03c 100644
  
  /** The names of `Mechanism`'s counts, by index. */
 diff --git a/modules/cork/src/runtime/store.js b/modules/cork/src/runtime/store.js
-index 63a570523..878bca959 100644
+index 63a570523..b649a5fea 100644
 --- a/modules/cork/src/runtime/store.js
 +++ b/modules/cork/src/runtime/store.js
 @@ -378,7 +378,8 @@ export function createStore(state){
@@ -178,7 +178,34 @@ index 63a570523..878bca959 100644
          // Judge copies on the blocks forming actually takes.
 -        const unrun = seen === null ? [] : unrunStops(region, seen);
 +        const known = globalThis.SKEL;
-+        const unrun = seen === null ? [] : unrunStops(region, known && known.owner(eip) >= 0 ? known.ran : seen);
++        const unrun = seen === null ? [] : unrunStops(region, known?.ran && known.owner(eip) >= 0 ? known.ran : seen);
          const reachable = unrun.length === 0 ? region : formAt(eip, {
              stops: region.stops === undefined ? unrun : [...unrun, ...region.stops],
              bases: region.bases }, shared);
+diff --git a/modules/cork/src/runtime/translated-once.js b/modules/cork/src/runtime/translated-once.js
+index 0024999ec..fb0d6ddb5 100644
+--- a/modules/cork/src/runtime/translated-once.js
++++ b/modules/cork/src/runtime/translated-once.js
+@@ -275,6 +275,7 @@ function looping(walk, at, link){
+ /** @param {number} a @param {number} b */
+ const ascending = (a, b)=>a - b;
+ 
++const PART = Number(globalThis.process?.env.PART ?? 0);
+ /** @param {Region} region @param {number} entryTop
+  * @param {(address: number, top: number) => import('./spans.js').Spans | null} holderAt */
+ export function stopsOf(region, entryTop, holderAt){
+@@ -295,6 +296,14 @@ export function stopsOf(region, entryTop, holderAt){
+             if (top === undefined || (flags & INSIDE) && !(flags & CALLEE)
+                 || link[at] < 0 && !(flags & CALLEE))
+             {
++                // Scratch: a block on no loop that another region of this function holds.
++                if (PART && link[at] < 0 && top !== undefined && !(flags & INSIDE)
++                    && block.start !== entry && globalThis.SKEL
++                    && globalThis.SKEL.owner(block.start) === globalThis.SKEL.owner(entry)
++                    && holderAt(block.start, top) !== null)
++                {
++                    stops.push(block.start);
++                }
+                 continue;
+             }
+             const count = flags & INSIDE ? 1 : Math.max(1, instructionCount(block));

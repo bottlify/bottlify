@@ -37,18 +37,19 @@ bounded by the compare before it; a jump to another function's start is taken fo
 
 ## regions.patch
 
-The scratch change the first figures of one region a function were taken with, on cork
-9691e2d05; it also holds the next-page window fix those figures were taken over. It reads a
-global, `SKEL` (`owner(address)`, `ran(address)`, `tried`), which a runner fills from function
-starts and the blocks an earlier run executed, so it says what the shape is worth and not what
-finding it costs:
+The scratch change behind the figures of one region a function, on cork 9691e2d05, with
+the next-page window fix of `cloud/cork-next-page` under it. It reads a global, `SKEL`, which a runner fills: `owner(address)`, the start of the function an
+address lies in, from the scan; `tried`, a set; and, for the first figures only, `ran(address)`
+from an earlier run's profile. Without `ran` it goes by the live hot counts.
 
-- `runtime/forming.js`: a hot block inside a known function has the function's start formed;
-- `runtime/store.js`: the region stops at blocks that never ran by that record;
+- `runtime/forming.js`: a hot block inside a known function has the function's start formed,
+  once a function;
+- `runtime/translated-once.js`, with PART=1 in the environment: a region stops at a block on no
+  loop that another region of the same function holds;
 - `emit/region.js`: past 160 blocks, back edges go through the function's own dispatch;
 - `region.js`, `emit/integer.js`: `mov r, [table + i*4]; jmp r` taken as a switch at 32 bits.
 
-Not in it: hot counts filling a region as the program runs, code written over, any gate.
+Not in it: code written over, several executors, a store, any gate.
 
 ## doubled.mjs
 

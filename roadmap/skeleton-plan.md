@@ -29,7 +29,8 @@ page by the path that drops its translations.
    found so far.
 4. One region a function, filled from the hot counts.
 
-Before 3 and 4: what filling costs. Re-forming a region each time a block first ran was refuted
+Before 3 and 4: what filling costs; a first answer is under
+[Live](#live-with-no-record-of-an-earlier-run). Re-forming a region each time a block first ran was refuted
 twice on 2026-12-04 by its weight ([negative results](negative-results.md)). The prototype's
 gains used a record of an earlier run, so they do not answer this.
 
@@ -71,6 +72,34 @@ order is itself to be tested.
 
 Every measure is taken on the same runs: bytes made, held and compressed, and each thread's
 time, on Crysis, CoD4 and Doom 3 beside Lua and SQLite.
+
+## Live, with no record of an earlier run
+
+Functions from the scan, blocks from the live hot counts, no region formed again: a function is
+formed from its start once, when a block of it first runs hot, and what runs later in it is
+formed apart, stopping where another region of the function begins. 2026-12-22, one run an arm,
+output equal to the processor's, regions of the usual 128 blocks; today is cork 9ba1be372.
+
+| | wasm held, MB | made, MB | guest code held / distinct | V8's code made, MB | time, s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite, today | 21.2 | 22.0 | 1.87 | 69.4 | 15.3 |
+| SQLite, skeleton | 16.8 | 17.7 | 1.43 | 54.8 | 13.2 |
+| Lua, today | 4.6 | 8.3 | 1.63 | 27.1 | 16.5 |
+| Lua, skeleton | 4.1 | 5.9 | 1.52 | 18.9 | 14.1 |
+| CoreMark, today | 0.16 | 0.37 | 1.55 | 1.6 | 10.7 |
+| CoreMark, skeleton | 0.16 | 0.34 | 1.28 | 1.4 | 7.7 |
+
+- The time compares more than the skeleton: its arm has the next-page fix, which is worth a
+  quarter of CoreMark's time by itself. Its share on SQLite and Lua is not measured apart.
+- What is held varies a little run to run with the relinks' timing (Lua 4.6 to 6.6 MB).
+- Without the stop at the function's other regions SQLite holds 19.0 MB (1.81).
+- Regions of up to 640 blocks hold more, not less: SQLite 25.4 MB, Lua 6.3.
+- A callee on no loop never formed into its caller, with no skeleton: SQLite 21.0 to 20.7 MB,
+  the bench 4.0 to 4.4 MB. Not worth it.
+
+On today's cork SQLite's copies are 64.8 % overlap inside one function, 21.6 % callees on no
+loop and 13.4 % callees on a loop (Lua 25.1, 51.1 and 22.4). A quarter of what SQLite's regions
+hold never ran.
 
 ## Open questions
 
