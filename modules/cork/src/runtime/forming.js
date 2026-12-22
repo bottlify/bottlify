@@ -38,7 +38,8 @@ export function createForming(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { clock, codeShared, entries, leaveOut, profiling, read, settings
     } = /** @type {import('./state.js').Base} */ (state);
-    const { HOT_BUCKET, barrenAdd, batchesOut, buckets, checkedAt, closedIn, compileOn, copiesStep,
+    const { HOT_BUCKET, barrenAdd, batchesOut, bringsIn,
+        buckets, checkedAt, closedIn, compileOn, copiesStep,
         copiesWanted, counts, coverKeys, coveredIn, coveredOut, dropKey, finishBatch, formAt,
         formNew,
         dropTranslator, freeTranslator, inFlight, lookUpLater, lookUpOn, noteWay, overdue,
@@ -515,6 +516,7 @@ export function createForming(state){
                 // A callee that never ran is no more than a stop's code (`unrunStops`).
                 if (batch.length < ceiling && (seen === null || seen(callee))
                     && entries.entryOf(callee, top) < 0 && translatable(callee)
+                    && bringsIn(eip, callee)
                     && !batch.some(([queued])=>queued === keyOf(callee, top)))
                 {
                     batch.push([keyOf(callee, top), callee]);

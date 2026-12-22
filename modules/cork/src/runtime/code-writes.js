@@ -30,8 +30,8 @@ export function createCodeWrites(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { codeBase, codePages, codeShared, guestBytes, layout, nowMs, pages, read, settings
     } = /** @type {import('./state.js').Base} */ (state);
-    const { WATCH_KEYS, barren, byPage, counts, pageKeys, readsFaulted, stackCodeSeen, stackPages,
-        unpublish, unqueue, unwatch, watchable, watched } = rt;
+    const { WATCH_KEYS, barren, bringsIn, byPage, counts, pageKeys, readsFaulted,
+        stackCodeSeen, stackPages, unpublish, unqueue, unwatch, watchable, watched } = rt;
     /** @type {Map<number, number>} page -> times invalidated, the stamp a batch checks */
     const generation = new Map();
     /**
@@ -454,7 +454,8 @@ export function createCodeWrites(state){
     const formableFrom = entry=>{
         const home = entry >>> 12;
         return stubPage(home) ? address=>address >>> 12 === home && translatable(address)
-            : address=>!stubPage(address >>> 12) && translatable(address);
+            : address=>!stubPage(address >>> 12) && translatable(address)
+                && bringsIn(entry, address);
     };
     /**
      * `[address, address + size)` was written over code: the regions made of
@@ -555,7 +556,7 @@ export function createCodeWrites(state){
         const raised = codeShared?.switches() ?? 0;
         if ((raised & SharedSwitch.STACKS_TESTED) !== 0)
         {
-            stackCodeSeen();
+            stackCodeSeen('stackCode', 'told by another executor');
         }
         if ((raised & SharedSwitch.READS_CHECKED) !== 0)
         {
@@ -594,7 +595,8 @@ export function createCodeWrites(state){
             }
             if (codeBase === 0 && (codePages.get(page) & PageFlag.HAS_CODE) !== 0)
             {
-                stackCodeSeen();
+                stackCodeSeen('stackCode', `a stack laid over the code on page 0x${
+                    (page * GUEST_PAGE).toString(16)}`);
             }
         }
     };

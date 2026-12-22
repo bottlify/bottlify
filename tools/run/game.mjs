@@ -983,7 +983,8 @@ function describeCork(cork, say){
                     : `, first at frame 0x${at.frame.toString(16)} after ${at.retired}`
                         + ' instructions'});`
             + ` reads ${cork.readSwitches ? 'tested' : 'untested'};`
-            + ` stores through esp ${cork.looseStacks ? 'untested' : 'tested'}`);
+            + ` stores through esp ${cork.looseStacks ? 'untested' : 'tested'}${
+                cork.stacksTestedFor ? `: ${cork.stacksTestedFor}` : ''}`);
     }
     if (cork.frameRuns)
     {

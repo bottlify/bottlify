@@ -214,7 +214,7 @@ export function createCorkRuntime(env){
             {
                 // A stack past 4 GiB in a space: moved there by the host or the
                 // interpreter, or by translated code, which left at once.
-                stackCodeSeen('stackFar');
+                stackCodeSeen('stackFar', 'a stack past 4 GiB');
             }
             const code = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
             const retired = (counterWord() - before) >>> 0;

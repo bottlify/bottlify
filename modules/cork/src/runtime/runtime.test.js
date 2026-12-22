@@ -812,6 +812,36 @@ test('code translated on a thread\'s stack drops the regions that store through 
     assert.equal(machine({ precise: true }).runtime.diagnostics().looseStacks, false);
 });
 
+test('code on a stack that a region only leads to stays out of it and the stores stay untested, '
+    + 'until it runs', async()=>{
+    const STACK = 0x80000;
+    const HERE = STACK + 0x8000;
+    const m = machine();
+    m.runtime.noteStack(STACK, 0x10000);
+    m.write(HERE, COUNTDOWN);
+    // test eax, eax; jz HERE; push eax; hlt
+    m.write(CODE, [0x85, 0xc0, 0x0f, 0x84, ...new Uint8Array(new Int32Array([HERE - CODE - 8])
+        .buffer), 0x50, 0xf4]);
+    // call HERE; hlt: a callee is batched with its caller, before it runs.
+    m.write(CODE + 0x100, [0xe8, ...new Uint8Array(new Int32Array([HERE - CODE - 0x105]).buffer),
+        0xf4]);
+    m.runtime.noteHot(CODE);
+    m.runtime.noteHot(CODE + 0x100);
+    assert.equal(await m.runtime.translatePending(), 2);
+    let d = m.runtime.diagnostics();
+    assert.deepEqual([d.looseStacks, d.stackCode, d.stacksTestedFor], [true, 0, null]);
+    assert.equal(m.runtime.entryOf(HERE), -1);
+    // Taken, the branch leaves for the code there, at its address.
+    m.setReg(0, 0);
+    m.runtime.run(m.runtime.entryOf(CODE), 1000);
+    assert.equal(m.eip(), HERE);
+    m.runtime.noteHot(HERE);
+    assert.equal(await m.runtime.translatePending(), 1);
+    d = m.runtime.diagnostics();
+    assert.deepEqual([d.looseStacks, d.stackCode, d.stacksTestedFor],
+        [false, 1, 'code at 0x88000 on a stack, in the region at 0x88000']);
+});
+
 test('a page whose writes keep dropping the regions that ran into it is a page of stubs:'
     + ' regions from elsewhere stop at it', async()=>{
     // CODE: call STUB; hlt. STUB, on the next page, a leaf (`inc edx; ret`) the

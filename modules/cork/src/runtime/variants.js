@@ -173,6 +173,17 @@ export function createVariants(state, onStackChecks){
      */
     const watchable = page=>!loose || page >= 2 ** 32 / GUEST_PAGE
         || !(codeShared ? codeShared.onStack(page) : stackPages.has(page));
+    /**
+     * Whether code run at `entry` may bring in code at `address`: code on a stack only where
+     * `entry` lies on one too. A block no one has run yet - a case of a table read wrong, a
+     * branch never taken - would otherwise end the loose stores of the whole process
+     * (`stackCodeSeen`); once it runs it is asked for by its own address.
+     * @param {number} entry @param {number} address
+     */
+    const bringsIn = (entry, address)=>(layout.codeBase ?? 0) !== 0
+        || watchable(address >>> 12) || !watchable(entry >>> 12);
+    /** What ended the loose stores, in words; null while they last or where none were. */
+    let stacksTestedFor = /** @type {string | null} */ (null);
     /** key(entry, top) of the x87 regions whose shape test kept failing: formed checked. */
     const checkedKeys = new Set();
 
@@ -182,19 +193,21 @@ export function createVariants(state, onStackChecks){
      * through esp untested go, and every region from now on tests them -- a
      * store through esp could write the code itself. So too where a stack lies
      * past 4 GiB in far chunks (`stackFar`): reached only through its frames,
-     * which an access through rsp's low half would miss.
+     * which an access through rsp's low half would miss. `said`: the reason in
+     * words, for the diagnostics.
      */
-    const stackCodeSeen = (/** @type {'stackCode' | 'stackFar'} */ why = 'stackCode')=>{
+    const stackCodeSeen = (/** @type {'stackCode' | 'stackFar'} */ why, /** @type {string} */ said)=>{
         if (!loose)
         {
             return;
         }
         loose = false;
+        stacksTestedFor = said;
         counts[why]++;
         codeShared?.raise(SharedSwitch.STACKS_TESTED);
         // Once checked, this block will not notice a later translation on a
         // stack. Tell the image on the first switch, including a high rsp.
-        onStackChecks?.(why);
+        onStackChecks?.(why, said);
         const on = new Set([...regions].filter(record=>record.loose)
             .flatMap(record=>[...record.pages]));
         for (const page of on)
@@ -522,6 +535,8 @@ export function createVariants(state, onStackChecks){
         stackPages,
         watchable,
         throughStack,
+        bringsIn,
+        get stacksTestedFor(){ return stacksTestedFor; },
         stackCodeSeen,
         readsFaulted,
         precisionMissed,
