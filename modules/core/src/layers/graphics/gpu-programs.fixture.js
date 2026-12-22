@@ -121,8 +121,12 @@ async function guestInRun(){
     };
 }
 
-/** @param {any} memory @param {{ width: number, height: number }} [drawable]  the window's client area */
-async function hostWith(memory, drawable = { width: 4, height: 4 }){
+/**
+ * @param {any} memory
+ * @param {{ width: number, height: number }} drawable  the window's client area
+ * @param {{ thread: { id: number } | null }} calling  the program's thread that calls
+ */
+async function hostWith(memory, drawable, calling){
     /** @type {Record<string, any>} */
     const apis = {
         memory,
@@ -130,7 +134,7 @@ async function hostWith(memory, drawable = { width: 4, height: 4 }){
         win32: graphicsWin32({ gdi: ()=>({ createSurfaceDc: ()=>0, deleteSurfaceDc: ()=>false,
             describeDrawable: ()=>({ key: 'window', ...drawable }) }) }),
         kernel: { pumpMemory: ()=>0 },
-        bridge: { callGuest: ()=>Promise.resolve(0), callerThread: ()=>null },
+        bridge: { callGuest: ()=>Promise.resolve(0), callerThread: ()=>calling.thread },
         cache: (await testCache({ budget: 64 << 20, segmentBytes: 16 << 20 })).api,
         log: await testLog(),
     };
@@ -222,6 +226,7 @@ export async function runOn(test, where, options){
             const joined = await worker?.join();
             const module = createGraphicsModule();
             const drawable = { width: 4, height: 4 };
+            const calling = { thread: /** @type {{ id: number } | null} */ (null) };
             /** @type {Promise<void> | undefined} */
             let gone;
             const leave = ()=>gone ??= (async()=>{
@@ -232,8 +237,13 @@ export async function runOn(test, where, options){
             const api = await module.create({ ...joined?.config ?? { device: {
                 device: gpu.device, queue: gpu.queue, presentTo: ()=>{} } },
             run: guest.lent.run, compressedTextures: true,
-            allocate: guest.allocate, free: ()=>{} }, await hostWith(guest.memory, drawable));
-            return { api, guest, drawable, module, leave };
+            allocate: guest.allocate, free: ()=>{} },
+            await hostWith(guest.memory, drawable, calling));
+            return { api, guest, drawable, module, leave,
+                /** The program's thread that makes the calls from here on. @param {number} id */
+                onThread(id){
+                    calling.thread = { id };
+                } };
         },
     };
 }

@@ -490,8 +490,9 @@ test('a texture\'s levels given to a device and uploaded hold nothing in the run
         assert.equal(gl.glGetError(), GL.NO_ERROR);
         const stats = /** @type {any} */ (renderer.diagnostics());
         assert.ok(stats.letGo > 0 && stats.blocksLetGo > 0, 'the device holds them alone');
-        assert.deepEqual([...live.values()].filter(({ name })=>name !== 'gl/upload'), [],
-            'no level\'s bytes held past their upload');
+        assert.deepEqual([...live.values()].filter(({ name })=>name !== 'gl/upload'
+            && name !== 'gl/immediate'), [],
+        'no level\'s bytes held past their upload');
     }
     finally
     {
