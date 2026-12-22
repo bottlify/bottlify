@@ -249,6 +249,8 @@ const EMITTED = {
     219: 'b6af2a5ceb76e086',
     // Where a guest call left esp is compared with the stack's bounds the function holds.
     220: 'd1328024ab0c8ae0',
+    // rdtsc's import takes what is left of the budget.
+    235: '8fdb99886d465510',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

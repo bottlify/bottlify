@@ -7,7 +7,8 @@
 /**
  * The guest's clock, its credit and the time-stamp counter of a process on two
  * executors, over a host's clock the test moves: what a program that times its frames
- * by QueryPerformanceCounter, made of that counter, is told.
+ * by QueryPerformanceCounter, made of that counter, is told; and the counter read twice
+ * inside one slice, over the machine's own clock.
  */
 
 import { test } from 'node:test';
@@ -108,4 +109,40 @@ test('a page paused for a minute is a quarter of a second to its program', async
     pass(16);
     credit();
     near(read(second) - from, CLOCK_CREDIT_CAP_MS + 16, 'its next frame is a frame');
+});
+
+test('two reads inside one turn are as far apart as the work between them took', async t=>{
+    // A game reads the counter twice a frame, and a turn may hold both: only reads with
+    // next to nothing between them may go by one look at the host's clock.
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    t.after(()=>run.close());
+    const h = createCorkHost({ memoryBudget: testAccount(), run, engine, memorySize: 8 << 20,
+        trapPort: 0x1234, entryVector: 0x7000, initialStack: 0x300000,
+        cork: { sliceMs: Infinity } });
+    h.useGuestClock(()=>5000);
+    const READS = 8;
+    const OUT = 0x20000;
+    const turns = [0x80, 0x84, 0x1e, 0x00]; // 2 000 000, all of them well inside a credit's cap
+    const code = [0xbe, 0, 0, 2, 0]; //                             mov esi, OUT
+    for (let at = 0; at < READS; at++)
+    {
+        code.push(0xb9, ...turns, 0x83, 0xe9, 0x01, 0x75, 0xfb, // mov ecx, turns; sub ecx, 1; jnz
+            0x0f, 0x31, 0x89, 0x06, 0x89, 0x56, 0x04, //           rdtsc; mov [esi], edx:eax
+            0x83, 0xc6, 0x08); //                                  add esi, 8
+    }
+    h.writePhysical(0x11000, Uint8Array.from([...code, 0xf4]));
+    h.writeReg32('eip', 0x11000);
+    h.wake?.();
+    const from = performance.now();
+    h.runSlice(2 ** 31 - 1);
+    const tookMs = performance.now() - from;
+    assert.ok(h.halted(), 'one slice');
+    const view = new DataView(h.readPhysical(OUT, READS * 8).slice().buffer);
+    const told = Array.from({ length: READS }, (_, at)=>
+        (view.getUint32(at * 8, true) + view.getUint32(at * 8 + 4, true) * 2 ** 32)
+            / (CORK_TSC_MHZ * 1000) - 5000);
+    const steps = told.map((ms, at)=>ms - (told[at - 1] ?? 0));
+    // On a machine that took longer than a credit may be, it stops there.
+    assert.ok(steps.every((ms, at)=>ms > 0.1 || told[at] > CLOCK_CREDIT_CAP_MS - 1),
+        `${steps} of ${tookMs} ms`);
 });

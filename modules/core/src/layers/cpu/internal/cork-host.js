@@ -76,8 +76,12 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
 const REGISTERS64 = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi', 'r8', 'r9', 'r10',
     'r11', 'r12', 'r13', 'r14', 'r15'];
 
-/** How many rdtscs in a row read the clocks once (`readTsc`). */
+/**
+ * How many rdtscs in a row read the clocks once (`readTsc`), and within how many
+ * instructions they are in a row: about a microsecond of them.
+ */
 const TSC_LOOK_EVERY = 8;
+const TSC_LOOK_WORK = 2000;
 
 /** The translator's page flag that closes a page (`PageFlag.INACCESSIBLE`). */
 const PAGE_INACCESSIBLE = 1;
@@ -2356,21 +2360,25 @@ export function createCorkHost(config){
         return shared.later(ticks);
     };
     /**
-     * The rdtscs read since the clocks were last read. A game reads the
-     * counter in every loop that waits on time, and two reads of the page's
-     * clock a time were a seventh of the engine thread; the clock moves in
-     * 5 us steps on an isolated page, so reads in a row mostly found it where
-     * it was and gave the last count and one. The clocks are read at a slice's
-     * first rdtsc and every TSC_LOOK_EVERY after; between, the count goes on by
-     * one, as it did when the clock had not moved.
+     * The rdtscs read since the clocks were last read, and what was left of the run's budget
+     * then. A game reads the counter in every loop that waits on time, and the page's clock,
+     * read each time, was a seventh of the engine thread; it moves in 5 us steps on an
+     * isolated page, so reads in a row go by one look at it, the count going on by one. In
+     * a row means with next to nothing between them: a frame computed between two reads was
+     * told as nothing.
      */
     let tscLooks = 0;
+    let tscBudget = 0;
     let tscTicks = 0;
-    const readTsc = ()=>{
-        if (tscLooks++ % TSC_LOOK_EVERY !== 0)
+    /** @param {number} [budget]  what is left of the run's; none from the interpreter, which looks */
+    const readTsc = budget=>{
+        const ran = budget === undefined ? TSC_LOOK_WORK : tscBudget - budget;
+        if (tscLooks++ % TSC_LOOK_EVERY !== 0 && ran >= 0 && ran < TSC_LOOK_WORK)
         {
             return later(tscTicks);
         }
+        tscLooks = 1;
+        tscBudget = budget ?? 0;
         const at = now();
         if (guestClock !== null || shared?.read(moved) === true)
         {
