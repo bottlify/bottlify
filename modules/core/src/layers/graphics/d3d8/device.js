@@ -53,7 +53,7 @@ import { createDefaultStageStates } from './stagestates.js';
 import { IDENTITY, STAGE_COUNT, createRenderer, vertexCountOf } from './render.js';
 import { copyLight, copyMaterial, createViewports, sameLight, sameMaterial, writeLight,
     writeMaterial } from './state-values.js';
-import { createIndexRanges, reportDynamicReads } from './drawn.js';
+import { createIndexRanges, reportDynamicReads, reportProcessorReads } from './drawn.js';
 import { storageCalls } from './storages.js';
 import { applyBlock, captureBlock, emptyBlock, fillBlock } from './stateblock.js';
 import { processStreams } from './process.js';
@@ -320,6 +320,8 @@ function isTransformType(type){
  *     Told of every frame a present queues; what it answers is what the
  *     present waits on before it answers the program. Absent, a present never
  *     waits.
+ * @property {(address: number, length: number) => void} [drawReads]  what the processor of a
+ *     device that draws elsewhere reads to make a draw (`drawn.js` reportProcessorReads)
  * @property {(buffer: any, from: number, to: number) => void} [drawsFrom]
  *     Told the bytes of each dynamic buffer a draw reads (`drawn.js`), by a
  *     device that records for one drawing elsewhere, which has to be sent
@@ -445,7 +447,7 @@ export function createDirect3D8(options = {}){
         backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
-        occlusionCounted, leftStorage,
+        drawReads, occlusionCounted, leftStorage,
         rectangleBump, renderedElsewhere, watchWrites, verifyDynamic, texelCache,
         scratches, holds,
         ...caps
@@ -457,7 +459,7 @@ export function createDirect3D8(options = {}){
         backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
-        occlusionCounted, leftStorage,
+        drawReads, occlusionCounted, leftStorage,
         rectangleBump, renderedElsewhere, watchWrites, verifyDynamic, texelCache,
         scratches, holds,
     };
@@ -2404,6 +2406,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 reportDynamicReads(services.drawsFrom, streamRecords, baseVertexIndex + minIndex,
                     numVertices, indices, startIndex, vertexCountOf(type, primitiveCount),
                     indexedRead);
+                reportProcessorReads(services.drawReads, renderStates, type, stream(0),
+                    baseVertexIndex + minIndex, numVertices, indices, startIndex,
+                    vertexCountOf(type, primitiveCount));
             }
             if (renderer && stream(0).buffer && indices)
             {

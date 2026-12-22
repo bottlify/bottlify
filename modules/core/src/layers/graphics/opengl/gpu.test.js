@@ -21,7 +21,7 @@ import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
 import { KEPT_BYTES, localKeep } from './kept-ranges.js';
-import { bytesAllocatedBy } from './allocation.fixture.js';
+import { bytesAllocatedBy, settledBytes } from './allocation.fixture.js';
 
 /**
  * A context on a renderer on a backend on a recording device: what the
@@ -251,18 +251,14 @@ test('a copy of the framebuffer into a texture makes nothing of its own', async(
         }
         await r.swap();
         r.gpu.reset();
-        await new Promise(resolve=>{
-            setImmediate(resolve);
-        });
     };
     for (let round = 0; round < 20; round++)
     {
         await copies();
     }
-    const bytes = await bytesAllocatedBy(copies, { within: '/graphics/opengl/', windows: 20,
-        enough: COPIES * 200 });
+    const bytes = await settledBytes(copies, COPIES * 300, { within: '/graphics/opengl/' });
     // Lists of the arguments, a pipeline's source and key and a pixel transfer's: 2 KB a copy.
-    assert.ok(bytes < COPIES * 300, `${bytes / COPIES} bytes a copy`);
+    assert.ok(bytes <= COPIES * 300, `${bytes / COPIES} bytes a copy`);
 });
 
 test('vertices given by calls, each with a colour, a normal and coordinates of its own, are'

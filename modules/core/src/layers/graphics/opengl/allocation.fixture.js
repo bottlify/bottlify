@@ -19,20 +19,19 @@ import { Session } from 'node:inspector/promises';
  * makes at every call it makes in every window; what tier-up makes, not in the last.
  *
  * @param {() => unknown} work  awaited where it answers a promise
- * @param {{ interval?: number, within?: string, windows?: number, enough?: number }} [options]
- *     `within`: only what functions of files whose URL holds it made themselves; `enough`: no
- *     more windows once one made no more than this
+ * @param {{ interval?: number, within?: string, windows?: number }} [options]  `within`:
+ *     only what functions of files whose URL holds it made themselves
  * @returns {Promise<number>}
  */
 export async function bytesAllocatedBy(work, options = {}){
-    const { interval = 1024, within = '', windows = 1, enough = 0 } = options;
+    const { interval = 1024, within = '', windows = 1 } = options;
     const session = new Session();
     session.connect();
     try
     {
         await session.post('HeapProfiler.enable');
         let least = Infinity;
-        for (let window = 0; window < windows && least > enough; window++)
+        for (let window = 0; window < windows && least > 0; window++)
         {
             await session.post('HeapProfiler.startSampling', { samplingInterval: interval,
                 includeObjectsCollectedByMajorGC: true,
@@ -57,4 +56,26 @@ export async function bytesAllocatedBy(work, options = {}){
     {
         session.disconnect();
     }
+}
+
+/**
+ * The bytes `work` allocates once its code is compiled for good: measured until it makes no
+ * more than `enough`, or many times over. On a loaded machine the compiler's threads get to it
+ * late, and code not compiled yet makes a number on the heap for every fraction it hands on.
+ *
+ * @param {() => unknown} work @param {number} enough
+ * @param {{ within?: string }} [options]  as `bytesAllocatedBy` takes it
+ * @returns {Promise<number>}  the least any measure came to
+ */
+export async function settledBytes(work, enough, options = {}){
+    let least = Infinity;
+    for (let round = 0; round < 12 && least > enough; round++)
+    {
+        if (round > 0)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 10 * round));
+        }
+        least = Math.min(least, await bytesAllocatedBy(work, { ...options, windows: 4 }));
+    }
+    return least;
 }

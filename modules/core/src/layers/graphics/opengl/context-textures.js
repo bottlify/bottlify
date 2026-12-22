@@ -3969,8 +3969,7 @@ export function installTextureCalls(context, kernel){
         if (existing.sized)
         {
             copySubImage(name, [target, level, xoffset, yoffset, x, y, width, height], image,
-                level, existing, { x: xoffset,
-                y: yoffset, z: 0, width, height, depth: 1 }, x, y);
+                level, existing, { x: xoffset, y: yoffset, z: 0, width, height, depth: 1 }, x, y);
             return;
         }
         if (width < 0 || height < 0 || xoffset < 0 || yoffset < 0
@@ -5302,21 +5301,19 @@ export function installTextureCalls(context, kernel){
         const plain = /** @type {(...args: any[]) => any} */ (context[name]);
         // Its arguments one by one, up to glTexSubImage3D's eleven: a list of them a call
         // was made for every copy a frame.
-        context[name] = /** @type {any} */ ((/** @type {any} */ target, /** @type {any} */ level,
-            /** @type {any} */ c, /** @type {any} */ d, /** @type {any} */ e,
-            /** @type {any} */ f, /** @type {any} */ g, /** @type {any} */ h,
-            /** @type {any} */ i, /** @type {any} */ j, /** @type {any} */ k)=>{
-            const result = plain(target, level, c, d, e, f, g, h, i, j, k);
-            const image = PROXIES.has(target) ? null : imageOf(target);
-            const texture = image?.texture;
-            if (image && texture?.parameters.get(GL.GENERATE_MIPMAP)
+        context[name] = /** @type {any} */ (/** @type {(...args: any[]) => any} */ (
+            (target, level, c, d, e, f, g, h, i, j, k)=>{
+                const result = plain(target, level, c, d, e, f, g, h, i, j, k);
+                const image = PROXIES.has(target) ? null : imageOf(target);
+                const texture = image?.texture;
+                if (image && texture?.parameters.get(GL.GENERATE_MIPMAP)
                 && level === (texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0)
                 && texture.levels.has(levelKey(level, image.face)))
-            {
-                kernel.side.generateLevels(texture, image.cube ? image.face : undefined);
-            }
-            return result;
-        });
+                {
+                    kernel.side.generateLevels(texture, image.cube ? image.face : undefined);
+                }
+                return result;
+            }));
     }
 }
 

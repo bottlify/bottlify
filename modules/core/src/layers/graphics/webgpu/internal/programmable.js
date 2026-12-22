@@ -361,13 +361,20 @@ const VERTEX_STAGE = 1;
 const FRAGMENT_STAGE = 2;
 
 /**
+ * The key a program's pipeline is cached under: the state's, and the program's.
+ *
+ * @param {import('./pipeline.js').PipelineState} state @param {ProgramSource} program
+ */
+export const programKey = (state, program)=>`${pipelineKey(state)}|${program.key}`;
+
+/**
  * Builds and caches programmable pipelines through the backend's own entry
  * points.
  *
  * @param {Object} options
  * @param {any} options.backend
- * @returns {{ get: (state: import('./pipeline.js').PipelineState, program: ProgramSource)
- *             => Promise<any>, stats: () => { built: number, reused: number,
+ * @returns {{ get: (state: import('./pipeline.js').PipelineState, program: ProgramSource,
+ *             key?: string) => Promise<any>, stats: () => { built: number, reused: number,
  *             buildMs: number, latest: string[], churn: any[] } }}
  */
 export function createProgramCache({ backend }){
@@ -443,9 +450,9 @@ export function createProgramCache({ backend }){
         /**
          * @param {import('./pipeline.js').PipelineState} state
          * @param {ProgramSource} program
+         * @param {string} [key]  their `programKey`, for a caller that keeps it
          */
-        get(state, program){
-            const key = `${pipelineKey(state)}|${program.key}`;
+        get(state, program, key = programKey(state, program)){
             const existing = pipelines.get(key);
             if (existing)
             {

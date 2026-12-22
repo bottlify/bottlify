@@ -364,6 +364,32 @@ export function createDynamicBuffer(options){
         return false;
     };
 
+    /**
+     * Whether `bytes` at `offset` are others than a draw not submitted yet reads there.
+     *
+     * @param {number} offset @param {Uint8Array} bytes
+     */
+    const changesRead = (offset, bytes)=>{
+        const end = offset + bytes.length;
+        for (let at = 0; at < readCount && reads[at].start < end; at++)
+        {
+            if (reads[at].frame < frames.submits)
+            {
+                continue;
+            }
+            const now = content();
+            const to = Math.min(reads[at].end, end);
+            for (let k = Math.max(reads[at].start, offset); k < to; k++)
+            {
+                if (now[k] !== bytes[k - offset])
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
     const allocate = ()=>options.device.createBuffer({
         label: `${label}#${generation++}`,
         size: capacity,
@@ -524,6 +550,21 @@ export function createDynamicBuffer(options){
         },
 
         /**
+         * Before the bytes of a lock held are written: a draw made inside it keeps what it
+         * read, the backing renamed under it as for a lock taken now.
+         *
+         * @param {import('../contract.js').BufferLock} lock
+         */
+        writeOver(lock){
+            if (lock === held && readCount > 0
+                && readUnsubmitted(lock.offset, lock.offset + lock.length))
+            {
+                overwrites++;
+                rename();
+            }
+        },
+
+        /**
          * A full replacement with no shadow: `length` bytes of `bytes` from `from`. Each
          * write reaches the queue before the frame is released. Only a split or final
          * partial word needs scratch, and an unsubmitted draw keeps its old backing.
@@ -603,9 +644,9 @@ export function createDynamicBuffer(options){
         flush,
 
         /**
-         * Bytes put into the live backing as they are, renaming nothing and
-         * asking nothing of the draws that read it: for bytes inside a lock
-         * still held, which no draw recorded before the lock reads.
+         * Bytes a draw about to be recorded reads, put into the live backing: what the
+         * program stored in a lock it still holds, or after one. A draw not submitted yet
+         * that read other bytes there keeps its own, the backing renamed under it.
          *
          * @param {number} offset @param {Uint8Array} bytes
          */
@@ -613,6 +654,11 @@ export function createDynamicBuffer(options){
             if (source)
             {
                 throw new Error(`"${label}" reads its bytes from its source`);
+            }
+            if (readCount > 0 && changesRead(offset, bytes))
+            {
+                overwrites++;
+                rename();
             }
             shadowed().set(bytes, offset);
             marked += bytes.length;

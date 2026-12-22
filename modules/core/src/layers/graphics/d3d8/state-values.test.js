@@ -18,7 +18,7 @@ import { createDirect3D9 } from '../d3d9/device.js';
 import { blankLight, blankMaterial, createViewports, writeLight, writeMaterial }
     from './state-values.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
-import { bytesAllocatedBy } from '../opengl/allocation.fixture.js';
+import { settledBytes } from '../opengl/allocation.fixture.js';
 
 const PARAMETERS = { swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1, backBufferWidth: 640,
     backBufferHeight: 480, backBufferFormat: D3DFMT.X8R8G8B8, enableAutoDepthStencil: true,
@@ -140,7 +140,7 @@ for (const version of /** @type {(8 | 9)[]} */ ([8, 9]))
         };
         frames();
         frames();
-        const made = await bytesAllocatedBy(frames, { windows: 6 });
+        const made = await settledBytes(frames, 65536);
         // Neither the copies nor the closures a setter once made at every call.
         assert.ok(made < 65536, `${made} bytes for 12000 calls`);
     });

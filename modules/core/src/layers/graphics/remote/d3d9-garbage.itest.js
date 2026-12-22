@@ -35,9 +35,9 @@ const WARM = ['--warm', '30', '--frames', '78'];
 
 /**
  * The worker's: 1494 to 1496 KB on d61680c, 740 to 783 on dc3df6295, 170 to 175 on fe2499441,
- * 94 to 96 now.
+ * 88 to 89 on b0d617ba6 in two runs of three and 70 in the third, 73 to 74 now.
  */
-const WORKER_KB = 115;
+const WORKER_KB = 80;
 
 const REALTIME = process.env.BOTTLIFY_REALTIME === '1';
 const ALONE = 'runs alone, where nothing else takes the processor: npm run test:realtime';
@@ -52,9 +52,10 @@ const ALONE = 'runs alone, where nothing else takes the processor: npm run test:
  * its map's `set` 10, `bufferFor` 98, `drawIndexedPrimitive` 84, the arena's `take` 74,
  * `prepareDraw` 34, `replayInto` 31, `replay`'s iterator 24, `shaderVertexBlocks` 19,
  * `record` 18, `pipelineKey` 22. `keep` and `namedRange` are one site, as V8 inlines the
- * first into the second in one run of some: 12 on daa38ef9e. The bench rounds a site's
- * bytes a frame to whole KB, and a limit is the most it may read, that included; one sample
- * alone reads as 1 KB, so a site that makes nothing is held at 3.
+ * first into the second in one run of some: 12 on daa38ef9e. `clock` 18 on b0d617ba6, or none
+ * in a run whose compiler kept its numbers off the heap. The bench rounds a site's bytes a
+ * frame to whole KB, and a limit is the most it may read, that included; one sample alone
+ * reads as 1 KB, so a site that makes nothing is held at 3.
  * @type {Record<'worker' | 'engine', [RegExp, number][]>}
  */
 const CUT = {
@@ -68,7 +69,8 @@ const CUT = {
         [/drawIndexedPrimitive /, 3], [/<- take render\.js/, 3], [/prepareDraw /, 3],
         [/shaderVertexBlocks /, 3], [/record render\.js/, 3], [/replayInto /, 4],
         [/next :0 <- replay /, 3], [/pipelineKey /, 3], [/keepBounded /, 3],
-        [/constantBlocks /, 3], [/noteRead /, 3]],
+        [/constantBlocks /, 3], [/noteRead /, 3], [/^clock render\.js/, 11],
+        [/^play replay\.js/, 3], [/samplerFlagsOf /, 3]],
 };
 
 test('a Direct3D 9 frame leaves under a bound of garbage on each side of the graphics worker\'s'
@@ -91,5 +93,33 @@ test('a Direct3D 9 frame leaves under a bound of garbage on each side of the gra
             const most = CUT[side].find(([pattern])=>pattern.test(site))?.[1] ?? Infinity;
             assert.ok(kb <= most, `${side} ${site}: ${kb} KB a frame, ${most} at most`);
         }
+    }
+});
+
+/**
+ * What a draw through one shader and one fixed stage, or none, fills its blocks with: on
+ * 0dea0158d `stageTransforms` made 12 KB a frame of forty such cases and its lists 3,
+ * `inverseRotation` 6 and 5, `hybridBlocks` 6 and its iterator 4, the eye 4, the points 4;
+ * on b0d617ba6 `samplerFlagsOf` 32, and `play` 30. On fb3c7cf16 a draw through a texture
+ * written since was prepared anew, `pipelineStateOf` 22, `builtDraw` 17, `stageCascade` 15.
+ */
+const FILLED = new RegExp('(stageTransforms|inverseRotation|hybridBlocks|prepareMixed|eyePosition'
+    + '|viewerDirection|samplerFlagsOf|stageFlags|putPointLimits|boundBindings|multiplyMatrices) '
+    + '|(builtDraw|pipelineStateOf|stageCascade|decodeFvf) |^play replay');
+
+/** The worker's KB a frame of them: 458 on 0dea0158d, 383 on b0d617ba6, 308 on fb3c7cf16, 139 now. */
+const CASES_KB = 165;
+
+test('a frame of fixed-function and half-shaded draws fills its blocks with nothing made for'
+    + ' each', { skip: REALTIME ? false : ALONE }, ()=>{
+    const out = execFileSync(process.execPath, [BENCH, '--runs', '1', '--sites', '400',
+        '--cases', '40', '--warm', '25', '--frames', '50'], { encoding: 'utf8' });
+    const sites = [...out.matchAll(/^ {2}worker +(\d+) KB {2}(.+)$/gm)];
+    assert.ok(sites.length > 0 && /^ {2}engine .* drawCases /m.test(out), 'such draws were made');
+    const total = Number(/allocated a frame, .* worker (\d+) KB/.exec(out)?.[1]);
+    assert.ok(total <= CASES_KB, `the worker made ${total} KB a frame, past ${CASES_KB}`);
+    for (const [, kb, site] of sites)
+    {
+        assert.ok(!FILLED.test(site) || Number(kb) <= 2, `${site}: ${kb} KB a frame`);
     }
 });
