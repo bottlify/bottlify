@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { agreed, judge, settled, shrink } from './check-garbage.mjs';
+import { agreed, judge, nodesOwn, seesWhatItMade, settled, shrink } from './check-garbage.mjs';
 
 const RUN = 'runHere modules/core/src/threads.js';
 /** A thread's measure. @param {Record<string, number>} sites @param {number} [numbers] */
@@ -42,8 +42,6 @@ test('a listed site that makes nothing now fails until it is taken off the list'
         [`engine: ${RUN} is listed with 64 bytes a step and makes none: take it off (--write)`]);
     // Too little for the run to have seen it for certain.
     assert.deepEqual(judge({ engine: { ...thread({}), grain: 8 } }, listed), []);
-    // Seen in one window of three, its median none, it is gone too.
-    assert.equal(judge({ engine: thread({ [RUN]: 0 }) }, listed).length, 1);
     // Seen now and then is neither: not steady enough to accuse, nor gone.
     const seen = thread({ [RUN]: 1 });
     /** @type {any} */ (seen.sites.get(RUN)).steady = false;
@@ -92,4 +90,30 @@ test('a step\'s garbage is in every window, a lump in one', ()=>{
     assert.deepEqual(found.get('step'), { bytes: 10, line: 7, steady: true });
     assert.equal(found.get('lump')?.steady, false);
     assert.equal(found.get('late')?.steady, false);
+});
+
+test('only a death in node\'s own timers is run again', ()=>{
+    const head = "TypeError: Cannot read properties of undefined (reading 'expiry')\n";
+    const own = '    at compareTimersLists (node:internal/timers:508:35)\n';
+    assert.equal(nodesOwn({ stderr: head + own }), true);
+    assert.equal(nodesOwn({ stderr: `${head + own}    at tick (file:///core/src/a.js:1:2)\n` }),
+        false);
+    assert.equal(nodesOwn({ stderr: `TypeError: x is not a function\n${own}` }), false);
+    assert.equal(nodesOwn({}), false);
+});
+
+test('a window that does not find what was made in it on purpose measured nothing', ()=>{
+    assert.equal(seesWhatItMade(56_000, 1000), true);
+    assert.equal(seesWhatItMade(40_000, 1000), true, 'sampled, it is near');
+    assert.equal(seesWhatItMade(1300, 1000), false, 'its maker was inlined into its caller');
+    assert.equal(seesWhatItMade(0, 0), false, 'nothing was made');
+});
+
+test('a listed site is gone only where no window of either run has it', ()=>{
+    // A frame's GPU times are asked for now and then: a median window of none is not gone.
+    const listed = { engine: { sites: { [RUN]: 80 }, numbers: 0 } };
+    const [none, some] = [{ engine: thread({}) }, { engine: thread({ [RUN]: 0 }) }];
+    assert.deepEqual(judge(some, listed), []);
+    assert.deepEqual(judge(agreed(none, some), listed), []);
+    assert.equal(judge(agreed(none, none), listed).length, 1);
 });

@@ -12,10 +12,17 @@
  * thread allocated a step is held to `garbage-baseline.json`, the sites still to go:
  *
  * - objects by the function that made them, run without inlining so that the function is
- *   the same in every run; one that is not listed fails, and so does one listed that makes
- *   none now, until `--write` takes it off;
+ *   the same in every run. One that is not listed fails; one listed, past four times its
+ *   bytes where the growth is more than 2 % of its thread's listed bytes; and one listed
+ *   that makes none now, until `--write` takes it off;
  * - boxed numbers by thread, run as V8 compiles for production, since a number is boxed or
  *   not by what was inlined. JavaScriptCore boxes none.
+ *
+ * The engine's thread also makes garbage on purpose: a run that does not find it under its
+ * maker's name says it could not measure.
+ *
+ * A small site shows in some windows and not in others, by V8's sampling: what eight of ten
+ * runs had is on the list, so that a rare steady reading of it accuses nobody.
  *
  * The list only shrinks: `--write` lowers a site or takes it off, and never adds one.
  * The amounts are held loosely, as the turns a machine idles through a step vary, and what a
@@ -47,8 +54,18 @@ const STEADY = 4;
  * a small object in one run and does without it in the next, by how it optimised.
  */
 const GONE = 100;
+/** Bytes of one of the objects a run makes on purpose: three words of its own and four fields. */
+const KNOWN_BYTES = 56;
 /** Bytes between two samples, at which a boxed number is told from an object. */
 export const INTERVAL = 1064;
+
+/**
+ * Whether a window found what was made in it on purpose, to within a half: read under another
+ * name - its maker inlined - or not at all, no site of the window can be trusted.
+ * @param {number} seen  bytes under the maker's name @param {number} made  objects
+ */
+export const seesWhatItMade = (seen, made)=>made > 0
+    && Math.abs(seen / (made * KNOWN_BYTES) - 1) < 0.5;
 
 /**
  * @typedef {{ sites: Record<string, number>, numbers: number }} Listed  bytes a step
@@ -97,11 +114,12 @@ export function settled(windows){
 }
 
 /**
- * Whether a listed site makes nothing now, by a run long enough to have seen it.
+ * Whether a listed site makes nothing now: no window has it, by a run long enough to have
+ * seen it. One a window has is not gone, whatever the median window's bytes.
  * @param {string} site @param {number} bytes  listed
  * @param {Map<string, Made>} sites @param {number} grain
  */
-const gone = (site, bytes, sites, grain)=>!sites.get(site)?.bytes && bytes > GONE * grain;
+const gone = (site, bytes, sites, grain)=>!sites.has(site) && bytes > GONE * grain;
 
 const shown = (/** @type {number} */ bytes)=>String(Number(bytes.toPrecision(3)));
 
@@ -160,8 +178,9 @@ export function judge(measured, listed){
 }
 
 /**
- * Two runs of a scenario as one that has only what both have, the less of each: how often a
- * thread slept in a step is the machine's, and makes a wait's site read several times over.
+ * Two runs of a scenario as one that has only what both have, the less of each, and lacks
+ * only what both lack. How often a thread slept in a step is the machine's, and makes a wait's
+ * site read several times over; a frame's GPU times are asked for in one run and not the next.
  * @param {Record<string, Measured>} one @param {Record<string, Measured>} other
  * @returns {Record<string, Measured>}
  */
@@ -201,6 +220,14 @@ export function shrink(measured, listed){
 }
 
 /**
+ * Whether a run died in Node's own timer queue, no frame of ours on the stack: a list in it
+ * is undefined, once in some thirty runs. That run measured nothing; any other death fails.
+ * @param {{ stderr?: string }} error
+ */
+export const nodesOwn = ({ stderr = '' })=>/reading 'expiry'/.test(stderr)
+    && !stderr.split('\n').some(line=>/^\s+at /.test(line) && !line.includes('(node:'));
+
+/**
  * V8's flags of the pass that names an object's function: nothing inlined into another, and
  * a function optimised after a few hundred calls, not thousands, so that one called once a
  * frame settles in seconds, and in the same tier every run.
@@ -214,9 +241,18 @@ const NAMED = ['--no-turbo-inlining', '--no-maglev-inlining', '--invocation-coun
  * @param {string} scenario @returns {Promise<Record<string, Measured>>}
  */
 export async function measure(scenario){
-    const pass = async(/** @type {string[]} */ flags, /** @type {string} */ what)=>
+    const once = async(/** @type {string[]} */ flags, /** @type {string} */ what)=>
         JSON.parse((await promisify(execFile)(process.execPath,
             [...flags, RUN, scenario, what], { cwd: REPO_ROOT, maxBuffer: 1 << 28 })).stdout);
+    const pass = (/** @type {string[]} */ flags, /** @type {string} */ what)=>
+        once(flags, what).catch(error=>{
+            if (!nodesOwn(error))
+            {
+                throw error;
+            }
+            console.warn(`${scenario} ${what}: node lost its own timer queue; run again`);
+            return once(flags, what);
+        });
     const objects = await pass(NAMED, 'objects');
     const numbers = await pass([], 'numbers');
     return Object.fromEntries(Object.keys(objects).map(thread=>[thread, {

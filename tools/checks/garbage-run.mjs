@@ -25,7 +25,7 @@ import { INPUT_CALLS } from '../fixtures/input-program.mjs';
 import { ENDLESS } from '../lib/endless-programs.mjs';
 import { heapSites } from '../lib/heap-sites.mjs';
 import { MAIN, sampleHeaps } from '../lib/node-heaps.mjs';
-import { INTERVAL } from './check-garbage.mjs';
+import { INTERVAL, seesWhatItMade } from './check-garbage.mjs';
 
 /** Milliseconds a program runs before it is measured: translated, and its JS compiled. */
 const SETTLE_MS = 3500;
@@ -65,6 +65,19 @@ setInterval(()=>gpu.finish(), 1);
 // Cellar holds a node thread by a timer of this length while it sleeps, made and cleared at
 // every wait: one that stays keeps node's queue of timer lists as it is.
 setInterval(()=>{}, 1 << 30);
+// Garbage made on purpose, which every window has to find under its maker's name.
+const known = { made: 0, last: /** @type {any} */ (null) };
+/** @param {number} n */
+function knownGarbage(n){
+    known.last = { n, next: n + 1, twice: n * 2, thrice: n * 3 };
+}
+setInterval(()=>{
+    for (let n = 0; n < 512; n++)
+    {
+        knownGarbage(n);
+        known.made++;
+    }
+}, 1);
 Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
     createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
 const app = await createApp({ executable: scenario.program(), imagePath: 'C:\\step.exe',
@@ -96,11 +109,25 @@ for (let window = 0; window < WINDOWS; window++)
     // them. The step's rate over the longer time is the window's.
     const from = { steps: STEPS[name](app), at: performance.now() };
     await sleep(50);
+    const madeBefore = known.made;
     await heaps.begin();
     const began = performance.now();
     await sleep(WINDOW_MS);
     const ms = performance.now() - began;
+    const madeHere = known.made - madeBefore;
     const profiles = await heaps.end();
+    if (what === 'objects')
+    {
+        const { profile } = /** @type {any} */ (profiles.find(({ name: at })=>at === MAIN));
+        const seen = heapSites(profile, { interval: INTERVAL }).sites
+            .filter(({ site })=>/^knownGarbage .*garbage-run\.mjs:/.test(site))
+            .reduce((sum, { bytes })=>sum + bytes, 0);
+        if (!seesWhatItMade(seen, madeHere))
+        {
+            throw new Error(`not measured: ${madeHere} objects made on purpose read as ${
+                seen} bytes of their maker's`);
+        }
+    }
     const steps = (STEPS[name](app) - from.steps) * ms / (performance.now() - from.at);
     if (ended !== '' || !(steps > 0))
     {
