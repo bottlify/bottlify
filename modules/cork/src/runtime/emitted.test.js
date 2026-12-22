@@ -263,6 +263,8 @@ const EMITTED = {
     234: 'e9dd876dd714ad18',
     // rdtsc's import takes what is left of the budget.
     237: '32ad4a21a523d4d4',
+    // The same code: an x87 operand's page is tested before the stack is.
+    238: '32ad4a21a523d4d4',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
