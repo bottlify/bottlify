@@ -195,12 +195,19 @@ export function processController(deps){
                     // guest callback can make progress between them. Without it
                     // the loop never returns to the event loop on its normal
                     // path and such a handler would be resumed exactly never.
+                    // Not for a turn with no call suspended: an await is some
+                    // 270 bytes, at tens of thousands of turns a second, and
+                    // what else waits on a promise has the next yield, a few
+                    // milliseconds off.
                     //
                     // Bracketed because that handler runs here: whatever a
                     // resumed host call then does is this turn's cost, and it is
                     // charged to nothing if nobody opened a phase around it.
                     journal.begin('microtasks', journal.PhaseKind.HOST);
-                    await SETTLED;
+                    if (bridge.suspended() > 0 || idlers.value.length > 0)
+                    {
+                        await SETTLED;
+                    }
                     journal.end('microtasks');
 
                     // And a real one when the host says so, because that one

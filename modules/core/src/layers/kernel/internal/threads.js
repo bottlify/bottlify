@@ -23,6 +23,7 @@
 import { signalledNow } from './sync.js';
 import { takeId } from './processes.js';
 import { createDeadlines } from '../../../system/deadlines.js';
+import { noteRing } from '../../../system/note-ring.js';
 import { SlotRows, slotLayout } from '../../../system/slot-rows.js';
 
 /** What a timer's slot holds once it is gone, so its callback is not kept. */
@@ -424,23 +425,24 @@ export function createScheduler(options){
      * @type {string[]}
      */
     const recentWakes = [];
+    const RUNS_AFTER = 'runs after';
+    const RUNS_ON = 'runs on executor';
+    /** A step of `note` as text. @param {string} step @param {string} who @param {number} count */
+    const stepText = (step, who, count)=>(step === RUNS_ON ? `${step} ${count}`
+        : step === RUNS_AFTER ? `${step} ${who} (${count})` : `${step} ${who}`);
     /**
      * What a thread did last, newest last, kept on the thread: a thread that
      * has stopped for good is read by its own last steps, which a ring shared
      * with a busy pair of threads loses within a millisecond.
      *
-     * @param {any} thread @param {string} step
+     * @param {any} thread @param {string} step @param {string} [who]
+     *     the other thread, or what it waits on @param {number} [count]
      */
-    const note = (thread, step)=>{
-        const recent = thread.recent ??= [];
-        if (recent.length > 0 && recent[recent.length - 1] === step)
+    const note = (thread, step, who = '', count = 0)=>{
+        const recent = thread.recent ??= noteRing(12);
+        if (!recent.same(step, who, count))
         {
-            return;
-        }
-        recent.push(step);
-        if (recent.length > 12)
-        {
-            recent.shift();
+            recent.note(step, who, count);
         }
     };
     /** The last long gaps a short-period thread went without the processor. @type {string[]} */
@@ -614,7 +616,7 @@ export function createScheduler(options){
     };
     /** @type {Set<any>} */
     const overflowed = new Set();
-    /** @type {((thread: any) => void)[]} */
+    /** @type {{ told: (thread: any) => void, among: { readonly size: number } | null }[]} */
     const onExpiry = [];
 
     // A thread parked on a host call that has not answered is not a candidate.
@@ -630,13 +632,24 @@ export function createScheduler(options){
     /** @param {any} thread */
     const isReady = thread=>thread.state === ThreadState.READY && !thread.awaitingHost
         && !(thread.suspendCount > 0);
-    const ready = ()=>threads.filter(isReady);
+    /** The ready threads, into a list the caller keeps. @param {any[]} into */
+    const ready = into=>{
+        emptied(into);
+        for (let at = 0; at < threads.length; at++)
+        {
+            if (isReady(threads[at]))
+            {
+                into.push(threads[at]);
+            }
+        }
+        return into;
+    };
     /** How many are ready, counted: asked at every turn, where a list was garbage. */
     const readyNumber = ()=>{
         let count = 0;
-        for (const thread of threads)
+        for (let at = 0; at < threads.length; at++)
         {
-            count += isReady(thread) ? 1 : 0;
+            count += isReady(threads[at]) ? 1 : 0;
         }
         return count;
     };
@@ -682,16 +695,22 @@ export function createScheduler(options){
         {
             lowWater.set(thread, esp);
         }
-        if ((esp < thread.stackLimit || esp > thread.stackTop)
-            && !escaped.some(entry=>entry.startsWith(`${thread.name}:`)))
+        if (esp < thread.stackLimit || esp > thread.stackTop)
         {
-            escaped.push(`${thread.name}: esp 0x${esp.toString(16)} outside`
-                + ` 0x${(thread.stackLimit >>> 0).toString(16)}`
-                + `..0x${(thread.stackTop >>> 0).toString(16)}`);
+            noteEscape(thread, esp);
         }
         if (esp < thread.stackLimit && pastItsStack(esp))
         {
             tellOverflow(thread, esp);
+        }
+    };
+    /** A thread's first stack pointer outside its stack. @param {any} thread @param {number} esp */
+    const noteEscape = (thread, esp)=>{
+        if (!escaped.some(entry=>entry.startsWith(`${thread.name}:`)))
+        {
+            escaped.push(`${thread.name}: esp 0x${esp.toString(16)} outside`
+                + ` 0x${(thread.stackLimit >>> 0).toString(16)}`
+                + `..0x${(thread.stackTop >>> 0).toString(16)}`);
         }
     };
     /**
@@ -804,9 +823,13 @@ export function createScheduler(options){
         thread.readySince = expiringAt[0];
         thread.waitingOn = null;
         expiries++;
-        for (const told of onExpiry)
+        for (let at = 0; at < onExpiry.length; at++)
         {
-            told(thread);
+            const { told, among } = onExpiry[at];
+            if (among === null || among.size > 0)
+            {
+                told(thread);
+            }
         }
     };
 
@@ -928,6 +951,9 @@ export function createScheduler(options){
         return next;
     };
 
+    /** What `resumeOf` answers: one record, read by the switch it is handed to at once. */
+    const resumed = { eip: 0, esp: /** @type {number | null} */ (null),
+        returnValue: /** @type {any} */ (0), inStub: false, registers: /** @type {any} */ (null) };
     /**
      * Where a thread continues when it is not where it stopped: a parked one
      * goes back with what its wait produced, applied by the switch.
@@ -940,38 +966,36 @@ export function createScheduler(options){
         // and applying it inside the switch means it happens exactly once,
         // after the thread's own state has been saved -- which matters most
         // when the thread coming back is the one already on the CPU.
-        let resume = null;
-        if (next.parkedReturn !== null && next.parkedReturn !== undefined)
+        if (next.parkedReturn === null || next.parkedReturn === undefined)
         {
-            // What the call that parked owes once its wait has ended (an
-            // out-parameter only the end of the wait can fill, or an answer),
-            // done before the thread runs again; it answers the call, given
-            // what the wait answered.
-            const owed = next.whenResumed;
-            let returnValue = next.waitResult ?? 0;
-            if (owed)
-            {
-                next.whenResumed = null;
-                returnValue = owed(returnValue);
-            }
-            resume = {
-                eip: next.parkedReturn,
-                esp: next.resumeStack ?? null,
-                returnValue,
-                ...next.parkedInStub === true ? { inStub: true } : {},
-                // Only a thread sent into code that reads more than its
-                // stack carries these: an exception handler's block.
-                ...next.resumeRegisters ? { registers: next.resumeRegisters } : {},
-            };
-            onResume?.(next, next.lastWaitingOn ?? null, typeof resume.returnValue === 'bigint'
-                ? Number(BigInt.asUintN(32, resume.returnValue)) : resume.returnValue >>> 0);
-            next.parkedReturn = null;
-            next.parkedInStub = false;
-            next.resumeStack = null;
-            next.waitResult = null;
-            next.resumeRegisters = null;
+            return null;
         }
-        return resume;
+        // What the call that parked owes once its wait has ended (an
+        // out-parameter only the end of the wait can fill, or an answer),
+        // done before the thread runs again; it answers the call, given
+        // what the wait answered.
+        const owed = next.whenResumed;
+        let returnValue = next.waitResult ?? 0;
+        if (owed)
+        {
+            next.whenResumed = null;
+            returnValue = owed(returnValue);
+        }
+        resumed.eip = next.parkedReturn;
+        resumed.esp = next.resumeStack ?? null;
+        resumed.returnValue = returnValue;
+        resumed.inStub = next.parkedInStub === true;
+        // Only a thread sent into code that reads more than its stack
+        // carries these: an exception handler's block.
+        resumed.registers = next.resumeRegisters ?? null;
+        onResume?.(next, next.lastWaitingOn ?? null, typeof returnValue === 'bigint'
+            ? Number(BigInt.asUintN(32, returnValue)) : returnValue >>> 0);
+        next.parkedReturn = null;
+        next.parkedInStub = false;
+        next.resumeStack = null;
+        next.waitResult = null;
+        next.resumeRegisters = null;
+        return resumed;
     };
 
     /** @param {any} next */
@@ -1251,8 +1275,6 @@ export function createScheduler(options){
         }
         return said;
     };
-    /** `note`'s words for a placement on each executor, made once. @type {string[]} */
-    const runsOn = [];
     /** Format only when asked. Most runs never ask for the last thousand recalls.
      * @type {{ name: string, instructions: number, beside: number, turns: boolean }[]} */
     const recallRing = [];
@@ -1721,7 +1743,7 @@ export function createScheduler(options){
         cpu.onExecutor(remote.index, switchPlaced);
         placing.on = null;
         placing.resume = null;
-        note(next, runsOn[remote.index] ??= `runs on executor ${remote.index}`);
+        note(next, RUNS_ON, '', remote.index);
         const began = wall();
         if (on.takenAt >= 0)
         {
@@ -1791,6 +1813,33 @@ export function createScheduler(options){
     const sharedReady = [];
     /** The ready threads an answer inside a turn weighs, a list kept. @type {any[]} */
     const answeredReady = [];
+    /**
+     * What a turn came to. One record a scheduler, written over by its next turn: read it
+     * before that.
+     *
+     * @typedef {object} Turn
+     * @property {any | null} ran
+     * @property {number} instructions
+     * @property {boolean} switched
+     * @property {boolean} elsewhere  nothing ran here, the others still run
+     * @property {number | undefined} rung  the others' bell as the turn last looked, when it
+     *     left without waiting for them
+     */
+    /** @type {Turn} */
+    const theTurn = { ran: null, instructions: 0, switched: false, elsewhere: false,
+        rung: undefined };
+    /**
+     * @param {any | null} ran @param {number} instructions @param {boolean} switched
+     * @param {boolean} [elsewhere] @param {number} [rung]
+     */
+    const turned = (ran, instructions, switched, elsewhere = false, rung = undefined)=>{
+        theTurn.ran = ran;
+        theTurn.instructions = instructions;
+        theTurn.switched = switched;
+        theTurn.elsewhere = elsewhere;
+        theTurn.rung = rung;
+        return theTurn;
+    };
     /** What `answerExecutors` answers: one record, read by its caller at once. */
     const answeredTurn = { ran: /** @type {any} */ (null), instructions: 0 };
     /** The placement whose crossing `answerCrossing` answers. @type {any} */
@@ -2002,6 +2051,12 @@ export function createScheduler(options){
         return answeredTurn;
     };
 
+    /** `hereNow`'s lists, kept: it runs at every turn. @type {any[]} */
+    const readyHere = [];
+    /** @type {any[]} */
+    const mayRunHere = [];
+    /** @type {any[]} */
+    const NONE_OPEN = [];
     /**
      * The ready threads this executor may run while it is the only one open,
      * the others' executors asked for: one for every ready thread past the
@@ -2009,12 +2064,20 @@ export function createScheduler(options){
      * waiting for it to open.
      */
     const hereNow = ()=>{
-        const candidates = ready();
+        const candidates = ready(readyHere);
         if (cpu.wantExecutors === undefined)
         {
             return candidates;
         }
-        const here = candidates.filter(thread=>!waitsForExecutor(thread, []));
+        const here = mayRunHere;
+        emptied(here);
+        for (let at = 0; at < candidates.length; at++)
+        {
+            if (!waitsForExecutor(candidates[at], NONE_OPEN))
+            {
+                here.push(candidates[at]);
+            }
+        }
         awaitingExecutor = here.length < candidates.length;
         if (here.length > 1)
         {
@@ -2029,7 +2092,7 @@ export function createScheduler(options){
      *
      * @param {any} next
      * @param {boolean} [shared]  whether the process has other executors
-     * @returns {{ ran: any | null, instructions: number, switched: boolean }}
+     * @returns {Turn}
      */
     const runHere = (next, shared = false)=>{
         runsOnce(next);
@@ -2037,7 +2100,7 @@ export function createScheduler(options){
         noteGap(next);
         if (next !== current)
         {
-            note(next, `runs after ${current?.name ?? '-'} (${lastSlice})`);
+            note(next, RUNS_AFTER, current?.name ?? '-', lastSlice);
         }
         const switched = switcher.switchTo(current, next, resume);
 
@@ -2137,7 +2200,7 @@ export function createScheduler(options){
         {
             parkOnFrame(next, frame);
         }
-        return { ran: next, instructions, switched };
+        return turned(next, instructions, switched);
     };
 
     /** Threads parked on a frame's commit (`parkOnFrame`). */
@@ -2420,10 +2483,7 @@ export function createScheduler(options){
      * nothing to run here, the turn waits for them.
      *
      * @param {any[]} remotes
-     * @returns {{ ran: any | null, instructions: number, switched: boolean,
-     *     elsewhere?: boolean, rung?: number }}  elsewhere: nothing ran here, the others
-     *     still run; rung: the others' bell as the turn last looked, when the turn left
-     *     without waiting for it
+     * @returns {Turn}
      */
     const runShared = remotes=>{
         const turnFrom = wall();
@@ -2467,8 +2527,7 @@ export function createScheduler(options){
      * was lost when it was: a library loaded by a thread on another executor
      * had its entry point's frame dropped and the thread returned to 0.
      *
-     * @param {{ ran: any | null, instructions: number, switched: boolean,
-     *     elsewhere?: boolean, rung?: number }} turn
+     * @param {Turn} turn
      */
     const takeEnding = turn=>{
         const bell = cpu.executorBell();
@@ -2479,8 +2538,8 @@ export function createScheduler(options){
             const taken = answerExecutors();
             if (taken.ran !== null)
             {
-                turn = { ran: turn.ran ?? taken.ran, instructions: turn.instructions
-                    + taken.instructions, switched: turn.switched || turn.ran === null };
+                turned(turn.ran ?? taken.ran, turn.instructions + taken.instructions,
+                    turn.switched || turn.ran === null);
                 continue;
             }
             bell.wait(seen, EXECUTORS_WAIT_MS);
@@ -2490,8 +2549,7 @@ export function createScheduler(options){
 
     /**
      * @param {any[]} remotes
-     * @returns {{ ran: any | null, instructions: number, switched: boolean,
-     *     elsewhere?: boolean, rung?: number }}
+     * @returns {Turn}
      */
     const runSharedTurn = remotes=>{
         expire();
@@ -2509,12 +2567,12 @@ export function createScheduler(options){
                 sharedTime.hereRetired += turn.instructions;
                 bucket(sharedTime.hereUnder, wall() - hereFrom);
                 const after = answerExecutors();
-                return { ran: turn.ran, instructions: turn.instructions + instructions
-                    + after.instructions, switched: turn.switched };
+                turn.instructions += instructions + after.instructions;
+                return turn;
             }
             if (placed.length === 0 && awaitingExecutor)
             {
-                return { ran, instructions, switched: false, elsewhere: true };
+                return turned(ran, instructions, false, true);
             }
             if (placed.length === 0)
             {
@@ -2530,7 +2588,7 @@ export function createScheduler(options){
                         continue;
                     }
                 }
-                return { ran, instructions, switched: false };
+                return turned(ran, instructions, false);
             }
             // Nothing to run here: the others' words are waited for -- a slice's
             // end, or a trap whose answer makes a thread ready that can run now.
@@ -2540,7 +2598,7 @@ export function createScheduler(options){
             ran = taken.ran ?? ran;
             if (ran !== null)
             {
-                return { ran, instructions, switched: true };
+                return turned(ran, instructions, true);
             }
             // A thread made ready runs here next round: this executor is free.
             if (runnable(sharedReady).length === 0)
@@ -2551,8 +2609,7 @@ export function createScheduler(options){
                 // own message queue is not one -- its look is the next turn's.
                 if (hostAnswering())
                 {
-                    return { ran: null, instructions, switched: false, elsewhere: true,
-                        rung: seen };
+                    return turned(null, instructions, false, true, seen);
                 }
                 // Until the soonest deadline at most: an executor keeps its thread
                 // while nothing waits for one, so no word may come before a timed
@@ -2566,7 +2623,7 @@ export function createScheduler(options){
                 sharedTime.waitMs += wall() - waitFrom;
                 if (bell.rung() === seen)
                 {
-                    return { ran: null, instructions, switched: false, elsewhere: true };
+                    return turned(null, instructions, false, true);
                 }
             }
             // Round again, as a turn of its own would begin: the clock moved
@@ -2935,10 +2992,7 @@ export function createScheduler(options){
          * difference between progress, an idle system and a finished one --
          * three states that look identical if all you get back is a number.
          *
-         * @returns {{ ran: any | null, instructions: number, switched: boolean,
-         *     elsewhere?: boolean, rung?: number }}  elsewhere: nothing ran here, the
-         *     others still run; rung: the others' bell as the turn last looked, when it
-         *     left without waiting for them
+         * @returns {Turn}
          */
         runOnce(){
             const remotes = cpu.executors();
@@ -2951,7 +3005,7 @@ export function createScheduler(options){
             let candidates = hereNow();
             if (candidates.length === 0 && awaitingExecutor)
             {
-                return { ran: null, instructions: 0, switched: false, elsewhere: true };
+                return turned(null, 0, false, true);
             }
             if (candidates.length === 0)
             {
@@ -2963,7 +3017,7 @@ export function createScheduler(options){
                 const deadline = soonest();
                 if (deadline === null)
                 {
-                    return { ran: null, instructions: 0, switched: false };
+                    return turned(null, 0, false);
                 }
                 // Nothing to gain from sitting through a wait in real time --
                 // and nothing to be had by moving past real time either, which
@@ -2971,7 +3025,7 @@ export function createScheduler(options){
                 // answers zero the machine really does have to wait.
                 if (skipTo(deadline) === 0)
                 {
-                    return { ran: null, instructions: 0, switched: false };
+                    return turned(null, 0, false);
                 }
                 expire();
                 candidates = hereNow();
@@ -2979,9 +3033,7 @@ export function createScheduler(options){
                 {
                     // One the deadline woke may want an executor that is
                     // still opening: a machine waiting for it, not one idle.
-                    return awaitingExecutor
-                        ? { ran: null, instructions: 0, switched: false, elsewhere: true }
-                        : { ran: null, instructions: 0, switched: false };
+                    return turned(null, 0, false, awaitingExecutor);
                 }
             }
 
@@ -2996,7 +3048,7 @@ export function createScheduler(options){
          * @param {number} [timed.result]    What the call answers when it does.
          */
         block(thread, reason, timed){
-            note(thread, `waits ${reason ?? '?'}`);
+            note(thread, 'waits', reason ?? '?');
             thread.state = ThreadState.BLOCKED;
             thread.waitingOn = reason ?? null;
             // Kept past the wake, so the resume can still say what was waited
@@ -3061,7 +3113,7 @@ export function createScheduler(options){
             {
                 noteReady(thread);
             }
-            note(thread, `woken by ${current?.name ?? '-'}${preempts ? ' at once' : ''}`);
+            note(thread, preempts ? 'woken at once by' : 'woken by', current?.name ?? '-');
             // A thread elsewhere that wakes one of this executor's hands off to it
             // (`HANDOFF_MS`).
             if (current !== null && current !== thread && placedElsewhere(current))
@@ -3086,10 +3138,12 @@ export function createScheduler(options){
          * Told when a thread's wait ran out of time, so whoever queued it can
          * take it off whatever it was queued on.
          *
-         * @param {(thread: any) => void} handler
+         * @param {(thread: any) => void} told
+         * @param {{ readonly size: number } | null} [among]  what the handler looks for the
+         *     thread in: while it is empty there is nobody to find, and it is not told
          */
-        onTimeout(handler){
-            onExpiry.push(handler);
+        onTimeout(told, among = null){
+            onExpiry.push({ told, among });
         },
 
         /**
@@ -3541,7 +3595,8 @@ export function createScheduler(options){
                 blockedFor: threads.filter(thread=>thread.blockedFor !== undefined)
                     .map(thread=>`${thread.name} ${thread.blockedFor.join('/')}`).join(' | '),
                 recentByThread: threads.filter(thread=>thread.state !== ThreadState.TERMINATED)
-                    .map(thread=>`${thread.name}: ${(thread.recent ?? []).join(' > ')}`),
+                    .map(thread=>`${thread.name}: ${
+                        thread.recent?.read(stepText).join(' > ') ?? ''}`),
                 // The last gaps past LATE_GAP_MS a short-period thread went
                 // without the processor, and what held the machine meanwhile.
                 lateGaps: lateGaps.join(' | '),

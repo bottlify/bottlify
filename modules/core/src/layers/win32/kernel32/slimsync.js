@@ -691,7 +691,7 @@ export function createSlimSync(host, enterCritical, enterSection){
                 queue.splice(at, 1);
             }
         }
-    });
+    }, conditions);
 
     /**
      * Queues the caller on a condition variable, then lets go of the lock,

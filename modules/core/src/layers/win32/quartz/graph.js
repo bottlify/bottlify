@@ -746,6 +746,11 @@ function createQuartz(host){
     const tick = (nowMs, soundOwedMs = null, play = undefined)=>{
         /** @type {ReturnType<typeof tick>} */
         let shown = null;
+        // Asked at every turn, and most programs play no film.
+        if (playing.size === 0)
+        {
+            return shown;
+        }
         for (const graph of [...playing])
         {
             if (graph.source)

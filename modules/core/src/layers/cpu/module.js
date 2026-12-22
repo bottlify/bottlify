@@ -481,6 +481,7 @@ export function createCpuModule(){
              *          faultHandler: ((fault: any) => boolean) | null,
              *          heldPageHandler: ((address: number) => boolean) | null,
              *          guestClock: (() => number) | null,
+             *          baseBlock: Uint8Array | null, baseView: DataView | null,
              *          stacks: [number, number][], backs: [boolean, number, number, string?][],
              *          lent: import('./engine.js').TranslatorPort[], remotes: any[],
              *          sinceFeed: number,
@@ -571,6 +572,9 @@ export function createCpuModule(){
                 heldPageHandler: null,
                 // The guest's clock once the kernel gives it (`useGuestClock`).
                 guestClock: null,
+                // The state block `threadBase` last read, and its view.
+                baseBlock: null,
+                baseView: null,
                 // The translator's figures at the last frame, for the frame's own columns.
                 corkFrame: { instructions: 0, retired: 0, translateMs: 0, leaves: 0 },
                 // The threads' stacks the kernel named, for a host made after it did.
@@ -2026,7 +2030,13 @@ export function createCpuModule(){
                     const host = started();
                     const block = /** @type {Uint8Array} */ (host.block());
                     const layout = host.blockLayout();
-                    const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
+                    if (block !== state.baseBlock)
+                    {
+                        state.baseBlock = block;
+                        state.baseView = new DataView(block.buffer, block.byteOffset,
+                            block.byteLength);
+                    }
+                    const view = /** @type {DataView} */ (state.baseView);
                     return layout.bits === 64 ? Number(view.getBigUint64(layout.gsBase, true))
                         : layout.fsBase >= 0 ? view.getUint32(layout.fsBase, true) >>> 0 : 0;
                 },
