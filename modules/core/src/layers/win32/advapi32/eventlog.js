@@ -32,7 +32,7 @@ import { HKEY_LOCAL_MACHINE } from './registry.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
-import { ERROR_DISK_FULL, readInOrder, writeAndClose } from '../kernel32/vfs.js';
+import { ERROR_DISK_FULL, readInOrder, writeAt } from '../kernel32/vfs.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -482,30 +482,39 @@ export function createEventLogFunctions(host){
     });
 
     /**
-     * A log's records in a file: the header, the records as wide ones, and
-     * the end-of-file record.
+     * A log's records written to an empty file a record at a time: wide ones,
+     * the end-of-file record after them and last the header, which says where
+     * they end. False where the volume has no room for them all.
      *
-     * @param {EventRecord[]} records @returns {Uint8Array}
+     * @param {import('../kernel32/vfs.js').Writer} files @param {any} node
+     * @param {EventRecord[]} records
      */
-    const fileBytes = records=>{
-        const bodies = records.map(record=>recordBytes(record, true));
-        const end = FILE_HEADER + bodies.reduce((sum, bytes)=>sum + bytes.length, 0);
-        const bytes = new Uint8Array(end + EOF_RECORD);
-        const view = new DataView(bytes.buffer);
+    const writeRecords = (files, node, records)=>{
+        let at = FILE_HEADER;
+        /** @param {Uint8Array} bytes @param {number} offset */
+        const put = (bytes, offset)=>writeAt(files, node, offset, bytes) === bytes.length;
+        for (const record of records)
+        {
+            const bytes = recordBytes(record, true);
+            if (!put(bytes, at))
+            {
+                return false;
+            }
+            at += bytes.length;
+        }
         const oldest = records[0]?.number ?? 1;
         const current = (records.at(-1)?.number ?? 0) + 1;
-        [FILE_HEADER, RECORD_SIGNATURE, 1, 1, FILE_HEADER, end, current, oldest, 0x80000, 0, 0,
-            FILE_HEADER].forEach((value, at)=>view.setUint32(at * 4, value, true));
-        let at = FILE_HEADER;
-        for (const body of bodies)
-        {
-            bytes.set(body, at);
-            at += body.length;
-        }
-        [EOF_RECORD, 0x11111111, 0x22222222, 0x33333333, 0x44444444, FILE_HEADER, end, current,
-            oldest, EOF_RECORD].forEach((value, index)=>
-            view.setUint32(end + index * 4, value, true));
-        return bytes;
+        /** @param {number[]} values */
+        const words = values=>{
+            const bytes = new Uint8Array(values.length * 4);
+            const view = new DataView(bytes.buffer);
+            values.forEach((value, index)=>view.setUint32(index * 4, value, true));
+            return bytes;
+        };
+        return put(words([EOF_RECORD, 0x11111111, 0x22222222, 0x33333333, 0x44444444,
+            FILE_HEADER, at, current, oldest, EOF_RECORD]), at)
+            && put(words([FILE_HEADER, RECORD_SIGNATURE, 1, 1, FILE_HEADER, at, current, oldest,
+                0x80000, 0, 0, FILE_HEADER]), 0);
     };
 
     /**
@@ -620,12 +629,19 @@ export function createEventLogFunctions(host){
         {
             return ERROR_ACCESS_DENIED;
         }
-        if (!writeAndClose(files, node, fileBytes(records)))
+        try
         {
-            files.remove(path);
-            return ERROR_DISK_FULL;
+            if (writeRecords(files, node, records))
+            {
+                return ERROR_SUCCESS;
+            }
         }
-        return ERROR_SUCCESS;
+        finally
+        {
+            files.close(node);
+        }
+        files.remove(path);
+        return ERROR_DISK_FULL;
     };
 
     /** @param {boolean} wide */

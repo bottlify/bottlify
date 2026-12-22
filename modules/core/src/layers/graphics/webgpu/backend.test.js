@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBackend } from './backend.js';
-import { createFakeDevice } from './internal/fake-device.js';
+import { createFakeDevice } from './internal/checked-device.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { bytesAllocatedBy } from '../opengl/allocation.fixture.js';
 
@@ -563,6 +563,36 @@ test('a backing one device\'s queued frame still reads stays retired while anoth
     assert.equal(made(), before, 'once it is submitted, the pool hands the backing back');
     assert.equal(backend.diagnostics().unsubmittedCuts, 0);
 });
+
+test('what an owner lets go of waits for the recording it has open, whatever another presents',
+    ()=>{
+    // Counted for all owners at once, a process's present and submit freed what another
+    // had let go of and its frame, still recorded, was about to read.
+        const { gpu, backend } = harness();
+        const [one, other] = [backend.scope(), backend.scope()];
+        const texture = one.createSurface({ width: 4, height: 4, format: 'rgba8unorm' });
+        const released = one.createDynamicBuffer({ size: 256, usage: 0, label: 'released' });
+        const renamed = one.createDynamicBuffer({ size: 256, usage: 0, label: 'renamed' });
+        const { DISCARD } = backend.LockFlags;
+        renamed.unlock(renamed.lock(0, 64, DISCARD));
+        renamed.markRead();
+        const read = [released.gpu, texture.texture];
+        const backing = renamed.gpu;
+        renamed.unlock(renamed.lock(0, 64, DISCARD));
+        one.releaseDynamicBuffer(released);
+        one.releaseSurface(texture);
+        for (let frame = 0; frame < 3; frame++)
+        {
+            other.beginFrame({ cut: other.markPresent() }).end();
+            assert.ok(read.every(object=>!object.destroyed), `its frame ${frame}`);
+            renamed.markRead();
+            renamed.unlock(renamed.lock(0, 64, DISCARD));
+            assert.notEqual(renamed.gpu, backing, 'nor is a renamed backing written again');
+        }
+        one.beginFrame({ cut: one.markPresent() }).end();
+        assert.ok(read.every(object=>object.destroyed), 'gone once its own frame is submitted');
+        assert.deepEqual(gpu.errors, []);
+    });
 
 test('the snapshot is deep enough to find a regression that is not in the top rows', ()=>{
     const { backend } = harness();

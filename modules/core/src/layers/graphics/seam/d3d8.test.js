@@ -20,6 +20,7 @@
  * count that stayed up is a reference this seam took and never gave back.
  */
 
+import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';

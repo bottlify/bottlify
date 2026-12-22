@@ -410,6 +410,29 @@ export function createStdioFunctions(host){
         return true;
     };
 
+    /** Whether bytes end in a line feed, of one byte or UTF-16's two. @param {number[]} bytes @param {1 | 2} width */
+    const endsLine = (bytes, width)=>bytes.length > 0 && bytes.length % width === 0
+        && bytes[bytes.length - width] === LF && bytes[bytes.length - 1] === (width === 1 ? LF : 0);
+
+    /**
+     * What ungetc gave back, taken again: up to `limit` bytes, or to a line feed.
+     *
+     * @param {Stream} stream @param {number} limit @param {boolean} line @param {1 | 2} width
+     */
+    const pushedBack = (stream, limit, line, width)=>{
+        /** @type {number[]} */
+        const head = [];
+        while (stream.pushback.length > 0 && head.length < limit)
+        {
+            head.push(/** @type {number} */ (stream.pushback.pop()));
+            if (line && endsLine(head, width))
+            {
+                break;
+            }
+        }
+        return head;
+    };
+
     /**
      * Up to `limit` bytes as the program reads them: what ungetc gave back
      * first, then the file, stopping after a line feed when `line` says so --
@@ -420,19 +443,9 @@ export function createStdioFunctions(host){
      * @returns {Uint8Array | Promise<Uint8Array>}
      */
     const take = (stream, limit, line, width = 1)=>{
-        /** @type {number[]} */
-        const head = [];
-        while (stream.pushback.length > 0 && head.length < limit)
-        {
-            head.push(/** @type {number} */ (stream.pushback.pop()));
-            if (line && head.length % width === 0 && head[head.length - width] === LF
-                && head[head.length - 1] === (width === 1 ? LF : 0))
-            {
-                return Uint8Array.from(head);
-            }
-        }
+        const head = pushedBack(stream, limit, line, width);
         const descriptor = descriptorOf(stream);
-        if (head.length === limit || !descriptor)
+        if (head.length === limit || !descriptor || (line && endsLine(head, width)))
         {
             return Uint8Array.from(head);
         }
@@ -446,6 +459,32 @@ export function createStdioFunctions(host){
             joined.set(rest, head.length);
             return joined;
         });
+    };
+
+    /**
+     * take handed to `put` where it is read rather than answered, for a call
+     * whose limit is the program's to choose: how many bytes there were.
+     *
+     * @param {Stream} stream @param {number} limit @param {boolean} line @param {1 | 2} width
+     * @param {(bytes: Uint8Array, at: number) => void} put
+     * @returns {number | Promise<number>}
+     */
+    const takeInto = (stream, limit, line, width, put)=>{
+        const descriptor = descriptorOf(stream);
+        const how = { line, units: width === 2 };
+        if (stream.pushback.length === 0)
+        {
+            return descriptor ? descriptors.pullInto(descriptor, limit, put, how) : 0;
+        }
+        const head = pushedBack(stream, limit, line, width);
+        const given = head.length;
+        if (given > 0)
+        {
+            put(Uint8Array.from(head), 0);
+        }
+        return given === limit || !descriptor || (line && endsLine(head, width)) ? given
+            : settle(descriptors.pullInto(descriptor, limit - given,
+                (bytes, at)=>put(bytes, given + at), how), count=>given + count);
     };
 
     /**
@@ -1040,23 +1079,9 @@ export function createStdioFunctions(host){
                     }
                     return Math.floor(read / (size >>> 0));
                 };
-                const descriptor = descriptorOf(stream);
-                // A binary stream with nothing pushed back reads straight into
-                // the buffer: the volume's bytes, or the stream's window, copied
-                // once, into guest memory.
-                if (stream.pushback.length === 0 && descriptor && descriptors.pullsInto(descriptor))
-                {
-                    const at = wholeAddress(buffer);
-                    return settle(descriptors.pullInto(descriptor, wanted,
-                        (piece, offset)=>guest.setBytes(at + offset, piece)), done);
-                }
-                return settle(take(stream, wanted, false), bytes=>{
-                    if (bytes.length > 0)
-                    {
-                        guest.setBytes(buffer, bytes);
-                    }
-                    return done(bytes.length);
-                });
+                const at = wholeAddress(buffer);
+                return settle(takeInto(stream, wanted, false, 1,
+                    (bytes, offset)=>guest.setBytes(at + offset, bytes)), done);
             }) },
 
         /**
@@ -1325,18 +1350,18 @@ export function createStdioFunctions(host){
                     return 0;
                 }
                 const limit = (count | 0) - 1;
-                return settle(take(stream, limit, true), bytes=>{
-                    if (bytes.length < limit && bytes[bytes.length - 1] !== LF)
+                const to = wholeAddress(buffer);
+                return settle(takeInto(stream, limit, true, 1,
+                    (bytes, at)=>guest.setBytes(to + at, bytes)), read=>{
+                    if (read < limit && (read === 0 || guest.u8(to + read - 1) !== LF))
                     {
                         raise(stream, IOEOF);
                     }
-                    if (bytes.length === 0 && limit > 0)
+                    if (read === 0 && limit > 0)
                     {
                         return 0;
                     }
-                    const to = wholeAddress(buffer);
-                    guest.setBytes(to, bytes);
-                    guest.set8(to + bytes.length, 0);
+                    guest.set8(to + read, 0);
                     return to;
                 });
             }),
@@ -1458,12 +1483,14 @@ export function createStdioFunctions(host){
                 }
                 const limit = (count | 0) - 1;
                 const width = widthOf(stream);
-                return settle(take(stream, limit * width, true, width), bytes=>{
-                    const read = width === 2 ? bytes.length >> 1 : bytes.length;
-                    const last = read === 0 ? -1
-                        : width === 2 ? bytes[read * 2 - 2] | bytes[read * 2 - 1] << 8
-                            : bytes[read - 1];
-                    if (read < limit && last !== LF)
+                const to = wholeAddress(buffer);
+                // Laid out as UTF-16 where it goes: a Unicode stream's bytes
+                // are that already, an ANSI one's widen.
+                return settle(takeInto(stream, limit * width, true, width, width === 2
+                    ? (bytes, at)=>guest.setBytes(to + at, bytes)
+                    : (bytes, at)=>guest.setBytes(to + at * 2, bytesOfUnits(bytes))), took=>{
+                    const read = width === 2 ? took >> 1 : took;
+                    if (read < limit && (read === 0 || guest.u16(to + read * 2 - 2) !== LF))
                     {
                         raise(stream, IOEOF);
                     }
@@ -1471,22 +1498,8 @@ export function createStdioFunctions(host){
                     {
                         return 0;
                     }
-                    // The line as UTF-16 and its terminator, laid out once: a
-                    // Unicode stream's bytes are that already, an ANSI one's widen.
-                    const out = new Uint8Array(read * 2 + 2);
-                    if (width === 2)
-                    {
-                        out.set(bytes.subarray(0, read * 2));
-                    }
-                    else
-                    {
-                        for (let i = 0; i < read; i++)
-                        {
-                            out[i * 2] = bytes[i];
-                        }
-                    }
-                    guest.setBytes(buffer, out);
-                    return wholeAddress(buffer);
+                    guest.set16(to + read * 2, 0);
+                    return to;
                 });
             }) },
 

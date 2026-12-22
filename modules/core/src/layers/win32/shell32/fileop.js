@@ -26,6 +26,8 @@
  * is no dialog to show or suppress, so the flags that shape one change nothing.
  */
 
+import { ERROR_DISK_FULL, writeAt } from '../kernel32/vfs.js';
+
 export const FO_MOVE = 1;
 export const FO_COPY = 2;
 export const FO_DELETE = 3;
@@ -247,11 +249,17 @@ function createRunner({ volume, resolve, divergence }){
             }
             return ERROR_ACCESS_DENIED;
         }
-        const done = ()=>{
+        const done = (code = ERROR_SUCCESS)=>{
             volume.close(input);
             volume.close(output);
-            return ERROR_SUCCESS;
+            if (code !== ERROR_SUCCESS)
+            {
+                volume.remove(to);
+            }
+            return code;
         };
+        /** @param {number} at @param {Uint8Array} bytes */
+        const stored = (at, bytes)=>writeAt(volume, output, at, bytes) === bytes.length;
         /** @param {number} at @returns {number | Promise<number>} */
         const step = at=>{
             while (at < size)
@@ -261,7 +269,10 @@ function createRunner({ volume, resolve, divergence }){
                 {
                     const offset = at;
                     return /** @type {Promise<Uint8Array>} */ (chunk).then(bytes=>{
-                        volume.write(output, offset, bytes);
+                        if (!stored(offset, bytes))
+                        {
+                            return done(ERROR_DISK_FULL);
+                        }
                         return bytes.length === 0 ? done() : step(offset + bytes.length);
                     });
                 }
@@ -270,7 +281,10 @@ function createRunner({ volume, resolve, divergence }){
                 {
                     break;
                 }
-                volume.write(output, at, bytes);
+                if (!stored(at, bytes))
+                {
+                    return done(ERROR_DISK_FULL);
+                }
                 at += bytes.length;
             }
             return done();

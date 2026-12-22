@@ -11,7 +11,7 @@
  */
 
 import { test } from 'node:test';
-import { COMPILED } from './inguest.x86.js';
+import { COMPILED } from './inguest.calls.js';
 import * as sources from './inguest.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 

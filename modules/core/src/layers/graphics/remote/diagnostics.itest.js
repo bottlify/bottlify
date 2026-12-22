@@ -52,8 +52,7 @@ function program(api, { shared, storage }, sender, textures){
     }
     if (api === 'D3D10' || api === 'D3D11')
     {
-        const played = playedDirect3D10(createDirect3D10, { ...drawing,
-            createTexture: gpu.device.createTexture });
+        const played = playedDirect3D10(createDirect3D10, drawing);
         const root = recordedDirect3D10(createDirect3D10, { ...deviceRooms(), guest: storage,
             holdPages }, sender);
         const desc = defaultSwapChainDesc();

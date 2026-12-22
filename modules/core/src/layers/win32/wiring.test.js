@@ -28,6 +28,7 @@ import { memoryLayerAnswers } from './memory.fixture.js';
 import { kernelLayerAnswers } from './kernel.fixture.js';
 import { logHost, testLog } from '../log/testing.fixture.js';
 import { cpuForMemory } from '../memory/cpu.fixture.js';
+import { parseGuid } from '../../system/guid.js';
 import { argBytesOf } from '../../system/signature.js';
 
 const ARENA = { base: 0x100000, size: 0x200000 };
@@ -985,6 +986,65 @@ test('WINTRUST reads the file from the volume and judges it against the configur
         assert.equal(await verify('C:\\signed.cab'), 0, `last error ${lastError()}`);
         assert.equal(await verify('C:\\unsigned.cab'), 0x800b0100, 'TRUST_E_NOSIGNATURE');
         assert.equal(lastError(), 0x800b0100);
+        await win32Module.dispose();
+        await filesystemModule.dispose();
+    });
+
+test('GDI+ saving over an image on a full disk fails and leaves it, and saves once there is room',
+    async()=>{
+        const filesystem = await filesystemModule.create({ pageFile: await testPageFile(
+            { budget: 3 << 20, segmentBytes: 1 << 20, disk: false }) }, await logHost());
+        const { bytes, view, libraries } = await build({ filesystem });
+        const gdiplus = libraries['gdiplus.dll'];
+        const PATH = 'C:\\shot.bmp';
+        const old = Uint8Array.of(1, 2, 3);
+        /** @param {string} path @param {Uint8Array} data */
+        const put = (path, data)=>{
+            const file = filesystem.open(path, { read: true, write: true,
+                disposition: filesystem.Disposition.OPEN_ALWAYS });
+            try
+            {
+                filesystem.write(file, data);
+            }
+            finally
+            {
+                filesystem.close(file);
+            }
+        };
+        const saved = ()=>{
+            const file = filesystem.open(PATH, { read: true });
+            const data = filesystem.read(file, 1 << 20);
+            filesystem.close(file);
+            return data;
+        };
+        put(PATH, old);
+        let fillers = 0;
+        for (let size = 1 << 20; size > 0;)
+        {
+            try
+            {
+                put(`C:\\fill${fillers++}`, new Uint8Array(size));
+            }
+            catch {
+                size >>>= 1;
+            }
+        }
+        const WIDTH = 64;
+        assert.equal(gdiplus.GdipCreateBitmapFromScan0.handler(
+            [WIDTH, WIDTH, WIDTH * 4, 0x26200a, 0x4000, 0x200]), 0);
+        [...PATH, '\0'].forEach((ch, i)=>view.setUint16(0x400 + i * 2, ch.charCodeAt(0), true));
+        bytes.set(/** @type {Uint8Array} */ (parseGuid('{557cf400-1a04-11d3-9a73-0000f81ef32e}')),
+            0x300);
+        const save = ()=>gdiplus.GdipSaveImageToFile.handler(
+            [view.getUint32(0x200, true), 0x400, 0x300, 0]);
+        assert.notEqual(save(), 0);
+        assert.deepEqual(saved(), old);
+        while (fillers > 0)
+        {
+            filesystem.deleteFile(`C:\\fill${--fillers}`);
+        }
+        assert.equal(save(), 0);
+        assert.ok(saved().length > WIDTH * WIDTH * 4);
         await win32Module.dispose();
         await filesystemModule.dispose();
     });

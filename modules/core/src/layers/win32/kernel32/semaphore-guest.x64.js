@@ -11,10 +11,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     waitSemaphore: {
-        convention: 'stdcall',
-        params: ['u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'compareExchange', 'host'],
         host: 183,
         leaf: false,
         tables: { HANDLE_WORDS: 188 },
@@ -38,10 +34,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     ReleaseSemaphore: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host'],
         host: 214,
         leaf: false,
         tables: { HANDLE_WORDS: 220 },

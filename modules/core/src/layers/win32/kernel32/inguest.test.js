@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { runTables } from '../common/run-tables.js';
 import { roomy } from '../../cache/testing.fixture.js';
-import { COMPILED } from './inguest.x86.js';
+import { COMPILED } from './inguest.calls.js';
 import * as sources from './inguest.js';
 import { createLocaleFunctions } from './locale.js';
 import { conversionsInGuest } from '../module.js';

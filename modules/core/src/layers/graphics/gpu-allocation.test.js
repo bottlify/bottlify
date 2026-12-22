@@ -12,201 +12,28 @@
  * played in the graphics worker. A DXT texture asked to stay blocks lands as
  * BC, its bytes the blocks' and not RGBA's; a texture the program lets go of
  * gives its bytes back; and textures made, uploaded and let go of in turn
- * leave the device where it was.
+ * leave the device where it was. Seeded programs of every API then make and
+ * drop resources of every kind: the device's ledger says what the device holds
+ * at every step, and nothing is held once the program and its layer are gone.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { graphicsModule } from './module.js';
-import { serveGraphics } from './remote/worker.js';
-import { linkedGraphics } from './remote/worker.fixture.js';
-import { joinGraphicsClient, placeGraphicsClient } from './remote/client-link.js';
-import { lendingOver } from './remote/lending.fixture.js';
-import { createFakeDevice } from './webgpu/internal/fake-device.js';
-import { textureBytes } from './webgpu/ledger.js';
-import { FVF } from './webgpu/internal/vertexformat.js';
+import {
+    FVF_TEXTURED_QUAD, PLACES, RESOURCES, floatBits, layerOn, modernDevice, seeded, texturedQuad,
+} from './gpu-programs.fixture.js';
+import { trackDevice } from './webgpu/ledger.js';
 import { D3DFMT, D3DPOOL, D3D_OK } from './d3d9/constants.js';
 import { D3DPT, D3DTA, D3DTOP, D3DTSS } from './d3d8/constants.js';
+import { DXGI_FORMAT, S_OK } from './d3d10/constants.js';
 import { GL } from './opengl/constants.js';
-import { graphicsWin32 } from './win32.fixture.js';
-import { roomy, testCache } from '../cache/testing.fixture.js';
-import { testLog } from '../log/testing.fixture.js';
-import { withPointers } from '../memory/pointers.fixture.js';
+
+/** @typedef {Awaited<ReturnType<typeof layerOn>>['guest']} Guest */
 
 /** A DXT1 texture's side: a whole number of blocks, its one level 8 KiB as BC1. */
 const SIDE = 128;
 const BC1_BYTES = SIDE * SIDE / 2;
 const RGBA_BYTES = SIDE * SIDE * 4;
-
-/**
- * The device's textures as it holds them: each live one by its format and its
- * bytes, weighed as the ledger weighs them.
- *
- * @param {ReturnType<typeof createFakeDevice>} gpu
- */
-function heldOn(gpu){
-    /** @type {Map<any, { format: string, bytes: number, width: number, height: number }>} */
-    const live = new Map();
-    const made = gpu.device.createTexture;
-    gpu.device.createTexture = (/** @type {any} */ descriptor)=>{
-        const texture = made(descriptor);
-        const size = descriptor.size;
-        live.set(texture, { format: descriptor.format, bytes: textureBytes(descriptor).bytes,
-            width: Array.isArray(size) ? size[0] : size.width,
-            height: Array.isArray(size) ? size[1] ?? 1 : size.height ?? 1 });
-        const destroy = texture.destroy;
-        texture.destroy = ()=>{
-            live.delete(texture);
-            return destroy.call(texture);
-        };
-        return texture;
-    };
-    return {
-        /** Every live texture's bytes. */
-        bytes: ()=>[...live.values()].reduce((sum, one)=>sum + one.bytes, 0),
-        /** The live textures `side` texels square: here, the program's. @param {number} side */
-        ofSide: side=>[...live.values()].filter(one=>one.width === side && one.height === side),
-    };
-}
-
-/**
- * The guest's memory in a run's memory, as a process in a space has it: a guest
- * address is a place of the run's memory (a frame table of no moves), the RAM
- * lent to a graphics worker where it lies.
- */
-async function guestInRun(){
-    const lent = await lendingOver(4 << 20, 0x10000, 8);
-    const whole = new Uint8Array(lent.run.memory.buffer);
-    // Past the frame table, which lies in the RAM's second 64 KiB.
-    let heap = lent.ram.byteOffset + 0x60000;
-    const memory = withPointers({
-        readBytes: (/** @type {number} */ at, /** @type {number} */ length)=>
-            whole.slice(at, at + length),
-        window: (/** @type {number} */ at, /** @type {number} */ length)=>
-            whole.subarray(at, at + length),
-        writeBytes: (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>
-            whole.set(bytes, at),
-        shared: ()=>lent.ram,
-        framesAt: ()=>lent.frames,
-        ramInRun: ()=>true,
-        holdPages: ()=>({ lend: -1 }),
-        onGrow: ()=>{},
-        adopt: ()=>{},
-    });
-    return {
-        lent, memory, whole,
-        /** @param {number} bytes */
-        allocate: bytes=>{
-            const at = heap;
-            heap += (bytes + 0xfff) & ~0xfff;
-            return at;
-        },
-    };
-}
-
-/** @param {any} memory */
-async function hostWith(memory){
-    /** @type {Record<string, any>} */
-    const apis = {
-        memory,
-        // Every DC an OpenGL context draws on is one window's.
-        win32: graphicsWin32({ gdi: ()=>({ createSurfaceDc: ()=>0, deleteSurfaceDc: ()=>false,
-            describeDrawable: ()=>({ key: 'window', width: 4, height: 4 }) }) }),
-        kernel: { pumpMemory: ()=>0 },
-        bridge: { callGuest: ()=>Promise.resolve(0), callerThread: ()=>null },
-        cache: (await testCache({ budget: 64 << 20, segmentBytes: 16 << 20 })).api,
-        log: await testLog(),
-    };
-    return /** @type {any} */ ({ requireApi: (/** @type {string} */ name)=>apis[name] });
-}
-
-/**
- * A process joins the graphics worker through its own link. The run opens the
- * device and receives frames on a separate link, as in the launcher.
- *
- * @param {import('node:test').TestContext} t
- * @param {ReturnType<typeof createFakeDevice>} gpu
- * @param {Awaited<ReturnType<typeof lendingOver>>} lent
- */
-async function graphicsWorker(t, gpu, lent){
-    const linking = linkedGraphics(lent);
-    const served = serveGraphics({ postMessage: ()=>assert.fail('expected a counted frame') }, {
-        hold: roomy.api.space('gpu-allocation-worker').hold,
-        run: linking.run, handlers: linking.handlers,
-        gpu: { requestAdapter: async()=>({ features: gpu.device.features, info: {},
-            requestDevice: async()=>gpu.device }) },
-        canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
-            transferToImageBitmap: ()=>({ width, height, close: ()=>{} }) }),
-    });
-    /** @type {Awaited<ReturnType<typeof placeGraphicsClient>> | undefined} */
-    let place;
-    /** @type {ReturnType<typeof joinGraphicsClient> | undefined} */
-    let client;
-    t.after(async()=>{
-        try
-        {
-            await client?.close();
-            await place?.forget();
-            place?.release();
-        }
-        finally
-        {
-            served.close();
-            await linking.close();
-            assert.equal(served.scratch().held, 0, 'the worker returned its backend rooms');
-        }
-    });
-    await linking.shows.call('graphics', 'open', [{ frames: 'count' }]);
-    place = await placeGraphicsClient(lent.run, linking.shows, 1);
-    client = joinGraphicsClient(lent.run, place.at, message=>assert.fail(message));
-    return { worker: client, clientLink: client };
-}
-
-/**
- * The graphics layer of a program asking for DXT blocks kept, over a device with
- * `features`: drawing on its own thread, or the launcher's way.
- *
- * The layer is disposed when the test ends, failed or not: a test that throws
- * before it would leave the worker's ring and the device's timers open and the
- * run would never end.
- *
- * @param {import('node:test').TestContext} t
- * @param {'engine thread' | 'graphics worker'} where @param {string[]} features
- */
-async function layerOn(t, where, features){
-    t.after(()=>graphicsModule.dispose());
-    const gpu = createFakeDevice({ features });
-    Object.assign(gpu.device, { queue: gpu.queue,
-        createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
-    const held = heldOn(gpu);
-    const guest = await guestInRun();
-    const config = where === 'engine thread'
-        ? { device: { device: gpu.device, queue: gpu.queue, presentTo: ()=>{} } }
-        : await graphicsWorker(t, gpu, guest.lent);
-    const api = await graphicsModule.create({ ...config, run: guest.lent.run,
-        compressedTextures: true,
-        allocate: guest.allocate, free: ()=>{} }, await hostWith(guest.memory));
-    return { api, held, guest, gpu };
-}
-
-const FVF_TEXTURED_QUAD = FVF.XYZRHW | FVF.DIFFUSE | (1 << FVF.TEXCOUNT_SHIFT);
-
-/** A pre-transformed quad over a 4x4 target, sampling its texture once. */
-function texturedQuad(){
-    const stride = 28;
-    const corners = [[0, 0, 0, 0], [4, 0, 1, 0], [0, 4, 0, 1], [0, 4, 0, 1], [4, 0, 1, 0],
-        [4, 4, 1, 1]];
-    const out = new DataView(new ArrayBuffer(stride * corners.length));
-    corners.forEach(([x, y, u, v], index)=>{
-        const at = index * stride;
-        [x, y, 0.5, 1].forEach((value, i)=>out.setFloat32(at + i * 4, value, true));
-        out.setUint32(at + 16, 0xffffffff, true);
-        out.setFloat32(at + 20, u, true);
-        out.setFloat32(at + 24, v, true);
-    });
-    return new Uint8Array(out.buffer);
-}
-
 /**
  * @typedef {Object} TextureProgram  What a program does with one DXT1 texture of
  *     SIDE a side: makes it and hands over its blocks, draws with it and shows
@@ -222,7 +49,7 @@ const blocks = new Uint8Array(BC1_BYTES).fill(0x5a);
 /**
  * A Direct3D 8 or 9 device of the layer: the blocks written through a lock.
  *
- * @param {any} api @param {Awaited<ReturnType<typeof guestInRun>>} guest
+ * @param {any} api @param {Guest} guest
  * @param {'d3d8' | 'd3d9'} name
  * @returns {TextureProgram}
  */
@@ -274,14 +101,11 @@ function direct3d(api, guest, name){
     };
 }
 
-/** The dword a guest pushes for a GLfloat. @param {number} value */
-const floatBits = value=>new Uint32Array(Float32Array.of(value).buffer)[0];
-
 /**
  * An OpenGL context of the layer: the blocks given by glCompressedTexImage2D,
  * the texture let go of by glDeleteTextures.
  *
- * @param {any} api @param {Awaited<ReturnType<typeof guestInRun>>} guest
+ * @param {any} api @param {Guest} guest
  * @returns {TextureProgram}
  */
 function opengl(api, guest){
@@ -333,15 +157,52 @@ function opengl(api, guest){
     };
 }
 
-/** @type {Record<string, (api: any, guest: Awaited<ReturnType<typeof guestInRun>>) => TextureProgram>} */
+/**
+ * A Direct3D 10 or 11 device of the layer: the blocks given as the texture is made.
+ *
+ * @param {any} api @param {boolean} eleven @returns {TextureProgram}
+ */
+function modern(api, eleven){
+    const { device, context, swapChain } = modernDevice(api, eleven);
+    const ok = (/** @type {number} */ hr)=>assert.equal(hr, S_OK);
+    const shown = async()=>{
+        swapChain.Present(0, 0);
+        await device.idle();
+    };
+    return {
+        async make(){
+            /** @type {any} */
+            const made = {};
+            ok(device.CreateTexture2D({ Width: SIDE, Height: SIDE, MipLevels: 1, ArraySize: 1,
+                Format: DXGI_FORMAT.BC1_UNORM, SampleDesc: { Count: 1, Quality: 0 }, Usage: 0,
+                BindFlags: 0x8, CPUAccessFlags: 0, MiscFlags: 0 },
+            [{ pSysMem: blocks, SysMemPitch: SIDE * 2, SysMemSlicePitch: 0 }], made));
+            return made.resource;
+        },
+        async draw(texture){
+            /** @type {any} */
+            const view = {};
+            ok(device.CreateShaderResourceView(texture, null, view));
+            context.PSSetShaderResources(0, [view.view]);
+            context.PSSetShaderResources(0, [null]);
+            assert.equal(view.view.release(), 0);
+            await shown();
+        },
+        async release(texture){
+            assert.equal(texture.release(), 0);
+            await shown();
+        },
+    };
+}
+
+/** @type {Record<string, (api: any, guest: Guest) => TextureProgram>} */
 const PROGRAMS = {
     'Direct3D 9': (api, guest)=>direct3d(api, guest, 'd3d9'),
     'Direct3D 8': (api, guest)=>direct3d(api, guest, 'd3d8'),
+    'Direct3D 10': api=>modern(api, false),
+    'Direct3D 11': api=>modern(api, true),
     OpenGL: opengl,
 };
-
-/** Where a device draws: the run's own thread, and the launcher's way. */
-const PLACES = /** @type {const} */ (['engine thread', 'graphics worker']);
 
 for (const [apiName, programOf] of Object.entries(PROGRAMS))
 {
@@ -349,13 +210,14 @@ for (const [apiName, programOf] of Object.entries(PROGRAMS))
     {
         test(`${apiName} drawn on the ${where}: a DXT1 texture asked to stay blocks lands on`
             + ' the GPU as BC1, its bytes the blocks\', and the report says so', async t=>{
-            const { api, held, guest } = await layerOn(t, where, ['texture-compression-bc']);
+            const { api, held, guest, module } = await layerOn(t, where,
+                ['texture-compression-bc']);
             const program = programOf(api, guest);
             await program.draw(await program.make());
             assert.deepEqual(held.ofSide(SIDE).map(one=>[one.format, one.bytes]),
                 [['bc1-rgba-unorm', BC1_BYTES]], `not RGBA's ${RGBA_BYTES} bytes`);
             // What the device that drew took, not what the program's thread saw.
-            assert.deepEqual(/** @type {any} */ (graphicsModule.diagnostics()).metrics
+            assert.deepEqual(/** @type {any} */ (module.diagnostics()).metrics
                 .blockCompression, {
                 asked: true, deviceHasBc: true, deviceHasAstc: false, on: true, astc: false });
         });
@@ -385,4 +247,147 @@ for (const [apiName, programOf] of Object.entries(PROGRAMS))
             }
         });
     }
+}
+for (const [apiName, programOf] of Object.entries(RESOURCES))
+{
+    for (const where of PLACES)
+    {
+        test(`${apiName} drawn on the ${where}: the ledger is what the device holds at every step`
+            + ' of a seeded program, and nothing is held after it', { timeout: 120_000 },
+        async t=>{
+            for (const seed of [1, 2, 3])
+            {
+                const layer = await layerOn(t, where, ['texture-compression-bc']);
+                const { held, gpu, end } = layer;
+                const next = seeded(seed * 7919);
+                const program = programOf(layer);
+                /** @param {string} step */
+                const agrees = step=>{
+                    const { buffers, textures } = trackDevice(gpu.device).diagnostics();
+                    assert.deepEqual({ buffers, textures }, held.all(), `seed ${seed}, ${step}`);
+                };
+                /** @type {any[]} */
+                const live = [];
+                await program.show();
+                for (let step = 0; step < 120; step++)
+                {
+                    const choice = next(10);
+                    if (choice < 3 || live.length === 0)
+                    {
+                        live.push(program.make(next));
+                    }
+                    else if (choice < 6)
+                    {
+                        program.use(live[next(live.length)], next);
+                    }
+                    else if (choice < 8)
+                    {
+                        program.drop(live.splice(next(live.length), 1)[0]);
+                    }
+                    else if (choice < 9 && next(4) === 0)
+                    {
+                        program.resize(next);
+                    }
+                    else
+                    {
+                        await program.show();
+                    }
+                    agrees(`step ${step}`);
+                }
+                // A third of the programs let nothing go: the process just ends.
+                if (seed !== 3)
+                {
+                    live.splice(0).forEach(one=>program.drop(one));
+                    await program.show();
+                    program.close();
+                }
+                await end();
+                agrees('ended');
+                assert.deepEqual(held.named(), [], `seed ${seed}: left on the device`);
+            }
+        });
+    }
+}
+
+/**
+ * What an OpenGL program gives another shape, whose old surface the device gets back.
+ *
+ * @type {Record<string, (gl: (name: string, ...args: number[]) => any,
+ *     kit: { drawable: { width: number, height: number }, view: DataView, at: number,
+ *         context: number }) => void>}
+ */
+const RESHAPED = {
+    'a texture given again at another size': gl=>{
+        for (const side of [32, 64, 16])
+        {
+            gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, side, side, 0, GL.RGBA,
+                GL.UNSIGNED_BYTE, 0);
+            gl('glBegin', GL.TRIANGLES);
+            [0, 1, 2].forEach(k=>gl('glVertex2f', floatBits(k), floatBits(k & 1)));
+            gl('glEnd');
+        }
+    },
+    'a window resized': (gl, { drawable, context })=>{
+        for (const side of [32, 64, 4])
+        {
+            drawable.width = drawable.height = side;
+            gl('wglMakeCurrent', HDC, context);
+            gl('glClear', GL.COLOR_BUFFER_BIT);
+        }
+    },
+    'a renderbuffer given new storage, and deleted': (gl, { view, at })=>{
+        gl('glGenFramebuffersEXT', 1, at);
+        gl('glBindFramebufferEXT', GL.FRAMEBUFFER, view.getUint32(at, true));
+        gl('glGenRenderbuffersEXT', 1, at + 4);
+        const name = view.getUint32(at + 4, true);
+        gl('glBindRenderbufferEXT', GL.RENDERBUFFER, name);
+        for (const side of [32, 64, 16])
+        {
+            gl('glRenderbufferStorageEXT', GL.RENDERBUFFER, GL.RGBA8, side, side);
+            gl('glFramebufferRenderbufferEXT', GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0,
+                GL.RENDERBUFFER, name);
+            gl('glClear', GL.COLOR_BUFFER_BIT);
+        }
+        gl('glBindFramebufferEXT', GL.FRAMEBUFFER, 0);
+        gl('glDeleteFramebuffersEXT', 1, at);
+        gl('glDeleteRenderbuffersEXT', 1, at + 4);
+    },
+};
+const HDC = 0x900d;
+
+for (const [what, does] of Object.entries(RESHAPED))
+{
+    test(`OpenGL: ${what} holds no more of the GPU than before`,
+        { skip: what.startsWith('a texture') ? false
+            : 'opengl/gpu.js still leaves these surfaces to the collector' },
+        async t=>{
+            const { api, held, guest, drawable } = await layerOn(t, 'engine thread', []);
+            const table = api.create('opengl', { present: ()=>{} }).table;
+            const gl = (/** @type {string} */ name, /** @type {number[]} */ ...args)=>
+                table[name].handler(args);
+            gl('wglSetPixelFormat', HDC, 1, 0);
+            const context = gl('wglCreateContext', HDC);
+            assert.equal(gl('wglMakeCurrent', HDC, context), 1);
+            const at = guest.allocate(0x1000);
+            const view = new DataView(guest.whole.buffer);
+            gl('glGenTextures', 1, at);
+            gl('glBindTexture', GL.TEXTURE_2D, view.getUint32(at, true));
+            gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+            gl('glEnable', GL.TEXTURE_2D);
+            const shown = async()=>{
+                assert.equal(await gl('wglSwapBuffers', HDC), 1);
+                await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, at + 0x100);
+            };
+            does(gl, { drawable, view, at: at + 16, context });
+            await shown();
+            await shown();
+            const { textures } = held.all();
+            for (let cycle = 0; cycle < 4; cycle++)
+            {
+                does(gl, { drawable, view, at: at + 16, context });
+                await shown();
+                await shown();
+            }
+            assert.deepEqual(held.all().textures, textures);
+        });
 }

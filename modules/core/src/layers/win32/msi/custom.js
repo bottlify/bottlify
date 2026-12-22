@@ -25,7 +25,8 @@
 
 import { decodeAnsi } from '../kernel32/locale.js';
 import { utf16le, utf8 } from '../../../system/text.js';
-import { NO_ROOM, withFile, writeAndClose } from '../kernel32/vfs.js';
+import { NO_ROOM, withFile } from '../kernel32/vfs.js';
+import { copyStream } from './steps.js';
 
 /** The type's low bits: what the action is. */
 const TYPE_DLL = 1;
@@ -437,23 +438,8 @@ export async function finishAsync(engine){
  */
 async function binaryToFile(engine, key, extension = '.tmp'){
     const { session, host } = engine;
-    const bytes = await session.db.readStream(`Binary.${key}`);
-    if (!bytes)
-    {
-        return null;
-    }
     const folder = session.getProperty('TempFolder') || 'C:\\WINDOWS\\TEMP\\';
     const path = `${folder}MSI${(temporaryNumber++ & 0xffff).toString(16).toUpperCase()}`
         + `${extension}`;
-    const node = host.files.open(path, { read: false, write: true, create: true, truncate: true });
-    if (!node)
-    {
-        return null;
-    }
-    if (!writeAndClose(host.files, node, bytes))
-    {
-        host.files.remove(path);
-        return null;
-    }
-    return path;
+    return await copyStream(host.files, session.db, `Binary.${key}`, path) ? path : null;
 }

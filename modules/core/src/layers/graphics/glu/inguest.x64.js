@@ -11,10 +11,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     gluPerspectiveMatrix: {
-        convention: 'stdcall',
-        params: ['ptr', 'f64', 'f64', 'f64', 'f64'],
-        returns: 'u32',
-        uses: ['setF64'],
         leaf: false,
         code: Uint8Array.of(
             0xf2, 0x0f, 0x11, 0x4c, 0x24, 0x10, 0xf2, 0x0f, 0x11, 0x54, 0x24, 0x18,
@@ -63,10 +59,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     gluLookAtMatrix: {
-        convention: 'stdcall',
-        params: ['ptr', 'f64', 'f64', 'f64', 'f64', 'f64', 'f64', 'f64', 'f64', 'f64'],
-        returns: 'void',
-        uses: ['setF64'],
         leaf: false,
         code: Uint8Array.of(
             0xf2, 0x0f, 0x11, 0x4c, 0x24, 0x10, 0xf2, 0x0f, 0x11, 0x54, 0x24, 0x18,
@@ -153,10 +145,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     gluPickMatrixArgs: {
-        convention: 'stdcall',
-        params: ['ptr', 'f64', 'f64', 'f64', 'f64', 'ptr'],
-        returns: 'u32',
-        uses: ['i32', 'setF64'],
         leaf: false,
         code: Uint8Array.of(
             0xf2, 0x0f, 0x11, 0x4c, 0x24, 0x10, 0xf2, 0x0f, 0x11, 0x54, 0x24, 0x18,
@@ -189,10 +177,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     gluProject: {
-        convention: 'stdcall',
-        params: ['f64', 'f64', 'f64', 'ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'ptr'],
-        returns: 'i32',
-        uses: ['f64', 'i32', 'setF64'],
         leaf: false,
         code: Uint8Array.of(
             0xf2, 0x0f, 0x11, 0x44, 0x24, 0x08, 0xf2, 0x0f, 0x11, 0x4c, 0x24, 0x10,
@@ -278,10 +262,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     gluUnProjectPoint: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr', 'ptr', 'f64', 'f64', 'f64', 'f64', 'f64', 'f64'],
-        returns: 'u32',
-        uses: ['f64', 'i32', 'setF64'],
         leaf: false,
         code: Uint8Array.of(
             0x4d, 0x89, 0xca, 0x49, 0x89, 0xd1, 0x48, 0x89, 0xca, 0x48, 0x81, 0xec,
@@ -863,10 +843,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     gluUnProjectDivide: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr', 'ptr'],
-        returns: 'i32',
-        uses: ['f64', 'setF64'],
         leaf: false,
         code: Uint8Array.of(
             0x48, 0x89, 0x54, 0x24, 0x10, 0x4c, 0x89, 0x44, 0x24, 0x18, 0x4c, 0x89,
@@ -887,10 +863,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     gluUnProjectStore: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr', 'ptr', 'ptr'],
-        returns: 'i32',
-        uses: ['u32', 'setU32'],
         leaf: false,
         code: Uint8Array.of(
             0x48, 0x89, 0x54, 0x24, 0x10, 0x4c, 0x89, 0x44, 0x24, 0x18, 0x4c, 0x89,
@@ -912,10 +884,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     gluCheckExtension: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr'],
-        returns: 'u32',
-        uses: ['u8'],
         leaf: true,
         code: Uint8Array.of(
             0x49, 0x89, 0xca, 0x4d, 0x85, 0xd2, 0x74, 0x0d, 0x48, 0x85, 0xd2, 0x74,

@@ -53,14 +53,17 @@ import { NO_ROOM } from '../kernel32/vfs.js';
 import { ImageBytes } from '../../media/internal/encoded-image.js';
 import { imageInput } from '../common/image-work.js';
 import { latin1, latinPart, sourceAt } from './source.js';
-import { COMPILED as SETTERS_IN_GUEST } from './effect-setters.x86.js';
-import { COMPILED as SETTERS_LONG } from './effect-setters.x64.js';
-import { COMPILED as COMMIT_IN_GUEST } from './effect-commit.x86.js';
+import { compiledAt } from '../../../system/guest-code.js';
+import { COMPILED as SETTERS_IN_GUEST } from './effect-setters.calls.js';
+import { COMPILED as COMMIT_IN_GUEST } from './effect-commit.calls.js';
 import { wholeAddress } from '../common/pointers.js';
 import { bitsFloat, floatBits } from '../../../system/floats.js';
 import { fnv1aLowBytes } from '../../../system/hash.js';
 import { sameValue } from '../../../system/value-key.js';
 import { keepBlock } from '../common/kept.js';
+
+/** @typedef {import('../../../system/guest-code.js').CompiledGuestCode} CompiledGuestCode */
+/** @typedef {import('../../../system/guest-code.js').GuestFunction} GuestFunction */
 
 /** @typedef {import('./effect-model.js').EffectModel} EffectModel */
 /** @typedef {import('./effect-model.js').ParamModel} ParamModel */
@@ -437,8 +440,8 @@ export function createEffects(host, helpers, options = {}){
     const { guest } = host;
     /** A 64-bit process, whose setters are their x86-64 (`effect-setters.js`). */
     const long = guest.pointerSize === 8;
-    /** @type {Record<string, any>} */
-    const setters = long ? SETTERS_LONG : SETTERS_IN_GUEST;
+    /** A function's code at the process's width. @param {GuestFunction} built */
+    const codeOf = built=>/** @type {CompiledGuestCode} */ (built.at(long ? 64 : 32));
     /** Every handle any effect of this process handed out, to what it names. @type {Map<number, any>} */
     const handles = new Map();
     const { method } = createDeviceCalls(host);
@@ -2538,7 +2541,6 @@ export function createEffects(host, helpers, options = {}){
     const placeWalk = ()=>{
         if (walkAt < 0)
         {
-            const code = /** @type {Uint8Array} */ (/** @type {any} */ (COMMIT_IN_GUEST).Walk.code);
             // A 64-bit process commits on the host: no Walk to call. The
             // methods' x86-64 is built and held to their JavaScript
             // (effect-commit.x64.js, effect-commit.test.js); it is bound once
@@ -2547,8 +2549,9 @@ export function createEffects(host, helpers, options = {}){
             // travels in XMM1, which Walk's integer call does not fill) and
             // for a state manager, the one address in a table the program
             // chose, which may lie past 4 GiB.
-            walkAt = host.heap && !long ? (heap().allocateCode ?? heap().allocate)(code.length) : 0;
-            if (walkAt !== 0)
+            const code = host.heap && !long ? codeOf(COMMIT_IN_GUEST.Walk).code : undefined;
+            walkAt = code ? (heap().allocateCode ?? heap().allocate)(code.length) : 0;
+            if (code && walkAt !== 0)
             {
                 guest.setBytes(walkAt, code);
             }
@@ -2560,7 +2563,7 @@ export function createEffects(host, helpers, options = {}){
     const placeResolve = ()=>{
         if (resolveAt < 0)
         {
-            const code = /** @type {Uint8Array} */ (/** @type {any} */ (setters).Resolve.code);
+            const code = codeOf(SETTERS_IN_GUEST.Resolve).code;
             resolveAt = host.heap ? (heap().allocateCode ?? heap().allocate)(code.length) : 0;
             if (resolveAt !== 0)
             {
@@ -3587,9 +3590,9 @@ export function createEffects(host, helpers, options = {}){
      */
     function inGuest(methods){
         return methods.map(given=>{
-            const compiled = /** @type {Record<string, any>} */ (long ? setters
-                : { ...SETTERS_IN_GUEST, ...COMMIT_IN_GUEST })[given.name];
-            if (!compiled || !host.heap)
+            const built = /** @type {Record<string, GuestFunction | undefined>} */ (long
+                ? SETTERS_IN_GUEST : { ...SETTERS_IN_GUEST, ...COMMIT_IN_GUEST })[given.name];
+            if (!built || (long && !built.wide) || !host.heap)
             {
                 return given;
             }
@@ -3615,19 +3618,13 @@ export function createEffects(host, helpers, options = {}){
                     {
                         return known;
                     }
-                    const code = /** @type {Uint8Array} */ (compiled.code);
-                    const at = (heap().allocateCode ?? heap().allocate)(code.length);
+                    const compiled = codeOf(built);
+                    const at = (heap().allocateCode ?? heap().allocate)(compiled.code.length);
                     if (at === 0)
                     {
                         return trap;
                     }
-                    const bytes = code.slice();
-                    const view = new DataView(bytes.buffer);
-                    // `return host()` jumps to the trap: an address after `mov eax`,
-                    // else a displacement from the end of the jump.
-                    view.setUint32(compiled.host, bytes[compiled.host - 1] === 0xb8 ? trap >>> 0
-                        : (trap - (at + compiled.host + 4)) >>> 0, true);
-                    guest.setBytes(at, bytes);
+                    guest.setBytes(at, compiledAt(compiled, at, trap));
                     placed.set(trap, at);
                     return at;
                 }, { wide: true }) }));

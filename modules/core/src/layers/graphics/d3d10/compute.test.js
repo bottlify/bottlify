@@ -29,7 +29,7 @@ import {
 } from './shader-fixtures.js';
 import { BINDING } from './wgsl.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 
 const UAV_BUFFER = 1;
 const UAV_TEXTURE2D = 4;
@@ -42,6 +42,11 @@ const UAV_TEXTURE2D = 4;
  */
 function harness(createTexture, features = []){
     const gpu = createFakeDevice({ features });
+    if (createTexture)
+    {
+        const made = gpu.device.createTexture;
+        gpu.device.createTexture = descriptor=>createTexture(descriptor, made);
+    }
     /** @type {string[]} */
     const divergences = [];
     const backend = createBackend({ scratches: testScratch,
@@ -52,9 +57,6 @@ function harness(createTexture, features = []){
     assert.equal(D3D11CreateDevice(null, 1, null, 0, [D3D_FEATURE_LEVEL.LEVEL_11_0], out,
         { ...deviceRooms(), backend,
             createSampler: descriptor=>({ kind: 'sampler', descriptor }),
-            createTexture: createTexture
-                ? (/** @type {any} */ descriptor)=>createTexture(descriptor, gpu.device.createTexture)
-                : gpu.device.createTexture,
             divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
         }), S_OK);
     return { gpu, divergences, device: out.device, context: out.context };

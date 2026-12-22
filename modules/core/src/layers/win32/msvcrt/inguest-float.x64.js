@@ -11,10 +11,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     _control87: {
-        convention: 'cdecl',
-        params: ['u32', 'u32'],
-        returns: 'u32',
-        uses: ['controlWord', 'setControlWord', 'mxcsr', 'setMxcsr', 'pointerBytes'],
         leaf: false,
         tables: { EXCEPTIONS: 452, HARDWARE_EXCEPTIONS: 708 },
         code: Uint8Array.of(
@@ -86,10 +82,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _controlfp: {
-        convention: 'cdecl',
-        params: ['u32', 'u32'],
-        returns: 'u32',
-        uses: ['controlWord', 'setControlWord', 'mxcsr', 'setMxcsr', 'pointerBytes'],
         leaf: false,
         tables: { EXCEPTIONS: 460, HARDWARE_EXCEPTIONS: 716 },
         code: Uint8Array.of(
@@ -161,10 +153,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _controlfp_s: {
-        convention: 'cdecl',
-        params: ['ptr', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['controlWord', 'setControlWord', 'setU32', 'mxcsr', 'setMxcsr', 'pointerBytes'],
         leaf: false,
         tables: { EXCEPTIONS: 484, HARDWARE_EXCEPTIONS: 740 },
         code: Uint8Array.of(
@@ -238,10 +226,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _statusfp: {
-        convention: 'cdecl',
-        params: [],
-        returns: 'u32',
-        uses: ['statusWord', 'mxcsr', 'pointerBytes'],
         leaf: false,
         tables: { EXCEPTIONS: 36 },
         code: Uint8Array.of(
@@ -273,10 +257,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _clearfp: {
-        convention: 'cdecl',
-        params: [],
-        returns: 'u32',
-        uses: ['statusWord', 'clearExceptions', 'mxcsr', 'setMxcsr', 'pointerBytes'],
         leaf: false,
         tables: { EXCEPTIONS: 52 },
         code: Uint8Array.of(
@@ -309,10 +289,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _copysign: {
-        convention: 'cdecl',
-        params: ['f64', 'f64'],
-        returns: 'f64',
-        uses: ['doubleHigh'],
         leaf: false,
         code: Uint8Array.of(
             0xf2, 0x0f, 0x11, 0x44, 0x24, 0x08, 0xf2, 0x0f, 0x11, 0x4c, 0x24, 0x10,
@@ -327,10 +303,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _chgsign: {
-        convention: 'cdecl',
-        params: ['f64'],
-        returns: 'f64',
-        uses: [],
         leaf: true,
         code: Uint8Array.of(
             0xf2, 0x0f, 0x11, 0x44, 0x24, 0x08, 0xf2, 0x0f, 0x10, 0x44, 0x24, 0x08,
@@ -340,10 +312,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _finite: {
-        convention: 'cdecl',
-        params: ['f64'],
-        returns: 'i32',
-        uses: ['doubleHigh'],
         leaf: true,
         code: Uint8Array.of(
             0xf2, 0x0f, 0x11, 0x44, 0x24, 0x08, 0xf2, 0x0f, 0x10, 0x44, 0x24, 0x08,
@@ -353,10 +321,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _isnan: {
-        convention: 'cdecl',
-        params: ['f64'],
-        returns: 'i32',
-        uses: ['doubleLow', 'doubleHigh'],
         leaf: true,
         code: Uint8Array.of(
             0xf2, 0x0f, 0x11, 0x44, 0x24, 0x08, 0xf2, 0x0f, 0x10, 0x44, 0x24, 0x08,
@@ -368,10 +332,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _fpclass: {
-        convention: 'cdecl',
-        params: ['u32', 'i32'],
-        returns: 'i32',
-        uses: [],
         leaf: true,
         code: Uint8Array.of(
             0x48, 0x89, 0x4c, 0x24, 0x08, 0x41, 0x89, 0xd0, 0x41, 0x8b, 0xc0, 0xc1,
@@ -393,10 +353,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _logb: {
-        convention: 'cdecl',
-        params: ['f64'],
-        returns: 'f64',
-        uses: ['host'],
         host: 120,
         leaf: false,
         code: Uint8Array.of(
@@ -415,10 +371,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _nextafter: {
-        convention: 'cdecl',
-        params: ['f64', 'f64'],
-        returns: 'f64',
-        uses: ['controlWord', 'setControlWord', 'host', 'pointerBytes'],
         host: 707,
         leaf: false,
         code: Uint8Array.of(
@@ -489,10 +441,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     strtod: {
-        convention: 'cdecl',
-        params: ['ptr', 'ptr'],
-        returns: 'f64',
-        uses: ['u8', 'controlWord', 'setControlWord', 'host', 'pointerBytes', 'setPtr'],
         host: 934,
         leaf: false,
         code: Uint8Array.of(
@@ -580,10 +528,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     atof: {
-        convention: 'cdecl',
-        params: ['ptr'],
-        returns: 'f64',
-        uses: ['u8', 'controlWord', 'setControlWord', 'host', 'pointerBytes'],
         host: 777,
         leaf: false,
         code: Uint8Array.of(
@@ -658,10 +602,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _dclass: {
-        convention: 'cdecl',
-        params: ['f64'],
-        returns: 'i32',
-        uses: ['doubleLow', 'doubleHigh'],
         leaf: true,
         code: Uint8Array.of(
             0xf2, 0x0f, 0x11, 0x44, 0x24, 0x08, 0xf2, 0x0f, 0x10, 0x44, 0x24, 0x08,
@@ -679,10 +619,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _fdclass: {
-        convention: 'cdecl',
-        params: ['f32'],
-        returns: 'i32',
-        uses: ['floatBits'],
         leaf: true,
         code: Uint8Array.of(
             0xf3, 0x0f, 0x11, 0x44, 0x24, 0x08, 0x8b, 0x44, 0x24, 0x08, 0x89, 0xc2,
@@ -697,10 +633,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _dtest: {
-        convention: 'cdecl',
-        params: ['ptr'],
-        returns: 'i32',
-        uses: ['u32'],
         leaf: true,
         code: Uint8Array.of(
             0x48, 0x89, 0xca, 0x8b, 0x42, 0x04, 0x41, 0x89, 0xc0, 0x8b, 0x02, 0x41,
@@ -716,10 +648,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _fdtest: {
-        convention: 'cdecl',
-        params: ['ptr'],
-        returns: 'i32',
-        uses: ['u32'],
         leaf: true,
         code: Uint8Array.of(
             0x48, 0x89, 0x4c, 0x24, 0x08, 0x48, 0x8b, 0x44, 0x24, 0x08, 0x8b, 0x10,
@@ -734,10 +662,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _dsign: {
-        convention: 'cdecl',
-        params: ['f64'],
-        returns: 'i32',
-        uses: ['doubleHigh'],
         leaf: true,
         code: Uint8Array.of(
             0xf2, 0x0f, 0x11, 0x44, 0x24, 0x08, 0xf2, 0x0f, 0x10, 0x44, 0x24, 0x08,
@@ -747,10 +671,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _fdsign: {
-        convention: 'cdecl',
-        params: ['f32'],
-        returns: 'i32',
-        uses: ['floatBits'],
         leaf: true,
         code: Uint8Array.of(
             0xf3, 0x0f, 0x11, 0x44, 0x24, 0x08, 0x8b, 0x44, 0x24, 0x08, 0x85, 0xc0,
@@ -759,10 +679,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     wcstod: {
-        convention: 'cdecl',
-        params: ['ptr', 'ptr'],
-        returns: 'f64',
-        uses: ['u16', 'controlWord', 'setControlWord', 'host', 'pointerBytes', 'setPtr'],
         host: 939,
         leaf: false,
         code: Uint8Array.of(
@@ -850,10 +766,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _wtof: {
-        convention: 'cdecl',
-        params: ['ptr'],
-        returns: 'f64',
-        uses: ['u16', 'controlWord', 'setControlWord', 'host', 'pointerBytes'],
         host: 783,
         leaf: false,
         code: Uint8Array.of(

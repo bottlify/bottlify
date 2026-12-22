@@ -7,7 +7,9 @@
 /**
  * Compiles every `@guestCode` function under src/ into the module beside its
  * source: `inguest.js` into `inguest.x86.js`, and, for the modules `LONG`
- * names, into the x86-64 of `inguest.x64.js` too.
+ * names, into the x86-64 of `inguest.x64.js` too. `inguest.calls.js` declares
+ * them for the engine, which loads the one width a process runs
+ * (`src/system/guest-code.js`).
  *
  *   node scripts/build-guest-code.mjs           writes each module
  *   node scripts/build-guest-code.mjs --check   fails when one is not what
@@ -20,15 +22,16 @@
  */
 
 import { readFile, readdir, writeFile } from 'node:fs/promises';
-import { basename, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compileModule } from './guest-code/compile.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const SRC = join(ROOT, 'src');
 
+/** @typedef {import('./guest-code/compile.mjs').CompiledFunction} CompiledFunction */
 /** @typedef {{ source: string, target: string, text: string,
- *     functions: import('./guest-code/compile.mjs').CompiledFunction[],
+ *     functions: CompiledFunction[],
  *     refused?: Record<string, string> }} GuestModule */
 
 /** A `@guestCode` tag at the start of a line of a comment. */
@@ -76,7 +79,8 @@ async function sources(dir, found = []){
         {
             await sources(path, found);
         }
-        else if (/\.m?js$/.test(entry.name) && !/\.(test|itest|x86|x64)\.m?js$/.test(entry.name))
+        else if (/\.m?js$/.test(entry.name)
+            && !/\.(test|itest|x86|x64|calls)\.m?js$/.test(entry.name))
         {
             found.push(path);
         }
@@ -86,7 +90,8 @@ async function sources(dir, found = []){
 
 /**
  * Each source with `@guestCode` functions, and the module its x86 goes in --
- * and, for one `LONG` names, the module its x86-64 goes in.
+ * and, for one `LONG` names, the module its x86-64 goes in -- and the one that
+ * declares them.
  *
  * @param {string} [root]  Where to look; src/ by default.
  * @returns {Promise<GuestModule[]>}
@@ -114,8 +119,12 @@ export async function compileGuestCode(root = SRC){
             functions, text: render(basename(source), functions),
         });
         const leftOut = LONG.get(relative(SRC, source).split(sep).join('/'));
+        /** @param {CompiledFunction[]} long */
+        const declared = long=>out.push({ source, functions: [],
+            target: source.replace(/\.m?js$/, '.calls.js'), text: declare(source, functions, long) });
         if (leftOut === undefined)
         {
+            declared([]);
             continue;
         }
         /** @type {Record<string, string>} */
@@ -131,28 +140,106 @@ export async function compileGuestCode(root = SRC){
             target: source.replace(/\.m?js$/, '.x64.js'),
             functions: long, refused, text: render(basename(source), long, refused),
         });
+        declared(long);
     }
     return out;
 }
 
+/** @param {readonly string[]} list */
+const quote = list=>`[${list.map(item=>`'${item}'`).join(', ')}]`;
 /**
- * The table the code is published in, including the reasons for any
- * missing x86-64 functions. In source the code is inline and inspectable.
+ * A field of names, on its line or wrapped within a hundred columns, as
+ * the lint holds the file to.
+ *
+ * @param {string} label @param {readonly string[]} list
+ */
+const field = (label, list)=>{
+    const one = `        ${label}: ${quote(list)},`;
+    if (one.length <= 100)
+    {
+        return [one];
+    }
+    const wrapped = [`        ${label}: [`];
+    let line = '           ';
+    for (const item of list)
+    {
+        const next = `${line} '${item}',`;
+        if (next.length > 100)
+        {
+            wrapped.push(line);
+            line = `            '${item}',`;
+        }
+        else
+        {
+            line = next;
+        }
+    }
+    return [...wrapped, line, '        ],'];
+};
+
+/** How every module written here opens. */
+const LICENSE = ['/*', ' * Copyright © 2026 Bottlify Project',
+    ' * Licensed under the Mozilla Public License, version 2.0', ' * See LICENSE for details',
+    ' */', ''];
+
+/** What a function takes and answers, the same at both widths. @param {CompiledFunction} fn */
+const signature = fn=>[
+    `        convention: '${fn.convention}',`,
+    ...field('params', fn.params),
+    `        returns: '${fn.returns}',`,
+    ...field('uses', fn.uses),
+];
+
+/**
+ * The module the engine takes the functions from: their signatures, and the
+ * `import()` of each width's code.
+ *
+ * @param {string} source
+ * @param {CompiledFunction[]} functions
+ * @param {CompiledFunction[]} long
+ */
+export function declare(source, functions, long){
+    const from = basename(source);
+    const wide = new Set(long.map(fn=>fn.name));
+    const system = relative(dirname(source), join(SRC, 'system', 'guest-code.js'));
+    const name = from.replace(/\.m?js$/, '');
+    return [
+        ...LICENSE,
+        `// ${from}'s @guestCode functions as the engine reaches them, each width's code`,
+        '// loaded when a process of that width is made. Written by `npm run build`',
+        '// (scripts/build-guest-code.mjs), not edited by hand: a unit test compares.',
+        '',
+        `import { declareGuestCode } from '${system.split(sep).join('/')}';`,
+        '',
+        'const FUNCTIONS = /** @type {const} */ ({',
+        ...functions.flatMap(fn=>[`    ${fn.name}: {`, ...signature(fn),
+            `        wide: ${wide.has(fn.name)},`, '    },']),
+        '});',
+        '',
+        `export const COMPILED = declareGuestCode('${relative(SRC, source).split(sep).join('/')}',`
+            + ' FUNCTIONS, {',
+        `    32: ()=>import('./${name}.x86.js'),`,
+        `    64: ${long.length > 0 ? `()=>import('./${name}.x64.js')`
+            : 'async()=>({ COMPILED: {} })'},`,
+        '});',
+        '',
+    ].join('\n');
+}
+
+/**
+ * The table a width's code is published in, including the reasons for any
+ * missing x86-64 functions: what is the width's own, the signatures being the
+ * declaring module's. In source the code is inline and inspectable.
  * The bundle imports the same bytes from the compiler through esbuild.
  *
  * @param {string} from
- * @param {import('./guest-code/compile.mjs').CompiledFunction[]} functions
+ * @param {CompiledFunction[]} functions
  * @param {Record<string, string>} [refused]  Given for x86-64 code.
  * @param {boolean} [binary]  Emit imports handled by binaryGuestCode.
  */
 export function render(from, functions, refused, binary = false){
     const lines = [
-        '/*',
-        ' * Copyright © 2026 Bottlify Project',
-        ' * Licensed under the Mozilla Public License, version 2.0',
-        ' * See LICENSE for details',
-        ' */',
-        '',
+        ...LICENSE,
         ...refused === undefined ? [
             `// The i386 of ${from}'s @guestCode functions, as \`npm run build\``,
             '// (scripts/build-guest-code.mjs) compiles them. Not edited by hand: a unit',
@@ -169,42 +256,7 @@ export function render(from, functions, refused, binary = false){
     ];
     for (const [index, fn] of functions.entries())
     {
-        const quote = (/** @type {readonly string[]} */ list)=>
-            `[${list.map(item=>`'${item}'`).join(', ')}]`;
-        /**
-         * A field of names, on its line or wrapped within a hundred columns, as
-         * the lint holds the file to.
-         *
-         * @param {string} label @param {readonly string[]} list
-         */
-        const field = (label, list)=>{
-            const one = `        ${label}: ${quote(list)},`;
-            if (one.length <= 100)
-            {
-                return [one];
-            }
-            const wrapped = [`        ${label}: [`];
-            let line = '           ';
-            for (const item of list)
-            {
-                const next = `${line} '${item}',`;
-                if (next.length > 100)
-                {
-                    wrapped.push(line);
-                    line = `            '${item}',`;
-                }
-                else
-                {
-                    line = next;
-                }
-            }
-            return [...wrapped, line, '        ],'];
-        };
         lines.push(`    ${fn.name}: {`);
-        lines.push(`        convention: '${fn.convention}',`);
-        lines.push(...field('params', fn.params));
-        lines.push(`        returns: '${fn.returns}',`);
-        lines.push(...field('uses', fn.uses));
         if (fn.host !== undefined)
         {
             lines.push(`        host: ${fn.host},`);

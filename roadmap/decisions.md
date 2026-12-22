@@ -2990,6 +2990,17 @@ the old bytes instead. A frame that cannot be zeroed is mapped again; a reservat
 takes none. `HEAP_ZERO_MEMORY` zeroes as before. Commit, `GetProcessMemoryInfo` and
 `VirtualQuery` answer by blocks and do not change. *2026-12-18.*
 
+**A302. A managed vertex buffer's bytes are guest memory's alone, and points gathered from it on
+the processor read them as they are when the draw is played.** Direct3D keeps a managed resource's
+system copy and one on the GPU. Here the lock hands out the system copy, guest memory, and the
+renderer kept a third in the run's cache to upload from; now it sends the unlock's bytes straight
+from guest memory. Reading them back from the GPU instead would make a lock wait for a frame. One
+draw reads vertices on the processor: an indexed `D3DPT_POINTLIST`, whose points are gathered in
+index order. If the program locks the buffer and writes it again before the graphics
+worker plays that draw, its points stand where the new vertices are. Index buffers keep their copy:
+a strip is looked through for WebGPU's restart value and a fan rewritten as a list from what the
+unlock sent. *2026-12-21.*
+
 ## Graphics replies under pressure (2026-12-15)
 
 The graphics worker serves several roots. A full reply ring must leave it

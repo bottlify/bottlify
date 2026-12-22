@@ -15,14 +15,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMPILED } from './effect-setters.x86.js';
-import { COMPILED as LONG } from './effect-setters.x64.js';
+import { COMPILED } from './effect-setters.calls.js';
 import * as sources from './effect-setters.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { fnv1aLowBytes } from '../../../system/hash.js';
 
-const { same } = equivalence(COMPILED, sources);
-const { sameAt64 } = equivalence(COMPILED, sources, undefined, /** @type {any} */ (LONG));
+const { same } = equivalence(COMPILED, sources, undefined, {});
+const { sameAt64 } = equivalence(COMPILED, sources);
 /**
  * Where Resolve's code is, the block's RESOLVE pointing there: a page of its
  * own, since it is longer than the machine's callback room and code on the
@@ -133,7 +132,7 @@ test('the setters in the guest answer, write and date as their JavaScript', ()=>
     for (let round = 0; round < 400; round++)
     {
         const memory = /** @type {[number, Uint8Array][]} */ ([[DATA, layout(next)],
-            [RESOLVE, COMPILED.Resolve.code]]);
+            [RESOLVE, /** @type {any} */ (COMPILED.Resolve.at(32)).code]]);
         const h = handleOf(next);
         const pointer = next() % 8 === 0 ? 0 : INPUT;
         const count = next() % 8;
@@ -171,7 +170,7 @@ test('the setters in a 64-bit process answer, write and date as their JavaScript
     {
         // Resolve's x86-64 where the block points, as a 64-bit process places it.
         const memory = /** @type {[number, Uint8Array][]} */ ([[DATA, layout(next, 8)],
-            [RESOLVE, LONG.Resolve.code]]);
+            [RESOLVE, /** @type {any} */ (COMPILED.Resolve.at(64)).code]]);
         const h = handleOf(next);
         const pointer = next() % 8 === 0 ? 0 : INPUT;
         const count = next() % 8;

@@ -15,14 +15,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { COMPILED } from './inguest-string.x86.js';
-import { COMPILED as LONG } from './inguest-string.x64.js';
+import { COMPILED } from './inguest-string.calls.js';
 import * as sources from './inguest-string.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { createMsvcp80Functions } from './msvcp80.js';
 import { guestWindow } from './guest-window.fixture.js';
 
-const { same, sameAt64 } = equivalence(COMPILED, sources, undefined, LONG);
+const { same, sameAt64 } = equivalence(COMPILED, sources);
 
 const SELF = DATA;
 const OTHER = DATA + 0x40;
@@ -156,7 +155,7 @@ test('at 64 bits each member answers as its source in the forty-byte layout, bot
         run('stringReserve', { stack: [SELF, Math.floor(next() * 32)], memory: string },
             HANDED);
     }
-    for (const [name, fn] of Object.entries(LONG))
+    for (const [name, fn] of Object.entries(COMPILED).filter(([, { wide }])=>wide))
     {
         assert.deepEqual([...ways.get(name) ?? []].sort(),
             /** @type {readonly string[]} */ (fn.uses).includes('host') ? [false, true] : [false],

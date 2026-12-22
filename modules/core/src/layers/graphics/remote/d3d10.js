@@ -89,7 +89,6 @@ export function recordedDirect3D10(factory, options, transport){
         ...given,
         backend: undefined,
         createSampler: undefined,
-        createTexture: undefined,
         // The played side's renderer paces the frames, through the channel.
         frameQueued: undefined,
         // What the played device has to say about the program is the whole

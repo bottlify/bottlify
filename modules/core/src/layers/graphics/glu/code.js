@@ -23,7 +23,9 @@
  */
 
 import { assemble } from '../../win32/msvcrt/guest-code.js';
-import { COMPILED } from './inguest.x86.js';
+import { COMPILED } from './inguest.calls.js';
+
+/** @typedef {import('../../../system/guest-code.js').CompiledGuestCode} CompiledGuestCode */
 
 /** An immediate of the code built here, four bytes. @param {number} value */
 const littleEndian = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff,
@@ -58,6 +60,14 @@ const callHelper = { jump: [0xe8], to: 'helper' };
 const unlessZero = (/** @type {string} */ to)=>[[0x85, 0xc0], { jump: [0x74], to, short: true }];
 
 /**
+ * A compiled function's i386: these callers are i386 by hand, and a 64-bit
+ * process leaves their exports to the traps.
+ *
+ * @param {keyof typeof COMPILED} name
+ */
+const compiled = name=>[.../** @type {CompiledGuestCode} */ (COMPILED[name].at(32)).code];
+
+/**
  * The routine's bytes with the compiled function it calls after them.
  *
  * @param {(number[] | string | { jump: number[], to: string, short?: boolean })[]} body
@@ -65,7 +75,7 @@ const unlessZero = (/** @type {string} */ to)=>[[0x85, 0xc0], { jump: [0x74], to
  */
 const withHelper = (body, helper)=>assemble([
     ...body,
-    ...helper ? ['helper', [...COMPILED[helper].code]] : [],
+    ...helper ? ['helper', compiled(helper)] : [],
 ]);
 
 /**
@@ -244,8 +254,8 @@ export const unProjectCode = ()=>assemble([
     'done',
     release(32),
     ret(48),
-    'helper', [...COMPILED.gluUnProjectPoint.code],
-    'divide', [...COMPILED.gluUnProjectDivide.code],
+    'helper', compiled('gluUnProjectPoint'),
+    'divide', compiled('gluUnProjectDivide'),
 ]);
 
 /**
@@ -284,6 +294,6 @@ export const unProject4Code = ()=>assemble([
     'done',
     release(32),
     ret(76),
-    'helper', [...COMPILED.gluUnProjectPoint.code],
-    'store', [...COMPILED.gluUnProjectStore.code],
+    'helper', compiled('gluUnProjectPoint'),
+    'store', compiled('gluUnProjectStore'),
 ]);

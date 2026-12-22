@@ -18,10 +18,12 @@ import { struct } from '../../../system/layout.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { EVENT_SLOTS, EVENT_WORD_SLOTS, MUTEX_SLOTS, SEMAPHORE_SLOTS, eventStateCode,
     releaseMutexCode, waitOneCode } from './wait-one.js';
-import { COMPILED as SEMAPHORE_CODE } from './semaphore-guest.x86.js';
-import { COMPILED as SEMAPHORE_LONG } from './semaphore-guest.x64.js';
+import { compiledAt } from '../../../system/guest-code.js';
+import { COMPILED as SEMAPHORE_CODE } from './semaphore-guest.calls.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
 import { argBytesOf, signed } from '../../../system/signature.js';
+
+/** @typedef {import('../../../system/guest-code.js').CompiledGuestCode} CompiledGuestCode */
 
 /**
  * The kernel32 surface a threaded program calls.
@@ -970,17 +972,18 @@ export function createThreadingFunctions(host){
      * A compiled routine (`semaphore-guest.js`) as it runs at `at`: its
      * hand-over jumping to the trap, its HANDLE_WORDS the table.
      *
-     * @param {{ code: Uint8Array, host: number, tables: { HANDLE_WORDS: number } }} compiled
+     * @param {CompiledGuestCode} compiled
      * @param {number} at @param {number} trap @param {number} words
      */
     const boundRoutine = (compiled, at, trap, words)=>{
-        const bytes = compiled.code.slice();
-        const view = new DataView(bytes.buffer);
-        // A `jmp rel32`'s displacement, from the end of the instruction.
-        view.setInt32(compiled.host, (trap - (at + compiled.host + 4)) | 0, true);
-        view.setUint32(compiled.tables.HANDLE_WORDS, words >>> 0, true);
+        const bytes = compiledAt(compiled, at, trap);
+        const { HANDLE_WORDS } = /** @type {Record<string, number>} */ (compiled.tables);
+        new DataView(bytes.buffer).setUint32(HANDLE_WORDS, words >>> 0, true);
         return bytes;
     };
+    /** A semaphore's routine at the process's width. @param {keyof typeof SEMAPHORE_CODE} name */
+    const semaphoreCode = name=>/** @type {CompiledGuestCode} */ (
+        SEMAPHORE_CODE[name].at(host.pointerSize === 8 ? 64 : 32));
     /** Where the wait on a semaphore went, once placed. @type {number | undefined} */
     let semaphoreWait;
     /**
@@ -997,8 +1000,9 @@ export function createThreadingFunctions(host){
             {
                 return trap;
             }
-            const at = allocate(SEMAPHORE_CODE.waitSemaphore.code.length);
-            guest.setBytes(at, boundRoutine(SEMAPHORE_CODE.waitSemaphore, at, trap, words));
+            const compiled = semaphoreCode('waitSemaphore');
+            const at = allocate(compiled.code.length);
+            guest.setBytes(at, boundRoutine(compiled, at, trap, words));
             semaphoreWait = at;
         }
         return semaphoreWait;
@@ -1506,9 +1510,8 @@ export function createThreadingFunctions(host){
             sig: 'BOOL ReleaseSemaphore(HANDLE, LONG lReleaseCount, LPLONG lpPreviousCount)',
             /** @param {PollBuilder} builder */
             guest: builder=>placedRoutine(builder, 'ReleaseSemaphore',
-                (at, trap, words)=>boundRoutine(host.pointerSize === 8
-                    ? SEMAPHORE_LONG.ReleaseSemaphore : SEMAPHORE_CODE.ReleaseSemaphore,
-                at, trap, words)),
+                (at, trap, words)=>boundRoutine(semaphoreCode('ReleaseSemaphore'), at, trap,
+                    words)),
             // Its x86-64 in a 64-bit process (`semaphore-guest.js` compiled for
             // it), placed the same way: the hand-over and the table where the
             // build left their places.

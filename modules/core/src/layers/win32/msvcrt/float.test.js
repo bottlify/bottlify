@@ -8,8 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { longFloatResults, readSingle, returningSingle, setSingle } from './float.js';
 import { guestExport } from './guest-code.js';
-import { COMPILED as FLOAT_CODE } from './inguest-float.x86.js';
-import { COMPILED as MATH_CODE } from './inguest-math.x86.js';
+import { COMPILED as FLOAT_CODE } from './inguest-float.calls.js';
+import { COMPILED as MATH_CODE } from './inguest-math.calls.js';
 
 test('a 64-bit process\'s results are left in XMM0: a double whole, a float its low lane', ()=>{
     /** @type {[number, number[]][]} */
