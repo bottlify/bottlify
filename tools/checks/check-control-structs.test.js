@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { byNumber } from './check-control-structs.mjs';
+import { byNumber, unexplained } from './check-control-structs.mjs';
 
 test('a field read or written by a number is found, a text, a block and a comment are not', ()=>{
     const source = [
@@ -17,4 +17,13 @@ test('a field read or written by a number is found, a text, a block and a commen
         'guest.fill(at, 0, SIZE); guest.setBytes(at, bytes); guest.text(at, wide);',
         'get(at, ITEM, \'mask\'); view.setUint32(0, 1, true);'].join('\n');
     assert.deepEqual(byNumber(source), [1, 2, 3, 4, 4]);
+});
+
+test('a place more, a place fewer and a kind with no reason each fail', ()=>{
+    const known = { kinds: { pointer: 'a pointer alone' }, files: { 'a.js': { pointer: 2 } } };
+    assert.deepEqual(unexplained({ 'a.js': 2 }, known), []);
+    assert.match(unexplained({ 'a.js': 3 }, known).join(), /^a\.js: 3 .* 2 explained/);
+    assert.match(unexplained({ 'a.js': 1 }, known).join(), /^a\.js: 1, fewer/);
+    assert.match(unexplained({ 'a.js': 2, 'b.js': 1 }, known).join(), /^b\.js: 1 /);
+    assert.match(unexplained({ 'a.js': 2 }, { ...known, kinds: {} }).join(), /no reason given/);
 });

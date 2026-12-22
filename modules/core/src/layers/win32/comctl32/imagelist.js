@@ -34,7 +34,7 @@ import { guestFields } from '../../../system/port.js';
 import { CLSID_IMAGELIST, createImageListObjects } from './imagelist-com.js';
 import { STANDARD_STRIPS } from './strips.js';
 import { wholeAddress } from '../common/pointers.js';
-import { BITMAP_LAYOUT } from '../gdi32/structs.js';
+import { BITMAPINFOHEADER, BITMAP_LAYOUT } from '../gdi32/structs.js';
 import { ICONINFO } from '../user32/structs.js';
 import { IMAGEINFO, IMAGELISTDRAWPARAMS, fieldsIn } from './structs.js';
 import { signed } from '../../../system/signature.js';
@@ -118,7 +118,6 @@ const DEFAULT_COLORS_8 = Object.freeze([
     0xcccccc, 0xd6d6d6, 0xe0e0e0, 0xebebeb, 0xf5f5f5, 0x808080, 0xff0000, 0x00ff00, 0xffff00,
     0x0000ff, 0xff00ff, 0x00ffff, 0xffffff,
 ]);
-const BITMAPINFOHEADER_SIZE = 40;
 const BI_RGB = 0;
 const DIB_RGB_COLORS = 0;
 
@@ -392,14 +391,14 @@ export function createImageLists(host){
             list.colors ??= [...(depth === 4 ? DEFAULT_COLORS_4 : DEFAULT_COLORS_8)];
         }
         const colors = depth <= 8 ? /** @type {number[]} */ (list.colors) : [];
-        const info = new DataView(new ArrayBuffer(BITMAPINFOHEADER_SIZE + colors.length * 4));
-        info.setUint32(0, BITMAPINFOHEADER_SIZE, true);
+        const info = new DataView(new ArrayBuffer(BITMAPINFOHEADER.SIZE + colors.length * 4));
+        info.setUint32(0, BITMAPINFOHEADER.SIZE, true);
         info.setInt32(4, width, true);
         info.setInt32(8, list.cy, true);
         info.setUint16(12, 1, true);
         info.setUint16(14, depth, true);
         info.setUint32(16, BI_RGB, true);
-        colors.forEach((rgb, index)=>info.setUint32(BITMAPINFOHEADER_SIZE + index * 4,
+        colors.forEach((rgb, index)=>info.setUint32(BITMAPINFOHEADER.SIZE + index * 4,
             rgb & 0xffffff, true));
         const at = host.allocate(info.byteLength);
         if (at === 0)
@@ -1714,7 +1713,7 @@ export function createImageLists(host){
         const width = list.cx * columns;
         const height = list.cy * Math.ceil(list.max / columns);
         const stride = ((width * depth + 31) >>> 5) * 4;
-        const infoSize = BITMAPINFOHEADER_SIZE + (depth <= 8 ? (1 << depth) * 4 : 0);
+        const infoSize = BITMAPINFOHEADER.SIZE + (depth <= 8 ? (1 << depth) * 4 : 0);
         const total = infoSize + stride * height;
         const block = scratch.allocate(FILE_HEADER + total);
         if (block === 0)
@@ -1726,13 +1725,10 @@ export function createImageLists(host){
         {
             const info = block + FILE_HEADER;
             guest.fill(block, 0, FILE_HEADER + total);
-            guest.set32(info, BITMAPINFOHEADER_SIZE);
-            guest.set32(info + 4, width);
-            guest.set32(info + 8, height);
-            guest.set16(info + 12, 1);
-            guest.set16(info + 14, depth);
-            guest.set32(info + 16, BI_RGB);
-            guest.set32(info + 20, stride * height);
+            Object.entries({ biSize: BITMAPINFOHEADER.SIZE, biWidth: width, biHeight: height,
+                biPlanes: 1, biBitCount: depth, biCompression: BI_RGB,
+                biSizeImage: stride * height })
+                .forEach(([name, value])=>put(info, BITMAPINFOHEADER, name, value));
             if (host.gdi32 && source !== 0)
             {
                 const grid = gdi('CreateBitmap', width, height, 1, depth === 1 ? 1 : 32, 0);
@@ -1778,8 +1774,8 @@ export function createImageLists(host){
         }
         // Put into the list from the block it was read into, where it lies.
         const info = dib.at + FILE_HEADER;
-        const width = guest.i32(info + 4);
-        const height = Math.abs(guest.i32(info + 8));
+        const width = get(info, BITMAPINFOHEADER, 'biWidth');
+        const height = Math.abs(get(info, BITMAPINFOHEADER, 'biHeight'));
         const grid = gdi('CreateBitmap', width, height, 1, target === list.mask ? 1 : 32, 0);
         const dc = gdi('CreateCompatibleDC', 0);
         gdi('SetDIBits', dc, grid, 0, height, info + dib.info, info, DIB_RGB_COLORS);

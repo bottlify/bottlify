@@ -20,7 +20,7 @@ import { TB_ADDBITMAP, TB_ADDBUTTONSA, TB_BUTTONSTRUCTSIZE, TB_SETBITMAPSIZE,
 import { createRefusals } from '../common/refusal.js';
 import { after } from '../common/after.js';
 import { STATUSBAR_CLASS } from './statusbar.js';
-import { TBADDBITMAP, fieldsIn } from './structs.js';
+import { COLORMAP, TBADDBITMAP, fieldsIn } from './structs.js';
 import { BITMAP_LAYOUT } from '../gdi32/structs.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
@@ -82,8 +82,9 @@ const MAX_MAP = 0x100;
  */
 export function createHelperFunctions(host){
     const { guest } = host;
-    const { get } = fieldsIn(guest);
+    const { get, put, getPoint, putPoint, getRect } = fieldsIn(guest);
     const BITMAP = BITMAP_LAYOUT.at(guest.pointerSize);
+    const MAP = COLORMAP.at();
     const refuse = createRefusals(host);
 
     /**
@@ -212,8 +213,8 @@ export function createHelperFunctions(host){
                         /** @param {number} message @param {number} wParam @param {number} lParam */
                         const send = (message, wParam, lParam)=>()=>api('user32', 'SendMessageA',
                             [hwnd, message, wParam, lParam]);
-                        guest.setPtr(block + name + bitmap.hInst, instance);
-                        guest.setPtr(block + name + bitmap.nID, bitmapId);
+                        put(block + name, bitmap, 'hInst', instance);
+                        put(block + name, bitmap, 'nID', bitmapId);
                         const steps = [send(TB_BUTTONSTRUCTSIZE, structSize >>> 0, 0)];
                         // Each pair is used when neither side is zero, -1 a
                         // side left as it is; the buttons' pair sizes the
@@ -285,8 +286,8 @@ export function createHelperFunctions(host){
                 /** @type {[number, number][]} */
                 const pairs = wholeAddress(map) !== 0 && (entries | 0) > 0
                     ? Array.from({ length: Math.min(entries | 0, MAX_MAP) }, (_, at)=>{
-                        return [guest.u32(map + at * 8) & 0xffffff,
-                            guest.u32(map + at * 8 + 4) & 0xffffff];
+                        const pair = wholeAddress(map) + at * MAP.SIZE;
+                        return [get(pair, MAP, 'from') & 0xffffff, get(pair, MAP, 'to') & 0xffffff];
                     })
                     : DEFAULT_MAP.map(([from, index])=>[from,
                         (api('user32', 'GetSysColor', [index]) ?? from) & 0xffffff]);
@@ -370,14 +371,14 @@ export function createHelperFunctions(host){
                 const send = (message, wParam, lParam)=>api('user32', 'SendMessageA',
                     [list, message, wParam, lParam]);
                 const answer = withBlock(32, block=>{
-                    guest.set32s(block, [x, y]);
+                    putPoint(block, { x, y });
                     if (!api('user32', 'ScreenToClient', [list, block])
                         || !api('user32', 'GetClientRect', [list, block + 8]))
                     {
                         return -1;
                     }
-                    const [px, py, left, top, right, bottom] = [0, 4, 8, 12, 16, 20]
-                        .map(at=>guest.i32(block + at));
+                    const { x: px, y: py } = getPoint(block);
+                    const { left, top, right, bottom } = getRect(block + 8);
                     const first = (send(LB_GETTOPINDEX, 0, 0) ?? 0) | 0;
                     const count = (send(LB_GETCOUNT, 0, 0) ?? 0) | 0;
                     if (px < left || px >= right || py < top || py >= bottom)
@@ -401,8 +402,8 @@ export function createHelperFunctions(host){
                         {
                             return -1;
                         }
-                        const [itemLeft, itemTop, itemRight, itemBottom] = [8, 12, 16, 20]
-                            .map(at=>guest.i32(block + at));
+                        const { left: itemLeft, top: itemTop, right: itemRight,
+                            bottom: itemBottom } = getRect(block + 8);
                         if (itemTop > bottom)
                         {
                             return -1;

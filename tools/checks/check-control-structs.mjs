@@ -10,17 +10,17 @@
  * 64-bit program's items at 32-bit offsets. A control declares its structures in
  * `comctl32/structs.js` and reads a field by its name (`fieldsIn`), at the process's width.
  *
- * The controls still written the old way are the baseline (`control-structs-baseline.json`), by
- * file and count. A file past its count fails; a file under it fails too, until `--write`
- * records the smaller count, so a control once put right stays so.
+ * What is no structure's field - a pointer alone, a picture's bytes - is in the baseline
+ * (`control-structs-baseline.json`): each file's places by kind, and each kind with why it is
+ * right at both widths. The counts are kept by hand, for a new place has to be given a kind.
  *
- *     node tools/checks/check-control-structs.mjs [--write] [--list]
+ *     node tools/checks/check-control-structs.mjs [--list]
  *
  * What it cannot see: a structure read through a view of bytes copied out. Whether each
  * message's structure is the one declared is `comctl32/struct-messages.test.js`'s to say.
  */
 
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../lib/common.mjs';
 
@@ -39,6 +39,25 @@ const BY_NUMBER = /\bguest\s*\.\s*(?:set)?(?:[ui](?:8|16|32|64)s?|f32|f64|ptr|ip
 export const byNumber = source=>[...source.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g,
     comment=>comment.replace(/[^\n]/g, ' ')).matchAll(BY_NUMBER)]
     .map(match=>source.slice(0, match.index).split('\n').length);
+
+/**
+ * What is wrong between the places found, by file, and the baseline.
+ *
+ * @param {Record<string, number>} found
+ * @param {{ kinds: Record<string, string>, files: Record<string, Record<string, number>> }} known
+ * @returns {string[]}
+ */
+export const unexplained = (found, { kinds, files })=>[
+    ...Object.entries(files).flatMap(([name, places])=>Object.keys(places)
+        .filter(kind=>!kinds[kind]).map(kind=>`${name}: ${kind} is a kind with no reason given`)),
+    ...[...new Set([...Object.keys(found), ...Object.keys(files)])].flatMap(name=>{
+        const now = found[name] ?? 0;
+        const was = Object.values(files[name] ?? {}).reduce((sum, count)=>sum + count, 0);
+        return now === was ? [] : [now > was
+            ? `${name}: ${now} reads and writes by a number, ${was} explained: declare the`
+                + ' structure in comctl32/structs.js and use its fields, or give the place its kind'
+            : `${name}: ${now}, fewer than the ${was} explained: take them off`];
+    })];
 
 if (isMain(import.meta.url))
 {
@@ -61,23 +80,9 @@ if (isMain(import.meta.url))
             lines.forEach(line=>console.log(`${name}:${line}`));
         }
     }
-    if (process.argv.includes('--write'))
-    {
-        writeFileSync(BASELINE, `${JSON.stringify(found, null, 4)}\n`);
-    }
-    /** @type {Record<string, number>} */
-    const known = JSON.parse(readFileSync(BASELINE, 'utf8'));
-    const names = [...new Set([...Object.keys(found), ...Object.keys(known)])]
-        .filter(name=>(found[name] ?? 0) !== (known[name] ?? 0));
-    for (const name of names)
-    {
-        const [now, was] = [found[name] ?? 0, known[name] ?? 0];
-        console.error(now > was
-            ? `${name}: ${now} reads and writes by a number, the baseline ${was}: declare the`
-                + ' structure in comctl32/structs.js and use its fields'
-            : `${name}: ${now}, fewer than the baseline ${was}: run --write to keep it`);
-    }
+    const wrong = unexplained(found, JSON.parse(readFileSync(BASELINE, 'utf8')));
+    wrong.forEach(line=>console.error(line));
     console.log(`control structs: ${Object.values(found).reduce((sum, count)=>sum + count, 0)}`
-        + ` by a number in ${Object.keys(found).length} files`);
-    process.exitCode = names.length > 0 ? 1 : 0;
+        + ` by a number in ${Object.keys(found).length} files, ${wrong.length} not explained`);
+    process.exitCode = wrong.length > 0 ? 1 : 0;
 }

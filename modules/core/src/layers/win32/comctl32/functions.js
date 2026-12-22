@@ -11,14 +11,15 @@
  * subclassing (subclass.js).
  */
 
+import { write } from '../../../system/layout.js';
 import { DATA_ORDINALS, createDataStructureFunctions } from './dpa.js';
 import { createFlatScrollBarFunctions } from './flatsb.js';
 import { createHelperFunctions } from './helpers.js';
 import { createImageListFunctions } from './imagelist-stream.js';
 import { createPropertySheetFunctions } from './propsheet.js';
 import { createSubclassFunctions } from './subclass.js';
-import { INITCOMMONCONTROLSEX } from './structs.js';
-import { TRACKMOUSEEVENT, userLayouts } from '../user32/structs.js';
+import { DLLVERSIONINFO2, INITCOMMONCONTROLSEX, fieldsIn } from './structs.js';
+import { TRACKMOUSEEVENT, structIn, userLayouts } from '../user32/structs.js';
 import { UDM_SETBUDDY, UDM_SETPOS, UDM_SETRANGE, UPDOWN_CLASS } from './updown.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
@@ -76,9 +77,7 @@ const E_INVALIDARG = 0x80070057 | 0;
 const VERSION_5 = Object.freeze({ major: 5, minor: 82, build: 2900, qfe: 5512 });
 const VERSION_6 = Object.freeze({ major: 6, minor: 0, build: 2600, qfe: 2180 });
 const DLLVER_PLATFORM_NT = 2;
-/** DLLVERSIONINFO and DLLVERSIONINFO2, told apart by their cbSize. */
-const DLLVERSIONINFO_SIZE = 20;
-const DLLVERSIONINFO2_SIZE = 32;
+const VERSION = DLLVERSIONINFO2.at();
 
 /**
  * Which ordinal is which export, for a program that links this library by
@@ -184,7 +183,9 @@ export function createComctlFunctions(host){
         InitCommonControlsEx: {
             sig: 'BOOL InitCommonControlsEx(const INITCOMMONCONTROLSEX *picce)',
             /** @param {number[]} args */
-            handler: ([controls])=>(guest.u32(controls) === INITCOMMONCONTROLSEX.sizeOf() ? 1 : 0),
+            handler: ([controls])=>(
+                fieldsIn(guest).get(wholeAddress(controls), INITCOMMONCONTROLSEX.at(), 'cbSize')
+                    === INITCOMMONCONTROLSEX.sizeOf() ? 1 : 0),
         },
 
         /**
@@ -203,7 +204,8 @@ export function createComctlFunctions(host){
                 {
                     return host.trackMouseEvent(wholeAddress(track));
                 }
-                return guest.u32(track) === TRACKMOUSEEVENT.sizeOf(guest.pointerSize) ? 1 : 0;
+                const request = structIn(guest, TRACKMOUSEEVENT);
+                return request.get(wholeAddress(track), 'cbSize') === request.SIZE ? 1 : 0;
             },
         },
 
@@ -279,23 +281,27 @@ function dllGetVersion(host, version){
         argBytes: 4,
         /** @param {number[]} args */
         handler: ([info])=>{
-            if ((info >>> 0) === 0)
+            if (wholeAddress(info) === 0)
             {
                 return E_INVALIDARG;
             }
-            const size = guest.u32(info);
-            if (size !== DLLVERSIONINFO_SIZE && size !== DLLVERSIONINFO2_SIZE)
+            const { get, put } = fieldsIn(guest);
+            const at = wholeAddress(info);
+            const size = get(at, VERSION, 'cbSize');
+            if (size !== VERSION.dwFlags && size !== VERSION.SIZE)
             {
                 return E_INVALIDARG;
             }
-            guest.set32s(info + 4, [version.major, version.minor, version.build,
-                DLLVER_PLATFORM_NT]);
-            if (size === DLLVERSIONINFO2_SIZE)
+            put(at, VERSION, 'dwMajorVersion', version.major);
+            put(at, VERSION, 'dwMinorVersion', version.minor);
+            put(at, VERSION, 'dwBuildNumber', version.build);
+            put(at, VERSION, 'dwPlatformID', DLLVER_PLATFORM_NT);
+            if (size === VERSION.SIZE)
             {
-                // dwFlags is zero; ullVersion is major.minor.build.qfe,
-                // a word each, the major in the top word.
-                guest.set32s(info + 20, [0, version.build << 16 | version.qfe,
-                    version.major << 16 | version.minor]);
+                put(at, VERSION, 'dwFlags', 0);
+                write(guest, at, VERSION, 'ullVersion', [version.major, version.minor,
+                    version.build, version.qfe]
+                    .reduce((whole, part)=>whole << 16n | BigInt(part), 0n));
             }
             return S_OK;
         },

@@ -317,6 +317,13 @@ test('in a 64-bit process a subclass\'s id and data go to its procedure and back
     assert.deepEqual(called[0].slice(-2).map(Number), [ID, DATA]);
     assert.equal(fns.GetWindowSubclass.handler(wide([OWNER, PROC, ID, INTO])), 1);
     assert.equal(guest.ptr(INTO), DATA);
+    // A double, a hash: past 2^53, every bit of it.
+    const hash = 0x1234_5678_9abc_def1n;
+    const given = wide([OWNER, PROC, ID, 0]);
+    [given[3], given.high[3]] = [Number(hash & 0xffffffffn), Number(hash >> 32n)];
+    assert.equal(fns.SetWindowSubclass.handler(given), 1);
+    assert.equal(fns.GetWindowSubclass.handler(wide([OWNER, PROC, ID, INTO])), 1);
+    assert.equal(guest.u64(INTO), hash);
     assert.equal(fns.GetWindowSubclass.handler(wide([OWNER, PROC, 1, INTO])), 0, 'another id');
     assert.equal(guest.ptr(INTO), 0);
 });

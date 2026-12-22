@@ -188,7 +188,16 @@ export const DPA_STREAM_HEADER = struct([['size', 'u32'], ['format', 'u32'], ['c
 
 export const NMUPDOWN = struct([['hdr', NMHDR], ['iPos', 'i32'], ['iDelta', 'i32']]);
 export const PBRANGE = struct([['iLow', 'i32'], ['iHigh', 'i32']]);
-export const INITCOMMONCONTROLSEX = struct([['dwSize', 'u32'], ['dwICC', 'u32']]);
+/** DLLVERSIONINFO, of 20 bytes, ends before dwFlags; ullVersion a word each, the major on top. */
+export const DLLVERSIONINFO2 = struct([['cbSize', 'u32'], ['dwMajorVersion', 'u32'],
+    ['dwMinorVersion', 'u32'], ['dwBuildNumber', 'u32'], ['dwPlatformID', 'u32'],
+    ['dwFlags', 'u32'], ['ullVersion', 'u64']]);
+export const COLORMAP = struct([['from', 'u32'], ['to', 'u32']]);
+export const BITMAPFILEHEADER = struct([['bfType', 'u16'], ['bfSize', 'u32'],
+    ['bfReserved', 'u32'], ['bfOffBits', 'u32']], { pack: 2 });
+/** A word of the program's own a call answers through a pointer. */
+export const PROGRAM_WORD = struct([['value', 'iptr']]);
+export const INITCOMMONCONTROLSEX = struct([['cbSize', 'u32'], ['dwICC', 'u32']]);
 /** What a list draws by, as long at least as its third version: up to dwRop, dwRop with it. */
 export const IMAGELISTDRAWPARAMS = struct([['cbSize', 'u32'], ['himl', 'ptr'], ['i', 'i32'],
     ['hdcDst', 'handle'], ['x', 'i32'], ['y', 'i32'], ['cx', 'i32'], ['cy', 'i32'],

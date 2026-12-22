@@ -695,7 +695,7 @@ export function createDataStructureFunctions(host){
                     {
                         return result;
                     }
-                    const start = guest.u32(position);
+                    const start = Number(guest.u64(position));
                     result = await stream.invoke(wholeAddress(stm), ISTREAM_WRITE, [header,
                         STREAM_HEADER, 0]);
                     if (result < 0)
@@ -714,7 +714,7 @@ export function createDataStructureFunctions(host){
                         }
                     }
                     await stream.seek(wholeAddress(stm), 0, STREAM_SEEK_CUR, position);
-                    const end = guest.u32(position);
+                    const end = Number(guest.u64(position));
                     put(header, HEAD, 'size', end - start);
                     put(header, HEAD, 'format', STREAM_FORMAT);
                     put(header, HEAD, 'count', saved);
@@ -756,7 +756,7 @@ export function createDataStructureFunctions(host){
                 try
                 {
                     await stream.seek(wholeAddress(stm), 0, STREAM_SEEK_CUR, position);
-                    const start = guest.u32(position);
+                    const start = Number(guest.u64(position));
                     let result = await stream.invoke(wholeAddress(stm), ISTREAM_READ, [header,
                         STREAM_HEADER, got]);
                     if (result < 0 || guest.u32(got) < STREAM_HEADER)

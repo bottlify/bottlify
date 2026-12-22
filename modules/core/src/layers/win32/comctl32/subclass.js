@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { write } from '../../../system/layout.js';
+import { PROGRAM_WORD } from './structs.js';
 import { forwarded, wholeAddress } from '../common/pointers.js';
 
 /**
@@ -228,7 +230,8 @@ export function createSubclassFunctions(host){
                     && each.id === id);
                 if (wholeAddress(out) !== 0)
                 {
-                    guest.setPtr(wholeAddress(out), Number(found?.ref ?? 0));
+                    write(guest, wholeAddress(out), PROGRAM_WORD.at(guest.pointerSize), 'value',
+                        found?.ref ?? 0);
                 }
                 return found ? 1 : 0;
             },
