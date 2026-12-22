@@ -57,3 +57,15 @@ for (const kind of order) if (extra[kind]) console.log(`  ${kind.padEnd(30)} ${S
 const split = new Map(); for (const [entry] of regions) { const f = ownerOf(entry); if (f !== null) split.set(f, (split.get(f) ?? 0) + 1); }
 const many = [...split.values()].filter(n => n > 1); console.log(`  functions with regions of their own ${split.size}; with more than one ${many.length}, which have ${many.reduce((a, b) => a + b, 0)} of them`);
 console.log('most held again, by function:'); for (const [f, e] of [...functions].sort((a, b) => b[1].bytes - a[1].bytes).slice(0, top)) { const im = f === null ? null : imageOf(f); console.log(`  ${String(e.bytes).padStart(8)} B in ${String(e.regions.size).padStart(4)} regions  ${im ? `${im.name}+0x${(f - im.at).toString(16)}` : 'outside the images'}`); }
+// The copies past the first, by how many regions hold a block and by how often the block ran. The
+// profile counts a block by its address, all its copies together: which copy ran it does not say.
+{
+    const total = [...holders.values()].reduce((sum, list) => sum + (list.length - 1) * Math.max(...list.map(one => one[2])), 0);
+    const by = (name, classes) => {
+        const sums = new Map(classes.map(([label]) => [label, 0]));
+        for (const [start, list] of holders) { const bytes = (list.length - 1) * Math.max(...list.map(one => one[2]));
+            const [label] = classes.find(([, is]) => is(list.length, count.get(start) ?? 0)) ?? []; if (label !== undefined) sums.set(label, sums.get(label) + bytes); }
+        console.log(`copies past the first, ${name}: ${[...sums].map(([label, bytes]) => `${label} ${(100 * bytes / Math.max(1, total)).toFixed(0)} %`).join(', ')}`); };
+    by('by the regions that hold the block', [['2', n => n === 2], ['3-4', n => n > 2 && n < 5], ['5-8', n => n > 4 && n < 9], ['9 and more', n => n > 8]]);
+    by('by the runs of the block', [['none', (_, runs) => runs === 0], ['1-999', (_, runs) => runs < 1000], ['1000-99999', (_, runs) => runs < 1e5], ['100000 and more', () => true]]);
+}
