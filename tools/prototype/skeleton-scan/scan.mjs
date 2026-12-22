@@ -35,14 +35,14 @@ export function scan(file) {
             const t = from === null ? (relocs.size && !relocs.has(slot) ? -1 : ptr(slot)) : m.getInt32(slot, true) + from; if (!isCode(t)) break; out.push(t); }
         tables.set(at, out); return out; };
     const explore = f => { const todo = [f];
-        while (todo.length) { const b = todo.pop(); if (blockOf.has(b) || !isCode(b)) continue; blockOf.set(b, f); let at = b; let lea = -1, load = null, bound = 0;
-            for (let k = 0; k < 4096; k++) { const i = decodeScratch(read, at + base, mode); if (!i.op || !i.length) break; insns++; inside[at] = 1; const next = at + i.length; const o = i.operands, op = i.op;
+        while (todo.length) { const b = todo.pop(); if (blockOf.has(b) || !isCode(b)) continue; blockOf.set(b, f); if (inside[b]) continue; /* its rest is decoded: a way into the middle only splits it */ let at = b; const walked = []; let lea = -1, load = null, bound = 0;
+            for (let k = 0; k < 65536; k++) { /* a jump left with no table is walked to again by a block that brings its base */ if (inside[at] === 1 || inside[at] === 2 && lea < 0) break; const i = decodeScratch(read, at + base, mode); if (!i.op || !i.length) break; insns++; inside[at] = 1; if (wide) walked.push(at); const next = at + i.length; const o = i.operands, op = i.op;
                 if (op === 'lea' && o[1].rip) lea = Number(o[1].disp) - base + 0; else if (op === 'lea' && wide && o[1].base === undefined && o[1].index === undefined) lea = Number(o[1].disp) - base;
                 if ((op === 'mov' || op === 'movsxd') && o[1]?.kind === 'mem' && (o[1].index ?? -1) >= 0 && (o[1].scale === 4 || o[1].scale === 8)) load = { reg: o[0].reg, op, size: o[1].size, base: o[1].base ?? -1, disp: Number(o[1].disp ?? 0), scale: o[1].scale };
                 if (op === 'jmp') { if (o[0].kind === 'rel') { const t = o[0].target - base; if (starts.has(t) && t !== f) { /* a tail call */ } else todo.push(t); }
                     else { let list = null; const d = o[0].kind === 'mem' && (o[0].index ?? -1) >= 0 ? { base: o[0].base ?? -1, disp: Number(o[0].disp ?? 0), scale: o[0].scale, size: o[0].size } : o[0].kind === 'reg' ? load : null;
                         if (d && d.base < 0) list = readTable(d.disp - base, null, d.scale); else if (d && lea >= 0 && d.scale === 4) list = readTable(lea + d.disp, lea, 4); else if (d && lea >= 0) list = readTable(lea + d.disp, null, 8);
-                        if (list) for (const t of list) todo.push(t); } break; }
+                        if (list) for (const t of list) todo.push(t); else for (const w of walked) inside[w] = 2; } break; }
                 if (op === 'call') { if (o[0].kind === 'rel') { const t = o[0].target - base; if (t !== next) seed(t, 'call'); } at = next; if (blockOf.has(at)) break; blockOf.set(at, f); continue; }
                 if (op === 'ret' || i.faults === 'halt' || i.faults === 'invalid') break;
                 if (i.cc !== undefined && op[0] === 'j' || op.startsWith('loop') || op === 'jecxz') { todo.push(o[0].target - base); todo.push(next); break; }
