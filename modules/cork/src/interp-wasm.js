@@ -32,11 +32,6 @@
  * by its offset in the code block, as the translator knows it.
  */
 
-import { MODULE_BASE64, SOURCE_SHA256 } from './interp-wasm.bytes.js';
-import { MODULE_BASE64 as MODULE_BASE64_LONG } from './interp-wasm64.bytes.js';
-import { MODULE_BASE64 as MODULE_BASE64_SPACE } from './interp-wasm-space.bytes.js';
-import { MODULE_BASE64 as MODULE_BASE64_M64 } from './interp-wasm-m64.bytes.js';
-import { MODULE_BASE64 as MODULE_BASE64_SPACE_M64 } from './interp-wasm-space-m64.bytes.js';
 import { eflagsOf } from './emit/flags.js';
 import { Tables, codeRangesAt, mmuAt, pageFlagsAt } from './runtime/layout.js';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
@@ -88,10 +83,53 @@ const HOST_MATH = Object.freeze({
  * start is paid once a process, so the stretch that waits for it to pay is the process's too. */
 const stretch = { work: 0 };
 
-/** The builds, by name. */
-const BUILDS = { 32: MODULE_BASE64, 64: MODULE_BASE64_LONG, space: MODULE_BASE64_SPACE,
+/** The builds, by name, each in a file of its own: a process runs one of them. */
+const BUILDS = {
+    '32': ()=>import('./interp-wasm.bytes.js'), '64': ()=>import('./interp-wasm64.bytes.js'),
+    space: ()=>import('./interp-wasm-space.bytes.js'),
     // A memory64's (MEMORY64, wasm64): its places i64.
-    '32m64': MODULE_BASE64_M64, spaceM64: MODULE_BASE64_SPACE_M64 };
+    '32m64': ()=>import('./interp-wasm-m64.bytes.js'),
+    spaceM64: ()=>import('./interp-wasm-space-m64.bytes.js'),
+};
+/** @typedef {keyof typeof BUILDS} Build */
+
+/** The builds this thread has loaded. @type {Map<Build, { MODULE_BASE64: string,
+ *     SOURCE_SHA256: string }>} */
+const loaded = new Map();
+
+/**
+ * What decides the build a memory's tier is: a layout's own fields, or a host's before
+ * it has one.
+ *
+ * @typedef {{ bits?: 32 | 64, space?: number, address?: 'i32' | 'i64' }} TierShape
+ */
+
+/** @param {TierShape} shape @returns {Build} */
+const buildOf = ({ bits, space, address })=>(space !== undefined
+    ? address === 'i64' ? 'spaceM64' : 'space'
+    : bits === 64 ? '64' : address === 'i64' ? '32m64' : '32');
+
+/**
+ * Loads the tier's build for memories of `shape`, or every build for none:
+ * `createWasmInterpreter`, which waits for nothing, needs it here.
+ *
+ * @param {TierShape} [shape]
+ */
+export async function loadInterpreter(shape){
+    const wanted = shape ? [buildOf(shape)] : /** @type {Build[]} */ (Object.keys(BUILDS));
+    await Promise.all(wanted.map(async name=>void loaded.set(name, await BUILDS[name]())));
+}
+
+/** A build loaded before. @param {Build} build */
+function bytesOf(build){
+    const bytes = loaded.get(build);
+    if (bytes === undefined)
+    {
+        throw new Error(`cork: the interpreter's build '${build}' is not loaded`
+            + ' (loadInterpreter)');
+    }
+    return bytes;
+}
 
 /**
  * The modules compiled so far, each once a process: by build (32-bit code's,
@@ -105,13 +143,13 @@ const compiled = new Map();
  * The module, compiled once a process: its memory import declared shared for
  * a shared memory, which an import declared otherwise does not link to.
  *
- * @param {string} key @param {boolean} shared @param {keyof typeof BUILDS} build
+ * @param {string} key @param {boolean} shared @param {Build} build
  */
 function wasmModule(key, shared, build){
     let module = compiled.get(key);
     if (module === undefined)
     {
-        const text = atob(BUILDS[build]);
+        const text = atob(bytesOf(build).MODULE_BASE64);
         const bytes = new Uint8Array(text.length);
         for (let i = 0; i < text.length; i++)
         {
@@ -181,7 +219,8 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
     let enter = null;
     const shared = typeof SharedArrayBuffer === 'function'
         && memory.buffer instanceof SharedArrayBuffer;
-    const build = wide ? m64 ? 'spaceM64' : 'space' : long ? 64 : m64 ? '32m64' : 32;
+    const build = buildOf(layout);
+    const { SOURCE_SHA256: source } = bytesOf(build);
     const key = `${build}${shared ? 's' : ''}`;
     const instantiate = ()=>{
         const exports = /** @type {any} */ (new WebAssembly.Instance(wasmModule(key, shared, build), {
@@ -257,10 +296,10 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         // offsets, stack and hot counters remain private to that peer.
         compiled(){
             const module = compiled.get(key);
-            return module ? { source: SOURCE_SHA256, key, module } : null;
+            return module ? { source, key, module } : null;
         },
         reuse(seed){
-            if (seed.key !== key || seed.source !== SOURCE_SHA256
+            if (seed.key !== key || seed.source !== source
                 || !(seed.module instanceof WebAssembly.Module) || compiled.has(key))
             {
                 return false;

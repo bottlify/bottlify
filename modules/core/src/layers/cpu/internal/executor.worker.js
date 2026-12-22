@@ -19,7 +19,7 @@
  */
 
 import { joinedSpace } from '../../cache/module.js';
-import { createCorkHost } from './cork-host.js';
+import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
@@ -180,6 +180,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         tell: (method, args)=>link.tell('store', method, args) });
     storeRelay.join(cache, records);
     const engine = await import(engineUrl);
+    await loadHostEngine({ ...config, engine, run: here });
     // The run's cache the translator keeps its functions in, read here in place.
     const kept = storeRelay?.kept() ?? null;
     // Its takes of the run's account ask the process across the link, which

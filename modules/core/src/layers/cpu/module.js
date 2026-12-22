@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { createCorkHost } from './internal/cork-host.js';
+import { createCorkHost, loadHostEngine } from './internal/cork-host.js';
 import { placeTsc } from './internal/tsc.js';
 import { mayWait, openAccount } from '@bottlify/cellar';
 import { codeNudgesMade, releasedCode } from './internal/gc-nudge.js';
@@ -1141,6 +1141,7 @@ export function createCpuModule(){
                             === true;
                         return here() || (cache.bringNow(space, key) ? here() : null);
                     };
+                    await loadHostEngine({ ...hostConfig, engine: engineModule });
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
                         ...(trace ? { writer: ()=>trace.writer() } : {}),
                         startup: settings.startup,
