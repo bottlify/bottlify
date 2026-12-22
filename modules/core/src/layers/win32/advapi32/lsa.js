@@ -222,7 +222,8 @@ export function createLsaFunctions(host){
     const secrets = policyStore(SECRETS, host.hive);
     const accounts = policyStore(ACCOUNTS, host.hive);
     /** The rights an account was given by name. @param {string} account  Its SID's text. */
-    const rightsOf = account=>utf16le.decode(accounts.get(account) ?? new Uint8Array(0)).split('\0').filter(Boolean);
+    const rightsOf = account=>utf16le.decode(accounts.get(account) ?? new Uint8Array(0))
+        .split('\0').filter(Boolean);
     /** An account with no right left has no entry. @param {string} account @param {string[]} rights */
     const keepRights = (account, rights)=>{
         if (rights.length === 0)

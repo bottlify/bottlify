@@ -53,10 +53,10 @@ import { readText, writeText } from './unicode.js';
 import { WHOLE } from '../common/guest.js';
 import {
     DLGC_BUTTON, DLGC_DEFPUSHBUTTON, DLGC_HASSETSEL, DLGC_WANTALLKEYS,
-    DLGC_WANTTAB, DLGWINDOWEXTRA, DWLP_DLGPROC, IDCANCEL, IDOK, WM_GETDLGCODE, WM_SETFONT,
+    DLGC_WANTTAB, DLGWINDOWEXTRA, dialogLongs, IDCANCEL, IDOK, WM_GETDLGCODE, WM_SETFONT,
     WM_SETTEXT, after,
 } from './controls.js';
-import { wholeAddress } from '../common/pointers.js';
+import { pointerWidth, wholeAddress } from '../common/pointers.js';
 
 /** DLGTEMPLATE, the fixed part before the variable-length names. */
 const DLGTEMPLATE = Object.freeze({
@@ -367,7 +367,8 @@ const MAX_RESOURCE_NAME = 256;
  * @param {(hwnd: number, thread?: unknown) => number | Promise<number>} options.destroyWindow
  * @param {(message: import('./structs.js').MessageFields, thread?: unknown)
  *     => number | Promise<number>} options.deliver  Hands a retrieved message to its procedure.
- * @param {(name: string) => ({ wndProc: number, windowExtra: number } | null)} options.classNamed
+ * @param {(name: string, instance?: number) => ({ name: string, wndProc: number,
+ *     windowExtra: number } | null)} options.classNamed
  *     A class the program registered, by the name a template spells it.
  * @param {(name: string) => boolean} [options.classKnown]
  *     Whether a class of that name, or `#atom`, is the program's or the system's.
@@ -383,6 +384,8 @@ export function createDialogFunctions(options){
         host, live, windows, makeWindow, destroyWindow, deliver, classNamed, classKnown, announce,
     } = options;
     const { guest } = host;
+    const pointers = pointerWidth(guest.pointerSize);
+    const DWLP = dialogLongs.at(guest.pointerSize);
     /** @param {string} name */
     const classExists = name=>(classKnown ? classKnown(name) : classNamed(name) !== null)
         || STANDARD_CLASSES.has(name.toLowerCase());
@@ -493,6 +496,8 @@ export function createDialogFunctions(options){
             width: template.i16(head.cx),
             height: template.i16(head.cy),
             title: '',
+            /** The class it is made of, null for the dialog class. @type {string | null} */
+            className: null,
             /** @type {DialogFont | null} */
             font: null,
             /** @type {any[]} */
@@ -502,7 +507,8 @@ export function createDialogFunctions(options){
 
         template.at = head.size;
         template.nameOrOrdinal(); // menu
-        template.nameOrOrdinal(); // window class
+        const named = template.nameOrOrdinal();
+        dialog.className = named.name || (named.ordinal === null ? null : `#${named.ordinal}`);
         dialog.title = template.nameOrOrdinal().name ?? '';
         if ((style & DS_SETFONT) !== 0)
         {
@@ -633,6 +639,16 @@ export function createDialogFunctions(options){
             host.setLastError?.(ERROR_CANNOT_FIND_WND_CLASS);
             return 0;
         }
+        // A class the template names is the program's own dialog class: its
+        // procedure, which hands on to DefDlgProc, and its extra bytes, the
+        // program's own after the dialog's.
+        const ownClass = described.className === null ? null
+            : classNamed(described.className, wholeAddress(instance));
+        if (described.className !== null && !ownClass)
+        {
+            host.setLastError?.(ERROR_CANNOT_FIND_WND_CLASS);
+            return 0;
+        }
         // The font the template names is the dialog's for as long as it
         // lives: the cell its units scale by, and what every control is
         // handed to paint in.
@@ -683,22 +699,24 @@ export function createDialogFunctions(options){
         // Written once the window exists, as CreateDialog sets it after
         // CreateWindowEx returns: the procedure never hears the dialog's own
         // WM_NCCREATE and WM_CREATE.
-        const extra = new DataView(new ArrayBuffer(DLGWINDOWEXTRA));
+        const extra = new DataView(new ArrayBuffer(
+            Math.max(ownClass?.windowExtra ?? 0, DLGWINDOWEXTRA)));
         // A template that says WS_VISIBLE is shown only after WM_INITDIALOG
         // has reached the procedure; until then the window is created without
         // the bit, as Windows creates it, so a procedure that looks at its
         // own window from there sees what Windows would show it.
         const wantsVisible = (described.style & WS_VISIBLE) !== 0;
         const dialog = makeWindow({
-            className: '#32770',
+            className: ownClass?.name ?? '#32770',
             thread,
             unicode,
+            ...ownClass ? { cls: ownClass } : {},
             title: described.title,
             style: (dialogStyle & ~WS_VISIBLE) >>> 0,
             exStyle,
             parent: parent >>> 0,
             instance: instance >>> 0,
-            wndProc: 0,
+            wndProc: ownClass?.wndProc ?? 0,
             extra,
             x,
             y,
@@ -714,7 +732,7 @@ export function createDialogFunctions(options){
         // its object there and subclasses the procedure has done so before
         // the first message and the dialog's first control.
         const build = ()=>{
-            dialog.extra.setUint32(DWLP_DLGPROC, dialogFunc >>> 0, true);
+            pointers.set(dialog.extra, DWLP.DLGPROC, wholeAddress(dialogFunc));
             // Of the encoding of the call that made the dialog, which
             // Get/SetWindowLong(DWLP_DLGPROC) read and change as a window
             // procedure's.

@@ -36,7 +36,8 @@ import { directoryItems } from './dlgdir.js';
 import { createButtonV6 } from './button-v6.js';
 import { translated } from './unicode.js';
 import { readRect, writeRect } from './structs.js';
-import { wholeAddress } from '../common/pointers.js';
+import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 import { utf16z } from '../common/utf16.js';
 
 /** Messages the controls answer. */
@@ -547,9 +548,8 @@ const ARROW_LENGTH = 16;
 
 /** The dialog class: its messages, its extra bytes and what it answers Enter with. */
 export const DLGWINDOWEXTRA = 30;
-const DWLP_MSGRESULT = 0;
-export const DWLP_DLGPROC = 4;
-export const DWLP_USER = 8;
+/** Where a dialog's longs lie in its extra bytes, DWLP_*: each a pointer wide. */
+export const dialogLongs = struct([['MSGRESULT', 'handle'], ['DLGPROC', 'ptr'], ['USER', 'iptr']]);
 const DM_GETDEFID = 0x0400;
 const DM_SETDEFID = 0x0401;
 const DC_HASDEFID = 0x534b;
@@ -881,6 +881,8 @@ export function thumbValue(rect, vertical, held, start){
  */
 export function createControlProcedures(host){
     const { guest } = host;
+    const pointers = pointerWidth(guest.pointerSize);
+    const DWLP = dialogLongs.at(guest.pointerSize);
     /** @param {number} index */
     const color = index=>host.sysColor(index);
 
@@ -5283,8 +5285,8 @@ export function createControlProcedures(host){
      * @param {any} record @param {ControlMessage} message @param {unknown} [thread]
      */
     const dialogProc = (record, message, thread)=>{
-        const dlgProc = record.extra.byteLength >= DWLP_DLGPROC + 4
-            ? record.extra.getUint32(DWLP_DLGPROC, true) : 0;
+        const dlgProc = record.extra.byteLength >= DWLP.DLGPROC + pointers.size
+            ? pointers.get(record.extra, DWLP.DLGPROC) : 0;
         if (dlgProc === 0 || stateOf(record).inDlgProc === message.message)
         {
             return byDefault(record, message, thread);
@@ -5323,7 +5325,7 @@ export function createControlProcedures(host){
             }
             return ANSWERED_DIRECTLY.has(message.message)
                 ? handled >>> 0
-                : record.extra.getUint32(DWLP_MSGRESULT, true);
+                : record.extra.getUint32(DWLP.MSGRESULT, true);
         });
     };
 

@@ -41,7 +41,7 @@ import {
 } from './frame.js';
 import {
     COLOR_3DDKSHADOW, COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_BTNTEXT,
-    DLGWINDOWEXTRA, DWLP_DLGPROC, HTCLIENT, HTNOWHERE, HTTRANSPARENT, SB_LINEDOWN, SB_ENDSCROLL,
+    DLGWINDOWEXTRA, dialogLongs, HTCLIENT, HTNOWHERE, HTTRANSPARENT, SB_LINEDOWN, SB_ENDSCROLL,
     SB_LINEUP,
     SB_THUMBPOSITION, SB_THUMBTRACK, WM_LBUTTONUP, thumbOf, thumbValue,
     SB_PAGEDOWN, SB_PAGEUP, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
@@ -67,7 +67,7 @@ import { sameState } from './manager.js';
 import { createClassRegistry } from './classes.js';
 import { boundsOf, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
-import { addressParams, forwarded, paramsOf, wholeAddress, wideOf }
+import { addressParams, forwarded, paramsOf, pointerWidth, wholeAddress, wideOf }
     from '../common/pointers.js';
 import { afterWait } from './after-wait.js';
 import { withGuestBlock } from '../common/kept.js';
@@ -1076,6 +1076,8 @@ class WindowTable extends Map {
  */
 export function createWindowFunctions(host){
     const { guest } = host;
+    const pointers = pointerWidth(guest.pointerSize);
+    const DWLP = dialogLongs.at(guest.pointerSize);
     /**
      * The structures a handler here reads and writes, at the process's
      * width: a 64-bit process's have their pointers, handles and message
@@ -3538,9 +3540,9 @@ export function createWindowFunctions(host){
         const at = index | 0;
         // A dialog's procedure, as its window procedure is: a handle to a
         // reader of the other encoding (dialog.c test_aw_conversion_dlgproc).
-        if (at === DWLP_DLGPROC && record.dlgProcUnicode !== undefined)
+        if (at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined)
         {
-            return procAs(record.extra.getUint32(at, true), record.dlgProcUnicode, unicode);
+            return procAs(pointers.get(record.extra, at), record.dlgProcUnicode, unicode);
         }
         // Anything outside the extra bytes the class asked for is not this
         // window's storage, and reading it would be reading somebody else's.
@@ -3564,12 +3566,13 @@ export function createWindowFunctions(host){
      */
     const windowLongPtr = (record, index, unicode = false)=>{
         const at = index | 0;
-        if (at >= 0)
+        const dialogProcedure = at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined;
+        if (at >= 0 && !dialogProcedure)
         {
             return at + 8 <= record.extra.byteLength ? record.extra.getBigUint64(at, true) : 0n;
         }
         const value = windowLong(record, index, unicode);
-        if (at === GWL_WNDPROC || at === GWL_HINSTANCE)
+        if (at === GWL_WNDPROC || at === GWL_HINSTANCE || dialogProcedure)
         {
             // Whole: an image a 64-bit program keeps at its own base past 4 GiB.
             return BigInt(wholeAddress(value));
@@ -3596,12 +3599,14 @@ export function createWindowFunctions(host){
         }
         const previous = windowLongPtr(record, index, unicode);
         const at = index | 0;
-        if (at < 0)
+        const dialogProcedure = at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined;
+        if (at < 0 || dialogProcedure)
         {
             // A procedure or an instance of an image past 4 GiB: whole, as
             // the bridge joins a declared address (a high half that names one).
             const high32 = high >>> 0;
-            const value = (at === GWL_WNDPROC || at === GWL_HINSTANCE) && high32 !== 0
+            const value = (at !== GWL_USERDATA && at !== GWL_ID && at !== GWL_STYLE
+                && at !== GWL_EXSTYLE) && high32 !== 0
                 && high32 < 2 ** 21 ? high32 * 2 ** 32 + (low >>> 0) : low;
             return andThen(changeWindowLong(record, index, value, unicode), done=>{
                 if (done === false)
@@ -3744,12 +3749,12 @@ export function createWindowFunctions(host){
                 break;
         }
         const at = index | 0;
-        if (at === DWLP_DLGPROC && record.dlgProcUnicode !== undefined)
+        if (at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined)
         {
             // Set through one encoding, the dialog procedure is of it; a
             // handle sets the procedure behind it, of the encoding it stands for.
             const behind = procBehind(value);
-            record.extra.setUint32(at, (behind ? behind.address : value) >>> 0, true);
+            pointers.set(record.extra, at, wholeAddress(behind ? behind.address : value));
             record.dlgProcUnicode = behind ? behind.unicode : unicode;
             return;
         }
