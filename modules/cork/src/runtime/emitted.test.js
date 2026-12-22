@@ -247,6 +247,8 @@ const EMITTED = {
     218: '367100458d61440c',
     // A bulk run takes its frame's entry once: away it goes an element at a time.
     219: 'b6af2a5ceb76e086',
+    // An access whose frame entry has CHECK or SEAM leaves by inline tests, no call.
+    221: '882e70e845f7f00b',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

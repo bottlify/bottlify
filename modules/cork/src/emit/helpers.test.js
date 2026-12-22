@@ -17,9 +17,6 @@ import { buildHelpersModule, HELPER_NAMES } from './helpers.js';
 import { Tables, ownLayout, pagesFor, tablesSize } from '../runtime/layout.js';
 import { createTestMachine } from '../testing/machine.js';
 import { PageFlag } from '../runtime/pages.js';
-import { Exit } from './region.js';
-import { HELD } from './memory.js';
-import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED } from '@bottlify/cellar';
 
 const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16 });
 
@@ -78,30 +75,4 @@ test('spanHit finds code in any granule a span reaches, windowHit an inaccessibl
     assert.equal(windowHit(page, 0x7f, 1, 0), 0, 'no stores');
     assert.equal(windowHit(0x6ff0, 0x1f, 1, 0), 1, 'running into the unmapped page');
     assert.equal(windowHit(0x7000, 0, 1, 0), 1, 'starting in it');
-});
-
-test('frameHit answers the exit of an access whose frame entry has CHECK or SEAM, else 0', ()=>{
-    const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
-    const { frameHit } = /** @type {Record<string, Function>} */ (new WebAssembly.Instance(
-        new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout))),
-        { env: { memory } }).exports);
-    new Uint8Array(memory.buffer)[layout.tables + Tables.PAGE_FLAGS + 0x31] = PageFlag.INACCESSIBLE;
-    const fault = Exit.FAULT | 13 << 8;
-    const held = Exit.UNTRANSLATED | HELD << 8;
-    const closed = FRAME_CHECK | FRAME_CLOSED;
-    // A read tests its pages under CHECK: its first byte's and its last's.
-    assert.equal(frameHit(0x30ffc, closed, 4, 1), 0, 'open pages');
-    assert.equal(frameHit(0x30ffd, closed, 4, 1), fault, 'its last byte on a closed page');
-    assert.equal(frameHit(0x31000, closed, 1, 1), fault, 'its first');
-    assert.equal(frameHit(0x31000, closed, 1, 0), 0, 'a store\'s page test is its own');
-    for (const away of [FRAME_OUT, FRAME_TRIMMED])
-    {
-        assert.equal(frameHit(0x30000, FRAME_CHECK | away, 4, 1), fault, 'a frame away, read');
-        assert.equal(frameHit(0x30000, FRAME_CHECK | away, 4, 0), fault, 'and written');
-    }
-    // SEAM: the bytes past the frame's end go to the host.
-    assert.equal(frameHit(0x3fffc, FRAME_SEAM, 4, 0), 0, 'its last bytes inside');
-    assert.equal(frameHit(0x3fffd, FRAME_SEAM, 4, 0), held, 'past its end');
-    assert.equal(frameHit(0x3ffff, FRAME_SEAM | closed, 2, 1), held, 'past it, its pages open');
-    assert.equal(frameHit(0x3ffff, FRAME_SEAM, 1, 0), 0, 'a byte never runs past');
 });
