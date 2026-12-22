@@ -4134,9 +4134,9 @@ export function createRenderer(options){
          */
         prepared: { built: 0, reused: 0 },
         /**
-         * Preparations a bounded cache let go of to keep another. Near
-         * `prepared.built`, the frame draws with more states than the cache
-         * holds, and builds each again every frame.
+         * Preparations let go of: no frame drew with them for a while, or there
+         * were too many. Near `prepared.built`, a program draws with new states all
+         * the time, or with more than are kept (`STATES_AT_MOST`).
          */
         preparedDropped: 0,
         /**
@@ -7566,7 +7566,7 @@ export function createRenderer(options){
                 }
                 counters.prepared.built++;
                 reportWrap(model);
-                keepBounded(programPiecesKept, key, pieces, PIECES_KEPT);
+                keepState(programPiecesKept, key, pieces);
             }
             else
             {
@@ -7786,8 +7786,8 @@ export function createRenderer(options){
         declarationId: 0, stride: 0, topology: '', sampling: '', made: null };
 
     /**
-     * The pieces of the states this frame's shader draws were made with, by
-     * `programKeyOf`, bounded as `preparedCache` is.
+     * The pieces of the states the last frames' shader draws were made with, by
+     * `programKeyOf`, kept as `preparedCache` is.
      *
      * @type {Map<number, any>}
      */
@@ -8445,7 +8445,7 @@ export function createRenderer(options){
                 {
                     return null;
                 }
-                keepBounded(mixedPiecesKept, key, pieces, PIECES_KEPT);
+                keepState(mixedPiecesKept, key, pieces);
             }
             else
             {
@@ -8618,8 +8618,8 @@ export function createRenderer(options){
         topology: '', shape: 0, made: null };
 
     /**
-     * The pieces of the states this frame's mixed draws were made with, by
-     * `programKeyOf`, bounded as `preparedCache` is.
+     * The pieces of the states the last frames' mixed draws were made with, by
+     * `programKeyOf`, kept as `preparedCache` is.
      *
      * @type {Map<number, any>}
      */
@@ -9695,28 +9695,29 @@ export function createRenderer(options){
     let contentVersion = 0;
 
     /**
-     * The preparations of the states this frame has drawn with, so a program
-     * that alternates between a few states does not build each of them again on
-     * every draw. Bounded because a frame's distinct states are few and one
-     * that is no longer drawn with should not be kept for ever.
+     * The preparations of the states the last frames drew with, so that a program
+     * that goes from one to another does not build each again on every draw.
      *
      * @type {Map<number, PreparedDraw>}
      */
     const preparedCache = new Map();
-    const PREPARED_CACHE_LIMIT = 64;
+    /** How many preparations are kept whether they are drawn with or not. */
+    const PREPARED_KEPT = 64;
     /**
-     * The bound on a shader draw's pieces kept by state: a frame drawn through
-     * shaders names many more states than a fixed-function one, each a shader
-     * pair, a declaration and the render states the pieces read, and a piece
-     * rebuilt runs the sampler plan, the program's key and the pipeline
-     * cache's lookup again.
+     * And how many pieces of shader draws, of which a frame names many more: a piece
+     * rebuilt runs the sampler plan, the program's key and the pipeline cache's lookup.
      */
     const PIECES_KEPT = 1024;
+    /** The most any of the three holds, for a program whose every draw is a state of its own. */
+    const STATES_AT_MOST = 2048;
+    /** A state goes when this many frames, or twice as many, have not drawn with it. */
+    const SWEEP_FRAMES = 4;
 
-    /** Raised at each look in a bounded cache (`keptRecently`). */
+    /** Raised at each look in a cache of states (`keptRecently`), and what it was at a sweep. */
     let cacheLooks = 0;
+    let sweptAt = 0;
     /**
-     * What a bounded cache keeps under `key`, marked as the one used last. A mark and
+     * What a cache of states keeps under `key`, marked as used now. A mark and
      * not a place in the map's order: an entry taken out and put back at each change of
      * state had the map make its table anew all through a frame.
      *
@@ -9733,32 +9734,51 @@ export function createRenderer(options){
     };
 
     /**
-     * Keeps `value` under `key`, letting go of the least recently used entry
-     * past `limit` (`preparedDropped`).
+     * Keeps `value` under `key` for as long as frames draw with it (`sweepStates`).
      *
      * @template {{ usedAt: number }} T @param {Map<number, T>} cache @param {number} key
-     * @param {T} value @param {number} limit
+     * @param {T} value
      */
-    const keepBounded = (cache, key, value, limit)=>{
+    const keepState = (cache, key, value)=>{
+        if (cache.size >= STATES_AT_MOST)
+        {
+            counters.preparedDropped += cache.size;
+            cache.clear();
+        }
         value.usedAt = ++cacheLooks;
         cache.set(key, value);
-        if (cache.size > limit)
+    };
+    /** @param {{ usedAt: number }} value @param {number} key @param {Map<number, any>} cache */
+    const dropUnused = (value, key, cache)=>{
+        if (value.usedAt <= sweptAt)
         {
-            leastUsed.at = value.usedAt;
-            cache.forEach(findLeastUsed);
-            cache.delete(leastUsed.key);
+            cache.delete(key);
             counters.preparedDropped++;
         }
     };
-    /** The entry of a bounded cache used longest ago, and when (`keepBounded`). */
-    const leastUsed = { key: 0, at: 0 };
-    /** @param {{ usedAt: number }} value @param {number} key */
-    const findLeastUsed = (value, key)=>{
-        if (value.usedAt < leastUsed.at)
+    /**
+     * Every few frames, the states none of them drew with let go of, where a cache holds
+     * more than it keeps anyway. By use and not by a number: kept as the last so many, a
+     * frame of more states than that found none of them the next time.
+     */
+    const sweepStates = ()=>{
+        if (counters.frames % SWEEP_FRAMES !== 0)
         {
-            leastUsed.at = value.usedAt;
-            leastUsed.key = key;
+            return;
         }
+        if (preparedCache.size > PREPARED_KEPT)
+        {
+            preparedCache.forEach(dropUnused);
+        }
+        if (programPiecesKept.size > PIECES_KEPT)
+        {
+            programPiecesKept.forEach(dropUnused);
+        }
+        if (mixedPiecesKept.size > PIECES_KEPT)
+        {
+            mixedPiecesKept.forEach(dropUnused);
+        }
+        sweptAt = cacheLooks;
     };
 
     /**
@@ -10653,7 +10673,7 @@ export function createRenderer(options){
         };
         countLighting(model, preparedState);
         preparedState.uniforms = blockFor(model, preparedState);
-        keepBounded(preparedCache, key, preparedState, PREPARED_CACHE_LIMIT);
+        keepState(preparedCache, key, preparedState);
         return preparedState;
     };
 
@@ -12338,6 +12358,7 @@ export function createRenderer(options){
             presentedFrame.targetHeight = shown.Height;
             frameStats = frameHistory.current();
             const replayed = ++counters.frames;
+            sweepStates();
             const shotAsked = liveDump?.snapshot ? snapshotAsked(liveDump) : null;
             chain = chain.then(()=>replay(recorded, surface,
                 shotAsked ? shotAsked.map(one=>one.gpu) : null)).then(shots=>{
