@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { storesOnCode } from '../../modules/cork/src/runtime/code-granules.js';
+
 /**
  * The run-level lines of a game report (`tools/run/game.mjs`): which process
  * the report is of, and the run's cache as its keeper stood. Both are the
@@ -92,6 +94,30 @@ export function describeCodeMarks(cork){
     return one === undefined ? 'code marks: not measured'
         : `code marks: ${one.stores} stores told the other executors, ${one.marked} new to one;`
             + ` ${one.looks} looks found ${one.pages} pages`;
+}
+
+/**
+ * Where the stores into code fell, over a process's executors, in one line (cork's
+ * `codeMarks.granules`, joined by `storesOnCode`): on bytes near code, which must leave
+ * translated code, or on data between a page's code, which leaves it for its place alone.
+ *
+ * @param {any[]} corks  every executor's diagnostics
+ * @returns {string}
+ */
+export function describeStoresOnCode(corks){
+    const each = corks.map(cork=>cork?.codeMarks?.granules);
+    if (each.length < 2 || each.some(one=>one === undefined))
+    {
+        return 'stores on code: not measured (of every executor)';
+    }
+    const { on, beside, unknown, unplaced, long, pages } = storesOnCode(each);
+    const all = Math.max(1, on + beside + unknown + unplaced);
+    const share = (/** @type {number} */ n)=>`${n} (${(100 * n / all).toFixed(1)} %)`;
+    return `stores on code: in 32 bytes with code ${share(on)}, beside the page's code`
+        + ` ${share(beside)}, on a page nobody dropped code of ${share(unknown)}, not followed`
+        + ` ${share(unplaced)}; ${long} longer than 32 bytes; ${pages.length} pages, the busiest`
+        + ` ${pages.slice(0, 6).map(one=>`0x${one.page.toString(16)}: ${one.stores}, ${one.beside}`
+            + ` beside, code in ${one.granules} of 128`).join('; ')}`;
 }
 
 /**

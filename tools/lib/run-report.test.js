@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeBatchRooms, describeBuffers, describeFrames, describeKept, describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
-    describeCodeMarks, describeStoredModules, describeWriteWatch, liveWriteWatch,
+    describeCodeMarks,
+    describeStoresOnCode, describeStoredModules, describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
@@ -241,4 +242,18 @@ test('the marks of code are one line, and not measured where a process has one e
     assert.equal(describeCodeMarks({}), 'code marks: not measured');
     assert.equal(describeCodeMarks({ codeMarks: { stores: 900, marked: 31, looks: 8, pages: 40 } }),
         'code marks: 900 stores told the other executors, 31 new to one; 8 looks found 40 pages');
+});
+
+test('where the stores into code fell is one line over the executors, and says when one did not'
+    + ' answer', ()=>{
+    const marks = (/** @type {any} */ granules)=>({ codeMarks: { granules } });
+    const writer = marks({ stores: [[0x401, [[3, 60], [9, 30]]], [0x500, [[0, 5]]]], code: [],
+        unplaced: 5, long: 2 });
+    const reader = marks({ stores: [], code: [[0x401, [3, 4]]], unplaced: 0, long: 0 });
+    assert.equal(describeStoresOnCode([writer, {}]),
+        'stores on code: not measured (of every executor)');
+    assert.equal(describeStoresOnCode([writer, reader]), 'stores on code: in 32 bytes with code 60'
+        + ' (60.0 %), beside the page\'s code 30 (30.0 %), on a page nobody dropped code of 5'
+        + ' (5.0 %), not followed 5 (5.0 %); 2 longer than 32 bytes; 2 pages, the busiest 0x401:'
+        + ' 90, 30 beside, code in 2 of 128; 0x500: 5, 0 beside, code in 0 of 128');
 });

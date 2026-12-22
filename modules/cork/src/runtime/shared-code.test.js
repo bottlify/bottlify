@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
+import { storesOnCode } from './code-granules.js';
 import { SharedSwitch, createSharedCode, sharedCodeBytes } from './shared-code.js';
 import { random } from '../testing/sequences.js';
 import { PAGE, Tables, frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, tablesSize }
@@ -439,6 +440,31 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.deepEqual([stores, marked], [20_000, rewritten.length]);
     });
 }
+
+test('the stores into code are told on it from beside it by what the reader drops', async()=>{
+    const { a, b, bytes } = sharedRuntimes();
+    const at = 0x100000;
+    // Two functions, 0x400 of data between them.
+    for (const entry of [at, at + 0x440])
+    {
+        bytes.set([0x40, 0xf4], entry);
+        b.noteHot(entry);
+        b.noteHot(entry);
+    }
+    await b.translatePending();
+    assert.ok(b.entryOf(at) >= 0 && b.entryOf(at + 0x440) >= 0);
+    for (let i = 0; i < 100; i++)
+    {
+        a.codeWritten(at + 0x100 + i, 1);
+    }
+    a.codeWritten(at + 1, 1);
+    a.codeWritten(at + 0x441, 64);
+    b.takeCodeWrites();
+    const { on, beside, unknown, unplaced, long, pages } = storesOnCode([a, b].map(runtime=>
+        /** @type {any} */ (runtime.diagnostics()).codeMarks.granules));
+    assert.deepEqual([on, beside, unknown, unplaced, long], [2, 100, 0, 0, 1]);
+    assert.deepEqual(pages, [{ page: 0x100, stores: 102, beside: 100, granules: 2 }]);
+});
 
 test('a range crossing the far end also invalidates the last page of the low block', async()=>{
     const end = 2 ** 32;

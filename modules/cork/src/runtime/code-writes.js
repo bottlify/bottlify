@@ -16,6 +16,7 @@
  * `markWritten`) and the threads' stacks (`noteStack`) - all end here.
  */
 
+import { createCodeGranules } from './code-granules.js';
 import { GUEST_PAGE, PageFlag } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
 
@@ -31,6 +32,22 @@ export function createCodeWrites(state){
     } = /** @type {import('./state.js').Base} */ (state);
     const { WATCH_KEYS, barren, byPage, counts, pageKeys, readsFaulted, stackCodeSeen, stackPages,
         unpublish, unqueue, unwatch, watchable, watched } = rt;
+    /** Where stores into code fell and the code was (`code-granules.js`). */
+    const granules = import.meta.BOTTLIFY_DIAGNOSTICS !== false && codeShared !== null
+        ? createCodeGranules() : null;
+    /** The code of a page about to be dropped for a store there.
+     * @param {number} page @param {Iterable<RegionRecord>} on */
+    const noteCode = (page, on)=>{
+        for (const record of on)
+        {
+            rt.facts.granules(record.facts, (at, from, to)=>{
+                if (at === page)
+                {
+                    granules?.code(page, from, to);
+                }
+            });
+        }
+    };
     /** @type {Map<number, number>} page -> times invalidated, the stamp a batch checks */
     const generation = new Map();
     /**
@@ -303,6 +320,10 @@ export function createCodeWrites(state){
                 continue;
             }
             const on = byPage.get(page);
+            if (granules !== null && on !== undefined)
+            {
+                noteCode(page, on);
+            }
             // With other executors beside this one a page goes whole, as before:
             // their stores reach this one's regions only when it next looks
             // (`takeCodeWrites`), and keeping regions across that gap is not
@@ -439,8 +460,10 @@ export function createCodeWrites(state){
         storeIntoBlock(address, size, own);
     };
     /** @param {number} offset @param {number} length */
-    const markPages = (offset, length)=>codeShared?.mark(Math.floor(offset / 4096),
-        Math.floor((offset + length - 1) / 4096));
+    const markPages = (offset, length)=>{
+        codeShared?.mark(Math.floor(offset / 4096), Math.floor((offset + length - 1) / 4096));
+        granules?.store(offset, length);
+    };
     /** The pages of a store into code, already made, marked for the process's other executors.
      * @param {number} address @param {number} size */
     const tellOthers = (address, size)=>{
@@ -580,6 +603,7 @@ export function createCodeWrites(state){
         stored,
         codeWritten,
         tellOthers,
+        codeGranules: ()=>granules?.report(),
         takeWrites,
         markWritten,
         takeCodeWrites,

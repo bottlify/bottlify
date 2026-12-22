@@ -783,7 +783,8 @@ export function createDiagnostics(state){
                 ? { storeTrace } : {}),
             invalidations: counts.invalidations,
             // The stores into code that went between the process's executors (`shared-code.js`).
-            ...rt.codeShared === null ? {} : { codeMarks: rt.codeShared.counts() },
+            ...rt.codeShared === null ? {} : { codeMarks: { ...rt.codeShared.counts(),
+                granules: rt.codeGranules() } },
             dropped: counts.dropped,
             queued: rt.queue.size,
             barren: rt.barren.size,
