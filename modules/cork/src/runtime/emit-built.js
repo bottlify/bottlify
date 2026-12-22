@@ -623,7 +623,8 @@ export function relinkPages(buffer, layout, pages){
 
 /**
  * @param {Pick<import('../region.js').Region,
- *     'entry' | 'hash' | 'stops' | 'bases' | 'formable' | 'pages'>} region
+ *     'entry' | 'hash' | 'stops' | 'bases'>
+ *     & { formable?: Iterable<number>, pages?: Iterable<number> }} region
  * @param {{entryTop: number, checked?: boolean, copies?: boolean,
  *     targets?: [number, number[]][]}} one
  * @param {Pick<RelinkJob, 'precision' | 'floats' | 'frameFallback' | 'ownWindows'>} precision
@@ -632,7 +633,7 @@ export function relinkPages(buffer, layout, pages){
 export function relinkJob(region, one, precision){
     return { entry: region.entry, entryTop: one.entryTop, hash: region.hash,
         checked: one.checked === true, copies: one.copies === true, ...precision,
-        ...formationOf(region, one.targets), formable: [...region.formable ?? region.pages] };
+        ...formationOf(region, one.targets), formable: [...region.formable ?? region.pages ?? []] };
 }
 
 /** A nested relink must leave the outer job's instructions and signature intact.

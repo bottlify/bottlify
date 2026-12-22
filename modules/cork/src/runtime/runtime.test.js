@@ -5124,8 +5124,8 @@ for (const answers of ['later', 'now', 'linked'])
     });
 }
 
-test('a running region\'s record keeps its blocks\' spans flat and its summary as text: no'
-    + ' small array a block for as long as it runs', async()=>{
+test('a running region\'s record holds no list of its own but its entries, and its summary as'
+    + ' text: no small array a block for as long as it runs', async()=>{
     // Doom 3's second executor held 305 726 two-element arrays (17.8 MB) for 4 094
     // running regions: their spans, by the record and its summary.
     const m = machine({ leafCalls: false });
@@ -5138,13 +5138,12 @@ test('a running region\'s record keeps its blocks\' spans flat and its summary a
         await new Promise(resolve=>setTimeout(resolve, 0));
     }
     const record = /** @type {any} */ (m.runtime).recordOf(m.runtime.entryOf(CODE));
-    assert.ok(record.spans instanceof Uint32Array, 'spans flat');
-    assert.ok(record.spans.length >= 4 && record.spans.length % 2 === 0);
-    assert.equal(record.spans[0] <= CODE && CODE < record.spans[1], true);
+    assert.deepEqual(Object.keys(record).filter(name=>typeof record[name] === 'object'
+        && !['module', 'held'].includes(name)), ['slots']);
+    assert.ok(Number.isInteger(record.facts));
     assert.equal(record.summary, undefined, 'no summary of objects');
     assert.equal(typeof record.summaryText, 'string');
-    assert.deepEqual(JSON.parse(record.summaryText).plan.spans[0], [record.spans[0],
-        record.spans[1]]);
+    assert.equal(JSON.parse(record.summaryText).plan.spans[0][0], CODE);
 });
 
 test('closing a runtime gives back idle encoder storage on this thread', async()=>{

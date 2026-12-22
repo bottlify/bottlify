@@ -501,13 +501,6 @@
     "reason": "once per region packed for the cache"
    }
   },
-  "cork/src/runtime/code-writes.js": {
-   "JSON.parse": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "a lapped code-write journal (a few times a run): each held region's hash plan read from its record's summary, to keep code whose bytes did not change"
-   }
-  },
   "cork/src/runtime/emit-built.js": {
    "JSON.stringify": {
     "count": 2,
@@ -520,13 +513,6 @@
     "count": 1,
     "repeating": 0,
     "reason": "module top level, made once"
-   }
-  },
-  "cork/src/runtime/publish.js": {
-   "JSON.stringify": {
-    "count": 2,
-    "repeating": 0,
-    "reason": "a region's labels once per compile published, its labels compared on relink"
    }
   },
   "cork/src/runtime/runtime.js": {

@@ -16,13 +16,17 @@ import { keyOf } from './entries.js';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { random } from '../testing/sequences.js';
 import { stopsOf, unrunStops } from './translated-once.js';
-import { flatSpans } from './spans.js';
+import { NO_FACTS, createRegionFacts } from './region-facts.js';
 
 const ENTRY = 0x401000;
-const absent = ()=>null;
+const absent = ()=>NO_FACTS;
 const seen = ()=>true;
-const spans = flatSpans([[ENTRY, ENTRY + 512]]);
-const held = ()=>spans;
+const facts = createRegionFacts();
+/** @param {number} start @param {number} end */
+const factsOf = (start, end)=>facts.put({ pages: new Set([start >>> 12]), labels: [], closed: [],
+    plan: { spans: [[start, end]], named: [], tables: [], helpers: [] } });
+const holder = factsOf(ENTRY, ENTRY + 512);
+const held = ()=>holder;
 
 // A chain of conditional branches, calling the same leaf from each arm.
 const code = new Uint8Array(512);
@@ -40,8 +44,9 @@ for (const bits of [32, 64])
     const region = formRegion(read, ENTRY, formHere);
     const state = { settings: { translateOnce: false }, found: {}, emitLayout: { ramSize: 1 << 20 },
         leaveOut: new Set(), counts: { formedBlocks: 0, formedHeld: 0, onceStops: 0,
-            unrunStops: 0, askedBefore: 0 }, entries: { entryOf: ()=>-1 }, seamStops: new Map(),
-        stubPage: ()=>false, formableFrom: ()=>seen, formHere, read, loose: false };
+            unrunStops: 0, askedBefore: 0 }, entries: { entryOf: ()=>-1 }, facts,
+        seamStops: new Map(), stubPage: ()=>false, formableFrom: ()=>seen, formHere, read,
+        loose: false };
     const store = createStore(state);
 
     test(`${bits}-bit resuming an answered batch asks only for changed keys`, async t=>{
@@ -91,8 +96,8 @@ for (const bits of [32, 64])
 
     for (const [name, analyze] of /** @type {const} */ ([
         ['unrun', ()=>unrunStops(region, seen)],
-        ['loops', ()=>stopsOf(region, 0, absent)],
-        ['held', ()=>stopsOf(region, 0, held)],
+        ['loops', ()=>stopsOf(region, 0, absent, facts.holds)],
+        ['held', ()=>stopsOf(region, 0, held, facts.holds)],
     ]))
     {
         test(`${bits}-bit ${name} stops with a shared callee`, async t=>{
@@ -139,7 +144,7 @@ test('resumed async lookups ask for the same keys as a fresh scan after publicat
     const expected = [];
     const local = { getManyNow(/** @type {string[]} */ keys){
         expected.push(...keys);
-        return keys.map(absent);
+        return keys.map(()=>null);
     } };
     for (let turn = 0; turn < 32; turn++)
     {
@@ -176,9 +181,9 @@ test('a region leaving held counts its page\'s regions without an object a regio
     const gone = [];
     // As a program's page is: many regions, one of them holding the address.
     const records = Array.from({ length: 64 }, (_, i)=>({ entry: 0x10001000 + 32 * i, entryTop: 0,
-        spans: flatSpans([[0x10001000 + 32 * i, 0x10001000 + 32 * i + 32]]), ownWindows: false,
+        facts: factsOf(0x10001000 + 32 * i, 0x10001000 + 32 * i + 32), ownWindows: false,
         heldMisses: 0 }));
-    const { heldMissed } = createVariants(/** @type {any} */ ({ settings: {},
+    const { heldMissed } = createVariants(/** @type {any} */ ({ settings: {}, facts,
         layout, view: ()=>null,
         memory: new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) }),
         byPage: new Map([[0x10001, new Set(records)]]), counts: { windowsOwn: 0 },

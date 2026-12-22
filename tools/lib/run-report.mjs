@@ -89,8 +89,7 @@ export function describeBatchRooms(cork){
 export function describeLaps(cork){
     const one = cork?.journalLaps;
     return one === undefined ? 'journal laps: not measured'
-        : `journal laps: ${one.laps}; ${one.checked} regions checked, ${one.dropped} dropped,`
-            + ` ${one.unread} of them only as their record was not at hand`;
+        : `journal laps: ${one.laps}; ${one.checked} regions checked, ${one.dropped} dropped`;
 }
 
 /**
