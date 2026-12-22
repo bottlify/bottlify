@@ -32,7 +32,7 @@ import { MARK_STACK, MARK_X87, anyMarked, emptyCode, helpersOf, instructionCount
     keptRecords, recordsOf, slotsOf } from '../region.js';
 import { trackRegion } from '../emit/x87.js';
 import { BLOCKS, FORMABLE, HELPERS, NAMED, OWN, PAGES, PAGE_BITS, READ, SHARED, TABLES, WIDTHS,
-    hashOfWords, pagesBy, partAt, spansOf, tableAt } from './region-words.js';
+    hashOfWords, pagesBy, partAt, tableAt } from './region-words.js';
 
 /** The header past the shared parts' places, how many of each: SOURCES, the bytes
  * forming read, as a table is named; CALLS, each direct call out of the region, the callee and
@@ -403,6 +403,83 @@ export function crtOf(summary){
     return crt;
 }
 
+/** None refused: what forming a stored region left out was said as it was formed.
+ * @type {Map<string, number>} */
+const NONE_REFUSED = new Map();
+
+/**
+ * What stands for a stored region: its summary and the bytes it read, each list of it made as
+ * it is asked for - most hits are published with no question of the pages they may form on -
+ * and the region itself formed for the first that asks for an instruction.
+ * @implements {SummedRegion}
+ */
+class StandingRegion {
+    /**
+     * @param {number} entry @param {string} hash @param {RegionSummary} summary
+     * @param {{ start: number, bytes: Uint8Array }[]} sources
+     * @param {() => import('../region.js').Region} form
+     */
+    constructor(entry, hash, summary, sources, form){
+        this.entry = entry;
+        this.hash = hash;
+        this.summary = summary;
+        this.sources = sources;
+        /** @type {number[] | undefined} */
+        this.stops = undefined;
+        /** @type {[number, number][] | undefined} */
+        this.bases = undefined;
+        this.form = form;
+        /** @type {import('../region.js').Region | null} */
+        this.formed = null;
+        /** @type {number[] | null} */
+        this.starts = null;
+        /** @type {Set<number> | null} */
+        this.own = null;
+    }
+
+    get bytes(){
+        return this.summary[BYTES];
+    }
+
+    get refused(){
+        return NONE_REFUSED;
+    }
+
+    /** Asked for what it covers, twice where its batch waits. */
+    get entries(){
+        if (this.starts === null)
+        {
+            this.starts = new Array(this.summary[BLOCKS]);
+            for (let i = 0; i < this.starts.length; i++)
+            {
+                this.starts[i] = this.summary[HEADER + WIDTHS[BLOCKS] * i];
+            }
+        }
+        return this.starts;
+    }
+
+    /** Asked at every step of its publication. */
+    get pages(){
+        return this.own ??= new Set(pagesBy(this.summary, 0, HEADER, OWN));
+    }
+
+    get reads(){
+        return new Set(pagesBy(this.summary, 0, HEADER, READ));
+    }
+
+    get formable(){
+        return new Set(pagesBy(this.summary, 0, HEADER, FORMABLE));
+    }
+
+    get blocks(){
+        return (this.formed ??= this.form()).blocks;
+    }
+
+    get tables(){
+        return (this.formed ??= this.form()).tables;
+    }
+}
+
 /**
  * The region a record's summary stands for, as the bytes are now: null when
  * a page it was formed on may no longer hold code here, a page forming read
@@ -419,10 +496,10 @@ export function crtOf(summary){
  * @returns {SummedRegion | null}
  */
 export function regionOfSummary(entry, hash, summary, { read, bytesOf, formable, form }){
-    const allowed = pagesBy(summary, 0, HEADER, FORMABLE);
-    for (const at of allowed)
+    const pages = partAt(summary, 0, HEADER, PAGES);
+    for (let i = pages; i < pages + summary[PAGES]; i++)
     {
-        if (!formable(at * 4096))
+        if ((summary[i] & FORMABLE) !== 0 && !formable((summary[i] >>> PAGE_BITS) * 4096))
         {
             return null;
         }
@@ -462,21 +539,5 @@ export function regionOfSummary(entry, hash, summary, { read, bytesOf, formable,
     {
         return null;
     }
-    /** @type {import('../region.js').Region | null} */
-    let formed = null;
-    const whole = ()=>(formed ??= form());
-    return {
-        entry,
-        hash,
-        entries: spansOf(summary, 0, HEADER).map(([start])=>start),
-        bytes: summary[BYTES],
-        pages: new Set(pagesBy(summary, 0, HEADER, OWN)),
-        reads: new Set(pagesBy(summary, 0, HEADER, READ)),
-        formable: new Set(allowed),
-        sources,
-        refused: new Map(),
-        summary,
-        get blocks(){ return whole().blocks; },
-        get tables(){ return whole().tables; },
-    };
+    return new StandingRegion(entry, hash, summary, sources, form);
 }

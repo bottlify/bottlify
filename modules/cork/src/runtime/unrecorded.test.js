@@ -182,8 +182,9 @@ function stored(full, top, read, where){
         assert.equal(hashOfSummary(summaryOf(full, top), bytes), hashRegion(bytes, full), where);
     }
     const job = (/** @type {Region} */ region)=>relinkJob(region, { entryTop: top }, {});
-    assert.deepEqual([summed.entries, job(summed), summed.sources, summed.bytes],
-        [full.entries, job(full), full.sources, full.bytes],
+    const lists = (/** @type {Region} */ of)=>[of.entries, job(of), of.sources, of.bytes,
+        ...[of.pages, of.reads ?? []].map(pages=>[...pages].sort((a, b)=>a - b))];
+    assert.deepEqual(lists(summed), lists(full),
         `${where}, top ${top}: stored, answered otherwise`);
     assert.deepEqual(published(summed, top), published(full, top),
         `${where}, top ${top}: stored, answered otherwise`);
