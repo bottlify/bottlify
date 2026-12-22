@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import { ARGUMENT_WORDS, argumentShape, createOpengl } from './exports.js';
 import { GL } from './constants.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { roomy } from '../../cache/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { glRun } from './run.fixture.js';
 
@@ -209,6 +210,83 @@ test('no entry point cuts an address past 4 GiB to its low dword', ()=>{
     }
     assert.deepEqual(wrong, []);
 });
+
+// A pointer is a place in the buffer bound, zero included, and an address with none bound.
+for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, 0x90000000], [8, BASE]]))
+{
+    test(`an array and indices in a bound buffer are taken by their offset, and by address with`
+        + ` none bound, at ${width * 8} bits`, ()=>{
+        const bytes = new Uint8Array(BYTES);
+        const view = new DataView(bytes.buffer);
+        let next = base + BYTES / 2;
+        const { table } = createOpengl(/** @type {any} */ ({
+            run: glRun, guest: portOver(bytes, {}, width, base),
+            screen: ()=>({ width: 4, height: 4 }), holds: roomy.api.hold,
+            scratch: { allocate: (/** @type {number} */ size)=>(next += size + 15 & ~15) - size },
+        }));
+        // A 32-bit program's address comes as the signed dword it pushed.
+        const at = (/** @type {number} */ offset)=>(width === 4 ? base + offset | 0 : base + offset);
+        /** @param {string} name @param {number[]} args */
+        const gl = (name, ...args)=>table[name].handler(args);
+        gl('wglSetPixelFormat', 1, 1, 0);
+        assert.equal(gl('wglMakeCurrent', 1, Number(gl('wglCreateContext', 1))), 1);
+
+        const [FULL, NONE, PIXEL, POINTER, NAMES] = [0x1000, 0x1100, 0x2000, 0x2100, 0x2200];
+        /** Three corners over the whole target, or none of it. */
+        const corners = (/** @type {number} */ offset, /** @type {boolean} */ full)=>
+            [-1, -1, 3, -1, -1, 3].forEach((value, i)=>
+                view.setFloat32(offset + i * 4, full ? value : 5, true));
+        corners(FULL, true);
+        corners(NONE, false);
+        /** Whether a draw covers the target. @param {() => void} draw */
+        const covers = draw=>{
+            gl('glClear', GL.COLOR_BUFFER_BIT);
+            draw();
+            gl('glReadPixels', 1, 1, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, at(PIXEL));
+            return bytes[PIXEL] === 255;
+        };
+        const arrays = ()=>gl('glDrawArrays', GL.TRIANGLES, 0, 3);
+        const pointer = ()=>{
+            gl('glGetPointerv', GL.VERTEX_ARRAY_POINTER, at(POINTER));
+            return width === 8 ? Number(view.getBigUint64(POINTER, true))
+                : view.getUint32(POINTER, true);
+        };
+        gl('glEnableClientState', GL.VERTEX_ARRAY);
+        gl('glGenBuffersARB', 2, at(NAMES));
+        const [vertices, elements] = [0, 4].map(i=>view.getUint32(NAMES + i, true));
+
+        // No buffer: an address.
+        for (const [offset, full] of /** @type {[number, boolean][]} */ ([[FULL, true],
+            [NONE, false]]))
+        {
+            gl('glVertexPointer', 2, GL.FLOAT, 0, at(offset));
+            assert.equal(pointer(), base + offset);
+            assert.equal(covers(arrays), full, `the array at 0x${offset.toString(16)}`);
+        }
+        // Bound: the triangle at 0 of the buffer, none of it at 24.
+        corners(FULL + 24, false);
+        gl('glBindBufferARB', GL.ARRAY_BUFFER, vertices);
+        gl('glBufferDataARB', GL.ARRAY_BUFFER, 48, at(FULL), GL.STATIC_DRAW);
+        for (const [offset, full] of /** @type {[number, boolean][]} */ ([[0, true], [24, false]]))
+        {
+            gl('glVertexPointer', 2, GL.FLOAT, 0, offset);
+            assert.equal(pointer(), offset);
+            assert.equal(covers(arrays), full, `the array at ${offset} of the buffer`);
+        }
+        // Indices of the triangle, then of none of it: by address, then in a buffer.
+        gl('glVertexPointer', 2, GL.FLOAT, 0, 0);
+        [0, 1, 2, 3, 4, 5].forEach((index, i)=>view.setUint16(NONE + i * 2, index, true));
+        /** @param {number} indices */
+        const indexed = indices=>()=>gl('glDrawElements', GL.TRIANGLES, 3, GL.UNSIGNED_SHORT,
+            indices);
+        assert.deepEqual([covers(indexed(at(NONE))), covers(indexed(at(NONE + 6)))],
+            [true, false], 'by address');
+        gl('glBindBufferARB', GL.ELEMENT_ARRAY_BUFFER, elements);
+        gl('glBufferDataARB', GL.ELEMENT_ARRAY_BUFFER, 12, at(NONE), GL.STATIC_DRAW);
+        assert.deepEqual([covers(indexed(0)), covers(indexed(6))], [true, false], 'by offset');
+        assert.equal(gl('glGetError'), GL.NO_ERROR);
+    });
+}
 
 test('what an export takes is told to the bridge from its one signature', ()=>{
     assert.deepEqual(argumentShape('glVertexPointer'), { addresses: [3] });
