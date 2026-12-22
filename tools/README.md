@@ -846,7 +846,7 @@ machine's data. Run `node tools/bench/serve.mjs, then open the address it prints
 
 ### What does a title import, or look up by name, that this build does not export?
 
-[`bundles/import-audit.mjs`](bundles/import-audit.mjs): `node tools/bundles/import-audit.mjs <file|dir|bundle.btl|disc.iso>... [--dynamic --specs DIR]`
+[`bundles/import-audit.mjs`](bundles/import-audit.mjs): `node tools/bundles/import-audit.mjs <file|dir|bundle.btl|disc.iso>... [--dynamic --specs DIR] [--windows NAME]`
 
 ```
 15 images read
