@@ -397,7 +397,7 @@ function callAndReturn(e, next, target, mechanism){
     {
         x87AfterCall(e, next, top);
     }
-    e.checkFrameAssumptions(next);
+    e.checkFrameAssumptions(next, true);
     // Every way on writes its own `eip`.
     leftUnwritten(e, Local.eip);
     e.returned = true;

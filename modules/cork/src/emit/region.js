@@ -323,7 +323,7 @@ const EXIT_KINDS = 8;
 const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from: 13,
     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
     fixedBits: 20, frameMiss: 21, frameCode: 22, pageLow: 23, pageHigh: 24, openPage: 25,
-    pagesShut: 26, runAway: 27, crtSize: 28 };
+    pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30 };
 
 /** The mark of the region's end, before its epilogue (`markBlock`). */
 export const BLOCK_MARK_END = 0xfff;
@@ -1607,12 +1607,12 @@ const TAIL_WORDS = 5;
 const FIX_AT = 0, FIX_KIND = 1, FIX_HOW = 2, FIX_POINT = 3, FIX_BLOCK = 4, FIX_SITE = 5;
 const FIX_WORDS = 6;
 const FIX_EXIT = 0, FIX_LOAD = 1, FIX_STORE = 2, FIX_OPEN = 3, FIX_KINDS = 4, FIX_RECORD = 5;
-const FIX_FRAMES = 6, FIX_FIXED = 7, FIX_STACK = 8;
+const FIX_FRAMES = 6, FIX_FIXED = 7, FIX_STACK = 8, FIX_DELTA = 9;
 /** All the registers, or those the parameters do not carry; the x87's; the record's fields and
  * the flags word; past the kinds' own stores (`storeCarriedState`); a stack check's window
- * at the function's entry, or at a proof. */
+ * at the function's entry, at a proof, or back from a guest call. */
 const ALL_REGS = 1, UNCARRIED = 2, X87_REGS = 4, WITH_RECORD = 8, CHAINED = 16;
-const AT_ENTRY = 32, AT_PROOF = 64;
+const AT_ENTRY = 32, AT_PROOF = 64, AFTER_CALL = 128;
 
 /** The code written into a body once the whole of it is known (`fillDeferred`), in the body's
  * order: rows of the workspace, where an object each was garbage at every call and way out. */
@@ -1868,6 +1868,8 @@ export class RegionEmitter {
         /** The stack's delta local (`stackDelta`), -1 until made. */
         this.stackDeltaLocal = -1;
         this.usesStackDelta = false;
+        /** Whether the function holds its stack's bounds (`holdStackBounds`). */
+        this.holdsBounds = false;
         /** The next access is through esp (`armStack`). */
         this.stackNext = false;
         /** The next access's address where the code fixes it, else -1 (`armFixed`). */
@@ -1876,7 +1878,7 @@ export class RegionEmitter {
         this.fixedFrames = spareMap();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
         this.fixedPages = spareMap();
-        this.lazyLocals = i32Table(LOCAL_USES.crtSize + 1).fill(-1);
+        this.lazyLocals = i32Table(LOCAL_USES.stackRoom + 1).fill(-1);
         this.hasFixedOperands = this.frames !== null && !(frameFallback & 2)
             && this.use.fixed;
         this.stackLowOffset = 0;
@@ -2397,7 +2399,17 @@ export class RegionEmitter {
      * comes back (`loadState`).
      */
     loadStackDelta(){
-        if (this.stackRebased)
+        if (!this.stackRebased)
+        {
+            this.deferred.push(this.b.length, FIX_DELTA);
+            // Written by the fixup, as the body's account of its locals has it.
+            this.b.touch(this.stackDelta(), 3);
+        }
+    }
+
+    /** What `loadStackDelta` stands for, in a function that takes the delta. */
+    fillStackDelta(){
+        if (!this.usesStackDelta)
         {
             return;
         }
@@ -2767,8 +2779,9 @@ export class RegionEmitter {
         this.close();
     }
 
-    /** @param {number} [next] Guest PC when resuming inside the region. */
-    checkFrameAssumptions(next){
+    /** @param {number} [next] Guest PC when resuming inside the region.
+     * @param {boolean} [called]  back from a guest call, this function's frame kept */
+    checkFrameAssumptions(next, called = false){
         const { b } = this;
         const stack = this.frames !== null && !this.stackRebased
             && (this.stackLowOffset !== 0 || this.stackHighOffset !== 0);
@@ -2791,8 +2804,9 @@ export class RegionEmitter {
         {
             // Before the dispatch, the window of the block entered: of the label, or of
             // the block resumed at.
-            this.deferred.push(b.length, FIX_STACK, next === undefined ? AT_ENTRY : 0, undefined,
-                -1, next === undefined ? -1 : this.labels.get(next) ?? -1);
+            const how = next === undefined ? AT_ENTRY : called ? AFTER_CALL : 0;
+            this.deferred.push(b.length, FIX_STACK, how, undefined, -1,
+                next === undefined ? -1 : this.labels.get(next) ?? -1);
             this.openGuard('stackFrameMiss', EMPTY);
             this.missFrames(next, STACK_FRAME_MISS);
             this.close();
@@ -2916,7 +2930,12 @@ export class RegionEmitter {
             site);
         if (this.frames !== null)
         {
-            this.loadStackDelta();
+            if (site === undefined)
+            {
+                // Back from a guest call the function's own is as good: a stack is one
+                // run of frames, pinned as its thread is made.
+                this.loadStackDelta();
+            }
             // The fixed addresses' frames, known once the body is written.
             this.deferred.push(b.length, FIX_FRAMES);
         }
@@ -3279,6 +3298,7 @@ export class RegionEmitter {
                     }
                 }
                 this.lazyLocal(ValType.i32, 'stackLimit');
+                this.holdsBounds ||= (rows.get(row + FIX_HOW) & AFTER_CALL) !== 0;
             }
         }
         return windows;
@@ -3354,6 +3374,9 @@ export class RegionEmitter {
                 case FIX_RECORD:
                     this.fillRecord();
                     break;
+                case FIX_DELTA:
+                    this.fillStackDelta();
+                    break;
                 case FIX_OPEN:
                     // Raw: the blocks open before `$out`, a tail's and one a kind of
                     // way out but the first, and close after it: each kind's stores
@@ -3394,6 +3417,15 @@ export class RegionEmitter {
             b.i32const(this.usesStackDelta ? 1 : 0);
             return;
         }
+        if (how & AFTER_CALL && this.stackReached[block] !== 0)
+        {
+            this.fillReturnCheck(this.stackOffsetOf[block]);
+            return;
+        }
+        if (this.holdsBounds && !(how & (AT_PROOF | AFTER_CALL)))
+        {
+            this.holdStackBounds();
+        }
         // At a proof use the offsets as they are. At a block subtract
         // esp's offset there, or allow the whole span if unknown.
         const windows = how & AT_ENTRY ? entryWindows : undefined;
@@ -3424,6 +3456,57 @@ export class RegionEmitter {
             // rsp past 4 GiB is no stack a delta of its low half holds.
             b.localGet(registerLocal(this, 4)).i64const(32n).op(I64.shrU).op(I64.wrap).op(I32.or);
         }
+    }
+
+    /**
+     * Where the region's window fits the stack, into two locals the function keeps across
+     * its guest calls: the least esp at offset 0 and the room above it. They go with the
+     * delta it holds: a call that comes back on a fiber's stack is out of them, whatever the
+     * thread's bounds say by then.
+     */
+    holdStackBounds(){
+        const { b, context, layout } = this;
+        const wide = this.width.bits === 64;
+        const type = wide ? ValType.i64 : ValType.i32;
+        const stackLo = /** @type {number} */ (layout.stackLo);
+        atState(context, b).loadAt('i32', stackLo).i32const(-this.stackLowOffset).op(I32.add);
+        if (wide)
+        {
+            b.op(I64_EXTEND_U);
+        }
+        b.localSet(this.lazyLocal(type, 'stackFrom'));
+        atState(context, b).loadAt('i32', /** @type {number} */ (layout.stackHi));
+        atState(context, b).loadAt('i32', stackLo).op(I32.sub)
+            .i32const(this.stackHighOffset - this.stackLowOffset).op(I32.sub);
+        if (wide)
+        {
+            b.op(I64_EXTEND_U);
+        }
+        b.localSet(this.lazyLocal(type, 'stackRoom'));
+    }
+
+    /**
+     * Pushes whether esp, as a guest call left it, takes the window out of the stack: what
+     * `leavesStack` answers, from the bounds the function holds (`holdStackBounds`), whose
+     * room is not negative past the entry's own check. The whole of rsp, so one past 4 GiB
+     * is out too.
+     * @param {number} offset  the offset from the proof of the block after the call
+     */
+    fillReturnCheck(offset){
+        const { b } = this;
+        const wide = this.width.bits === 64;
+        const type = wide ? ValType.i64 : ValType.i32;
+        b.localGet(registerLocal(this, 4)).localGet(this.lazyLocal(type, 'stackFrom'))
+            .op(wide ? I64.sub : I32.sub);
+        if (offset !== 0 && wide)
+        {
+            b.i64const(offset).op(I64.sub);
+        }
+        else if (offset !== 0)
+        {
+            b.i32const(offset).op(I32.sub);
+        }
+        b.localGet(this.lazyLocal(type, 'stackRoom')).op(wide ? I64.gtU : I32.gtU);
     }
 
     /** Pushes esp's low half. */
