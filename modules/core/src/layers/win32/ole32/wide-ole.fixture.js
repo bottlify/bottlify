@@ -10,6 +10,7 @@
  * pointer a method calls through, or hands on, is one it read.
  */
 
+import { parametersOf, partsOf } from '../../../system/signature.js';
 import { createAccessors } from '../../memory/internal/accessors.js';
 import { Access, RegionKind, createRegionMap } from '../../memory/internal/regions.js';
 import { createGuest } from '../common/guest.js';
@@ -177,6 +178,22 @@ export function programOf(process){
             process.seen.add(object);
             return process.vtables.objectAt(object) ? whole.method(object, slot) : 0;
         } } });
+    /**
+     * What a method of ours is handed of a call's arguments, as the bridge hands it: in a
+     * 64-bit process each parameter is one argument, a quadword's two dwords in the handler.
+     *
+     * @param {number} self @param {number} slot @param {(number | bigint)[]} given
+     */
+    const handed = (self, slot, given)=>{
+        const sig = whole.pointerSize === 8 ? shown.get(process)?.get(self)?.[slot]?.sig
+            : undefined;
+        return sig === undefined ? given.map(Number)
+            : parametersOf(partsOf(sig).params).flatMap(({ words }, at)=>{
+                const value = given[at] ?? 0;
+                return words === 2 ? [Number(BigInt.asIntN(32, BigInt(value))),
+                    Number(BigInt.asIntN(32, BigInt(value) >> 32n))] : [Number(value)];
+            });
+    };
     return { guest, call: async(entry, args)=>{
         const [self, ...rest] = args.map(Number);
         [entry, self, ...rest].forEach(one=>process.seen.add(one));
@@ -187,7 +204,7 @@ export function programOf(process){
             {
                 if (whole.ptr(table + slot * whole.pointerSize) === entry)
                 {
-                    return process.call(self, slot, rest);
+                    return process.call(self, slot, handed(self, slot, args.slice(1)));
                 }
             }
         }

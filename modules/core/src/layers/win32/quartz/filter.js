@@ -1376,7 +1376,6 @@ export function createFilterBase(host){
         defineFilter, makePin, mediaType, readMediaType, writeMediaType, createMediaType,
         deleteMediaType, call, queryInterface, addRef, release, qualityControl,
         changeState, STATE_STOPPED, STATE_PAUSED, STATE_RUNNING, callStreaming, deliver,
-        dropConnection,
-        deliverEndOfStream, deliverNewSegment, deliverFlush,
+        dropConnection, quad, deliverEndOfStream, deliverNewSegment, deliverFlush,
     };
 }

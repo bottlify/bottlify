@@ -579,8 +579,7 @@ export function createParsers(base, host){
      * @param {number} length @param {number} buffer
      */
     const readInto = (reader, streaming, offset, length, buffer)=>{
-        const args = [offset % 0x1_0000_0000 >>> 0, Math.floor(offset / 0x1_0000_0000) >>> 0,
-            length, buffer];
+        const args = [...base.quad(BigInt(offset)), length, buffer];
         return streaming ? base.callStreaming(reader, READER.SyncRead, args)
             : base.call(reader, READER.SyncRead, args);
     };

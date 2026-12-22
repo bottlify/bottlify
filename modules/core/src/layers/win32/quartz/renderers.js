@@ -23,7 +23,8 @@ import {
     FORMAT_VIDEO_INFO, FORMAT_WAVE_FORMAT_EX, GUID_NULL, MEDIATYPE_AUDIO, MEDIATYPE_VIDEO,
     waitForFilter, wakeFilter,
 } from './filter.js';
-import { describe } from '../common/com-interface.js';
+import { describe, passedOn } from '../common/com-interface.js';
+import { partsOf } from '../../../system/signature.js';
 import { IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS } from './interfaces.js';
 
 const S_OK = 0x00000000;
@@ -250,7 +251,7 @@ export function createRenderers(base, host, passThru){
             get_DevSyncOffset: (_f, [out])=>answerLong(out, 0),
         })] : [],
         ...spec.clock ? [describe(IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS,
-            Object.fromEntries(IREFERENCE_CLOCK_SLOTS.map(([name], index)=>[name,
+            Object.fromEntries(IREFERENCE_CLOCK_SLOTS.map((sig, index)=>[partsOf(sig).name,
                 async(/** @type {any} */ _f, /** @type {number[]} */ args)=>{
                     const state = stateOf(filter);
                     if (state.clock === 0)
@@ -259,7 +260,8 @@ export function createRenderers(base, host, passThru){
                             IID_IREFERENCE_CLOCK);
                     }
                     return state.clock === 0 ? E_UNEXPECTED
-                        : base.call(state.clock, 3 + index, args);
+                        : base.call(state.clock, 3 + index,
+                            passedOn(sig, args, guest.pointerSize));
                 }])))] : [],
     ];
 
