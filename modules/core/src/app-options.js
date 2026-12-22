@@ -221,7 +221,7 @@
  *     every library and DirectX 9.0c; any other name is refused.
  * @property {{ network?: any, trustedRoots?: (Uint8Array | string)[],
  *     handleWords?: boolean,
- *     steam?: import('./layers/win32/steamclient/functions.js').SteamAccount }} [win32]
+ *     steam?: import('./layers/win32/steamclient/client.js').SteamAccount }} [win32]
  *     `network` is the transport under Winsock, in the shape the win32 layer's
  *     `wsock32/transport.js` names: what a relay client hands back, or an
  *     embedder's own. Absent, Winsock runs over the loopback adapter and

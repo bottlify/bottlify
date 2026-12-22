@@ -93,8 +93,8 @@ const BUILDS = {
 };
 /** @typedef {keyof typeof BUILDS} Build */
 
-/** The builds this thread has loaded. @type {Map<Build, { MODULE_BASE64: string,
- *     SOURCE_SHA256: string }>} */
+/** The builds this thread has: loaded, or compiled by a peer, whose text it never needs.
+ * @type {Map<Build, { MODULE_BASE64: string | null, SOURCE_SHA256: string }>} */
 const loaded = new Map();
 
 /**
@@ -111,12 +111,22 @@ const buildOf = ({ bits, space, address })=>(space !== undefined
 
 /**
  * Loads the tier's build for memories of `shape`, or every build for none:
- * `createWasmInterpreter`, which waits for nothing, needs it here.
+ * `createWasmInterpreter`, which waits for nothing, needs it here. One a peer hands over
+ * compiled (`compiled`, taken by `reuse`) is not loaded.
  *
  * @param {TierShape} [shape]
+ * @param {import('../../core/src/layers/cpu/engine.js').WasmInterpreterModule | null} [handed]
  */
-export async function loadInterpreter(shape){
-    const wanted = shape ? [buildOf(shape)] : /** @type {Build[]} */ (Object.keys(BUILDS));
+export async function loadInterpreter(shape, handed = null){
+    const only = shape && buildOf(shape);
+    // Its key is the build's, with an `s` over a shared memory (`createWasmInterpreter`).
+    if (only && handed?.module instanceof WebAssembly.Module
+        && (handed.key === only || handed.key === `${only}s`))
+    {
+        loaded.set(only, { MODULE_BASE64: null, SOURCE_SHA256: handed.source });
+        return;
+    }
+    const wanted = only ? [only] : /** @type {Build[]} */ (Object.keys(BUILDS));
     await Promise.all(wanted.map(async name=>void loaded.set(name, await BUILDS[name]())));
 }
 
@@ -149,7 +159,13 @@ function wasmModule(key, shared, build){
     let module = compiled.get(key);
     if (module === undefined)
     {
-        const text = atob(bytesOf(build).MODULE_BASE64);
+        const { MODULE_BASE64 } = bytesOf(build);
+        if (MODULE_BASE64 === null)
+        {
+            throw new Error(`cork: the interpreter's build '${key}' was handed over compiled`
+                + ' and never taken (reuse)');
+        }
+        const text = atob(MODULE_BASE64);
         const bytes = new Uint8Array(text.length);
         for (let i = 0; i < text.length; i++)
         {
@@ -294,8 +310,8 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         },
         // A peer may share code only. Its instance, imported memory
         // offsets, stack and hot counters remain private to that peer.
-        compiled(){
-            const module = compiled.get(key);
+        compiled(now = false){
+            const module = now ? wasmModule(key, shared, build) : compiled.get(key);
             return module ? { source, key, module } : null;
         },
         reuse(seed){

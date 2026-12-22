@@ -44,7 +44,7 @@ import { KUSER, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
 import { windowsFor, windowsVersion } from './layers/win32/kernel32/versions.js';
 import { graphicsChoice } from './layers/graphics/choice.js';
 
-import { announceSteamClient } from './layers/win32/steamclient/functions.js';
+import { announceSteamClient } from './layers/win32/steamclient/client.js';
 import { synthesiseProcessInit, synthesiseStartRefused } from './layers/loader/internal/init.js';
 import {
     createSharingMemory, openSharedSharing,

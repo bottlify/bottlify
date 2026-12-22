@@ -278,6 +278,7 @@ await build({
     bundle: true,
     format: 'iife',
     target: 'es2022',
+    minify: !readable,
     logLevel: 'info',
 });
 // The licence and the notices live once, at the repository root; a published

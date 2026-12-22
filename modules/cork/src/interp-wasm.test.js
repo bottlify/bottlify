@@ -658,3 +658,26 @@ test('a warm interpreter shares the exact executable build without decoding it a
         peer.entry();
         assert.equal(peer.compiled().module, handed.module);
     });
+
+test('a build a peer hands over compiled is not loaded', async()=>{
+    const m = machine();
+    // Before it ever ran: compiled to be handed over.
+    const seed = structuredClone(/** @type {any} */ (m.tier).compiled(true));
+    const url = new URL('./interp-wasm.js?handed', import.meta.url);
+    const other = await import(url.href);
+    await other.loadInterpreter({ bits: 32 }, seed);
+    const open = ()=>other.createWasmInterpreter({ memory: m.memory, layout: m.layout,
+        statics: WASM_INTERPRETER_STATICS_AT, area: m.area, hotThreshold: 2,
+        trapPort: TRAP_PORT, parkBase: 0x100000 });
+    assert.throws(()=>open().entry(), /handed over compiled and never taken/);
+    const peer = open();
+    assert.ok(peer.reuse(seed));
+    peer.entry();
+    assert.equal(peer.compiled().module, seed.module);
+    // Another width's is no use here: this thread's own is loaded.
+    const third = await import(new URL('./interp-wasm.js?refused', import.meta.url).href);
+    await third.loadInterpreter({ bits: 64 }, seed);
+    assert.throws(()=>third.createWasmInterpreter({ memory: m.memory, layout: m.layout,
+        statics: WASM_INTERPRETER_STATICS_AT, area: m.area, hotThreshold: 2,
+        trapPort: TRAP_PORT, parkBase: 0x100000 }), /build '32' is not loaded/);
+});
