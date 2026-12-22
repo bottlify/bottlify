@@ -9,7 +9,7 @@
   "layers/graphics/seam/d3d11.js": 3,
   "layers/graphics/seam/ddraw.js": 1,
   "layers/graphics/seam/structs-legacy.js": 7,
-  "layers/input/dinput/seam.js": 5,
+  "layers/input/dinput/seam.js": 4,
   "layers/win32/advapi32/cred.js": 1,
   "layers/win32/advapi32/descriptors.js": 1,
   "layers/win32/advapi32/tokens.js": 1,
