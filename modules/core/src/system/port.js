@@ -559,6 +559,10 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
             read(address, 4);
             return port.load32(address);
         },
+        placedWords: (address, count, into)=>{
+            read(address, count * 4);
+            return port.placedWords(address, count, into);
+        },
         // Told as a write whether it swapped or not: the dword is as it is after either way.
         compareExchangeU32: (address, expected, value)=>{
             read(address, 4);

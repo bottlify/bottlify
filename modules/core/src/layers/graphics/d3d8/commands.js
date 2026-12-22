@@ -495,7 +495,10 @@ export function commandSet(slots, table){
      */
     const playRun = (run, device, records, objects, refused, from, to)=>{
         const base = wordBase(records);
-        const all = walkWords(records, run.near);
+        // No further than the run: a ring's is cut into one between each two of its draws.
+        const all = records instanceof GuestSpan
+            ? run.near.lay(records.guest, records.address, Math.min(to, records.length))
+            : recordWords(records);
         run.all = all;
         run.records = records;
         run.objects = objects;

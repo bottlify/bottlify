@@ -21,24 +21,41 @@ setFlagsFromString('--no-maglev-inlining');
 const BASE = 0xc0000000;
 const COUNT = 10_000;
 
-/** A port over random words from `BASE`, which says where they lie or, `apart`, does not. @param {boolean} apart */
+/**
+ * A port over random words from `BASE`, which says where they lie or, `apart`, does not;
+ * `runs` counts the runs of dwords the port read.
+ *
+ * @param {boolean} apart
+ */
 const wordsAt = apart=>{
     const values = Uint32Array.from({ length: COUNT }, (_, k)=>Math.imul(k + 1, 0x9e3779b1) >>> 0);
     const bytes = new Uint8Array(values.buffer);
-    const guest = portOver(bytes, apart ? {} : { placedWords: (address, count, into)=>{
-        into.words = held;
-        into.at = (address - BASE) / 4;
-        return into.at + count <= COUNT;
-    } }, 4, BASE);
     const held = new Int32Array(values.buffer);
-    return { values, guest };
+    const seen = { runs: 0 };
+    /** @type {Partial<import('../../../system/port.js').PortMemory>} */
+    const memory = { readU32sInto: (address, count, into)=>{
+        seen.runs++;
+        for (let k = 0; k < count; k++)
+        {
+            into[k] = held[(address - BASE) / 4 + k];
+        }
+    } };
+    if (!apart)
+    {
+        memory.placedWords = (address, count, into)=>{
+            into.words = held;
+            into.at = (address - BASE) / 4;
+            return into.at + count <= COUNT;
+        };
+    }
+    return { values, seen, guest: portOver(bytes, memory, 4, BASE) };
 };
 
 for (const apart of [false, true])
 {
     test(`a span's words by their index are its memory's, in and out of order and past its end,`
         + ` ${apart ? 'copied by the port' : 'copied where they lie'}`, ()=>{
-        const { values, guest } = wordsAt(apart);
+        const { values, guest, seen } = wordsAt(apart);
         const near = new SpanWords().of(new GuestSpan(guest, BASE + 40, COUNT * 4 - 40 - 6));
         const length = COUNT - 10 - 2;
         let seed = 9;
@@ -62,6 +79,7 @@ for (const apart of [false, true])
         values[10] = 123;
         assert.equal(near.of(new GuestSpan(guest, BASE + 40, 8)).at(0), 123);
         assert.equal(near.at(2), 0);
+        assert.equal(seen.runs > 0, apart, 'by the port alone where they lie apart');
     });
 }
 

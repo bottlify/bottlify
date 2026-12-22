@@ -22,7 +22,7 @@ const PLACE = { words: new Int32Array(0), at: 0 };
 export class SpanWords {
     constructor(){
         this.words = new Uint32Array(WORDS);
-        this.bytes = new Uint8Array(this.words.buffer);
+        this.ints = new Int32Array(this.words.buffer);
         this.guest = /** @type {import('../../../system/port.js').Port | null} */ (null);
         this.address = 0;
         /** The span's whole dwords, and those copied: the first one's index, and how many. */
@@ -82,8 +82,8 @@ export class SpanWords {
     }
 
     /**
-     * Those from `index` on copied here: one by one where they lie together, which makes no
-     * view of them, else as the port copies bytes.
+     * Those from `index` on copied here: where they lie together, by their place, else as the
+     * port reads a run of dwords.
      *
      * @param {number} index @returns {number}  how many, 0 past the span
      */
@@ -101,7 +101,7 @@ export class SpanWords {
         }
         else if (this.count > 0)
         {
-            guest?.snapshot(this.address + index * 4, this.count * 4, this.bytes);
+            guest?.i32s(this.address + index * 4, this.count, this.ints);
         }
         return this.count;
     }
