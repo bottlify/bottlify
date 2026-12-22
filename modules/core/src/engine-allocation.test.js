@@ -37,10 +37,16 @@ test('engine allocation per event loop turn beyond the doorbell itself', async t
 test('engine allocation per publication of the shared guest clock', async t=>{
     const place = placeTsc(run);
     const clock = openTsc(place, run.identity);
-    let us = 0;
-    const publish = ()=>clock.publish(++us);
+    const moved = new Float64Array(2);
+    const publish = ()=>{
+        moved[0]++;
+        moved[1] += 2;
+        clock.publish(moved);
+    };
     const bytes = await heapPerCall(publish);
-    assert.equal(clock.guestUs(), us);
+    const seen = new Float64Array(2);
+    assert.equal(clock.read(seen), true);
+    assert.deepEqual(seen, moved);
     t.diagnostic(String(bytes));
     assert.ok(bytes < 8);
     run.give(place.line.at);

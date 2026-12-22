@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import { roomy } from '../../cache/testing.fixture.js';
 import { CORK_TSC_MHZ } from '../machine.js';
 import { cacheShare, createCorkHost, halveCounts } from './cork-host.js';
+import { CLOCK_CREDIT_CAP_MS } from '../../../system/guest-time.js';
 import { freshThreadFpu } from './context.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testLog } from '../../log/testing.fixture.js';
@@ -1993,12 +1994,43 @@ test('rdtsc counts the guest\'s clock once one is given, at CORK_TSC_MHZ, never 
     assert.ok(first >= 5000n * perMs && first < 5016n * perMs + 1n,
         `the guest's 5 s in ticks, within a credit: ${first}`);
     ms = 5100;
+    h.publishGuestClock();
     const second = read();
     assert.ok(second - first >= 99n * perMs && second - first < 116n * perMs + 1n,
         `a tenth of a second of guest time reads as a tenth of the rate: ${second - first}`);
     const third = read();
     assert.ok(third > second, 'the guest clock standing still, the counter still moves on');
 });
+
+test('rdtsc goes on with the host from the moment the guest\'s clock was moved, to a credit\'s cap',
+    t=>{
+        let at = 1000;
+        t.mock.method(performance, 'now', ()=>at);
+        const h = host();
+        const perMs = CORK_TSC_MHZ * 1000;
+        let ms = 5000;
+        const read = ()=>{
+            load(h, 0x11000, [0x0f, 0x31, 0xf4]);
+            h.writeReg32('eip', 0x11000);
+            h.wake?.();
+            h.runSlice(10);
+            return ((h.readReg32('edx') >>> 0) * 2 ** 32 + (h.readReg32('eax') >>> 0)) / perMs;
+        };
+        h.useGuestClock(()=>ms);
+        // A turn that worked for 40 ms before it asks has had them already: counted from
+        // the first look, they came all at once with the next turn.
+        at += 40;
+        assert.equal(Math.round(read()), 5040);
+        at += 160;
+        assert.equal(Math.round(read()), 5200, 'translating, a turn is as long');
+        at += 150;
+        assert.equal(Math.round(read()), 5000 + CLOCK_CREDIT_CAP_MS, 'as much as will be credited');
+        ms += CLOCK_CREDIT_CAP_MS;
+        h.publishGuestClock();
+        assert.equal(Math.round(read()), 5250, 'and the credit is no step');
+        at += 3;
+        assert.equal(Math.round(read()), 5253);
+    });
 
 test('the RAM lent to the memory layer is the machine\'s own, byte 0 at address 0', ()=>{
     const h = host();

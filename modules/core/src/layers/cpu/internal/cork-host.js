@@ -27,6 +27,7 @@
  * and page arithmetic) is handed in by `module.js`, which loaded it by URL.
  */
 
+import { CLOCK_CREDIT_CAP_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_TRIMMED,
     framesBytes, isUnmapped, mapFrame,
@@ -68,11 +69,6 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
 const REGISTERS64 = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi', 'r8', 'r9', 'r10',
     'r11', 'r12', 'r13', 'r14', 'r15'];
 
-/**
- * How far the counter runs ahead of the guest's clock inside a slice: the
- * clock's own ceiling on one credit, so the two never drift further apart.
- */
-const TSC_DRIFT_MS = 16;
 /** How many rdtscs in a row read the clocks once (`readTsc`). */
 const TSC_LOOK_EVERY = 8;
 
@@ -2288,12 +2284,12 @@ export function createCorkHost(config){
     // the clock QueryPerformanceCounter and GetTickCount read), so a program
     // that calibrates the counter against them measures that rate whatever the
     // host did meanwhile; the page's clock since the host was made until then. The
-    // guest's clock moves between slices, so within one the counter goes on at
-    // the page's rate from its last move, at most a credit's worth, and never
-    // backward.
+    // guest's clock moves between slices, so within one the counter goes on with
+    // the host from the moment of its last move, by as much as the next credit may
+    // be (`CLOCK_CREDIT_CAP_MS`), and never backward: the credit is then no step.
     //
-    // Another executor's guest clock is the one the process publishes in the
-    // shared counter (`tsc`), and the last count is shared too, so a thread
+    // Another executor's guest clock is the one the process publishes, with that
+    // moment, in the shared counter (`tsc`), and the last count is shared too, so a thread
     // reads one counter wherever it runs, as on a machine whose cores' counters
     // are in step: counted from this worker's own page clock, a thread that ran
     // a slice here saw the time go back by however long the process had run
@@ -2305,17 +2301,12 @@ export function createCorkHost(config){
         : openTsc(tsc, runOf('a shared time-stamp counter').identity);
     /** @type {(() => number) | null} milliseconds of guest time */
     let guestClock = null;
-    /** @returns {number | null} milliseconds of guest time, if any is given or published */
-    const guestNow = ()=>{
-        if (guestClock !== null)
-        {
-            return guestClock();
-        }
-        const us = shared?.guestUs() ?? null;
-        return us === null ? null : us / 1000;
-    };
-    let guestMs = 0;
-    let guestMovedAt = 0;
+    /**
+     * The guest's clock as it was last moved, and the host's then, in microseconds: the
+     * host's from an origin every thread of the run has.
+     */
+    const moved = new Float64Array(2);
+    const originMs = virtualClock ? 0 : performance.timeOrigin;
     let lastTsc = 0;
     /** @param {number} ticks @returns {number} the count read: past every count read before */
     const later = ticks=>{
@@ -2343,18 +2334,16 @@ export function createCorkHost(config){
             return later(tscTicks);
         }
         const at = now();
-        let ticks = (at - tscBase) * TICKS_PER_MS;
-        const ms = guestNow();
-        if (ms !== null)
+        if (guestClock !== null || shared?.read(moved) === true)
         {
-            if (ms !== guestMs)
-            {
-                guestMs = ms;
-                guestMovedAt = at;
-            }
-            ticks = (guestMs + Math.min(at - guestMovedAt, TSC_DRIFT_MS)) * TICKS_PER_MS;
+            const since = Math.max(0, originMs + at - moved[1] / 1000);
+            tscTicks = Math.floor((moved[0] / 1000 + Math.min(since, CLOCK_CREDIT_CAP_MS))
+                * TICKS_PER_MS);
         }
-        tscTicks = Math.floor(ticks);
+        else
+        {
+            tscTicks = Math.floor((at - tscBase) * TICKS_PER_MS);
+        }
         return later(tscTicks);
     };
     const ports = createPorts(()=>readTsc() / TICKS_PER_MS);
@@ -4830,12 +4819,18 @@ export function createCorkHost(config){
         guestClock = readMs;
         host.publishGuestClock();
     };
-    /** Writes the guest's clock where the process's other executors read it, if they do. */
+    /**
+     * The guest's clock was moved: what the counter goes on from, here and on the process's
+     * other executors.
+     */
     host.publishGuestClock = ()=>{
-        if (shared !== null && guestClock !== null)
+        if (guestClock === null)
         {
-            shared.publish(Math.round(guestClock() * 1000));
+            return;
         }
+        moved[0] = Math.round(guestClock() * 1000);
+        moved[1] = Math.round((originMs + now()) * 1000);
+        shared?.publish(moved);
     };
     // The record a region left is folded into the flags word first, the same
     // state said whole: a saved context's word is what GetThreadContext answers
