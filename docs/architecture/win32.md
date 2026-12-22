@@ -255,7 +255,7 @@ sequenceDiagram
   flag) while a thread is queued on the event, since only the host wakes a waiter. A mutex nobody
   else wants is taken and given back in the guest the same way, on a word of the mutex's own,
   which the host takes over as soon as anyone waits, the mutex is abandoned or the host otherwise
-  touches it. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
+  touches it. Sleep(0) answers in the guest while no thread of the caller's priority or above waits to run, read from a count the scheduler
   keeps. Others are written once in JavaScript, marked `@guestCode`, and compiled to i386 by the
   build ([`core/scripts/guest-code/`](../../modules/core/scripts/guest-code/)): the compiled bytes sit beside the source as `*.x86.js`. The
   JavaScript stays the host's handler and the reference a test holds the x86 to, and

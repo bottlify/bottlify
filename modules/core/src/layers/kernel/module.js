@@ -1367,10 +1367,16 @@ export function createKernelModule(){
                 },
 
                 /**
+                 * How many ready threads a thread of `priority` gives a Sleep(0)'s turn to.
+                 * @param {number} priority
+                 */
+                readyFrom: priority=>(live() ? state.scheduler.readyFrom(priority) : 0),
+
+                /**
                  * Keeps the word at `address` in guest memory saying how many
-                 * threads are ready to run with no executor running them
-                 * (the scheduler's `readyCount`): the guest's Sleep(0) returns
-                 * at once while it is zero.
+                 * ready threads a Sleep(0) could give its turn to (the
+                 * scheduler's `readyCount`): the guest's returns at once while
+                 * it is zero.
                  *
                  * @param {number} address
                  */

@@ -250,3 +250,46 @@ test('two threads spinning on a zero sleep for a token hand it alike with the gu
         }
     }
 });
+
+const SPINS = 50_000;
+
+/**
+ * A main thread that counts SPINS zero sleeps beside a thread below it, always ready; it exits
+ * with the count.
+ * @param {'Sleep' | 'alertable'} how
+ */
+const lowerBeside = how=>buildExe({
+    imports: { 'KERNEL32.dll': ['CreateThread', 'SetThreadPriority', 'ExitProcess', 'Sleep',
+        'SleepEx'] },
+    codeSize: 0x100,
+    data: { spare: u32(0) },
+    code: ({ iat, code })=>{
+        /** @param {string} name */
+        const call = name=>[0xff, 0x15, ...u32(iat(name))];
+        const zeroSleep = how === 'Sleep' ? [0x6a, 0x00, ...call('Sleep')]
+            : [0x6a, 0x01, 0x6a, 0x00, ...call('SleepEx')];
+        const main = assemble([
+            // CreateThread(NULL, 0, below, NULL, 0, NULL), a priority below this one's
+            0x6a, 0x00, 0x6a, 0x00, 0x6a, 0x00, 0x68, ...u32(code(0x80)),
+            0x6a, 0x00, 0x6a, 0x00, ...call('CreateThread'),
+            0x6a, 0xff, 0x50, ...call('SetThreadPriority'),
+            0x31, 0xf6, //                                            xor esi, esi
+            { label: 'spin' },
+            ...zeroSleep,
+            0x46, 0x81, 0xfe, ...u32(SPINS), //                       inc esi; cmp esi, SPINS
+            { jump: 'jnz', to: 'spin' },
+            0x56, ...call('ExitProcess'),
+        ]);
+        return [...main, ...new Array(0x80 - main.length).fill(0xcc), 0xeb, 0xfe];
+    },
+});
+
+test('a zero sleep beside a lower ready thread gives nothing, with no crossing by the guest\'s'
+    + ' and one a call by the host\'s', { timeout: 300_000 }, async()=>{
+    const host = await run(lowerBeside('alertable'), 1, 'SleepEx');
+    const guest = await run(lowerBeside('Sleep'), 1, 'Sleep');
+    assert.equal(host.code, SPINS);
+    assert.equal(guest.code, SPINS);
+    assert.equal(host.crossings, SPINS);
+    assert.ok(guest.crossings < 10, `${guest.crossings} crossings`);
+});

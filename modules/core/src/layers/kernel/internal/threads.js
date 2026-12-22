@@ -372,8 +372,8 @@ function isOpen(remotes, index){
  * @param {'spread' | 'concentrate' | null} [options.placement]  Where a process with
  *        executors of its own runs its threads: each on its own executor (`spread`, and
  *        none), or all taking turns on this one (`concentrate`), a debugging switch.
- * @param {(count: number) => void} [options.readyChanged]  Told how many threads are
- *        ready to run with no executor running them, as that changes (`readyCount`).
+ * @param {(count: number) => void} [options.readyChanged]  Told how many ready threads a
+ *        Sleep(0) could give its turn to, as that changes (`readyCount`).
  * @param {(address: number) => ({ kind: string, access: string } | undefined)} [options.regionAt]
  *        The guest memory's region holding an address: where a stack pointer past its
  *        thread's stack lies (`pastItsStack`). Without it no overflow is told.
@@ -659,23 +659,38 @@ export function createScheduler(options){
         }
         return into;
     };
-    /** How many are ready, counted: asked at every turn, where a list was garbage. */
-    const readyNumber = ()=>{
+    /**
+     * How many are ready that a thread of `priority` gives a Sleep(0)'s turn to: its equals
+     * and those above it, as on Windows. Counted: a list a turn was garbage.
+     * @param {number} priority
+     */
+    const readyFrom = priority=>{
         let count = 0;
         for (let at = 0; at < threads.length; at++)
         {
-            count += isReady(threads[at]) ? 1 : 0;
+            count += isReady(threads[at]) && threads[at].priority >= priority ? 1 : 0;
         }
         return count;
     };
+    /** The same for the lowest thread running, whose Sleep(0) reads the one word all read. */
+    const readyNumber = ()=>{
+        let lowest = current?.state === ThreadState.RUNNING ? current.priority : Infinity;
+        for (let at = 0; at < placed.length; at++)
+        {
+            lowest = Math.min(lowest, placed[at].thread.priority);
+        }
+        return readyFrom(lowest === Infinity ? -Infinity : lowest);
+    };
 
     /**
-     * How many threads are ready to run with no executor running them, as last
-     * told (`readyChanged`): what Sleep(0) gives its turn to, read by the
-     * guest's Sleep, which returns at once while it is zero and crosses into
-     * the host otherwise. Told at each slice's start, as a turn chooses, and as
-     * a thread is woken, made, suspended or resumed -- a host call's answer
-     * coming back counts at the next turn, at most a slice late.
+     * How many threads are ready that a Sleep(0) could give its turn to
+     * (`readyNumber`), as last told (`readyChanged`): read by the guest's Sleep,
+     * which returns at once while it is zero and crosses into the host
+     * otherwise - with lower threads counted, a spinner above the thread it
+     * waited for made 89 million crossings for nothing in 50 s. Told at each
+     * slice's start, as a turn chooses, and as a thread is woken, made,
+     * suspended or resumed; what else changes it counts at the next turn, or
+     * once a Sleep(0) has crossed for nothing (`readyFrom`).
      */
     let readyTold = -1;
     const publishReady = ()=>{
@@ -2999,8 +3014,17 @@ export function createScheduler(options){
         /** The processor time the process's threads have taken, in milliseconds. */
         cpuMs: ()=>times[CPU_MS],
 
-        /** How many threads are ready to run with no executor running them. */
+        /** How many ready threads a Sleep(0) could give its turn to. */
         readyCount: readyNumber,
+        /**
+         * How many of them a thread of `priority` would give its turn to. Asked by a Sleep(0)
+         * that crossed: a priority set since the word was told leaves it right for the next.
+         * @param {number} priority
+         */
+        readyFrom(priority){
+            publishReady();
+            return readyFrom(priority);
+        },
 
         pumpMemory,
         /**

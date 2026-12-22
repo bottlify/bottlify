@@ -4058,23 +4058,14 @@ export function createWin32Module(){
                         readyWord: (/** @type {number} */ address)=>kernel.mirrorReady(address),
                         yieldTurn: ()=>{
                             const self = kernel.currentThread();
-                            if (!self)
+                            if (!self || kernel.readyFrom(self.priority) === 0)
                             {
                                 return false;
                             }
-                            const mine = self.priority ?? 0;
-                            for (const thread of kernel.threads('walk'))
-                            {
-                                if (thread !== self && thread.state === 'ready'
-                                    && !thread.awaitingHost && (thread.priority ?? 0) >= mine)
-                                {
-                                    kernel.block(self, 'Sleep', {
-                                        deadline: kernel.clock.virtualTime() + SLEEP_ZERO_ASIDE_MS,
-                                        result: 0 });
-                                    return true;
-                                }
-                            }
-                            return false;
+                            kernel.block(self, 'Sleep', {
+                                deadline: kernel.clock.virtualTime() + SLEEP_ZERO_ASIDE_MS,
+                                result: 0 });
+                            return true;
                         },
                         // Where the running thread keeps its TLS slots: TlsSlots in
                         // its own block, where the guest reaches them through FS.

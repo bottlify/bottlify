@@ -195,8 +195,8 @@ const ERROR_NOACCESS = 998;
  *           run at its priority or above, for Sleep(0); false, and nothing done, when
  *           there is none.
  * @property {(address: number) => void} [readyWord]  Has the kernel keep the word at
- *           `address` saying how many threads are ready to run with no executor
- *           running them, which Sleep's guest code reads (`sleepCode`).
+ *           `address` saying how many ready threads a Sleep(0) could give its turn
+ *           to, which Sleep's guest code reads (`sleepCode`).
  * @property {() => number} [tlsBlock]  The running thread's array of TLS slots,
  *           as the compiler reaches it through FS; zero when there is none.
  *           Records that the guest asked to wait. Actually waiting is the scheduler's.

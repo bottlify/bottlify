@@ -911,6 +911,52 @@ test('a starved thread keeps its boost for boostMs of the processor, or until it
     assert.equal(two.turns(7), 'one one one two two two busy');
 });
 
+test('the word the guest\'s Sleep(0) reads is zero just where the host would give no turn', ()=>{
+    // Seeded machines of six threads in every state: the word against the rule, by a walk.
+    let seed = 0x5eed;
+    /** @param {number} below */
+    const random = below=>{
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        return (seed >>> 16) % below;
+    };
+    const cpu = fakeCpu();
+    let word = -1;
+    const seen = [0, 0];
+    for (let round = 0; round < 400; round++)
+    {
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+            readyChanged: (/** @type {number} */ count)=>{
+                word = count;
+            } });
+        const threads = Array.from({ length: 6 }, (_, name)=>{
+            const thread = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000,
+                name: String(name) });
+            thread.priority = [-15, -1, 0, 0, 1, 15][random(6)];
+            return thread;
+        });
+        for (const thread of threads.slice(1))
+        {
+            [()=>{}, ()=>sched.block(thread, 'an event'), ()=>sched.suspend(thread), ()=>{
+                thread.awaitingHost = true;
+            }][random(4)]();
+        }
+        cpu.runSlice = max=>{
+            const self = /** @type {any} */ (sched.current());
+            const gives = threads.some(other=>other !== self && other.state === ThreadState.READY
+                && !(other.suspendCount > 0) && !other.awaitingHost
+                && other.priority >= self.priority);
+            assert.equal(word !== 0, gives, `round ${round}`);
+            seen[gives ? 1 : 0]++;
+            return max;
+        };
+        for (let turn = 0; turn < 3; turn++)
+        {
+            sched.runOnce();
+        }
+    }
+    assert.ok(seen[0] > 100 && seen[1] > 100, `both answers met: ${seen}`);
+});
+
 test('the report says what priority each thread runs at and how often it was boosted', ()=>{
     let clock = 0;
     const cpu = fakeCpu();
