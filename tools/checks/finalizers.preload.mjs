@@ -11,6 +11,11 @@
  *
  *     FINALIZERS_SAID=said.txt node --import ./tools/checks/finalizers.preload.mjs --test <files>
  *
+ * What protects a registry, each tried: the target and the registry gone in one
+ * collection is harmless, and so is a turn between them, unregistering while the target
+ * lives, or holding the registry one turn past its end. Unregistering after the target died
+ * does not help, and neither does anything after the registry itself went.
+ *
  * Each file appends a line as it starts and one as it ends: `runs` or `none`. A file with
  * only the first was not measured (it exited by itself).
  */

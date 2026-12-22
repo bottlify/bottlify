@@ -238,6 +238,40 @@ test('a flushed view reaches its file at once, from the address flushed on, and 
     assert.equal(errors.at(-1), 87);
 });
 
+// Wine's virtual.c (test_NtMapViewOfSection, test_MapViewOfFile): an offset on no allocation
+// granule is STATUS_MAPPED_ALIGNMENT, a view past the section's end STATUS_INVALID_VIEW_SIZE,
+// which kernel32 says as ERROR_ACCESS_DENIED.
+test('a view starts on a granule of its file and ends within it', ()=>{
+    const { fns, bytes, errors, file, fileHandle } = setup();
+    file.data = new Uint8Array(0x20010);
+    const mapping = fns.CreateFileMappingA.handler([fileHandle, 0, PAGE_READWRITE, 0, 0, 0]);
+    const map = (/** @type {number[]} */ ...at)=>{
+        errors.length = 0;
+        const view = fns.MapViewOfFile.handler([mapping, FILE_MAP_READ, ...at]);
+        return view === 0 ? errors.at(-1) : 'mapped';
+    };
+    assert.equal(map(0, 0x10000, 0x10010), 'mapped', 'to the last byte');
+    assert.equal(map(0, 0x20000, 0), 'mapped', 'the rest of it');
+    assert.equal(map(0, 0x1000, 0x1000), 1132, 'ERROR_MAPPED_ALIGNMENT');
+    assert.equal(map(0, 0x10000, 0x10011), 5, 'a byte past: ERROR_ACCESS_DENIED');
+    assert.equal(map(0, 0x30000, 0), 5, 'nothing there');
+    assert.equal(map(1, 0, 0x1000), 5, 'past 4 GiB, and the file is not');
+    // The native call says the same in its own words, and maps nothing.
+    const { NtMapViewOfSection } = fns.CreateFileMappingW.natives;
+    const native = (/** @type {number} */ offset, /** @type {number} */ size)=>{
+        const at = new DataView(bytes.buffer);
+        at.setUint32(0x100, 0, true);
+        at.setUint32(0x108, offset, true);
+        at.setUint32(0x10c, 0, true);
+        at.setUint32(0x110, size, true);
+        return Number(NtMapViewOfSection.handler([mapping, 0xffffffff, 0x100, 0, 0, 0x108,
+            0x110, 2, 0, PAGE_READONLY])) >>> 0;
+    };
+    assert.equal(native(0x1000, 0x1000), 0xc0000220, 'STATUS_MAPPED_ALIGNMENT');
+    assert.equal(native(0x10000, 0x10011), 0xc000001f, 'STATUS_INVALID_VIEW_SIZE');
+    assert.equal(native(0x10000, 0x10010), 0);
+});
+
 test('MapViewOfFileEx puts a view where it is asked, on a granule, unless that is taken', ()=>{
     // A heap library's shared pool and a debugging library's image maps ask
     // for an address; a null one is anywhere, as MapViewOfFile.

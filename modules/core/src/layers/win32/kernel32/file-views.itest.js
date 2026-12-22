@@ -361,6 +361,29 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
             assert.match(touched.losses.join(), /block 0 not read again for a page mapped from it/);
         });
 
+    test(`a view past the first 4 GiB of a file is that part of it, and written there (${
+        bits}-bit)`, { timeout: 60000 }, async t=>{
+        // Sparse: its end alone is written, 64 KiB past 4 GiB.
+        /** @type {Step[]} */
+        const steps = [{ call: 'MulDiv', with: [1, 1, 1], into: 'one' },
+            { call: 'CreateFileA', into: 'f',
+                with: [{ text: 'C:\\big.bin' }, READ | WRITE, 0, 0, 2, 0, 0] },
+            { call: 'SetFilePointer', with: [{ of: 'f' }, 0x10000, { to: 'v:one' }, 0] },
+            { call: 'WriteFile', with: [{ of: 'f' }, { text: 'far away' }, 8, { to: 'done' }, 0] },
+            section('s', 'f', PAGE_READWRITE),
+            { call: 'MapViewOfFile', into: 'v', with: [{ of: 's' }, MAP_WRITE, 1, 0x10000, 0] },
+            peek('v', 0), peek('v', 4), poke('v', 4, 0x21212121),
+            { call: 'UnmapViewOfFile', with: [{ of: 'v' }] },
+            { call: 'MapViewOfFile', into: 'w', with: [{ of: 's' }, MAP_READ, 1, 0, 0] },
+            peek('w', 0x10004), peek('w', 0)];
+        const app = await createApp({ ...machine(bits), executable: programOf(bits, steps) });
+        t.after(()=>app.dispose());
+        assert.equal(await app.run({ timeoutMs: 40000 }), 0);
+        const word = (/** @type {string} */ text)=>Buffer.from(text).readUInt32LE(0);
+        assert.deepEqual(wordsOf(await app.files.read(JOURNAL)),
+            [word('far '), word('away'), 0x21212121, 0]);
+    });
+
     // Windows' EXCEPTION_IN_PAGE_ERROR for a page whose bytes cannot be read: the kind of
     // access, the address, the status.
     for (const [how, options, whats] of /** @type {[string, Record<string, any>, string[]][]} */ ([
