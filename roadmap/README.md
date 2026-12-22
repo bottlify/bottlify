@@ -5,6 +5,7 @@
 - [One set of frames for a file](file-frames.md) - plan: every view of a file, in any process, over the same pages.
 - **[`cork-plan.md`](cork-plan.md):** cork's speed taken back, then direct calls, function regions and tiers (a plan).
 - **[`x64.md`](x64.md):** 64-bit programs.
+- **[`d3dx9-effect.md`](d3dx9-effect.md):** how a D3DX effect holds its values at both widths (a plan).
 - **[`direct3d.md`](direct3d.md):** Direct3D 11 and 12.
 - **[`opengl.md`](opengl.md):** OpenGL 2.0 to 4.6.
 - **[`dotnet-layer.md`](dotnet-layer.md):** the .NET Framework as one shared layer per browser (a plan).
