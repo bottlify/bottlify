@@ -35,6 +35,7 @@ import { CLSID_IMAGELIST, createImageListObjects } from './imagelist-com.js';
 import { STANDARD_STRIPS } from './strips.js';
 import { wholeAddress } from '../common/pointers.js';
 import { BITMAP_LAYOUT } from '../gdi32/structs.js';
+import { ICONINFO } from '../user32/structs.js';
 import { IMAGEINFO, IMAGELISTDRAWPARAMS, fieldsIn } from './structs.js';
 import { signed } from '../../../system/signature.js';
 
@@ -218,7 +219,7 @@ export const FILE_HEADER = 14;
 export function createImageLists(host){
     const { guest } = host;
     const { get, put, putInts, putPoint, putRect } = fieldsIn(guest);
-    const [BITMAP, DRAWN, INFO] = [BITMAP_LAYOUT, IMAGELISTDRAWPARAMS, IMAGEINFO]
+    const [BITMAP, DRAWN, INFO, ICON] = [BITMAP_LAYOUT, IMAGELISTDRAWPARAMS, IMAGEINFO, ICONINFO]
         .map(layout=>layout.at(guest.pointerSize));
     /**
      * @typedef {Object} ImageList
@@ -592,6 +593,65 @@ export function createImageLists(host){
         // white in a new DC: DSna clears the image under it.
         withDCs([list.image, list.mask], (target, source)=>gdi('BitBlt', target, x, 0, list.cx,
             list.cy, source, x, 0, DSNA));
+    };
+
+    /**
+     * An icon's bitmaps for as long as `use` needs them, both 0 with no user32 to ask; -1 for a
+     * handle that is no icon.
+     *
+     * @param {number} icon @param {(bitmaps: { color: number, mask: number }) => number} use
+     */
+    const withIcon = (icon, use)=>{
+        const ask = host.user32?.('GetIconInfo');
+        const info = ask ? host.allocate?.(ICON.SIZE) ?? 0 : 0;
+        if (!ask || info === 0)
+        {
+            host.divergence?.('ImageList_ReplaceIcon', 'the pixels of the icon are not drawn');
+            return use({ color: 0, mask: 0 });
+        }
+        try
+        {
+            if (ask.handler([icon, info]) === 0)
+            {
+                return -1;
+            }
+            const bitmaps = { color: get(info, ICON, 'hbmColor'),
+                mask: get(info, ICON, 'hbmMask') };
+            const answer = use(bitmaps);
+            Object.values(bitmaps).filter(bitmap=>bitmap !== 0)
+                .forEach(bitmap=>gdi('DeleteObject', bitmap));
+            return answer;
+        }
+        finally
+        {
+            host.release?.(info);
+        }
+    };
+
+    /**
+     * An icon put in a place of the list, at the list's size. One without colours keeps them
+     * in its mask bitmap's lower half.
+     *
+     * @param {ImageList} list @param {number} index @param {number} color @param {number} mask
+     */
+    const placeIcon = (list, index, color, mask)=>{
+        const size = host.bitmapSize?.(mask);
+        if (!size)
+        {
+            return;
+        }
+        const height = color === 0 ? size.height >> 1 : size.height;
+        /** @param {number} source @param {number} top @param {number} depth */
+        const sized = (source, top, depth)=>{
+            const copy = gdi('CreateBitmap', list.cx, list.cy, 1, depth, 0);
+            withDCs([copy, source], (to, from)=>gdi('StretchBlt', to, 0, 0, list.cx, list.cy,
+                from, 0, top, size.width, height, SRCCOPY));
+            return copy;
+        };
+        const copies = [color === 0 ? sized(mask, height, 1) : sized(color, 0, 32),
+            sized(mask, 0, 1)];
+        place(list, index, copies[0], 0, copies[1]);
+        copies.forEach(copy=>gdi('DeleteObject', copy));
     };
 
     /**
@@ -1083,9 +1143,7 @@ export function createImageLists(host){
 
         /**
          * An icon into place i, or appended when i is -1; the index it went to,
-         * or -1. The place is made and counted as Windows makes it, but its
-         * pixels stay blank: an icon is drawn by user32, which this list
-         * cannot reach, and a list that refused would stop the program.
+         * or -1.
          */
         ImageList_ReplaceIcon: {
             sig: 'int ImageList_ReplaceIcon(HIMAGELIST himl, int i, HICON hicon)',
@@ -1097,17 +1155,15 @@ export function createImageLists(host){
                 {
                     return -1;
                 }
-                host.divergence?.('ImageList_ReplaceIcon', 'the pixels of the icon are not drawn');
-                if (at !== -1)
-                {
-                    return at;
-                }
-                if (!makeRoom(list, 1))
-                {
-                    return -1;
-                }
-                list.count++;
-                return list.count - 1;
+                return withIcon(icon, ({ color, mask })=>{
+                    if (at === -1 && !makeRoom(list, 1))
+                    {
+                        return -1;
+                    }
+                    const placed = at === -1 ? list.count++ : at;
+                    placeIcon(list, placed, color, mask);
+                    return placed;
+                });
             },
         },
 

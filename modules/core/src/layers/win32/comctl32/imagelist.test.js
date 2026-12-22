@@ -518,6 +518,50 @@ test('an overlay image is drawn over the image a style names it for', ()=>{
     assert.equal(argBytesOf(m.fns.ImageList_SetOverlayImage), 12);
 });
 
+test('ImageList_ReplaceIcon draws an icon\'s colours through its mask, a monochrome one\'s halves, '
+    + 'and one of another size to the list\'s', ()=>{
+    /** @type {any} */
+    const m = machine({ user32: name=>(name === 'GetIconInfo' ? { handler: ([icon, info])=>{
+        const picture = icons.get(icon);
+        if (!picture)
+        {
+            return 0;
+        }
+        // ICONINFO at 32 bits: fIcon, the hot spot, hbmMask at 12, hbmColor at 16.
+        m.view.setUint32(info + 12, picture.mask(), true);
+        m.view.setUint32(info + 16, picture.color(), true);
+        return 1;
+    } } : undefined) });
+    /** @param {number} width @param {number[]} rows  one byte each, the rest of its word clear */
+    const mask = (width, rows)=>{
+        m.bytes.set(rows.flatMap(row=>[row, 0]), BITS);
+        return m.gdi32.CreateBitmap.handler([width, rows.length, 1, 1, BITS]);
+    };
+    const icons = new Map([
+        [0x10, { color: ()=>m.section(2, 1, [0x112233, 0]).bitmap, mask: ()=>mask(2, [0x40]) }],
+        // The AND rows, then the XOR rows: black, white.
+        [0x20, { color: ()=>0, mask: ()=>mask(2, [0x00, 0x40]) }],
+        [0x30, { color: ()=>m.section(4, 2, [1, 1, 0, 0, 1, 1, 0, 0].map(on=>on * 0x445566)).bitmap,
+            mask: ()=>mask(4, [0x30, 0x30]) }],
+    ]);
+    const list = m.fns.ImageList_Create.handler([2, 1, ILC_COLOR32 | ILC_MASK, 1, 1]);
+    const screen = m.target(2);
+    /** @param {number} index */
+    const drawn = index=>{
+        screen.fill(0x777777);
+        m.fns.ImageList_Draw.handler([list, index, screen.dc, 0, 0, ILD_TRANSPARENT]);
+        return screen.pixels().map((/** @type {number} */ pixel)=>pixel & 0xffffff);
+    };
+    assert.equal(m.fns.ImageList_ReplaceIcon.handler([list, -1, 0x10]), 0);
+    assert.deepEqual(drawn(0), [0x112233, 0x777777], 'colour, transparent');
+    assert.equal(m.fns.ImageList_ReplaceIcon.handler([list, -1, 0x20]), 1);
+    assert.deepEqual(drawn(1), [0x000000, 0xffffff], 'monochrome');
+    assert.equal(m.fns.ImageList_ReplaceIcon.handler([list, 0, 0x30]), 0, 'in place');
+    assert.deepEqual(drawn(0), [0x445566, 0x777777], 'four by two into two by one');
+    assert.equal(m.fns.ImageList_ReplaceIcon.handler([list, -1, 0x99]), -1, 'no icon');
+    assert.equal(m.fns.ImageList_GetImageCount.handler([list]), 2);
+});
+
 test('ImageList_Duplicate is a list of its own with the same images', ()=>{
     const m = machine();
     const list = maskedList(m, [[[0x111111, 0x222222], [false, true]],
