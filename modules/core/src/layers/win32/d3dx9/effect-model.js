@@ -170,8 +170,7 @@ export const isShader = type=>type === PT.PIXELSHADER || type === PT.VERTEXSHADE
  * @property {[string, string][]} [defines]
  * @property {(name: string, system: boolean) => Promise<string | null> | string | null} [include]
  * @property {number} [flags]   D3DXSHADER_* flags, for the compile of each shader.
- * @property {boolean} [compile]   False to leave the shaders uncompiled, as the effect
- *     compiler does until it is asked for one.
+ * @property {boolean} [compile]   False leaves the shaders until the compiler is asked for one.
  * @property {(record: { profile: string, entry: string, messages: string,
  *     tokens: Uint32Array | null }) => void} [compiled]   Told of each shader compiled.
  */

@@ -894,7 +894,6 @@
   "src/layers/win32/d3dx9/effect.js": {
    "block copied (.slice)": 1,
    "block into a JS array ([...])": 1,
-   "block into block (.set)": 2,
    "guest -> host (readMemory)": 1,
    "guest -> host, string": 2,
    "guest read use": 1,

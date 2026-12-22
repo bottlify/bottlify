@@ -1,6 +1,6 @@
 # How a D3DX effect holds its values
 
-Status: plan, steps 1 to 4 done. 2026-12-22. The state it describes is `cloud/com-wide`'s (b9ba70644);
+Status: done, five steps. 2026-12-22. The state it describes is `cloud/com-wide`'s (b9ba70644);
 nothing here was measured, and what is not known is said at the end.
 
 ID3DXEffect in a 64-bit process, by the rule for the whole shell: values in the guest's memory, laid
@@ -13,9 +13,9 @@ store): a dword saying when it was last written, then the data. The setters in t
 (`effect-setters.js`) write it, the pass's commit (`effect-commit.js`) and the host read it there. A
 value recorded into a parameter block is a heap block too.
 
-Two things the shell keeps outside the guest's memory: an effect's lights and material (104 bytes a
-light and 68, JavaScript arrays, `effect.lights`, `effect.material`), and the address of each string
-a store owns (`store.strings`, a map beside the slot that already holds it).
+Two things the shell kept outside the guest's memory: an effect's lights and material (104 bytes a
+light and 68, JavaScript arrays), and the address of each string a store owns (a map beside the slot
+that already held it).
 
 What is 32-bit is every pointer:
 
@@ -78,7 +78,24 @@ out of the build byte for byte as they are**.
    the host and by the guest over the 64-bit layout, what the device and a state manager past 4 GiB
    are given compared call by call (the same file). A texture or a shader is an entry of its own
    kind there, its pointer whole.
-5. Lights, material and strings out of JavaScript.
+5. Done: lights, material and strings out of JavaScript. A light or the material a pass builds is a
+   block of the effect's, given to the setter where it is; a string belongs to the slot that holds
+   it. A parameter block and a structure set whole have copies of the text: before, a string set
+   again after a block recorded it left the block with the address of freed memory.
+
+## What a frame makes
+
+Objects the effect's own code (`effect.js` and the built-ins it calls) makes on the thread that runs
+the program, a BeginPass and EndPass, 32 bits, by V8's allocation sampling at one byte after 20 000
+passes of warming, node 24, three runs of 200 passes each, the machine under other tests' load:
+
+| Pass | Before step 5 | After |
+| --- | --- | --- |
+| the host's: two lights and a material | 163, 175, 175 objects; 14.8, 15.0, 15.0 KB | 117, 123, 123; 10.6, 10.7, 10.7 KB |
+| the host's: two render states | 133, 115, 108; 11.9, 9.9, 9.7 KB | 137, 121, 112; 12.0, 10.0, 9.7 KB |
+
+A pass the guest runs itself makes none, before or after, and nothing here is made on another thread.
+At 64 bits every pass was the host's before step 4.
 
 ## Not known
 

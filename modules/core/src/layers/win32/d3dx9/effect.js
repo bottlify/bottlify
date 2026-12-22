@@ -100,10 +100,10 @@ const FX = Object.freeze({ DONOTSAVESTATE: 1, DONOTSAVESHADERSTATE: 2,
     DONOTSAVESAMPLERSTATE: 4, NOT_CLONEABLE: 1 << 11, LARGEADDRESSAWARE: 1 << 17 });
 
 /**
- * What an effect keeps in guest memory for its methods there is records of slots, each as wide as
- * the process's pointers, a pointer or a number in it: the slots of each by name, in order. Where
- * they are at a width is `recordsAt`'s; the guest code has their numbers.
- *
+ * Each record an effect keeps in guest memory is slots as wide as the process's pointers, named
+ * here in order: `recordsAt` places them at a width, and the guest code has their numbers.
+ */
+/**
  * A parameter's handle is a record in guest memory, which the setters that
  * run in the guest (`effect-setters.js`) read: its type, class, rows,
  * columns, elements and bytes, where its data is, and where its store's
@@ -116,10 +116,9 @@ const HANDLE_SLOTS = ['TYPE', 'CLASS', 'ROWS', 'COLUMNS', 'ELEMENTS', 'BYTES', '
 const RETIRED = 0xffffffff;
 /**
  * What an arena holds, 8 192 records or 4 096 at 64 bits, or more for an effect that needs
- * more: each effect's
- * records are in one arena, whose bounds its block names. One arena for every effect, of
- * 8 192, ran out under the Battlefield 2 demo's 1 394 effects, and every parameter after
- * it was set on the host.
+ * more: each effect's records are in one arena, whose bounds its block names. One for every
+ * effect ran out under the Battlefield 2 demo's 1 394, and every parameter after it was set
+ * on the host.
  */
 const ARENA_BYTES = 256 << 10;
 /**
@@ -167,14 +166,13 @@ const COMMIT_SLOTS = ['DEVICE', 'APPLIED', 'ENTRIES', 'SCRATCH', 'TRIGGERS', 'ST
 const CELL_SLOTS = ['VALUE', 'DATE', 'PROGRAM'];
 /**
  * A state expression as the guest's Evaluate runs it (`effect-commit.js`): how
- * many inputs and instructions, where its registers are (doubles: the
- * literals, then the input, temporary and output tables), how many, the first
- * the literals do not fill, the result's register and how it becomes the
- * state's word (`RESULT`); then each input -- the parameter's data, its type
- * (0 float, 1 int, 2 bool), how many words, its first register, and how far
- * apart its words land: 1 a register's components, 4 a register each -- and each
- * instruction: opcode, inputs, components, whether the first input is one
- * component, the three inputs' registers and the output's.
+ * many inputs and instructions, where its registers are (doubles: literals,
+ * then inputs, temporaries and outputs), how many, the first not a literal,
+ * the result's register and how it becomes the state's word (`RESULT`). Then
+ * each input: the parameter's data, its type (0 float, 1 int, 2 bool), words,
+ * first register, and 1 or 4 registers from one word to the next. Then each
+ * instruction: opcode, inputs, components, whether the first is a scalar, and
+ * the registers of the three inputs and the output.
  */
 const EXPRESSION_SLOTS = ['INPUTS', 'INSTRUCTIONS', 'REGISTERS', 'SLOTS', 'FIRST', 'RESULT',
     'MODE'];
@@ -351,7 +349,13 @@ const COLOR_SCALE = 255;
  *
  * @typedef {Object} Store
  * @property {number} at   The version word; the data follows it.
- * @property {Map<number, number>} strings   Heap copies of strings, by the offset that holds them.
+ */
+
+/**
+ * A D3DLIGHT9 or the D3DMATERIAL9 a pass's states build a part at a time, in the heap where the
+ * device's setter reads it.
+ *
+ * @typedef {{ index: number, at: number, changed: boolean }} Built
  */
 
 /**
@@ -440,10 +444,8 @@ const COLOR_SCALE = 255;
  * @property {Pass | null} active   The pass begun, where the effect has no block (`activeOf`).
  * @property {Pass[]} passById   Every pass of every technique, by its `id` less one.
  * @property {number} manager
- * @property {Uint8Array[]} lights
- * @property {number} lightsUpdated
- * @property {Uint8Array} material
- * @property {boolean} materialUpdated
+ * @property {Built[]} lights   Each light the states of its passes set a part of, by index.
+ * @property {Built | null} material   The material, where one does.
  * @property {{ param: Param, at: number }[] | null} recording  each value as it was set, in
  *     a block of the heap of the value's size
  * @property {Map<number, { param: Param, at: number }[]>} blocks
@@ -671,14 +673,83 @@ export function createEffects(host, helpers, options = {}){
         }
         guest.fill(at, 0, size);
         guest.set32(at, tick());
-        return { at, strings: new Map() };
+        return { at };
     };
 
-    /** Lets go of a store: its strings and its block. @param {Store} store */
-    const freeStore = store=>{
-        store.strings.forEach(at=>heap().free(at));
-        store.strings.clear();
+    /**
+     * Where the strings of a parameter's data are in it, each slot the owner of its text.
+     *
+     * @type {WeakMap<ParamModel, number[]>}
+     */
+    const stringsIn = new WeakMap();
+    /** @param {ParamModel} model */
+    const stringsOf = model=>{
+        let found = stringsIn.get(model);
+        if (!found)
+        {
+            found = [];
+            let at = 0;
+            for (const slot of model.init)
+            {
+                if ('string' in slot)
+                {
+                    found.push(at);
+                }
+                at += 'word' in slot ? 4 : guest.pointerSize;
+            }
+            stringsIn.set(model, found);
+        }
+        return found;
+    };
+
+    /** Lets go of data and the strings it owns. @param {ParamModel} model @param {number} data */
+    const freeStrings = (model, data)=>{
+        for (const at of stringsOf(model))
+        {
+            const text = guest.ptr(data + at);
+            if (text !== 0)
+            {
+                heap().free(text);
+            }
+        }
+    };
+
+    /**
+     * Lets go of a store: its strings and its block.
+     *
+     * @param {Store} store @param {ParamModel} model
+     */
+    const freeStore = (store, model)=>{
+        freeStrings(model, store.at + STORE_HEAD);
         heap().free(store.at);
+    };
+
+    /**
+     * A parameter's data copied from memory laid out as it is, each string's text into a copy the
+     * data copied to owns; what it owned before is let go of once the copy is made, since the two
+     * may be one.
+     *
+     * @param {ParamModel} model @param {number} data @param {number} from
+     */
+    const copyData = (model, data, from)=>{
+        const owned = stringsOf(model);
+        const before = owned.map(at=>guest.ptr(data + at));
+        const texts = owned.map(at=>newText(guest.ptr(from + at)));
+        guest.copy(data, from, model.bytes);
+        owned.forEach((at, i)=>guest.setPtr(data + at, texts[i]));
+        before.filter(Boolean).forEach(at=>heap().free(at));
+    };
+
+    /** A copy of a string in the heap, of none an empty one; 0 for no room. @param {number} from */
+    const newText = from=>textBlock(from === 0 ? '' : cString(from));
+    /** @param {string} text */
+    const textBlock = text=>{
+        const at = heap().allocate(text.length + 1);
+        if (at !== 0)
+        {
+            guest.setBytes(at, encode(text));
+        }
+        return at;
     };
 
     /** When a store was last written. @param {Store} store */
@@ -725,7 +796,7 @@ export function createEffects(host, helpers, options = {}){
             }
             if ('string' in slot)
             {
-                storeString(param.store, at, slot.string);
+                guest.setPtr(param.store.at + STORE_HEAD + at, textBlock(slot.string));
             }
             else if ('shader' in slot)
             {
@@ -733,22 +804,6 @@ export function createEffects(host, helpers, options = {}){
                 guest.setPtr(param.store.at + STORE_HEAD + at, shader?.pointer ?? 0);
             }
             at += guest.pointerSize;
-        }
-    };
-
-    /** @param {Store} store @param {number} at @param {string} text */
-    const storeString = (store, at, text)=>{
-        const old = store.strings.get(at);
-        const copy = heap().allocate(text.length + 1);
-        if (copy !== 0)
-        {
-            guest.setBytes(copy, encode(text));
-        }
-        store.strings.set(at, copy);
-        guest.setPtr(store.at + STORE_HEAD + at, copy);
-        if (old)
-        {
-            heap().free(old);
         }
     };
 
@@ -776,10 +831,11 @@ export function createEffects(host, helpers, options = {}){
         touched(p);
     };
 
-    /** A parameter block's values go back to the heap. @param {{ at: number }[]} block */
+    /** A parameter block's values go back to the heap. @param {{ param: Param, at: number }[]} block */
     const forgetBlock = block=>{
-        for (const { at } of block)
+        for (const { param, at } of block)
         {
+            freeStrings(param.model, at);
             heap().free(at);
         }
     };
@@ -795,6 +851,11 @@ export function createEffects(host, helpers, options = {}){
             const at = keepBlock(guest, heap(), dataAt(p), p.model.bytes);
             if (at !== 0)
             {
+                // Strings of its own: the parameter's are let go of when it is set again.
+                for (const slot of stringsOf(p.model))
+                {
+                    guest.setPtr(at + slot, newText(guest.ptr(at + slot)));
+                }
                 recording.push({ param: p, at });
             }
         }
@@ -1105,20 +1166,13 @@ export function createEffects(host, helpers, options = {}){
                     {
                         return D3DERR_INVALIDCALL;
                     }
-                    const given = isObject(p)
-                        ? pointersAt(data, p.model.bytes / guest.pointerSize) : [];
-                    if (p.model.type === PT.STRING)
+                    if (isObject(p) && p.model.type !== PT.STRING)
                     {
-                        given.forEach((at, i)=>storeString(p.store,
-                            p.offset + i * guest.pointerSize, at ? cString(at) : ''));
-                        touched(p);
-                        return D3D_OK;
+                        return setTextures(p,
+                            pointersAt(data, p.model.bytes / guest.pointerSize));
                     }
-                    if (isObject(p))
-                    {
-                        return setTextures(p, given);
-                    }
-                    setValueWords(p, words(data, p.model.bytes >>> 2));
+                    copyData(p.model, dataAt(p), data);
+                    touched(p);
                     return D3D_OK;
                 } },
             { sig: 'HRESULT GetValue(D3DXHANDLE, LPVOID pData, UINT Bytes)',
@@ -1323,7 +1377,12 @@ export function createEffects(host, helpers, options = {}){
                     {
                         return D3DERR_INVALIDCALL;
                     }
-                    storeString(p.store, p.offset, cString(at));
+                    const before = guest.ptr(dataAt(p));
+                    guest.setPtr(dataAt(p), newText(at));
+                    if (before !== 0)
+                    {
+                        heap().free(before);
+                    }
                     touched(p);
                     return D3D_OK;
                 } },
@@ -2214,19 +2273,21 @@ export function createEffects(host, helpers, options = {}){
             case 'lightenable':
                 return yield* set(effect, thread, 'LightEnable', [index, first ? 1 : 0]);
             case 'light': {
-                const light = effect.lights[index] ?? (effect.lights[index] = new Uint8Array(104));
+                const light = /** @type {Built} */ (effect.lights.find(one=>one.index === index));
                 // Position and direction are three floats; the colours four.
                 const count = state.value !== 'vector' ? 1
                     : state.op === 52 || state.op === 64 ? 3 : 4;
-                light.set(u32Bytes(padded(value.words, count)), state.op);
-                effect.lightsUpdated |= 1 << index;
+                guest.set32s(light.at + state.op, padded(value.words, count));
+                light.changed = true;
                 return D3D_OK;
             }
-            case 'material':
-                effect.material.set(u32Bytes(padded(value.words, state.value === 'vector' ? 4 : 1)),
-                    state.op);
-                effect.materialUpdated = true;
+            case 'material': {
+                const material = /** @type {Built} */ (effect.material);
+                guest.set32s(material.at + state.op,
+                    padded(value.words, state.value === 'vector' ? 4 : 1));
+                material.changed = true;
                 return D3D_OK;
+            }
             case 'fvf':
                 return yield* set(effect, thread, 'SetFVF', [first]);
             case 'npatch':
@@ -2488,6 +2549,47 @@ export function createEffects(host, helpers, options = {}){
     /** The units a constant is set from, one buffer for every commit: 256 registers' most. */
     const CONSTANT_UNITS = new Uint32Array(1024);
 
+    /** D3DLIGHT9's bytes, and D3DMATERIAL9's. */
+    const [LIGHT_BYTES, MATERIAL_BYTES] = [104, 68];
+    /**
+     * Room for the lights and the material an effect's states build, those alone.
+     *
+     * @param {EffectState} effect
+     * @throws {HeapFull} when the heap has no room
+     */
+    const makeBuilt = effect=>{
+        const states = effect.model.techniques.flatMap(t=>t.passes.flatMap(pass=>pass.states));
+        /** @param {number} index @param {number} bytes @returns {Built} */
+        const room = (index, bytes)=>{
+            const at = heap().allocate(bytes);
+            if (at === 0)
+            {
+                throw new HeapFull('no room for a light or a material');
+            }
+            effect.owned.push(at);
+            guest.fill(at, 0, bytes);
+            return { index, at, changed: false };
+        };
+        const lights = new Set(states.filter(state=>state.kind === 'light')
+            .map(state=>Math.max(state.index, 0)));
+        effect.lights = [...lights].sort((a, b)=>a - b).map(index=>room(index, LIGHT_BYTES));
+        effect.material = states.some(state=>state.kind === 'material')
+            ? room(0, MATERIAL_BYTES) : null;
+    };
+    /** What a pass begun builds starts from zeros. @param {EffectState} effect */
+    const clearBuilt = effect=>{
+        for (const light of effect.lights)
+        {
+            guest.fill(light.at, 0, LIGHT_BYTES);
+            light.changed = false;
+        }
+        if (effect.material)
+        {
+            guest.fill(effect.material.at, 0, MATERIAL_BYTES);
+            effect.material.changed = false;
+        }
+    };
+
     /**
      * Every state of a pass set, then the lights and the material its states built.
      *
@@ -2502,23 +2604,21 @@ export function createEffects(host, helpers, options = {}){
             const result = yield* applyState(effect, pass, state, -1, all, thread, keep);
             answer = result !== D3D_OK ? result : answer;
         }
-        for (let i = 0; i < effect.lights.length; i++)
+        for (const light of effect.lights)
         {
-            if (effect.lightsUpdated & (1 << i))
+            if (light.changed)
             {
-                const result = yield* withBytesStep(effect.lights[i], at=>set(effect, thread,
-                    'SetLight', [i, at]));
+                light.changed = false;
+                const result = yield* set(effect, thread, 'SetLight', [light.index, light.at]);
                 answer = result !== D3D_OK ? result : answer;
             }
         }
-        effect.lightsUpdated = 0;
-        if (effect.materialUpdated)
+        if (effect.material?.changed)
         {
-            const result = yield* withBytesStep(effect.material, at=>set(effect, thread,
-                'SetMaterial', [at]));
+            effect.material.changed = false;
+            const result = yield* set(effect, thread, 'SetMaterial', [effect.material.at]);
             answer = result !== D3D_OK ? result : answer;
         }
-        effect.materialUpdated = false;
         guest.set32(pass.appliedAt, now);
         return answer;
     };
@@ -3280,10 +3380,7 @@ export function createEffects(host, helpers, options = {}){
                     return D3DERR_INVALIDCALL;
                 }
                 const pass = t.passes[index >>> 0];
-                effect.lights = [];
-                effect.lightsUpdated = 0;
-                effect.material = new Uint8Array(68);
-                effect.materialUpdated = false;
+                clearBuilt(effect);
                 setActive(effect, pass);
                 const thread = host.currentThread?.();
                 return answerWith(function*(){
@@ -3453,7 +3550,8 @@ export function createEffects(host, helpers, options = {}){
                 }
                 for (const { param, at } of block)
                 {
-                    setValueWords(param, words(at, param.model.bytes >>> 2));
+                    copyData(param.model, dataAt(param), at);
+                    touched(param);
                 }
                 return D3D_OK;
             } },
@@ -3878,7 +3976,7 @@ export function createEffects(host, helpers, options = {}){
             poolPointer: how.poolPointer, flags: how.flags, params: [], byName: new Map(),
             techniques: [], current: null, shaders: [], shaderByPointer: new Map(), functions: [],
             started: false, beginFlags: 0, active: null, passById: [], manager: 0, lights: [],
-            lightsUpdated: 0, material: new Uint8Array(68), materialUpdated: false,
+            material: null,
             recording: null, blocks: new Map(), owned: [], skip: how.skip, version, block: 0 };
         if (!creatorAt)
         {
@@ -3913,6 +4011,7 @@ export function createEffects(host, helpers, options = {}){
             {
                 bindShader(effect, shader);
             }
+            makeBuilt(effect);
             effect.block = heap().allocate(EFFECT_BLOCK.SIZE);
             if (effect.block !== 0)
             {
@@ -4011,7 +4110,7 @@ export function createEffects(host, helpers, options = {}){
             if (entry)
             {
                 entry.count++;
-                freeStore(top.store);
+                freeStore(top.store, top.model);
                 retarget(top, entry.store);
             }
             else
@@ -4125,7 +4224,7 @@ export function createEffects(host, helpers, options = {}){
         /** Annotations have stores of their own. @param {Param[]} list */
         const forgetAnnotations = list=>list.forEach(annotation=>{
             forget(annotation);
-            freeStore(annotation.store);
+            freeStore(annotation.store, annotation.model);
         });
         effect.params.forEach(forget);
         for (const t of effect.techniques)
@@ -4162,7 +4261,7 @@ export function createEffects(host, helpers, options = {}){
                 }
                 shared.splice(shared.indexOf(entry), 1);
             }
-            freeStore(top.store);
+            freeStore(top.store, top.model);
         }
         effect.pool?.release();
         effect.pool = null;
@@ -4216,14 +4315,7 @@ export function createEffects(host, helpers, options = {}){
             {
                 return;
             }
-            guest.copy(dataAt(target), dataAt(p), p.model.bytes);
-            for (const [at, copyAt] of p.store.strings)
-            {
-                if (at >= p.offset && at < p.offset + p.model.bytes)
-                {
-                    storeString(target.store, at, cString(copyAt));
-                }
-            }
+            copyData(p.model, dataAt(target), dataAt(p));
         });
         setCurrent(copy, copy.techniques[effect.techniques.indexOf(
             /** @type {Technique} */ (currentOf(effect)))] ?? copy.techniques[0] ?? null);
