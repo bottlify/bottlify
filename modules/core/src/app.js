@@ -32,6 +32,7 @@ import {
 import { planDependencies } from './layers/loader/internal/dependencies.js';
 import { WINDOWS_LIBRARIES } from './layers/loader/internal/windows-libraries.js';
 import { LIBRARIES_SINCE } from './layers/loader/internal/libraries-since.js';
+import { LIBRARIES_32 } from './system/libraries-32.js';
 import { STATUS } from './layers/win32/ntdll/status.js';
 import { readGuestTls } from './layers/loader/internal/tls.js';
 import { jumpBytes, relocatablePrefix } from './layers/loader/internal/hooks.js';
@@ -1060,17 +1061,21 @@ const SYSTEM_IMPORTS = Object.freeze({
 });
 
 /**
- * Whether Windows itself carries a library: one in system32
- * (`WINDOWS_LIBRARIES`) of the Windows this is, no later one's
- * (`LIBRARIES_SINCE`), or an API set, which the system's schema resolves by
- * name and no program brings.
+ * Whether Windows itself carries a library: one in its system32 (`WINDOWS_LIBRARIES`), no
+ * later Windows' (`LIBRARIES_SINCE`) nor, in a 64-bit process, one for 32-bit programs alone
+ * (`LIBRARIES_32`); or an API set, which the system's schema resolves by name.
  *
  * @param {string} name
  * @param {{ major: number, minor: number }} [windows]  the machine's; none, any
+ * @param {number} [bits]  the process's
  */
-export function isWindowsLibrary(name, windows){
+export function isWindowsLibrary(name, windows, bits = 32){
     const lower = name.toLowerCase();
     const file = lower.includes('.') ? lower : `${lower}.dll`;
+    if (bits === 64 && LIBRARIES_32.has(file))
+    {
+        return false;
+    }
     const since = LIBRARIES_SINCE.get(file);
     if (since && windows && (windows.major < since[0]
         || (windows.major === since[0] && windows.minor < since[1])))
@@ -1145,7 +1150,8 @@ export async function mapShippedLibraries(options){
             Math.max(imagePath.lastIndexOf('\\'), imagePath.lastIndexOf('/')) + 1),
         isSystem,
         isKnownDll,
-        isWindowsLibrary: (/** @type {string} */ name)=>isWindowsLibrary(name, options.windows),
+        isWindowsLibrary: (/** @type {string} */ name)=>isWindowsLibrary(name,
+            options.windows, bits),
         // A file the program brought is read from beside it; a file it did not
         // bring is looked for in the system directories the engine fills, which
         // is where the runtime a title links against actually lives. Only when
@@ -5042,8 +5048,8 @@ async function startApp(options, onFailure){
                     ? Promise.resolve(translationStore?.close?.()) : Promise.resolve();
                 return storeClosed.finally(()=>runCache?.close());
             })
-            .finally(()=>{
-                shownHere?.dispose();
+            .finally(async()=>{
+                await shownHere?.dispose();
                 presenter?.dispose?.();
                 return translationPool?.dispose();
             }),

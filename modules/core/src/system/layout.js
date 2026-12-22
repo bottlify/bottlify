@@ -296,6 +296,15 @@ export const POINT = struct([['x', 'i32'], ['y', 'i32']]);
 /** windef.h's RECT: left, top, right, bottom. */
 export const RECT = struct([['left', 'i32'], ['top', 'i32'], ['right', 'i32'], ['bottom', 'i32']]);
 
+/** WNDCLASSA's fields, which WNDCLASSEXA has between its cbSize and its hIconSm. */
+export const WNDCLASS_FIELDS = /** @type {const} */ ([
+    ['style', 'u32'], ['lpfnWndProc', 'ptr'], ['cbClsExtra', 'i32'], ['cbWndExtra', 'i32'],
+    ['hInstance', 'ptr'], ['hIcon', 'handle'], ['hCursor', 'handle'],
+    ['hbrBackground', 'handle'], ['lpszMenuName', 'ptr'], ['lpszClassName', 'ptr'],
+]);
+/** WNDCLASSA, the form RegisterClassA takes from a program and from a layer with a class. */
+export const WNDCLASSA = struct(WNDCLASS_FIELDS);
+
 /** guiddef.h's GUID: a DWORD, two WORDs and eight bytes, on a four-byte boundary. */
 export const GUID = struct([['Data1', 'u32'], ['Data2', 'u16'], ['Data3', 'u16'],
     ['Data4', 'u8', 8]]);

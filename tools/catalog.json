@@ -1319,6 +1319,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-method-signatures.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Every COM method is declared by its signature, which names the addresses it is handed whole; what is not yet is a baseline that only shrinks",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-method-signatures.test.js"
+   ],
+   "parts": [
+    "tools/checks/method-signatures-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-decision-numbers.mjs",
    "category": "checks",
    "kind": "check",

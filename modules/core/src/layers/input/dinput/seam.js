@@ -25,6 +25,7 @@
  * offsets its buffered events carry are the ones its format gave.
  */
 
+import { createEnumerations } from '../../../system/enumerations.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { createComPublisher, IID_IUNKNOWN } from '../../bridge/com-seam.js';
 import { GUID_NULL, readGuid, parseGuid } from '../../../system/guid.js';
@@ -733,10 +734,7 @@ export function createDirectInput(
             + `${guest.pointerSize}-byte guest memory port`);
     }
     const publisher = createPublisher({ publishInterface });
-    // The arena a structure handed to a callback is written in. It answers
-    // zero when no heap was handed down, and the enumeration that needs one
-    // refuses before it ever asks.
-    const arena = allocate ?? (()=>0);
+    const listing = createEnumerations({ callGuest, currentThread: callerThread, allocate });
 
     /** @param {number} address */
     const guidAt = address=>readGuid(guest, address);
@@ -1781,35 +1779,15 @@ export function createDirectInput(
             {
                 return DIERR_INVALIDPARAM;
             }
-            const run = callGuest;
-            if (!run || allocate === undefined)
-            {
-                return DI_OK;
-            }
             const types = flags & 0xff;
             const wanted = (flags & DIDFT_ATTRIBUTES) !== 0 ? [] : objectsOf(device.kind)
                 .filter(object=>types === 0 || (object.type & types) !== 0);
-            if (wanted.length === 0)
-            {
-                return DI_OK;
-            }
             const wide = descriptor?.wide === true;
-            const address = arena(wide ? DIDEVICEOBJECTINSTANCE.SIZE_W
-                : DIDEVICEOBJECTINSTANCE.SIZE_A);
-            // Named before the first await, for the reason `enumerate` gives.
-            const thread = callerThread?.();
-            return (async()=>{
-                for (const object of wanted)
-                {
-                    guest.setBytes(address, objectInstanceBytes(object, wide));
-                    const more = await run(callback >>> 0, [address, context >>> 0], thread);
-                    if ((more | 0) === DIENUM_STOP)
-                    {
-                        break;
-                    }
-                }
-                return DI_OK;
-            })();
+            return listing.run(callback >>> 0, wide ? DIDEVICEOBJECTINSTANCE.SIZE_W
+                : DIDEVICEOBJECTINSTANCE.SIZE_A, wanted, (object, at)=>{
+                guest.setBytes(at, objectInstanceBytes(object, wide));
+                return [at, context >>> 0];
+            });
         },
 
         /**
@@ -1893,19 +1871,13 @@ export function createDirectInput(
     let enumerations = 0;
 
     /**
-     * One DIDEVICEINSTANCE, in the width the interface asked about, in memory
-     * of its own for a callback to be handed.
+     * One DIDEVICEINSTANCE, in the width the interface asked about.
      *
-     * @param {string} guid @param {number} devType
-     * @param {string} instanceName @param {string} productName
-     * @param {boolean} wide
+     * @param {number} at @param {string} guid @param {number} devType
+     * @param {string} name @param {string} product @param {boolean} wide
      */
-    const writeInstance = (guid, devType, instanceName, productName, wide)=>{
-        const bytes = deviceInstanceBytes(guid, devType, instanceName, productName, wide);
-        const address = arena(bytes.length);
-        guest.setBytes(address, bytes);
-        return address;
-    };
+    const writeInstance = (at, guid, devType, name, product, wide)=>
+        guest.setBytes(at, deviceInstanceBytes(guid, devType, name, product, wide));
 
     /**
      * Describes the attached devices to a program's own callback, as Windows
@@ -1931,15 +1903,6 @@ export function createDirectInput(
         if (!initialized)
         {
             return DIERR_NOTINITIALIZED;
-        }
-        const run = callGuest;
-        if (!run || allocate === undefined)
-        {
-            // No route to guest code -- a test harness, or an engine assembled
-            // without a bridge or a heap. Saying nothing is better than
-            // reporting no devices, which a program reads as a machine with no
-            // keyboard at all.
-            return DI_OK;
         }
         const requested = type >>> 0;
         // A class is 0..4; anything above that names one device type, and the
@@ -1971,33 +1934,16 @@ export function createDirectInput(
         }
 
         enumerations++;
-        // Named once, before the loop's first await: after that, the thread
-        // the processor happens to be on is whoever else's turn the scheduler
-        // gave it, not the thread EnumDevices is answering for.
-        const thread = callerThread?.();
-        return (async()=>{
-            for (const offer of attached)
-            {
-                if (deviceType !== 0 && (offer.devType & 0xff) !== deviceType)
-                {
-                    continue;
-                }
-                // Nothing here can rumble, so a force-feedback request matches
-                // nothing: the guid a device would name its driver by is null.
-                if ((flags & DIEDFL_FORCEFEEDBACK) !== 0)
-                {
-                    continue;
-                }
-                const instance = writeInstance(
-                    offer.guid, offer.devType, offer.name, offer.product, wide);
-                const more = await run(callback >>> 0, [instance, context >>> 0], thread);
-                if ((more | 0) === DIENUM_STOP)
-                {
-                    break;
-                }
-            }
-            return DI_OK;
-        })();
+        // Nothing here can rumble, so a force-feedback request matches
+        // nothing: the guid a device would name its driver by is null.
+        const offers = (flags & DIEDFL_FORCEFEEDBACK) !== 0 ? [] : attached.filter(offer=>
+            deviceType === 0 || (offer.devType & 0xff) === deviceType);
+        return listing.run(callback >>> 0, wide ? DIDEVICEINSTANCE.SIZE_W
+            : DIDEVICEINSTANCE.SIZE_A, offers, (offer, at)=>{
+            writeInstance(at, offer.guid, offer.devType, offer.name,
+                offer.product, wide);
+            return [at, context >>> 0];
+        });
     };
 
     /** @type {Record<string, (target: any, args: number[], descriptor?: any) => any>} */
@@ -2118,8 +2064,7 @@ export function createDirectInput(
             {
                 return DIERR_INVALIDPARAM;
             }
-            const run = callGuest;
-            if (!run || allocate === undefined || (flags & DIEDBSFL_FORCEFEEDBACK) !== 0)
+            if ((flags & DIEDBSFL_FORCEFEEDBACK) !== 0)
             {
                 return DI_OK;
             }
@@ -2151,28 +2096,32 @@ export function createDirectInput(
                 { guid: GUID_SysMouse, kind: MOUSE, name: 'Mouse' },
             ]).filter(offer=>wanted(offer.guid));
             enumerations++;
-            const thread = callerThread?.();
-            return (async()=>{
+            // Each made as its turn comes, and let go of once the callback had it.
+            const attached = function*(){
                 for (const [index, offer] of offers.entries())
                 {
                     const device = /** @type {any} */ (deviceFor(offer.guid));
                     device.setVersion(root.version);
-                    const pointer = publisher.publish(device, deviceInterfaces(),
-                        wide ? IID_IDirectInputDevice8W : IID_IDirectInputDevice8A);
-                    const instance = writeInstance(offer.guid, devTypeOf(offer.kind, false),
-                        offer.name, offer.name, wide);
-                    const mapped = semantics.some(semantic=>objectForSemantic(device, semantic));
-                    const more = await run(callback >>> 0, [instance, pointer,
-                        mapped ? DIEDBS_MAPPEDPRI1 : 0, offers.length - 1 - index,
-                        context >>> 0], thread);
-                    device.release();
-                    if ((more | 0) === DIENUM_STOP)
+                    try
                     {
-                        break;
+                        yield { offer, device, left: offers.length - 1 - index };
+                    }
+                    finally
+                    {
+                        device.release();
                     }
                 }
-                return DI_OK;
-            })();
+            };
+            return listing.run(callback >>> 0, wide ? DIDEVICEINSTANCE.SIZE_W
+                : DIDEVICEINSTANCE.SIZE_A, attached(),
+            ({ offer, device, left }, at)=>{
+                writeInstance(at, offer.guid,
+                    devTypeOf(offer.kind, false), offer.name, offer.name, wide);
+                const pointer = publisher.publish(device, deviceInterfaces(),
+                    wide ? IID_IDirectInputDevice8W : IID_IDirectInputDevice8A);
+                const mapped = semantics.some(semantic=>objectForSemantic(device, semantic));
+                return [at, pointer, mapped ? DIEDBS_MAPPEDPRI1 : 0, left, context >>> 0];
+            });
         },
 
         /** HRESULT GetDeviceStatus(REFGUID) */

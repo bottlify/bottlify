@@ -55,3 +55,68 @@ test('D3DReflect reads a 64-bit program\'s shader past 4 GiB where it is', ()=>{
     assert.equal(exports.D3DReflect.handler([high + 0x100, 4, high + 0x200, high + 0x300]), 0);
     assert.deepEqual([...reflected[0]], [0x44, 0x58, 0x42, 0x43]);
 });
+
+test('a 64-bit program\'s macros and include are read at its width, past 4 GiB', async()=>{
+    const high = 0x1_4000_0000;
+    const bytes = new Uint8Array(0x2000);
+    const guest = portOver(bytes, {}, 8, high);
+    /** @type {(text: string) => number} */
+    const text = (at=>value=>{
+        const start = at;
+        guest.setBytes(high + start, new TextEncoder().encode(`${value}\0`));
+        at += value.length + 8 & ~7;
+        return high + start;
+    })(0x800);
+    /** @param {number} at @param {number[]} values */
+    const pointers = (at, ...values)=>values.forEach((value, index)=>
+        guest.setPtr(high + at + index * 8, value));
+    // Two macros and the pair of nulls that ends them; an ID3DInclude and its two methods.
+    pointers(0x100, text('BY'), text('0.5'), text('EMPTY'), 0, 0, 0);
+    pointers(0x200, high + 0x240);
+    pointers(0x240, 0x1111, 0x2222);
+    const file = 'float by() { return BY; }\n';
+    const fileAt = text(file);
+    /** @type {{ entry: number, args: number[] }[]} */
+    const calls = [];
+    /** @type {any[]} */
+    const blobs = [];
+    const { exports } = createCompilerSeam({
+        fields: { readU32: guest.u32, writeU32: guest.set32 },
+        memory: { readMemory: ()=>assert.fail('read in place'), writeMemory: guest.setBytes,
+            guest },
+        allocate: ()=>high + 0x400,
+        free: ()=>{},
+        report: ()=>{},
+        blobInto: (out, source)=>{
+            blobs.push([out, new TextDecoder().decode(/** @type {Uint8Array} */ (source))]);
+            return 0;
+        },
+        readCString: at=>{
+            const found = bytes.subarray(at - high);
+            return new TextDecoder().decode(found.subarray(0, found.indexOf(0)));
+        },
+        callGuest: async call=>{
+            calls.push(call);
+            if (call.entry === 0x1111)
+            {
+                guest.setPtr(call.args[4], fileAt);
+                guest.set32(call.args[5], file.length);
+            }
+            return 0;
+        },
+        currentThread: undefined,
+        reflect: ()=>0,
+    });
+    const source = '#include "a.h"\nEMPTY float x = by();\n';
+    guest.setPtr(high + 0x300, 0x5555_5555_5555);
+    assert.equal(await exports.D3DPreprocess.handler([text(source), source.length, 0,
+        high + 0x100, high + 0x200, high + 0x300, 0]), 0);
+    assert.equal(guest.ptr(high + 0x300), 0, 'the out pointer is cleared whole');
+    assert.deepEqual(calls.map(({ entry, args })=>[entry, args[0]]),
+        [[0x1111, high + 0x200], [0x2222, high + 0x200]], 'Open, then Close, by the table');
+    assert.equal(calls[0].args[4] % 8, 0, 'its out pointer on a pointer\'s boundary');
+    assert.equal(calls[1].args[1], fileAt);
+    assert.equal(blobs[0][0], high + 0x300);
+    assert.match(blobs[0][1], /return 0\.5;/);
+    assert.match(blobs[0][1], /\n *float x = by\(\);/);
+});

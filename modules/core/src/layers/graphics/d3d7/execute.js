@@ -63,7 +63,7 @@ export function createExecuteBuffer(desc){
     const buffer = {
         caps: desc.caps >>> 0,
         size: desc.size >>> 0,
-        data: desc.data >>> 0,
+        data: desc.data,
         get locked(){
             return locked;
         },

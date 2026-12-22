@@ -12,6 +12,7 @@
  */
 
 import { requireGraphicsWorker } from './graphics-worker.js';
+import { setTimeout } from 'node:timers/promises';
 import { MessageChannel, Worker } from 'node:worker_threads';
 import { createApp } from '../app.js';
 import { createFakeDevice } from '../layers/graphics/webgpu/internal/fake-device.js';
@@ -25,7 +26,11 @@ export function graphicsThread(open, look){
     const thread = new Worker(new URL('../../../../tools/fixtures/fake-graphics-worker.mjs',
         import.meta.url), look
         ? { workerData: { look, port: port2 }, transferList: [port2] } : {});
-    /** Which of them it saw. @returns {Promise<boolean[]>} */
+    /**
+     * Which of them it saw, and the draws submitted.
+     *
+     * @returns {Promise<{ seen: boolean[], draws: number }>}
+     */
     const saw = ()=>new Promise(resolve=>{
         port1.once('message', resolve);
         port1.postMessage('saw');
@@ -62,11 +67,12 @@ export function graphicsThread(open, look){
 /**
  * A program run to its end with its devices in such a thread: its exit code, what it
  * printed, what the run reported as lost or diverging, the graphics layer's figures, and
- * which of `look`'s bytes its device was given.
+ * which of `look`'s bytes its device was given and how many draws. The thread outlives the
+ * process and may still be at its last frame: `draws` of them are waited for, two seconds at most.
  *
- * @param {Uint8Array} executable @param {Uint8Array[]} [look]
+ * @param {Uint8Array} executable @param {Uint8Array[]} [look] @param {number} [draws]
  */
-export async function runInGraphicsThread(executable, look){
+export async function runInGraphicsThread(executable, look, draws = 0){
     const gpu = createFakeDevice();
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set();
@@ -88,8 +94,13 @@ export async function runInGraphicsThread(executable, look){
         const graphics = app.diagnostics().find((/** @type {any} */ layer)=>
             layer.name === 'graphics')?.metrics;
         await app.dispose();
-        return { code, text: output.join(''), divergences, graphics,
-            seen: look ? await saw() : [] };
+        let given = look ? await saw() : { seen: [], draws: 0 };
+        for (let tries = 0; given.draws < draws && tries < 100; tries++)
+        {
+            await setTimeout(20);
+            given = await saw();
+        }
+        return { code, text: output.join(''), divergences, graphics, ...given };
     }
     finally
     {

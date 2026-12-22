@@ -35,7 +35,7 @@
  * upload, in integer arithmetic that is the same on every machine.
  */
 
-import { GuestSpan, putBytes, sourceFields } from '../internal/guest-span.js';
+import { ByteWindow, GuestSpan, putBytes, sourceFields, viewOf } from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { writeRange } from '../../../system/port.js';
 import { createFrameHistory } from './frame-history.js';
@@ -256,6 +256,7 @@ export function transformPosition(m, point){
 }
 
 /** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
+/** @typedef {import('../internal/guest-span.js').ByteData} ByteData */
 
 /** Indices at an arbitrary byte alignment, used only while the draw is consumed. */
 class GuestIndices {
@@ -532,6 +533,18 @@ export function indicesFrom(bytes, elementBytes){
 }
 
 /**
+ * The first `count` indices a draw was handed.
+ *
+ * @param {ByteData} data @param {number} count @param {number} size  an index's
+ *     bytes @param {boolean} [whole]  as `guestOrder`'s: points and dumps read vertices between
+ * @returns {IndexOrder}
+ */
+function userOrder(data, count, size, whole = false){
+    const bytes = viewOf(data).subarray(0, count * size);
+    return bytes instanceof GuestSpan ? guestOrder(bytes, size, whole) : indicesFrom(bytes, size);
+}
+
+/**
  * A strip or fan, rewritten as the list it draws.
  *
  * Indexed strips need a strip index format the pipeline does not declare, and
@@ -550,50 +563,7 @@ export function indicesFrom(bytes, elementBytes){
  * @param {IndexOrder} indices  The vertex indices in strip or fan order.
  * @returns {Uint16Array | Uint32Array}
  */
-export function listIndices(type, indices){
-    const count = indices.length;
-    const length = type === D3DPT.LINESTRIP ? 2 * Math.max(0, count - 1)
-        : type === D3DPT.TRIANGLESTRIP || type === D3DPT.TRIANGLEFAN ? 3 * Math.max(0, count - 2)
-            : -1;
-    if (length < 0)
-    {
-        throw new Error(`Primitive type ${type} is already a list`);
-    }
-    // Written straight into an array of the list's own length and width: a
-    // draw rewritten this way is rewritten every frame, and a number array
-    // pushed to and then copied was most of what it cost. Sixteen-bit indices
-    // stay sixteen-bit; any others are as wide as their largest.
-    const out = indexArray(indices, count, length);
-    let at = 0;
-    switch (type)
-    {
-        case D3DPT.LINESTRIP:
-            for (let index = 0; index + 1 < count; index++)
-            {
-                out[at++] = indexAt(indices, index);
-                out[at++] = indexAt(indices, index + 1);
-            }
-            break;
-        case D3DPT.TRIANGLESTRIP:
-            for (let index = 0; index + 2 < count; index++)
-            {
-                const odd = index & 1;
-                out[at++] = indexAt(indices, index);
-                out[at++] = indexAt(indices, index + 1 + odd);
-                out[at++] = indexAt(indices, index + 2 - odd);
-            }
-            break;
-        default:
-            for (let index = 1; index + 1 < count; index++)
-            {
-                out[at++] = indexAt(indices, index);
-                out[at++] = indexAt(indices, index + 1);
-                out[at++] = indexAt(indices, 0);
-            }
-            break;
-    }
-    return out;
-}
+export const listIndices = (type, indices)=>listOf(type, indices, D3DFILL.SOLID);
 
 /**
  * Triangles under D3DRS_FILLMODE WIREFRAME or POINT, rewritten as the lines
@@ -605,48 +575,129 @@ export function listIndices(type, indices){
  * @param {number} fill  D3DFILL, WIREFRAME or POINT
  * @returns {Uint16Array | Uint32Array}
  */
-export function filledIndices(type, indices, fill){
-    const triangles = type === D3DPT.TRIANGLELIST ? indices : listIndices(type, indices);
-    const whole = triangles.length - triangles.length % 3;
-    const wire = fill === D3DFILL.WIREFRAME;
-    const out = indexArray(triangles, whole, wire ? whole * 2 : whole);
-    let next = 0;
-    for (let at = 0; at < whole; at += 3)
-    {
-        const a = indexAt(triangles, at);
-        const b = indexAt(triangles, at + 1);
-        const c = indexAt(triangles, at + 2);
-        out[next++] = a;
-        out[next++] = b;
-        if (wire)
-        {
-            out[next++] = b;
-            out[next++] = c;
-            out[next++] = c;
-            out[next++] = a;
-        }
-        else
-        {
-            out[next++] = c;
-        }
-    }
-    return out;
+export const filledIndices = (type, indices, fill)=>listOf(type, indices, fill);
+
+/**
+ * The list a draw is rewritten as, in an array of its own: for one made once and kept.
+ *
+ * @param {number} type @param {IndexOrder} indices @param {number} fill
+ */
+function listOf(type, indices, fill){
+    const length = listLength(type, indices.length, fill);
+    const size = listIndexBytes(indices);
+    const bytes = new Uint8Array(length * size);
+    putList(bytes, 0, size, type, indices, fill);
+    return size === 2 ? new Uint16Array(bytes.buffer) : new Uint32Array(bytes.buffer);
 }
 
-/** @param {IndexOrder} indices @param {number} count @param {number} length */
-function indexArray(indices, count, length){
-    if (!(indices instanceof Uint16Array)
-        && !(indices instanceof GuestIndices && indices.size === 2))
+/**
+ * How many indices the list has: a wireframe triangle's three edges are six.
+ *
+ * @param {number} type @param {number} count @param {number} fill
+ */
+function listLength(type, count, fill){
+    const edges = fill === D3DFILL.WIREFRAME ? 6 : 3;
+    switch (type)
     {
-        for (let i = 0; i < count; i++)
-        {
-            if (indexAt(indices, i) > 0xffff)
+        case D3DPT.LINESTRIP: return 2 * Math.max(0, count - 1);
+        case D3DPT.TRIANGLESTRIP: case D3DPT.TRIANGLEFAN: return edges * Math.max(0, count - 2);
+        case D3DPT.TRIANGLELIST:
+            if (fill !== D3DFILL.SOLID)
             {
-                return new Uint32Array(length);
+                return edges * Math.floor(count / 3);
             }
+            // As it is already.
+            // falls through
+        default: throw new Error(`Primitive type ${type} is already a list`);
+    }
+}
+
+/** An index's bytes in the list: two unless one needs more. @param {IndexOrder} indices */
+function listIndexBytes(indices){
+    if (indices instanceof Uint16Array || (indices instanceof GuestIndices && indices.size === 2))
+    {
+        return 2;
+    }
+    for (let i = 0; i < indices.length; i++)
+    {
+        if (indexAt(indices, i) > 0xffff)
+        {
+            return 4;
         }
     }
-    return new Uint16Array(length);
+    return 2;
+}
+
+/**
+ * The list written a byte at a time where it is drawn from: no array of it, nor a view of the
+ * place, is made for a draw.
+ *
+ * @param {Uint8Array} into @param {number} at @param {number} size  an index's bytes
+ * @param {number} type @param {IndexOrder} indices @param {number} fill
+ */
+function putList(into, at, size, type, indices, fill){
+    const count = indices.length;
+    const step = size * (fill === D3DFILL.WIREFRAME ? 6 : 3);
+    switch (type)
+    {
+        case D3DPT.LINESTRIP:
+            for (let index = 0; index + 1 < count; index++, at += size * 2)
+            {
+                putIndex(into, at, size, indexAt(indices, index));
+                putIndex(into, at + size, size, indexAt(indices, index + 1));
+            }
+            break;
+        case D3DPT.TRIANGLESTRIP:
+            for (let index = 0; index + 2 < count; index++, at += step)
+            {
+                const odd = index & 1;
+                putTriangle(into, at, size, fill, indexAt(indices, index),
+                    indexAt(indices, index + 1 + odd), indexAt(indices, index + 2 - odd));
+            }
+            break;
+        case D3DPT.TRIANGLEFAN:
+            for (let index = 1; index + 1 < count; index++, at += step)
+            {
+                putTriangle(into, at, size, fill, indexAt(indices, index),
+                    indexAt(indices, index + 1), indexAt(indices, 0));
+            }
+            break;
+        default:
+            for (let index = 0; index + 2 < count; index += 3, at += step)
+            {
+                putTriangle(into, at, size, fill, indexAt(indices, index),
+                    indexAt(indices, index + 1), indexAt(indices, index + 2));
+            }
+    }
+}
+
+/**
+ * @param {Uint8Array} into @param {number} at @param {number} size @param {number} fill
+ * @param {number} a @param {number} b @param {number} c
+ */
+function putTriangle(into, at, size, fill, a, b, c){
+    putIndex(into, at, size, a);
+    putIndex(into, at + size, size, b);
+    if (fill !== D3DFILL.WIREFRAME)
+    {
+        putIndex(into, at + size * 2, size, c);
+        return;
+    }
+    putIndex(into, at + size * 2, size, b);
+    putIndex(into, at + size * 3, size, c);
+    putIndex(into, at + size * 4, size, c);
+    putIndex(into, at + size * 5, size, a);
+}
+
+/** @param {Uint8Array} into @param {number} at @param {number} size @param {number} index */
+function putIndex(into, at, size, index){
+    into[at] = index;
+    into[at + 1] = index >>> 8;
+    if (size === 4)
+    {
+        into[at + 2] = index >>> 16;
+        into[at + 3] = index >>> 24;
+    }
 }
 
 /** @typedef {Uint8Array | import('../../cache/scratch.js').Scratch} TexelRoom */
@@ -2798,21 +2849,41 @@ export function fogModeOf(model, applied = true){
  * @returns {{ source: number, mode: number }} FOG_SOURCE and D3DFOG
  */
 export function fogOf(model, applied = true){
-    const rs = (/** @type {string} */ name)=>model.renderStates.get(D3DRS[name]) ?? 0;
-    if (!applied || rs('FOGENABLE') === 0)
+    const states = model.renderStates;
+    if (!applied || (states.get(D3DRS.FOGENABLE) ?? 0) === 0)
     {
-        return { source: FOG_SOURCE.NONE, mode: D3DFOG.NONE };
+        return NO_FOG;
     }
-    if (rs('FOGTABLEMODE') !== D3DFOG.NONE)
+    const table = states.get(D3DRS.FOGTABLEMODE) ?? 0;
+    if (table !== D3DFOG.NONE)
     {
-        return { source: FOG_SOURCE.TABLE, mode: rs('FOGTABLEMODE') };
+        return fogBy(FOG_SOURCE.TABLE, table);
     }
-    if (rs('FOGVERTEXMODE') !== D3DFOG.NONE)
-    {
-        return { source: FOG_SOURCE.VERTEX, mode: rs('FOGVERTEXMODE') };
-    }
-    return { source: FOG_SOURCE.SPECULAR, mode: D3DFOG.NONE };
+    const vertex = states.get(D3DRS.FOGVERTEXMODE) ?? 0;
+    return vertex !== D3DFOG.NONE ? fogBy(FOG_SOURCE.VERTEX, vertex) : SPECULAR_FOG;
 }
+
+const NO_FOG = Object.freeze({ source: FOG_SOURCE.NONE, mode: D3DFOG.NONE });
+const SPECULAR_FOG = Object.freeze({ source: FOG_SOURCE.SPECULAR, mode: D3DFOG.NONE });
+/** The answers `fogOf` gave, made once each. @type {{ source: number, mode: number }[]} */
+const FOGS = [];
+/** @param {number} source @param {number} mode */
+const fogBy = (source, mode)=>{
+    for (let at = 0; at < FOGS.length; at++)
+    {
+        if (FOGS[at].source === source && FOGS[at].mode === mode)
+        {
+            return FOGS[at];
+        }
+    }
+    const fog = Object.freeze({ source, mode });
+    // A mode is the program's dword, and may be any.
+    if (FOGS.length < 16)
+    {
+        FOGS.push(fog);
+    }
+    return fog;
+};
 
 /**
  * Whether the vertex colours are flat over each primitive: D3DSHADE_FLAT.
@@ -3370,11 +3441,13 @@ const lockFlagsOf = (flags, LockFlags)=>{
 
 /** @param {any} surface @returns {import('../d3d9/resources.js').SurfaceDesc} */
 const describe = surface=>{
-    /** @type {{ desc?: any }} */
-    const out = {};
-    surface.GetDesc(out);
-    return out.desc;
+    surface.GetDesc(described);
+    const { desc } = described;
+    described.desc = undefined;
+    return desc;
 };
+/** What `describe` is answered in, one for all. @type {{ desc?: any }} */
+const described = { desc: undefined };
 
 /** One D3DRECT, clipped to another. @param {any} rect @param {any} bounds */
 const clip = (rect, bounds)=>({
@@ -3383,6 +3456,12 @@ const clip = (rect, bounds)=>({
     x2: Math.min(rect.x2, bounds.x2),
     y2: Math.min(rect.y2, bounds.y2),
 });
+
+/** What is left of each of some rects clipped to a bound. @param {readonly any[]} rects @param {any} bounds */
+const clippedTo = (rects, bounds)=>rects.map(rect=>clip(rect, bounds))
+    .filter(area=>area.x2 > area.x1 && area.y2 > area.y1);
+/** @type {any[]} */
+const NO_AREAS = [];
 
 /** Bytes to the next multiple of four, which every buffer offset here must be. */
 const alignUp = (/** @type {number} */ bytes)=>(bytes + 3) & ~3;
@@ -3520,12 +3599,6 @@ const uploadsOf = own=>({
         .map((/** @type {any} */ { id, label, size, writes, written, marked, renames, discards,
             locks })=>({ id, label, size, writes, written, marked, renames, discards, locks })),
 });
-
-/**
- * How many draws one timing stands for (`drawMs`): a reading of the clock is a number on the
- * heap unless the compiler keeps it off, and two a draw were a fifth of the worker's garbage.
- */
-const DRAWS_A_TIMING = 16;
 
 /**
  * @param {RendererOptions} options
@@ -4281,6 +4354,41 @@ export function createRenderer(options){
     };
 
     /**
+     * The fog settings met, each with its text: a program has a few, and one was written out
+     * again at every fogged preparation.
+     *
+     * @type {{ mode: number, color: number, start: number, end: number, density: number,
+     *     source: string, text: string }[]}
+     */
+    const fogTexts = [];
+    /** @param {RenderModel} model @param {string} source  `shaderFogOf`'s, or none */
+    const fogTextOf = (model, source)=>{
+        const states = model.renderStates;
+        const mode = states.get(D3DRS.FOGTABLEMODE) || states.get(D3DRS.FOGVERTEXMODE) || 0;
+        const color = states.get(D3DRS.FOGCOLOR) ?? 0;
+        const start = states.get(D3DRS.FOGSTART) ?? 0;
+        const end = states.get(D3DRS.FOGEND) ?? 0;
+        const density = states.get(D3DRS.FOGDENSITY) ?? 0;
+        for (let at = 0; at < fogTexts.length; at++)
+        {
+            const known = fogTexts[at];
+            if (known.color === color && known.start === start && known.end === end
+                && known.density === density && known.mode === mode && known.source === source)
+            {
+                return known.text;
+            }
+        }
+        const text = fogSettingOf(model) + source;
+        // A fog that moves every frame meets no end of them.
+        if (fogTexts.length >= 32)
+        {
+            fogTexts.length = 0;
+        }
+        fogTexts.push({ mode, color, start, end, density, source, text });
+        return text;
+    };
+
+    /**
      * Where a shader draw's fog comes from, for the frame's account: table fog
      * (`/vst`, over the depth), or vertex fog and whether the vertex shader
      * writes oFog (`/vsv+`, `/vsv-`; one that writes none is fogged whole).
@@ -4320,7 +4428,7 @@ export function createRenderer(options){
             // Built once a preparation, which starts with none.
             if (!prepared.fogSetting)
             {
-                prepared.fogSetting = fogSettingOf(model) + (layout ? '' : shaderFogOf(model));
+                prepared.fogSetting = fogTextOf(model, layout ? '' : shaderFogOf(model));
             }
             // And how many draws ran under each setting: a program fogs its
             // sky, its ground and its interface differently, and a frame that
@@ -6422,59 +6530,101 @@ export function createRenderer(options){
         let fresh = true;
         /** Where the last write lies: a draw's binding, which `record` copies. */
         const written = { gpu: /** @type {any} */ (null), offset: 0, format: '' };
+        /** The room of the next `length` bytes, locked. @param {number} length */
+        const open = length=>{
+            const aligned = alignUp(length);
+            if (aligned > buffer.size)
+            {
+                backend.releaseDynamicBuffer?.(buffer);
+                buffer = backend.createDynamicBuffer({ size: aligned * 2, usage, label,
+                    keep: false });
+                cursor = 0;
+                fresh = true;
+            }
+            if (cursor + aligned > buffer.size)
+            {
+                cursor = 0;
+            }
+            const lock = buffer.lock(cursor, length,
+                cursor === 0 && !fresh ? LockFlags.DISCARD : LockFlags.NOOVERWRITE);
+            fresh = false;
+            return lock;
+        };
+        /** It written, and where it lies. @param {number} length */
+        const close = length=>{
+            written.gpu = buffer.gpu;
+            written.offset = cursor;
+            cursor += alignUp(length);
+            return written;
+        };
         return {
             /**
-             * @param {ArrayBufferView | GuestSpan} view
-             * @param {IndexOrder} [order]  point sprites gather straight into the ring
-             * @param {number} [stride] @param {number} [base]
+             * The first `length` bytes of what a draw was handed, copied where they lie.
+             *
+             * @param {ByteData} data @param {number} length
              */
-            write(view, order, stride = 0, base = 0){
-                const bytes = view instanceof GuestSpan || view instanceof Uint8Array
-                    ? view : new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-                const length = order ? order.length * stride : bytes.length;
-                const aligned = alignUp(length);
-                if (aligned > buffer.size)
-                {
-                    backend.releaseDynamicBuffer?.(buffer);
-                    buffer = backend.createDynamicBuffer({ size: aligned * 2, usage, label,
-                        keep: false });
-                    cursor = 0;
-                    fresh = true;
-                }
-                if (cursor + aligned > buffer.size)
-                {
-                    cursor = 0;
-                }
-                const lock = buffer.lock(cursor, length,
-                    cursor === 0 && !fresh ? LockFlags.DISCARD : LockFlags.NOOVERWRITE);
-                fresh = false;
+            take(data, length){
+                const source = data instanceof ByteWindow ? data.source : data;
+                const from = data instanceof ByteWindow ? data.from : 0;
+                const lock = open(length);
                 try
                 {
-                    if (order)
+                    putBytes(lock.bytes, lock.offset, source, from,
+                        Math.min(length, data.length));
+                }
+                finally
+                {
+                    buffer.unlock(lock);
+                }
+                return close(length);
+            },
+            /**
+             * A strip, a fan or a filled list as the list it draws (`putList`).
+             *
+             * @param {number} type @param {IndexOrder} order @param {number} fill
+             */
+            list(type, order, fill){
+                const indexBytes = listIndexBytes(order);
+                const length = listLength(type, order.length, fill);
+                const lock = open(length * indexBytes);
+                try
+                {
+                    putList(lock.bytes, lock.offset, indexBytes, type, order, fill);
+                }
+                finally
+                {
+                    buffer.unlock(lock);
+                }
+                written.format = indexBytes === 2 ? 'uint16' : 'uint32';
+                return close(length * indexBytes);
+            },
+            /**
+             * The vertices `order` names, one after another; zeros for one past the bytes.
+             *
+             * @param {ByteSource} bytes @param {IndexOrder} order @param {number} stride
+             * @param {number} [base]
+             */
+            gather(bytes, order, stride, base = 0){
+                const length = order.length * stride;
+                const lock = open(length);
+                try
+                {
+                    for (let i = 0; i < order.length; i++)
                     {
-                        for (let i = 0; i < order.length; i++)
+                        const at = (indexAt(order, i) - base) * stride;
+                        const to = lock.offset + i * stride;
+                        if (at + stride > bytes.length)
                         {
-                            const at = (indexAt(order, i) - base) * stride;
-                            if (at + stride > bytes.length)
-                            {
-                                lock.data.fill(0, i * stride, (i + 1) * stride);
-                            }
-                            putBytes(lock.data, i * stride, bytes, at, stride);
+                            lock.bytes.fill(0, to, to + stride);
                         }
-                    }
-                    else
-                    {
-                        putBytes(lock.data, 0, bytes);
+                        putBytes(lock.bytes, to, bytes, at, stride);
                     }
                 }
                 finally
                 {
                     buffer.unlock(lock);
                 }
-                written.gpu = buffer.gpu;
-                written.offset = cursor;
-                cursor += aligned;
-                return written;
+                return close(length);
             },
         };
     };
@@ -6962,29 +7112,45 @@ export function createRenderer(options){
      *
      * @param {(any | null)[] | null} a @param {(any | null)[] | null} b
      */
-    const sameExtras = (a, b)=>a === b || (a !== null && b !== null && a.length === b.length
-        && a.every((surface, index)=>surface === b[index]));
+    const sameExtras = (a, b)=>{
+        if (a === null || b === null || a.length !== b.length)
+        {
+            return a === b;
+        }
+        for (let index = 0; index < a.length; index++)
+        {
+            if (a[index] !== b[index])
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    /** The levels under a target's first are to be made again. @param {any} surface */
+    const drawsInto = surface=>{
+        const drawnInto = surface ? textures.get(surface) : undefined;
+        if (drawnInto && (surfaceLevels.get(surface) ?? 0) === 0)
+        {
+            markMips(drawnInto);
+        }
+    };
 
     /**
      * @param {RenderModel} model
-     * @param {{ clearColor?: any, clearDepth?: number, clearStencil?: number }} clearing
+     * @param {{ clearColor?: any, clearDepth?: number, clearStencil?: number } | null} clearing
      */
     const beginPass = (model, clearing)=>{
         const frame = ensureFrame();
         const target = surfaceFor(model.renderTarget);
-        for (const surface of [model.renderTarget, ...model.extraTargets ?? []])
-        {
-            const drawnInto = surface ? textures.get(surface) : undefined;
-            if (drawnInto && (surfaceLevels.get(surface) ?? 0) === 0)
-            {
-                markMips(drawnInto);
-            }
-        }
+        drawsInto(model.renderTarget);
+        model.extraTargets?.forEach(drawsInto);
         const depth = depthFor(model, target);
         const extra = extraSurfacesOf(model, target);
-        frame.commands.push({ kind: 'pass', target, depth, ...extra ? { extra } : {},
-            ...clearing,
-            ...(liveDump ? { targetId: textures.get(model.renderTarget)?.id ?? '' } : {}) });
+        frame.commands.push({ kind: 'pass', target, depth, extra,
+            clearColor: clearing?.clearColor, clearDepth: clearing?.clearDepth,
+            clearStencil: clearing?.clearStencil,
+            targetId: liveDump ? textures.get(model.renderTarget)?.id ?? '' : undefined });
         frame.pass = { target, depth, extra };
         frame.viewport = null;
         frame.scissor = '';
@@ -6998,7 +7164,7 @@ export function createRenderer(options){
         if (!frame.pass || frame.pass.target !== target || frame.pass.depth !== depth
             || !sameExtras(frame.pass.extra, extraSurfacesOf(model, target)))
         {
-            beginPass(model, {});
+            beginPass(model, null);
         }
         return frame;
     };
@@ -10679,7 +10845,7 @@ export function createRenderer(options){
         const range = !(to > from) ? new Uint8Array(0)
             : entry.system ? systemBytes(source, from, to).subarray(from, to)
                 : entry.gpu.bytes(from, to - from);
-        return scratchVertices.write(range, order, stride, lowest);
+        return scratchVertices.gather(range, order, stride, lowest);
     };
 
     /**
@@ -10691,10 +10857,9 @@ export function createRenderer(options){
      * @param {number} baseVertex
      * @param {number} fill  D3DFILL; SOLID rewrites a strip or fan as a list.
      */
-    const expandedGeometry = (vertices, type, indices, baseVertex, fill)=>
-        listGeometry(vertices, fill === D3DFILL.SOLID
-            ? listIndices(type, indices)
-            : filledIndices(type, indices, fill), baseVertex);
+    const expandedGeometry = (vertices, type, indices, baseVertex, fill)=>geometryOf(vertices,
+        scratchIndices.list(type, indices, fill), listLength(type, indices.length, fill), 0,
+        baseVertex);
 
     /**
      * A draw of vertices in order rewritten as a list: the list depends on
@@ -10703,7 +10868,7 @@ export function createRenderer(options){
      * rewritten from an array of the numbers counted out again. Never more
      * than a few hundred kept: a count that changes every draw starts over.
      *
-     * @type {Map<string, Uint16Array | Uint32Array>}
+     * @type {Map<number, { bytes: Uint8Array, size: number }>}
      */
     const ascendingLists = new Map();
 
@@ -10715,32 +10880,22 @@ export function createRenderer(options){
      * @param {number} fill
      */
     const ascendingGeometry = (vertices, type, count, baseVertex, fill)=>{
-        const key = `${type}:${fill}:${count}`;
-        let expanded = ascendingLists.get(key);
-        if (!expanded)
+        // A type and a fill are each under eight.
+        const key = (count * 8 + type) * 8 + fill;
+        let list = ascendingLists.get(key);
+        if (!list)
         {
-            const order = ascending(count);
-            expanded = fill === D3DFILL.SOLID ? listIndices(type, order)
-                : filledIndices(type, order, fill);
+            const made = listOf(type, ascending(count), fill);
             if (ascendingLists.size >= 256)
             {
                 ascendingLists.clear();
             }
-            ascendingLists.set(key, expanded);
+            list = { bytes: new Uint8Array(made.buffer), size: made.BYTES_PER_ELEMENT };
+            ascendingLists.set(key, list);
         }
-        return listGeometry(vertices, expanded, baseVertex);
-    };
-
-    /**
-     * A list written to the scratch ring, which copies it.
-     *
-     * @param {any} vertices @param {Uint16Array | Uint32Array} expanded
-     * @param {number} baseVertex
-     */
-    const listGeometry = (vertices, expanded, baseVertex)=>{
-        const indices = scratchIndices.write(expanded);
-        indices.format = expanded.BYTES_PER_ELEMENT === 2 ? 'uint16' : 'uint32';
-        return geometryOf(vertices, indices, expanded.length, 0, baseVertex);
+        const indices = scratchIndices.take(list.bytes, list.bytes.length);
+        indices.format = list.size === 2 ? 'uint16' : 'uint32';
+        return geometryOf(vertices, indices, list.bytes.length / list.size, 0, baseVertex);
     };
 
     /**
@@ -11639,8 +11794,8 @@ export function createRenderer(options){
                 x2: rect.x + rect.width,
                 y2: rect.y + rect.height,
             };
-            const areas = (rects.length > 0 ? rects.map(r=>clip(r, viewport)) : [viewport])
-                .filter(area=>area.x2 > area.x1 && area.y2 > area.y1);
+            const areas = rects.length > 0 ? clippedTo(rects, viewport)
+                : rect.width > 0 && rect.height > 0 ? [viewport] : NO_AREAS;
             if (areas.length === 0)
             {
                 return;
@@ -11672,8 +11827,9 @@ export function createRenderer(options){
             const depthDesc = model.depthStencil ? describe(model.depthStencil) : null;
             const widerDepth = depthDesc !== null && (flags & ~D3DCLEAR.TARGET) !== 0
                 && (depthDesc.Width > target.Width || depthDesc.Height > target.Height);
-            const whole = areas.length === 1 && areas[0].x1 === 0 && areas[0].y1 === 0
-                && areas[0].x2 === target.Width && areas[0].y2 === target.Height && !widerDepth;
+            // A viewport may reach past the target: what covers it is all of it.
+            const whole = areas.length === 1 && areas[0].x1 <= 0 && areas[0].y1 <= 0
+                && areas[0].x2 >= target.Width && areas[0].y2 >= target.Height && !widerDepth;
             if (whole)
             {
                 const value = colorToFloats(color);
@@ -11693,10 +11849,9 @@ export function createRenderer(options){
                 // presented frame transparent. One with alpha, whichever format
                 // it is, keeps what the clear gives it.
                 const alpha = FORMAT_INFO[target.Format]?.alpha === true ? value.a : 1;
+                value.a = alpha;
                 beginPass(model, {
-                    clearColor: (flags & D3DCLEAR.TARGET) !== 0
-                        ? { ...value, a: alpha }
-                        : undefined,
+                    clearColor: (flags & D3DCLEAR.TARGET) !== 0 ? value : undefined,
                     clearDepth: (flags & D3DCLEAR.ZBUFFER) !== 0 ? z : undefined,
                     clearStencil: (flags & D3DCLEAR.STENCIL) !== 0 ? stencil : undefined,
                 });
@@ -11809,7 +11964,8 @@ export function createRenderer(options){
                     x: area.x1, y: area.y1, width: area.x2 - area.x1, height: area.y2 - area.y1,
                 } });
                 record(drawn, prepared, geometryOf(
-                    scratchVertices.write(new Uint8Array(vertices.buffer)), null, 6), false);
+                    scratchVertices.take(new Uint8Array(vertices.buffer), vertices.byteLength),
+                    null, 6), false);
             }
             frame.commands.push({ kind: 'scissor', rect: {
                 x: rect.x, y: rect.y, width: rect.width, height: rect.height,
@@ -12039,7 +12195,7 @@ export function createRenderer(options){
          * @param {RenderModel} model
          * @param {number} type
          * @param {number} primitiveCount
-         * @param {ByteSource} vertexData
+         * @param {ByteData} vertexData
          * @param {number} stride
          */
         drawPrimitiveUp(model, type, primitiveCount, vertexData, stride){
@@ -12053,7 +12209,7 @@ export function createRenderer(options){
             {
                 return;
             }
-            const vertices = scratchVertices.write(vertexData.subarray(0, count * stride));
+            const vertices = scratchVertices.take(vertexData, count * stride);
             record(model, prepared, rewrite
                 ? ascendingGeometry(vertices, type, count, 0, fill)
                 : geometryOf(vertices, null, count));
@@ -12063,8 +12219,9 @@ export function createRenderer(options){
             }
             else if (dumping())
             {
-                dumpDraw(model, prepared, vertexData.subarray(0, count * stride), stride, null);
-                noteDumpVertices(prepared, vertexData.subarray(0, count * stride), 0, stride);
+                const bytes = viewOf(vertexData).subarray(0, count * stride);
+                dumpDraw(model, prepared, bytes, stride, null);
+                noteDumpVertices(prepared, bytes, 0, stride);
             }
         },
 
@@ -12073,9 +12230,9 @@ export function createRenderer(options){
          * @param {number} type
          * @param {number} numVertices
          * @param {number} primitiveCount
-         * @param {ByteSource} indexData
+         * @param {ByteData} indexData
          * @param {number} indexFormat D3DFMT_INDEX
-         * @param {ByteSource} vertexData
+         * @param {ByteData} vertexData
          * @param {number} stride
          */
         drawIndexedPrimitiveUp(
@@ -12097,27 +12254,24 @@ export function createRenderer(options){
             {
                 return;
             }
-            const bytes = indexData.subarray(0, count * format.bytes);
-            // Only list expansion consumes the whole order before the next
-            // guest access. Points and diagnostic dumps interleave vertex reads.
-            const order = (expand = false)=>(bytes instanceof GuestSpan
-                ? guestOrder(bytes, format.bytes, expand) : indicesFrom(bytes, format.bytes));
             if (prepared.state.points)
             {
                 record(model, prepared, geometryOf(
-                    scratchVertices.write(vertexData, order(), stride), null, count));
+                    scratchVertices.gather(viewOf(vertexData),
+                        userOrder(indexData, count, format.bytes), stride), null, count));
                 return;
             }
-            const vertices = scratchVertices.write(vertexData.subarray(0, numVertices * stride));
+            const vertices = scratchVertices.take(vertexData, numVertices * stride);
             if (list === undefined)
             {
-                const indices = scratchIndices.write(bytes);
+                const indices = scratchIndices.take(indexData, count * format.bytes);
                 indices.format = format.gpu;
                 record(model, prepared, geometryOf(vertices, indices, count));
             }
             else
             {
-                record(model, prepared, expandedGeometry(vertices, type, order(true), 0, fill));
+                record(model, prepared, expandedGeometry(vertices, type,
+                    userOrder(indexData, count, format.bytes, true), 0, fill));
             }
             if (dumping() && prepared.program)
             {
@@ -12125,9 +12279,10 @@ export function createRenderer(options){
             }
             else if (dumping())
             {
-                dumpDraw(model, prepared, vertexData.subarray(0, numVertices * stride),
-                    stride, order());
-                noteDumpVertices(prepared, vertexData.subarray(0, numVertices * stride), 0, stride);
+                dumpDraw(model, prepared, viewOf(vertexData).subarray(0, numVertices * stride),
+                    stride, userOrder(indexData, count, format.bytes));
+                noteDumpVertices(prepared, viewOf(vertexData).subarray(0, numVertices * stride), 0,
+                    stride);
             }
         },
 
@@ -12465,26 +12620,6 @@ export function createRenderer(options){
             });
         },
     };
-    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
-    {
-        // What a frame's draws take as the program makes them, frame by frame
-        // (`drawMs`): beside the replay's own time, the cost of a draw on the
-        // machine that ran it, which a profile of minified code does not name.
-        const { drawPrimitive, drawIndexedPrimitive } = renderer;
-        let made = 0;
-        renderer.drawPrimitive = (model, type, startVertex, primitiveCount)=>{
-            const timed = made++ % DRAWS_A_TIMING === 0;
-            const began = timed ? clock() : 0;
-            drawPrimitive(model, type, startVertex, primitiveCount);
-            frameStats.drawMs += timed ? (clock() - began) * DRAWS_A_TIMING : 0;
-        };
-        renderer.drawIndexedPrimitive = (model, type, first, count, minIndex, numVertices)=>{
-            const timed = made++ % DRAWS_A_TIMING === 0;
-            const began = timed ? clock() : 0;
-            drawIndexedPrimitive(model, type, first, count, minIndex, numVertices);
-            frameStats.drawMs += timed ? (clock() - began) * DRAWS_A_TIMING : 0;
-        };
-    }
     return renderer;
 
     /**
@@ -12618,6 +12753,84 @@ export function createRenderer(options){
         }
     }
 
+    // What only a snapshot or a read back asks for is made in functions of its own: a closure in
+    // `replay` has every replay make a context for it.
+    /** The readers of the surfaces asked for, one or a list. @param {any} frame @param {any} asked */
+    function snapshotsOf(frame, asked){
+        if (!Array.isArray(asked))
+        {
+            return frame.snapshot(asked);
+        }
+        const readers = asked.map(one=>frame.snapshot(one));
+        return ()=>Promise.all(readers.map(reader=>reader()));
+    }
+    /** What the checked draws read, copied out. @param {any} frame @param {any[]} checks */
+    function checksOut(frame, checks){
+        return frame.copyOut(checks.flatMap(check=>[
+            {
+                buffer: check.vertices.gpu,
+                offset: check.vertices.offset + check.offset,
+                size: check.bytes.byteLength,
+            },
+            {
+                buffer: check.block.buffer,
+                offset: check.block.offset + (check.block.dynamicOffset ?? 0),
+                size: check.uniforms.byteLength,
+            },
+            ...(check.indices
+                ? [{
+                    buffer: check.indices.buffer.gpu,
+                    offset: check.indices.buffer.offset,
+                    size: check.indices.bytes.byteLength,
+                }]
+                : []),
+        ]));
+    }
+    /**
+     * Each check's words with what the GPU held.
+     *
+     * @param {any} recorded @param {any[]} checks @param {Uint8Array[]} held
+     */
+    async function writeChecks(recorded, checks, held){
+        let next = 0;
+        for (const check of checks)
+        {
+            recorded.dump[check.dump] += ` ${check.bound}`
+                + ` ${describeCheck(check, held[next++])}`
+                + ` ${describeBytes('ugpu', check.uniforms, held[next++])}`
+                + (check.indices
+                    ? ` ${describeBytes('igpu', check.indices.bytes, held[next++])}`
+                    : '')
+                + (check.before
+                    ? ` ${describeSnapshot(await check.before()).replace('after=', 'before=')}`
+                    : '')
+                + (check.snapshot ? ` ${describeSnapshot(await check.snapshot())}` : '')
+                + (check.sampledShot
+                    ? ` tex${describeSnapshot(await check.sampledShot())
+                        .replace('after=', '=')}`
+                    : '')
+                + (check.again
+                    ? ` again${describeSnapshot(await check.again()).replace('after=', '=')}`
+                    : '')
+                + (check.copy
+                    ? ` copy${describeSnapshot(await check.copy()).replace('after=', '=')}`
+                    : '')
+                + (check.host
+                    ? ` host${describeSnapshot(await check.host()).replace('after=', '=')}`
+                    : '')
+                + (check.quadShot
+                    ? ` quad${describeSnapshot(await check.quadShot()).replace('after=', '=')}`
+                    : '')
+                + (await Promise.all(
+                    ['hostidx', 'hostuni', 'newpipe', 'newview', 'newsampler', 'newshader',
+                        'mirrorsampler', 'clampsampler', 'smallview']
+                        .map(async name=>check[name]
+                            ? ` ${name}${describeSnapshot(await check[name]())
+                                .replace('after=', '=')}`
+                            : ''))).join('');
+        }
+    }
+
     /**
      * @param {any} recorded
      * @param {any} surface what to present, or null for a flush
@@ -12679,12 +12892,7 @@ export function createRenderer(options){
             }
             else if (snapshot)
             {
-                shot = Array.isArray(snapshot)
-                    ? (()=>{
-                        const readers = snapshot.map(one=>frame.snapshot(one));
-                        return ()=>Promise.all(readers.map(reader=>reader()));
-                    })()
-                    : frame.snapshot(snapshot);
+                shot = snapshotsOf(frame, snapshot);
             }
             if (again === null)
             {
@@ -12706,25 +12914,7 @@ export function createRenderer(options){
             }
             if (checks.length > 0)
             {
-                read = frame.copyOut(checks.flatMap(check=>[
-                    {
-                        buffer: check.vertices.gpu,
-                        offset: check.vertices.offset + check.offset,
-                        size: check.bytes.byteLength,
-                    },
-                    {
-                        buffer: check.block.buffer,
-                        offset: check.block.offset + (check.block.dynamicOffset ?? 0),
-                        size: check.uniforms.byteLength,
-                    },
-                    ...(check.indices
-                        ? [{
-                            buffer: check.indices.buffer.gpu,
-                            offset: check.indices.buffer.offset,
-                            size: check.indices.bytes.byteLength,
-                        }]
-                        : []),
-                ]));
+                read = checksOut(frame, checks);
             }
         }
         finally
@@ -12774,44 +12964,7 @@ export function createRenderer(options){
         const pixels = shot ? await shot() : undefined;
         if (read)
         {
-            const held = await read();
-            let next = 0;
-            for (const check of checks)
-            {
-                recorded.dump[check.dump] += ` ${check.bound}`
-                    + ` ${describeCheck(check, held[next++])}`
-                    + ` ${describeBytes('ugpu', check.uniforms, held[next++])}`
-                    + (check.indices
-                        ? ` ${describeBytes('igpu', check.indices.bytes, held[next++])}`
-                        : '')
-                    + (check.before
-                        ? ` ${describeSnapshot(await check.before()).replace('after=', 'before=')}`
-                        : '')
-                    + (check.snapshot ? ` ${describeSnapshot(await check.snapshot())}` : '')
-                    + (check.sampledShot
-                        ? ` tex${describeSnapshot(await check.sampledShot())
-                            .replace('after=', '=')}`
-                        : '')
-                    + (check.again
-                        ? ` again${describeSnapshot(await check.again()).replace('after=', '=')}`
-                        : '')
-                    + (check.copy
-                        ? ` copy${describeSnapshot(await check.copy()).replace('after=', '=')}`
-                        : '')
-                    + (check.host
-                        ? ` host${describeSnapshot(await check.host()).replace('after=', '=')}`
-                        : '')
-                    + (check.quadShot
-                        ? ` quad${describeSnapshot(await check.quadShot()).replace('after=', '=')}`
-                        : '')
-                    + (await Promise.all(
-                        ['hostidx', 'hostuni', 'newpipe', 'newview', 'newsampler', 'newshader',
-                            'mirrorsampler', 'clampsampler', 'smallview']
-                            .map(async name=>check[name]
-                                ? ` ${name}${describeSnapshot(await check[name]())
-                                    .replace('after=', '=')}`
-                                : ''))).join('');
-            }
+            await writeChecks(recorded, checks, await read());
         }
         return pixels;
     }
@@ -12890,6 +13043,103 @@ export function createRenderer(options){
     }
 
     /**
+     * A pass for the frame's draws, one its draws can count in when the
+     * frame counts.
+     *
+     * @param {any} frame @param {any} descriptor
+     */
+    function countingPass(frame, descriptor){
+        return frame.beginPass(frameOcclusion
+            ? { ...descriptor, occlusion: true }
+            : descriptor);
+    }
+
+    /**
+     * One surface's top-left corner into another's.
+     *
+     * @param {any} frame @param {any} from @param {any} into
+     * @param {any} size  the smaller of the two
+     */
+    function copyCorner(frame, from, into, size){
+        return frame.copyTexture(
+            { texture: from.texture, mipLevel: from.mipLevel ?? 0,
+                origin: { x: 0, y: 0, z: from.layer ?? 0 } },
+            { texture: into.texture, mipLevel: into.mipLevel ?? 0,
+                origin: { x: 0, y: 0, z: into.layer ?? 0 } },
+            { width: size.width, height: size.height, depthOrArrayLayers: 1 });
+    }
+
+    /**
+     * A colour target's stand-in of a depth surface's size.
+     *
+     * @param {any} target @param {any} depth
+     */
+    function standInOf(target, depth){
+        let sizes = colourStandIns.get(target);
+        if (!sizes)
+        {
+            sizes = new Map();
+            colourStandIns.set(target, sizes);
+        }
+        const key = `${depth.width}x${depth.height}`;
+        let standIn = sizes.get(key);
+        if (!standIn)
+        {
+            const made = backend.createSurface({
+                width: depth.width,
+                height: depth.height,
+                format: target.format,
+                label: 'colour-stand-in',
+                usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC
+                    | TextureUsage.COPY_DST,
+            });
+            sizes.set(key, made);
+            standIn = made;
+        }
+        return standIn;
+    }
+
+    /**
+     * The pass a command opens, drawing into a colour stand-in when its
+     * depth surface is larger than its target (`colourStandIns`).
+     *
+     * @param {any} command
+     */
+    function widened(command){
+        const { target, depth } = command;
+        if (!depth || (depth.width === target.width && depth.height === target.height))
+        {
+            return command;
+        }
+        // Direct3D 9's targets past the first are drawn through stand-ins
+        // of their own, given back as the first's is.
+        return { ...command, target: standInOf(target, depth), within: target,
+            ...command.extra ? {
+                extra: command.extra.map((/** @type {any} */ one)=>(one
+                    ? standInOf(one, depth) : null)),
+                extraWithin: command.extra,
+            } : {} };
+    }
+
+    /**
+     * A pass's colour targets: the first alone, or with Direct3D 9's
+     * targets past it (`extra`), every one cleared to the colour a clear
+     * gives.
+     *
+     * @param {any} command @param {any} clearColor  undefined for no clear
+     */
+    function colourTargetsOf(command, clearColor){
+        if (!command.extra)
+        {
+            return { target: command.target, clear: clearColor !== undefined,
+                clearValue: clearColor };
+        }
+        const targets = [command.target, ...command.extra];
+        return clearColor === undefined ? { targets }
+            : { targets, clearValues: targets.map(()=>clearColor) };
+    }
+
+    /**
      * @param {any} frame @param {any[]} pipelines
      * @param {any} recorded @param {any} surface
      * @param {number} [cut]  draws played before the rest are passed over; -1 all
@@ -12898,15 +13148,6 @@ export function createRenderer(options){
         const droppedShaders = skipShaders();
         /** Draws reached so far, against `cut`. */
         let drawsReached = 0;
-        /**
-         * A pass for the frame's draws, one its draws can count in when the
-         * frame counts.
-         *
-         * @param {any} descriptor
-         */
-        const countingPass = descriptor=>frame.beginPass(frameOcclusion
-            ? { ...descriptor, occlusion: true }
-            : descriptor);
         /** @type {any} */
         let pass = null;
         /** @type {any} */
@@ -12915,68 +13156,6 @@ export function createRenderer(options){
         let viewport = null;
         /** @type {any} */
         let scissor = null;
-        /**
-         * One surface's top-left corner into another's.
-         *
-         * @param {any} from @param {any} into @param {any} size  the smaller of the two
-         */
-        const copyCorner = (from, into, size)=>frame.copyTexture(
-            { texture: from.texture, mipLevel: from.mipLevel ?? 0,
-                origin: { x: 0, y: 0, z: from.layer ?? 0 } },
-            { texture: into.texture, mipLevel: into.mipLevel ?? 0,
-                origin: { x: 0, y: 0, z: into.layer ?? 0 } },
-            { width: size.width, height: size.height, depthOrArrayLayers: 1 });
-        /**
-         * The pass a command opens, drawing into a colour stand-in when its
-         * depth surface is larger than its target (`colourStandIns`).
-         *
-         * @param {any} command
-         */
-        /**
-         * A colour target's stand-in of a depth surface's size.
-         *
-         * @param {any} target @param {any} depth
-         */
-        const standInOf = (target, depth)=>{
-            let sizes = colourStandIns.get(target);
-            if (!sizes)
-            {
-                sizes = new Map();
-                colourStandIns.set(target, sizes);
-            }
-            const key = `${depth.width}x${depth.height}`;
-            let standIn = sizes.get(key);
-            if (!standIn)
-            {
-                const made = backend.createSurface({
-                    width: depth.width,
-                    height: depth.height,
-                    format: target.format,
-                    label: 'colour-stand-in',
-                    usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC
-                        | TextureUsage.COPY_DST,
-                });
-                sizes.set(key, made);
-                standIn = made;
-            }
-            return standIn;
-        };
-        /** @param {any} command */
-        const widened = command=>{
-            const { target, depth } = command;
-            if (!depth || (depth.width === target.width && depth.height === target.height))
-            {
-                return command;
-            }
-            // Direct3D 9's targets past the first are drawn through stand-ins
-            // of their own, given back as the first's is.
-            return { ...command, target: standInOf(target, depth), within: target,
-                ...command.extra ? {
-                    extra: command.extra.map((/** @type {any} */ one)=>(one
-                        ? standInOf(one, depth) : null)),
-                    extraWithin: command.extra,
-                } : {} };
-        };
         /**
          * Every target of a stand-in pass into its stand-in (`toStandIn`), or
          * back out of it.
@@ -12991,26 +13170,9 @@ export function createRenderer(options){
             {
                 if (standIn && real)
                 {
-                    copyCorner(toStandIn ? real : standIn, toStandIn ? standIn : real, real);
+                    copyCorner(frame, toStandIn ? real : standIn, toStandIn ? standIn : real, real);
                 }
             }
-        };
-        /**
-         * A pass's colour targets: the first alone, or with Direct3D 9's
-         * targets past it (`extra`), every one cleared to the colour a clear
-         * gives.
-         *
-         * @param {any} command @param {any} clearColor  undefined for no clear
-         */
-        const colourTargetsOf = (command, clearColor)=>{
-            if (!command.extra)
-            {
-                return { target: command.target, clear: clearColor !== undefined,
-                    clearValue: clearColor };
-            }
-            const targets = [command.target, ...command.extra];
-            return clearColor === undefined ? { targets }
-                : { targets, clearValues: targets.map(()=>clearColor) };
         };
         // A pass drawing into a stand-in gives the target its pixels back as
         // it closes: before anything else reads or writes the target.
@@ -13033,7 +13195,7 @@ export function createRenderer(options){
             {
                 copyStandIns(true);
             }
-            pass = countingPass({
+            pass = countingPass(frame, {
                 ...colourTargetsOf(opened, undefined),
                 depthStencilAttachment: opened.depth
                     ? depthAttachment({ depth: opened.depth })
@@ -13082,7 +13244,7 @@ export function createRenderer(options){
                 {
                     copyStandIns(true);
                 }
-                pass = countingPass({
+                pass = countingPass(frame, {
                     ...colourTargetsOf(opened, command.clearColor),
                     depthStencilAttachment: command.depth
                         ? depthAttachment(command)
@@ -13212,7 +13374,7 @@ export function createRenderer(options){
                 // What the target held before this draw: a draw that seems to
                 // paint what was already there painted nothing.
                 command.check.before = frame.snapshot(opened.target);
-                pass = countingPass({
+                pass = countingPass(frame, {
                     target: opened.target,
                     clear: false,
                     depthStencilAttachment: opened.depth
@@ -13521,7 +13683,7 @@ export function createRenderer(options){
                     pass.draw(6, 1, 0);
                     check.quadShot = frame.snapshot(scratch.target);
                 }
-                pass = countingPass({
+                pass = countingPass(frame, {
                     target: opened.target,
                     clear: false,
                     depthStencilAttachment: opened.depth

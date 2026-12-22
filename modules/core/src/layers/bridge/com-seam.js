@@ -272,7 +272,7 @@ export const countedByTheObject = ({ api })=>({
  *        Whether an object answers to a declared interface now: one
  *        interface list can serve objects that do not all answer to all of
  *        it. Not asked for IID_IUnknown.
- * @param {(api: any, id: string) => boolean} [deps.answers]
+ * @param {(api: any, id: string, through?: string) => boolean} [deps.answers]
  *        Whether QueryInterface answers an interface the object is published
  *        as: an object may answer less (an effect handed out as ID3D10Effect
  *        is asked for it in vain).
@@ -371,10 +371,15 @@ export function createComPublisher({ publishInterface, unpublishInterface,
                     : { id, sharedWith: answer.id, methods: adaptedTable(answer) };
             },
             ...answers === undefined ? {} : {
-                /** What QueryInterface answers for `id`. @param {string} id */
-                queryFor: (/** @type {string} */ id)=>(answers(api, id)
-                    ? adapter.interfaceFor(id)
-                    : null),
+                /**
+                 * What QueryInterface answers for `id`.
+                 *
+                 * @param {string} id @param {string} [through]  the interface asked through
+                 */
+                queryFor: (/** @type {string} */ id, /** @type {string} */ through)=>(
+                    answers(api, id, through)
+                        ? adapter.interfaceFor(id)
+                        : null),
             },
             /**
              * What QueryInterface answers for an interface it has not: its

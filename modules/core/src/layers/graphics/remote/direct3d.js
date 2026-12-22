@@ -372,7 +372,11 @@ export function playedAtOnce(played, { lent, calls }){
     return {
         writer,
         lender,
-        called: wait=>playAll(wait),
+        called(wait, _name, result){
+            const back = playAll(wait);
+            return wait === WAIT.PACED && back instanceof Promise
+                ? back.then(()=>result) : back;
+        },
         recorded: ()=>{
             playAll();
         },

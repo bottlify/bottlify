@@ -136,7 +136,7 @@ function plainOf(services){
  * @property {() => Promise<void>} answered
  *     settles once every root's played device has answered the diagnostics asked of it so
  *     far, or stopped
- * @property {() => void} dispose
+ * @property {() => Promise<void>} dispose
  */
 
 /**
@@ -1059,13 +1059,16 @@ export function connectGraphicsWorker(options){
                 // that process's memory through its frames' handlers.
                 joined: onWorker.get(worker)?.connections.length ?? 0 };
         },
-        dispose(){
+        async dispose(){
             leave();
-            // Their rings closed, the worker's side of each root ends.
+            // Their rings closed, the worker's side of each root plays what is in them and ends.
+            /** @type {Promise<void>[]} */
+            const ends = [];
             for (const sender of senders)
             {
-                sender.close();
+                ends.push(sender.finish());
             }
+            await Promise.all(ends);
             presentation.dispose();
         },
     };

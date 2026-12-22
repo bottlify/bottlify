@@ -307,7 +307,8 @@ export function createPublisher({ publishInterface, unpublishInterface, cells, c
         unpublishInterface,
         counting: countedByTheApi(api=>publisher.unpublish(api), cells ?? null, settleOwed),
         offers: (api, id)=>typeof api.supports !== 'function' || api.supports(id),
-        answers: (api, id)=>typeof api.answers !== 'function' || api.answers(id),
+        answers: (api, id, through)=>typeof api.answers !== 'function'
+            || api.answers(id, through),
         refusal: (api, id)=>(typeof api.refusal === 'function' ? api.refusal(id) : undefined),
     });
     return {

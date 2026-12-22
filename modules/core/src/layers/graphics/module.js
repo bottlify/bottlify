@@ -1986,7 +1986,7 @@ export function createGraphicsModule(){
             const instance = current;
             if (instance)
             {
-                instance.remote?.dispose();
+                await instance.remote?.dispose();
                 for (const owned of instance.texelOwners.splice(0))
                 {
                     owned.close();

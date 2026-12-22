@@ -1358,6 +1358,38 @@ test('GetDeviceInfo describes the device in the interface\'s width and version',
     assert.equal(f.bridge.call(mouse8, 'GetDeviceInfo', [0]), E_POINTER);
 });
 
+/**
+ * What a callback was shown, put where it can be read after: the next one is shown its own
+ * in the same place.
+ *
+ * @param {any} f @param {number} index  the callback's
+ */
+function shown(f, index){
+    const at = 0xa0000 + index * 0x800;
+    f.memory.bytes.set(f.calls[index].seen, at);
+    return at;
+}
+
+test('an enumeration made again shows its items where the last one did', async()=>{
+    const f = fixture();
+    const device = device8(f, GUID_SysMouse, true);
+    /** @param {number} object @param {string} method @param {number[]} args */
+    const shownAt = async(object, method, args)=>{
+        f.calls.length = 0;
+        assert.equal(await f.bridge.callAsync(object, method, args), DI_OK);
+        return new Set(f.calls.map(call=>call.args[0]));
+    };
+    const asked = /** @type {[number, string, number[]][]} */ ([
+        [f.root, 'EnumDevices', [0, 0x20, 0, 0]], [device, 'EnumObjects', [0x20, 0, DIDFT_ALL]],
+    ]);
+    for (const [object, method, args] of asked)
+    {
+        const first = await shownAt(object, method, args);
+        assert.equal(first.size, 1, 'one block for them all');
+        assert.deepEqual(await shownAt(object, method, args), first);
+    }
+});
+
 test('EnumObjects runs the callback once per object of the types asked for', async()=>{
     const f = fixture();
     const device = device8(f, GUID_SysMouse, true);
@@ -1518,7 +1550,7 @@ test('EnumDevices describes the mouse and the keyboard to the callback', async()
 
     // Wine's order: the pointer's class is enumerated first, then the
     // keyboard's, and each is written in the width of the W vtable that ran it.
-    const mouseInstance = f.calls[0].args[0];
+    const mouseInstance = shown(f, 0);
     assert.equal(f.memory.u32(mouseInstance + DIDEVICEINSTANCE.dwSize),
         DIDEVICEINSTANCE.SIZE_W);
     assert.equal(readGuid(viewOf(f.memory),
@@ -1532,7 +1564,7 @@ test('EnumDevices describes the mouse and the keyboard to the callback', async()
     assert.equal(readWide(f.memory,
         mouseInstance + DIDEVICEINSTANCE.tszInstanceName + 260 * 2, 260), 'Mouse');
 
-    const keyboardInstance = f.calls[1].args[0];
+    const keyboardInstance = shown(f, 1);
     assert.equal(readGuid(viewOf(f.memory),
         keyboardInstance + DIDEVICEINSTANCE.guidInstance),
     GUID_SysKeyboard);
@@ -1566,13 +1598,13 @@ test('an interface before 8 uses the older device-type codes', async()=>{
     const f = fixture();
     assert.equal(await f.bridge.callAsync(f.root, 'EnumDevices', [0, 0x20, 0, 0]), DI_OK);
     assert.equal(f.calls.length, 2);
-    const mouseInstance = f.calls[0].args[0];
+    const mouseInstance = shown(f, 0);
     assert.equal(f.memory.u32(mouseInstance + DIDEVICEINSTANCE.dwSize),
         DIDEVICEINSTANCE.SIZE_A);
     assert.equal(f.memory.u32(mouseInstance + DIDEVICEINSTANCE.dwDevType), 0x0102);
     assert.equal(readAnsi(f.memory,
         mouseInstance + DIDEVICEINSTANCE.tszInstanceName, 260), 'Mouse');
-    assert.equal(f.memory.u32(f.calls[1].args[0] + DIDEVICEINSTANCE.dwDevType), 0x0403);
+    assert.equal(f.memory.u32(shown(f, 1) + DIDEVICEINSTANCE.dwDevType), 0x0403);
 });
 
 test('a class filter narrows the enumeration to that class', async()=>{
@@ -2128,8 +2160,8 @@ test('EnumDevicesBySemantics offers the keyboard and the mouse, each a device to
     assert.equal(await f.bridge.callAsync(root8, 'EnumDevicesBySemantics',
         [0, format, 0x7777, 0x9999, 0]), DI_OK);
     assert.equal(f.calls.length, 2);
-    const offered = f.calls.map(call=>readGuid(viewOf(f.memory),
-        call.args[0] + DIDEVICEINSTANCE.guidInstance));
+    const offered = f.calls.map((_, index)=>readGuid(viewOf(f.memory),
+        shown(f, index) + DIDEVICEINSTANCE.guidInstance));
     assert.deepEqual(offered, [GUID_SysKeyboard, GUID_SysMouse]);
     for (const [index, call] of f.calls.entries())
     {

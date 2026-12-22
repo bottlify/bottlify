@@ -6,9 +6,11 @@
 
 import { putBytes } from '../../../system/byte-source.js';
 
-export { BytePieces, ByteWindow, GuestSpan, sourceAt, sourceFields, putBytes } from '../../../system/byte-source.js';
+export { BytePieces, ByteWindow, GuestSpan, sourceAt, sourceFields, putBytes, viewOf }
+    from '../../../system/byte-source.js';
 
 /** @typedef {import('../../../system/byte-source.js').ByteSource} ByteSource */
+/** @typedef {import('../../../system/byte-source.js').ByteData} ByteData */
 
 /**
  * Transfer packed rows in one pass. A zero source pitch repeats the same

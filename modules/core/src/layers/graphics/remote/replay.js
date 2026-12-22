@@ -405,7 +405,7 @@ function visit(value, bind){
  *
  * @typedef {Object} Transport
  * @property {ReturnType<typeof import('./wire.js').createWriter>} writer
- * @property {(wait: number, name: string) => any} called
+ * @property {(wait: number, name: string, result?: any) => any} called
  *     the call just written is whole but for how it is waited for, which this
  *     writes: what it gives back is a waited call's `PlayedAnswer` (or a
  *     promise of one), and for a paced call a promise when the caller is held
@@ -453,7 +453,8 @@ function visit(value, bind){
  */
 
 /** The time on the clock every thread shares. */
-const sharedNow = ()=>performance.timeOrigin + performance.now();
+const sharedNow = ()=>ORIGIN + performance.now();
+const ORIGIN = performance.timeOrigin;
 
 /**
  * The recording side: a proxy of the root object the program is given, whose
@@ -591,9 +592,10 @@ export function createRecording(options){
      * be lent.
      *
      * @param {number} wait @param {string} name
+     * @param {any} [result]  what a paced call's promise settles with
      */
-    const called = (wait, name)=>{
-        const answer = transport.called(wait, name);
+    const called = (wait, name, result = undefined)=>{
+        const answer = transport.called(wait, name, result);
         if (fenceDue)
         {
             fenceDue = false;
@@ -2172,8 +2174,8 @@ export function createRecording(options){
             }
             if (paced)
             {
-                const held = called(WAIT.PACED, name);
-                return held instanceof Promise ? answeredAfter(held, result) : result;
+                const held = called(WAIT.PACED, name, result);
+                return held instanceof Promise ? held : result;
             }
             if (name === 'Issue')
             {
@@ -2285,9 +2287,6 @@ export function createRecording(options){
      * @param {Promise<any>} filling @param {(...args: any[]) => any} call @param {any[]} args
      */
     const madeAfter = (filling, call, args)=>filling.then(()=>call(...args));
-
-    /** @param {Promise<any>} held @param {any} result */
-    const answeredAfter = (held, result)=>held.then(()=>result);
 
     /**
      * What the played device answered, in the structures the caller handed over.

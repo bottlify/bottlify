@@ -129,6 +129,8 @@ import {
     DDLOCK_READONLY,
     DD_OK,
     E_NOINTERFACE,
+    DDPF_PALETTEINDEXED_ANY,
+    DDPCAPS_ALLOW256,
 } from './constants.js';
 import {
     acceptsMalformedLockRect,
@@ -340,6 +342,9 @@ export function depthFormatForDepth(bitDepth){
  * @property {number} backBufferCount
  * @property {number} mipMapCount     Levels from this one down; zero off a mip chain.
  * @property {Surface | null} mipNext The next smaller level.
+ * @property {number} version  the IDirectDraw version it was made through
+ * @property {() => void} goWithTop
+ * @property {Surface | null} mipAbove The level it is the next smaller of.
  * @property {(next: Surface | null) => void} setMipNext
  * @property {(faces: Surface[]) => void} setFaces  A cube map's other faces, on its first.
  * @property {number} buffer          The pixels this surface currently shows.
@@ -814,17 +819,19 @@ export function createDirectDraw(options = {}){
      * interface is not reachable from the one asked through.
      *
      * @param {string} id
-     * @param {string} through
+     * @param {string} [through]
      * @returns {string | null}
      */
-    function d3dGenerationFor(id, through){
+    function d3dGenerationFor(id, through = seed){
         if (id === 'IDirect3D7')
         {
             // IDirect3D7 exists only on the newest generation, and the newest
             // generation answers for nothing older.
-            return through === 'IDirectDraw7' ? 'IDirectDraw7' : null;
+            return through === 'IDirectDraw7' || through === 'IDirect3D7' ? 'IDirectDraw7' : null;
         }
-        if (through === 'IDirectDraw7' || through === 'IDirect3D7')
+        // Nor does an object made as the seventh, through an older interface of its own
+        // (Wine's refcount test_iface_refcnt).
+        if (through === 'IDirectDraw7' || through === 'IDirect3D7' || seed === 'IDirectDraw7')
         {
             return null;
         }
@@ -894,6 +901,7 @@ export function createDirectDraw(options = {}){
      * @property {boolean} dead
      * @property {() => number} addRef
      * @property {() => number} release
+     * @property {() => void} end  at once, whatever is counted
      */
 
     /**
@@ -926,9 +934,16 @@ export function createDirectDraw(options = {}){
                 {
                     return life.count;
                 }
-                life.dead = true;
-                destroy();
+                life.end();
                 return 0;
+            },
+            end(){
+                if (!life.dead)
+                {
+                    life.count = 0;
+                    life.dead = true;
+                    destroy();
+                }
             },
         };
         return life;
@@ -946,6 +961,16 @@ export function createDirectDraw(options = {}){
         // Every entry exists from the start: a program reads back the ones it
         // never wrote and expects zeros, not a shorter array.
         const held = Array.from({ length: size }, (_, index)=>(entries[index] ?? 0) >>> 0);
+        // The system's black and white, unless the program asked for all 256 (Wine's dsurface
+        // PaletteTest).
+        const keepsEnds = ()=>{
+            if (size === 256 && (caps & DDPCAPS_ALLOW256) === 0)
+            {
+                held[0] = 0;
+                held[255] = 0x00ffffff;
+            }
+        };
+        keepsEnds();
         const pixels = held.map(paletteEntryToPixel);
         const life = counted(()=>{
             // A palette the program let go of while a surface held it - its
@@ -995,7 +1020,10 @@ export function createDirectDraw(options = {}){
                 }
                 values.forEach((value, index)=>{
                     held[start + index] = value >>> 0;
-                    pixels[start + index] = paletteEntryToPixel(value >>> 0);
+                });
+                keepsEnds();
+                values.forEach((_, index)=>{
+                    pixels[start + index] = paletteEntryToPixel(held[start + index]);
                 });
                 // The screen shows the primary through its palette, and on the
                 // hardware a new entry is on it at once, with no blit: that is
@@ -1286,7 +1314,9 @@ export function createDirectDraw(options = {}){
         // The counts its interfaces keep, by `surfaceCountOf`'s name: the one
         // it was created through holds the creation's reference and every
         // reference the model takes itself.
-        const own = String(countVersion(spec.version ?? creating));
+        /** The IDirectDraw version it is made through. */
+        const madeBy = spec.version ?? creating ?? 7;
+        const own = String(countVersion(madeBy));
         /** @type {Map<string, number>} */
         const interfaceCounts = new Map([[own, 1]]);
         /** @param {string | undefined} key */
@@ -1325,15 +1355,12 @@ export function createDirectDraw(options = {}){
                 depth.release(depthHeld);
                 depth = null;
             }
-            if (mipNext)
-            {
-                mipNext.release();
-                mipNext = null;
-            }
-            for (const face of faces)
-            {
-                face.release();
-            }
+            // A level or a face made with its texture goes with it, whatever references the
+            // program took on it: an enumeration's, never given back, kept them listed (Wine's
+            // dsurface CubeMapTest).
+            mipNext?.goWithTop();
+            mipNext = null;
+            faces.forEach(face=>face.goWithTop());
             faces = [];
             if (spec.owner)
             {
@@ -1366,6 +1393,10 @@ export function createDirectDraw(options = {}){
             },
             get destroyed(){
                 return life.dead;
+            },
+            /** The IDirectDraw version it was made through. */
+            get version(){
+                return madeBy;
             },
             /** The DirectDraw object that made it, which an attached surface has too. */
             get directDraw(){
@@ -1411,6 +1442,12 @@ export function createDirectDraw(options = {}){
                 return count - 1;
             },
 
+            /** The texture it was made a level or a face of is gone: so is this. */
+            goWithTop(){
+                interfaceCounts.clear();
+                life.end();
+            },
+
             get caps(){
                 return caps;
             },
@@ -1450,9 +1487,14 @@ export function createDirectDraw(options = {}){
             get mipNext(){
                 return mipNext;
             },
+            mipAbove: /** @type {Surface | null} */ (null),
             /** @param {Surface | null} next */
             setMipNext(next){
                 mipNext = next;
+                if (next)
+                {
+                    next.mipAbove = /** @type {Surface} */ (surface);
+                }
             },
             /** @param {Surface[]} list */
             setFaces(list){
@@ -1699,6 +1741,10 @@ export function createDirectDraw(options = {}){
                 if (next && (next.caps & DDPCAPS_ALPHA) !== 0 && (caps & DDSCAPS_TEXTURE) === 0)
                 {
                     return DDERR_INVALIDSURFACETYPE;
+                }
+                if (next && (surface.pixelFormat.flags & DDPF_PALETTEINDEXED_ANY) === 0)
+                {
+                    return DDERR_INVALIDPIXELFORMAT;
                 }
                 if (palette)
                 {
@@ -2118,8 +2164,9 @@ export function createDirectDraw(options = {}){
 
             /** @returns {Surface[]} */
             enumAttachedSurfaces(){
-                /** @type {Surface[]} */
-                const found = [];
+                // The last made first: a cube map's faces before the level below its first
+                // (Wine's dsurface CubeMapTest).
+                const found = [...faces].reverse();
                 if (mipNext)
                 {
                     found.push(mipNext);
@@ -2132,7 +2179,6 @@ export function createDirectDraw(options = {}){
                 {
                     found.push(depth);
                 }
-                found.push(...faces);
                 return found;
             },
 
@@ -2211,7 +2257,7 @@ export function createDirectDraw(options = {}){
                 const named = request.flags >>> 0;
                 const has = (/** @type {number} */ flag)=>(named & flag) !== 0;
                 if ((named & ~SETTABLE_FIELDS) !== 0 || !has(DDSD_LPSURFACE)
-                    || (request.surfacePointer ?? 0) >>> 0 === 0)
+                    || (request.surfacePointer ?? 0) === 0)
                 {
                     return DDERR_INVALIDPARAMS;
                 }
@@ -2232,7 +2278,7 @@ export function createDirectDraw(options = {}){
                     free(buffer);
                     ownsBuffer = false;
                 }
-                buffer = /** @type {number} */ (request.surfacePointer) >>> 0;
+                buffer = /** @type {number} */ (request.surfacePointer);
                 if (has(DDSD_WIDTH))
                 {
                     width = /** @type {number} */ (request.width);
@@ -2457,8 +2503,14 @@ export function createDirectDraw(options = {}){
         const height = primary ? displayMode.height : (request.height ?? 0);
         const modeFormat = /** @type {import("./structs.js").PixelFormatFields} */ (
             pixelFormatForDepth(displayMode.bitCount));
+        // A pixel format named beside it is the one taken (Wine's dsurface zbufferbitdepth_test).
         const depthRequest = (request.caps & DDSCAPS_ZBUFFER) !== 0
-            && (request.flags & DDSD_ZBUFFERBITDEPTH) !== 0;
+            && (request.flags & (DDSD_ZBUFFERBITDEPTH | DDSD_PIXELFORMAT)) === DDSD_ZBUFFERBITDEPTH;
+        if (depthRequest && ![16, 24, 32].includes(request.zBufferBitDepth ?? 16))
+        {
+            return { hr: request.zBufferBitDepth === 0 ? DDERR_INVALIDPARAMS
+                : DDERR_INVALIDPIXELFORMAT, surface: null };
+        }
         // The descriptor's format counts only under DDSD_PIXELFORMAT: without it
         // the fields hold whatever the caller left there, zeroes as often as
         // not, and the surface is in the display mode's format.
@@ -2513,7 +2565,7 @@ export function createDirectDraw(options = {}){
             const given = (request.pitch ?? 0) | 0;
             const blockRow = blockRowBytes(pixelFormat, width);
             const row = blockRow ?? rowBytes(pixelFormat, width, bytesPerPixel(pixelFormat));
-            if (((request.surfacePointer ?? 0) >>> 0) === 0)
+            if ((request.surfacePointer ?? 0) === 0)
             {
                 return { hr: DDERR_INVALIDPARAMS, surface: null };
             }
@@ -2535,7 +2587,7 @@ export function createDirectDraw(options = {}){
             {
                 return { hr: DDERR_INVALIDPARAMS, surface: null };
             }
-            userMemory = { pointer: /** @type {number} */ (request.surfacePointer) >>> 0,
+            userMemory = { pointer: /** @type {number} */ (request.surfacePointer),
                 pitch: blockRow ?? given };
         }
         const owner = OWNING_GENERATIONS.has(generation) ? generation : null;
@@ -2758,6 +2810,7 @@ export function createDirectDraw(options = {}){
         },
         queryInterface,
         legacyD3dGeneration: legacyD3dGenerationHeld,
+        d3dGenerationFor,
 
         /**
          * What SetCooperativeLevel's flags ask before anything changes: a

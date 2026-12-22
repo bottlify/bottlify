@@ -60,13 +60,14 @@ import { copyLight, copyMaterial, createViewports, writeLight, writeMaterial }
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { validateDeviceTarget } from '../ddraw/caps.js';
 import { validateStages } from '../d3d8/validity.js';
+import { D3DUSAGE } from '../d3d9/constants.js';
 import { writePixels } from '../d3d9/resources.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { unpackDepths, writeDepths } from './depth.js';
 import {
     DDCKEY_SRCBLT, DDPF_ALPHAPIXELS, DDPF_FOURCC, DXT_CODES, DDPF_PALETTEINDEXED_ANY, DDPF_ZBUFFER,
     DDSCAPS_ZBUFFER, DDERR_INVALIDCAPS, DDERR_INVALIDPIXELFORMAT, DDSCAPS_3DDEVICE,
-    DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, E_FAIL,
+    DDSCAPS_FLIP, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, E_FAIL,
 } from '../ddraw/constants.js';
 
 /**
@@ -410,6 +411,134 @@ export function createDirect3D7(ddraw, services = {}){
      *     shown: object | null }>}
      */
     const sharedTargets = new Map();
+
+    /** Each texture surface's adapter. @type {WeakMap<object, any>} */
+    const textureAdapters = new WeakMap();
+
+    /**
+     * @param {any} surface
+     * @returns {any | null} the texture adapter, or null for a format the renderer cannot take
+     */
+    const textureAdapterFor = surface=>{
+        const existing = textureAdapters.get(surface);
+        if (existing)
+        {
+            return existing;
+        }
+        const format = d3dFormatOf(surface.pixelFormat);
+        if (format === null && renderer)
+        {
+            // A palettised, 24-bit or 8-bit colour texture the renderer has
+            // no upload for: the draw goes on without it, said as lost.
+            const { flags, bitCount, fourCC } = surface.pixelFormat;
+            services.divergence?.('Direct3D 7', `lost: a texture of pixel format flags 0x${
+                (flags >>> 0).toString(16)}, ${bitCount} bits${fourCC ? `, FOURCC 0x${
+                (fourCC >>> 0).toString(16)}` : ''} is drawn as no texture`, 'loss');
+        }
+        if (format === null || !renderer)
+        {
+            return null;
+        }
+        // A DirectDraw mip chain is a surface per level, each with pixels
+        // and a uniqueness value of its own.
+        /** @type {any[]} */
+        const levels = [];
+        for (let level = surface; level && levels.length < Math.max(1, surface.mipMapCount);
+            level = level.mipNext)
+        {
+            levels.push(level);
+        }
+        // A level is a target as well where a device draws into it: one texture for both.
+        const views = levels.map(level=>({ base: level.buffer, buffer: level.buffer,
+            release: ()=>0,
+            /** @param {{ desc?: any }} out */
+            GetDesc(out){
+                out.desc = { Format: format, Width: level.width, Height: level.height,
+                    Usage: D3DUSAGE.RENDERTARGET, Pool: 0, Type: 1 };
+                return D3D_OK;
+            } }));
+        const adapter = {
+            levels,
+            seen: levels.map(()=>-1),
+            /** @param {number} level @param {{ surface?: any }} out */
+            GetSurfaceLevel(level, out){
+                if (!views[level])
+                {
+                    return DDERR_INVALIDPARAMS;
+                }
+                views[level].base = levels[level].buffer;
+                out.surface = views[level];
+                return D3D_OK;
+            },
+            /** Replaced by the renderer with the one that marks the copy stale. */
+            UnlockRect(){
+                return D3D_OK;
+            },
+            /**
+             * The source colour key COLORKEYENABLE draws against, as the
+             * surface holds it now, or null for none.
+             */
+            colorKey(){
+                const { key } = surface.getColorKey(DDCKEY_SRCBLT);
+                return key ? key.low >>> 0 : null;
+            },
+        };
+        renderer.trackTexture(adapter,
+            { width: surface.width, height: surface.height, format, levels: levels.length,
+                usage: (surface.caps & DDSCAPS_3DDEVICE) !== 0 ? D3DUSAGE.RENDERTARGET : 0 });
+        textureAdapters.set(surface, adapter);
+        return adapter;
+    };
+
+    /**
+     * The renderer sees a texture as stale when its unlock is called;
+     * here the program's writes are known by the surface's uniqueness
+     * value, so a changed value is turned into that call before a draw.
+     *
+     * @param {any} surface
+     */
+    const refreshedTexture = surface=>{
+        const adapter = textureAdapterFor(surface);
+        if (!adapter)
+        {
+            return null;
+        }
+        adapter.levels.forEach((/** @type {any} */ level, /** @type {number} */ index)=>{
+            const now = level.uniquenessValue();
+            if (now !== adapter.seen[index])
+            {
+                adapter.seen[index] = now;
+                adapter.UnlockRect(index);
+            }
+        });
+        return adapter;
+    };
+
+    /**
+     * The level of a texture a device draws into, as a target: what the texture's draws sample
+     * then. The program's pixels go up first, or they would go up over the first draw.
+     * Null for a surface that is no texture. One that flips changes its pixels' address, by
+     * which targets are known, and stays a target of its own.
+     *
+     * @param {any} surface
+     */
+    const levelTargetOf = surface=>{
+        if (!renderer || (surface.caps & DDSCAPS_TEXTURE) === 0
+            || (surface.caps & (DDSCAPS_ZBUFFER | DDSCAPS_FLIP)) !== 0)
+        {
+            return null;
+        }
+        let top = surface;
+        while (top.mipAbove)
+        {
+            top = top.mipAbove;
+        }
+        const adapter = refreshedTexture(top);
+        /** @type {{ surface?: any }} */
+        const held = {};
+        return adapter && adapter.GetSurfaceLevel(adapter.levels.indexOf(surface), held) === D3D_OK
+            ? held.surface : null;
+    };
 
     return {
         /** The three devices, in the order a program enumerates them. */
@@ -779,9 +908,6 @@ export function createDirect3D7(ddraw, services = {}){
                 services.presenter?.claim(buffer, next[1]);
             }
         };
-        /** @type {WeakMap<object, any>} texture surface -> its adapter */
-        const textureAdapters = new WeakMap();
-
         /** @param {any} surface */
         const targetAdapterFor = surface=>{
             const buffer = surface.buffer;
@@ -801,7 +927,7 @@ export function createDirect3D7(ddraw, services = {}){
             // A z-buffer is one whatever its descriptor said of its format.
             const format = d3dFormatOf(surface.pixelFormat)
                 ?? ((surface.caps & DDSCAPS_ZBUFFER) !== 0 ? D3DFMT.D16 : null);
-            const adapter = {
+            const adapter = levelTargetOf(surface) ?? {
                 buffer,
                 // Where a read-back is written and a write taken up from.
                 base: buffer,
@@ -829,72 +955,6 @@ export function createDirect3D7(ddraw, services = {}){
             return adapter;
         };
 
-        /**
-         * @param {any} surface
-         * @returns {any | null} the texture adapter, or null for a format the renderer cannot take
-         */
-        const textureAdapterFor = surface=>{
-            const existing = textureAdapters.get(surface);
-            if (existing)
-            {
-                return existing;
-            }
-            const format = d3dFormatOf(surface.pixelFormat);
-            if (format === null && renderer)
-            {
-                // A palettised, 24-bit or 8-bit colour texture the renderer has
-                // no upload for: the draw goes on without it, said as lost.
-                const { flags, bitCount, fourCC } = surface.pixelFormat;
-                services.divergence?.('Direct3D 7', `lost: a texture of pixel format flags 0x${
-                    (flags >>> 0).toString(16)}, ${bitCount} bits${fourCC ? `, FOURCC 0x${
-                    (fourCC >>> 0).toString(16)}` : ''} is drawn as no texture`, 'loss');
-            }
-            if (format === null || !renderer)
-            {
-                return null;
-            }
-            // A DirectDraw mip chain is a surface per level, each with pixels
-            // and a uniqueness value of its own.
-            /** @type {any[]} */
-            const levels = [];
-            for (let level = surface; level && levels.length < Math.max(1, surface.mipMapCount);
-                level = level.mipNext)
-            {
-                levels.push(level);
-            }
-            const views = levels.map(level=>({ base: level.buffer, release: ()=>0 }));
-            const adapter = {
-                levels,
-                seen: levels.map(()=>-1),
-                /** @param {number} level @param {{ surface?: any }} out */
-                GetSurfaceLevel(level, out){
-                    if (!views[level])
-                    {
-                        return DDERR_INVALIDPARAMS;
-                    }
-                    views[level].base = levels[level].buffer;
-                    out.surface = views[level];
-                    return D3D_OK;
-                },
-                /** Replaced by the renderer with the one that marks the copy stale. */
-                UnlockRect(){
-                    return D3D_OK;
-                },
-                /**
-                 * The source colour key COLORKEYENABLE draws against, as the
-                 * surface holds it now, or null for none.
-                 */
-                colorKey(){
-                    const { key } = surface.getColorKey(DDCKEY_SRCBLT);
-                    return key ? key.low >>> 0 : null;
-                },
-            };
-            renderer.trackTexture(adapter,
-                { width: surface.width, height: surface.height, format, levels: levels.length });
-            textureAdapters.set(surface, adapter);
-            return adapter;
-        };
-
         // The target is the GPU's from the moment the device exists on it:
         // a present of its address before anything is drawn shows the
         // texture, empty, rather than the guest bytes nobody drew either.
@@ -902,30 +962,6 @@ export function createDirect3D7(ddraw, services = {}){
         {
             targetAdapterFor(target);
         }
-
-        /**
-         * The renderer sees a texture as stale when its unlock is called;
-         * here the program's writes are known by the surface's uniqueness
-         * value, so a changed value is turned into that call before a draw.
-         *
-         * @param {any} surface
-         */
-        const refreshedTexture = surface=>{
-            const adapter = textureAdapterFor(surface);
-            if (!adapter)
-            {
-                return null;
-            }
-            adapter.levels.forEach((/** @type {any} */ level, /** @type {number} */ index)=>{
-                const now = level.uniquenessValue();
-                if (now !== adapter.seen[index])
-                {
-                    adapter.seen[index] = now;
-                    adapter.UnlockRect(index);
-                }
-            });
-            return adapter;
-        };
 
         /** @param {number} stage */
         const stageStatesFor = stage=>{
@@ -1433,7 +1469,6 @@ export function createDirect3D7(ddraw, services = {}){
                     }
                     renderTarget.release();
                     renderTarget = surface;
-                    viewport = fullTarget({ width: surface.width, height: surface.height });
                     if (renderer && !depth)
                     {
                         targetAdapterFor(surface);
@@ -1591,6 +1626,14 @@ export function createDirect3D7(ddraw, services = {}){
             /** @param {number} index @param {Light} light */
             SetLight(index, light){
                 if (!light)
+                {
+                    return DDERR_INVALIDPARAMS;
+                }
+                // Wine's d3d LightTest: a point, a spot or a direction, and the first two fade
+                // by no negative constant.
+                if (!legacy && (!(light.Type >= 1 && light.Type <= D3DLIGHTTYPE.DIRECTIONAL)
+                    || (light.Type !== D3DLIGHTTYPE.DIRECTIONAL
+                        && light.Attenuation0 < 0)))
                 {
                     return DDERR_INVALIDPARAMS;
                 }
@@ -2158,7 +2201,7 @@ export function createDirect3D7(ddraw, services = {}){
                     return hr;
                 }
                 const bytes = typeof indices === 'number' ? null : indices;
-                const address = typeof indices === 'number' ? indices >>> 0 : 0;
+                const address = typeof indices === 'number' ? indices : 0;
                 if (buffer.locked || (bytes ? bytes.length < indexCount * 2 : address === 0)
                     || startVertex + vertexCount > buffer.numVertices)
                 {

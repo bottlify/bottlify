@@ -24,6 +24,7 @@ import { blankLight, blankMaterial } from '../d3d8/state-values.js';
 import { GUID, POINT as POINT_LAYOUT, RECT as RECT_LAYOUT, fieldOf, highOf, struct, union }
     from '../../../system/layout.js';
 import { wholeAddress } from '../../../system/address.js';
+import { COLORKEY } from '../ddraw/structs.js';
 
 /** @typedef {import('../../../system/layout.js').Declared} Declared */
 
@@ -213,8 +214,6 @@ export const D3DCAPS8 = struct([...all(['DeviceType', 'AdapterOrdinal', 'Caps', 
 /** RECT, as DirectDraw's Blt and Lock take it: four longs. */
 export const RECT = RECT_LAYOUT.at(4);
 
-/** DDCOLORKEY: a low and a high value, inclusive. */
-const COLORKEY = struct([['low', 'u32'], ['high', 'u32']]);
 export const DDCOLORKEY = COLORKEY.at(4);
 
 /** DDSCAPS2, which the newer surface generations take where the old took one dword. */
@@ -231,10 +230,11 @@ const CONSTANT = [null, union([[null, 'u32'], [null, 'ptr']])];
  * colour is a union with the fill depth, the fill pixel and the pattern
  * surface, all at one offset.
  */
-export const DDBLTFX = struct([['dwSize', 'u32'], ['dwDDFX', 'u32'], ['dwROP', 'u32'],
+export const BLTFX = struct([['dwSize', 'u32'], ['dwDDFX', 'u32'], ['dwROP', 'u32'],
     [null, 'u32', 7], CONSTANT, [null, 'u32'], CONSTANT, [null, 'u32', 4], CONSTANT,
     [null, 'u32'], CONSTANT, [null, union([['dwFillColor', 'u32'], [null, 'ptr']])],
-    ['ddckDestColorkey', COLORKEY], ['ddckSrcColorkey', COLORKEY]]).at(4);
+    ['ddckDestColorkey', COLORKEY], ['ddckSrcColorkey', COLORKEY]]);
+export const DDBLTFX = BLTFX.at(4);
 
 /**
  * DDCAPS as DirectX 7 lays it out. The structure grew twice, and a caller
@@ -581,9 +581,11 @@ function putColour(floats, at, colour){
 
 /**
  * A layout's fields in the order of their offsets, and whether two of them
- * share one -- worked out once per layout, not per structure written.
+ * share one, and those that are pointers of eight bytes -- worked out once per
+ * layout, not per structure.
  *
- * @type {WeakMap<Record<string, number>, { order: [string, number][], shared: boolean }>}
+ * @type {WeakMap<Record<string, number>, { order: [string, number][], shared: boolean,
+ *     pointers: string[] | null }>}
  */
 const fieldOrders = new WeakMap();
 
@@ -596,7 +598,8 @@ function fieldOrder(layout){
         const order = Object.entries(layout).filter(([name])=>name !== 'SIZE');
         order.sort((a, b)=>a[1] - b[1]);
         const shared = order.some(([, offset], i)=>i > 0 && order[i - 1][1] + 4 > offset);
-        known = { order, shared };
+        const pointers = order.map(([name])=>name).filter(name=>wideKind(layout, name) === 'ptr');
+        known = { order, shared, pointers: pointers.length > 0 ? pointers : null };
         fieldOrders.set(layout, known);
     }
     return known;
@@ -777,15 +780,13 @@ export function createFields(memory){
         readStruct(address, layout, floats = []){
             /** @type {Record<string, number>} */
             const out = {};
-            for (const [name, offset] of Object.entries(layout))
+            const { order, pointers } = fieldOrder(layout);
+            for (const [name, offset] of order)
             {
-                if (name === 'SIZE')
-                {
-                    continue;
-                }
-                out[name] = floats.includes(name)
-                    ? scratchFloat(guest.u32(wholeAddress(address + offset)))
-                    : guest.u32(wholeAddress(address + offset));
+                const word = guest.u32(wholeAddress(address + offset));
+                out[name] = floats.includes(name) ? scratchFloat(word)
+                    : pointers?.includes(name)
+                        ? word + guest.u32(wholeAddress(address + offset + 4)) * 2 ** 32 : word;
             }
             return out;
         },

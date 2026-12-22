@@ -51,6 +51,7 @@
  *                      { type: 'failed', message }     a call could not be played
  */
 
+import { deadlineOf } from '@bottlify/cellar';
 import { timerAt } from '@bottlify/cellar/advanced';
 import { OP, WAIT, createReader, createSite, readWriteBack } from './wire.js';
 import { createLender } from './lending.js';
@@ -87,6 +88,8 @@ const LENT_GAP_MS = 0.25;
 
 /** How long a fence waits for the played side: a claim's limit (`openLender`). */
 const FENCE_MS = 10_000;
+/** How long a process that ends waits for its last frames to be drawn. */
+const LEAVE_MS = 2000;
 
 /**
  * Where the played side's thread spent its time, cumulative since it started:
@@ -227,10 +230,11 @@ function ownViews(value){
  *     has no room, or a fence waits, in a test driving both sides in one thread
  * @param {import('./ring.js').GatherRun | null} [options.run]  the run's memory, where what
  *     comes back in parts is gathered
+ * @param {number} [options.leaveMs]  how long `finish` waits for the played side
  */
 export function createSender({ rings, serve = true, framesAhead = 2, later = queueMicrotask,
     on = {}, now = ()=>performance.now(), gapMs = 0, timer = (send, ms)=>setTimeout(send, ms),
-    lending = null, whileFull = undefined, run = null })
+    lending = null, whileFull = undefined, run = null, leaveMs = LEAVE_MS })
 {
     const grants = rings.write && on.openWrite
         ? grantWrites(rings.write, on.openWrite, n=>on.shared?.(n), run?.identity) : null;
@@ -307,9 +311,73 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     let presents = 0;
     /** Closed by this side (`close`): nothing it is told is handed on after. */
     let ended = false;
+    /** Looks again whether `finish` waits any longer. @type {(() => void) | null} */
+    let leaving = null;
     let presented = 0;
-    /** @type {{ count: number, release: () => void }[]} */
-    const held = [];
+    /**
+     * A present waiting for the played side, and the one after it: linked rather than listed,
+     * since a list emptied every frame is made again every frame.
+     *
+     * @typedef {{ count: number, name: string, said: string, since: number, result: any,
+     *     settle: (result: any) => void, next: Held | null }} Held
+     */
+    /** The first and the last waiting. @type {Held | null} */
+    let first = null;
+    /** @type {Held | null} */
+    let last = null;
+    /** Let go of, to be filled again. @type {Held | null} */
+    let passed = null;
+    /** What settles the promise made last. @type {(result: any) => void} */
+    let settling = ()=>{};
+    const settles = (/** @type {(result: any) => void} */ resolve)=>{
+        settling = resolve;
+    };
+    /**
+     * The promise made last settled with `result` once `count` presents are done.
+     *
+     * @param {number} count @param {string} name @param {any} result
+     */
+    const hold = (count, name, result)=>{
+        const one = passed ?? { count, name: '', said: '', since: 0, result, settle: settling,
+            next: null };
+        passed = one.next;
+        if (one.name !== name)
+        {
+            one.name = name;
+            one.said = `${name} (held)`;
+        }
+        one.count = count;
+        one.since = now();
+        one.result = result;
+        one.settle = settling;
+        one.next = null;
+        if (last)
+        {
+            last.next = one;
+        }
+        else
+        {
+            first = one;
+        }
+        last = one;
+    };
+    /** Those held for no more than `done` presents go on. @param {number} done */
+    const letPass = done=>{
+        while (first !== null && first.count <= done)
+        {
+            const one = first;
+            first = one.next;
+            if (first === null)
+            {
+                last = null;
+            }
+            waited(one.said, one.since);
+            one.settle(one.result);
+            one.result = undefined;
+            one.next = passed;
+            passed = one;
+        }
+    };
     /** What the played side's diagnostics said last. @type {any} */
     let diagnostics = null;
     /** Where the played side's time went, as it said last. @type {WorkerPhases | null} */
@@ -468,6 +536,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             }
             case 'fenced':
                 fenced = Math.max(fenced, message.serial);
+                leaving?.();
                 break;
             // Said once, as the played side is made.
             case 'blockCompression':
@@ -492,10 +561,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 frameTimes = message.times ?? frameTimes;
                 phases = message.phases ?? phases;
                 deviceFigures = message.figures ?? deviceFigures;
-                while (held.length > 0 && held[0].count <= presented)
-                {
-                    /** @type {{ release: () => void }} */ (held.shift()).release();
-                }
+                letPass(presented);
                 on.presented?.(presented);
                 break;
             case 'place':
@@ -546,6 +612,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             grants?.finish();
         }
         failure ??= message;
+        leaving?.();
         hear();
         on.failed?.(failure);
         const error = new Error(`remote: the played device stopped: ${failure}`);
@@ -554,10 +621,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             call.fail(error);
         }
         waiting.clear();
-        while (held.length > 0)
-        {
-            /** @type {{ release: () => void }} */ (held.shift()).release();
-        }
+        letPass(Infinity);
     };
     /** What the played side says back reads into values of their own: they outlive the record. */
     const replies = createReader({ ref: NO_REF, service: NO_REF, owned: true });
@@ -584,6 +648,14 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             }
         }, e=>stop(`what it said back could not be read: ${e?.message ?? e}`));
     }
+    /** Asks the played side to say once it has played everything so far. */
+    const askFence = ()=>{
+        const number = ++fences;
+        writer.u8(OP.FENCE);
+        writer.u32(number);
+        flush();
+        return number;
+    };
 
     // Each promise is made apart from `called`: a closure there has every call, waited for or
     // not, make a context for it.
@@ -598,15 +670,6 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             fail: reject,
         }));
     };
-    /** Settles once `owed` presents are done. @param {number} owed @param {string} name */
-    const heldUntil = (owed, name)=>{
-        const since = now();
-        return new Promise(resolve=>held.push({ count: owed,
-            release: ()=>{
-                waited(`${name} (held)`, since);
-                resolve(0);
-            } }));
-    };
 
     return {
         writer,
@@ -614,9 +677,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
         /**
          * @param {number} wait @param {string} name
+         * @param {any} [result]  what a paced call answers once it is let on
          * @returns {any}
          */
-        called(wait, name){
+        called(wait, name, result){
             if (failure)
             {
                 throw new Error(`remote: the played device stopped: ${failure}`);
@@ -651,7 +715,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 {
                     return undefined;
                 }
-                return heldUntil(owed, name);
+                const passing = new Promise(settles);
+                hold(owed, name, result);
+                return passing;
             }
             // Lent bytes are claimed when the program locks them again, often
             // the next frame: the batch goes at once, so the played side has
@@ -689,10 +755,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
          * for on this thread, a loss said past `FENCE_MS`. Never inside a record.
          */
         fence(){
-            const number = ++fences;
-            writer.u8(OP.FENCE);
-            writer.u32(number);
-            flush();
+            const number = askFence();
             const started = now();
             const deadline = started + FENCE_MS;
             sent.fences++;
@@ -793,6 +856,38 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
         /** Takes what the played side has said and not been read yet. */
         take: ()=>back.drain(),
+
+        /**
+         * Ends both rings once the played side has played everything recorded: what it plays
+         * with - this process's cache, its memory - has to outlive that. One that does not in
+         * `leaveMs` is left, and said.
+         *
+         * @returns {Promise<void>}
+         */
+        async finish(){
+            if (serve && !ended && !failure)
+            {
+                const number = askFence();
+                const late = await new Promise(resolve=>{
+                    const limit = timerAt(deadlineOf(leaveMs), ()=>resolve(true));
+                    leaving = ()=>{
+                        if (fenced >= number || failure || ended)
+                        {
+                            limit.clear();
+                            resolve(false);
+                        }
+                    };
+                    leaving();
+                });
+                leaving = null;
+                if (late)
+                {
+                    on.divergence?.('graphics', 'the graphics worker did not finish what the'
+                        + ' process drew before it ended: its last frames may be lost', 'loss');
+                }
+            }
+            this.close();
+        },
 
         /** Ends both rings: the played side ends the root, and nothing more comes back. */
         close(){
@@ -971,7 +1066,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
  * starts when that thread did.
  */
 const shared = ()=>(typeof performance === 'undefined' ? Date.now()
-    : performance.timeOrigin + performance.now());
+    : ORIGIN + performance.now());
+/** When this thread's clock started: read once, each reading is a number on the heap. */
+const ORIGIN = typeof performance === 'undefined' ? 0 : performance.timeOrigin;
 export { shared as sharedNow };
 
 /** @typedef {ReturnType<typeof import('./direct3d.js').playedDirect3D>} Played */

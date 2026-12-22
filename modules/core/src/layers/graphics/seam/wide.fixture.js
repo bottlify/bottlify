@@ -11,9 +11,11 @@
  * its table (`bridge/internal/vtable.js`).
  */
 
+import assert from 'node:assert/strict';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { stagingRun } from './staging.fixture.js';
+import { guidBytes } from '../../../system/guid.js';
 import { parametersOf, partsOf } from '../../../system/signature.js';
 import { createPublisher } from './com.js';
 
@@ -87,6 +89,8 @@ export function processAt(pointerSize, base){
         base,
         memory,
         publisher,
+        // For an object that is no seam's: it is published here as it is.
+        vtables,
         allocate,
         far,
         seen,
@@ -109,15 +113,24 @@ export function processAt(pointerSize, base){
 /** @typedef {ReturnType<typeof processAt>} WideProcess */
 
 /**
+ * One argument of a way of calling: its value, null for the address of its own part, or
+ * what makes it in the process, of the object the method is called on.
+ *
+ * @typedef {number | null | ((process: WideProcess, pointer: number) => number)} Argument
+ */
+
+/**
  * @typedef {Object} WideInterface
  * @property {string} name
  * @property {readonly [name: string, words: number, sig?: string][]} slots  after IUnknown's
- * @property {(process: WideProcess) => number} make  its pointer, in a process just made
- * @property {Record<string, (number | null)[][]>} [given]  What a method is called with where
- *     ones and zeros do not get it to its pointers, an address where null is: some ways each.
+ * @property {(process: WideProcess) => number | Promise<number>} make  its pointer, in a
+ *     process just made
+ * @property {Record<string, Argument[][]>} [given]  What a method is called with where ones
+ *     and zeros do not get it to its pointers, some ways each.
  * @property {Record<string, (process: WideProcess, pointer: number,
- *     part: (word: number) => number) => void>} [before]  What a method needs done first, and
- *     the memory its arguments are to lie in, by the argument's word.
+ *     part: (word: number) => number) => void | Promise<void>>} [before]  What a method needs
+ *     done first, and the memory its arguments are to lie in, by the argument's word.
+ * @property {number} [first]  The slot of its first method: 0 for one that is no IUnknown.
  * @property {readonly string[]} [only]  The methods to call, of those of `slots`.
  */
 
@@ -128,35 +141,36 @@ export function processAt(pointerSize, base){
  * @param {readonly WideInterface[]} interfaces @param {Record<string, string>} unread
  *     `Interface.Method argument` for one that reaches nothing, and why
  * @param {4 | 8} size @param {number} base
- * @returns {{ wrong: string[], reached: number }}
+ * @returns {Promise<{ wrong: string[], reached: number }>}
  */
-export function wrongAddresses(interfaces, unread, size, base){
+export async function wrongAddresses(interfaces, unread, size, base){
     /** @type {string[]} */
     const wrong = [];
     const listed = new Set(Object.keys(unread));
     let reached = 0;
-    for (const { name, slots, make, given = {}, before = {}, only } of interfaces)
+    for (const { name, slots, make, given = {}, before = {}, only, first = 3 } of interfaces)
     {
-        slots.forEach(([method, , sig], index)=>{
+        for (const [index, [method, , sig]] of slots.entries())
+        {
             if (only && !only.includes(method))
             {
-                return;
+                continue;
             }
             if (sig === undefined)
             {
                 wrong.push(`${name}.${method} declares no signature`);
-                return;
+                continue;
             }
             const parameters = parametersOf(partsOf(sig).params);
             const pointers = parameters.flatMap(({ kind }, word)=>(kind === 'ptr' ? [word] : []));
             if (pointers.length === 0)
             {
-                return;
+                continue;
             }
             const ways = given[method]
                 ?? [1, 0].map(value=>parameters.map(({ kind })=>(kind === 'ptr' ? null : value)));
             /** @param {number} at  the first address of the program's memory */
-            const reach = at=>{
+            const reach = async at=>{
                 /** @type {Set<number>} */
                 const whole = new Set();
                 /** @type {Set<number>} */
@@ -164,13 +178,16 @@ export function wrongAddresses(interfaces, unread, size, base){
                 for (const way of ways)
                 {
                     const process = processAt(size, at);
-                    const object = make(process);
-                    before[method]?.(process, object, word=>at + (word + 1) * PART);
+                    const object = await make(process);
+                    await before[method]?.(process, object, word=>at + (word + 1) * PART);
+                    // One wider than a dword is its low dword, the rest zeros.
+                    const args = way.flatMap((value, word)=>[typeof value === 'function'
+                        ? value(process, object) : value ?? at + (word + 1) * PART,
+                    ...Array(parameters[word].words - 1).fill(0)]);
                     process.seen.clear();
                     try
                     {
-                        process.call(object, 3 + index, way.map((value, word)=>
-                            value ?? at + (word + 1) * PART));
+                        await process.call(object, first + index, args);
                     }
                     catch {
                         // What lies there is no structure of the method's: it was read.
@@ -195,7 +212,7 @@ export function wrongAddresses(interfaces, unread, size, base){
                 }
                 return { whole, cut };
             };
-            const { whole, cut } = reach(base);
+            const { whole, cut } = await reach(base);
             for (const word of pointers)
             {
                 const argument = `${name}.${method} ${parameters[word].written.split(/[\s*]+/).at(-1)}`;
@@ -212,13 +229,83 @@ export function wrongAddresses(interfaces, unread, size, base){
                 reached += whole.has(word) ? 1 : 0;
                 // An address whose low dword is zero is no null pointer.
                 if (size === 8 && whole.has(word)
-                    && !reach(2 ** 33 - (word + 1) * PART).whole.has(word))
+                    && !(await reach(2 ** 33 - (word + 1) * PART)).whole.has(word))
                 {
                     wrong.push(`${argument} is taken for null at 2^33`);
                 }
             }
-        });
+        }
     }
     return { wrong: [...wrong, ...[...listed].map(one=>`${one} is listed and is no argument`)],
         reached };
 }
+
+/** In a way of calling (`WideInterface`), an address in the argument's own part. */
+export const P = null;
+/**
+ * What a call writes to its last argument. @param {WideProcess} process
+ * @param {readonly (readonly [string, number, string?])[]} slots @param {number} pointer
+ * @param {string} name @param {number[]} args  `OUT` where the interface goes
+ */
+export function made(process, slots, pointer, name, ...args){
+    const out = process.allocate(8);
+    const slot = 3 + slots.findIndex(([one])=>one === name);
+    const hr = process.call(pointer, slot, args.map(value=>(value === OUT ? out : value)));
+    assert.equal(hr, 0, `${name} answered 0x${(hr >>> 0).toString(16)}`);
+    return process.memory.guest.ptr(out);
+}
+/** In `made`'s arguments, where the interface goes. */
+export const OUT = -7;
+
+/** @param {WideProcess} process @param {number[]} words */
+export const placed = (process, words)=>{
+    const at = process.allocate(words.length * 4);
+    process.memory.guest.setBytes(at, new Uint8Array(new Uint32Array(words).buffer));
+    return at;
+};
+
+/**
+ * A method called first, on the object the one after it is.
+ *
+ * @param {readonly (readonly [string, number, string?])[]} slots @param {string} name
+ * @param {(process: WideProcess, part: (word: number) => number) => number[]} args
+ * @returns {NonNullable<WideInterface['before']>[string]}
+ */
+export const after = (slots, name, args)=>(process, pointer, part)=>{
+    process.call(pointer, 3 + slots.findIndex(([one])=>one === name), args(process, part));
+};
+/** Room said in the count a getter reads. @param {number} word @param {number} [bytes] */
+export const room = (word, bytes = 256)=>(/** @type {WideProcess} */ process, /** @type {number} */ _,
+    /** @type {(word: number) => number} */ part)=>
+    process.memory.guest.set32(part(word), bytes);
+/** A resource's data under a GUID of zeros, and room to read it back. */
+export const PRIVATE = {
+    GetPrivateData: (/** @type {WideProcess} */ process, /** @type {number} */ pointer,
+        /** @type {(word: number) => number} */ part)=>
+    {
+        process.call(pointer, 4, [part(0), placed(process, [1]), 4, 0]);
+        room(2)(process, pointer, part);
+    },
+};
+/** @param {string} why @param {string[]} names @returns {Record<string, string>} */
+export const because = (why, ...names)=>Object.fromEntries(names.map(name=>[name, why]));
+/** @param {string} method @param {string[]} names */
+export const of = (method, ...names)=>names.map(name=>`${method} ${name}`);
+
+/**
+ * An object's interface of an id, by its QueryInterface.
+ *
+ * @param {WideProcess} process @param {number} pointer @param {string} id
+ */
+export const asked = (process, pointer, id)=>{
+    const at = process.allocate(16);
+    process.memory.guest.setBytes(at, guidBytes(id));
+    const out = process.allocate(8);
+    assert.equal(process.call(pointer, 0, [at, out]), 0, `${id} is answered for`);
+    return process.memory.guest.ptr(out);
+};
+
+/** The words at an argument. @param {[word: number, words: number[]][]} given */
+export const holding = (...given)=>(/** @type {WideProcess} */ { memory }, /** @type {number} */ _,
+    /** @type {(word: number) => number} */ part)=>given.forEach(([word, words])=>
+    memory.guest.setBytes(part(word), new Uint8Array(new Uint32Array(words).buffer)));

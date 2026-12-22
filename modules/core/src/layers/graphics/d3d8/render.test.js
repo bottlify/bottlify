@@ -62,7 +62,7 @@ import { formatTraits } from '../webgpu/internal/textures.js';
 import { D3DFMT as D3DFMT9, FORMAT_INFO, isCompressed, sampledOnes } from '../d3d9/constants.js';
 import { floatBits, toHalf } from '../../../system/floats.js';
 import { decodeS3tc } from '../../media/internal/s3tc.js';
-import { GuestSpan } from '../internal/guest-span.js';
+import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 /**
@@ -5515,6 +5515,40 @@ test('user pointers write split vertices and indices to the draw ring before ret
             const written = scratch('scratch-indices');
             assert.deepEqual([written[0], written[2], written[4]],
                 type === D3DPT.TRIANGLELIST ? [2, 0, 1] : [0, 1, 2]);
+        }
+    }
+});
+
+test('user vertices are a part of what holds them: the draw ring gets that part alone', async()=>{
+    const memory = Uint8Array.from({ length: 0x4000 }, (_, i)=>i * 7);
+    const guest = portOver(memory);
+    // Past the few bytes a copy makes one by one, and starting past the source's first.
+    const part = memory.slice(0x1020, 0x1020 + 6 * 16);
+    for (const source of [memory.subarray(0x1000, 0x1200), new GuestSpan(guest, 0x1000, 0x200)])
+    {
+        for (const indexed of [false, true])
+        {
+            const h = harness();
+            const { device } = h;
+            const window = new ByteWindow(source, 0x20, part.length);
+            assert.equal(device.BeginScene(), D3D_OK);
+            assert.equal(device.SetVertexShader(FVF.XYZ | FVF.DIFFUSE), D3D_OK);
+            assert.equal(indexed
+                ? device.DrawIndexedPrimitiveUP(D3DPT.TRIANGLELIST, 0, 6, 1,
+                    new ByteWindow(new Uint8Array([9, 9, 2, 0, 1, 0, 0, 0]), 2, 6),
+                    D3DFMT_INDEX.INDEX16, window, 16)
+                : device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 2, window, 16), D3D_OK);
+            // The window is the caller's again once the draw returns.
+            window.from = 0;
+            assert.equal(device.EndScene(), D3D_OK);
+            await h.present();
+            const { bytes } = h.gpu.of('writeBuffer').find((/** @type {any} */ item)=>
+                item.buffer.descriptor.label.startsWith('scratch-vertices'));
+            assert.deepEqual([...bytes.subarray(0, part.length)], [...part]);
+            const order = h.gpu.of('writeBuffer').find((/** @type {any} */ item)=>
+                item.buffer.descriptor.label.startsWith('scratch-indices'))?.bytes;
+            assert.deepEqual(indexed ? [...order.subarray(0, 6)] : order,
+                indexed ? [2, 0, 1, 0, 0, 0] : undefined);
         }
     }
 });

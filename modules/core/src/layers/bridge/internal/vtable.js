@@ -687,7 +687,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         void index;
         switch (method.builtin){
             case 'queryInterface':
-                return queryInterface(object, args);
+                return queryInterface(object, args, interfaceId);
             // Which interface the call came through is passed on, because not
             // every object model counts references per object. DirectDraw
             // counts them per interface generation -- four QueryInterface calls
@@ -756,8 +756,9 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
      *
      * @param {any} object
      * @param {number[]} args  [riid, ppvObject]
+     * @param {string} interfaceId  the interface it is asked through
      */
-    function queryInterface(object, [riid, ppv]){
+    function queryInterface(object, [riid, ppv], interfaceId){
         const E_POINTER = 0x80004003;
         const E_NOINTERFACE = 0x80004002;
         // Whole already where the table's own QueryInterface has its signature.
@@ -785,7 +786,8 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         // An object may answer QueryInterface for less than it is published
         // as (`queryFor`): an effect is handed out as ID3D10Effect and is
         // asked for it in vain.
-        const record = object.queryFor ? object.queryFor(wanted) : object.interfaceFor(wanted);
+        const record = object.queryFor ? object.queryFor(wanted, interfaceId)
+            : object.interfaceFor(wanted);
         if (!record)
         {
             // Zeroed on failure: a program checks the pointer, not only the
