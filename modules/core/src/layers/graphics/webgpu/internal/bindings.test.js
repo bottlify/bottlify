@@ -427,6 +427,26 @@ test('queued uniform slots survive other submits and expire when their page is r
     assert.equal(rooms.figures().held, 0);
 });
 
+test('uniforms given back are the next recording\'s, and one recording\'s alone', ()=>{
+    const gpu = createFakeDevice();
+    const rooms = createScratches(freshSpace('recorded').hold);
+    const nextPage = ()=>rooms.scratch('webgpu/uniforms');
+    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, capacity: 512,
+        staging: nextPage(), nextPage });
+    const first = pool.recording();
+    first.reserve(4);
+    first.release();
+    first.release();
+    const second = pool.recording();
+    const third = pool.recording();
+    assert.equal(second, first, 'not made anew');
+    assert.notEqual(third, second, 'given back twice, it is given out once');
+    assert.equal(second.bytes, 0, 'nothing reserved in it yet');
+    second.reserve(4);
+    assert.equal(second.pages, 1);
+    pool.release();
+});
+
 test('the groups are held two generations: one asked for again moves to the newer, one not'
     + ' asked for goes, and the held count stays bounded however many are made', ()=>{
     const gpu = createFakeDevice();

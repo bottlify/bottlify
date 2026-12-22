@@ -103,16 +103,19 @@ const FILLED = new RegExp('(stageTransforms|inverseRotation|hybridBlocks|prepare
 /** The worker's KB a frame of them: 458 on 0dea0158d, 383 on b0d617ba6, 308 on fb3c7cf16, 125 now. */
 const CASES_KB = 145;
 
-const CASES = ['--runs', '1', '--cases', '40', '--warm', '25', '--frames', '50'];
+const PLAIN = ['--runs', '1', '--warm', '25', '--frames', '50'];
+const CASES = [...PLAIN, '--cases', '40'];
 
 test('a frame of fixed-function and half-shaded draws fills its blocks with nothing made for'
     + ' each', { skip: REALTIME ? false : ALONE }, ()=>{
     const total = garbageOf(BENCH, CASES);
     assert.ok(total.worker <= CASES_KB,
         `the worker made ${total.worker} KB a frame, past ${CASES_KB}`);
-    const sites = garbageSitesOf(BENCH, CASES);
-    assert.ok(sites.some(({ site })=>/^drawCases /.test(site)), 'such draws were made');
-    for (const { side, site, kb } of sites)
+    // Each case is a draw or two past the frame's others.
+    const plain = garbageOf(BENCH, PLAIN);
+    assert.ok(total.drawn >= plain.drawn + 40, `such draws were made: ${total.drawn} a frame,`
+        + ` ${plain.drawn} without them`);
+    for (const { side, site, kb } of garbageSitesOf(BENCH, CASES))
     {
         assert.ok(side !== 'worker' || !FILLED.test(site) || kb <= 2, `${site}: ${kb} KB a frame`);
     }

@@ -32,12 +32,12 @@ const blockOf = index=>{
  * bundle's blocks in it. `close` ends both, as a run's end does.
  *
  * @param {any} root
- * @param {{ budget?: number, kept?: boolean, now?: () => number,
+ * @param {{ budget?: number, kept?: boolean, hotBlocks?: number, now?: () => number,
  *     onFull?: (reason: string) => void, onLoss?: (detail: string) => void }} [options]
  */
-const open = async(root, { budget = 16 << 20, kept = true, ...options } = {})=>{
+const open = async(root, { budget = 16 << 20, kept = true, hotBlocks, ...options } = {})=>{
     const run = await openRunCache({ budget, store: root, ...options });
-    const cache = createBlockCache({ cache: run, kept, name: NAME, blockCount: 64 });
+    const cache = createBlockCache({ cache: run, kept, name: NAME, blockCount: 64, hotBlocks });
     const { close } = cache;
     return Object.assign(cache, { run, close(){
         close();
@@ -88,6 +88,28 @@ test('a block pushed out for room goes to the disk and comes back at its read', 
         assert.deepEqual(readOf(cache, index), blockOf(index), `block ${index} back from the disk`);
     }
     assert.ok(cache.run.figures().raised >= 4, 'read back from the disk, not kept');
+    cache.close();
+});
+
+test('the blocks used last stay in memory, so many of them, and any other is read back', async()=>{
+    const origin = fakeOpfs();
+    const cache = await open(origin.root, { hotBlocks: 3 });
+    const hot = ()=>Array.from({ length: 10 }, (_, index)=>index).filter(index=>cache.hot(index));
+    for (let index = 0; index < 10; index++)
+    {
+        assert.equal(await putBlock(cache, index, blockOf(index)), true);
+    }
+    assert.deepEqual(hot(), [7, 8, 9]);
+    readOf(cache, 7);
+    assert.deepEqual(readOf(cache, 2), blockOf(2), 'read back as it was put');
+    assert.deepEqual(hot(), [2, 7, 9], 'the one used longest ago left');
+    cache.readThrough(7);
+    readOf(cache, 4);
+    assert.deepEqual(hot(), [2, 4, 9], 'one read through is not among those that stay');
+    assert.equal(cache.with(9, ()=>{
+        readOf(cache, 5);
+        return cache.hot(9);
+    }), true, 'one being read stays');
     cache.close();
 });
 
@@ -390,7 +412,8 @@ test('a guest grow has the room the bundle\'s blocks can give though a block in 
     const memory = await createMemory({ memory: { hot: 128 * MIB } });
     const run = await openRunCache({ account: account.machine, store: fakeOpfs().root,
         memory: memory.arena, pages: memory.pages });
-    const cache = createBlockCache({ cache: run, kept: false, name: NAME, blockCount: 4096 });
+    const cache = createBlockCache({ cache: run, kept: false, name: NAME, blockCount: 4096,
+        hotBlocks: 4096 });
     try
     {
         const machine = openAccount(account.machine);

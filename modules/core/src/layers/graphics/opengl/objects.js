@@ -926,14 +926,19 @@ function createNamespace(){
     /** @type {Set<number>} */
     const reserved = new Set();
 
+    /**
+     * No name below this one is unused, so the look for one begins here: from 1, a
+     * program with two thousand textures stood still 40 ms as it generated more.
+     */
+    let low = 1;
+
     /** @returns {number} */
     const lowestUnused = ()=>{
-        let name = 1;
-        while (objects.has(name) || reserved.has(name))
+        while (objects.has(low) || reserved.has(low))
         {
-            name++;
+            low++;
         }
-        return name;
+        return low;
     };
 
     return {
@@ -961,24 +966,22 @@ function createNamespace(){
          * @returns {number}
          */
         reserveRange(count){
-            let first = 1;
-            for (;;)
+            let first = lowestUnused();
+            let free = 0;
+            while (free < count)
             {
-                let free = true;
-                for (let i = 0; i < count; i++)
+                if (objects.has(first + free) || reserved.has(first + free))
                 {
-                    if (objects.has(first + i) || reserved.has(first + i))
-                    {
-                        free = false;
-                        break;
-                    }
+                    // No run begins at or before the name in use.
+                    first += free + 1;
+                    free = 0;
                 }
-                if (free)
+                else
                 {
-                    return first;
+                    free++;
                 }
-                first++;
             }
+            return first;
         },
 
         /** @param {number} name @param {any} object */
@@ -991,6 +994,7 @@ function createNamespace(){
         remove(name){
             objects.delete(name);
             reserved.delete(name);
+            low = name > 0 ? Math.min(low, name) : low;
         },
     };
 }

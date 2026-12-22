@@ -384,7 +384,7 @@ export function createGraphicsLibraries(
                 memory.writeMemory(block,
                     Uint8Array.from([...text].map(c=>c.charCodeAt(0)).concat(0)));
             }
-            fields.writeU32(wholeAddress(errors), block);
+            memory.guest.setPtr(wholeAddress(errors), block);
         }
         return fault === null ? S_OK : E_FAIL;
     };
@@ -539,11 +539,11 @@ export function createGraphicsLibraries(
                 (guid >>> 0) === DDCREATE_HARDWAREONLY));
         if (!object)
         {
-            fields.writeU32(wholeAddress(out), 0);
+            memory.guest.setPtr(wholeAddress(out), 0);
             return E_OUTOFMEMORY;
         }
         created.push('ddraw');
-        fields.writeU32(wholeAddress(out), ddraw().publishRoot(object, version));
+        memory.guest.setPtr(wholeAddress(out), ddraw().publishRoot(object, version));
         return DD_OK;
     };
 

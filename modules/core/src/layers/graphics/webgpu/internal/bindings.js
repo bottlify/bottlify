@@ -514,20 +514,31 @@ export function createUniformPool(options){
         return { buffer: ring, offset: 0, size: block.byteLength, dynamicOffset: at };
     };
 
+    /** Those given back, for the recordings to come: one a frame, and its list, were garbage.
+     * @type {Recorded[]} */
+    const spareRecorded = [];
     /** The uniforms of one recording, whose pages are held until it is replayed. */
     class Recorded {
+        /** Whether it is a recording's; given back, it is another's to come. */
+        open = false;
         /** The bytes reserved in it. */
         bytes = 0;
-        /** The pages it holds, few. @type {UniformPage[]} */
+        /** The pages it holds, few: the first `pages` of the list, which is not cut short
+         * as they are given back, or it would be made anew. @type {(UniformPage | null)[]} */
         held = [];
+        pages = 0;
 
         /** @param {UniformPage} target */
         pin(target){
-            if (!this.held.includes(target))
+            for (let k = 0; k < this.pages; k++)
             {
-                this.held.push(target);
-                target.holders++;
+                if (this.held[k] === target)
+                {
+                    return;
+                }
             }
+            this.held[this.pages++] = target;
+            target.holders++;
         }
 
         /**
@@ -564,11 +575,18 @@ export function createUniformPool(options){
         }
 
         release(){
-            for (let k = 0; k < this.held.length; k++)
+            for (let k = 0; k < this.pages; k++)
             {
-                this.held[k].holders--;
+                /** @type {UniformPage} */ (this.held[k]).holders--;
+                this.held[k] = null;
             }
-            this.held.length = 0;
+            this.pages = 0;
+            if (this.open)
+            {
+                this.open = false;
+                this.bytes = 0;
+                spareRecorded.push(this);
+            }
         }
     }
 
@@ -598,7 +616,11 @@ export function createUniformPool(options){
             throw new RangeError('a compute uniform must belong to a live recording');
         },
 
-        recording: ()=>new Recorded(),
+        recording(){
+            const made = spareRecorded.pop() ?? new Recorded();
+            made.open = true;
+            return made;
+        },
 
         /**
          * @param {ArrayBufferView | UniformSlot} block

@@ -642,7 +642,8 @@ async function run(profiler = null){
     {
         end();
     }
-    return { engineMs, workerFrameMs, digests, profile, errors: digest ? gpu.errors : [] };
+    return { engineMs, workerFrameMs, digests, profile, errors: digest ? gpu.errors : [],
+        drawn: Math.floor(gpu.stats.draws / frames) };
 }
 
 /** @param {number[]} values */
@@ -674,7 +675,7 @@ for (let r = 0; r < runs; r++)
 const profiler = new Session();
 profiler.connect();
 await profiler.post('HeapProfiler.enable');
-const { profile } = await run(profiler);
+const { profile, drawn } = await run(profiler);
 if (args.includes('--profile'))
 {
     writeFileSync(flag('--profile', ''), JSON.stringify(profile));
@@ -686,6 +687,7 @@ console.log(`allocated a frame, sampled: engine ${kb(engine)}`
     + (remote ? `, worker ${kb(worker)}` : '')
     + `; a draw: engine ${Math.round(engine / measured / (draws + cases))} bytes`
     + (remote ? `, worker ${Math.round(worker / measured / (draws + cases))} bytes` : ''));
+console.log(`the device drew ${drawn} a frame`);
 console.log(told);
 for (const side of /** @type {const} */ (['engine', 'worker']))
 {

@@ -3050,6 +3050,13 @@ QueryPerformanceCounter reads: no program can count on a coarse one, and a game 
 frames by either runs smoother. Look again at a program that breaks on it, one that waits for equal
 answers in a row. *2026-12-22.*
 
+**A314. Sleep(0) gives its turn to any thread ready, one of lower priority too, on every Windows.**
+[Its page](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep) says so
+of every Windows but XP, where the turn goes to a thread of equal priority alone. Kept to XP's rule
+on one executor, a program that spins on Sleep(0) for a worker below it ran its whole turns out
+while the worker stood ready: Call of Duty 4's main thread 5.8 million times in 170 s. Which thread
+runs next is nothing a program can count on, so the later rule breaks none of XP's. *2026-12-22.*
+
 ## Graphics replies under pressure (2026-12-15)
 
 The graphics worker serves several roots. A full reply ring must leave it

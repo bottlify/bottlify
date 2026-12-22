@@ -138,3 +138,32 @@ test('a queue write needs only its log snapshot, and quiet writes need none', ()
         }
     }
 });
+
+test('an empty device takes what a real one takes and holds no bytes but a mapped buffer\'s', ()=>{
+    const { device, queue, errors } = createFakeDevice({ quiet: true, empty: true,
+        features: ['texture-compression-bc'] });
+    const size = { width: 4, height: 4 };
+    const filled = device.createBuffer({ size: 64, usage: 4, mappedAtCreation: true });
+    assert.equal(filled.getMappedRange().byteLength, 64);
+    filled.unmap();
+    const read = device.createBuffer({ size: 64, usage: 1 });
+    const colour = device.createTexture({ size, format: 'rgba8unorm' });
+    const blocks = device.createTexture({ size, format: 'bc1-rgba-unorm' });
+    queue.writeBuffer(filled, 0, new Uint8Array(64).fill(7));
+    queue.writeTexture({ texture: colour }, new Uint8Array(64).fill(7), { bytesPerRow: 16 }, size);
+    queue.writeTexture({ texture: blocks }, new Uint8Array(8).fill(7), { bytesPerRow: 8 }, size);
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(filled, 0, read, 0, 64);
+    encoder.copyTextureToBuffer({ texture: colour }, { buffer: read, bytesPerRow: 16 }, size);
+    queue.submit([encoder.finish()]);
+    assert.deepEqual(errors, []);
+    assert.equal(filled.bytes, null);
+    assert.equal(colour.bytes, undefined);
+    assert.equal(blocks.blocks.size, 0);
+    assert.deepEqual(new Uint8Array(read.getMappedRange()), new Uint8Array(64));
+    filled.destroy();
+    const late = device.createCommandEncoder();
+    late.copyBufferToBuffer(filled, 0, read, 0, 64);
+    queue.submit([late.finish()]);
+    assert.equal(errors.length, 1, 'a destroyed buffer is still refused');
+});
