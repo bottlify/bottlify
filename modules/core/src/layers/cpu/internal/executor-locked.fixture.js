@@ -10,7 +10,9 @@ import { createCorkHost } from './cork-host.js';
 
 const here = await joined();
 const { config, engineUrl, memory } = here.extra;
-const host = createCorkHost({ ...config, memory, engine: await import(engineUrl), run: here });
+const engine = await import(engineUrl);
+await engine.loadInterpreter();
+const host = createCorkHost({ ...config, memory, engine, run: here });
 // Hold the lock across the start of disposal, however late the process runs.
 host.frames().locked(()=>{
     here.parent.tell('executor', 'built', []);

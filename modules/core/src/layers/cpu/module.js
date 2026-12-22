@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { createCorkHost } from './internal/cork-host.js';
+import { createCorkHost, loadHostEngine } from './internal/cork-host.js';
 import { placeTsc } from './internal/tsc.js';
 import { mayWait, openAccount } from '@bottlify/cellar';
 import { codeNudgesMade, releasedCode } from './internal/gc-nudge.js';
@@ -744,6 +744,13 @@ export function createCpuModule(){
             };
             state.memorySize = settings.memorySize;
             state.store = settings.cork?.store ?? null;
+            /** The translator, on its way while the other layers are made; `boot` waits for it. */
+            const engineComing = !settings.engineUrl ? null
+                : import(settings.engineUrl).then(async engine=>{
+                    await loadHostEngine({ ...settings, engine });
+                    return engine;
+                });
+            engineComing?.catch(()=>{});
             /**
              * The run's memory as the process places what its threads share in it, for
              * its life: each place given back once its executors are gone (`dispose`).
@@ -1059,11 +1066,11 @@ export function createCpuModule(){
                         throw new Error('cpu: already booted');
                     }
                     state.lastFault = null;
-                    if (!settings.engineUrl)
+                    if (engineComing === null)
                     {
                         throw new Error('cpu: engine "cork" needs an engineUrl');
                     }
-                    const engineModule = await import(settings.engineUrl);
+                    const engineModule = await engineComing;
                     state.engine = engineModule;
                     const problem = engineContractProblem(engineModule, settings.engineUrl);
                     if (problem)

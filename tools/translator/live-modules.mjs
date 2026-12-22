@@ -294,6 +294,7 @@ async function measure(bits, executors, options, compiles){
         relinkQuiet: Math.round(Number(SETTINGS.relinkQuiet.value) * scale) };
     const { image, tables, phases, second } = program(bits);
     const run = await createMemory({ memory: { hot: 2 ** 28 } });
+    await engine.loadInterpreter();
     const handle = storeFor(share);
     const kept = await keptStore();
     const base = { memoryBudget: createRunAccount(run), engine, memorySize: MEMORY,

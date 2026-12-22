@@ -640,9 +640,13 @@ test('a warm interpreter shares the exact executable build without decoding it a
         // A separate opening models a worker with an empty module cache.
         const url = new URL('./interp-wasm.js?other-opening', import.meta.url);
         const other = await import(url.href);
-        const peer = other.createWasmInterpreter({ memory: m.memory, layout: m.layout,
+        const open = ()=>other.createWasmInterpreter({ memory: m.memory, layout: m.layout,
             statics: WASM_INTERPRETER_STATICS_AT, area: m.area, hotThreshold: 2,
             trapPort: TRAP_PORT, parkBase: 0x100000 });
+        await other.loadInterpreter({ bits: 64 });
+        assert.throws(open, /the interpreter's build '32' is not loaded/);
+        await other.loadInterpreter({ bits: 32 });
+        const peer = open();
         assert.equal(peer.compiled(), null);
         assert.equal(peer.reuse({ ...seed, source: 'other source' }), false);
         assert.equal(peer.reuse({ ...seed, key: seed.key + 's' }), false);

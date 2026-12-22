@@ -518,6 +518,30 @@ export function runSharedCharge(budget){
 }
 
 /**
+ * Whether a host's guest lies in a space larger than its RAM, or as large: a 2 GiB
+ * bottle's frames lie anywhere too.
+ *
+ * @param {Pick<CorkHostConfig, 'engine' | 'space' | 'memorySize'>} config
+ */
+const isSpaced = ({ engine, space, memorySize })=>space !== undefined && space >= memorySize
+    && typeof engine?.nullFrameOf === 'function';
+
+/**
+ * Loads what `createCorkHost`, which waits for nothing, needs of the engine for this
+ * config: the one build of its interpreter in wasm that the layout it makes runs.
+ *
+ * @param {Pick<CorkHostConfig, 'engine' | 'space' | 'memorySize' | 'bits' | 'run' | 'cork'>} config
+ */
+export async function loadHostEngine(config){
+    const { engine, bits, space, run, cork } = config;
+    if (cork?.wasmInterpreter !== false)
+    {
+        await engine.loadInterpreter?.({ bits, ...isSpaced(config)
+            ? { address: run?.address, ...bits === 64 ? { space } : {} } : {} });
+    }
+}
+
+/**
  * Builds the cork host over a memory of its own.
  *
  * @param {CorkHostConfig} config
@@ -535,9 +559,7 @@ export function createCorkHost(config){
      * frames are given (Cellar's pages), and the process's own range - its state page,
      * tables, other executors' pages - a run of those frames.
      */
-    // A space as large as the RAM (a 2 GiB bottle) is one too: its frames lie anywhere.
-    const spaced = config.space !== undefined && space >= memorySize
-        && typeof engine?.nullFrameOf === 'function';
+    const spaced = isSpaced(config);
     /**
      * The run's memory as this thread opened it, where `what` - something this executor
      * shares with the others - lies: thrown where none was given.

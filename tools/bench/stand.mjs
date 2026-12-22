@@ -47,6 +47,8 @@ async function armOf(root){
     const { createCorkHost } = await import(pathToFileURL(
         join(root, 'modules/core/src/layers/cpu/internal/cork-host.js')).href);
     const engine = await import(pathToFileURL(join(root, 'modules/cork/src/index.js')).href);
+    // A tree from before the interpreter's builds were loaded apart has them already.
+    await engine.loadInterpreter?.();
     const account = join(root, 'modules/core/src/layers/cache/account.js');
     const made = existsSync(account)
         ? (await import(pathToFileURL(account).href)).createRunAccount : undefined;

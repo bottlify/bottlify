@@ -11,6 +11,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { binaryGuestCode, buildGuestCode, compileGuestCode } from './build-guest-code.mjs';
 import { buildLibrarySizes } from './build-library-sizes.mjs';
+import { PLACEHOLDER, importsAhead, writeChunksAhead } from './import-ahead.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const REPO = resolve(ROOT, '..', '..');
@@ -190,7 +191,7 @@ if (keepDiagnostics)
 /** What every bundle of the engine is built with. */
 const ENGINE_BUILD = {
     bundle: true,
-    plugins: [binaryGuestCode(compiled)],
+    plugins: [importsAhead(), binaryGuestCode(compiled)],
     format: /** @type {const} */ ('esm'),
     platform: /** @type {const} */ ('browser'),
     target: ['es2022'],
@@ -208,6 +209,7 @@ const ENGINE_BUILD = {
     define: {
         ...DIAGNOSTICS_OFF,
         'import.meta.env.BOTTLIFY_CORK': '"./cork/index.js"',
+        'import.meta.env.BOTTLIFY_AHEAD': JSON.stringify(PLACEHOLDER),
     },
     outdir: DIST,
     entryNames: '[name]',
@@ -223,7 +225,7 @@ const ENGINE_BUILD = {
 // engine finds its workers, the translator and the vendor directory beside the
 // module it runs from.
 await removeChunks(DIST);
-await build({
+const { metafile } = await build({
     ...ENGINE_BUILD,
     entryPoints: [
         join(SRC, 'index.js'),
@@ -235,7 +237,9 @@ await build({
     ],
     splitting: true,
     chunkNames: 'core-[name]-[hash]',
+    metafile: true,
 });
+await writeChunksAhead(DIST, metafile);
 // `index.js` is the package's entry and `core.js` is the file the exports map
 // names; esbuild names an output after its entry, and puts what entries share
 // into a chunk, so none imports the entry by name.
