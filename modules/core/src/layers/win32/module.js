@@ -6255,6 +6255,7 @@ export function createWin32Module(){
                     clipboard: text=>config?.onClipboard?.(text),
                     pasteboard,
                     say: (/** @type {string} */ text)=>trace(text),
+                    note: (/** @type {string} */ text)=>journal.write('info', 'windows', '{0}', text),
                     // A CREATESTRUCT has to live where the guest can read it, and
                     // only for the length of the two messages that carry it.
                     /** @param {number} bytes */

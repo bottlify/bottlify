@@ -1,6 +1,6 @@
 # Menus a person can use
 
-Status: plan, no code. 2026-12-22. What is said of the engine was read in the code or seen in a
+Status: plan; its first step is in the code, the rest is not. 2026-12-22. What is said of the engine was read in the code or seen in a
 trace; nothing here was timed.
 
 A window's menu bar is room in the menu's colour, and a popup menu is dismissed before it is shown.
@@ -9,10 +9,8 @@ No program with a menu looks or works right without them, at either width.
 ## What there is now
 
 - **The menu objects are whole**: made, loaded, changed, asked about (`user32/objects.js`).
-- **A class's menu is never loaded.** `RegisterClass` keeps `lpszMenuName`, and `CreateWindowEx`
-  with no `hMenu` does not load it. Notepad++ 8.7.1 and 7-Zip's file manager both name theirs so:
-  `GetMenu` answers 0, and each call that changes the menu fails, with no word in the journal. A
-  dialog template's menu is skipped too.
+- **A window made without a menu has its class's**, and a dialog its template's (`classMenu` in
+  `user32/windows.js`, decision A304). Notepad++ 8.7.1 and 7-Zip's file manager name theirs so.
 - **The bar has a layout, not a picture.** `layOutBar` gives one row of rectangles, which
   `GetMenuItemRect`, `GetMenuBarInfo` and `MenuItemFromPoint` answer from; the frame takes 19
   pixels whatever the width, where Windows wraps a bar into rows. `paintFrame` fills that room.
@@ -21,9 +19,7 @@ No program with a menu looks or works right without them, at either width.
 
 ## What it would take
 
-1. **The class's and the template's menu, loaded** where a window is made without one, as
-   `LoadMenu` loads it, and destroyed with the window. Test: a program of each width whose class
-   names a menu finds its items by `GetMenu`.
+1. **The class's and the template's menu, loaded** where a window is made without one: done.
 2. **One layout for a bar and a popup**: the items' rectangles from text, tab-separated shortcut,
    check mark, bitmap and separator, a bar wrapped at the window's width. The frame's height comes
    from it, so the client area, the hit test and `GetMenuBarInfo` cannot disagree. `layOutBar` goes.
@@ -46,16 +42,15 @@ No program with a menu looks or works right without them, at either width.
 
 ## Order
 
-1 alone first, small and useful by itself: a program's own menu calls stop failing. Then 2 and 3
+1 is done. Next 2 and 3
 together: a bar that is seen. Then 4 and 5 with the mouse, then the keys, then `TrackPopupMenu`,
 then 7. Against file dialogs it is weighed in [their plan](file-dialogs.md).
 Each step lands with its test at both widths, and is looked at in Notepad++ and 7-Zip.
 
 ## To watch
 
-- **A window with a class menu gets a smaller client area** once 1 lands, as on Windows. A game
-  that names one and was drawn 19 pixels taller will change; the journal says once a class that a
-  menu was loaded for it.
+- **A window with a class menu has a smaller client area**, as on Windows. A game that names one
+  and was drawn 19 pixels taller has changed; the journal says once a class that a menu was loaded.
 - **Alt opens the menu**, as on Windows, of a window that has one and leaves `WM_SYSKEYDOWN` and
   `SC_KEYMENU` to `DefWindowProc`. What Alt does in a window without a menu, and in one with no
   frame, as a full-screen game's, is an entry in `decisions.md` before the keys land.

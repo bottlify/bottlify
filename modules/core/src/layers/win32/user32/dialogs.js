@@ -376,6 +376,10 @@ const MAX_RESOURCE_NAME = 256;
  * @param {(record: any, args: number[], unicode?: boolean, caller?: unknown)
  *     => number | Promise<number>} options.announce
  *     Tells a new window's procedure that it exists, as CreateWindowEx does.
+ * @param {(instance: number, key: number | string) => number} [options.loadMenu]
+ *     A menu out of a module's resources, or zero.
+ * @param {(cls: any, instance: number) => number} [options.classMenu]
+ *     The menu a class names, for a dialog whose template names none.
  * @param {(run: (hwnd: number, thread: unknown, first?: ModalHook) => Promise<number>)
  *     => void} [options.modalLoop]  Handed the modal loop, for a dialog another
  *     library made to be run the way DialogBox runs one.
@@ -383,6 +387,7 @@ const MAX_RESOURCE_NAME = 256;
 export function createDialogFunctions(options){
     const {
         host, live, windows, makeWindow, destroyWindow, deliver, classNamed, classKnown, announce,
+        loadMenu = ()=>0, classMenu = ()=>0,
     } = options;
     const { guest } = host;
     const pointers = pointerWidth(guest.pointerSize);
@@ -497,6 +502,8 @@ export function createDialogFunctions(options){
             width: template.i16(head.cx),
             height: template.i16(head.cy),
             title: '',
+            /** The menu it names, by id or name; empty for none. @type {number | string} */
+            menu: '',
             /** The class it is made of, null for the dialog class. @type {string | null} */
             className: null,
             /** @type {DialogFont | null} */
@@ -507,7 +514,8 @@ export function createDialogFunctions(options){
         const count = template.u16(head.count);
 
         template.at = head.size;
-        template.nameOrOrdinal(); // menu
+        const menu = template.nameOrOrdinal();
+        dialog.menu = menu.ordinal ?? menu.name ?? '';
         const named = template.nameOrOrdinal();
         dialog.className = named.name || (named.ordinal === null ? null : `#${named.ordinal}`);
         dialog.title = template.nameOrOrdinal().name ?? '';
@@ -668,9 +676,12 @@ export function createDialogFunctions(options){
         const exStyle = (described.exStyle
             | ((described.style & DS_MODALFRAME) !== 0 ? WS_EX_DLGMODALFRAME : 0)
             | (page || (dialogStyle & WS_CHILD) === 0 ? WS_EX_CONTROLPARENT : 0)) >>> 0;
-        const frame = frameOf(dialogStyle, exStyle);
+        const menu = (dialogStyle & (WS_CHILD | WS_POPUP)) === WS_CHILD ? 0 : (described.menu
+            ? loadMenu(instance, described.menu) : classMenu(ownClass, wholeAddress(instance)));
+        const frame = frameOf(dialogStyle, exStyle, menu !== 0);
         const width = acrossFor(described.width, cell) + frame.edge * 2;
-        const height = downFor(described.height, cell) + frame.edge * 2 + frame.caption;
+        const height = downFor(described.height, cell) + frame.edge * 2 + frame.caption
+            + frame.menu;
         // Placed relative to the owner's client area, or centred on the
         // screen when the template asks; a child dialog is placed by its
         // parent like any other child.
@@ -717,6 +728,7 @@ export function createDialogFunctions(options){
             exStyle,
             parent: parent >>> 0,
             instance: instance >>> 0,
+            menu,
             wndProc: ownClass?.wndProc ?? 0,
             extra,
             x,

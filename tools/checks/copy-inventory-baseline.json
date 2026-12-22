@@ -780,7 +780,7 @@
   "src/layers/win32/user32/objects.js": {
    "guest -> unverified destination": 2,
    "host -> guest (writeMemory)": 2,
-   "guest -> host, string": 5
+   "guest -> host, string": 3
   },
   "src/layers/win32/user32/controls.js": {
    "guest -> host, string": 13,

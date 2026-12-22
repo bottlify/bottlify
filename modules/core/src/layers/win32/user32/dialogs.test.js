@@ -123,7 +123,7 @@ function setup({ resources = {}, dispatch = ()=>0, allocate, call, unattended, a
         /** @param {number} instance @param {number} type @param {number | string} name */
         findResource: (instance, type, name)=>(
             instance === HINSTANCE && `${type}:${name}` in resources
-                ? { rva: resources[`${type}:${name}`], size: 0, codePage: 0, language: 0 }
+                ? { rva: resources[`${type}:${name}`], size: 0x40, codePage: 0, language: 0 }
                 : null),
         /** @param {number} instance */
         moduleBase: instance=>(instance === HINSTANCE ? MODULE_BASE : 0),
@@ -1130,6 +1130,29 @@ test('WM_INITDIALOG carries the parameter the caller passed', ()=>{
     assert.notEqual(dialog, 0);
     assert.deepEqual(params, [0xcafe], 'the initialisation parameter, sent during the call');
     assert.equal(queue.depth(), 0, 'and nothing was left posted for a loop to find');
+});
+
+test('a dialog has the menu its template names, its client area the size the template asks', ()=>{
+    // MENUITEMTEMPLATE: version and offset, then one item, MF_END, with its id and text.
+    const [RT_MENU, MENU] = [4, 0x13000];
+    const { memory, fns } = setup({ resources: { [`${RT_MENU}:Main`]: MENU - MODULE_BASE } });
+    [0, 0, 0x80, 9, 0x4f, 0x4b, 0].forEach((word, at)=>
+        memory.guest.set16(MENU + at * 2, word));
+    /** @param {string} [menu] */
+    const client = menu=>{
+        putTemplate(memory, [], { style: 0x00c00000, menu });
+        const dialog = fns.CreateDialogIndirectParamA.handler([HINSTANCE, TEMPLATE, 0, DIALOGPROC,
+            0]);
+        assert.notEqual(dialog, 0);
+        fns.GetClientRect.handler([dialog, OUT]);
+        return { menu: fns.GetMenu.handler([dialog]), size: [memory.guest.i32(OUT + 8),
+            memory.guest.i32(OUT + 12)] };
+    };
+    const [bare, barred] = [client(), client('Main')];
+    assert.equal(bare.menu, 0);
+    assert.equal(fns.GetMenuItemID.handler([barred.menu, 0]), 9);
+    assert.deepEqual(barred.size, bare.size, 'the bar is added to the window');
+    assert.equal(client('None').menu, 0, 'a menu the module has not');
 });
 
 test('an extended template is read with its own layout, font block and item ids', ()=>{

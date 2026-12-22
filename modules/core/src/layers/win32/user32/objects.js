@@ -62,6 +62,18 @@ const MAX_INTEGER_RESOURCE = 0x10000;
 const MAX_RESOURCE_NAME = 256;
 
 /**
+ * What a resource is looked up by: the id an address below 64 KiB is, or the name it points at.
+ *
+ * @param {{ guest: import('../common/guest.js').Guest }} host
+ * @param {number} name @param {boolean} wide
+ * @returns {number | string}
+ */
+export const resourceKey = (host, name, wide)=>{
+    const raw = wholeAddress(name);
+    return raw < MAX_INTEGER_RESOURCE ? raw : readText(host, raw, wide, MAX_RESOURCE_NAME);
+};
+
+/**
  * A cursor or icon as LoadCursor, LoadIcon and LoadImage hand one out.
  *
  * A standard one is named by a small integer on a null instance and exists
@@ -90,7 +102,7 @@ export function loadResourceObject(host, kind, type, instance, name, wide = fals
     {
         return raw < MAX_INTEGER_RESOURCE ? raw : 0;
     }
-    const key = raw < MAX_INTEGER_RESOURCE ? raw : readText(host, raw, wide, MAX_RESOURCE_NAME);
+    const key = resourceKey(host, raw, wide);
     if (!host.findResource?.(module, type, key))
     {
         return 0;
@@ -587,6 +599,8 @@ const ERROR_INVALID_CURSOR_HANDLE = 1402;
  *        Where a window's menu bar lies: its client area's top-left on the
  *        screen, which the bar sits just above, the bar's width and height.
  *        Absent, a menu bar has no place and its items no rectangles.
+ * @param {(load: (instance: number, key: number | string) => number) => void} [options.menuLoader]
+ *        Handed what loads a menu out of a module, for a window made with its class's.
  * @param {(handle: number) => import('./cursors.js').CursorPicture | null} [options.pictureOf]
  *        What an icon or cursor handle draws, one out of a module's resources decoded.
  */
@@ -1217,15 +1231,11 @@ export function createObjectFunctions(options){
      * CreateMenu keeps. Null answers zero rather than guessing at a menu a
      * program would then act on commands from.
      *
-     * @param {number} instance @param {number} name @param {boolean} wide
+     * @param {number} instance @param {number | string} key  Its id or its name.
      * @returns {number} the loaded menu's handle, or zero
      */
-    const loadMenu = (instance, name, wide)=>{
+    const loadMenu = (instance, key)=>{
         const module = wholeAddress(instance);
-        const raw = wholeAddress(name);
-        const key = raw < MAX_INTEGER_RESOURCE
-            ? raw
-            : (wide ? guest.wstr(raw, MAX_CLIPBOARD_TEXT) : guest.cstr(raw, MAX_RESOURCE_NAME));
         const found = /** @type {{ rva: number, size: number } | null} */ (
             host.findResource?.(module, RT_MENU, key) ?? null);
         const base = host.moduleBase?.(module) ?? 0;
@@ -1234,9 +1244,10 @@ export function createObjectFunctions(options){
             return 0;
         }
         const parsed = parseMenuTemplate(
-            guestFields(guest, (base + found.rva) >>> 0, found.size));
+            guestFields(guest, base + found.rva, found.size));
         return parsed === null ? 0 : materializeMenu(parsed.items, false, parsed.help);
     };
+    options.menuLoader?.(loadMenu);
 
     /**
      * The item AppendMenu and InsertMenu describe with flags: the id is a
@@ -1955,14 +1966,14 @@ export function createObjectFunctions(options){
         LoadMenuA: {
             sig: 'HMENU LoadMenuA(HINSTANCE hInstance, LPCSTR lpMenuName)',
             /** @param {number[]} args */
-            handler: ([instance, name])=>loadMenu(instance, name, false),
+            handler: ([instance, name])=>loadMenu(instance, resourceKey(host, name, false)),
         },
 
         /** The same menu, named in wide text. */
         LoadMenuW: {
             sig: 'HMENU LoadMenuW(HINSTANCE, LPCWSTR)',
             /** @param {number[]} args */
-            handler: ([instance, name])=>loadMenu(instance, name, true),
+            handler: ([instance, name])=>loadMenu(instance, resourceKey(host, name, true)),
         },
 
         /**

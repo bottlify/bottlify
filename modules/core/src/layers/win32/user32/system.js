@@ -26,7 +26,9 @@ import {
     ansiCaseByte,
     oemToWideInto, transcodeSingleByte, wideToOemInto,
 } from '../kernel32/locale.js';
-import { RT_GROUP_CURSOR, RT_GROUP_ICON, loadResourceObject } from './objects.js';
+import {
+    RT_GROUP_CURSOR, RT_GROUP_ICON, loadResourceObject, resourceKey,
+} from './objects.js';
 import { cursorFilePicture, groupImageId, iconFilePicture, iconImage } from './cursors.js';
 import { readFileIcons } from '../shell32/icons.js';
 import { bitsFromPicture, pictureFromBits, scaleBits } from './icon-bits.js';
@@ -2083,6 +2085,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 return;
             case GCL_MENUNAME:
                 cls.menuName = value >>> 0;
+                cls.menuKey = resourceKey(host, value, unicode);
                 return;
             case GCL_HMODULE:
                 cls.instance = value >>> 0;

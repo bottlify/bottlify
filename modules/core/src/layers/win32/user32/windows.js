@@ -26,7 +26,7 @@ import {
 } from './paint.js';
 import { createMessageBoxFunctions } from './msgbox.js';
 import { HOVER_SIZE, HOVER_TIME, createSystemColors, createSystemFunctions } from './system.js';
-import { createObjectFunctions } from './objects.js';
+import { createObjectFunctions, resourceKey } from './objects.js';
 import { createDialogFunctions } from './dialogs.js';
 import { createDesktopFunctions } from './desktops.js';
 import { createRawInput } from './rawinput.js';
@@ -1036,6 +1036,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           A copy that stays inside the guest is one the person cannot paste
  *           anywhere they would want to.
  * @property {(text: string) => void} [say]  Where a program's own words go.
+ * @property {(text: string) => void} [note]  The journal, for what is worth a line once.
  */
 
 /**
@@ -3231,6 +3232,48 @@ export function createWindowFunctions(host){
     };
 
     /**
+     * The class's menu by its id or its name, the name read now: the program may write over it
+     * once the class is registered. None for a name that cannot be read.
+     *
+     * @param {number} name  lpszMenuName. @param {boolean} unicode
+     */
+    const menuKeyOf = (name, unicode)=>{
+        try
+        {
+            return resourceKey(host, name, unicode);
+        }
+        catch (e){
+            if (/** @type {{ code?: string }} */ (e)?.code !== 'GUEST_ACCESS')
+            {
+                throw e;
+            }
+            host.divergence?.('RegisterClass', 'a menu name that cannot be read: no menu');
+            return 0;
+        }
+    };
+
+    /** The menu objects' loader, once they are made. @type {(at: number, key: any) => number} */
+    let loadMenu = ()=>0;
+    /**
+     * The menu of its class a window made without one has, a menu of its own out of the module
+     * that makes it or the one that registered the class.
+     *
+     * @param {any} cls @param {number} instance
+     * @returns {number} its handle, or zero
+     */
+    const classMenu = (cls, instance)=>{
+        const key = cls?.menuKey ?? 0;
+        const menu = key === 0 ? 0 : loadMenu(instance, key) || loadMenu(cls.instance, key);
+        if (menu !== 0 && !cls.menuNoted)
+        {
+            cls.menuNoted = true;
+            host.note?.(`the class ${cls.baseName ?? cls.name} names a menu, ${
+                JSON.stringify(key)}: its windows made with none have it`);
+        }
+        return menu;
+    };
+
+    /**
      * @param {import('./structs.js').WindowClassFields} fields
      * @param {boolean} [unicode]  registered through the wide form, so its
      *     procedure reads wide text
@@ -3256,6 +3299,7 @@ export function createWindowFunctions(host){
         // A handle registers the procedure behind it, reading what it reads.
         const behind = procBehind(fields.wndProc);
         const cls = { ...fields, name, baseName: asked, atom: 0, unicode,
+            menuKey: menuKeyOf(fields.menuName, unicode),
             ...behind ? { wndProc: behind.address, unicode: behind.unicode } : {} };
         const refused = classes.add(cls);
         if (refused !== 0)
@@ -4437,6 +4481,7 @@ export function createWindowFunctions(host){
             host.setLastError?.(ERROR_INVALID_MENU_HANDLE);
             return 0;
         }
+        const bar = isChildStyle ? 0 : menu >>> 0 || classMenu(cls, wholeAddress(instance));
         const record = makeWindow({
             className: cls.baseName ?? cls.name,
             // The class it was made of, which its class longs read and
@@ -4464,7 +4509,7 @@ export function createWindowFunctions(host){
             // popup -- it is a menu handle, which the menu bookkeeping hangs
             // on to, the frame makes room for and DestroyWindow destroys.
             id: (style & (WS_CHILD | WS_POPUP)) === WS_CHILD ? menu >>> 0 : 0,
-            menu: (style & (WS_CHILD | WS_POPUP)) === WS_CHILD ? 0 : menu >>> 0,
+            menu: bar,
             wndProc: cls.wndProc,
             // x as CW_USEDEFAULT has the system choose the place and ignore
             // y, and nWidth the size, ignoring nHeight: the skeleton every
@@ -4662,7 +4707,7 @@ export function createWindowFunctions(host){
             writeFields(guest, create, CREATESTRUCTA, {
                 lpCreateParams: params ?? 0,
                 hInstance: instance,
-                hMenu: menu,
+                hMenu: record.menu || menu,
                 hwndParent: parent,
                 cy: record.height,
                 cx: record.width,
@@ -8512,6 +8557,9 @@ export function createWindowFunctions(host){
             clipboardService: service=>{
                 clipboardAccess = service;
             },
+            menuLoader: load=>{
+                loadMenu = load;
+            },
             // A menu bar that comes or goes moves the client area, and the
             // window hears its new size as it would from the frame change.
             menuChanged: (record, previous)=>{
@@ -8577,6 +8625,7 @@ export function createWindowFunctions(host){
                         thread)),
             }),
             live, windows, makeWindow, destroyWindow, deliver, announce,
+            loadMenu: (instance, key)=>loadMenu(instance, key), classMenu,
             // A class the program registered, by the name a template spells it.
             classNamed: name=>(classes.find(name, 0, 'create') ? classNamed(name) : null),
             classKnown: name=>classNamed(/^#\d+$/.test(name)

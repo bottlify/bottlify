@@ -3025,3 +3025,12 @@ guest callbacks inside the encoder. Give each wait ten seconds, in line
 with the graphics attachment timeout. If the reader makes no room, close
 the ring and fail the write. A very slow device may therefore lose its root.
 One deadline per wait keeps the thread asleep until a notification or expiry.
+
+**A304. A window made without a menu has its class's, and its client area is lower by the bar.**
+As on Windows: `lpszMenuName` is read when the class is registered, by the encoding of the call,
+and each window gets a menu of its own, destroyed with it. The menu is looked for in the module
+that makes the window, then in the one that registered the class; one that neither has leaves the
+window without. The bar takes its room though its items are not drawn yet, so a program sized to a
+taller client area can look different: the journal says once a class that its menu was loaded. A
+dialog has the menu its template names, else its class's, and is made taller by the bar, since a
+template gives the size of the client area. *2026-12-22.*
