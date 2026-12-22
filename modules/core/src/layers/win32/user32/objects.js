@@ -29,6 +29,8 @@
  *   to open it.
  */
 
+import { MENU_HEIGHT, frameOf } from './frame.js';
+import { layOutBar as layOutItems, paintBar } from './menu-bar.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { HANDLE_CHANGE } from '../../../system/handle-change.js';
 import { guestFields } from '../../../system/port.js';
@@ -60,6 +62,11 @@ const RT_ACCELERATOR = 9;
 /** A resource name is an integer below this and a pointer to a string above. */
 const MAX_INTEGER_RESOURCE = 0x10000;
 const MAX_RESOURCE_NAME = 256;
+
+/** DrawText's flags for an item of the bar. */
+const DT_CENTER = 0x0001;
+const DT_VCENTER = 0x0004;
+const DT_SINGLELINE = 0x0020;
 
 /**
  * What a resource is looked up by: the id an address below 64 KiB is, or the name it points at.
@@ -599,13 +606,19 @@ const ERROR_INVALID_CURSOR_HANDLE = 1402;
  *        Where a window's menu bar lies: its client area's top-left on the
  *        screen, which the bar sits just above, the bar's width and height.
  *        Absent, a menu bar has no place and its items no rectangles.
- * @param {(load: (instance: number, key: number | string) => number) => void} [options.menuLoader]
- *        Handed what loads a menu out of a module, for a window made with its class's.
+ * @param {(menus: { load: (instance: number, key: number | string) => number,
+ *     barHeight: (record: any) => number, drawBar: (record: any, hdc: number,
+ *         at: { left: number, top: number }, toolkit: any) => void }) => void} [options.menus]
+ *        Handed what the window manager asks of menus: one loaded out of a module, for a
+ *        window made with its class's, and a window's bar measured and drawn.
+ * @param {(record: any, change?: () => void) => number | Promise<number>} [options.barChanged]
+ *        Draws a window's bar anew after `change`, the window told where it takes other room.
  * @param {(handle: number) => import('./cursors.js').CursorPicture | null} [options.pictureOf]
  *        What an icon or cursor handle draws, one out of a module's resources decoded.
  */
 export function createObjectFunctions(options){
-    const { host, live, clipboardService, menuChanged, send, menuBar, pictureOf } = options;
+    const { host, live, clipboardService, menuChanged, barChanged, send, menuBar, pictureOf }
+        = options;
     const { guest } = host;
     const [ITEM, BAR] = [structIn(guest, MENUITEMINFO), structIn(guest, MENUBARINFO)];
     /**
@@ -1247,7 +1260,8 @@ export function createObjectFunctions(options){
             guestFields(guest, base + found.rva, found.size));
         return parsed === null ? 0 : materializeMenu(parsed.items, false, parsed.help);
     };
-    options.menuLoader?.(loadMenu);
+    options.menus?.({ load: loadMenu, barHeight: record=>barHeight(record),
+        drawBar: (...given)=>drawBar(...given) });
 
     /**
      * The item AppendMenu and InsertMenu describe with flags: the id is a
@@ -1342,33 +1356,55 @@ export function createObjectFunctions(options){
         });
 
     /**
-     * Lays a window's menu bar out, one row from the left: each item as wide
-     * as its text in the menu font and a margin either side, a bitmap item
-     * a square of the bar's height, a separator nothing. The rectangles are
-     * relative to the client area's top-left, the bar above it, and kept
-     * with the menu until it changes.
+     * Lays a window's menu bar out for what its menu holds now, kept with the menu until it
+     * changes.
      *
      * @param {any} record @param {any} menu
      */
     const layOutBar = (record, menu)=>{
-        const bar = menuBar?.(record);
-        if (!bar)
-        {
-            return null;
-        }
-        const MARGIN = 8;
-        let x = 0;
-        const rects = menu.items.map((/** @type {any} */ item)=>{
-            const text = String(item.text ?? '').replace(/&(.)/g, '$1').split('\t')[0];
-            const width = (item.type & MFT_SEPARATOR) !== 0 ? 0
-                : (item.bitmap ?? 0) !== 0 || (item.type & MF_BITMAP) !== 0 ? bar.height
-                    : (host.draw?.measure(0, text).width ?? text.length * 8) + 2 * MARGIN;
-            const rect = { left: x, top: -bar.height, right: x + width, bottom: -1 };
-            x += width;
-            return rect;
-        });
-        menu.barLayout = { inputs: layoutInputs(menu), width: bar.width, rects };
+        const width = record.width - 2 * frameOf(record.style, record.exStyle).edge;
+        menu.barLayout = { inputs: layoutInputs(menu), ...layOutItems(menu.items, width,
+            text=>host.draw?.measure(0, text).width ?? text.length * 8) };
         return menu.barLayout;
+    };
+
+    /**
+     * How tall a window's bar is. It stands as last laid out for the window's width: items that
+     * change move nothing until DrawMenuBar, as on Windows.
+     *
+     * @param {any} record
+     */
+    const barHeight = record=>{
+        const { width, menu } = record;
+        if (record.bar?.menu !== menu || record.bar.width !== width)
+        {
+            const items = menuOf(menu);
+            record.bar = { menu, width, height: items ? layOutBar(record, items).height
+                : MENU_HEIGHT };
+        }
+        return record.bar.height;
+    };
+
+    /**
+     * Draws a window's bar into its frame.
+     *
+     * @param {any} record @param {number} hdc @param {{ left: number, top: number }} at
+     * @param {any} toolkit  The system controls' drawing.
+     */
+    const drawBar = (record, hdc, at, toolkit)=>{
+        const menu = menuOf(record.menu);
+        const { draw } = host;
+        if (!menu || !draw)
+        {
+            return;
+        }
+        paintBar({ color: toolkit.color,
+            fill: (rect, color)=>draw.fill(hdc, rect, color),
+            label: (text, rect, color)=>toolkit.drawText(hdc, text, rect,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE, color),
+            bitmap: (bitmap, rect)=>draw.bitmap(hdc, rect.left, rect.top, bitmap,
+                rect.right - rect.left, rect.bottom - rect.top),
+        }, menu.items, layOutBar(record, menu), at);
     };
 
     /**
@@ -2344,20 +2380,11 @@ export function createObjectFunctions(options){
                 }
                 const previous = record.menu;
                 record.menu = menu >>> 0;
-                const bar = menuOf(menu);
-                if (bar)
-                {
-                    layOutBar(record, bar);
-                }
                 return menuChanged?.(record, previous) ?? 1;
             },
         },
 
-        /**
-         * The bar laid out again for what its menu now holds. Nothing draws
-         * a menu bar here yet; its layout is what GetMenuItemRect and
-         * GetMenuBarInfo answer from.
-         */
+        /** The bar laid out for what its menu holds now, and drawn. */
         DrawMenuBar: {
             sig: 'BOOL DrawMenuBar(HWND hWnd)',
             /** @param {number[]} args */
@@ -2367,12 +2394,9 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
-                const bar = menuOf(record.menu);
-                if (bar)
-                {
-                    layOutBar(record, bar);
-                }
-                return 1;
+                return menuOf(record.menu) && barChanged ? barChanged(record, ()=>{
+                    record.bar = null;
+                }) : 1;
             },
         },
 
@@ -2396,8 +2420,9 @@ export function createObjectFunctions(options){
                 const layout = record && (record.menu >>> 0) === (handle >>> 0)
                     ? layOutBar(record, menu) : null;
                 const rect = layout?.rects[item >>> 0] ?? { left: 0, top: 0, right: 0, bottom: 0 };
-                guest.set32s(out, [rect.left + origin.x, rect.top + origin.y,
-                    rect.right + origin.x, rect.bottom + origin.y]);
+                const top = origin.y - (layout?.height ?? 0);
+                guest.set32s(out, [rect.left + origin.x, rect.top + top,
+                    rect.right + origin.x, rect.bottom + top]);
                 return 1;
             },
         },
@@ -2448,16 +2473,16 @@ export function createObjectFunctions(options){
                 let rect = null;
                 if (layout && (item | 0) === 0 && layout.rects.length > 0)
                 {
-                    rect = { left: 0, top: layout.rects[0].top, right: layout.width,
-                        bottom: layout.rects[0].bottom };
+                    rect = { left: 0, top: 0, right: layout.width, bottom: layout.height - 1 };
                 }
                 else if (layout && (item | 0) > 0)
                 {
                     rect = layout.rects[(item | 0) - 1];
                 }
+                const top = origin.y - (layout?.height ?? 0);
                 guest.set32s(wholeAddress(out) + BAR.at.rcBar, rect
-                    ? [rect.left + origin.x, rect.top + origin.y, rect.right + origin.x,
-                        rect.bottom + origin.y]
+                    ? [rect.left + origin.x, rect.top + top, rect.right + origin.x,
+                        rect.bottom + top]
                     : [0, 0, 0, 0]);
                 BAR.put(wholeAddress(out), { hMenu: record.menu, hwndMenu: 0, focused: 0 });
                 return 1;
@@ -2480,9 +2505,10 @@ export function createObjectFunctions(options){
                 {
                     return -1;
                 }
+                const top = origin.y - layout.height;
                 return layout.rects.findIndex((/** @type {any} */ rect)=>
                     (x | 0) >= rect.left + origin.x && (x | 0) < rect.right + origin.x
-                    && (y | 0) >= rect.top + origin.y && (y | 0) <= rect.bottom + origin.y);
+                    && (y | 0) >= rect.top + top && (y | 0) <= rect.bottom + top);
             },
         },
 
@@ -2646,7 +2672,8 @@ export function createObjectFunctions(options){
         HiliteMenuItem: {
             sig: 'BOOL HiliteMenuItem(HWND hWnd, HMENU hMenu, UINT uIDHiliteItem, UINT uHilite)',
             /** @param {number[]} args */
-            handler: ([, handle, id, flags])=>{
+            handler: ([hwnd, handle, id, flags])=>{
+                const record = live(hwnd);
                 const menu = menuOf(handle);
                 const found = menu ? findItem(menu, id, flags) : null;
                 if (!found)
@@ -2656,7 +2683,7 @@ export function createObjectFunctions(options){
                 const item = found.menu.items[found.at];
                 item.state = (flags & MF_HILITE) !== 0
                     ? item.state | MF_HILITE : item.state & ~MF_HILITE;
-                return 1;
+                return record && record.menu === menu.handle ? barChanged?.(record) ?? 1 : 1;
             },
         },
 

@@ -47,7 +47,7 @@
 
 import { ANY_WINDOW, WM_QUIT, threadIdOf } from './messages.js';
 import { readMessage, readRect, userLayouts, writeMessage, writeRect } from './structs.js';
-import { WS_CAPTION, WS_VISIBLE, frameOf } from './frame.js';
+import { MENU_HEIGHT, WS_CAPTION, WS_VISIBLE, frameOf } from './frame.js';
 import { createTabWalk } from './tabwalk.js';
 import { readText, writeText } from './unicode.js';
 import { WHOLE } from '../common/guest.js';
@@ -678,7 +678,7 @@ export function createDialogFunctions(options){
             | (page || (dialogStyle & WS_CHILD) === 0 ? WS_EX_CONTROLPARENT : 0)) >>> 0;
         const menu = (dialogStyle & (WS_CHILD | WS_POPUP)) === WS_CHILD ? 0 : (described.menu
             ? loadMenu(instance, described.menu) : classMenu(ownClass, wholeAddress(instance)));
-        const frame = frameOf(dialogStyle, exStyle, menu !== 0);
+        const frame = frameOf(dialogStyle, exStyle, menu !== 0 ? MENU_HEIGHT : 0);
         const width = acrossFor(described.width, cell) + frame.edge * 2;
         const height = downFor(described.height, cell) + frame.edge * 2 + frame.caption
             + frame.menu;

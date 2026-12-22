@@ -184,7 +184,6 @@ const COLOR_BACKGROUND = 1;
 const PAINT_HOLD_MS = 250;
 const COLOR_ACTIVECAPTION = 2;
 const COLOR_INACTIVECAPTION = 3;
-const COLOR_MENU = 4;
 const COLOR_CAPTIONTEXT = 9;
 const COLOR_APPWORKSPACE = 12;
 const COLOR_INACTIVECAPTIONTEXT = 19;
@@ -2689,7 +2688,10 @@ export function createWindowFunctions(host){
         return true;
     };
 
-    const geometry = createGeometry(hwnd=>windows.get(hwnd >>> 0) ?? null);
+    /** What the menu objects answer of menus, once they are made. @type {any} */
+    let menus = null;
+    const geometry = createGeometry(hwnd=>windows.get(hwnd >>> 0) ?? null,
+        record=>menus?.barHeight(record) ?? MENU_HEIGHT);
 
     /**
      * The window the program is active through.
@@ -3258,8 +3260,6 @@ export function createWindowFunctions(host){
         }
     };
 
-    /** The menu objects' loader, once they are made. @type {(at: number, key: any) => number} */
-    let loadMenu = ()=>0;
     /**
      * The menu of its class a window made without one has, a menu of its own out of the module
      * that makes it or the one that registered the class.
@@ -3269,7 +3269,7 @@ export function createWindowFunctions(host){
      */
     const classMenu = (cls, instance)=>{
         const key = cls?.menuKey ?? 0;
-        const menu = key === 0 ? 0 : loadMenu(instance, key) || loadMenu(cls.instance, key);
+        const menu = key === 0 ? 0 : menus.load(instance, key) || menus.load(cls.instance, key);
         if (menu !== 0 && !cls.menuNoted)
         {
             cls.menuNoted = true;
@@ -5612,6 +5612,28 @@ export function createWindowFunctions(host){
     };
 
     /**
+     * A window's menu bar changed by `change` and drawn: where it takes other room than before
+     * the client area moves, and the window hears its new size as from any frame change.
+     *
+     * @param {any} record @param {() => void} [change]
+     * @returns {number | Promise<number>}
+     */
+    const barChanged = (record, change = ()=>{})=>{
+        const before = geometry.clientSize(record);
+        change();
+        const after = geometry.clientSize(record);
+        const same = after.width === before.width && after.height === before.height;
+        if (shown(record))
+        {
+            // The whole window where its parts have moved, else the frame alone.
+            (same ? paintFrame : appear)(record);
+        }
+        return same ? 1 : andThen(send(record.hwnd, WM_SIZE, SIZE_RESTORED,
+            ((after.height & 0xffff) << 16 | after.width & 0xffff) >>> 0,
+            host.callerThread?.()), ()=>1);
+    };
+
+    /**
      * Paints a window's frame: the border, the caption with the title and
      * the close box, and the scroll bars its styles give it. What
      * DefWindowProc does with WM_NCPAINT.
@@ -5695,10 +5717,8 @@ export function createWindowFunctions(host){
         }
         if (frame.menu > 0)
         {
-            // The bar's room, in the menu colour: nothing lays its items out.
-            draw.fill(hdc, { left: frame.edge, top: frame.edge + frame.caption,
-                right: width - frame.edge, bottom: frame.edge + frame.caption + frame.menu },
-            sysColor(COLOR_MENU));
+            menus?.drawBar(record, hdc, { left: frame.edge, top: frame.edge + frame.caption },
+                controls.toolkit);
         }
         if (frame.right > frame.edge)
         {
@@ -7769,7 +7789,8 @@ export function createWindowFunctions(host){
                 bottom: host.screen?.height ?? DEFAULT_HEIGHT };
         const style = record.style;
         const edges = frameOf((style & WS_CAPTION) === WS_CAPTION ? style & ~WS_BORDER : style,
-            record.exStyle, (style & WS_POPUP) !== 0 && (record.menu ?? 0) !== 0);
+            record.exStyle, (style & WS_POPUP) !== 0 && (record.menu ?? 0) !== 0
+                ? menus.barHeight(record) : 0);
         const proposed = { x: -edges.left, y: -edges.top,
             width: area.right - area.left + edges.left + edges.edge,
             height: area.bottom - area.top + edges.top + edges.edge };
@@ -8606,29 +8627,17 @@ export function createWindowFunctions(host){
             clipboardService: service=>{
                 clipboardAccess = service;
             },
-            menuLoader: load=>{
-                loadMenu = load;
+            menus: made=>{
+                menus = made;
             },
-            // A menu bar that comes or goes moves the client area, and the
-            // window hears its new size as it would from the frame change.
             menuChanged: (record, previous)=>{
                 const now = record.menu;
                 record.menu = previous;
-                const before = geometry.clientSize(record);
-                record.menu = now;
-                const after = geometry.clientSize(record);
-                if (shown(record))
-                {
-                    appear(record);
-                }
-                if (after.width === before.width && after.height === before.height)
-                {
-                    return 1;
-                }
-                return andThen(send(record.hwnd, WM_SIZE, SIZE_RESTORED,
-                    ((after.height & 0xffff) << 16 | after.width & 0xffff) >>> 0,
-                    host.callerThread?.()), ()=>1);
+                return barChanged(record, ()=>{
+                    record.menu = now;
+                });
             },
+            barChanged: (record, change)=>barChanged(record, change),
         }),
         ...createDialogFunctions({
             host: Object.assign(Object.create(host), {
@@ -8674,7 +8683,7 @@ export function createWindowFunctions(host){
                         thread)),
             }),
             live, windows, makeWindow, destroyWindow, deliver, announce,
-            loadMenu: (instance, key)=>loadMenu(instance, key), classMenu,
+            loadMenu: (instance, key)=>menus.load(instance, key), classMenu,
             // A class the program registered, by the name a template spells it.
             classNamed: name=>(classes.find(name, 0, 'create') ? classNamed(name) : null),
             classKnown: name=>classNamed(/^#\d+$/.test(name)

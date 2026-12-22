@@ -1,9 +1,9 @@
 # Menus a person can use
 
-Status: plan; its first step is in the code, the rest is not. 2026-12-22. What is said of the engine was read in the code or seen in a
-trace; nothing here was timed.
+Status: plan; the class's menu and the bar are in the code, the rest is not. 2026-12-22. What is
+said of the engine was read in the code or seen in a trace; nothing here was timed.
 
-A window's menu bar is room in the menu's colour, and a popup menu is dismissed before it is shown.
+A window's menu bar is drawn, and nothing opens it: a popup menu is dismissed before it is shown.
 No program with a menu looks or works right without them, at either width.
 
 ## What there is now
@@ -11,22 +11,20 @@ No program with a menu looks or works right without them, at either width.
 - **The menu objects are whole**: made, loaded, changed, asked about (`user32/objects.js`).
 - **A window made without a menu has its class's**, and a dialog its template's (`classMenu` in
   `user32/windows.js`, decision A306). Notepad++ 8.7.1 and 7-Zip's file manager name theirs so.
-- **The bar has a layout, not a picture.** `layOutBar` gives one row of rectangles, which
-  `GetMenuItemRect`, `GetMenuBarInfo` and `MenuItemFromPoint` answer from; the frame takes 19
-  pixels whatever the width, where Windows wraps a bar into rows. `paintFrame` fills that room.
+- **The bar is laid out and drawn from one layout** (`user32/menu-bar.js`): its rows, a break, the
+  right-hand items; text with its letter underlined, a bitmap, highlighted, grayed. The frame's
+  height, the hit test, `GetMenuItemRect` and `GetMenuBarInfo` answer from it. An owner-drawn item
+  of a bar is drawn as its text.
 - **Nothing opens a menu.** `WM_NCHITTEST` answers `HTMENU`, but `WM_NCLBUTTONDOWN` there does
   nothing, F10 and Alt send no `SC_KEYMENU`, and `TrackPopupMenu` answers 0 at once.
 
 ## What it would take
 
 1. **The class's and the template's menu, loaded** where a window is made without one: done.
-2. **One layout for a bar and a popup**: the items' rectangles from text, tab-separated shortcut,
-   check mark, bitmap and separator, a bar wrapped at the window's width. The frame's height comes
-   from it, so the client area, the hit test and `GetMenuBarInfo` cannot disagree. `layOutBar` goes.
-3. **One painter over it**, in the menu's font and colours: normal, highlighted, grayed, default;
-   the letter after `&` underlined; an owner-drawn item sent as `WM_MEASUREITEM` and `WM_DRAWITEM`
-   through `owner-draw.js`. `WM_NCPAINT`, `DrawMenuBar` and `HiliteMenuItem` draw the bar with it.
-   Test: reference pictures, and each drawn item lies in the rectangle `GetMenuItemRect` answers.
+2. **The popup's layout**, beside the bar's: the shortcut after the tab, the check mark, the bitmap,
+   the separator, columns.
+3. **The popup's painter**, over it; an owner-drawn item of either sent as `WM_MEASUREITEM` and
+   `WM_DRAWITEM` through `owner-draw.js`.
 4. **A popup is a window** of the class `#32768`, made as a combo box's list is
    (`controlHost.popup`): topmost, never active, inside the screen. `MN_GETHMENU` names its menu.
 5. **One loop that tracks**, on the caller's thread, built as the dialogs' modal loop is. The
@@ -42,9 +40,7 @@ No program with a menu looks or works right without them, at either width.
 
 ## Order
 
-1 is done. Next 2 and 3
-together: a bar that is seen. Then 4 and 5 with the mouse, then the keys, then `TrackPopupMenu`,
-then 7. Against file dialogs it is weighed in [their plan](file-dialogs.md).
+The bar is done. Next 2 to 5 with the mouse, then the keys, then `TrackPopupMenu`, then 7.
 Each step lands with its test at both widths, and is looked at in Notepad++ and 7-Zip.
 
 ## To watch

@@ -167,7 +167,7 @@ function setup(extra = {}, pointerSize = 4){
         guest: memory.guest,
         handles: extra.handles ?? fakeHandles(),
         queue,
-        dispatch: ()=>0,
+        dispatch: extra.dispatch ?? (()=>0),
         park: ()=>({ parked: true }),
         idle: ()=>new Promise(()=>{}),
     });
@@ -2004,6 +2004,38 @@ test('a menu tree nests at most sixteen deep', ()=>{
         below = above;
     }
     assert.equal(depth, 16);
+});
+
+test('a bar takes a row more where its items need one, and only once it is drawn again', ()=>{
+    /** @type {any[]} */
+    const dispatched = [];
+    const { memory, fns } = setup({ dispatch: (/** @type {number} */ _proc,
+        /** @type {any} */ message)=>(dispatched.push(message), 0) });
+    const WM_SIZE = 0x0005;
+    const hwnd = makeWindow(memory, fns);
+    const menu = fns.CreateMenu.handler([]);
+    memory.putString(TITLE, 'A long item');
+    fns.AppendMenuA.handler([menu, 0, 1, TITLE]);
+    fns.SetMenu.handler([hwnd, menu]);
+    fns.MoveWindow.handler([hwnd, 0, 0, 150, 200, 0]);
+    const height = ()=>{
+        fns.GetClientRect.handler([hwnd, OUT]);
+        return memory.u32(OUT + 12);
+    };
+    const one = height();
+    fns.AppendMenuA.handler([menu, 0, 2, TITLE]);
+    assert.equal(height(), one, 'an item added moves nothing yet');
+    dispatched.length = 0;
+    assert.equal(fns.DrawMenuBar.handler([hwnd]), 1);
+    assert.equal(height(), one - 18);
+    assert.deepEqual(dispatched.filter(({ message })=>message === WM_SIZE)
+        .map(({ lParam })=>lParam >>> 16), [one - 18], 'the window hears of its new size');
+    fns.GetMenuItemRect.handler([hwnd, menu, 1, OUT]);
+    const second = [0, 4].map(at=>memory.u32(OUT + at));
+    fns.GetMenuItemRect.handler([hwnd, menu, 0, OUT]);
+    assert.deepEqual([memory.u32(OUT), memory.u32(OUT + 4) + 18], second, 'under the first');
+    fns.MoveWindow.handler([hwnd, 0, 0, 400, 200, 0]);
+    assert.equal(height(), one, 'wide enough for both again');
 });
 
 test('the menu bar is laid out for GetMenuItemRect, its layout stale once it changes', ()=>{
