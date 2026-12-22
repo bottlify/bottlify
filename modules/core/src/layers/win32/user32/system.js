@@ -27,7 +27,7 @@ import {
     oemToWideInto, transcodeSingleByte, wideToOemInto,
 } from '../kernel32/locale.js';
 import { RT_GROUP_CURSOR, RT_GROUP_ICON, loadResourceObject } from './objects.js';
-import { cursorFilePicture, dibToBgra, groupImageId, iconFilePicture } from './cursors.js';
+import { cursorFilePicture, groupImageId, iconFilePicture, iconImage } from './cursors.js';
 import { readFileIcons } from '../shell32/icons.js';
 import { bitsFromPicture, pictureFromBits, scaleBits } from './icon-bits.js';
 import { characterOf, codeForScan, codeForVk, keyFor, keyForCharacter } from './keys.js';
@@ -1225,7 +1225,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         {
             return null;
         }
-        object.picture ??= resourcePicture(object.instance, object.name, kind === 'cursor');
+        object.picture ??= resourcePicture(object.instance, object.name, kind === 'cursor',
+            object);
         return object.picture;
     };
     host.pictures?.(cursorPicture);
@@ -1234,15 +1235,15 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     const SM_CYICON = 12;
 
     /**
-     * A cursor's or icon's picture out of a module: the image of the standard
-     * size its group directory offers, a cursor's led by its hot spot, an
-     * icon's hot spot its centre.
+     * A cursor's or icon's picture out of a module: the image nearest the
+     * size asked for or the standard one, made the size asked for. A cursor's
+     * is led by its hot spot, an icon's is its centre.
      *
      * @param {number | undefined} instance @param {number | string | undefined} name
-     * @param {boolean} cursor
+     * @param {boolean} cursor @param {{ width?: number, height?: number }} [size]
      * @returns {import('./cursors.js').CursorPicture | null}
      */
-    const resourcePicture = (instance, name, cursor)=>{
+    const resourcePicture = (instance, name, cursor, size = {})=>{
         const RT_CURSOR = 1;
         const RT_ICON = 3;
         const base = instance === undefined ? 0 : host.moduleBase?.(instance) ?? 0;
@@ -1250,19 +1251,19 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const read = (type, key)=>{
             const found = /** @type {{ rva: number, size: number } | null} */ (
                 host.findResource?.(/** @type {number} */ (instance), type, key) ?? null);
-            return found ? { at: (base + found.rva) >>> 0, size: found.size } : null;
+            return found ? { at: base + found.rva, size: found.size } : null;
         };
         const group = base === 0 || name === undefined
             ? null : read(cursor ? RT_GROUP_CURSOR : RT_GROUP_ICON, name);
         const id = group ? groupImageId(guestFields(guest, group.at, group.size),
-            cursor, metric(SM_CXCURSOR)) : null;
+            cursor, size.width ?? metric(SM_CXCURSOR)) : null;
         const image = id === null ? null : read(cursor ? RT_CURSOR : RT_ICON, id);
         if (!image || (cursor && image.size < 4))
         {
             return null;
         }
         const skip = cursor ? 4 : 0;
-        const picture = dibToBgra(guestFields(guest, image.at + skip, image.size - skip));
+        const picture = iconImage(guestFields(guest, image.at + skip, image.size - skip));
         if (!picture)
         {
             return null;
@@ -1270,7 +1271,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const hotSpot = cursor
             ? { x: guest.u16(image.at), y: guest.u16(image.at + 2) }
             : { x: picture.width >>> 1, y: picture.height >>> 1 };
-        return { ...picture, hotSpot };
+        const [width, height] = [size.width ?? picture.width, size.height ?? picture.height];
+        return width === picture.width && height === picture.height ? { ...picture, hotSpot }
+            : pictureFromBits(scaleBits(bitsFromPicture(picture), width, height),
+                { x: width >>> 1, y: height >>> 1 });
     };
 
     /**
@@ -2119,15 +2123,15 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
 
     /**
      * LoadImage in either spelling: a cursor or an icon out of a module's
-     * resources, as LoadCursor and LoadIcon load them; a bitmap is a device
-     * bitmap, or with LR_CREATEDIBSECTION a DIB section of the resource's own
-     * depth, whose bits a program reads through GetObject's bmBits.
+     * resources; a bitmap is a device bitmap, or with LR_CREATEDIBSECTION a
+     * DIB section of the resource's own depth.
      *
      * @param {number} instance @param {number} name @param {number} type
      * @param {boolean} wide @param {number} [flags]  fuLoad.
      * @param {number} [size]  cx, the width asked for; 0 for the system's.
+     * @param {number} [height]  cy.
      */
-    const loadImage = (instance, name, type, wide, flags = 0, size = 0)=>{
+    const loadImage = (instance, name, type, wide, flags = 0, size = 0, height = size)=>{
         const IMAGE_BITMAP = 0;
         const IMAGE_ICON = 1;
         const IMAGE_CURSOR = 2;
@@ -2136,7 +2140,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             case IMAGE_ICON:
                 return (flags & LR_LOADFROMFILE) !== 0
                     ? loadIconFile(readText(host, name >>> 0, wide, MAX_PATH), size)
-                    : loadResourceObject(host, 'icon', RT_GROUP_ICON, instance, name, wide);
+                    : loadResourceObject(host, 'icon', RT_GROUP_ICON, instance, name, wide,
+                        size > 0 && height > 0 ? { width: size, height } : null);
             case IMAGE_CURSOR:
                 return (flags & LR_LOADFROMFILE) !== 0
                     ? loadCursorFile(readText(host, name >>> 0, wide, MAX_PATH))
@@ -5669,16 +5674,16 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             sig: 'HANDLE LoadImageA(HINSTANCE hInst, LPCSTR name, UINT type, int cx, int cy, '
                 + 'UINT fuLoad)',
             /** @param {number[]} args */
-            handler: ([instance, name, type, cx, , flags])=>
-                loadImage(instance, name, type, false, flags, cx),
+            handler: ([instance, name, type, cx, cy, flags])=>
+                loadImage(instance, name, type, false, flags, cx | 0, cy | 0),
         },
 
         LoadImageW: {
             sig: 'HANDLE LoadImageW(HINSTANCE hInst, LPCWSTR name, UINT type, int cx, int cy, '
                 + 'UINT)',
             /** @param {number[]} args */
-            handler: ([instance, name, type, cx, , flags])=>
-                loadImage(instance, name, type, true, flags, cx),
+            handler: ([instance, name, type, cx, cy, flags])=>
+                loadImage(instance, name, type, true, flags, cx | 0, cy | 0),
         },
 
         PrivateExtractIconsA: {

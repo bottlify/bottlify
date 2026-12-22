@@ -32,7 +32,7 @@
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { HANDLE_CHANGE } from '../../../system/handle-change.js';
 import { guestFields } from '../../../system/port.js';
-import { ddbToBgra, dibToBgra } from './cursors.js';
+import { ddbToBgra, iconImage } from './cursors.js';
 import {
     bitsFromPicture, blankBits, maskFromPixels, maskStride, pictureFromBits, scaleBits,
 } from './icon-bits.js';
@@ -81,8 +81,9 @@ const MAX_RESOURCE_NAME = 256;
  * @param {number} instance
  * @param {number} name    An integer id or a pointer to a name.
  * @param {boolean} [wide] Whether a name is a wide string.
+ * @param {{ width: number, height: number } | null} [size]  LoadImage's, where it gives one.
  */
-export function loadResourceObject(host, kind, type, instance, name, wide = false){
+export function loadResourceObject(host, kind, type, instance, name, wide = false, size = null){
     const module = wholeAddress(instance);
     const raw = wholeAddress(name);
     if (module === 0)
@@ -94,7 +95,7 @@ export function loadResourceObject(host, kind, type, instance, name, wide = fals
     {
         return 0;
     }
-    return host.handles.open(kind, { instance: module, name: key });
+    return host.handles.open(kind, { instance: module, name: key, ...size });
 }
 
 /** How a menu item is addressed: by its command id, or by where it sits. */
@@ -527,10 +528,11 @@ const parseMenuTemplate = (bytes, bounded = true)=>{
  * draws, else black of its size.
  *
  * @param {any} object
+ * @param {import('./cursors.js').CursorPicture | null} [picture]  Its handle's, decoded.
  * @returns {import('./icon-bits.js').IconBits}
  */
-const iconBits = object=>object.bits
-    ?? (object.picture?.bgra ? bitsFromPicture(object.picture)
+const iconBits = (object, picture = object.picture)=>object.bits
+    ?? (picture?.bgra ? bitsFromPicture(picture)
         : blankBits(object.width ?? 32, object.height ?? 32));
 
 class IconPlanes extends ByteRange {
@@ -585,9 +587,11 @@ const ERROR_INVALID_CURSOR_HANDLE = 1402;
  *        Where a window's menu bar lies: its client area's top-left on the
  *        screen, which the bar sits just above, the bar's width and height.
  *        Absent, a menu bar has no place and its items no rectangles.
+ * @param {(handle: number) => import('./cursors.js').CursorPicture | null} [options.pictureOf]
+ *        What an icon or cursor handle draws, one out of a module's resources decoded.
  */
 export function createObjectFunctions(options){
-    const { host, live, clipboardService, menuChanged, send, menuBar } = options;
+    const { host, live, clipboardService, menuChanged, send, menuBar, pictureOf } = options;
     const { guest } = host;
     const [ITEM, BAR] = [structIn(guest, MENUITEMINFO), structIn(guest, MENUBARINFO)];
     /**
@@ -1828,22 +1832,17 @@ export function createObjectFunctions(options){
             return 0;
         }
         const view = guestFields(guest, at + skip, Math.min(length, 0x100000) - skip);
-        const png = view.getUint32(0, true) === 0x474e5089;
-        const decoded = png ? null : dibToBgra(view);
-        /** @param {number} i PNG IHDR fields are big-endian. */
-        const dimension = i=>((view.getUint8(i) << 24) | (view.getUint8(i + 1) << 16)
-            | (view.getUint8(i + 2) << 8) | view.getUint8(i + 3)) >>> 0;
-        const width = decoded?.width ?? (png ? dimension(16) : 0);
-        const height = decoded?.height ?? (png ? dimension(20) : 0);
-        if (width <= 0 || height <= 0)
+        const decoded = iconImage(view);
+        if (!decoded)
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
         }
+        const { width, height, bgra } = decoded;
         const hotSpot = icon ? { x: width >> 1, y: height >> 1 }
             : { x: guest.u16(at), y: guest.u16(at + 2) };
-        const picture = decoded ? { width, height, hotSpot, bgra: decoded.bgra } : null;
-        return host.handles.open(icon ? 'icon' : 'cursor', { hotSpot, width, height, picture });
+        return host.handles.open(icon ? 'icon' : 'cursor', { hotSpot, width, height,
+            picture: { width, height, hotSpot, bgra } });
     };
 
     /**
@@ -3049,9 +3048,8 @@ export function createObjectFunctions(options){
          * entry, read now: a BITMAPINFOHEADER image, after a cursor's two
          * WORDs of hot spot. The version must lie in 0x00020000..0x00030000,
          * as the call documents; no bits, or a version outside it, is NULL.
-         * A PNG-compressed entry has its size from its header and no picture,
-         * the form the page cannot draw. The picture keeps the image's own
-         * size rather than being stretched to the size desired.
+         * The picture keeps the image's own size rather than being stretched
+         * to the size desired.
          */
         CreateIconFromResourceEx: {
             sig: 'HICON CreateIconFromResourceEx(PBYTE presbits, DWORD dwResSize, BOOL fIcon, '
@@ -3243,13 +3241,14 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
-                const width = (cx | 0) > 0 ? cx | 0 : object.width ?? 32;
-                const height = (cy | 0) > 0 ? cy | 0 : object.height ?? 32;
+                const own = iconBits(object, pictureOf?.(handle >>> 0));
+                const width = (cx | 0) > 0 ? cx | 0 : own.width;
+                const height = (cy | 0) > 0 ? cy | 0 : own.height;
                 /** @type {any} */
                 const copied = { ...object };
-                if (width !== object.width || height !== object.height)
+                if (width !== own.width || height !== own.height)
                 {
-                    const bits = scaleBits(iconBits(object), width, height);
+                    const bits = scaleBits(own, width, height);
                     const hotSpot = kind === 'icon' ? { x: width >> 1, y: height >> 1 }
                         : object.hotSpot ?? { x: 0, y: 0 };
                     Object.assign(copied, { width, height, hotSpot, bits,
@@ -3294,7 +3293,7 @@ export function createObjectFunctions(options){
                 const hotSpot = object.hotSpot ?? (icon
                     ? { x: (object.width ?? 32) >> 1, y: (object.height ?? 32) >> 1 }
                     : { x: 0, y: 0 });
-                const bits = iconBits(object);
+                const bits = iconBits(object, pictureOf?.(handle >>> 0));
                 const maskBitmap = host.bitmapFromBits?.(bits.width,
                     bits.maskHeight ?? (bits.colour ? bits.height : bits.height * 2), 1,
                     bits.mask) ?? 0;

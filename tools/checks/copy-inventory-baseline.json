@@ -757,6 +757,13 @@
   "src/layers/win32/user32/unicode.js": {
    "guest -> host, string": 2
   },
+  "src/layers/media/internal/encoded-image.js": {
+   "block into block (.set)": 1
+  },
+  "src/layers/media/internal/inflate.js": {
+   "block into block (.set)": 1,
+   "block copied (.slice)": 1
+  },
   "src/layers/win32/user32/paint.js": {
    "guest -> host, string": 3
   },
@@ -799,9 +806,6 @@
    "block copied (.slice)": 3,
    "block into block (.set)": 1
   },
-  "src/layers/media/internal/encoded-image.js": {
-   "block into block (.set)": 1
-  },
   "src/layers/win32/common/image-work.js": {
    "guest -> unverified destination": 1
   },
@@ -813,10 +817,6 @@
    "guest -> host (readMemory)": 1,
    "block copied (.slice)": 1,
    "block into a JS array ([...])": 1
-  },
-  "src/layers/media/internal/inflate.js": {
-   "block into block (.set)": 1,
-   "block copied (.slice)": 1
   },
   "src/layers/win32/d3dx9/images.js": {
    "block into block (.set)": 1
