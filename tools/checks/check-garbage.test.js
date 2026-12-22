@@ -1,0 +1,85 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { agreed, judge, settled, shrink } from './check-garbage.mjs';
+
+const RUN = 'runHere modules/core/src/threads.js';
+/** A thread's measure. @param {Record<string, number>} sites @param {number} [numbers] */
+const thread = (sites, numbers = 0)=>({ numbers, grain: 1, sites: new Map(Object.entries(sites)
+    .map(([site, bytes])=>[site, { bytes, line: 2034, steady: true }])) });
+
+test('a site that is not listed fails, by its line', ()=>{
+    const none = { engine: { sites: {}, numbers: 0 } };
+    assert.deepEqual(judge({ engine: thread({ [RUN]: 64 }) }, none),
+        [`engine: ${RUN}:2034 allocates 64 bytes a step and is not listed`]);
+});
+
+test('a listed site may make what it is listed with, and no more', ()=>{
+    const listed = { engine: { sites: { [RUN]: 64 }, numbers: 0 } };
+    assert.deepEqual(judge({ engine: thread({ [RUN]: 70 }) }, listed), []);
+    assert.deepEqual(judge({ engine: thread({ [RUN]: 200 }) }, listed),
+        [`engine: ${RUN}:2034 allocates 200 bytes a step, 64 listed`]);
+});
+
+test('a listed site that makes nothing now fails until it is taken off the list', ()=>{
+    const listed = { engine: { sites: { [RUN]: 64 }, numbers: 0 } };
+    assert.deepEqual(judge({ engine: thread({}) }, listed),
+        [`engine: ${RUN} is listed with 64 bytes a step and makes none: take it off (--write)`]);
+    // Too little for the run to have seen it for certain.
+    assert.deepEqual(judge({ engine: { ...thread({}), grain: 8 } }, listed), []);
+    // Seen now and then is neither: not steady enough to accuse, nor gone.
+    const seen = thread({ [RUN]: 1 });
+    /** @type {any} */ (seen.sites.get(RUN)).steady = false;
+    assert.deepEqual(judge({ engine: seen }, listed), []);
+    assert.deepEqual(judge({ engine: seen }, { engine: { sites: {}, numbers: 0 } }), []);
+});
+
+test('boxed numbers are held by thread', ()=>{
+    const listed = { engine: { sites: {}, numbers: 40 } };
+    assert.deepEqual(judge({ engine: thread({}, 50) }, listed), []);
+    assert.deepEqual(judge({ engine: thread({}, 100) }, listed),
+        ['engine: 100 bytes of boxed numbers a step, 40 listed']);
+});
+
+test('a thread that was listed and not measured, or opened unlisted, fails', ()=>{
+    assert.deepEqual(judge({}, { executor: { sites: {}, numbers: 0 } }),
+        ['executor: not measured: the run had none']);
+    assert.deepEqual(judge({ keeper: thread({}) }, {}), ['keeper: a thread that is not listed']);
+});
+
+test('two runs accuse only of what both have', ()=>{
+    const one = { engine: thread({ [RUN]: 400, 'late b.js': 16 }, 90) };
+    const other = { engine: thread({ [RUN]: 80 }, 40) };
+    const both = agreed(one, other);
+    assert.deepEqual(judge(both, { engine: { sites: { [RUN]: 64 }, numbers: 30 } }), []);
+    assert.equal(both.engine.numbers, 40);
+    // What either saw is not gone.
+    assert.ok(both.engine.sites.has('late b.js'));
+    assert.deepEqual(judge(agreed(one, one), { engine: { sites: { [RUN]: 64 }, numbers: 90 } }),
+        [`engine: ${RUN}:2034 allocates 400 bytes a step, 64 listed`,
+            'engine: late b.js:2034 allocates 16 bytes a step and is not listed']);
+});
+
+test('the list only shrinks when it is written', ()=>{
+    const listed = { engine: { sites: { [RUN]: 64, 'gone a.js': 80 }, numbers: 40 } };
+    assert.deepEqual(shrink({ engine: thread({ [RUN]: 20, 'new b.js': 16 }, 60) }, listed),
+        { engine: { sites: { [RUN]: 20 }, numbers: 40 } });
+    assert.deepEqual(shrink({ engine: thread({ [RUN]: 50, 'gone a.js': 80 }, 30) }, listed), listed,
+        'a little less is how runs vary, not a site cut');
+});
+
+test('a step\'s garbage is in every window, a lump in one', ()=>{
+    const window = (/** @type {Record<string, [number, number]>} */ sites)=>({ steps: 100,
+        sites: Object.entries(sites).map(([site, [bytes, samples]])=>
+            ({ site: `${site}:7`, bytes, samples })) });
+    const found = settled([window({ step: [1000, 20], lump: [90000, 80] }),
+        window({ step: [1100, 20] }), window({ step: [900, 19], late: [10, 1] })]);
+    assert.deepEqual(found.get('step'), { bytes: 10, line: 7, steady: true });
+    assert.equal(found.get('lump')?.steady, false);
+    assert.equal(found.get('late')?.steady, false);
+});

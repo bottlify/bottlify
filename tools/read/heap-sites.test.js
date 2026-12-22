@@ -50,7 +50,7 @@ test('each worker is read by its name, over the window the run wrote beside it',
         assert.equal(status, 0);
         assert.match(stdout, /^engine: 4000 bytes, 2000 a second, 400 a frame/m);
         assert.match(stdout, /^executor e1: 800 bytes, 400 a second, 80 a frame/m);
-        assert.match(stdout, /400 +1 +step a\.js:5/);
+        assert.match(stdout, /400 +\? +1 +step a\.js:5/);
     });
 });
 

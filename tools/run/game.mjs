@@ -61,7 +61,7 @@ import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { heapSites, siteLines } from '../lib/heap-sites.mjs';
-import { describeProfile, heapSnapshot, profileWorkers, summarise }
+import { HEAP_INTERVAL, describeProfile, heapSnapshot, profileWorkers, summarise }
     from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
@@ -2653,7 +2653,7 @@ export async function game(options){
                         JSON.stringify({ ...one.allocations, bottlify: { name: one.name,
                             url: one.url, seconds: one.windowMs / 1000,
                             frames: presents ? framesIn(one, presents) : null,
-                            garbage: options.heapProfile } }));
+                            garbage: options.heapProfile, interval: HEAP_INTERVAL } }));
                 }
             }
             if (heapSeries.length > 0)
@@ -3144,7 +3144,8 @@ the run as it stands: ${path}`;
         result.cpuProfiles = (cpuProfiles ?? []).map(one=>({
             url: one.url, windowMs: one.windowMs,
             summary: summarise(one.profile, one.windowMs, 40, result.memoryLayout ?? []),
-            allocations: one.allocations ? heapSites(one.allocations) : null,
+            allocations: one.allocations
+                ? heapSites(one.allocations, { interval: HEAP_INTERVAL }) : null,
             frames: framesIn(one, result.presentTimes ?? []),
         }));
         // The whole page: a picture taller than the window is cut off otherwise.
