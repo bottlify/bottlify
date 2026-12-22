@@ -1037,6 +1037,26 @@ function describeCork(cork, say){
                 + ` ${row.unseenRan}; ${row.ran}`);
         }
     }
+    if (cork.stopRows)
+    {
+        // Where regions stopped at code that had not run yet, and how much of it ran after all.
+        const runs = cork.stopRows.reduce((sum, row)=>sum + row[1], 0);
+        const ran = cork.stopRows.filter(row=>row[1] > 0);
+        let most = 0;
+        const hot = ran.slice(0, 1 + ran.findIndex(row=>(most += row[1]) >= 0.9 * runs));
+        /** @param {any[]} rows */
+        const kinds = rows=>['loop', 'rejoins', 'ends'].map(kind=>
+            `${kind} ${rows.filter(row=>row[4] === kind).length}`).join(', ');
+        say(`    stops at code that had not run: ${cork.stopRows.length} addresses,`
+            + ` ${cork.stopRows.filter(row=>row[3]).length} in the own function,`
+            + ` ${kinds(cork.stopRows)}; ran later ${ran.length} (${kinds(ran)});`
+            + ` 90 % of ${runs} runs in ${hot.length} (${kinds(hot)})`);
+        for (const [at, times, regions, own, kind] of hot.slice(0, 20))
+        {
+            say(`      0x${at.toString(16)} ran ${times}, ${regions} regions,`
+                + ` ${own ? 'own function' : 'elsewhere'}, ${kind}`);
+        }
+    }
     say(`    x87 precision: ${cork.wide ? 'wide' : 'rounding'}`
         + `, switched ${cork.precisionSwitches ?? 0} times`);
     if (cork.prediction)
