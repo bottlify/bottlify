@@ -633,6 +633,31 @@ test('a batch read where it lies in shared memory, at an offset, gives its text 
     }
 });
 
+test('a ring run is read at the end of a memory of 4 GiB, whose length 32 bits do not hold', ()=>{
+    const writer = writerOverRing();
+    writer.u8(OP.CALL);
+    writer.u32(0);
+    writer.string('commands');
+    writer.u8(2);
+    writer.value(new BytePieces(Uint8Array.of(5, 6, 7, 8), Uint32Array.of(1, 4),
+        Uint8Array.of(9), 1), ()=>undefined);
+    writer.value('after', ()=>undefined);
+    writer.u8(0);
+    writer.u8(WAIT.NONE);
+    const { buffer: given, length } = writer.give();
+    const { buffer } = new WebAssembly.Memory({ initial: 0x10000, maximum: 0x10000, shared: true });
+    const at = 2 ** 32 - 4096;
+    new Uint8Array(buffer, at, length).set(new Uint8Array(given, 0, length));
+    /** @type {any[]} */
+    const read = [];
+    createReader({ ref: number=>number, service: ()=>null }).read(buffer, call=>{
+        const [pieces, after] = /** @type {any[]} */ (call.a);
+        const { records, cuts, base, cutsAt } = pieces;
+        read.push([...records.subarray(base + cuts[cutsAt], base + cuts[cutsAt + 1])], after);
+    }, length, at);
+    assert.deepEqual(read, [[6, 7, 8], 'after']);
+});
+
 test('a batch is read into one call of the reader\'s, its fields set again for every record, '
     + 'and its lends read where the batch lies', ()=>{
     // A call object per record, and an object per lend, were a measured share

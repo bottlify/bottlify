@@ -237,7 +237,7 @@ function wordsOf(buffer){
         const growing = /** @type {any} */ (buffer).resizable
             || /** @type {any} */ (buffer).growable;
         view = growing ? new Uint32Array(buffer)
-            : new Uint32Array(buffer, 0, buffer.byteLength >>> 2);
+            : new Uint32Array(buffer, 0, Math.floor(buffer.byteLength / 4));
         bufferWords.set(buffer, view);
     }
     return view;
