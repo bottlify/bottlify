@@ -35,11 +35,11 @@ for (const AT of [0x2000_0000, 0x1_2000_0000])
                 { call: 'MultiByteToWideChar', with: [0, 0, { text: 'Wide' }, -1, AT + WIDE, 8] },
                 { call: 'lstrcpyW', with: [string, AT + WIDE] }, { peek: 'm', at: COPY + 4 },
                 { call: 'lstrlenW', into: 'status', with: [string] }, { note: 'status' },
-                // Left as if another thread had begun to wait: the leave wakes it and the next
-                // entry finds the section owed to it, both on the host's side.
+                // Left as if another thread had begun to wait (held is -2, each waiter 4 less): the
+                // leave wakes one on the host's side, and the section is free to the next entry.
                 { call: 'InitializeCriticalSection', with: [{ of: 'm' }] },
                 { call: 'EnterCriticalSection', with: [{ of: 'm' }] },
-                { poke: 'm', at: LOCK_COUNT, value: 1 },
+                { poke: 'm', at: LOCK_COUNT, value: -6 },
                 { call: 'LeaveCriticalSection', with: [{ of: 'm' }] },
                 { call: 'EnterCriticalSection', with: [{ of: 'm' }] },
                 { peek: 'm', at: RECURSION_COUNT }, { peek: 'm', at: OWNING_THREAD },
