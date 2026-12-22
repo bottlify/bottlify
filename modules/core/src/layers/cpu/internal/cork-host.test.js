@@ -1275,9 +1275,12 @@ async function flatHost(code){
     assert.ok(h.back(0x20000, 0x30000));
     assert.ok(h.back(0x400000, 0x420000));
     h.writePhysical(0x20000, Uint8Array.from(code));
+    h.writeReg32('eip', 0x20000);
+    h.writeReg32('ebx', 0x400000);
     h.runSlice(1);
     h.cork().noteHot(0x20000, 0);
     assert.ok(await h.cork().translatePending() >= 1);
+    assert.equal(h.corkDiagnostics().readSwitches, 0, 'reads are compared, not tested');
     /** @type {number | null} */
     let faulted = null;
     h.onFault((/** @type {{ address: number }} */ fault)=>{
@@ -1324,6 +1327,29 @@ test('a page the program closes in a space of one run faults its reads from then
     assert.deepEqual(from(0x410000), { faulted: 0x410000 });
     assert.deepEqual(from(0x40fff0), { eax: 0 }, 'the page before it reads on');
 });
+
+test('a page closed by a host call faults the read right after it, in the loop that called',
+    async()=>{
+        // mov ecx, 10; mov dx, 0x1234; L: out dx, eax; mov eax, [ebx]; dec ecx; jnz L; hlt
+        const { h, from } = await flatHost([0xb9, 10, 0, 0, 0, 0x66, 0xba, 0x34, 0x12,
+            0xef, 0x8b, 0x03, 0x49, 0x75, 0xfa, 0xf4]);
+        h.writeU32Data(0x410000, 7);
+        const steps = h.interpretedSteps();
+        let calls = 0;
+        h.onTrap(()=>{
+            calls++;
+            if (calls === 15)
+            {
+                assert.equal(h.interpretedSteps(), steps, 'translated');
+                h.pageAccess(0x410000, 0x1000, false);
+                h.readsDenied();
+            }
+        });
+        assert.deepEqual(from(0x410000), { eax: 7 });
+        assert.equal(calls, 10);
+        assert.deepEqual(from(0x410000), { faulted: 0x410000 });
+        assert.equal(calls, 15, 'not one turn more');
+    });
 
 // An allocation backed over a frame given back and the held frame beside it (a heap's
 // block freed and placed again, a texture lent from the next frame): the held frame is

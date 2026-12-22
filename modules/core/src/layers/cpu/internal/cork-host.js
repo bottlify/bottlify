@@ -2394,6 +2394,40 @@ export function createCorkHost(config){
     /** @param {number} index */
     const x87At = index=>inBlock.x87 + (index & 7) * 16;
 
+    /** `runWord` as this host last followed it, and whether the program closed pages since. */
+    let runSeen = -1;
+    let denied = false;
+    /**
+     * Has the translator read the space's run as it may be read now: whether that changed
+     * since this host last looked.
+     */
+    const followRun = ()=>{
+        if (runWord === null)
+        {
+            return false;
+        }
+        const word = Atomics.load(runWord, 0);
+        const changed = denied || word !== runSeen;
+        if (word !== runSeen)
+        {
+            runSeen = word;
+            if (word === RUN_WHOLE)
+            {
+                runtime.runWhole?.();
+            }
+            else if (word === RUN_AWAY)
+            {
+                runtime.readsFaulted?.();
+            }
+            else if (word === RUN_LEFT)
+            {
+                runtime.runLeft?.();
+            }
+        }
+        denied = false;
+        return changed;
+    };
+
     /** The trap the call channel reaches: run the handler, answer whether to leave
      * -- 1 where the handler moved EIP, 2 where the turn is to end (a stop, a halt),
      * which a region answers by going back to the loop rather than on to the
@@ -2415,7 +2449,9 @@ export function createCorkHost(config){
                 trapDepth--;
             }
         }
-        return halted || stopped ? 2 : eip() !== at ? 1 : 0;
+        // A call that changed how the run is read ends the turn: the code that made it, and
+        // its callers waiting in wasm, read as it was.
+        return followRun() || halted || stopped ? 2 : eip() !== at ? 1 : 0;
     };
 
     /**
@@ -3507,22 +3543,7 @@ export function createCorkHost(config){
         {
             // Asked inside the section: a run left is left once no section entered before
             // this look is open, so no code made for it runs after.
-            if (runWord !== null)
-            {
-                const word = Atomics.load(runWord, 0);
-                if (word === RUN_WHOLE)
-                {
-                    runtime.runWhole?.();
-                }
-                else if (word === RUN_AWAY)
-                {
-                    runtime.readsFaulted?.();
-                }
-                else if (word === RUN_LEFT)
-                {
-                    runtime.runLeft?.();
-                }
-            }
+            followRun();
             return runSliceInside(maxInstructions);
         }
         finally
@@ -4432,6 +4453,7 @@ export function createCorkHost(config){
         readsDenied: ()=>{
             if (spaceRun !== null)
             {
+                denied = true;
                 runtime.readsFaulted?.();
             }
         },
