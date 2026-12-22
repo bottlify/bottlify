@@ -16,7 +16,7 @@ import { createDirect3D8 } from '../d3d8/device.js';
 import { D3DFMT, D3DFMT_INDEX, D3DPOOL } from '../d3d8/constants.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
 import {
-    OUT, P, PRIVATE, after, because, made, of, placed, wrongAddresses,
+    OUT, P, PRIVATE, after, because, holding, made, of, placed, wrongAddresses,
 } from './wide.fixture.js';
 import {
     IDIRECT3D8_SLOTS, IDIRECT3DCUBETEXTURE8_SLOTS, IDIRECT3DDEVICE8_SLOTS,
@@ -56,10 +56,6 @@ const volumeTexture = from('CreateVolumeTexture', 4, 4, 4, 1, 0, FORMAT, D3DPOOL
 const DECLARATION = [0x20000000, 0x40020000, 0xffffffff];
 const VERTEX_CODE = [0xfffe0101, 0x00000001, 0xc00f0000, 0x90e40000, 0x0000ffff];
 const PIXEL_CODE = [0xffff0101, 0x00000001, 0x800f0000, 0xa0e40000, 0x0000ffff];
-/** The words at an argument. @param {[word: number, words: number[]][]} given */
-const holding = (...given)=>(/** @type {WideProcess} */ { memory }, /** @type {number} */ _,
-    /** @type {(word: number) => number} */ part)=>given.forEach(([word, words])=>
-    memory.guest.setBytes(part(word), new Uint8Array(new Uint32Array(words).buffer)));
 /** The first handle a device gives a shader. */
 const SHADER = 3;
 /**

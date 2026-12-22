@@ -98,7 +98,7 @@ export function createCompilerSeam(deps){
     const macrosAt = at=>{
         /** @type {[string, string][]} */
         const macros = [];
-        for (let entry = at >>> 0; entry !== 0 && fields.readU32(entry) !== 0
+        for (let entry = wholeAddress(at); entry !== 0 && fields.readU32(entry) !== 0
             && macros.length < 1024; entry += 8)
         {
             const value = fields.readU32(entry + 4);
@@ -193,7 +193,7 @@ export function createCompilerSeam(deps){
     const clear = outs=>{
         for (const out of outs)
         {
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
                 fields.writeU32(out, 0);
             }
@@ -285,7 +285,7 @@ export function createCompilerSeam(deps){
  *     | { container: NonNullable<ReturnType<typeof readDxbc>> }}
      */
     const containerAt = (data, size)=>{
-        if ((data >>> 0) === 0 || (size >>> 0) < HEADER)
+        if (data === 0 || (size >>> 0) < HEADER)
         {
             return { hr: D3DERR_INVALIDCALL };
         }
@@ -308,7 +308,7 @@ export function createCompilerSeam(deps){
         argBytes: 12,
         /** @param {number[]} args */
         handler: ([data, size, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -362,7 +362,7 @@ export function createCompilerSeam(deps){
             /** @param {number[]} args */
             handler: async([data, size, name, defines, include, textOut, errorsOut])=>{
                 clear([textOut, errorsOut]);
-                if ((data >>> 0) === 0 || (textOut >>> 0) === 0)
+                if (data === 0 || (textOut >>> 0) === 0)
                 {
                     return E_FAIL;
                 }
@@ -385,7 +385,7 @@ export function createCompilerSeam(deps){
         D3DCreateBlob: {
             sig: 'HRESULT D3DCreateBlob(SIZE_T, ID3DBlob**)',
             /** @param {number[]} args */
-            handler: ([size, out])=>((out >>> 0) === 0 ? D3DERR_INVALIDCALL
+            handler: ([size, out])=>(out === 0 ? D3DERR_INVALIDCALL
                 : blobInto(out, new Uint8Array(size >>> 0), E_FAIL)),
         },
         D3DGetBlobPart: {
@@ -393,7 +393,7 @@ export function createCompilerSeam(deps){
             /** @param {number[]} args */
             handler: ([data, size, part, flags, out])=>{
                 const which = PARTS[part >>> 0];
-                if ((out >>> 0) === 0 || (flags >>> 0) !== 0 || !which)
+                if (out === 0 || (flags >>> 0) !== 0 || !which)
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -420,7 +420,7 @@ export function createCompilerSeam(deps){
             sig: 'HRESULT D3DStripShader(LPCVOID, SIZE_T, UINT, ID3DBlob**)',
             /** @param {number[]} args */
             handler: ([data, size, strip, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_FAIL;
                 }
@@ -447,7 +447,7 @@ export function createCompilerSeam(deps){
             sig: 'HRESULT D3DReflect(LPCVOID, SIZE_T, REFIID, void**)',
             /** @param {number[]} args */
             handler: ([data, size, riid, out])=>{
-                if ((data >>> 0) === 0 || (out >>> 0) === 0 || (size >>> 0) === 0)
+                if (data === 0 || out === 0 || (size >>> 0) === 0)
                 {
                     return 0x80070057 | 0;
                 }
@@ -481,7 +481,7 @@ export function createCompilerSeam(deps){
         /** @param {number[]} args */
         handler: async([data, size, name, defines, include, flags, effectFlags, codeOut,
             errorsOut])=>{
-            if ((data >>> 0) === 0 || (codeOut >>> 0) === 0)
+            if (data === 0 || (codeOut >>> 0) === 0)
             {
                 clear([codeOut, errorsOut]);
                 return E_FAIL;

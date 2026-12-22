@@ -18,8 +18,8 @@
 /** Integer types of eight bytes, and the eight-byte structures passed whole in one slot. */
 const QUAD = new Set(['REFERENCE_TIME', 'LONGLONG', 'ULONGLONG', 'LARGE_INTEGER',
     'ULARGE_INTEGER', 'UINT64', 'INT64', 'DWORDLONG', 'DWORD64', 'ULONG64', 'LONG64',
-    '__int64', 'int64_t', 'uint64_t', 'FILETIME', 'CY', 'CURRENCY', 'POINT', 'POINTL', 'SIZE',
-    'SIZEL', 'MFTIME', 'QWORD', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'USN',
+    '__int64', 'int64_t', 'uint64_t', 'FILETIME', 'LUID', 'CY', 'CURRENCY', 'POINT', 'POINTL',
+    'SIZE', 'SIZEL', 'MFTIME', 'QWORD', 'REGHANDLE', 'TRACEHANDLE', 'PROCESSTRACE_HANDLE', 'USN',
     // Steam's: an API call's handle, a Steam ID and a game ID are 64-bit integers by value.
     'uint64', 'SteamAPICall_t', 'CSteamID', 'CGameID']);
 /** Floating types of eight bytes. */
@@ -440,7 +440,7 @@ const KIND_TYPES = [
     ['iptr', ['LONG_PTR', 'INT_PTR', 'LPARAM', 'LRESULT', 'intptr_t', 'SSIZE_T', 'ptrdiff_t']],
     ['handle', ['HANDLE']],
     // Eight bytes or less by value: the whole structure in one slot, as a quadword is.
-    ['struct', ['FILETIME', 'POINT', 'POINTL', 'SIZE', 'SIZEL', ...STRUCT.keys()]],
+    ['struct', ['FILETIME', 'LUID', 'POINT', 'POINTL', 'SIZE', 'SIZEL', ...STRUCT.keys()]],
 ];
 
 /**
