@@ -169,22 +169,26 @@ function storeWatch(){
  * @param {ReturnType<typeof random>} next @param {number} pool
  * @param {boolean} lagging  recorded, and played only at `take`
  * @param {8 | 9} [version]  Direct3D's
- * @param {{ usage?: number, ofIndices?: boolean, atDraw?: (() => void) | null }} [made]
+ * @param {{ usage?: number, ofIndices?: boolean, atDraw?: (() => void) | null,
+ *     verifyDynamic?: boolean }} [made]
  *     `ofIndices`: index buffers of the same sizes, whose draws are told by their indices;
  *     `atDraw`: told each draw the played device is about to make, for a program that
  *     stores meanwhile
  */
 async function program(next, pool, lagging, version = 9, { usage = 0, ofIndices = false,
-    atDraw = null } = {})
+    atDraw = null, verifyDynamic = false } = {})
 {
     const factory = version === 8 ? createDirect3D8 : createDirect3D9;
+    /** The played device. @type {any} */
+    let played = null;
     /** @param {any} options */
     const observed = options=>{
         /** @type {any} */
-        const root = factory(options);
+        const root = factory({ ...options, verifyDynamic });
         const create = root.CreateDevice;
         root.CreateDevice = (/** @type {any} */ asked, /** @type {any} */ out)=>{
             const hr = create.call(root, asked, out);
+            played = out.device;
             const draw = out.device.DrawPrimitive;
             out.device.DrawPrimitive = (/** @type {number[]} */ ...args)=>{
                 atDraw?.();
@@ -372,6 +376,8 @@ async function program(next, pool, lagging, version = 9, { usage = 0, ofIndices 
     };
     return { device, drawRun, parameters, order, ram, lentBytes: ()=>lentBytes(), buffers, ok, lock,
         store, draw, drawThrough, begin, take: ()=>take(),
+        /** What the probe of a device played later found (`verifyDynamic`). */
+        probed: ()=>played.diagnostics().verifyDynamic,
         /** The last frame shown: what each draw read, and the copies its buffers kept. */
         finish: async()=>{
             ok(device.EndScene());
@@ -996,17 +1002,32 @@ test('a store to a dynamic buffer or a texture drawn earlier in the run being pl
     assert.deepEqual(drawn, wanted);
 });
 
-test('points the processor gathers from a managed buffer still locked, after a draw of the same'
-    + ' run read it for the GPU, hold what memory held at the run', async()=>{
-    const { buffers: [buffer], ok, lock, store, drawRun, take, finish } =
-        await program(random(22), D3DPOOL.MANAGED, true);
-    take();
-    const bits = lock(buffer, 0, 0);
-    store(bits, 4800);
-    drawRun([[buffer, 0, 210], [buffer, 10, 40, true]]);
-    store(bits, 4800);
-    take();
-    ok(buffer.Unlock());
-    const { drawn, wanted } = await finish();
-    assert.deepEqual(drawn, wanted);
-});
+for (const { managed, verifyDynamic } of [{ managed: true, verifyDynamic: false },
+    { managed: false, verifyDynamic: false }, { managed: false, verifyDynamic: true }])
+{
+    test(`points the processor gathers from a ${managed ? 'managed buffer still locked'
+        : 'dynamic buffer'}, after a draw of the same run read it for the GPU, hold what memory`
+        + ` held at the run${verifyDynamic ? ', and the probe finds no byte stale' : ''}`,
+    async()=>{
+        const { buffers: [buffer], ok, lock, store, drawRun, take, finish, probed } =
+            await program(random(22), managed ? D3DPOOL.MANAGED : D3DPOOL.DEFAULT, true, 9,
+                { usage: managed ? 0 : DYNAMIC, verifyDynamic });
+        take();
+        const bits = managed ? lock(buffer, 0, 0) : buffer.base;
+        store(bits, 4800);
+        drawRun([[buffer, 0, 210], [buffer, 10, 40, true], [buffer, 20, 30]]);
+        store(bits, 4800);
+        take();
+        if (managed)
+        {
+            ok(buffer.Unlock());
+        }
+        const { drawn, wanted } = await finish();
+        assert.deepEqual(drawn, wanted);
+        if (verifyDynamic)
+        {
+            const { ranges, copyStale } = probed();
+            assert.deepEqual([ranges > 0, copyStale], [true, 0]);
+        }
+    });
+}

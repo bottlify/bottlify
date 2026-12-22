@@ -3604,6 +3604,8 @@ export function createRenderer(options){
     const backend = options.backend.scope?.() ?? options.backend;
     const verify = options.verifyDynamic === true
         ? createDynamicVerify(guest) : null;
+    // The probe reads the program's memory after the draw did, as the run was lent it.
+    const tookIn = verify ? undefined : options.tookIn;
     /** The vertices the draw being verified reads, numbered as stream zero's. @type {{ first: number, count: number } | null} */
     let verifySpan = null;
     /**
@@ -5596,7 +5598,7 @@ export function createRenderer(options){
         // A managed buffer has no copy here: a later draw of the run may read it again.
         if (count > 0 && !system)
         {
-            options.tookIn?.(source.base, source.length);
+            tookIn?.(source.base, source.length);
         }
     };
 
@@ -6746,7 +6748,7 @@ export function createRenderer(options){
                         width: across, height: rows,
                         layer: face, x: part.left, y: part.top }, ordered,
                     start, record.format, pitch);
-                    options.tookIn?.(start, (rows - 1) * pitch + across * texel);
+                    tookIn?.(start, (rows - 1) * pitch + across * texel);
                     if (level === 0)
                     {
                         markMips(record);
@@ -6758,7 +6760,7 @@ export function createRenderer(options){
                     { format: gpuFormat, mipLevel: level, width, height, layer: face },
                     ordered, held.surface.base, record.format, pitch, keepsBlocks,
                     face === 0 && !keepsBlocks ? record : null);
-                options.tookIn?.(held.surface.base, isCompressed(record.format)
+                tookIn?.(held.surface.base, isCompressed(record.format)
                     ? surfaceBytes(record.format, width, height) : height * pitch);
                 if (level === 0)
                 {
