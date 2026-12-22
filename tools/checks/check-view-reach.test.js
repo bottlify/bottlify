@@ -21,6 +21,16 @@ test('a view at a place of a memory over its buffer as it is is a site, by its l
     ].join('\n')), [1, 3, 5, 6]);
 });
 
+test('a buffer named in the block it is used in is followed to the block\'s end', ()=>{
+    assert.deepEqual(sites([
+        'function a(){ const buffer = run.memory.buffer;',
+        '    if (at){ return new Uint8Array(buffer, at, 1); } }',
+        'function b(buffer){ return new Uint8Array(buffer, at, 1); }',
+        'const reached = bufferReaching(memory, end);',
+        'const c = new Uint8Array(reached, at, 1);',
+    ].join('\n')), [2]);
+});
+
 test('the whole buffer, one asked for by its end and a view of a view are none', ()=>{
     assert.deepEqual(sites([
         'const a = new Uint8Array(memory.buffer);',

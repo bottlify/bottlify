@@ -11,8 +11,9 @@
  * shorter buffer it saw last. The view throws then, or is cut, and what is written past its
  * end goes nowhere. Cellar's `bufferReaching(memory, end)` asks the memory again.
  *
- * Seen by its form alone, `new Uint8Array(run.memory.buffer, at, length)`: a buffer taken
- * into a variable first, or a view cut from the whole memory's, is not found.
+ * Seen by its form alone, `new Uint8Array(run.memory.buffer, at, length)`, and over a
+ * `const buffer = run.memory.buffer;` of the same block: a buffer kept in a field or handed
+ * to a function, or a view cut from the whole memory's, is not found.
  *
  *     node tools/checks/check-view-reach.mjs
  */
@@ -44,7 +45,9 @@ export const ALLOWED = {
     'modules/core/src/layers/media/internal/decoder.js': [3,
         'the decoder\'s own memory, one thread\'s'],
     'modules/cork/src/interp-wasm.js': [2, LAID_OUT],
-    'modules/cork/src/interp.js': [2, LAID_OUT],
+    'modules/core/src/layers/graphics/seam/structs.js': [3, PLACED],
+    'modules/cork/src/interp.js': [6, LAID_OUT],
+    'modules/cork/src/runtime/pages.js': [2, LAID_OUT],
     'modules/cork/src/interp64.js': [2, LAID_OUT],
     'modules/cork/src/runtime/layout.js': [3, LAID_OUT],
     'modules/cork/src/runtime/relink.js': [1, 'asked for the page (`reaches`) before'],
@@ -53,6 +56,8 @@ export const ALLOWED = {
     'modules/cork/src/runtime/write-trace.js': [4, LAID_OUT],
 };
 
+/** `memory.buffer` as it is, where an expression begins. */
+const BUFFER = '[\\s(]*(?:[\\w$.]*\\.)?(?:\\w*[mM]emory|ramOf)\\)*\\.buffer';
 const VIEW = /new\s+(?:Ui|I)nt(?:8|16|32)(?:Clamped)?Array\s*\(|new\s+Float(?:32|64)Array\s*\(|new\s+Big(?:Ui|I)nt64Array\s*\(|new\s+DataView\s*\(/g;
 
 /**
@@ -63,13 +68,26 @@ const VIEW = /new\s+(?:Ui|I)nt(?:8|16|32)(?:Clamped)?Array\s*\(|new\s+Float(?:32
 export function sites(text){
     const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
         match=>match.replace(/[^\n]/g, ' '));
+    /** The names given such a buffer, each to its block's end. @type {[string, number, number][]} */
+    const named = [];
+    for (const match of code.matchAll(
+        new RegExp(`\\b(?:const|let)\\s+(\\w+)\\s*=${BUFFER}\\s*;`, 'g')))
+    {
+        let end = match.index;
+        for (let depth = 0; end < code.length && depth >= 0; end++)
+        {
+            depth += code[end] === '{' ? 1 : code[end] === '}' ? -1 : 0;
+        }
+        named.push([match[1], match.index, end]);
+    }
     /** @type {number[]} */
     const lines = [];
     for (const match of code.matchAll(VIEW))
     {
-        const after = code.slice(match.index + match[0].length);
-        const [, place] = /^[\s(]*(?:[\w$.]*\.)?(?:\w*[mM]emory|ramOf)\)*\.buffer\s*,\s*([^,)]+)/
-            .exec(after) ?? [];
+        const names = named.filter(([, from, to])=>match.index > from && match.index < to)
+            .map(([name])=>`|${name}`).join('');
+        const [, place] = new RegExp(`^(?:${BUFFER}${names})\\s*,\\s*([^,)]+)`)
+            .exec(code.slice(match.index + match[0].length)) ?? [];
         // From its start the whole buffer is wanted, however long, and what is read there is
         // checked where it is read; a view's own offset lies in its own buffer.
         if (place !== undefined && place.trim() !== '0' && !place.trim().endsWith('.byteOffset'))

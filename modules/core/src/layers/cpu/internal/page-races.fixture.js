@@ -9,6 +9,7 @@
  * brings back meanwhile, until told to stop, a fault or a halt.
  */
 
+import assert from 'node:assert/strict';
 import { parentPort } from 'node:worker_threads';
 import { joined } from '@bottlify/cellar';
 import { testAccount } from '../testing.fixture.js';
@@ -29,6 +30,7 @@ if (tier === 'translated')
     {
         // Every start the first region leaves for.
     }
+    assert.ok(host.cork().entryOf(code, 0) >= 0, 'the loop is translated');
 }
 else
 {
