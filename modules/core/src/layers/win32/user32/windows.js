@@ -27,6 +27,7 @@ import {
 import { createMessageBoxFunctions } from './msgbox.js';
 import { HOVER_SIZE, HOVER_TIME, createSystemColors, createSystemFunctions } from './system.js';
 import { createObjectFunctions, resourceKey } from './objects.js';
+import { POPUP_CLASS, createMenuTracking } from './menu-track.js';
 import { createDialogFunctions } from './dialogs.js';
 import { createDesktopFunctions } from './desktops.js';
 import { createRawInput } from './rawinput.js';
@@ -171,6 +172,7 @@ const SC_CLOSE = 0xf060;
 const SC_MINIMIZE = 0xf020;
 const SC_MAXIMIZE = 0xf030;
 const SC_RESTORE = 0xf120;
+const SC_MOUSEMENU = 0xf090;
 /** SW_RESTORE: back from minimised or maximised. */
 const SW_RESTORE = 9;
 /** System colours the frame is painted from. */
@@ -4023,6 +4025,19 @@ export function createWindowFunctions(host){
                 own=>(own !== 0 ? 1 : 0))));
 
     /**
+     * A message a loop of this side's is about to process, shown to the filter hooks as a MSG.
+     *
+     * @param {any} message @param {number} code @param {unknown} thread
+     */
+    const filtered = (message, code, thread)=>{
+        const at = host.allocate?.(L.MSG.SIZE) ?? 0;
+        return at === 0 ? 0 : withGuestBlock(host, at, ()=>{
+            writeMessage(guest, at, message, L);
+            return msgFilter(at, code, thread);
+        });
+    };
+
+    /**
      * Calls the first hook of a thread's chain of a type, or the one after `after`.
      *
      * @param {number} type @param {number | null} after  A hook handle, or null for the first.
@@ -6664,6 +6679,11 @@ export function createWindowFunctions(host){
                 {
                     return send(record.hwnd, WM_SYSCOMMAND, SC_CLOSE, message.lParam, thread);
                 }
+                if (hit === HTMENU)
+                {
+                    return send(record.hwnd, WM_SYSCOMMAND, SC_MOUSEMENU | HTMENU,
+                        message.lParam, thread);
+                }
                 if (hit === HTVSCROLL || hit === HTHSCROLL)
                 {
                     const point = pointOf(message.lParam);
@@ -6683,6 +6703,10 @@ export function createWindowFunctions(host){
                     if (command === SC_CLOSE)
                     {
                         return send(record.hwnd, WM_CLOSE, 0, 0, thread);
+                    }
+                    if (command === SC_MOUSEMENU && (record.menu ?? 0) !== 0)
+                    {
+                        return menuTracking.press(record, pointOf(message.lParam), thread);
                     }
                     // The window menu's size commands, as ShowWindow carries
                     // them out (Wine's d3d9 test_wndproc: sc_restore_messages,
@@ -7158,6 +7182,24 @@ export function createWindowFunctions(host){
     };
     const controls = createControlProcedures(controlHost);
     Object.assign(controlProcedures, controls.procedures);
+    const menuTracking = createMenuTracking({ host, controls: controlHost,
+        toolkit: controls.toolkit, live, deliver, translate, threadId: threadIdOf,
+        menuOf: handle=>menus.menuOf(handle),
+        take: thread=>andThen(receiveSent(thread),
+            ()=>takeThrough({ hwnd: ANY_WINDOW, first: 0, last: 0, remove: true }, thread)),
+        // Each message is shown to the filter hooks as a MSG.
+        filter: (message, code, thread)=>(chainOf(WH_MSGFILTER, thread).length
+            + chainOf(WH_SYSMSGFILTER, thread).length === 0 ? 0
+            : filtered(message, code, thread)),
+        repaintBar: record=>barChanged(record),
+        bar: record=>{
+            const menu = menus.menuOf(record.menu);
+            const frame = geometry.frame(record);
+            const window = geometry.windowRect(record);
+            return menu && frame.menu > 0 ? { x: window.left + frame.edge,
+                y: window.top + frame.edge + frame.caption, layout: menus.layOut(record, menu) }
+                : null;
+        } });
 
     /**
      * Files a common-control class beside the user32 ones: a name a program
@@ -7227,7 +7269,8 @@ export function createWindowFunctions(host){
     };
     // Named by their atoms, so `#32769` and the atom 0x8001 are one spelling.
     ATOM_CLASSES.forEach(definition=>{
-        registerSystemClass({ ...definition, procedure: inertProcedure(definition.name) });
+        registerSystemClass({ ...definition, procedure: definition.name === POPUP_CLASS
+            ? menuTracking.procedure : inertProcedure(definition.name) });
         atoms.set(definition.atom, definition.name);
     });
     for (const name of INERT_CLASSES)
@@ -8638,6 +8681,9 @@ export function createWindowFunctions(host){
                 });
             },
             barChanged: (record, change)=>barChanged(record, change),
+            trackPopup: (handle, flags, x, y, hwnd)=>menuTracking.popup(handle, flags, x, y, hwnd,
+                host.callerThread?.()),
+            endMenu: menuTracking.end,
         }),
         ...createDialogFunctions({
             host: Object.assign(Object.create(host), {

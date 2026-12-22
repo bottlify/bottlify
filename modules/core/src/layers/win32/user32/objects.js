@@ -608,16 +608,23 @@ const ERROR_INVALID_CURSOR_HANDLE = 1402;
  *        Absent, a menu bar has no place and its items no rectangles.
  * @param {(menus: { load: (instance: number, key: number | string) => number,
  *     barHeight: (record: any) => number, drawBar: (record: any, hdc: number,
- *         at: { left: number, top: number }, toolkit: any) => void }) => void} [options.menus]
+ *         at: { left: number, top: number }, toolkit: any) => void,
+ *     menuOf: (handle: number) => any,
+ *     layOut: (record: any, menu: any) => import('./menu-bar.js').BarLayout })
+ *         => void} [options.menus]
  *        Handed what the window manager asks of menus: one loaded out of a module, for a
  *        window made with its class's, and a window's bar measured and drawn.
+ * @param {(handle: number, flags: number, x: number, y: number, hwnd: number)
+ *     => number | Promise<number>} [options.trackPopup]  TrackPopupMenu.
+ * @param {() => void} [options.endMenu]
  * @param {(record: any, change?: () => void) => number | Promise<number>} [options.barChanged]
  *        Draws a window's bar anew after `change`, the window told where it takes other room.
  * @param {(handle: number) => import('./cursors.js').CursorPicture | null} [options.pictureOf]
  *        What an icon or cursor handle draws, one out of a module's resources decoded.
  */
 export function createObjectFunctions(options){
-    const { host, live, clipboardService, menuChanged, barChanged, send, menuBar, pictureOf }
+    const { host, live, clipboardService, menuChanged, barChanged, trackPopup, send, menuBar,
+        pictureOf }
         = options;
     const { guest } = host;
     const [ITEM, BAR] = [structIn(guest, MENUITEMINFO), structIn(guest, MENUBARINFO)];
@@ -1031,23 +1038,6 @@ export function createObjectFunctions(options){
     const menuOf = handle=>menus.get(handle >>> 0) ?? null;
 
     /**
-     * A popup menu shown and waited on until the person using it chooses.
-     * There is nobody to choose, so it is dismissed without a selection --
-     * zero, which every caller already handles because dismissing a menu is
-     * ordinary, and which TPM_RETURNCMD reads as "no command". A handle that
-     * is no menu is refused with its reason.
-     *
-     * @param {number} handle
-     */
-    const trackPopup = handle=>{
-        if (!menuOf(handle))
-        {
-            host.setLastError?.(ERROR_INVALID_MENU_HANDLE);
-        }
-        return 0;
-    };
-
-    /**
      * GetMenuDefaultItem, following a default popup down at most as deep
      * as a menu may nest.
      *
@@ -1260,8 +1250,6 @@ export function createObjectFunctions(options){
             guestFields(guest, base + found.rva, found.size));
         return parsed === null ? 0 : materializeMenu(parsed.items, false, parsed.help);
     };
-    options.menus?.({ load: loadMenu, barHeight: record=>barHeight(record),
-        drawBar: (...given)=>drawBar(...given) });
 
     /**
      * The item AppendMenu and InsertMenu describe with flags: the id is a
@@ -1404,8 +1392,13 @@ export function createObjectFunctions(options){
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE, color),
             bitmap: (bitmap, rect)=>draw.bitmap(hdc, rect.left, rect.top, bitmap,
                 rect.right - rect.left, rect.bottom - rect.top),
-        }, menu.items, layOutBar(record, menu), at);
+        }, menu.items.map((/** @type {any} */ item, /** @type {number} */ index)=>(
+            index === record.barSelected ? { ...item, state: (item.state ?? 0) | MF_HILITE }
+                : item)),
+        layOutBar(record, menu), at);
     };
+
+    options.menus?.({ load: loadMenu, barHeight, drawBar, menuOf, layOut: layOutBar });
 
     /**
      * A bar's layout as it stands, or null where none was made or the menu
@@ -2512,36 +2505,32 @@ export function createObjectFunctions(options){
             },
         },
 
-        /**
-         * A popup menu is shown and waited on until the person using it chooses.
-         * There is nobody to choose, so this reports that the menu was dismissed
-         * without a selection -- which is zero, and which every caller already
-         * handles because dismissing a menu is ordinary.
-         */
+        /** A popup menu shown until a person chooses from it (`menu-track.js`). */
         TrackPopupMenu: {
             sig: 'BOOL TrackPopupMenu(HMENU hMenu, UINT uFlags, int x, int y, int nReserved, '
                 + 'HWND hWnd, const RECT *prcRect)',
             /** @param {number[]} args */
-            handler: ([handle])=>trackPopup(handle),
+            handler: ([handle, flags, x, y, , hwnd])=>trackPopup?.(handle, flags >>> 0, x | 0,
+                y | 0, hwnd) ?? 0,
         },
 
-        /**
-         * TrackPopupMenu with an area to keep clear of instead of the
-         * reserved argument: the same menu, dismissed the same way.
-         */
+        /** The same menu; the area to keep clear of (`lptpm`) is not looked at. */
         TrackPopupMenuEx: {
             sig: 'BOOL TrackPopupMenuEx(HMENU hMenu, UINT uFlags, int x, int y, HWND hwnd, '
                 + 'LPTPMPARAMS lptpm)',
             /** @param {number[]} args */
-            handler: ([handle])=>trackPopup(handle),
+            handler: ([handle, flags, x, y, hwnd])=>trackPopup?.(handle, flags >>> 0, x | 0,
+                y | 0, hwnd) ?? 0,
         },
 
-        /**
-         * Ends the menu the thread is tracking. A popup menu here is dismissed
-         * as soon as it is tracked (`TrackPopupMenu`), so none is ever open to
-         * end, and the call succeeds as it does on Windows when none is.
-         */
-        EndMenu: { sig: 'BOOL EndMenu(void)', handler: ()=>1 },
+        /** Ends the menu being tracked; nothing with none, which succeeds too. */
+        EndMenu: {
+            sig: 'BOOL EndMenu(void)',
+            handler: ()=>{
+                options.endMenu?.();
+                return 1;
+            },
+        },
 
         /**
          * One item of a menu is its default, drawn bold and chosen by a

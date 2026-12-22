@@ -1872,6 +1872,35 @@ test('a second press soon and near is a double click, for a class that asks for 
     }
 });
 
+test('the owner of a popup menu is told of it in order, and nothing with TPM_NONOTIFY', async()=>{
+    const [ENTERLOOP, INIT, INITPOPUP, SELECT, UNINITPOPUP, EXITLOOP] = [0x0211, 0x0116, 0x0117,
+        0x011f, 0x0125, 0x0212];
+    const told = new Set([ENTERLOOP, INIT, INITPOPUP, SELECT, UNINITPOPUP, EXITLOOP]);
+    const [VK_DOWN, VK_RETURN, TPM_NONOTIFY, TPM_RETURNCMD] = [0x28, 0x0d, 0x80, 0x100];
+    const { fns, memory, queue, dispatched } = setup({ heap: true,
+        reply: (/** @type {any} */ { message })=>(message === 0x0081 ? 1 : 0) });
+    putClass(memory);
+    fns.RegisterClassA.handler([CLASS_STRUCT]);
+    const hwnd = await createWindow(fns, memory, { style: WS_VISIBLE });
+    const menu = fns.CreatePopupMenu.handler();
+    fns.AppendMenuA.handler([menu, 0, 7, memory.putString(CLASS_NAME, 'Item')]);
+    for (const [flags, expected] of /** @type {[number, number[][]][]} */ ([
+        [TPM_RETURNCMD, [[ENTERLOOP, 1, 0], [INIT, menu, 0], [INITPOPUP, menu, 0],
+            [SELECT, 0x0080_0007, menu], [UNINITPOPUP, menu, 0], [SELECT, 0xffff_0000, 0],
+            [EXITLOOP, 1, 0]]],
+        [TPM_RETURNCMD | TPM_NONOTIFY, []]]))
+    {
+        dispatched.length = 0;
+        for (const key of [VK_DOWN, VK_RETURN])
+        {
+            queue.post({ hwnd, message: WM_KEYDOWN, wParam: key, lParam: 0 });
+        }
+        assert.equal(await fns.TrackPopupMenu.handler([menu, flags, 0, 0, 0, hwnd, 0]), 7);
+        assert.deepEqual(dispatched.filter(({ message })=>told.has(message))
+            .map(({ message, wParam, lParam })=>[message, wParam >>> 0, lParam >>> 0]), expected);
+    }
+});
+
 test('a double click on the caption maximizes a window with the box, and restores it', async()=>{
     const [WS_MAXIMIZE, WS_MAXIMIZEBOX, FRAME_DOUBLE, HTCAPTION] = [0x01000000, 0x00010000, 0x00a3,
         2];
