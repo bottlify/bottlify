@@ -241,6 +241,7 @@ const EMITTED = {
     // mod 32 there, as no instruction); the digest's code has none.
     214: '39b17a88817147a4',
     215: '15fbcd2528646ad3',
+    216: '249fed6548748b71',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

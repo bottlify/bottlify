@@ -6,7 +6,8 @@
 
 /**
  * Where the emitter leaves a scratch local unwritten (`leftUnwritten`) - an address no test
- * asks for, a stack fault that cannot be, a return's `eip` - nothing reads that local
+ * asks for, a stack fault that cannot be, a return's `eip`, what a call's return does not
+ * reload - nothing reads that local
  * before its next write, on any way through the finished function: proved on the module's
  * own code (`testing/wasm-liveness.js`), at both widths, flat, through the frame table and
  * as a process in a space has it. A program's run sees a stale scratch only where the value
@@ -25,7 +26,7 @@ import { readAfterMarksIn } from '../testing/wasm-liveness.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
 import { UNWRITTEN_MARK } from './memory.js';
-import { emitRegion, finishModule, prepareModule } from './region.js';
+import { Local, emitRegion, finishModule, prepareModule } from './region.js';
 
 const IMAGE_BASE = 0x401000;
 const RAM = 16 << 20;
@@ -124,24 +125,42 @@ function seeded(bits){
         code: new Uint8Array(Buffer.from(code, 'hex')) }));
 }
 
+/** A program emitted with its marks. @param {Program} what @param {32 | 64} bits
+ * @param {Variant} variant */
+function marked(what, bits, { layout, options, fallback = 0 }){
+    const m = new ModuleBuilder();
+    const context = prepareModule(m, layout, { ...features(), armHost: false }, {}, options);
+    context.markUnwritten = true;
+    const { functionIndex } = emitRegion(context, regionAt(what, bits),
+        { entryTop: 0, checked: options.precise === true, frameFallback: fallback });
+    finishModule(context, [functionIndex]);
+    return readAfterMarksIn(m.toBytes(), UNWRITTEN_MARK);
+}
+
+test('a way out that empties the flag record keeps none of it reloaded after a call', ()=>{
+    // call out of the region; L: sub ecx, 1; jnz L; hlt. The spent budget at L leaves with
+    // no flag alive, so nothing past the call reads the record the callee left.
+    const code = Uint8Array.from([0xe8, 0, 0x10, 0, 0, 0x83, 0xe9, 0x01, 0x75, 0xfb, 0xf4]);
+    const { marks, read } = marked({ name: 'loop', code, at: CODE, entry: CODE }, 32,
+        VARIANTS[32].framed());
+    assert.deepEqual(read, []);
+    for (const field of /** @type {const} */ (['kind', 'res', 'op1', 'op2']))
+    {
+        assert.ok(marks.includes(Local[field]), `${field} is reloaded`);
+    }
+});
+
 for (const bits of /** @type {const} */ ([32, 64]))
 {
     for (const [name, variant] of Object.entries(VARIANTS[bits]))
     {
         test(`nothing reads a scratch local left unwritten, ${bits}-bit, ${name}`, ()=>{
-            const { layout, options, fallback = 0 } = variant();
+            const made = variant();
             let marks = 0;
             for (const what of [...images(bits), ...seeded(bits)])
             {
-                const m = new ModuleBuilder();
-                const context = prepareModule(m, layout, { ...features(), armHost: false }, {},
-                    options);
-                context.markUnwritten = true;
-                const { functionIndex } = emitRegion(context, regionAt(what, bits),
-                    { entryTop: 0, checked: options.precise === true, frameFallback: fallback });
-                finishModule(context, [functionIndex]);
-                const found = readAfterMarksIn(m.toBytes(), UNWRITTEN_MARK);
-                marks += found.marks;
+                const found = marked(what, bits, made);
+                marks += found.marks.length;
                 assert.deepEqual(found.read, [],
                     `${what.name} at ${what.entry.toString(16)} reads a local left unwritten`);
             }

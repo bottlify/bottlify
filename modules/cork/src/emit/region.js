@@ -56,7 +56,7 @@ import { addSlowCall, emitInstruction, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     addUndoHelper, armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
-    fixedFrameMiss, isStackPointer,
+    fixedFrameMiss, isStackPointer, leftUnwritten,
     planLoop, planInTables, WindowPlan, ramAlways, readsWrapped, registersChanged, registerValues,
     stackWindow,
     HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS,
@@ -3352,9 +3352,16 @@ export class RegionEmitter {
                 {
                     continue;
                 }
-                if (kind === 'load' && (always || main.uses(local)) && reloadedAt(local, site))
+                if (kind === 'load' && (always || main.uses(local)))
                 {
-                    atState(this.context, b).loadAt(kind64, offset).localSet(local);
+                    if (reloadedAt(local, site))
+                    {
+                        atState(this.context, b).loadAt(kind64, offset).localSet(local);
+                    }
+                    else
+                    {
+                        leftUnwritten(this, local);
+                    }
                 }
                 if (kind === 'store' && (always || main.writes(local))
                     && dueAt(local, stores, chained, site, entered))
@@ -3416,11 +3423,19 @@ export class RegionEmitter {
                     for (let f = 0; f < this.recordFields.length; f++)
                     {
                         const { local, offset, wide } = this.recordFields[f];
-                        if (record === true && main.uses(local) && reloadedAt(local, site))
+                        if (record !== true || !main.uses(local))
+                        {
+                            continue;
+                        }
+                        if (reloadedAt(local, site))
                         {
                             atState(this.context, b)
                                 .loadAt(wide ? 'i64' : 'i32', this.flagRecord + offset)
                                 .localSet(local);
+                        }
+                        else
+                        {
+                            leftUnwritten(this, local);
                         }
                     }
                 }
@@ -5507,12 +5522,14 @@ export class RegionEmitter {
 
     /**
      * A store of the registers outside a call, noted for `planPaths` with what
-     * the code before it wrote.
+     * the code before it wrote. A way out that empties the record writes its fields
+     * before its stores, inside a guard, where `must` counts no write: taken for a read
+     * of them, one such way out kept them reloaded after every call.
      *
-     * @param {'exit' | 'ret' | 'full'} kind
+     * @param {'exit' | 'ret' | 'full'} kind @param {boolean} [emptied]
      * @returns {number | undefined}
      */
-    notePoint(kind){
+    notePoint(kind, emptied = false){
         const { segment } = this;
         if (segment === null && this.segmentsBegun)
         {
@@ -5533,7 +5550,10 @@ export class RegionEmitter {
         const written = !segment || segment.entry ? 0 : this.snapshot(this.b.written);
         this.points[at + SOURCE] = !segment ? 0 : segment.after === null
             ? segment.block + 1 : ~this.sites.lastIndexOf(segment.after);
-        this.points[at + SNAPSHOT] = (written & 0xffff) | this.snapshot(segment?.must) << 16;
+        const zeroed = emptied
+            ? this.recordFields.reduce((bits, { local })=>bits | storeBit(local), 0) : 0;
+        this.points[at + SNAPSHOT] = (written & 0xffff)
+            | (this.snapshot(segment?.must) | zeroed) << 16;
         this.points[at + STORES] = kind === 'ret' ? RETURN_STORE : kind === 'full' ? FULL_STORE : 0;
         return at;
     }
@@ -7067,7 +7087,7 @@ export class RegionEmitter {
             {
                 this.exits = this.moreFixups(this.exits);
             }
-            const point = this.pathStores ? this.notePoint('exit') : -1;
+            const point = this.pathStores ? this.notePoint('exit', emptied) : -1;
             if (this.inlineExits)
             {
                 if (code !== undefined)
