@@ -635,6 +635,15 @@ export function createStore(state){
         ? null : (settings.store ?? null));
     /** @type {ReturnType<typeof setInterval> | null} */
     let sending = null;
+    /** Set at the runtime's end, after which nothing starts the interval. */
+    let ended = false;
+    const stopSending = ()=>{
+        if (sending !== null)
+        {
+            clearInterval(sending);
+            sending = null;
+        }
+    };
     /** The read of `storedBlocks`, which a flush waits for before it writes them back. */
     const blocksRead = (async()=>{
         const store = storeHere();
@@ -697,8 +706,7 @@ export function createStore(state){
             const owner = keyOf(record.entry, record.entryTop);
             for (const slot of record.slots)
             {
-                const { eip, top } = entries.at(slot);
-                const block = keyOf(eip, top);
+                const block = keyOf(entries.eipOf(slot), entries.topOf(slot));
                 if (storedBlocks?.get(block) !== owner)
                 {
                     ours.set(block, owner);
@@ -726,7 +734,7 @@ export function createStore(state){
      * @param {any} store
      */
     function startSending(store){
-        if (store === null || typeof store.append !== 'function' || sending !== null)
+        if (store === null || typeof store.append !== 'function' || sending !== null || ended)
         {
             return;
         }
@@ -1369,11 +1377,7 @@ export function createStore(state){
         takenHere.clear();
         // The map's read starts the interval when it ends: stopped after it, not before.
         await blocksRead;
-        if (sending !== null)
-        {
-            clearInterval(sending);
-            sending = null;
-        }
+        stopSending();
         // This run's blocks not yet in the map, and every process of the run appends its own:
         // a tool's runtime started before the program's appends no map it read.
         if (store !== null && typeof store.append === 'function')
@@ -1479,5 +1483,10 @@ export function createStore(state){
         lookUpOn,
         lookUpLater,
         flushStore,
+        /** The runtime ends, flushed or not: it sends no more blocks. */
+        endStore(){
+            ended = true;
+            stopSending();
+        },
     };
 }

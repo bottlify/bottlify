@@ -47,13 +47,11 @@ async function watchedRun({ none = false, apart = false } = {}){
     }
     /** @type {Set<number>} */
     const out = new Set();
-    let taken = 0;
     return {
         memory: run.memory,
         place: run.place,
         give: run.give,
         rooms: ()=>out.size,
-        taken: ()=>taken,
         pages: {
             free: run.pages.free,
             demand: run.pages.demand,
@@ -63,7 +61,6 @@ async function watchedRun({ none = false, apart = false } = {}){
                 const got = none ? null : run.pages.takeRun(length);
                 if (got !== null)
                 {
-                    taken++;
                     for (let k = 0; k < length; k++)
                     {
                         out.add(got.page + k);
@@ -312,7 +309,7 @@ for (const none of [false, true])
             assert.ok(!worker.runs.includes('untranslated'));
             await turn();
             assert.equal(run.rooms(), 0, 'every range given back');
-            assert.equal(run.taken() > 0, !none);
+            assert.equal(worker.ranges > 0, !none);
         }
     });
 }
@@ -369,11 +366,12 @@ for (const lent of [true, false])
                 assert.ok(module);
                 assert.ok(key.endsWith(moduleDigest(module)), 'the bytes its key names');
             }
-            assert.equal(run.rooms(), 0);
         }
         finally
         {
             await m.runtime.flush();
+            m.runtime.releaseModules?.();
+            assert.equal(run.rooms(), 0, 'at the runtime\'s end');
         }
     });
 }

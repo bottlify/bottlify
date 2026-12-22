@@ -305,10 +305,10 @@ export function createPublish(state){
             const empty = empties?.get(start) ?? 0;
             noteWay(start, 'published');
             let slot = entries.add(start, fn, label, top, record.table, empty);
-            const held = entries.at(slot);
             const holder = recordOf.get(slot);
-            if (held.fn !== fn && holder !== undefined && held.top === top
-                && held.label >= 2 * (holder.blocks ?? Infinity) && label < 2 * built.labels.length)
+            if (entries.fnOf(slot) !== fn && holder !== undefined && entries.topOf(slot) === top
+                && entries.labelOf(slot) >= 2 * (holder.blocks ?? Infinity)
+                && label < 2 * built.labels.length)
             {
                 entries.remove(slot);
                 recordOf.delete(slot);
@@ -320,7 +320,7 @@ export function createPublish(state){
             // record's: an entry two records list is taken away by the first
             // dropped (`evict`) and named still by the other.
             const owner = recordOf.get(slot);
-            if (entries.at(slot).fn === fn && (owner === undefined || !regions.has(owner)))
+            if (entries.fnOf(slot) === fn && (owner === undefined || !regions.has(owner)))
             {
                 record.slots.push(slot);
                 recordOf.set(slot, record);

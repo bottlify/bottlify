@@ -245,7 +245,7 @@ export function createTestMachine(given = {}){
                     if (!translation.cut.has(label))
                     {
                         const slot = entries.add(eip, run, label, top, index);
-                        if (entries.at(slot).fn === run)
+                        if (entries.fnOf(slot) === run)
                         {
                             slots.push(slot);
                         }
