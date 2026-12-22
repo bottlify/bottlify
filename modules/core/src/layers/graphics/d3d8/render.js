@@ -6763,6 +6763,18 @@ export function createRenderer(options){
 
     // --- recording ---
 
+    /** When the frame whose end on the GPU is waited for was handed over, or -1 (`askBehind`). */
+    let behindSince = -1;
+    const toldBehind = ()=>{
+        const behind = clock() - behindSince;
+        behindSince = -1;
+        timing.gpuFrames++;
+        timing.gpuMs += behind;
+        timing.worstGpuMs = Math.max(timing.worstGpuMs, behind);
+    };
+    const notTold = ()=>{
+        behindSince = -1;
+    };
     /** What each pipeline came to, by its promise. @type {WeakMap<any, PromiseSettledResult<any>>} */
     const settledPipelines = new WeakMap();
     /** `outcomesOf`'s answer. @type {any[]} */
@@ -12734,6 +12746,45 @@ export function createRenderer(options){
     }
 
     /**
+     * Adds what a frame's occlusion passes counted once it comes back. Not waited for: the
+     * next frame replays meanwhile, and a count is settled once every frame it counted in has.
+     *
+     * @param {() => Promise<number[]>} counted
+     * @param {{ slots: any[], areas: number[], touched: Set<any> }} occlusion
+     */
+    function countLater(counted, { slots, areas, touched }){
+        counted().then(samples=>{
+            samples.forEach((value, slot)=>{
+                if (slots[slot])
+                {
+                    slots[slot].total += countedSamples(value, areas[slot] ?? 0);
+                }
+            });
+            for (const count of touched)
+            {
+                count.outstanding--;
+                if (count.ended && count.outstanding === 0)
+                {
+                    settleOcclusion(count);
+                }
+            }
+        }).catch(failure);
+    }
+
+    /**
+     * Times how far the GPU runs behind what was handed to it: an answer that needs the GPU -
+     * a count, a read back - waits that long. One frame at a time, the next once it is told.
+     */
+    function askBehind(){
+        const done = behindSince < 0 ? backend.workDone?.() : null;
+        if (done)
+        {
+            behindSince = clock();
+            done.then(toldBehind, notTold);
+        }
+    }
+
+    /**
      * @param {any} recorded
      * @param {any} surface what to present, or null for a flush
      * @param {any} [snapshot] a backend surface to read back after the replay
@@ -12879,38 +12930,12 @@ export function createRenderer(options){
             {
                 recorded.told.replayMs = Math.round(took * 100) / 100;
             }
-            // How far the GPU runs behind what was handed to it: an answer
-            // that needs the GPU -- a count, a read back -- waits that long.
-            const submitted = clock();
-            backend.workDone?.()?.then(()=>{
-                const behind = clock() - submitted;
-                timing.gpuFrames++;
-                timing.gpuMs += behind;
-                timing.worstGpuMs = Math.max(timing.worstGpuMs, behind);
-            }, ()=>{});
+            askBehind();
         }
         lastFrame = recorded.commands;
         if (counted && occlusion)
         {
-            // Not waited for: the next frame replays while these come back,
-            // and a count is settled once every frame it counted in has.
-            const { slots, areas, touched } = occlusion;
-            counted().then(samples=>{
-                samples.forEach((value, slot)=>{
-                    if (slots[slot])
-                    {
-                        slots[slot].total += countedSamples(value, areas[slot] ?? 0);
-                    }
-                });
-                for (const count of touched)
-                {
-                    count.outstanding--;
-                    if (count.ended && count.outstanding === 0)
-                    {
-                        settleOcclusion(count);
-                    }
-                }
-            }).catch(failure);
+            countLater(counted, occlusion);
         }
         const pixels = shot ? await shot() : undefined;
         if (read)
