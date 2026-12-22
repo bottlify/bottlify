@@ -45,7 +45,7 @@ import {
     SB_LINEUP,
     SB_THUMBPOSITION, SB_THUMBTRACK, WM_LBUTTONUP, thumbOf, thumbValue,
     SB_PAGEDOWN, SB_PAGEUP, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-    WM_CTLCOLORSCROLLBAR, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETTEXT,
+    WM_CTLCOLORSCROLLBAR, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETTEXT, WM_PRINTCLIENT,
     WM_GETTEXTLENGTH, WM_HSCROLL, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NCHITTEST, WM_SETFOCUS, WM_SETTEXT, WM_SHOWWINDOW, WM_SYSCOMMAND, WM_VSCROLL,
     createControlProcedures, pointOf,
@@ -655,6 +655,14 @@ const ISMEX_REPLIED = 8;
  * a COPYDATASTRUCT, then the bytes it points at.
  */
 const WM_COPYDATA = 0x004a;
+/** WM_PRINT and what of the window it asks for, in lParam. */
+const WM_PRINT = 0x0317;
+const PRF_CHECKVISIBLE = 0x01;
+const PRF_NONCLIENT = 0x02;
+const PRF_CLIENT = 0x04;
+const PRF_ERASEBKGND = 0x08;
+const PRF_CHILDREN = 0x10;
+const PRF_OWNED = 0x20;
 /** The longest text a message carries to another process, in characters. */
 const MAX_CARRIED_TEXT = 0x10000;
 
@@ -6414,6 +6422,34 @@ export function createWindowFunctions(host){
             thread));
 
     /**
+     * WM_PRINT: the window drawn into the context in wParam, the background and the client area
+     * each by the message that draws it, as its flags ask.
+     *
+     * @param {any} record @param {import('./controls.js').ControlMessage} message
+     * @param {unknown} [thread]
+     */
+    const printWindow = (record, message, thread)=>{
+        const flags = message.lParam;
+        const unprinted = flags & (PRF_NONCLIENT | PRF_CHILDREN | PRF_OWNED);
+        if (message.wParam === 0 || ((flags & PRF_CHECKVISIBLE) !== 0 && !shown(record)))
+        {
+            return 0;
+        }
+        if (unprinted !== 0 && !printSaid)
+        {
+            printSaid = true;
+            host.divergence?.('WM_PRINT', 'the frame, the children and the owned windows asked for'
+                + ` are not printed (PRF_* 0x${unprinted.toString(16)})`);
+        }
+        return andThen((flags & PRF_ERASEBKGND) !== 0
+            ? send(record.hwnd, WM_ERASEBKGND, message.wParam, 0, thread) : 0,
+        ()=>((flags & PRF_CLIENT) !== 0
+            ? andThen(send(record.hwnd, WM_PRINTCLIENT, message.wParam, flags, thread), ()=>0)
+            : 0));
+    };
+    let printSaid = false;
+
+    /**
      * The default window procedure, as every window procedure falls back on
      * it. The frame, the background, the hit test, the text, activation and
      * the close box live here; what a program's procedure does not handle,
@@ -6469,6 +6505,8 @@ export function createWindowFunctions(host){
             case WM_NCPAINT:
                 paintFrame(record);
                 return 0;
+            case WM_PRINT:
+                return printWindow(record, message, thread);
             case WM_ERASEBKGND: {
                 // The class background: a brush the program made, or a
                 // system colour plus one. No brush means no erasing, which

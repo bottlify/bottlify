@@ -49,7 +49,8 @@
 import { messageAddress } from '../common/pointers.js';
 import { after } from '../common/after.js';
 import {
-    WM_PAINT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_COMMAND,
+    WM_PAINT, WM_PRINTCLIENT,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_COMMAND,
     COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_BTNTEXT, COLOR_GRAYTEXT,
     pointOf,
 } from '../user32/controls.js';
@@ -1021,7 +1022,8 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
         }
         switch (id){
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>{
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>{
                     paintToolbar(record, hdc);
                     return 0;
                 });

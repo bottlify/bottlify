@@ -29,7 +29,7 @@
 
 import { after } from '../common/after.js';
 import {
-    WM_PAINT, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP,
+    WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_HSCROLL, WM_VSCROLL,
     WM_CTLCOLORSTATIC, COLOR_3DFACE, COLOR_3DSHADOW, COLOR_3DHILIGHT, COLOR_HIGHLIGHT,
     COLOR_BTNTEXT,
@@ -341,8 +341,9 @@ export function createTrackbarProcedure(host, tk){
         const held = state(record);
         switch (message.message){
             case WM_PAINT:
+            case WM_PRINTCLIENT:
                 // The background is the parent's to choose, as a static's is.
-                return tk.painting(record, (/** @type {number} */ hdc)=>after(
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>after(
                     tk.controlColor(record, WM_CTLCOLORSTATIC, hdc, thread),
                     (/** @type {number} */ brush)=>{
                         paintTrackbar(record, hdc, brush);

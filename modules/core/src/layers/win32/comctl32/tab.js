@@ -24,7 +24,7 @@
 
 import { after } from '../common/after.js';
 import {
-    WM_CREATE, WM_PAINT, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_KEYDOWN,
+    WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_KEYDOWN,
     WM_GETDLGCODE, WM_SETFOCUS, WM_KILLFOCUS, DLGC_WANTARROWS, DLGC_WANTCHARS,
     COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_3DDKSHADOW, COLOR_BTNTEXT,
     COLOR_GRAYTEXT,
@@ -678,7 +678,8 @@ export function createTabProcedure(host, tk, images){
                     | ((record.style & TCS_VERTICAL) !== 0 ? TCS_MULTILINE : 0)) >>> 0;
                 return tk.common(record, message, thread);
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>{
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>{
                     return after(paintTabs(record, hdc, thread), ()=>0);
                 });
             case WM_ERASEBKGND:

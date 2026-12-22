@@ -30,7 +30,7 @@
 
 import { after } from '../common/after.js';
 import {
-    WM_PAINT, WM_ERASEBKGND, WM_KEYDOWN, WM_CHAR, WM_SETFOCUS, WM_KILLFOCUS,
+    WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND, WM_KEYDOWN, WM_CHAR, WM_SETFOCUS, WM_KILLFOCUS,
     WM_LBUTTONDOWN, WM_LBUTTONDBLCLK, WM_VSCROLL,
     COLOR_WINDOW, COLOR_WINDOWTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
     COLOR_GRAYTEXT, COLOR_BTNTEXT, COLOR_3DFACE,
@@ -973,7 +973,8 @@ export function createTreeViewProcedure(host, tk){
         const held = state(record);
         switch (message.message){
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>{
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>{
                     paintTree(record, hdc, tk.clientRect(record));
                     return 0;
                 });

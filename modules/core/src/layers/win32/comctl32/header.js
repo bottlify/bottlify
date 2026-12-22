@@ -21,7 +21,7 @@
 
 import { sendDrawItem } from '../user32/owner-draw.js';
 import { after } from '../common/after.js';
-import { WM_CREATE, WM_PAINT, WM_ERASEBKGND, COLOR_3DFACE, COLOR_BTNTEXT }
+import { WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND, COLOR_3DFACE, COLOR_BTNTEXT }
     from '../user32/controls.js';
 import {
     CCM_GETUNICODEFORMAT, CCM_SETUNICODEFORMAT, notifiesWide, notifyWindow, sendNotify,
@@ -454,7 +454,8 @@ export function createHeaderProcedure(host, tk){
             case WM_ERASEBKGND:
                 return 1;
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc, /** @type {any} */ rect)=>
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc, /** @type {any} */ rect)=>
                     paint(record, hdc, rect, thread));
             case WM_SIZE:
                 host.invalidate(record);

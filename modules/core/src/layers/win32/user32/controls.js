@@ -55,6 +55,8 @@ export const WM_GETTEXTLENGTH = 0x000e;
 export const WM_PAINT = 0x000f;
 const WM_CLOSE = 0x0010;
 export const WM_ERASEBKGND = 0x0014;
+/** The same paint as WM_PAINT, into the context in wParam. */
+export const WM_PRINTCLIENT = 0x0318;
 export const WM_SHOWWINDOW = 0x0018;
 export const WM_SETFONT = 0x0030;
 export const WM_GETFONT = 0x0031;
@@ -626,6 +628,7 @@ const OPAQUE = 2;
  * @property {(hdc: number, rect: Rect) => number} [clipTo]  The context's clip narrowed
  *     to a rectangle while a control paints; answers what `unclip` puts back.
  * @property {(hdc: number, saved: number) => void} [unclip]
+ * @property {(hdc: number, font: number) => boolean} [selectFont]
  * @property {(hdc: number, x: number, y: number, bitmap: number, width?: number,
  *     height?: number) => boolean} bitmap  Stretched to a size when one is given.
  * @property {(bitmap: number) => { width: number, height: number, corner: number } | null}
@@ -1077,22 +1080,45 @@ export function createControlProcedures(host){
      * needs painting. Laid out in rcPaint, a static half uncovered by a
      * closing dropped list drew its text again from the uncovered part's edge.
      *
-     * @param {any} record
+     * WM_PRINTCLIENT, and a WM_PAINT that names a context, are drawn there
+     * instead, in the control's font; the context is left as it was.
+     *
+     * @param {any} record @param {ControlMessage} message
      * @param {(hdc: number, rect: Rect) => number | Promise<number> | void} paint
      */
-    const painting = (record, paint)=>after(host.beginPaint(record), ({ hdc })=>{
-        if (hdc === 0 || !host.draw)
-        {
-            host.endPaint(record, hdc);
-            return 0;
-        }
+    const painting = (record, message, paint)=>{
         const size = host.clientSize(record);
         const rect = { left: 0, top: 0, right: size.width, bottom: size.height };
-        return after(paint(hdc, rect), ()=>{
-            host.endPaint(record, hdc);
-            return 0;
+        const given = message.wParam >>> 0;
+        if (given !== 0 || message.message === WM_PRINTCLIENT)
+        {
+            const { draw } = host;
+            if (given === 0 || !draw)
+            {
+                return 0;
+            }
+            const saved = draw.clipTo?.(given, rect) ?? 0;
+            if (record.font)
+            {
+                draw.selectFont?.(given, record.font);
+            }
+            return after(paint(given, rect), ()=>{
+                draw.unclip?.(given, saved);
+                return 0;
+            });
+        }
+        return after(host.beginPaint(record), ({ hdc })=>{
+            if (hdc === 0 || !host.draw)
+            {
+                host.endPaint(record, hdc);
+                return 0;
+            }
+            return after(paint(hdc, rect), ()=>{
+                host.endPaint(record, hdc);
+                return 0;
+            });
         });
-    });
+    };
 
     /**
      * What every control does with the messages it has no opinion about:
@@ -1448,14 +1474,15 @@ export function createControlProcedures(host){
         }
         switch (message.message){
             case WM_PAINT:
+            case WM_PRINTCLIENT:
                 if (kind === BS_OWNERDRAW)
                 {
-                    return painting(record, (hdc, rect)=>after(
+                    return painting(record, message, (hdc, rect)=>after(
                         controlColor(record, WM_CTLCOLORBTN, hdc, thread), ()=>drawItem(record,
                             hdc, rect, { type: ODT_BUTTON, action: ODA_DRAWENTIRE,
                                 state: buttonItemState(record) }, thread)));
                 }
-                return painting(record, (hdc, rect)=>{
+                return painting(record, message, (hdc, rect)=>{
                     const asked = PUSH_KINDS.has(kind) ? WM_CTLCOLORBTN : WM_CTLCOLORSTATIC;
                     return after(controlColor(record, asked, hdc, thread), brush=>{
                         paintButton(record, hdc, rect, brush);
@@ -1729,11 +1756,12 @@ export function createControlProcedures(host){
                 });
             }
             case WM_PAINT:
+            case WM_PRINTCLIENT:
                 // An owner-drawn static is its parent's to draw, all of it:
                 // asked for a colour first, as every static asks. The
                 // context is clipped to the control while it paints, so the
                 // parent answering WM_CTLCOLORSTATIC finds a clip selected.
-                return painting(record, (hdc, rect)=>{
+                return painting(record, message, (hdc, rect)=>{
                     const saved = host.draw?.clipTo?.(hdc, clientRect(record)) ?? 0;
                     return after(after(controlColor(record, WM_CTLCOLORSTATIC, hdc, thread),
                         brush=>{
@@ -2489,14 +2517,16 @@ export function createControlProcedures(host){
         const readOnly = ()=>(record.style & ES_READONLY) !== 0;
         switch (message.message){
             case WM_PAINT:
+            case WM_PRINTCLIENT:
                 // A rich edit paints in a background of its own and asks its
                 // parent for none.
-                return painting(record, (hdc, rect)=>after(state.richBackground !== undefined
-                    ? 0 : controlColor(record, readOnly() || disabled(record)
-                        ? WM_CTLCOLORSTATIC : WM_CTLCOLOREDIT, hdc, thread), brush=>{
-                    paintEdit(record, hdc, rect, brush);
-                    return 0;
-                }));
+                return painting(record, message, (hdc, rect)=>after(
+                    state.richBackground !== undefined ? 0 : controlColor(record,
+                        readOnly() || disabled(record) ? WM_CTLCOLORSTATIC : WM_CTLCOLOREDIT,
+                        hdc, thread), brush=>{
+                        paintEdit(record, hdc, rect, brush);
+                        return 0;
+                    }));
             case WM_ERASEBKGND:
                 return 1;
             case WM_GETDLGCODE:
@@ -3507,7 +3537,8 @@ export function createControlProcedures(host){
         const sorted = (record.style & LBS_SORT) !== 0;
         switch (message.message){
             case WM_PAINT:
-                return painting(record, (hdc, rect)=>after(
+            case WM_PRINTCLIENT:
+                return painting(record, message, (hdc, rect)=>after(
                     controlColor(record, WM_CTLCOLORLISTBOX, hdc, thread), brush=>{
                         paintList(record, hdc, rect, brush);
                         return 0;
@@ -4326,8 +4357,9 @@ export function createControlProcedures(host){
         {
             switch (message.message){
                 case WM_PAINT:
+                case WM_PRINTCLIENT:
                     // Its sunken edge is its frame (WS_EX_CLIENTEDGE).
-                    return painting(record, (hdc, rect)=>{
+                    return painting(record, message, (hdc, rect)=>{
                         paintDropped(combo, hdc, rect, state.current);
                     });
                 case WM_ERASEBKGND:
@@ -4350,7 +4382,8 @@ export function createControlProcedures(host){
             case WM_MOUSEACTIVATE:
                 return MA_NOACTIVATE;
             case WM_PAINT:
-                return painting(record, (hdc, rect)=>{
+            case WM_PRINTCLIENT:
+                return painting(record, message, (hdc, rect)=>{
                     paintDropped(combo, hdc, rect);
                 });
             case WM_ERASEBKGND:
@@ -4507,7 +4540,8 @@ export function createControlProcedures(host){
                 return common(record, message, thread);
             }
             case WM_PAINT:
-                return painting(record, hdc=>{
+            case WM_PRINTCLIENT:
+                return painting(record, message, hdc=>{
                     paintCombo(record, hdc);
                 });
             case WM_ERASEBKGND:
@@ -4828,7 +4862,8 @@ export function createControlProcedures(host){
         };
         switch (message.message){
             case WM_PAINT:
-                return painting(record, (hdc, rect)=>{
+            case WM_PRINTCLIENT:
+                return painting(record, message, (hdc, rect)=>{
                     paintScrollBar(hdc, rect, vertical, held);
                 });
             case WM_ERASEBKGND:

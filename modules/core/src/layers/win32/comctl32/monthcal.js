@@ -38,7 +38,8 @@
 import { messageAddress } from '../common/pointers.js';
 import { after } from '../common/after.js';
 import {
-    WM_PAINT, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_PAINT, WM_PRINTCLIENT,
+    WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_CREATE, WM_SETFONT, WM_GETFONT,
 } from '../user32/controls.js';
 import { notifyWindow, sendNotify } from './notify.js';
@@ -1279,7 +1280,8 @@ export function createMonthCalProcedure(host, tk, sources = {}){
                 });
             }
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>paint(record, hdc));
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>paint(record, hdc));
             case WM_ERASEBKGND:
                 return 1;
             case WM_SIZE:

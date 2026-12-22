@@ -31,7 +31,8 @@
 import { messageAddress } from '../common/pointers.js';
 import { after } from '../common/after.js';
 import {
-    WM_PAINT, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_CHAR, WM_LBUTTONDOWN, WM_CREATE,
+    WM_PAINT, WM_PRINTCLIENT,
+    WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_CHAR, WM_LBUTTONDOWN, WM_CREATE,
     WM_SETFONT, WM_GETFONT, WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETFOCUS, WM_KILLFOCUS,
 } from '../user32/controls.js';
 import { CHECK_MARK } from '../user32/paint.js';
@@ -831,7 +832,8 @@ export function createDateTimePickProcedure(host, tk, sources = {}){
                 });
             }
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>paint(record, hdc));
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>paint(record, hdc));
             case WM_ERASEBKGND:
                 return 1;
             case WM_GETDLGCODE:

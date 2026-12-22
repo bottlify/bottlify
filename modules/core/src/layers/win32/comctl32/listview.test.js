@@ -79,7 +79,8 @@ function listview(style, answer = ()=>0, setBkMode = undefined){
         },
         draw: { fill: ()=>true },
     }), { stateOf: (/** @type {any} */ record)=>(record.held ??= {}), common: ()=>0,
-        painting: (/** @type {any} */ _record, /** @type {any} */ paint)=>paint(0x99,
+        painting: (/** @type {any} */ _record, /** @type {any} */ _message,
+            /** @type {any} */ paint)=>paint(0x99,
             { left: 0, top: 0, right: 200, bottom: 100 }),
         drawText: (/** @type {number} */ _hdc, /** @type {string} */ text)=>drawn.push(text),
     }, setBkMode);

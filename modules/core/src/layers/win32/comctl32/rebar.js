@@ -37,7 +37,7 @@
 import { messageAddress } from '../common/pointers.js';
 import { after } from '../common/after.js';
 import {
-    WM_CREATE, WM_PAINT, WM_SETFONT, WM_COMMAND,
+    WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_SETFONT, WM_COMMAND,
     COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_BTNTEXT,
 } from '../user32/controls.js';
 import { NMHDR, notifyWindow, sendNotify } from './notify.js';
@@ -953,7 +953,8 @@ export function createRebarProcedure(host, tk, images){
                 }
                 return tk.common(record, message, thread);
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>{
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>{
                     paintBar(record, hdc);
                     return 0;
                 });

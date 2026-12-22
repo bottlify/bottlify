@@ -27,7 +27,7 @@
 
 import { messageAddress } from '../common/pointers.js';
 import { after } from '../common/after.js';
-import { WM_CREATE, WM_PAINT, COLOR_3DFACE } from '../user32/controls.js';
+import { WM_CREATE, WM_PAINT, WM_PRINTCLIENT, COLOR_3DFACE } from '../user32/controls.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { NMHDR, notifyWindow, sendNotify } from './notify.js';
 import { readText, textPointer, LPSTR_TEXTCALLBACK } from './strings.js';
@@ -666,7 +666,8 @@ export function createPagerProcedure(host, tk){
                 return after(tk.common(record, message, thread), answer=>after(
                     calcSize(record, thread), ()=>answer));
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>{
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>{
                     /** @type {any} */ (host.draw)?.fill(hdc, tk.clientRect(record),
                         held.background === CLR_DEFAULT ? tk.color(COLOR_3DFACE)
                             : held.background);

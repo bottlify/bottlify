@@ -30,7 +30,7 @@
 
 import { after } from '../common/after.js';
 import {
-    WM_CREATE, WM_PAINT, WM_ERASEBKGND,
+    WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND,
     COLOR_3DFACE, COLOR_HIGHLIGHT,
 } from '../user32/controls.js';
 import { mulDiv } from '../kernel32/system.js';
@@ -180,7 +180,8 @@ export function createProgressProcedure(host, tk){
                     | WS_EX_STATICEDGE) >>> 0;
                 return tk.common(record, message, thread);
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>{
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>{
                     paintProgress(record, hdc, tk.clientRect(record));
                     return 0;
                 });

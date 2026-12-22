@@ -29,7 +29,7 @@ import { CCS_NOMOVEY, CCS_NOPARENTALIGN, CCS_NORESIZE, CCS_TOP } from './placeme
 import { sendDrawItem } from '../user32/owner-draw.js';
 import { after } from '../common/after.js';
 import {
-    WM_CREATE, WM_PAINT, WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH,
+    WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH,
     COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_BTNTEXT,
     pointOf,
 } from '../user32/controls.js';
@@ -304,7 +304,8 @@ export function createStatusBarProcedure(host, tk){
             case WM_SIZE:
                 return place(record);
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>paintBar(record, hdc));
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>paintBar(record, hdc));
             case WM_SETTEXT:
                 (held.simple ? held.simplePart : held.parts[0]).text
                     = readText(lParam, record.unicode);

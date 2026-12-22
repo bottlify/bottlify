@@ -44,7 +44,7 @@
 
 import { after } from '../common/after.js';
 import {
-    WM_CREATE, WM_PAINT, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_CAPTURECHANGED, WM_HSCROLL, WM_VSCROLL, COLOR_3DFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT,
     pointOf,
 } from '../user32/controls.js';
@@ -543,7 +543,8 @@ export function createUpDownProcedure(host, tk, subclassing){
                 });
             }
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>{
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>{
                     paintArrows(record, hdc);
                     return 0;
                 });

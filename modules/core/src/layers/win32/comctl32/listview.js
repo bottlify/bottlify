@@ -32,7 +32,9 @@
  */
 
 import { after } from '../common/after.js';
-import { WM_CREATE, WM_PAINT, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_KEYDOWN, WM_GETDLGCODE,
+import {
+    WM_CREATE, WM_PAINT, WM_PRINTCLIENT,
+    WM_ERASEBKGND, WM_LBUTTONDOWN, WM_KEYDOWN, WM_GETDLGCODE,
     WM_SETFOCUS, WM_KILLFOCUS, DLGC_WANTARROWS, DLGC_WANTCHARS, pointOf }
     from '../user32/controls.js';
 import {
@@ -1755,7 +1757,8 @@ export function createListViewProcedure(host, tk, setBkMode){
             case WM_ERASEBKGND:
                 return 1;
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc, /** @type {any} */ rect)=>
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc, /** @type {any} */ rect)=>
                     paint(record, hdc, rect, thread));
             case WM_SIZE:
             case WM_STYLECHANGED:
