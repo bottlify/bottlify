@@ -10,7 +10,8 @@
  * a long name or a full directory uses the regular link lookup.
  */
 
-import { createTableMemory, openTable, RoomRefused, tableBytes } from '@bottlify/cellar';
+import { bufferReaching, createTableMemory, openTable, RoomRefused, tableBytes }
+    from '@bottlify/cellar';
 
 // One run page including the slot table, bucket handles and exact UTF-16 keys.
 const SHAPE = { rows: 128, slots: true, columns: ['length'] };
@@ -43,8 +44,10 @@ export class ObjectNames {
         this.memory = memory;
         this.slots = openTable(memory);
         const start = (memory.at ?? 0) + TABLE;
-        this.buckets = new Int32Array(memory.buffer, start, BUCKETS);
-        this.keys = new Uint16Array(memory.buffer, start + BUCKETS * 4, SHAPE.rows * UNITS);
+        const keys = start + BUCKETS * 4;
+        const buffer = bufferReaching(memory, keys + SHAPE.rows * UNITS * 2);
+        this.buckets = new Int32Array(buffer, start, BUCKETS);
+        this.keys = new Uint16Array(buffer, keys, SHAPE.rows * UNITS);
     }
 
     /** @param {number} row @param {string} name */
