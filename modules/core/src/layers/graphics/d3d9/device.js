@@ -1639,7 +1639,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                     return D3DERR_INVALIDCALL;
                 }
                 if (buffer.strips.to > 0 && (flags & D3DLOCK.READONLY) === 0
-                    && namesRestart(services.guest, buffer))
+                    && namesRestart(services.guest, buffer, offset, size))
                 {
                     services.playedFirst?.();
                 }

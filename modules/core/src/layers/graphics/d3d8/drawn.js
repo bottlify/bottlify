@@ -161,32 +161,50 @@ const noteStrip = (reads, indices, startIndex, indexCount)=>{
 
 /**
  * Whether WebGPU's restart value is among the indices of the strips drawn from a buffer since
- * this was last asked: such a strip is rewritten from guest memory where it is played, so the
- * program may write there only after that.
+ * it was last looked for, asked where a lock lets the program write any of them: a strip that
+ * names it is rewritten whole from guest memory where it is played, so the program may write
+ * there only after that.
  *
  * @param {import('../../../system/port.js').Port | undefined} guest  none where no strip is
  *     noted: a device that draws elsewhere has one
- * @param {any} buffer
+ * @param {any} buffer @param {number} offset @param {number} size  of the lock, 0 to the end
  */
-export function namesRestart(guest, buffer){
+export function namesRestart(guest, buffer, offset, size){
     const { strips } = buffer;
     const { from, to } = strips;
-    strips.from = 0;
-    strips.to = 0;
-    if (!guest)
+    if (!guest || offset >= to || (size !== 0 && offset + size <= from))
     {
         return false;
     }
-    const size = indexBytes(buffer);
-    for (let at = buffer.base + from; at + size <= buffer.base + to; at += size)
-    {
-        if (size === 2 ? guest.u16(at) === 0xffff : guest.u32(at) >>> 0 === 0xffffffff)
-        {
-            return true;
-        }
-    }
-    return false;
+    strips.from = 0;
+    strips.to = 0;
+    const bytes = indexBytes(buffer);
+    return guest.foldRuns(buffer.base + from, Math.floor((to - from) / bytes) * bytes,
+        bytes === 2 ? restartIn16 : restartIn32, false);
 }
+
+/**
+ * @param {boolean} found @param {number} at @param {Uint8Array} bytes  the piece, or what it
+ *     lies in from `from`
+ * @param {number} [from] @param {number} [length]
+ */
+const restartIn16 = (found, at, bytes, from = 0, length = bytes.length)=>{
+    for (let k = from; !found && k < from + length; k += 2)
+    {
+        found = bytes[k] === 0xff && bytes[k + 1] === 0xff;
+    }
+    return found;
+};
+
+/** The same of 32-bit indices. @type {typeof restartIn16} */
+const restartIn32 = (found, at, bytes, from = 0, length = bytes.length)=>{
+    for (let k = from; !found && k < from + length; k += 4)
+    {
+        found = bytes[k] === 0xff && bytes[k + 1] === 0xff && bytes[k + 2] === 0xff
+            && bytes[k + 3] === 0xff;
+    }
+    return found;
+};
 
 /** Index bytes read for each byte of vertices the scan would spare comparing, at most. */
 const SCAN_RATIO = 4;

@@ -847,6 +847,9 @@ test('a strip through a managed index buffer that names WebGPU\'s restart value,
         write([1, 0xffff, 2]);
         ok(device.DrawIndexedPrimitive(D3DPT.TRIANGLESTRIP, 0, 0, 3, 0, 1));
         assert.equal(fences(), 0, 'nothing waits before the lock');
+        store(lock(buffer, 6, 6), 6);
+        ok(buffer.Unlock());
+        assert.equal(fences(), 0, 'a lock of other indices waits for nothing');
         write([4, 5, 6]);
         assert.equal(fences(), lagging ? 1 : 0, 'the lock waited for the strip');
         ok(device.DrawIndexedPrimitive(D3DPT.TRIANGLESTRIP, 0, 0, 3, 0, 1));
