@@ -22,7 +22,8 @@ import { VARIABLE_KIND } from '../d3d10/effect-object.js';
 import { FX_KIND, effectBinary } from '../d3d10/effect-fixtures.js';
 import { objectsOf, privateOf, seamIn } from './d3d10-wide.fixture.js';
 import {
-    OUT, P, after, asked, because, holding, made, of, room, wrongAddresses,
+    OUT, P, after, asked, because, holding, made, of, processAt, room,
+    wrongAddresses,
 } from './wide.fixture.js';
 import {
     ID3D10BLENDSTATE1_SLOTS, ID3D10BUFFER_SLOTS, ID3D10DEVICE1_SLOTS, ID3D10QUERY_SLOTS,
@@ -314,7 +315,8 @@ const UNREAD = {
         'IDXGIOutput6.GetGammaControlCapabilities capabilities',
         ...['Get', 'Set'].map(verb=>`IDXGIOutput6.${verb}GammaControl gamma`),
         'IDXGIOutput6.SetDisplaySurface surface', 'IDXGIOutput6.GetDisplaySurfaceData surface',
-        'IDXGIOutput6.GetDisplaySurfaceData1 resource', 'IDXGIOutput6.GetFrameStatistics statistics',
+        'IDXGIOutput6.GetDisplaySurfaceData1 resource',
+        'IDXGIOutput6.GetFrameStatistics statistics',
         'IDXGIOutput6.DuplicateOutput device',
         ...of('IDXGIOutput6.DuplicateOutput1', 'device',
             'formats'), 'IDXGISwapChain4.GetFrameStatistics statistics'),
@@ -338,4 +340,34 @@ test('no Direct3D 10 or DXGI method cuts an address past 4 GiB, or takes one for
 test('a 32-bit program\'s addresses above 2 GiB, negative dwords on its stack, are its own', ()=>{
     const { wrong } = wrongAddresses(INTERFACES, UNREAD, 4, 0x90000000);
     assert.deepEqual(wrong, []);
+});
+
+test('a reflection\'s structures lie at the process\'s width, their names whole pointers', ()=>{
+    const process = processAt(8, 2 ** 32 + 0x20000000);
+    const { guest } = process.memory;
+    /** @param {number} at */
+    const text = at=>new TextDecoder('latin1').decode(guest.snapshot(at, 16)).split('\0')[0];
+    const out = process.base + 0x100;
+    /** @param {WideInterface['slots']} slots @param {number} first @param {number} pointer
+     *  @param {string} name @param {number[]} args */
+    const call = (slots, first, pointer, name, ...args)=>process.call(pointer,
+        first + slots.findIndex(([one])=>one === name), args);
+    const reflection = reflection11(process);
+    assert.equal(call(ID3D11SHADERREFLECTION_SLOTS, 3, reflection, 'GetResourceBindingDesc', 0,
+        out), 0);
+    // D3D11_SHADER_INPUT_BIND_DESC: the name, the type, the bind point, how many.
+    assert.deepEqual([text(guest.ptr(out)), ...[8, 12, 16].map(at=>guest.u32(out + at))],
+        ['tex', 2, 3, 1]);
+    assert.equal(call(ID3D11SHADERREFLECTION_SLOTS, 3, reflection, 'GetOutputParameterDesc', 0,
+        out), 0);
+    assert.deepEqual([text(guest.ptr(out)), guest.u32(out + 16)], ['SV_POSITION', 1]);
+    guest.set32(out + 156, 0xfeedface);
+    assert.equal(call(ID3D11SHADERREFLECTION_SLOTS, 3, reflection, 'GetDesc', out), 0);
+    // D3D11_SHADER_DESC: the version, the creator on a pointer's boundary, the flags.
+    assert.deepEqual([guest.u32(out), guest.u32(out + 28)], [0x10040, 1],
+        'the version and one bound resource');
+    const reflected = reflectedBuffer(process);
+    assert.equal(call(ID3D10SHADERREFLECTIONCONSTANTBUFFER_SLOTS, 0, reflected, 'GetDesc', out), 0);
+    assert.deepEqual([text(guest.ptr(out)), ...[12, 16].map(at=>guest.u32(out + at))],
+        ['c1', 4, 64], 'its name, its variables and its size');
 });

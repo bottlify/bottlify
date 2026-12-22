@@ -63,14 +63,18 @@ import {
 } from '../d3d10/structs.js';
 import { bindFlagsForUsage, levelExtent } from '../d3d10/validity.js';
 import {
-    D3DERR_INVALIDCALL, SHADER_BUFFER_DESC_FIELDS, SHADER_DESC_FIELDS, SHADER_PROFILE,
-    SHADER_TYPE_DESC_FIELDS, SHADER_VARIABLE_DESC_FIELDS, containerOf, createBlob,
-    createShaderReflection, debugInfoOf, reflectShader,
+    D3DERR_INVALIDCALL, SHADER_PROFILE, containerOf, createBlob, createShaderReflection,
+    debugInfoOf, reflectShader,
 } from '../d3d10/reflection.js';
+import {
+    BINDING_DESC, PARAMETER_DESC, PARAMETER_DESC11, SHADER_BUFFER_DESC, SHADER_DESC, SHADER_DESC11,
+    SHADER_TYPE_DESC, SHADER_TYPE_DESC11, SHADER_VARIABLE_DESC, SHADER_VARIABLE_DESC11,
+} from '../d3d10/reflection-structs.js';
 import { STATE_BLOCK_MASK_SIZE, createStateBlock, stateBlockMask } from '../d3d10/stateblock.js';
 import { createCompilerSeam } from './d3dcompiler.js';
 import { wholeAddress } from '../../../system/address.js';
 import { slotsOf } from '../../../system/signature.js';
+import { struct } from '../../../system/layout.js';
 import { labelAt } from '../internal/guest-text.js';
 
 /**
@@ -160,14 +164,8 @@ const D3D10_TEXTURE3D_DESC = Object.freeze({
     BindFlags: 0x18, CPUAccessFlags: 0x1c, MiscFlags: 0x20, SIZE: 0x24,
 });
 
-const D3D10_SUBRESOURCE_DATA = Object.freeze({
-    pSysMem: 0x00, SysMemPitch: 0x04, SysMemSlicePitch: 0x08, SIZE: 0x0c,
-});
-
-/** The same in a 64-bit process: pSysMem a quadword. */
-const D3D10_SUBRESOURCE_DATA_64 = Object.freeze({
-    pSysMem: 0x00, SysMemPitch: 0x08, SysMemSlicePitch: 0x0c, SIZE: 0x10,
-});
+const D3D10_SUBRESOURCE_DATA = struct([['pSysMem', 'ptr'], ['SysMemPitch', 'u32'],
+    ['SysMemSlicePitch', 'u32']]);
 
 const D3D10_BLEND_DESC = Object.freeze({
     AlphaToCoverageEnable: 0x00, BlendEnable: 0x04, SrcBlend: 0x24, DestBlend: 0x28,
@@ -201,16 +199,9 @@ const D3D10_VIEWPORT = Object.freeze({
     SIZE: 0x18,
 });
 
-const D3D10_INPUT_ELEMENT_DESC = Object.freeze({
-    SemanticName: 0x00, SemanticIndex: 0x04, Format: 0x08, InputSlot: 0x0c,
-    AlignedByteOffset: 0x10, InputSlotClass: 0x14, InstanceDataStepRate: 0x18, SIZE: 0x1c,
-});
-
-/** The same in a 64-bit process: SemanticName a quadword. */
-const D3D10_INPUT_ELEMENT_DESC_64 = Object.freeze({
-    SemanticName: 0x00, SemanticIndex: 0x08, Format: 0x0c, InputSlot: 0x10,
-    AlignedByteOffset: 0x14, InputSlotClass: 0x18, InstanceDataStepRate: 0x1c, SIZE: 0x20,
-});
+const D3D10_INPUT_ELEMENT_DESC = struct([['SemanticName', 'ptr'], ['SemanticIndex', 'u32'],
+    ['Format', 'u32'], ['InputSlot', 'u32'], ['AlignedByteOffset', 'u32'],
+    ['InputSlotClass', 'u32'], ['InstanceDataStepRate', 'u32']]);
 
 const D3D10_BOX = Object.freeze({
     left: 0x00, top: 0x04, front: 0x08, right: 0x0c, bottom: 0x10, back: 0x14, SIZE: 0x18,
@@ -925,8 +916,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      *
      * @param {number} address @param {number} value
      */
-    const SUBRESOURCE_DATA = long ? D3D10_SUBRESOURCE_DATA_64 : D3D10_SUBRESOURCE_DATA;
-    const INPUT_ELEMENT_DESC = long ? D3D10_INPUT_ELEMENT_DESC_64 : D3D10_INPUT_ELEMENT_DESC;
+    const SUBRESOURCE_DATA = D3D10_SUBRESOURCE_DATA.at(pointerSize);
+    const INPUT_ELEMENT_DESC = D3D10_INPUT_ELEMENT_DESC.at(pointerSize);
     const ADAPTER_DESC = long ? DXGI_ADAPTER_DESC_64 : DXGI_ADAPTER_DESC;
     const OUTPUT_DESC = long ? DXGI_OUTPUT_DESC_64 : DXGI_OUTPUT_DESC;
 
@@ -3126,7 +3117,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         return Array.from({ length: count >>> 0 }, (_, index)=>{
             const entry = at + index * size;
             const named = entry + nameAt;
-            const name = fields.readU32(named);
+            const name = guest.ptr(named);
             const bytes = fields.readU32(named + pointerSize + 4);
             return {
                 Stream: streamed ? fields.readU32(entry) : 0,
@@ -4312,9 +4303,13 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         ? 0
         : (reflectionCopies.get(reflection) ?? 0) + at);
 
+    /** @param {any} entry @param {number} SemanticName */
+    const parameterFields = (entry, SemanticName)=>({ SemanticName, SemanticIndex: entry.index,
+        Register: entry.register, ComponentType: entry.componentType,
+        Masks: entry.mask | (entry.readWriteMask << 8) });
+
     /**
-     * D3D10_SIGNATURE_PARAMETER_DESC: the name, four dwords, and the two
-     * masks as bytes.
+     * D3D10_SIGNATURE_PARAMETER_DESC.
      *
      * @param {'GetInputParameterDesc' | 'GetOutputParameterDesc'} method
      */
@@ -4327,10 +4322,9 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             if (hr === S_OK)
             {
                 const entry = held.entry;
-                [pointerInto(reflection, entry.nameAt), entry.index, entry.register,
-                    entry.systemValue, entry.componentType,
-                    entry.mask | (entry.readWriteMask << 8)]
-                    .forEach((value, position)=>fields.writeU32(out + position * 4, value));
+                fields.writeStruct(out, PARAMETER_DESC.at(pointerSize), {
+                    ...parameterFields(entry, pointerInto(reflection, entry.nameAt)),
+                    SystemValueType: entry.systemValue });
             }
             return hr;
         };
@@ -4338,12 +4332,14 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     };
 
     /**
-     * A description whose `Name` and `DefaultValue` are offsets into the
+     * A description whose names and default value are offsets into the
      * container, written as pointers into its owner's copy of it.
      *
-     * @param {readonly string[]} names  The structure's fields in order.
+     * @param {import('../../../system/layout.js').Layout} layout
+     * @param {(object: any) => Record<string, number>} [more]  Fields the object's own
+     *     description has not.
      */
-    const describedAs = names=>{
+    const describedAs = (layout, more = ()=>({}))=>{
         /** @param {any} object @param {number[]} args */
         const write = (object, [out])=>{
             /** @type {{ desc?: Record<string, number> }} */
@@ -4351,11 +4347,18 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             const hr = object.GetDesc(out === 0 ? null : held);
             if (hr === S_OK && held.desc)
             {
-                const desc = held.desc;
-                names.forEach((field, index)=>fields.writeU32(out + index * 4,
-                    field === 'Name' || field === 'DefaultValue'
-                        ? pointerInto(object.owner, desc[field])
-                        : desc[field]));
+                const { desc } = held;
+                /** @type {Record<string, number>} */
+                const pointers = {};
+                for (const field of ['Name', 'DefaultValue', 'Creator'])
+                {
+                    if (field in desc)
+                    {
+                        pointers[field] = pointerInto(object.owner ?? object, desc[field]);
+                    }
+                }
+                fields.writeStruct(out, layout.at(pointerSize),
+                    { ...desc, ...pointers, ...more(object) });
             }
             return hr;
         };
@@ -4389,7 +4392,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /** @type {import('./com.js').InterfaceDescriptor[]} */
     const reflectedTypeInterfaces = [bare(describe(IID.ID3D10ShaderReflectionType,
         ID3D10SHADERREFLECTIONTYPE_SLOTS, {
-            GetDesc: describedAs(SHADER_TYPE_DESC_FIELDS),
+            GetDesc: describedAs(SHADER_TYPE_DESC),
             /** @param {any} type @param {number[]} args */
             GetMemberTypeByIndex: (type, [index])=>
                 publishType(type.GetMemberTypeByIndex(index >>> 0)),
@@ -4412,7 +4415,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /** @type {import('./com.js').InterfaceDescriptor[]} */
     const reflectedVariableInterfaces = [bare(describe(IID.ID3D10ShaderReflectionVariable,
         ID3D10SHADERREFLECTIONVARIABLE_SLOTS, {
-            GetDesc: describedAs(SHADER_VARIABLE_DESC_FIELDS),
+            GetDesc: describedAs(SHADER_VARIABLE_DESC),
             /** @param {any} variable */
             GetType: variable=>publishType(variable.GetType()),
         }))];
@@ -4420,7 +4423,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /** @type {import('./com.js').InterfaceDescriptor[]} */
     const reflectedBufferInterfaces = [bare(describe(IID.ID3D10ShaderReflectionConstantBuffer,
         ID3D10SHADERREFLECTIONCONSTANTBUFFER_SLOTS, {
-            GetDesc: describedAs(SHADER_BUFFER_DESC_FIELDS),
+            GetDesc: describedAs(SHADER_BUFFER_DESC),
             /** @param {any} buffer @param {number[]} args */
             GetVariableByIndex: (buffer, [index])=>
                 publishVariable(buffer.GetVariableByIndex(index >>> 0)),
@@ -4429,21 +4432,17 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 publishVariable(buffer.GetVariableByName(nameArgument(name))),
         }))];
 
+    /** @param {any} reflection @param {any} entry @param {number} uFlags @param {number} out */
+    const writeBinding = (reflection, entry, uFlags, out)=>
+        fields.writeStruct(out, BINDING_DESC.at(pointerSize), {
+            Name: pointerInto(reflection, entry.nameAt), Type: entry.type,
+            BindPoint: entry.bindPoint, BindCount: entry.bindCount, uFlags,
+            ReturnType: entry.returnType, Dimension: entry.dimension,
+            NumSamples: entry.sampleCount });
+
     const reflectionInterfaces = [describe(IID.ID3D10ShaderReflection,
         ID3D10SHADERREFLECTION_SLOTS, {
-            /** @param {any} reflection @param {number[]} args */
-            GetDesc: (reflection, [out])=>{
-                /** @type {{ desc?: Record<string, number> }} */
-                const held = {};
-                const hr = reflection.GetDesc(out === 0 ? null : held);
-                if (hr === S_OK && held.desc)
-                {
-                    const desc = held.desc;
-                    SHADER_DESC_FIELDS.forEach((field, index)=>fields.writeU32(out + index * 4,
-                        field === 'Creator' ? pointerInto(reflection, desc.Creator) : desc[field]));
-                }
-                return hr;
-            },
+            GetDesc: describedAs(SHADER_DESC),
             /** @param {any} reflection @param {number[]} args */
             GetConstantBufferByIndex: (reflection, [index])=>
                 publishBuffer(reflection.GetConstantBufferByIndex(index >>> 0)),
@@ -4466,10 +4465,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     const entry = held.entry;
                     // The flags (a texture's component count) are Direct3D 11's
                     // reflector's: Direct3D 10's answers none (test_reflection_bound_resources).
-                    [pointerInto(reflection, entry.nameAt), entry.type, entry.bindPoint,
-                        entry.bindCount, 0, entry.returnType, entry.dimension,
-                        entry.sampleCount]
-                        .forEach((value, position)=>fields.writeU32(out + position * 4, value));
+                    writeBinding(reflection, entry, 0, out);
                 }
                 return hr;
             },
@@ -4531,6 +4527,11 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         return constantString(shape);
     };
 
+    /** What a D3D11_SHADER_DESC says of the stages Direct3D 11 added. */
+    const STAGES_NONE = { PatchConstantParameters: 0, cGSInstanceCount: 0, cControlPoints: 0,
+        HSOutputPrimitive: 0, HSPartitioning: 0, TessellatorDomain: 0, cBarrierInstructions: 0,
+        cInterlockedInstructions: 0, cTextureStoreInstructions: 0 };
+
     /**
      * The interfaces of one version of ID3D11ShaderReflection: 43's signature description is
      * seven dwords, 46 and 47 add MinPrecision.
@@ -4551,15 +4552,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         /** @type {import('./com.js').InterfaceDescriptor[]} */
         const typeInterfaces = [bare(describe(IID.ID3D11ShaderReflectionType,
             ID3D11SHADERREFLECTIONTYPE_SLOTS, {
-                /** @param {any} type @param {number[]} args */
-                GetDesc: (type, [out])=>{
-                    const hr = describedAs(SHADER_TYPE_DESC_FIELDS)(type, [out]);
-                    if (hr === S_OK)
-                    {
-                        fields.writeU32(out + 28, typeNameOf(type));
-                    }
-                    return hr;
-                },
+                GetDesc: describedAs(SHADER_TYPE_DESC11, type=>({ Name: typeNameOf(type) })),
                 /** @param {any} type @param {number[]} args */
                 GetMemberTypeByIndex: (type, [index])=>
                     publishType11(type.GetMemberTypeByIndex(index >>> 0)),
@@ -4588,19 +4581,13 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         /** @type {import('./com.js').InterfaceDescriptor[]} */
         const variableInterfaces = [bare(describe(IID.ID3D11ShaderReflectionVariable,
             ID3D11SHADERREFLECTIONVARIABLE_SLOTS, {
-                /** @param {any} variable @param {number[]} args */
-                GetDesc: (variable, [out])=>{
-                    const hr = describedAs(SHADER_VARIABLE_DESC_FIELDS)(variable, [out]);
-                    if (hr === S_OK)
-                    {
-                        // Where a model 5 entry says it binds textures and samplers; a model
-                        // 4 one binds none.
-                        (variable.entry?.bindings ?? [0xffffffff, 0, 0xffffffff, 0])
-                            .forEach((/** @type {number} */ word, /** @type {number} */ i)=>
-                                fields.writeU32(out + 20 + i * 4, word));
-                    }
-                    return hr;
-                },
+                GetDesc: describedAs(SHADER_VARIABLE_DESC11, variable=>{
+                    // Where a model 5 entry says it binds textures and samplers; a model 4
+                    // one binds none.
+                    const [StartTexture, TextureSize, StartSampler, SamplerSize]
+                        = variable.entry?.bindings ?? [0xffffffff, 0, 0xffffffff, 0];
+                    return { StartTexture, TextureSize, StartSampler, SamplerSize };
+                }),
                 /** @param {any} variable */
                 GetType: variable=>publishType11(variable.GetType()),
                 /** @param {any} variable */
@@ -4611,7 +4598,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         /** @type {import('./com.js').InterfaceDescriptor[]} */
         const bufferInterfaces11 = [bare(describe(IID.ID3D11ShaderReflectionConstantBuffer,
             ID3D11SHADERREFLECTIONCONSTANTBUFFER_SLOTS, {
-                GetDesc: describedAs(SHADER_BUFFER_DESC_FIELDS),
+                GetDesc: describedAs(SHADER_BUFFER_DESC),
                 /** @param {any} buffer @param {number[]} args */
                 GetVariableByIndex: (buffer, [index])=>
                     publishVariable11(buffer.GetVariableByIndex(index >>> 0)),
@@ -4629,11 +4616,11 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 if (hr === S_OK)
                 {
                     const entry = held.entry;
-                    [pointerInto(reflection, entry.nameAt), entry.index, entry.register,
-                        systemValueOf(reflection, entry, method === 'GetOutputParameterDesc'),
-                        entry.componentType, entry.mask | (entry.readWriteMask << 8), 0,
-                        ...(precision ? [0] : [])]
-                        .forEach((value, position)=>fields.writeU32(out + position * 4, value));
+                    fields.writeStruct(out, PARAMETER_DESC11.at(pointerSize), {
+                        ...parameterFields(entry, pointerInto(reflection, entry.nameAt)),
+                        SystemValueType: systemValueOf(reflection, entry,
+                            method === 'GetOutputParameterDesc'),
+                        Stream: 0, ...precision ? { MinPrecision: 0 } : {} });
                 }
                 return hr;
             };
@@ -4641,34 +4628,10 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         };
         /** @param {any} reflection @param {number} index */
         const stat = (reflection, index)=>reflection.reflection.statistics?.[index] ?? 0;
-        /** @param {any} reflection @param {any} entry @param {number} out */
-        const writeBinding = (reflection, entry, out)=>{
-            [pointerInto(reflection, entry.nameAt), entry.type, entry.bindPoint,
-                entry.bindCount, entry.flags, entry.returnType, entry.dimension,
-                entry.sampleCount]
-                .forEach((value, position)=>fields.writeU32(out + position * 4, value));
-        };
         return [describe(id, ID3D11SHADERREFLECTION_SLOTS, {
-            /** @param {any} reflection @param {number[]} args */
-            GetDesc: (reflection, [out])=>{
-                /** @type {{ desc?: Record<string, number> }} */
-                const held = {};
-                const hr = reflection.GetDesc(out === 0 ? null : held);
-                if (hr === S_OK && held.desc)
-                {
-                    const desc = held.desc;
-                    SHADER_DESC_FIELDS.forEach((field, index)=>fields.writeU32(out + index * 4,
-                        field === 'Creator' ? pointerInto(reflection, desc.Creator)
-                            : desc[field]));
-                    // InputPrimitive, then the hull, domain and compute fields: none here.
-                    fields.writeU32(out + SHADER_DESC_FIELDS.length * 4, stat(reflection, 23));
-                    for (let i = SHADER_DESC_FIELDS.length + 1; i < 38; i++)
-                    {
-                        fields.writeU32(out + i * 4, 0);
-                    }
-                }
-                return hr;
-            },
+            // The hull, domain and compute fields are none's here.
+            GetDesc: describedAs(SHADER_DESC11, reflection=>({ ...STAGES_NONE,
+                InputPrimitive: stat(reflection, 23) })),
             /** @param {any} reflection @param {number[]} args */
             GetConstantBufferByIndex: (reflection, [index])=>
                 publishBuffer11(reflection.GetConstantBufferByIndex(index >>> 0)),
@@ -4683,7 +4646,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     out === 0 ? null : held);
                 if (hr === S_OK)
                 {
-                    writeBinding(reflection, held.entry, out);
+                    writeBinding(reflection, held.entry, held.entry.flags, out);
                 }
                 return hr;
             },
@@ -4701,7 +4664,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     out === 0 ? null : held);
                 if (hr === S_OK)
                 {
-                    writeBinding(reflection, held.entry, out);
+                    writeBinding(reflection, held.entry, held.entry.flags, out);
                 }
                 return hr;
             },
@@ -4792,9 +4755,9 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     const compiler = createCompilerSeam({ fields, memory, allocate, free, report, blobInto,
         readCString: guestName, callGuest, currentThread, reflect: reflectInto });
 
-    /** @param {string[]} chunks */
-    const signatureEntry = chunks=>({
-        argBytes: 12,
+    /** @param {string} name @param {string[]} chunks */
+    const signatureEntry = (name, chunks)=>({
+        sig: `HRESULT ${name}(const void*, SIZE_T, ID3D10Blob**)`,
         /**
          * A missing argument is D3DERR_INVALIDCALL and a container without
          * the chunk E_FAIL, and either leaves the program's pointer as it was.
@@ -4812,23 +4775,23 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     });
 
     /** @param {string} profile */
-    const profileEntry = profile=>({ argBytes: 4, handler: ()=>constantString(profile) });
+    const profileEntry = profile=>({ handler: ()=>constantString(profile) });
 
     /**
      * An entry point this build answers with a refusal: the out pointer, when
      * the program gave one, cleared, and the reason reported.
      *
-     * @param {number} argBytes
+     * @param {string} sig
      * @param {number} outIndex  Which argument is the out pointer.
      * @param {string} reason
      */
-    const refusal = (argBytes, outIndex, reason)=>({
-        argBytes,
+    const refusal = (sig, outIndex, reason)=>({
+        sig,
         /** @param {number[]} args */
         handler: args=>{
-            if ((args[outIndex] >>> 0) !== 0)
+            if (args[outIndex] !== 0)
             {
-                fields.writeU32(args[outIndex], 0);
+                guest.setPtr(args[outIndex], 0);
             }
             report(reason);
             return E_NOTIMPL;
@@ -4895,10 +4858,10 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * A mask function that changes one mask in place.
      *
      * @param {(mask: Uint8Array | null, ...rest: number[]) => number} operation
-     * @param {number} argBytes
+     * @param {string} sig
      */
-    const maskEntry = (operation, argBytes)=>({
-        argBytes,
+    const maskEntry = (operation, sig)=>({
+        sig,
         /** @param {number[]} args */
         handler: ([address, ...rest])=>{
             const mask = readMask(address);
@@ -4914,11 +4877,13 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /**
      * A mask function of two masks into a third.
      *
+     * @param {string} name
      * @param {(a: Uint8Array | null, b: Uint8Array | null, out: Uint8Array | null) => number}
      *     operation
      */
-    const combineEntry = operation=>({
-        argBytes: 12,
+    const combineEntry = (name, operation)=>({
+        sig: `HRESULT ${name}(D3D10_STATE_BLOCK_MASK*, D3D10_STATE_BLOCK_MASK*, `
+            + 'D3D10_STATE_BLOCK_MASK*)',
         /** @param {number[]} args */
         handler: ([a, b, out])=>{
             const result = out === 0 ? null : new Uint8Array(STATE_BLOCK_MASK_SIZE);
@@ -5079,9 +5044,10 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     : blobInto(out, new Uint8Array(size >>> 0), E_OUTOFMEMORY);
             },
         },
-        D3D10GetInputSignatureBlob: signatureEntry(['ISGN']),
-        D3D10GetOutputSignatureBlob: signatureEntry(['OSGN']),
-        D3D10GetInputAndOutputSignatureBlob: signatureEntry(['ISGN', 'OSGN']),
+        D3D10GetInputSignatureBlob: signatureEntry('D3D10GetInputSignatureBlob', ['ISGN']),
+        D3D10GetOutputSignatureBlob: signatureEntry('D3D10GetOutputSignatureBlob', ['OSGN']),
+        D3D10GetInputAndOutputSignatureBlob: signatureEntry('D3D10GetInputAndOutputSignatureBlob',
+            ['ISGN', 'OSGN']),
         D3D10GetShaderDebugInfo: {
             sig: 'HRESULT D3D10GetShaderDebugInfo(const void*, SIZE_T, ID3D10Blob**)',
             /** @param {number[]} args */
@@ -5156,10 +5122,13 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 + 'ID3D10EffectPool**)',
             handler: effects.poolFromMemory,
         },
-        D3D10DisassembleEffect: refusal(12, 2, 'D3D10DisassembleEffect: no disassembler is'
-            + ' kept here'),
-        D3D10PreprocessShader: refusal(28, 5, 'D3D10PreprocessShader: this runtime has no'
-            + ' HLSL preprocessor'),
+        D3D10DisassembleEffect: refusal(
+            'HRESULT D3D10DisassembleEffect(ID3D10Effect*, BOOL, ID3D10Blob**)', 2,
+            'D3D10DisassembleEffect: no disassembler is kept here'),
+        D3D10PreprocessShader: refusal(
+            'HRESULT D3D10PreprocessShader(LPCSTR, SIZE_T, LPCSTR, const D3D10_SHADER_MACRO*, '
+                + 'ID3D10Include*, ID3D10Blob**, ID3D10Blob**)', 5,
+            'D3D10PreprocessShader: this runtime has no HLSL preprocessor'),
         D3D10CreateStateBlock: {
             sig: 'HRESULT D3D10CreateStateBlock(ID3D10Device*, D3D10_STATE_BLOCK_MASK*, '
                 + 'ID3D10StateBlock**)',
@@ -5179,10 +5148,16 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     IID.ID3D10StateBlock, out);
             },
         },
-        D3D10StateBlockMaskEnableAll: maskEntry(stateBlockMask.EnableAll, 4),
-        D3D10StateBlockMaskDisableAll: maskEntry(stateBlockMask.DisableAll, 4),
-        D3D10StateBlockMaskEnableCapture: maskEntry(stateBlockMask.EnableCapture, 16),
-        D3D10StateBlockMaskDisableCapture: maskEntry(stateBlockMask.DisableCapture, 16),
+        D3D10StateBlockMaskEnableAll: maskEntry(stateBlockMask.EnableAll,
+            'HRESULT D3D10StateBlockMaskEnableAll(D3D10_STATE_BLOCK_MASK*)'),
+        D3D10StateBlockMaskDisableAll: maskEntry(stateBlockMask.DisableAll,
+            'HRESULT D3D10StateBlockMaskDisableAll(D3D10_STATE_BLOCK_MASK*)'),
+        D3D10StateBlockMaskEnableCapture: maskEntry(stateBlockMask.EnableCapture,
+            'HRESULT D3D10StateBlockMaskEnableCapture(D3D10_STATE_BLOCK_MASK*, '
+                + 'D3D10_DEVICE_STATE_TYPES, UINT, UINT)'),
+        D3D10StateBlockMaskDisableCapture: maskEntry(stateBlockMask.DisableCapture,
+            'HRESULT D3D10StateBlockMaskDisableCapture(D3D10_STATE_BLOCK_MASK*, '
+                + 'D3D10_DEVICE_STATE_TYPES, UINT, UINT)'),
         D3D10StateBlockMaskGetSetting: {
             sig: 'BOOL D3D10StateBlockMaskGetSetting(D3D10_STATE_BLOCK_MASK*, '
                 + 'D3D10_DEVICE_STATE_TYPES, UINT)',
@@ -5190,9 +5165,12 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             handler: ([maskAt, type, entry])=>stateBlockMask.GetSetting(readMask(maskAt),
                 type >>> 0, entry >>> 0),
         },
-        D3D10StateBlockMaskDifference: combineEntry(stateBlockMask.Difference),
-        D3D10StateBlockMaskIntersect: combineEntry(stateBlockMask.Intersect),
-        D3D10StateBlockMaskUnion: combineEntry(stateBlockMask.Union),
+        D3D10StateBlockMaskDifference: combineEntry('D3D10StateBlockMaskDifference',
+            stateBlockMask.Difference),
+        D3D10StateBlockMaskIntersect: combineEntry('D3D10StateBlockMaskIntersect',
+            stateBlockMask.Intersect),
+        D3D10StateBlockMaskUnion: combineEntry('D3D10StateBlockMaskUnion',
+            stateBlockMask.Union),
         D3D10GetVertexShaderProfile: {
             sig: 'const char* D3D10GetVertexShaderProfile(ID3D10Device*)',
             ...profileEntry(SHADER_PROFILE.VERTEX),
@@ -5207,8 +5185,9 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         },
         D3D10CompileShader: compiler.D3D10CompileShader,
         D3D10CompileEffectFromMemory: compiler.D3D10CompileEffectFromMemory,
-        D3D10DisassembleShader: refusal(20, 4, 'D3D10DisassembleShader: no disassembler is'
-            + ' kept here'),
+        D3D10DisassembleShader: refusal(
+            'HRESULT D3D10DisassembleShader(const void*, SIZE_T, BOOL, LPCSTR, ID3D10Blob**)', 4,
+            'D3D10DisassembleShader: no disassembler is kept here'),
     };
 
     return {

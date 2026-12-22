@@ -28,6 +28,7 @@ import { stateIndexNotTaken } from '../d3d10/effect-states.js';
 import {
     EffectRefused, INVALID, PASS_STATE, VARIABLE_KIND, createEffect,
 } from '../d3d10/effect-object.js';
+import { EFFECT_SHADER_DESC, PARAMETER_DESC } from '../d3d10/reflection-structs.js';
 import { STATE_BLOCK_MASK_SIZE } from '../d3d10/stateblock.js';
 import { describe as describeSlots } from './vtables.js';
 import { wholeAddress } from '../../../system/address.js';
@@ -265,6 +266,7 @@ const AS = Object.freeze({
 export function createEffectSeam(context){
     const { publisher, fields, memory, allocate, free, report, constantString, readCString,
         handBack, writeObjects, readDwords, children, writeStateDesc } = context;
+    const { pointerSize } = memory.guest;
 
     /**
      * @param {string} id
@@ -314,7 +316,7 @@ export function createEffectSeam(context){
      *
      * @param {any} object
      * @param {number} out
-     * @param {[string, 'u32' | 'pointer' | 'f32' | 'f32x4'][]} layout
+     * @param {[string, 'u32' | 'pointer' | 'size' | 'f32' | 'f32x4'][]} layout
      */
     const writeDesc = (object, out, layout)=>{
         /** @type {{ desc?: Record<string, any> }} */
@@ -328,9 +330,13 @@ export function createEffectSeam(context){
         let at = out;
         for (const [field, kind] of layout)
         {
-            if (kind === 'pointer')
+            // A pointer and a SIZE_T lie at the process's width, on it.
+            if (kind === 'pointer' || kind === 'size')
             {
-                fields.writeU32(at, pointerOf(object.owner, desc[field]));
+                at = out + Math.ceil((at - out) / pointerSize) * pointerSize;
+                memory.guest.setPtr(at, kind === 'size' ? desc[field] ?? 0
+                    : pointerOf(object.owner, desc[field]));
+                at += pointerSize - 4;
             }
             else if (kind === 'f32x4')
             {
@@ -639,8 +645,9 @@ export function createEffectSeam(context){
             }),
             [`Set${name}Array`]: valid((variable, [at, offset, count])=>(at === 0
                 ? E_INVALIDARG
-                : variable.SetViews(readDwords(at, bounded(variable, count)).map(objectOf),
-                    offset >>> 0))),
+                : variable.SetViews(Array.from({ length: bounded(variable, count) },
+                    (_, index)=>objectOf(memory.guest.ptr(at + index * pointerSize))),
+                offset >>> 0))),
             [`Get${name}Array`]: valid((variable, [at, offset, count])=>{
                 if (at === 0)
                 {
@@ -668,7 +675,7 @@ export function createEffectSeam(context){
         report(`${verb}TextureBuffer: an effect's texture buffer has no view here`);
         if (verb === 'Get' && out !== 0)
         {
-            fields.writeU32(out, 0);
+            memory.guest.setPtr(out, 0);
         }
         return E_NOTIMPL;
     });
@@ -704,10 +711,11 @@ export function createEffectSeam(context){
         const entry = held.entry;
         if (hr === S_OK && entry)
         {
-            [pointerOf(variable.owner, { at: entry.nameAt }), entry.index, entry.register,
-                entry.systemValue, entry.componentType,
-                entry.mask | (entry.readWriteMask << 8)]
-                .forEach((value, position)=>fields.writeU32(out + position * 4, value >>> 0));
+            fields.writeStruct(out, PARAMETER_DESC.at(pointerSize), {
+                SemanticName: pointerOf(variable.owner, { at: entry.nameAt }),
+                SemanticIndex: entry.index, Register: entry.register,
+                SystemValueType: entry.systemValue, ComponentType: entry.componentType,
+                Masks: entry.mask | (entry.readWriteMask << 8) });
         }
         return hr;
     });
@@ -764,7 +772,8 @@ export function createEffectSeam(context){
                 {
                     return E_INVALIDARG;
                 }
-                fields.writeU32(out, pointerOf(variable.owner, variable.GetStrings(0, 1)[0]));
+                memory.guest.setPtr(out,
+                    pointerOf(variable.owner, variable.GetStrings(0, 1)[0]));
                 return S_OK;
             }),
             GetStringArray: valid((variable, [at, offset, count])=>{
@@ -774,7 +783,7 @@ export function createEffectSeam(context){
                 }
                 variable.GetStrings(offset >>> 0, bounded(variable, count)).forEach((
                     /** @type {any} */ text,
-                    /** @type {number} */ index)=>fields.writeU32(at + index * 4,
+                    /** @type {number} */ index)=>memory.guest.setPtr(at + index * pointerSize,
                     pointerOf(variable.owner, text)));
                 return S_OK;
             }),
@@ -810,12 +819,14 @@ export function createEffectSeam(context){
                 const desc = held.desc;
                 if (hr === S_OK && desc)
                 {
-                    [pointerOf(variable.owner, desc.InputSignature), bool(desc.IsInline),
-                        pointerOf(variable.owner, desc.Bytecode), desc.BytecodeLength,
-                        pointerOf(variable.owner, desc.SODecl), desc.NumInputSignatureEntries,
-                        desc.NumOutputSignatureEntries]
-                        .forEach((value, position)=>fields.writeU32(out + position * 4,
-                            value >>> 0));
+                    fields.writeStruct(out, EFFECT_SHADER_DESC.at(pointerSize), {
+                        InputSignature: pointerOf(variable.owner, desc.InputSignature),
+                        IsInline: bool(desc.IsInline),
+                        Bytecode: pointerOf(variable.owner, desc.Bytecode),
+                        BytecodeLength: desc.BytecodeLength,
+                        SODecl: pointerOf(variable.owner, desc.SODecl),
+                        NumInputSignatureEntries: desc.NumInputSignatureEntries,
+                        NumOutputSignatureEntries: desc.NumOutputSignatureEntries });
                 }
                 return hr;
             }),
@@ -862,7 +873,7 @@ export function createEffectSeam(context){
             if (hr === S_OK && held.desc)
             {
                 memory.guest.setPtr(out, publishVariable(held.desc.variable));
-                fields.writeU32(out + 4, held.desc.index >>> 0);
+                fields.writeU32(out + pointerSize, held.desc.index >>> 0);
             }
             return hr;
         };
@@ -875,7 +886,7 @@ export function createEffectSeam(context){
         /** @param {any} pass @param {number[]} args */
         GetDesc: (pass, [out])=>writeDesc(pass, out, [['Name', 'pointer'],
             ['Annotations', 'u32'], ['IAInputSignature', 'pointer'],
-            ['IAInputSignatureSize', 'u32'], ['StencilRef', 'u32'], ['SampleMask', 'u32'],
+            ['IAInputSignatureSize', 'size'], ['StencilRef', 'u32'], ['SampleMask', 'u32'],
             ['BlendFactor', 'f32x4']]),
         GetVertexShaderDesc: shaderDesc(PASS_STATE.VERTEX_SHADER),
         GetGeometryShaderDesc: shaderDesc(PASS_STATE.GEOMETRY_SHADER),
