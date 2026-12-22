@@ -22,6 +22,9 @@ import { publishEnumerator } from './enumerator.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { statstgLayout } from '../common/statstg.js';
 import { utf16, utf16z } from '../common/utf16.js';
+import { struct, union } from '../../../system/layout.js';
+import { VARIANT } from '../common/variant.js';
+import { CLIPDATA } from './propvariant.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057 | 0;
@@ -637,13 +640,12 @@ const STGTY_STREAM = 2;
 const STREAM_SEEK_SET = 0;
 const STREAM_SEEK_END = 2;
 
-/** PROPSPEC: ulKind, then a name's pointer or an identifier. */
-const PROPSPEC_BYTES = 8;
+/** PROPSPEC (propidlbase.h): what it names by, then an identifier or a name's pointer. */
+const PROPSPEC = struct([['ulKind', 'u32'], [null, union([['propid', 'u32'], ['lpwstr', 'ptr']])]]);
 const PRSPEC_LPWSTR = 0;
 const PRSPEC_PROPID = 1;
-const PROPVARIANT_BYTES = 16;
-/** STATPROPSTG: lpwstrName, propid, vt (a WORD, padded). */
-const STATPROPSTG_BYTES = 12;
+/** STATPROPSTG (propidlbase.h). */
+const STATPROPSTG = struct([['lpwstrName', 'ptr'], ['propid', 'u32'], ['vt', 'u16']]);
 /** STATPROPSETSTG: fmtid, clsid, grfFlags, mtime, ctime, atime, dwOSVersion. */
 const STATPROPSETSTG_BYTES = 64;
 const TIMES_BYTES = 3 * 8;
@@ -695,6 +697,10 @@ export function createPropertySetFunctions(env){
     const POINTER = env.pointerSize === 8 ? 8 : 4;
     const quad = pointerWidth(POINTER).quadword;
     const { guest } = env;
+    const PS = PROPSPEC.at(guest.pointerSize);
+    const PV = VARIANT.at(guest.pointerSize);
+    const CD = CLIPDATA.at(guest.pointerSize);
+    const SP = STATPROPSTG.at(guest.pointerSize);
     /** @param {Uint8Array} bytes @returns {number} task memory holding them, or 0 */
     const taskCopy = bytes=>{
         const block = env.heap.allocate(Math.max(bytes.length, 1));
@@ -785,9 +791,9 @@ export function createPropertySetFunctions(env){
     const resolve = (section, spec)=>{
         if (guest.u32(spec) === PRSPEC_PROPID)
         {
-            return guest.u32(spec + 4);
+            return guest.u32(spec + PS.propid);
         }
-        const name = guest.wstr(guest.u32(spec + 4), MAX_TEXT * 2);
+        const name = guest.wstr(guest.ptr(spec + PS.lpwstr), MAX_TEXT * 2);
         const folded = section.caseSensitive ? name : name.toLowerCase();
         for (const [id, known] of section.names)
         {
@@ -807,10 +813,8 @@ export function createPropertySetFunctions(env){
      * @returns {PropertyValue | null}
      */
     const readVariant = at=>{
-        const bytes = guest.snapshot(at, PROPVARIANT_BYTES);
-        const view = new DataView(bytes.buffer);
-        const vt = view.getUint16(0, true);
-        const pointer = view.getUint32(8, true);
+        const vt = guest.u16(at);
+        const pointer = guest.ptr(at + PV.pvRecord);
         const fixed = FIXED_SIZE.get(vt);
         if (vt === VT.CLSID)
         {
@@ -819,8 +823,8 @@ export function createPropertySetFunctions(env){
         }
         if (fixed !== undefined)
         {
-            return decodeValue(new DataView(join([le32(vt), bytes.subarray(8, 16)]).buffer), 0,
-                CP_UNICODE);
+            const typed = join([le32(vt), guest.snapshot(at + PV.value, 8)]);
+            return decodeValue(new DataView(typed.buffer), 0, CP_UNICODE);
         }
         switch (vt)
         {
@@ -843,16 +847,16 @@ export function createPropertySetFunctions(env){
             }
             case VT.BLOB:
                 // A copy: the blob becomes the property set's own, kept past the call.
-                return { vt, value: guest.snapshot(view.getUint32(12, true),
-                    view.getUint32(8, true)) };
+                return { vt, value: guest.snapshot(guest.ptr(at + PV.pElems),
+                    guest.u32(at + PV.cElems)) };
             case VT.CF: {
                 if (pointer === 0)
                 {
                     return null;
                 }
-                const size = guest.u32(pointer);
-                return { vt, value: { format: guest.u32(pointer + 4) | 0,
-                    data: size > 4 ? guest.snapshot(guest.u32(pointer + 8), size - 4)
+                const size = guest.u32(pointer + CD.cbSize);
+                return { vt, value: { format: guest.i32(pointer + CD.ulClipFmt),
+                    data: size > 4 ? guest.snapshot(guest.ptr(pointer + CD.pClipData), size - 4)
                         : new Uint8Array(0) } };
             }
             default:
@@ -867,13 +871,12 @@ export function createPropertySetFunctions(env){
      * @param {number} at @param {PropertyValue} property
      */
     const writeVariant = (at, property)=>{
-        const record = new Uint8Array(PROPVARIANT_BYTES);
-        const view = new DataView(record.buffer);
         const { vt, value } = property;
-        view.setUint16(0, vt, true);
+        guest.fill(at, 0, PV.SIZE);
+        guest.set16(at, vt);
         /** @param {number} pointer */
         const point = pointer=>{
-            view.setUint32(8, pointer, true);
+            guest.setPtr(at + PV.pvRecord, pointer);
             return pointer !== 0;
         };
         let made = true;
@@ -883,7 +886,7 @@ export function createPropertySetFunctions(env){
         }
         else if (FIXED_SIZE.has(vt))
         {
-            record.set(encodeValue(property, CP_UNICODE).subarray(4, 12), 8);
+            guest.setBytes(at + PV.value, encodeValue(property, CP_UNICODE).subarray(4, 12));
         }
         else if (vt === VT.LPSTR)
         {
@@ -899,19 +902,23 @@ export function createPropertySetFunctions(env){
         }
         else if (vt === VT.BLOB)
         {
-            view.setUint32(8, value.length, true);
             const block = taskCopy(value);
-            view.setUint32(12, block, true);
+            guest.set32(at + PV.cElems, value.length);
+            guest.setPtr(at + PV.pElems, block);
             made = block !== 0;
         }
         else if (vt === VT.CF)
         {
             const data = value.data.length > 0 ? taskCopy(value.data) : 0;
-            const clip = taskCopy(join([le32(value.data.length + 4), le32(value.format),
-                le32(data)]));
+            const clip = taskCopy(new Uint8Array(CD.SIZE));
+            if (clip !== 0)
+            {
+                guest.set32(clip + CD.cbSize, value.data.length + 4);
+                guest.set32(clip + CD.ulClipFmt, value.format);
+                guest.setPtr(clip + CD.pClipData, data);
+            }
             made = point(clip) && (value.data.length === 0 || data !== 0);
         }
-        guest.setBytes(at, record);
         return made;
     };
 
@@ -958,8 +965,8 @@ export function createPropertySetFunctions(env){
             let found = false;
             for (let index = 0; index < (count >>> 0); index++)
             {
-                const at = variants + index * PROPVARIANT_BYTES;
-                const id = resolve(section, specs + index * PROPSPEC_BYTES);
+                const at = variants + index * PV.SIZE;
+                const id = resolve(section, specs + index * PS.SIZE);
                 const property = id === null ? undefined
                     : id === PID_CODEPAGE ? { vt: VT.I2, value: section.codepage }
                         : id === PID_LOCALE && section.locale !== null
@@ -967,7 +974,7 @@ export function createPropertySetFunctions(env){
                             : section.properties.get(id);
                 if (!property)
                 {
-                    guest.fill(at, 0, PROPVARIANT_BYTES);
+                    guest.fill(at, 0, PV.SIZE);
                     continue;
                 }
                 if (!writeVariant(at, property))
@@ -997,8 +1004,8 @@ export function createPropertySetFunctions(env){
             const { section } = state;
             for (let index = 0; index < (count >>> 0); index++)
             {
-                const spec = specs + index * PROPSPEC_BYTES;
-                const property = readVariant(variants + index * PROPVARIANT_BYTES);
+                const spec = specs + index * PS.SIZE;
+                const property = readVariant(variants + index * PV.SIZE);
                 if (!property)
                 {
                     env.divergence?.('IPropertyStorage::WriteMultiple',
@@ -1019,7 +1026,7 @@ export function createPropertySetFunctions(env){
                     {
                         id++;
                     }
-                    section.names.set(id, guest.wstr(guest.u32(spec + 4), MAX_TEXT * 2));
+                    section.names.set(id, guest.wstr(guest.ptr(spec + PS.lpwstr), MAX_TEXT * 2));
                 }
                 const hr = put(section, /** @type {number} */ (id), property);
                 if (hr < 0)
@@ -1047,7 +1054,7 @@ export function createPropertySetFunctions(env){
                 }
                 for (let index = 0; index < (count >>> 0); index++)
                 {
-                    const spec = specs + index * PROPSPEC_BYTES;
+                    const spec = specs + index * PS.SIZE;
                     const id = resolve(state.section, spec);
                     if (id === PID_DICTIONARY || id === PID_CODEPAGE)
                     {
@@ -1083,7 +1090,7 @@ export function createPropertySetFunctions(env){
             {
                 const name = section.names.get(guest.u32(ids + index * 4));
                 const block = name === undefined ? 0 : taskCopy(utf16z(name));
-                guest.set32(names + index * 4, block);
+                guest.setPtr(names + index * guest.pointerSize, block);
                 found ||= block !== 0;
             }
             return found ? S_OK : S_FALSE;
@@ -1107,7 +1114,8 @@ export function createPropertySetFunctions(env){
                 {
                     return STG_E_INVALIDPARAMETER;
                 }
-                state.section.names.set(id, guest.wstr(guest.u32(names + index * 4), MAX_TEXT * 2));
+                state.section.names.set(id,
+                    guest.wstr(guest.ptr(names + index * guest.pointerSize), MAX_TEXT * 2));
                 state.dirty = true;
             }
             return S_OK;
@@ -1125,7 +1133,8 @@ export function createPropertySetFunctions(env){
                 }
                 for (let index = 0; index < (count >>> 0); index++)
                 {
-                    state.dirty ||= state.section.names.delete(guest.u32(ids + index * 4));
+                    const gone = state.section.names.delete(guest.u32(ids + index * 4));
+                    state.dirty ||= gone;
                 }
                 return S_OK;
             } },
@@ -1152,7 +1161,7 @@ export function createPropertySetFunctions(env){
                 const items = [...section.properties].sort(([a], [b])=>a - b)
                     .map(([id, property])=>({ id, vt: property.vt, name: section.names.get(id) }));
                 return publishEnumerator(env, { clsid: CLSID_PROPERTY_ENUMERATOR,
-                    iid: IID_IENUMSTATPROPSTG, size: STATPROPSTG_BYTES }, {
+                    iid: IID_IENUMSTATPROPSTG, size: SP.SIZE }, {
                     items,
                     write: (at, item)=>{
                         const name = item.name === undefined ? 0
@@ -1161,7 +1170,10 @@ export function createPropertySetFunctions(env){
                         {
                             return false;
                         }
-                        guest.setBytes(at, join([le32(name), le32(item.id), le32(item.vt)]));
+                        guest.fill(at, 0, SP.SIZE);
+                        guest.setPtr(at + SP.lpwstrName, name);
+                        guest.set32(at + SP.propid, item.id);
+                        guest.set16(at + SP.vt, item.vt);
                         return true;
                     },
                 }, out);

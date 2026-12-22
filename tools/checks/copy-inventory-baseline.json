@@ -1659,11 +1659,11 @@
   "src/layers/win32/ole32/propset.js": {
    "block copied (.slice)": 3,
    "block into a JS array ([...])": 1,
-   "block into block (.set)": 8,
+   "block into block (.set)": 7,
    "guest -> host (readMemory)": 5,
-   "guest -> host, string": 8,
+   "guest -> host, string": 7,
    "guest read use": 5,
-   "host -> guest (writeMemory)": 5
+   "host -> guest (writeMemory)": 4
   },
   "src/layers/win32/ole32/propvariant.js": {
    "block into block (.set)": 1,

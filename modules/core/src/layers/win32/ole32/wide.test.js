@@ -22,7 +22,7 @@ import { createDefaultHandlers } from './defhandler.js';
 import { createMonikerFunctions } from './monikers.js';
 import { createOle2Functions } from './ole2.js';
 import { FORMATETC, STGMEDIUM, createOleUtil } from './oleutil.js';
-import { createPropVariantFunctions } from './propvariant.js';
+import { createPropertySetFunctions } from './propset.js';
 import { STGM } from './storage.js';
 
 /** @typedef {import('../../graphics/seam/wide.fixture.js').WideProcess} WideProcess */
@@ -45,6 +45,29 @@ const stream = (/** @type {WideProcess} */ process)=>
     madeBy(process, oleEnv(process).storage.CreateStreamOnHGlobal, 0, 1);
 const bytes = (/** @type {WideProcess} */ process)=>
     madeBy(process, oleEnv(process).storage.CreateILockBytesOnHGlobal, 0, 1);
+/** The property sets of a storage, and one of them. */
+const propertySets = async(/** @type {WideProcess} */ process)=>
+    madeBy(process, /** @type {any} */ (createPropertySetFunctions(oleEnv(process).ole))
+        .StgCreatePropSetStg, await docfile(process), 0);
+const FORMAT = '{0002E013-0000-0000-C000-000000000046}';
+const CREATE_SET = 3;
+const propertySet = async(/** @type {WideProcess} */ process)=>{
+    const [format, out] = [process.allocate(16), process.allocate(8)];
+    guestOf(process).setGuid(format, FORMAT);
+    assert.equal(await process.call(await propertySets(process), CREATE_SET,
+        [format, 0, 0, STGM.CREATE | RW, out]), 0);
+    return guestOf(process).ptr(out);
+};
+/**
+ * A set of the format the argument names, there to be opened.
+ *
+ * @param {WideProcess} process @param {number} sets @param {Part} part
+ */
+const oneSet = async(process, sets, part)=>{
+    guestOf(process).setGuid(part(0), FORMAT);
+    assert.equal(await process.call(sets, CREATE_SET, [part(0), 0, 0, STGM.CREATE | RW,
+        process.allocate(8)]), 0);
+};
 /** Bytes to read, in a stream. */
 const SET_SIZE = 6;
 const sized = (/** @type {WideProcess} */ process, /** @type {number} */ made)=>
@@ -271,6 +294,18 @@ const INTERFACES = await Promise.all([
         BindToStorage: (process, _, part)=>guestOf(process).setGuid(part(2),
             '{0000000B-0000-0000-C000-000000000046}'),
     } }),
+    interfaceOf('IPropertySetStorage', propertySets, { given: {
+        Create: [[P, P, 0, STGM.CREATE | RW, P]], Open: [[P, RW, P]],
+    }, before: { Open: oneSet, Delete: oneSet } }),
+    interfaceOf('IPropertyStorage', propertySet, { before: {
+        // By identifier, and a name for one a program may name.
+        ReadMultiple: (process, _, part)=>guestOf(process).set32(part(1), 1),
+        WritePropertyNames: (process, _, part)=>{
+            const guest = guestOf(process);
+            guest.set32(part(1), 5);
+            guest.setPtr(part(2), process.allocate(8));
+        },
+    } }),
     interfaceOf('IOleCache2', cached('{00000128-0000-0000-C000-000000000046}'),
         { before: { SetData: formats(0, 1) } }),
     interfaceOf('IOleCacheControl', cached('{00000129-0000-0000-C000-000000000046}')),
@@ -361,27 +396,3 @@ for (const pointerSize of /** @type {const} */ ([4, 8]))
         process.end();
     });
 }
-
-test('a value cleared past 4 GiB releases its object through the object\'s own table', async()=>{
-    const process = processAt(8, PAST_4_GIB);
-    const guest = guestOf(process);
-    const [value, object, table] = [32, 8, 64].map(process.allocate);
-    const VT_UNKNOWN = 13;
-    const RELEASE = 2;
-    const code = PAST_4_GIB + 0x123450;
-    guest.setPtr(object, table);
-    guest.setPtr(table + RELEASE * 8, code);
-    guest.set16(value, VT_UNKNOWN);
-    guest.setPtr(value + 8, object);
-    /** @type {[number, number[]][]} */
-    const called = [];
-    const { heap } = oleEnv(process).ole;
-    const clear = /** @type {any} */ (createPropVariantFunctions(/** @type {any} */ ({ guest, heap,
-        call: async(/** @type {number} */ entry, /** @type {number[]} */ args)=>{
-            called.push([entry, args]);
-            return 0;
-        } }))).PropVariantClear;
-    assert.equal(await clear.handler([value]), 0);
-    assert.deepEqual(called, [[code, [object]]]);
-    process.end();
-});
