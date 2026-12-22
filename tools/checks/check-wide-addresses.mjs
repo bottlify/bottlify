@@ -204,6 +204,8 @@ export async function layerAt(base){
                 close: handle=>(opened.delete(handle) ? true : null),
                 /** @param {number} handle */
                 resolve: handle=>opened.get(handle)?.object ?? null,
+                // Every right a handle may have been granted.
+                access: ()=>0x1fffff,
                 /** @param {number} handle */
                 typeOf: handle=>opened.get(handle)?.type ?? null,
             }),
