@@ -50,7 +50,9 @@ import {
 import { GAMMA_RAMP_ENTRIES } from './structs.js';
 import { DEFAULT_RENDER_STATES, createDefaultRenderStates } from './renderstates.js';
 import { createDefaultStageStates } from './stagestates.js';
-import { IDENTITY, STAGE_COUNT, createRenderer, vertexCountOf } from './render.js';
+import { IDENTITY } from './matrix.js';
+import { vertexCountOf } from './primitives.js';
+import { STAGE_COUNT, createRenderer } from './render.js';
 import { copyLight, copyMaterial, createViewports, sameLight, sameMaterial, writeLight,
     writeMaterial } from './state-values.js';
 import {

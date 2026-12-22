@@ -62,10 +62,10 @@ import {
     surfaceBytes, surfacePitch, videoPoolAllowed,
 } from './constants.js';
 import { D3DCLEAR, D3DLOCK, D3DTS } from '../d3d8/constants.js';
+import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
+import { vertexCountOf } from '../d3d8/primitives.js';
 import {
-    IDENTITY, STAGE_COUNT, WORD_COLOUR, createRenderer, gpuFormatOf, multiplyMatrices,
-    srgbViewFormats,
-    vertexCountOf,
+    STAGE_COUNT, WORD_COLOUR, createRenderer, gpuFormatOf, srgbViewFormats,
 } from '../d3d8/render.js';
 import { copyLight, copyMaterial, createViewports, depthWordsOf, sameLight, sameMaterial,
     sameViewport, writeLight, writeMaterial } from '../d3d8/state-values.js';

@@ -27,7 +27,7 @@
 
 import { copyLight } from './state-values.js';
 import { D3DRS, D3DSBT } from './constants.js';
-import { IDENTITY } from './render.js';
+import { IDENTITY } from './matrix.js';
 
 /** The render states a pixel block holds, by name. */
 const PIXEL_RENDER_STATES = Object.freeze([

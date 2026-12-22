@@ -38,6 +38,8 @@
 import { GuestSpan, putBytes, sourceFields } from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { writeRange } from '../../../system/port.js';
+import { IDENTITY, multiplyMatrices } from './matrix.js';
+import { vertexCountOf } from './primitives.js';
 import { HashedStates } from './statehash.js';
 import { createDynamicVerify } from './verify-dynamic.js';
 import {
@@ -234,45 +236,6 @@ const TRUNCATION_SAMPLES = 8;
 export const STAGE_COUNT = 8;
 
 // --- pure arithmetic, exported so the byte-exact tests can hold it to account ---
-
-/** @type {readonly number[]} */
-export const IDENTITY = Object.freeze([
-    1, 0, 0, 0,
-    0, 1, 0, 0,
-    0, 0, 1, 0,
-    0, 0, 0, 1,
-]);
-
-/**
- * `a * b` for two row-major matrices, in the row-vector convention Direct3D
- * uses: a point goes through `a` first and then `b`, and the world, view and
- * projection matrices combine in that order.
- *
- * The product is uploaded in memory order and read by WGSL as column-major,
- * which hands the shader the transpose -- and a column-vector multiply by the
- * transpose is exactly a row-vector multiply by the original. No transpose is
- * ever done explicitly, and doing one would be the error.
- *
- * @param {ArrayLike<number>} a
- * @param {ArrayLike<number>} b
- * @param {Float32Array} [out]  Where the product goes; fresh when not given.
- * @returns {Float32Array}
- */
-export function multiplyMatrices(a, b, out = new Float32Array(16)){
-    for (let row = 0; row < 4; row++)
-    {
-        for (let column = 0; column < 4; column++)
-        {
-            let sum = 0;
-            for (let k = 0; k < 4; k++)
-            {
-                sum += a[row * 4 + k] * b[k * 4 + column];
-            }
-            out[row * 4 + column] = sum;
-        }
-    }
-    return out;
-}
 
 /**
  * A point as a row vector through a matrix, homogeneous coordinate included.
@@ -511,37 +474,6 @@ export function colorToFloats(dword){
         b: (dword & 0xff) / 255,
         a: (dword >>> 24) / 255,
     };
-}
-
-/**
- * How many vertices a primitive count spans, or zero for a type that is not
- * one -- which is what makes a zero count and an unknown type the same refusal.
- *
- * @param {number} type       D3DPRIMITIVETYPE
- * @param {number} primitiveCount
- * @returns {number}
- */
-export function vertexCountOf(type, primitiveCount){
-    if (!(primitiveCount > 0))
-    {
-        return 0;
-    }
-    switch (type)
-    {
-        case D3DPT.POINTLIST:
-            return primitiveCount;
-        case D3DPT.LINELIST:
-            return primitiveCount * 2;
-        case D3DPT.LINESTRIP:
-            return primitiveCount + 1;
-        case D3DPT.TRIANGLELIST:
-            return primitiveCount * 3;
-        case D3DPT.TRIANGLESTRIP:
-        case D3DPT.TRIANGLEFAN:
-            return primitiveCount + 2;
-        default:
-            return 0;
-    }
 }
 
 /**

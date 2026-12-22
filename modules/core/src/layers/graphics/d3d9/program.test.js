@@ -30,7 +30,8 @@ import {
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { GROUP_GENERATION } from '../webgpu/internal/bindings.js';
-import { UNIFORM_FLOATS, multiplyMatrices, normalMatrixOf } from '../d3d8/render.js';
+import { multiplyMatrices } from '../d3d8/matrix.js';
+import { UNIFORM_FLOATS, normalMatrixOf } from '../d3d8/render.js';
 import { floatBits } from '../../../system/floats.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
