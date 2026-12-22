@@ -29,7 +29,7 @@ import { deadlineOf } from '@bottlify/cellar';
 import { timerAt } from '@bottlify/cellar/advanced';
 import { createComObject } from '../ole32/objects.js';
 import { mediaTypes } from '../common/media-type.js';
-import { describe } from '../common/com-interface.js';
+import { describe, handlersOf } from '../common/com-interface.js';
 import {
     IBASE_FILTER_SLOTS, IID_IBASE_FILTER, IID_IMEDIA_FILTER, IID_IMEM_ALLOCATOR,
     IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN, IMEDIA_FILTER_SLOTS, IPIN_SLOTS,
@@ -1332,8 +1332,10 @@ export function createFilterBase(host){
                 aggregatable: spec.aggregatable ?? true,
                 interfaces: [
                     describe(IID_IBASE_FILTER, IBASE_FILTER_SLOTS, ownMethods),
-                    describe(IID_IMEDIA_FILTER, IMEDIA_FILTER_SLOTS, ownMethods),
-                    describe(IID_IPERSIST, IMEDIA_FILTER_SLOTS.slice(0, 1), ownMethods),
+                    describe(IID_IMEDIA_FILTER, IMEDIA_FILTER_SLOTS,
+                        handlersOf(IMEDIA_FILTER_SLOTS, ownMethods)),
+                    describe(IID_IPERSIST, IMEDIA_FILTER_SLOTS.slice(0, 1),
+                        handlersOf(IMEDIA_FILTER_SLOTS.slice(0, 1), ownMethods)),
                     ...spec.interfaces?.(filter) ?? [],
                 ],
                 destroy: ()=>{

@@ -51,7 +51,8 @@ import {
     IID_IGRAPH_VERSION, IGRAPH_VERSION_SLOTS, IID_IMEDIA_FILTER, IMEDIA_FILTER_SLOTS,
     IID_IOBJECT_WITH_SITE, IOBJECT_WITH_SITE_SLOTS, IID_IVIDEO_FRAME_STEP, IVIDEO_FRAME_STEP_SLOTS,
 } from './interfaces.js';
-import { describe } from '../common/com-interface.js';
+import { describe, handlersOf } from '../common/com-interface.js';
+import { lowDword, lParamOf } from '../common/pointers.js';
 import { createStreaming } from './stream.js';
 import { createSystemClock } from './clock.js';
 import { createMemoryAllocator } from './allocator.js';
@@ -174,6 +175,9 @@ const WINDOW_PROPERTIES = [
     'BorderColor', 'FullScreenMode',
 ];
 
+/** Those of them that are an OAHWND: a window's handle in a LONG_PTR. */
+const WINDOW_HANDLES = new Set(['Owner', 'MessageDrain']);
+
 /** IBasicAudio's, the same shape. */
 const AUDIO_PROPERTIES = ['Volume', 'Balance'];
 
@@ -190,7 +194,7 @@ const AUDIO_PROPERTIES = ['Volume', 'Balance'];
  * @typedef {Object} NotifyTarget
  * @property {number} hwnd      Zero once nothing is registered.
  * @property {number} message   The private message the window expects.
- * @property {number} instance  Handed back as the message's lParam.
+ * @property {number | bigint} instance  Handed back as the message's lParam.
  * @property {number} flags
  */
 
@@ -485,7 +489,7 @@ function createQuartz(host){
         }
         if (hwnd !== 0)
         {
-            host.post({ hwnd, message, wParam: 0, lParam: instance });
+            host.post({ hwnd, message, wParam: 0, ...lParamOf(instance) });
         }
     };
 
@@ -928,15 +932,17 @@ function createQuartz(host){
         for (const name of names)
         {
             table[`put_${name}`] = (graph, [value])=>{
-                const refused = validate?.(name, value | 0) ?? S_OK;
+                const given = lowDword(value) | 0;
+                const refused = validate?.(name, given) ?? S_OK;
                 if (refused !== S_OK)
                 {
                     return refused;
                 }
-                bag(graph)[name] = value | 0;
+                bag(graph)[name] = given;
                 return S_OK;
             };
-            table[`get_${name}`] = (graph, [out])=>answerLong(out, bag(graph)[name]);
+            const answer = WINDOW_HANDLES.has(name) ? answerLongPtr : answerLong;
+            table[`get_${name}`] = (graph, [out])=>answer(out, bag(graph)[name]);
         }
         return table;
     };
@@ -1320,9 +1326,9 @@ function createQuartz(host){
 
         /** HRESULT SetNotifyWindow(OAHWND hwnd, long lMsg, LONG_PTR lInstanceData) */
         SetNotifyWindow: (graph, [hwnd, message, instance])=>{
-            graph.notify.hwnd = hwnd >>> 0;
+            graph.notify.hwnd = lowDword(hwnd);
             graph.notify.message = message >>> 0;
-            graph.notify.instance = instance >>> 0;
+            graph.notify.instance = instance;
             return S_OK;
         },
 
@@ -1950,10 +1956,12 @@ function createQuartz(host){
                 return streaming.teardown(source, filters, state.state !== STATE_STOPPED);
             },
             interfaces: [
-                describe(IID_IFILTER_GRAPH, IFILTER_GRAPH_SLOTS, graphBuilder),
+                describe(IID_IFILTER_GRAPH, IFILTER_GRAPH_SLOTS,
+                    handlersOf(IFILTER_GRAPH_SLOTS, graphBuilder)),
                 describe(IID_IGRAPH_BUILDER, IGRAPH_BUILDER_SLOTS, graphBuilder),
                 describe(IID_IMEDIA_CONTROL, IMEDIA_CONTROL_SLOTS, mediaControl),
-                describe(IID_IMEDIA_EVENT, IMEDIA_EVENT_SLOTS, mediaEvent),
+                describe(IID_IMEDIA_EVENT, IMEDIA_EVENT_SLOTS,
+                    handlersOf(IMEDIA_EVENT_SLOTS, mediaEvent)),
                 describe(IID_IMEDIA_EVENT_EX, IMEDIA_EVENT_EX_SLOTS, mediaEvent),
                 describe(IID_IVIDEO_WINDOW, IVIDEO_WINDOW_SLOTS, videoWindow),
                 describe(IID_IBASIC_VIDEO, IBASIC_VIDEO_SLOTS, basicVideo),
@@ -1966,7 +1974,8 @@ function createQuartz(host){
                 describe(IID_IFILTER_GRAPH2, IFILTER_GRAPH2_SLOTS, graphBuilder),
                 describe(IID_IBASIC_VIDEO2, IBASIC_VIDEO2_SLOTS, basicVideo2),
                 describe(IID_IFILTER_MAPPER, IFILTER_MAPPER_SLOTS, firstMapper),
-                describe(IID_IFILTER_MAPPER2, IFILTER_MAPPER2_SLOTS, filterMapper),
+                describe(IID_IFILTER_MAPPER2, IFILTER_MAPPER2_SLOTS,
+                    handlersOf(IFILTER_MAPPER2_SLOTS, filterMapper)),
                 describe(IID_IFILTER_MAPPER3, IFILTER_MAPPER3_SLOTS, filterMapper),
                 describe(IID_IGRAPH_CONFIG, IGRAPH_CONFIG_SLOTS, {}),
                 describe(IID_IGRAPH_VERSION, IGRAPH_VERSION_SLOTS, graphVersion),
@@ -1987,7 +1996,8 @@ function createQuartz(host){
         state: null,
         aggregatable: true,
         interfaces: [
-            describe(IID_IFILTER_MAPPER2, IFILTER_MAPPER2_SLOTS, filterMapper),
+            describe(IID_IFILTER_MAPPER2, IFILTER_MAPPER2_SLOTS,
+                handlersOf(IFILTER_MAPPER2_SLOTS, filterMapper)),
             describe(IID_IFILTER_MAPPER3, IFILTER_MAPPER3_SLOTS, filterMapper),
             describe(IID_IFILTER_MAPPER, IFILTER_MAPPER_SLOTS, firstMapper),
             describe(IID_IAM_FILTER_DATA, IAM_FILTER_DATA_SLOTS, mapping?.filterData ?? {}),

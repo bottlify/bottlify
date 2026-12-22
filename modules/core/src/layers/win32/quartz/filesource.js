@@ -161,7 +161,7 @@ export function createFileSource(base, host, files){
      * @property {import('./filter.js').MediaType | null} given
      * @property {string} subtype
      * @property {OpenFile | null} file
-     * @property {{ sample: number, user: number, answer: number }[]} done
+     * @property {{ sample: number, user: number | bigint, answer: number }[]} done
      *           Requests read and not yet collected by WaitForNext.
      * @property {boolean} flushing
      * @property {(() => void)[]} waiting
@@ -341,7 +341,7 @@ export function createFileSource(base, host, files){
             }
             // The reference the request took goes with the sample handed back.
             guest.setPtr(out, next.sample);
-            guest.setPtr(user, next.user);
+            guest.setIptr(user, next.user);
             await base.release(next.sample);
             return source.flushing ? VFW_E_WRONG_STATE : next.answer;
         },

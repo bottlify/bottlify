@@ -16,7 +16,7 @@ import { processAt, wrongAddresses } from '../../graphics/seam/wide.fixture.js';
 import { guestOf, methodsOf, oleEnv, programOf, slotOf } from '../ole32/wide-ole.fixture.js';
 import { mediaTypes } from '../common/media-type.js';
 import { registerQuartzClasses } from './graph.js';
-import { CLSID_ASYNC_READER } from './interfaces.js';
+import { CLSID_ASYNC_READER, CLSID_MEMORY_ALLOCATOR } from './interfaces.js';
 import { CLSID_DSOUND_RENDER } from './renderers.js';
 
 /** @typedef {import('../../graphics/seam/wide.fixture.js').WideProcess} WideProcess */
@@ -28,6 +28,7 @@ const CLSID_WAVE_PARSER = '{D51BD5A1-7548-11CF-A520-0080C77EF58A}';
 const IID = { FILTER: '{56A86895-0AD4-11CE-B03A-0020AF0BA770}',
     FILE_SOURCE: '{56A868A6-0AD4-11CE-B03A-0020AF0BA770}',
     READER: '{56A868AA-0AD4-11CE-B03A-0020AF0BA770}',
+    ALLOCATOR: '{56A8689C-0AD4-11CE-B03A-0020AF0BA770}',
     INPUT: '{56A8689D-0AD4-11CE-B03A-0020AF0BA770}',
     CLOCK: '{56A86897-0AD4-11CE-B03A-0020AF0BA770}' };
 const NONE = '{00000000-0000-0000-0000-000000000000}';
@@ -181,6 +182,37 @@ test('no method of a filter or a pin cuts an address past 4 GiB, or takes one fo
 test('a 32-bit program\'s pointers above 2 GiB are its own', async()=>{
     assert.deepEqual((await wrongAddresses(await Promise.all(INTERFACES), UNREAD, 4,
         ABOVE_2_GIB)).wrong, []);
+});
+
+test('a number the program keeps with a request comes back as it was, whatever its bits', async()=>{
+    for (const [width, base, values] of /** @type {[4 | 8, number, (number | bigint)[]][]} */ ([
+        [4, ABOVE_2_GIB, [5, -1, 0x80000000 | 0]],
+        [8, PAST_4_GIB, [5, 2 ** 33 + 7, 0xffffffffffffffffn, 0x7ff8_1234_5678_9abdn]]]))
+    {
+        for (const user of values)
+        {
+            const process = processAt(width, base);
+            const guest = guestOf(process);
+            const reader = as(process, await sourcePin(process), IID.READER);
+            const pool = quartz(CLSID_MEMORY_ALLOCATOR, IID.ALLOCATOR)(process);
+            const properties = process.allocateFar(16);
+            guest.set32s(properties, [1, 64, 1, 0]);
+            assert.equal(await call(process, pool, 'SetProperties', properties,
+                process.allocateFar(16)), 0);
+            assert.equal(await call(process, pool, 'Commit'), 0);
+            const [sample, times, back] = [8, 16, 16].map(process.allocateFar);
+            assert.equal(await call(process, pool, 'GetBuffer', sample, 0, 0, 0), 0);
+            guest.set64(times, 0);
+            guest.set64(times + 8, 80_000_000);
+            assert.equal(await call(process, guest.ptr(sample), 'SetTime', times, times + 8), 0);
+            assert.equal(await call(process, reader, 'Request', guest.ptr(sample), user), 0);
+            guest.fill(back, 0xee, 16);
+            assert.equal(await call(process, reader, 'WaitForNext', 0, back, back + 8), 0);
+            const bits = width === 8 ? guest.u64(back + 8) : BigInt(guest.u32(back + 8));
+            assert.equal(bits, BigInt.asUintN(width * 8, BigInt(user)));
+            process.end();
+        }
+    }
 });
 
 for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, ABOVE_2_GIB],

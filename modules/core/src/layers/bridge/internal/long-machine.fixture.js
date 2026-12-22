@@ -84,6 +84,7 @@ export function callLong(method, object, machine){
         ...declared.structs ? { structs: declared.structs } : {},
         ...declared.addresses ? { addresses: declared.addresses } : {},
         ...declared.sizes ? { sizes: declared.sizes } : {},
+        ...declared.numbers ? { numbers: declared.numbers } : {},
         /** @param {number[]} args */
         handler: args=>method.invoke?.(object, args.map((value, at)=>(
             declared.addresses?.includes(at) ? wholeAddress(value) : value)).slice(1)) ?? 0 });

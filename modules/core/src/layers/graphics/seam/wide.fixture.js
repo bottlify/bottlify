@@ -14,7 +14,7 @@
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { stagingRun } from './staging.fixture.js';
-import { parametersOf, partsOf } from '../../../system/signature.js';
+import { declarationOf, parametersOf, partsOf } from '../../../system/signature.js';
 import { createPublisher } from './com.js';
 
 /** One argument's part of the program's memory, and how many there are. */
@@ -112,8 +112,8 @@ export function processAt(pointerSize, base){
         call(pointer, slot, args){
             const table = memory.guest.ptr(pointer);
             const fn = registered.get(memory.guest.ptr(table + slot * pointerSize));
-            return fn.handler([pointer, ...args].map((value, word)=>(
-                fn.addresses?.includes(word) && value >= 2 ** 32 ? value : value | 0)));
+            return fn.handler([pointer, ...args].map((value, word)=>(fn.numbers?.[word]
+                || (fn.addresses?.includes(word) && value >= 2 ** 32) ? value : value | 0)));
         },
     };
 }
@@ -134,6 +134,54 @@ export function processAt(pointerSize, base){
  *     the memory its arguments are to lie in, by the parameter.
  * @property {readonly string[]} [only]  The methods to call, of those of `slots`.
  */
+
+/** A pointer-sized integer that is no number JavaScript holds exactly: a hash, a double's bits. */
+const HASH = 0x7ff8_1234_5678_9abdn;
+
+/**
+ * Whether a method cuts a LONG_PTR or a WPARAM it is given to a dword: called with one that only
+ * a bigint holds, `>>> 0` and `| 0` throw.
+ *
+ * @param {number} base @param {string} sig @param {(number | null)[][]} ways
+ * @param {WideInterface['make']} make
+ * @param {NonNullable<WideInterface['before']>[string] | undefined} before @param {number} index
+ */
+async function cutsNumber(base, sig, ways, make, before, index){
+    const { numbers } = declarationOf(sig, { method: true });
+    if (Object.keys(numbers).length === 0)
+    {
+        return false;
+    }
+    const parameters = parametersOf(partsOf(sig).params);
+    for (const way of ways)
+    {
+        const process = processAt(8, base);
+        const object = await make(process);
+        const part = (/** @type {number} */ word)=>base + (word + 1) * PART;
+        await before?.(process, object, part);
+        const args = way.flatMap((value, word)=>[value ?? part(word),
+            ...Array(parameters[word].words - 1).fill(0)]);
+        for (const at of Object.keys(numbers))
+        {
+            args[Number(at) - 1] = /** @type {any} */ (HASH);
+        }
+        try
+        {
+            await process.call(object, 3 + index, args);
+        }
+        catch (e){
+            if (e instanceof TypeError && /BigInt/.test(e.message))
+            {
+                return true;
+            }
+        }
+        finally
+        {
+            process.end();
+        }
+    }
+    return false;
+}
 
 /**
  * What is wrong with the addresses `interfaces`' methods are given in a process of `size`-byte
@@ -164,12 +212,16 @@ export async function wrongAddresses(interfaces, unread, size, base){
             }
             const parameters = parametersOf(partsOf(sig).params);
             const pointers = parameters.flatMap(({ kind }, word)=>(kind === 'ptr' ? [word] : []));
+            const ways = given[method]
+                ?? [1, 0].map(value=>parameters.map(({ kind })=>(kind === 'ptr' ? null : value)));
+            if (size === 8 && await cutsNumber(base, sig, ways, make, before[method], index))
+            {
+                wrong.push(`${name}.${method} takes a pointer-sized number for a dword`);
+            }
             if (pointers.length === 0)
             {
                 continue;
             }
-            const ways = given[method]
-                ?? [1, 0].map(value=>parameters.map(({ kind })=>(kind === 'ptr' ? null : value)));
             /** @param {number} at  the first address of the program's memory */
             const reach = async at=>{
                 /** @type {Set<number>} */

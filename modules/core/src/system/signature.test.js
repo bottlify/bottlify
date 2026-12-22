@@ -69,6 +69,15 @@ test('a signature declares the call of a function: bytes, wide arguments, addres
     assert.equal(declarationOf('int printf(const char *fmt, ...)').argBytes, 4);
 });
 
+test('a pointer-sized integer is taken by its sign, and a size is none of these', ()=>{
+    const call = declarationOf('LRESULT Tell(HWND hwnd, WPARAM w, LPARAM l, SIZE_T bytes, '
+        + 'DWORD_PTR *out, LONGLONG at, UINT_PTR id, INT_PTR n, LPVOID p)');
+    assert.deepEqual(call.numbers, { 1: 'uptr', 2: 'iptr', 7: 'uptr', 8: 'iptr' });
+    assert.deepEqual([call.sizes, call.addresses], [[3], [4, 9]]);
+    assert.deepEqual(declarationOf('HRESULT Put(LONG_PTR n)', { method: true }).numbers,
+        { 1: 'iptr' });
+});
+
 test('a method has its interface pointer first: on the stack it is a dword of argBytes', ()=>{
     const method = declarationOf('HRESULT Seek(LARGE_INTEGER move, DWORD origin,'
         + ' ULARGE_INTEGER *pos)', { method: true });

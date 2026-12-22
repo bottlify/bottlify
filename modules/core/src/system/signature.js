@@ -232,7 +232,8 @@ export const POINTER_RESULTS = new Set(['PVOID', 'PSTR', 'PWSTR', 'PCSTR', 'PCWS
     'PTOP_LEVEL_EXCEPTION_FILTER',
     '_onexit_t', '_se_translator_function', '_tls_callback_type', 'terminate_function',
     'unexpected_function',
-    'PRUNTIME_FUNCTION', 'PEXCEPTION_ROUTINE', 'PVECTORED_EXCEPTION_HANDLER', 'va_list']);
+    'PRUNTIME_FUNCTION', 'PEXCEPTION_ROUTINE', 'PVECTORED_EXCEPTION_HANDLER', 'va_list',
+    'SNB']);
 
 /**
  * The types of a routine of the program's by how Windows' headers name them: WNDPROC, an
@@ -444,7 +445,8 @@ const KIND_TYPES = [
     ['f32', [...SINGLE]],
     ['f64', [...DOUBLE]],
     ['size', [...SIZES]],
-    ['iptr', ['LONG_PTR', 'INT_PTR', 'LPARAM', 'LRESULT', 'intptr_t', 'SSIZE_T', 'ptrdiff_t']],
+    ['iptr', ['LONG_PTR', 'INT_PTR', 'LPARAM', 'LRESULT', 'intptr_t', 'SSIZE_T', 'ptrdiff_t',
+        'OAHWND', 'OAEVENT', 'SHANDLE_PTR']],
     ['handle', ['HANDLE']],
     // Eight bytes or less by value: the whole structure in one slot, as a quadword is.
     ['struct', ['FILETIME', 'POINT', 'POINTL', 'SIZE', 'SIZEL', ...STRUCT.keys()]],
@@ -570,6 +572,8 @@ export function resultKindOf(written){
  * @property {Record<number, number>} structs  Each wide structure's first dword and size.
  * @property {number[]} addresses  The dwords that hold an address, taken whole.
  * @property {number[]} sizes  The dwords that hold a `size_t`, taken whole.
+ * @property {Record<number, 'iptr' | 'uptr'>} numbers  Each other pointer-sized integer's dword
+ *     (LONG_PTR, WPARAM), taken whole by its sign.
  * @property {string} [returns]  `'pointer'` where the result is an address.
  */
 
@@ -587,7 +591,7 @@ export const answersAddress = name=>name.startsWith('??0')
 
 /** The fields of a `Shape`, as a spec may name them beside its `sig`. */
 export const SHAPE_FIELDS = Object.freeze(['argBytes', 'quadwords', 'floats', 'structs',
-    'addresses', 'sizes', 'returns']);
+    'addresses', 'sizes', 'numbers', 'returns']);
 
 /**
  * A signature in its parts: the result's type as written, the name, and the
@@ -620,6 +624,31 @@ export function partsOf(sig){
     }
     return { result: head.slice(0, named.index).trim(), name: named[0],
         params: sig.slice(open + 1, close).replace(/\r?\n\s*\*/g, ' ') };
+}
+
+/** The pointer-sized integers that are a size: one past a dword is the largest there is. */
+const COUNTS = new Set(['size_t', 'SIZE_T']);
+
+/**
+ * The dwords that hold a pointer-sized integer which is no size, by its sign: what a program
+ * keeps in one is its own - an index, a hash, an address - and comes back as it was given.
+ *
+ * @param {string} params  the text between the parentheses @param {number} shift  `this`'s dword
+ */
+function numbersOf(params, shift){
+    /** @type {Record<number, 'iptr' | 'uptr'>} */
+    const numbers = {};
+    let word = shift;
+    for (const { written, kind, words } of parametersOf(params))
+    {
+        if (kind === 'iptr' || (kind === 'size' && !COUNTS.has(firstWord(
+            written.replace(NOT_TYPE, ' ').trim()))))
+        {
+            numbers[word] = kind === 'iptr' ? 'iptr' : 'uptr';
+        }
+        word += words;
+    }
+    return numbers;
 }
 
 /** @type {Map<string, Shape>} */
@@ -689,6 +718,7 @@ export function declarationOf(sig, { method = false, thiscall = false } = {}){
         structs,
         addresses: [...method || thiscall ? [0] : [], ...placed(pointerWords(args, true, false))],
         sizes: placed(pointerWords(args, false, true)),
+        numbers: numbersOf(params, shift),
     };
     if (resultOf(result) === 'address')
     {
@@ -754,6 +784,8 @@ export function shapeOf(spec, form){
             .filter(([at, size])=>Number(at) + size <= words));
         derived.addresses = derived.addresses?.filter(at=>at < words);
         derived.sizes = derived.sizes?.filter(at=>at < words);
+        derived.numbers = Object.fromEntries(Object.entries(derived.numbers ?? {})
+            .filter(([at])=>Number(at) < words));
     }
     applyFields(derived, spec);
     return derived;

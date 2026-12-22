@@ -128,13 +128,13 @@ export function createSystemClock(host){
 
         /** HRESULT Unadvise(DWORD_PTR dwAdviseCookie) */
         Unadvise: (state, [cookie])=>{
-            const advise = state.advises.get(cookie >>> 0);
+            const advise = state.advises.get(Number(cookie));
             if (!advise)
             {
                 return S_FALSE;
             }
             advise.cancel();
-            state.advises.delete(cookie >>> 0);
+            state.advises.delete(Number(cookie));
             return S_OK;
         },
     };

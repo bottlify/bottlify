@@ -37,6 +37,8 @@ const NONE = '{00000000-0000-0000-0000-000000000000}';
 const PAST_4_GIB = 2 ** 32 + 0x20000000;
 const ABOVE_2_GIB = 0x90000000;
 
+/** What the graph posted to the program's window. @type {WeakMap<WideProcess, any[]>} */
+const posted = new WeakMap();
 /**
  * An object of quartz's, by one of its interfaces.
  *
@@ -49,7 +51,10 @@ const quartz = (clsid, iid)=>/** @type {(process: WideProcess) => number} */ (pr
         const { guest, call } = programOf(process);
         const memory = { guest, allocate: ole.heap.allocate, free: ole.heap.free,
             publish: ole.vtables.publish, objectAt: process.vtables.objectAt };
-        registerQuartzClasses(ole.registry, /** @type {any} */ ({ guest, post: ()=>{},
+        registerQuartzClasses(ole.registry, /** @type {any} */ ({ guest,
+            post: (/** @type {any} */ message)=>{
+                posted.set(process, [...posted.get(process) ?? [], message]);
+            },
             divergence: ()=>{}, video: { open: ()=>null },
             devices: { ...memory, allocateString: ()=>0, createInstance: ()=>0,
                 store: createFilterStore() },
@@ -175,6 +180,31 @@ const UNREAD = Object.fromEntries(/** @type {[string, string[]][]} */ ([
 test('no method of the filter graph cuts an address past 4 GiB, or takes one for null', async()=>{
     assert.deepEqual((await wrongAddresses(await Promise.all(INTERFACES), UNREAD, 8,
         PAST_4_GIB)).wrong, []);
+});
+
+test('a notify message carries the instance data whole, and an owner is a handle', async()=>{
+    const process = processAt(8, PAST_4_GIB);
+    const guest = guestOf(process);
+    const events = graph(IID_IMEDIA_EVENT_EX)(process);
+    const call = async(/** @type {number} */ on, /** @type {string} */ name,
+        /** @type {any[]} */ ...args)=>
+        assert.equal(await process.call(on, slotOf(process, on, name), args) | 0, 0, name);
+    const instance = process.allocateFar(8);
+    await call(events, 'SetNotifyWindow', 0x44, 0x8001, instance);
+    const control = oleEnv(process).ole.publish(process.vtables.objectAt(events),
+        IID_IMEDIA_CONTROL);
+    await process.call(control, slotOf(process, control, 'Run'), []);
+    await ended(process, events);
+    assert.deepEqual(posted.get(process)?.at(-1), { hwnd: 0x44, message: 0x8001, wParam: 0,
+        lParam: instance | 0, wide: { l: BigInt(instance) } });
+    const window = oleEnv(process).ole.publish(process.vtables.objectAt(events),
+        IID_IVIDEO_WINDOW);
+    const out = process.allocateFar(8);
+    guest.fill(out, 0xee, 8);
+    await call(window, 'put_Owner', 0x44);
+    await call(window, 'get_Owner', out);
+    assert.equal(guest.u64(out), 0x44n);
+    process.end();
 });
 
 test('a 32-bit program\'s pointers above 2 GiB are its own', async()=>{

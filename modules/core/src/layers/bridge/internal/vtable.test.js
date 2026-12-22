@@ -901,6 +901,24 @@ test('a method\'s answer is an address whole where its signature says so, and a 
     assert.equal(answered('LPVOID Put(void)', 0x90000000, 32), 0x90000000n);
     // An HRESULT is a signed dword: a failure stays one, sign-extended.
     assert.equal(answered('HRESULT Put(void)', 0x80004005), 0xffffffff80004005n);
+    assert.equal(answered('LONG_PTR Put(void)', -FAR), BigInt.asUintN(64, -BigInt(FAR)));
+    assert.equal(answered('LONG_PTR Put(void)', -1), 2n ** 64n - 1n);
+});
+
+test('a method is handed a pointer-sized integer whole, by its sign', ()=>{
+    const SIG = 'HRESULT Put(LONG_PTR a, ULONG_PTR b, DWORD c, LPARAM d, WPARAM e)';
+    const FAR = 2 ** 33 + 7;
+    // A dword past the four registers, and one a register's leftover follows, are as they were.
+    assert.deepEqual(handed(SIG, pointer=>[pointer, FAR, FAR, 0x700000000n + 5n, -FAR, FAR]),
+        [FAR, FAR, 5, -FAR, FAR]);
+    assert.deepEqual(handed(SIG, pointer=>[pointer, -1, 0x90000000, 5, -1, 0x90000000]),
+        [-1, 0x90000000, 5, -1, 0x90000000]);
+    // A hash or a double's bits, which a number would round.
+    const HASH = 0x7ff8_1234_5678_9abdn;
+    assert.deepEqual(handed(SIG, pointer=>[pointer, HASH, HASH, 5, -HASH, HASH]),
+        [HASH, HASH, 5, -HASH, HASH]);
+    assert.deepEqual(handed(SIG, pointer=>[pointer, -1, 0x90000000 | 0, 5, -2, -1], 32),
+        [-1, 0x90000000, 5, -2, 0xffffffff]);
 });
 
 test('an interface is found by its whole pointer, not by one 4 GiB past it', ()=>{

@@ -1376,8 +1376,7 @@ export function createDataCaches(context){
         }
         if (proceed !== 0 && context.callFunction)
         {
-            const goOn = await context.callFunction(wholeAddress(proceed),
-                [wholeAddress(argument)], thread);
+            const goOn = await context.callFunction(proceed, [argument], thread);
             if (goOn === 0)
             {
                 return E_ABORT;

@@ -565,6 +565,8 @@ export function createBridgeModule(){
                     const {
                         convention = Convention.STDCALL, handler,
                         preserveResult = false, lastError = true,
+                        // A COM method's: an export takes them whole once its handler does.
+                        numbers,
                     } = spec;
                     const { argBytes, quadwords, floats, structs, returns, addresses, sizes } =
                         shapeOf(spec, { thiscall: convention === Convention.THISCALL,
@@ -593,7 +595,8 @@ export function createBridgeModule(){
                     state.dispatcher.register(id, { name, convention, argBytes, handler, lastError,
                         ...quadwords ? { quadwords } : {}, ...floats ? { floats } : {},
                         ...structs ? { structs } : {}, ...returns ? { returns } : {},
-                        ...addresses ? { addresses } : {}, ...sizes ? { sizes } : {} });
+                        ...addresses ? { addresses } : {}, ...sizes ? { sizes } : {},
+                        ...numbers ? { numbers } : {} });
                     state.dispatcher.placed(address, name);
                     return address;
                 },

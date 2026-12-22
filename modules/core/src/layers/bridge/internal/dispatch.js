@@ -58,6 +58,9 @@ import { isDriven } from './drive.js';
  *     largest dword (0xFFFFFFFF) - a request no handler can meet, which it
  *     refuses as it refuses any too large - never as its low half, which
  *     would answer a request of 4 GiB + 16 bytes with sixteen.
+ * @property {Record<number, 'iptr' | 'uptr'>} [numbers]  The dwords that carry any other
+ *     pointer-sized integer (a LONG_PTR, a WPARAM), by its sign: a 64-bit caller's comes
+ *     whole, a bigint where a number would drop its low bits.
  * @property {string} [returns]  'pointer': the answer is an address or an
  *     unsigned size (a pointer, an HMODULE, a SIZE_T), and a 64-bit caller
  *     finds it in RAX zero-extended. 'u32': the function has guest code that
@@ -1476,7 +1479,10 @@ class Dispatcher {
         const argWords = this.argWords;
         for (let i = 0; i < kept; i++)
         {
-            argWords[at * KEPT_ARGS + i] = args[i];
+            // A pointer-sized number past 2^53 is a bigint, kept by its low dword as any is.
+            const word = /** @type {number | bigint} */ (args[i]);
+            argWords[at * KEPT_ARGS + i] = typeof word === 'bigint'
+                ? Number(BigInt.asIntN(32, word)) : word;
         }
         this.argCounts[at] = kept;
         // Read now rather than later when asked for: a string a program
@@ -1489,7 +1495,7 @@ class Dispatcher {
             strings.length = kept;
             for (let i = 0; i < kept; i++)
             {
-                strings[i] = this.peekString(args[i]);
+                strings[i] = typeof args[i] === 'bigint' ? null : this.peekString(args[i]);
             }
         }
         const kinds = this.kinds;
@@ -1789,7 +1795,7 @@ class Dispatcher {
         }
         this.pending[id] = undefined;
         const { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
-            addresses, sizes, words } = this.shape(fn);
+            addresses, sizes, numbers, words } = this.shape(fn);
         /** @type {Entry} */
         const made = this.functions[id] = {
             fn,
@@ -1816,7 +1822,8 @@ class Dispatcher {
             addresses,
             sizes,
             zeroExtends: zeroExtendsOf(fn),
-            plan: argumentPlan(words, { quadwords, floats, structs, addresses, sizes }),
+            plan: argumentPlan(words, { quadwords, floats, structs, addresses, sizes,
+                numbers }),
             args: argumentArray(site ? 8 : stackWords + registerArgs),
             kept: Math.min(site ? 8 : stackWords + registerArgs, KEPT_ARGS),
             chainCount: 0,
@@ -1909,8 +1916,22 @@ class Dispatcher {
             throw new Error(`bridge: ${fn.name}'s sizes ${sizes.join(', ')} are not dwords`
                 + ' of its arguments that hold one value each');
         }
+        const numbers = fn.numbers !== undefined && Object.keys(fn.numbers).length > 0
+            ? { ...fn.numbers } : null;
+        for (const [at, kind] of Object.entries(numbers ?? {}))
+        {
+            const word = Number(at);
+            if (!Number.isInteger(word) || word < 0 || word >= words
+                || (kind !== 'iptr' && kind !== 'uptr') || quadwords?.includes(word)
+                || quadwords?.includes(word - 1) || floats?.[word] || addresses?.includes(word)
+                || sizes?.includes(word))
+            {
+                throw new Error(`bridge: ${fn.name}'s number at dword ${at} is not among its`
+                    + ' arguments');
+            }
+        }
         return { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
-            addresses, sizes, words };
+            addresses, sizes, numbers, words };
     }
 
     /** @param {number} id */

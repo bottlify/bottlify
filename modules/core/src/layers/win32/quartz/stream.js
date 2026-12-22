@@ -38,7 +38,7 @@ import { createComObject } from '../ole32/objects.js';
 import { AM_MEDIA_TYPE, VIDEOINFOHEADER } from '../common/media-type.js';
 import { BITMAPINFOHEADER } from '../gdi32/structs.js';
 import { write } from '../../../system/layout.js';
-import { describe } from '../common/com-interface.js';
+import { describe, handlersOf } from '../common/com-interface.js';
 import { FORMAT_VIDEO_INFO, MEDIATYPE_VIDEO } from './filter.js';
 import { MEDIASUBTYPE } from './colorspace.js';
 import {
@@ -573,8 +573,10 @@ export function createStreaming(host){
         source.filter = createComObject(CLSID_ASYNC_READER, {
             state: source,
             interfaces: [
-                describe(IID_IPERSIST, IMEDIA_FILTER_SLOTS.slice(0, 1), filter),
-                describe(IID_IMEDIA_FILTER, IMEDIA_FILTER_SLOTS, filter),
+                describe(IID_IPERSIST, IMEDIA_FILTER_SLOTS.slice(0, 1),
+                    handlersOf(IMEDIA_FILTER_SLOTS.slice(0, 1), filter)),
+                describe(IID_IMEDIA_FILTER, IMEDIA_FILTER_SLOTS,
+                    handlersOf(IMEDIA_FILTER_SLOTS, filter)),
                 describe(IID_IBASE_FILTER, IBASE_FILTER_SLOTS, filter),
             ],
         });

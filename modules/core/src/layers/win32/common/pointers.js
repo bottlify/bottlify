@@ -16,6 +16,7 @@
  * the memory layer's `writePointer`, whose rule is the same.
  */
 
+import { lowDword, wholeAddress } from '../../../system/address.js';
 import { highOf } from '../../../system/layout.js';
 
 /**
@@ -116,7 +117,7 @@ const LOW_USER_TOP = 0x7ffeffff;
  */
 export const highestUserAddress = top=>Math.max(LOW_USER_TOP, top - 0x10001);
 
-export { wholeAddress } from '../../../system/address.js';
+export { lowDword, wholeAddress };
 
 /**
  * A message's WPARAM and LPARAM as a 64-bit caller passed them, where a dword
@@ -147,6 +148,19 @@ export const wideParams = (wLow, wHigh, lLow, lHigh)=>{
     /** @param {number} low @param {number} high */
     const whole = (low, high)=>BigInt(high >>> 0) << 32n | BigInt(low >>> 0);
     return { ...w ? { w: whole(wLow, wHigh) } : {}, ...l ? { l: whole(lLow, lHigh) } : {} };
+};
+
+/**
+ * An LPARAM the engine holds whole, as a message carries one: its dword, and the whole beside it
+ * where the dword's sign does not say it.
+ *
+ * @param {number | bigint} value
+ * @returns {{ lParam: number, wide?: WideParams }}
+ */
+export const lParamOf = value=>{
+    const lParam = lowDword(value) | 0;
+    return value === lParam ? { lParam }
+        : { lParam, wide: { l: BigInt.asUintN(64, BigInt(value)) } };
 };
 
 /**
