@@ -1073,7 +1073,7 @@ export function createMappingFunctions(host){
                 + 'ULONG AllocationAttributes, HANDLE FileHandle)',
             /** @param {number[]} args */
             handler: ([out, , attributes, maximum, page, flags, file])=>{
-                if ((out >>> 0) === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
@@ -1082,12 +1082,14 @@ export function createMappingFunctions(host){
                 {
                     return STATUS.INVALID_HANDLE;
                 }
-                if ((attributes >>> 0) !== 0 && guest.u32(wholeAddress(attributes) + 8) !== 0)
+                // OBJECT_ATTRIBUTES.ObjectName, its third field of a pointer's width.
+                if (wholeAddress(attributes) !== 0
+                    && guest.ptr(wholeAddress(attributes) + 2 * (host.pointerSize ?? 4)) !== 0)
                 {
                     host.divergence?.('NtCreateSection',
                         'a named section is made without its name');
                 }
-                const size = (maximum >>> 0) === 0 ? [0, 0]
+                const size = wholeAddress(maximum) === 0 ? [0, 0]
                     : [guest.u32(wholeAddress(maximum) + 4), guest.u32(wholeAddress(maximum))];
                 return settle(makeSection(opened ? opened.node : null, page & PAGE_MASK,
                     flags || SEC_COMMIT, size[0], size[1]), made=>{
@@ -1095,7 +1097,7 @@ export function createMappingFunctions(host){
                     {
                         return made.status;
                     }
-                    guest.set32(wholeAddress(out), openSection(made));
+                    guest.setPtr(wholeAddress(out), openSection(made));
                     return STATUS.SUCCESS;
                 });
             },
@@ -1119,7 +1121,7 @@ export function createMappingFunctions(host){
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                const given = readObjectAttributes(guest, attributes);
+                const given = readObjectAttributes(guest, attributes, host.pointerSize);
                 const walked = nameToWalk(given, true);
                 if ('status' in walked || given === null || walked.name === null)
                 {
@@ -1143,7 +1145,7 @@ export function createMappingFunctions(host){
                     }
                     if (found)
                     {
-                        guest.set32(wholeAddress(out), openNamed(found));
+                        guest.setPtr(wholeAddress(out), openNamed(found));
                         return STATUS.SUCCESS;
                     }
                 }
@@ -1242,7 +1244,7 @@ export function createMappingFunctions(host){
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                if (guest.u32(wholeAddress(base)) !== 0)
+                if (guest.ptr(wholeAddress(base)) !== 0)
                 {
                     host.divergence?.('NtMapViewOfSection',
                         'a view goes where there is room, not at the address asked for');
@@ -1250,7 +1252,7 @@ export function createMappingFunctions(host){
                 const from = wholeAddress(offsetAt);
                 const [low, high] = from === 0 ? [0, 0] : [guest.u32(from), guest.u32(from + 4)];
                 const { status, length } = windowOf(section, fileOffset(low, high),
-                    guest.u32(wholeAddress(sizeAt)));
+                    guest.ptr(wholeAddress(sizeAt)));
                 if (status !== STATUS.SUCCESS)
                 {
                     return status;
@@ -1263,8 +1265,8 @@ export function createMappingFunctions(host){
                     {
                         return STATUS.NO_MEMORY;
                     }
-                    guest.set32(wholeAddress(base), address);
-                    guest.set32(wholeAddress(sizeAt), pageRound(length));
+                    guest.setPtr(wholeAddress(base), address);
+                    guest.setPtr(wholeAddress(sizeAt), pageRound(length));
                     return section.image && address !== section.image.image.imageBase
                         ? STATUS.IMAGE_NOT_AT_BASE : STATUS.SUCCESS;
                 });
