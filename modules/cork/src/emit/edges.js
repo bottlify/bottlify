@@ -33,7 +33,9 @@ export class BlockEdges {
         const count = blocks.length;
         /** @type {Paths | null} */
         this.incoming = null;
-        this.original = blockIndex(blocks);
+        /** Named as the map it answers like: `comesBackTo` and `comesBackAt` take one.
+         * @type {Map<number, number>} */
+        this.original = /** @type {any} */ (blockIndex(blocks));
         this.placed = i32Table(count);
         this.order = i32Table(count);
         this.first = i32Table(count + 1);
