@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     checkAddresses, checkReturns, checkText, cutAddresses, cutsIn, checkTableCuts,
+    routineCuts,
 } from './check-wide-arguments.mjs';
 import {
     layoutOf, namesOf, outsOf, pointersOf, resultOf, returnsPointer,
@@ -255,6 +256,11 @@ test('a handler\'s own source cut back to a dword, in every form it takes its ar
         [3]), ['rest.map(value=>value >>> 0)']);
     assert.deepEqual(cutsIn('([folder, ...rest])=>call(folder, rest.map(value=>value >>> 0))',
         [0]), [], 'the declared one is before the rest');
+    // Named in the body, and only there.
+    assert.deepEqual(cutsIn('args=>{ const [proc, data] = args; return run(proc >>> 0, data); }',
+        [0]), ['proc >>> 0']);
+    assert.deepEqual(cutsIn('args=>{ const [proc, size] = args; return run(proc, size >>> 0); }',
+        [0]), []);
     // A null test, a truth test and a ternary keep the answer.
     assert.deepEqual(cutsIn('([p])=>(p >>> 0 === 0 ? 0 : (p >>> 0) ? read(wholeAddress(p)) : 1)',
         [0]), []);
@@ -287,4 +293,14 @@ test('a dword declared a size is one the signature has a size in', ()=>{
     const bad = `/** HGLOBAL GlobalAlloc(UINT uFlags, SIZE_T dwBytes) */
         GlobalAlloc: { returns: 'pointer', argBytes: 8, sizes: [0], handler: ()=>0 },`;
     assert.match(checkAddresses(bad)[0].problem ?? '', /sizes names dword 0/);
+});
+
+test('a routine of the program\'s called at its low dword is found, however it is called', ()=>{
+    const calls = (/** @type {string} */ text)=>routineCuts(text).map(({ call })=>call);
+    assert.deepEqual(calls('await call(proc >>> 0, [data], thread)'), ['call(proc >>> 0']);
+    assert.deepEqual(calls('host.call(\n    job.entry | 0,\n    [])'), ['call( job.entry | 0']);
+    assert.deepEqual(calls('h.callGuest({ args, entry: to >>> 0 })'),
+        ['callGuest({ args, entry: to >>> 0']);
+    assert.deepEqual(calls('call(wholeAddress(proc), [point.x >>> 0])'), []);
+    assert.deepEqual(routineCuts('one();\ncall(p >>> 0)').map(({ line })=>line), [2]);
 });

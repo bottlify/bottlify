@@ -783,7 +783,7 @@ export function createMsiFunctions(host){
                 note(`Library ${path} has no export ${entry}.`);
                 return null;
             }
-            return (await host.call(address >>> 0, args, thread)) >>> 0;
+            return (await host.call(address, args, thread)) >>> 0;
         }
         finally
         {
@@ -1610,7 +1610,7 @@ export function createMsiFunctions(host){
             {
                 return null;
             }
-            const answer = (await host.call(address >>> 0, args(block), thread)) >>> 0;
+            const answer = (await host.call(address, args(block), thread)) >>> 0;
             return { answer, block: guest.snapshot(block, data.length) };
         }
         finally

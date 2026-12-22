@@ -588,3 +588,26 @@ test('a callback checks live thread records without a snapshot', ()=>{
         /on gone's stack/);
     assert.equal(writes, 3);
 });
+
+test('a routine where the process has nothing is refused by the name of who called it', ()=>{
+    const kinds = new Map([[0x401000, { name: 'image', kind: 'image' }],
+        [0x40001000, { name: 'image (low dword)', kind: 'reserved' }]]);
+    /** @type {any[]} */
+    const resumed = [];
+    const made = createCallbacks({
+        cpu: { readReg32: ()=>0, writeReg32: (/** @type {string} */ name,
+            /** @type {number} */ value)=>resumed.push([name, value]), bits: ()=>32 },
+        kernel: { threads: ()=>[] },
+        memory: { writeU32: ()=>{} },
+        reserveTrap: ()=>({ id: 1, address: SENTINEL }),
+        regionAt: address=>kinds.get(address),
+    });
+    made.reserve();
+    const to = (/** @type {number} */ entry)=>made.callNow({ thread: thread('main'), entry,
+        stackAtRest: 0x9000, by: 'USER32.dll!EnumWindows', onReturn: ()=>{} });
+    assert.throws(()=>to(0x40001000), /EnumWindows .* 0x40001000, .*\(image \(low dword\)\)/);
+    assert.throws(()=>to(0x7000), /EnumWindows .* 0x7000, .*\(nothing there\)/);
+    assert.deepEqual(resumed, [], 'and the thread is sent nowhere');
+    to(0x401000);
+    assert.deepEqual(resumed.at(-1), ['eip', 0x401000]);
+});

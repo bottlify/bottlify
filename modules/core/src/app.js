@@ -1908,7 +1908,7 @@ async function buildApp(options){
         /** @param {number} callback @param {number} context */
         register: (callback, context)=>{
             const cookie = nextNotificationCookie++;
-            notifications.set(cookie, { callback: callback >>> 0, context: context >>> 0 });
+            notifications.set(cookie, { callback, context });
             return cookie;
         },
         /** @param {number} cookie */

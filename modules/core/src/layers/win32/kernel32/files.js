@@ -1236,8 +1236,8 @@ export function createFileFunctions(host){
         overlappedResult(guest.set32, layout, overlapped, ERROR_SUCCESS, transferred);
         if ((routine >>> 0) !== 0)
         {
-            host.queueApc?.(thread, routine >>> 0,
-                [ERROR_SUCCESS, transferred >>> 0, overlapped >>> 0]);
+            host.queueApc?.(thread, routine,
+                [ERROR_SUCCESS, transferred >>> 0, wholeAddress(overlapped)]);
         }
         return 1;
     };
@@ -4307,8 +4307,8 @@ export function createFileFunctions(host){
                     }
                     if ((apc >>> 0) !== 0)
                     {
-                        host.queueApc?.(host.currentThread?.() ?? null, apc >>> 0,
-                            [context >>> 0, block >>> 0, 0]);
+                        host.queueApc?.(host.currentThread?.() ?? null, apc,
+                            [wholeAddress(context), wholeAddress(block), 0]);
                     }
                 }
                 return answer;
@@ -4330,7 +4330,7 @@ export function createFileFunctions(host){
             {
                 // A handle opened for overlapped I/O does not wait: the stream
                 // finishes the call through these, as Windows does.
-                const io = { event: event >>> 0, apc: apc >>> 0, context: context >>> 0 };
+                const io = { event: event >>> 0, apc, context: wholeAddress(context) };
                 const answer = writing
                     ? stream.write(handle, buffer, length, block, true, 0, 0, io)
                     : stream.read(handle, buffer, length, block, true, 0, io);

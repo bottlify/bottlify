@@ -2140,7 +2140,7 @@ export function createDirectSound({
         return (async()=>{
             for (const args of entries)
             {
-                if ((await callGuest(callback >>> 0, args, thread) | 0) === 0)
+                if ((await callGuest(callback, args, thread) | 0) === 0)
                 {
                     break;
                 }
@@ -2440,13 +2440,13 @@ export function createDirectSound({
                 },
                 /** There is none. */
                 DirectSoundCaptureEnumerateA: {
-                    sig: 'HRESULT DirectSoundCaptureEnumerateA/W(callback, '
-                        + 'context)',
+                    sig: 'HRESULT DirectSoundCaptureEnumerateA/W('
+                        + 'LPDSENUMCALLBACK lpDSEnumCallback, LPVOID lpContext)',
                     handler: ()=>DS_OK,
                 },
                 DirectSoundCaptureEnumerateW: {
-                    sig: 'HRESULT DirectSoundCaptureEnumerateA/W(callback, '
-                        + 'context)',
+                    sig: 'HRESULT DirectSoundCaptureEnumerateA/W('
+                        + 'LPDSENUMCALLBACK lpDSEnumCallback, LPVOID lpContext)',
                     handler: ()=>DS_OK,
                 },
                 /**

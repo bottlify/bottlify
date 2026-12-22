@@ -967,7 +967,7 @@ export function createSetupapiFunctions(host){
         }
         const memory = scratch();
         /** @param {number} message @param {number} param1 @param {number} param2 */
-        const notify = async(message, param1, param2)=>(await host.call(callback >>> 0,
+        const notify = async(message, param1, param2)=>(await host.call(callback,
             [context >>> 0, message, param1 >>> 0, param2 >>> 0], thread)) >>> 0;
         /** The file being written, closed if the walk ends inside it. */
         let writing = null;
@@ -1272,7 +1272,7 @@ export function createSetupapiFunctions(host){
                         {
                             param1 = first.value;
                         }
-                        const answer = (await host.call(callback >>> 0,
+                        const answer = (await host.call(callback,
                             [context >>> 0, message, param1 >>> 0, param2 >>> 0], thread)) >>> 0;
                         const path = param2 === newPath ? optionalText(newPath, wide) ?? '' : '';
                         return { answer, path };

@@ -127,7 +127,7 @@ export function createShaderValidator({ memory, callGuest, currentThread, alloca
         }
         const thread = currentThread?.();
         return messages.reduce((/** @type {Promise<unknown>} */ before, [file, line, id])=>
-            before.then(()=>callGuest({ entry: to >>> 0,
+            before.then(()=>callGuest({ entry: to,
                 args: [file >>> 0, line >>> 0, 0, id, textOf(id), about >>> 0], thread })),
         Promise.resolve()).then(()=>hr);
     };
