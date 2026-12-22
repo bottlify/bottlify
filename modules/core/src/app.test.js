@@ -1439,7 +1439,7 @@ test('the guest clock is credited with all the wall time between credits, capped
     assert.equal(credit(), 250, 'a stall is capped');
     wall += 2000;
     assert.equal(credit(Infinity), 2000, 'a wait that was asked for is credited in full');
-    assert.deepEqual(advanced, [3, 4, 0, 250, 2000]);
+    assert.deepEqual(advanced, [3, 4, 250, 2000]);
 });
 
 test('the space above the program moves up past an image too large for the fixed layout', ()=>{

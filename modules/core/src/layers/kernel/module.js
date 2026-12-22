@@ -776,6 +776,20 @@ export function createKernelModule(){
                     state.refreshClock = refresh;
                 },
                 /**
+                 * Milliseconds of guest time as a program asks for it by a call: the clock
+                 * brought up to the host's first, which moves it alone and wakes nobody. Not
+                 * for whoever the clock tells of its moves.
+                 */
+                timeNow(){
+                    state.refreshClock?.();
+                    return state.clock.virtualTime();
+                },
+                /** The guest's wall clock the same way, in milliseconds since 1970. */
+                wallNow(){
+                    state.refreshClock?.();
+                    return state.clock.wallClock();
+                },
+                /**
                  * Whether another process of the run is running beside this
                  * one: while it answers true the clock is not moved to a
                  * deadline, and a timed wait is sat through in real time.
