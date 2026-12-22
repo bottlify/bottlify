@@ -916,6 +916,8 @@ export function createGpuRenderer(services){
      * @property {number} width
      * @property {number} height
      * @property {DrawTarget} target  the back buffer as a target
+     * @property {number} users  the contexts that draw into it or read it, each use counted
+     * @property {boolean} kept  whether they are the window's own, which outlive its contexts
      */
     /** @type {WeakMap<object, DrawableSurfaces>} context -> its drawable's surfaces */
     const drawables = new WeakMap();
@@ -5672,6 +5674,17 @@ export function createGpuRenderer(services){
         return levelView(attachment.texture, attachment.level, attachment.face, recording);
     };
 
+    /** Its surface goes back: deleted, or given other storage.
+     * @param {import('./objects.js').RenderbufferObject} rb */
+    const renderbufferGone = rb=>{
+        const made = renderbufferSurfaces.get(rb);
+        if (made)
+        {
+            renderbufferSurfaces.delete(rb);
+            backend.releaseSurface(made.surface);
+        }
+    };
+
     /**
      * A renderbuffer's surface, made again when its storage is. A colour one
      * is a copy's source and destination too (glCopyImageSubData).
@@ -5683,6 +5696,7 @@ export function createGpuRenderer(services){
         let made = renderbufferSurfaces.get(rb);
         if (!made || made.version !== rb.version)
         {
+            renderbufferGone(rb);
             made = {
                 version: rb.version,
                 surface: backend.createSurface({
@@ -6689,6 +6703,49 @@ export function createGpuRenderer(services){
     };
 
     /**
+     * Surfaces of a size the window has no more, or of a context alone, go back once no
+     * context uses them.
+     *
+     * @param {DrawableSurfaces} surfaces
+     */
+    const letGoOfUnused = surfaces=>{
+        if (surfaces.users > 0 || surfaces.kept)
+        {
+            return;
+        }
+        for (const one of [surfaces.colour, surfaces.front, ...surfaces.shown, surfaces.depth])
+        {
+            if (one)
+            {
+                backend.releaseSurface(one);
+            }
+        }
+    };
+    /**
+     * What a context draws into (`drawables`) or reads (`readers`) from here on.
+     *
+     * @param {WeakMap<object, DrawableSurfaces>} by @param {object} context
+     * @param {DrawableSurfaces | null} surfaces  null for a context deleted
+     */
+    const useSurfaces = (by, context, surfaces)=>{
+        const before = by.get(context);
+        if (surfaces)
+        {
+            surfaces.users++;
+            by.set(context, surfaces);
+        }
+        else
+        {
+            by.delete(context);
+        }
+        if (before)
+        {
+            before.users--;
+            letGoOfUnused(before);
+        }
+    };
+
+    /**
      * A drawable's colour pair and depth-stencil surface: a window's, found by
      * its key if it has them at this size, made otherwise.
      *
@@ -6702,6 +6759,11 @@ export function createGpuRenderer(services){
         if (held && held.width === width && held.height === height)
         {
             return held;
+        }
+        if (held)
+        {
+            held.kept = false;
+            letGoOfUnused(held);
         }
         const usage = TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING
             | TextureUsage.COPY_SRC;
@@ -6724,6 +6786,8 @@ export function createGpuRenderer(services){
             width,
             height,
             target: /** @type {any} */ (null),
+            users: 0,
+            kept: drawable.key !== undefined,
         };
         surfaces.target = {
             key: 'window', width, height, flipped: false, colours: [surfaces.colour],
@@ -7907,10 +7971,16 @@ export function createGpuRenderer(services){
          */
         attach(context, drawable){
             const surfaces = surfacesFor(drawable);
-            drawables.set(context, surfaces);
+            useSurfaces(drawables, context, surfaces);
             // WGL_ARB_make_current_read: what the default framebuffer is read
             // from is the read DC's window.
-            readers.set(context, drawable.read ? surfacesFor(drawable.read) : surfaces);
+            useSurfaces(readers, context, drawable.read ? surfacesFor(drawable.read) : surfaces);
+        },
+
+        /** A context deleted: it uses no surfaces more. @param {object} context */
+        detach(context){
+            useSurfaces(drawables, context, null);
+            useSurfaces(readers, context, null);
         },
 
         /** @param {object} context */
@@ -7943,6 +8013,7 @@ export function createGpuRenderer(services){
         textureGone(texture){
             replaceCopy(texture);
         },
+        renderbufferGone,
 
         clear,
         blit,

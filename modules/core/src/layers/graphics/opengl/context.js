@@ -778,6 +778,8 @@ export function createGlContext(options = {}){
             : null,
         deviceHolds: gpu?.deviceHolds ? level=>gpu.deviceHolds(level) : null,
         textureGone: gpu?.textureGone ? texture=>gpu.textureGone(texture) : null,
+        renderbufferGone: gpu?.renderbufferGone
+            ? renderbuffer=>gpu.renderbufferGone(renderbuffer) : null,
         levelsGiven: gpu?.levelsGiven
             ? (texture, alive)=>{
                 if (attached)
@@ -939,6 +941,7 @@ export function createGlContext(options = {}){
 
         destroy(){
             destroyed = true;
+            gpu?.detach?.(context);
             shareGroup.contexts--;
             placed?.give();
             placed = null;

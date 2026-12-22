@@ -76,6 +76,8 @@
  *           A deleted texture nothing refers to any more: its copy on the device
  *           goes back (`gpu.js` textureGone). Null in a build that draws on the
  *           processor.
+ * @property {((renderbuffer: import('./objects.js').RenderbufferObject) => void) | null}
+ *           [renderbufferGone]  The same of a deleted renderbuffer.
  * @property {((level: import('./objects.js').TextureLevel) => boolean) | null} [deviceHolds]
  *           Whether a level's content lives on the device alone (its bytes here
  *           let go once uploaded, or written there): a read-back from this
