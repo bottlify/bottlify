@@ -36,6 +36,11 @@ export const ABSENT_PROFILER = Object.freeze({
     snapshot: ()=>({ frames: 0, counters: {}, uploadsByLabel: {}, recentFrames: [] }),
 });
 
+/** What a phase that did not run in a frame reads as. */
+const NOT_RUN = -1;
+/** The phases a frame may have. */
+const MOST_PHASES = 16;
+
 /**
  * @param {Object} options
  * @param {()=>number} options.now
@@ -69,8 +74,27 @@ export function createProfiler(options){
     const recent = [];
     /** @type {any} */
     let frame = null;
-    /** When each phase was opened last. @type {Record<string, number>} */
-    const begun = {};
+    /**
+     * When each phase was opened last, by its number, and in a frame's record its time so far:
+     * in lanes, as a fraction put in an object's field by its name is made on the heap.
+     */
+    const begun = new Float64Array(MOST_PHASES);
+    /** Each phase met by its name, in the order met. @type {Map<string, number>} */
+    const phaseNumbers = new Map();
+    /** @param {string} name */
+    const phaseOf = name=>{
+        let number = phaseNumbers.get(name);
+        if (number === undefined)
+        {
+            number = phaseNumbers.size;
+            if (number === MOST_PHASES)
+            {
+                throw new Error(`profiler: a phase past ${MOST_PHASES}: ${name}`);
+            }
+            phaseNumbers.set(name, number);
+        }
+        return number;
+    };
 
     /** @returns {any} */
     const blankFrame = ()=>({
@@ -86,15 +110,11 @@ export function createProfiler(options){
         bindGroupsCreated: 0,
         bindGroupsReused: 0,
         uniformBlocks: 0,
-        phases: {},
+        phases: new Float64Array(MOST_PHASES).fill(NOT_RUN),
     });
 
-    /** What a phase that did not run in a frame reads as. */
-    const NOT_RUN = -1;
-    /** A record's numbers and the phases met, once: listed anew they were two lists a frame. */
+    /** A record's numbers, once: listed anew they were a list a frame. */
     const fields = Object.keys(blankFrame()).filter(name=>name !== 'phases');
-    /** @type {string[]} */
-    const phaseNames = [];
     /** @param {any} entry  a frame's record, as `blankFrame` makes one but for its phases */
     const blank = entry=>{
         const { phases } = entry;
@@ -102,10 +122,7 @@ export function createProfiler(options){
         {
             entry[fields[k]] = 0;
         }
-        for (let k = 0; k < phaseNames.length; k++)
-        {
-            phases[phaseNames[k]] = NOT_RUN;
-        }
+        phases.fill(NOT_RUN);
         entry.index = counters.frames;
         entry.startedAt = options.now();
         return entry;
@@ -173,18 +190,15 @@ export function createProfiler(options){
          * @param {string} name
          */
         phaseBegin(name){
-            if (begun[name] === undefined)
-            {
-                phaseNames.push(name);
-            }
-            begun[name] = options.now();
+            begun[phaseOf(name)] = options.now();
         },
         /** @param {string} name */
         phaseEnd(name){
             if (frame)
             {
                 const { phases } = frame;
-                phases[name] = Math.max(0, phases[name] ?? 0) + options.now() - begun[name];
+                const phase = phaseOf(name);
+                phases[phase] = Math.max(0, phases[phase]) + options.now() - begun[phase];
             }
         },
 
@@ -247,7 +261,8 @@ export function createProfiler(options){
                 counters: { ...counters },
                 uploadsByLabel: JSON.parse(JSON.stringify(uploadsByLabel)),
                 recentFrames: recent.map(entry=>({ ...entry, phases: Object.fromEntries(
-                    Object.entries(entry.phases).filter(([, ms])=>ms !== NOT_RUN)) })),
+                    [...phaseNumbers].filter(([, phase])=>entry.phases[phase] !== NOT_RUN)
+                        .map(([name, phase])=>[name, entry.phases[phase]])) })),
             };
         },
     };
