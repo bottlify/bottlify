@@ -17,6 +17,7 @@ import { moduleDigest, packRegion } from './cache.js';
 import { storedIn } from './stored-functions.js';
 import { framing } from './record-frame.js';
 import { relinkBatch } from './emit-built.js';
+import { compileFunctions } from './compiled-whole.js';
 
 /**
  * The pool reads tenths of a millisecond worked, regions emitted and the
@@ -44,6 +45,24 @@ export function compileHere(bytes){
     }
     catch (e){
         return { compiled: null, compileError: String(e).slice(0, 160) };
+    }
+}
+
+/**
+ * A module's functions compiled here too (`compileFunctions`), or why they were not: the
+ * engine thread then compiles each as it meets it, and the reason is counted.
+ *
+ * @param {Parameters<typeof compileFunctions>} of
+ * @returns {string | undefined}
+ */
+function wholeHere(...of){
+    try
+    {
+        compileFunctions(...of);
+        return undefined;
+    }
+    catch (e){
+        return String(e).slice(0, 160);
     }
 }
 
@@ -102,7 +121,8 @@ function connection(send, loan = null){
     /**
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
-     *     doorbell?: any, storeVersion?: number, frames?: boolean, room?: Uint8Array[] | null,
+     *     doorbell?: any, whole?: boolean, storeVersion?: number, frames?: boolean,
+     *     room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
      */
@@ -155,6 +175,9 @@ function connection(send, loan = null){
             // The executor only has to instantiate the compiled handle.
             const compileAt = performance.now();
             const { compiled, compileError } = compileHere(batch.module);
+            // Code a program is running, moved to this module: not compiled between its frames.
+            const wholeError = data.whole === true && compiled !== null && layout.placed === true
+                ? wholeHere(compiled, workspace.memory, layout, features) : undefined;
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
             // compressing its megabytes there held the thread some twenty
@@ -176,7 +199,7 @@ function connection(send, loan = null){
             // and encoding are `emitMs` and `encodeMs`).
             const compileMs = packAt - compileAt;
             const packMs = started + busyMs - packAt;
-            send({ id, record, compiled, compileError, busyMs, compileMs, packMs,
+            send({ id, record, compiled, compileError, wholeError, busyMs, compileMs, packMs,
                 made: { needed: room.needed, own: room.own } }, transferOf(batch));
             if (loan)
             {

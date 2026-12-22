@@ -189,18 +189,18 @@ export function createTranslators(state){
             Atomics.store(translator.progress, 0, 0);
         }
         translator.adapter.post(translator.words === undefined
-            ? { id, relink, layout: emitLayout, features: found, room,
+            ? { id, relink, layout: emitLayout, features: found, room, whole: pending.alone,
                 options: { ...fixedOptions, ...optionsNow() }, ...version }
             : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
-                room, ...version }, transfer);
+                room, whole: pending.alone, ...version }, transfer);
     };
 
     /**
      * A matching answer returns the workspace before publication can dispatch again.
      * @param {Translator} translator
      * @param {{ id: number, batch: import('./emit-built.js').BuiltBatch | null,
-     *     compiled?: WebAssembly.Module | null, compileError?: string, message?: string,
-     *     busyMs?: number, made?: { needed: number, own: number },
+     *     compiled?: WebAssembly.Module | null, compileError?: string, wholeError?: string,
+     *     message?: string, busyMs?: number, made?: { needed: number, own: number },
      *     compileMs?: number, packMs?: number }} data
      */
     const onWorkerResults = (translator, data)=>{
@@ -234,6 +234,10 @@ export function createTranslators(state){
         {
             refused.workerCompile = (refused.workerCompile ?? 0) + 1;
             refused[`worker compile: ${data.compileError}`] = 1;
+        }
+        if (data.wholeError !== undefined)
+        {
+            refused[`worker functions: ${data.wholeError}`] = 1;
         }
         if (settings.timings === true)
         {

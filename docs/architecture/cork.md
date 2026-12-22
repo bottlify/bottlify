@@ -113,7 +113,10 @@ for the access keeps testing one window for several (`closedReached`).
   (`relinkAfter`, `relinkQuiet`), a [relink](../../modules/cork/src/runtime/relink.js)
   gathers regions still in their original batches. Regions with more than one recent visit
   go together, busiest first, up to `relinkRegions` per module. The rest go separately, at
-  most `relinkCold` per module, so a loop need not keep code used once during loading.
+  most `relinkCold` per module, so a loop need not keep code used once during loading. The worker compiles
+  each function of such a module before it hands it over
+  ([`compiled-whole.js`](../../modules/cork/src/runtime/compiled-whole.js)): the engine would
+  compile it at its first call, between two frames of a program already running the code.
   Visits include host entries, sampled transfers between modules and returns after eviction.
   They count over the last completed sweep interval and the current one. With sweeps off
   (`coldMs = 0`), they accumulate until relink.
