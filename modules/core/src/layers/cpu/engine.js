@@ -183,11 +183,13 @@ export function engineContractProblem(engineModule, url){
  * before a name, and how a worker of this thread's is joined to the run's cache to read the
  * same names in place. An executor asks the process for room, fills the reserved body
  * and tells the process to publish it. The link carries only the name, length, offset
- * and completion status, whatever the size of the function.
+ * and completion status, whatever the size of the function. A miss on a cold body has it
+ * brought back, on an executor through the process.
  *
  * @typedef {Object} KeptStore
  * @property {{ with: <T>(name: string, read: (body: Uint8Array) => T) => T | undefined,
  *     put: (name: string, bytes: Uint8Array) => boolean,
+ *     look?: (name: string) => 'hot' | 'cold' | null,
  *     fill?: (name: string, length: number, write: (into: Uint8Array) => void) => boolean }} space
  * @property {string} prefix
  * @property {(() => ({ shared: import('@bottlify/cellar').SharedIndex } | null)) | null} [join]

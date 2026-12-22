@@ -11,7 +11,11 @@ import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE, UNDER_WAY, answerStoreAsks, stor
     from './store-relay.js';
 import { testCache } from '../../cache/testing.fixture.js';
 import { createCacheTranslationStore, sharedRecords } from './translation-store.js';
-import { createLinkMemory, createMemory, linkBytes, openLink } from '@bottlify/cellar';
+import { createLinkMemory, createMemory, createReader, linkBytes, openKeeper, openLink }
+    from '@bottlify/cellar';
+import { cacheSpace } from '../../cache/module.js';
+import { opfsDisk } from '../../filesystem/internal/opfs-disk.js';
+import { fakeOpfs } from '../../filesystem/internal/opfs.fixture.js';
 import { LINK_BYTES } from './executor-channel.js';
 import { framing } from './record-frame.js';
 import { linkSide } from '../../../system/run-link.js';
@@ -663,6 +667,49 @@ test('a kept function crosses a full link arena through its final cache body', a
         assert.equal(space.with(name, body=>body.every((byte, i)=>bytes[i] === byte)
             && body.length === length), true);
     }
+});
+
+test('a kept function on the run\'s disk comes back for an executor that looks for it, asked for'
+    + ' once until the process has answered', async t=>{
+    const keeper = await openKeeper({ budget: 2 << 20, segmentBytes: 1 << 20,
+        disk: opfsDisk(fakeOpfs().root) });
+    await keeper.ready();
+    t.after(()=>keeper.close());
+    let raised = 0;
+    const reader = createReader({ shared: keeper.shared, keeper: { ownThread: true,
+        reserve: keeper.reserve, raise: name=>keeper.raise(name),
+        raiseLater: name=>{
+            raised++;
+            keeper.raise(name);
+        },
+        drop: name=>{
+            keeper.drop(name);
+        } } });
+    const kept = cacheSpace(reader, KEPT_SPACE, KEPT_OPTIONS);
+    const answer = answerStoreAsks({ store: null, kept, failed: detail=>assert.fail(detail) });
+    const { client } = linked(answer);
+    client.join({ shared: keeper.shared });
+    const space = client.kept()?.space;
+    assert.ok(space);
+    assert.ok(kept.put('function', Uint8Array.of(9, 8, 7)));
+    // Other bodies of the run take the room: the function goes to the disk.
+    const other = cacheSpace(reader, 'other');
+    for (let n = 0; n < 16; n++)
+    {
+        assert.ok(other.put(`b${n}`, new Uint8Array(256 << 10).fill(n)));
+    }
+    assert.equal(space.look?.('function'), 'cold');
+    assert.equal(space.with('absent', ()=>true), undefined);
+    for (let look = 0; look < 100; look++)
+    {
+        assert.equal(space.with('function', ()=>true), undefined, 'not waited for');
+    }
+    for (let turn = 0; turn < 100 && space.with('function', ()=>true) === undefined; turn++)
+    {
+        await new Promise(resolve=>setImmediate(resolve));
+    }
+    assert.deepEqual(space.with('function', body=>[...body]), [9, 8, 7]);
+    assert.ok(raised >= 1 && raised < 10, `${raised} times brought back`);
 });
 
 test('a function has one writer until it commits, fails or its executor ends', async()=>{
