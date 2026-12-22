@@ -240,6 +240,15 @@ export function createOpenglRoot(services){
             return settled ? services.frameQueued?.(settled) ?? null : null;
         },
 
+        /**
+         * A window or a pbuffer destroyed: its surfaces go once no context uses them.
+         *
+         * @param {string} key  as `attach` was given it
+         */
+        ForgetDrawable(key){
+            renderer()?.forgetDrawable?.(key);
+        },
+
         /** What a call that filled a recording waits for (`gpu.js` takeFilled). */
         filled: ()=>gpu?.takeFilled?.() ?? null,
 

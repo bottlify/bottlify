@@ -363,12 +363,15 @@ flowchart TB
   program deletes, once nothing refers to it (a framebuffer, a view, another context of its share
   group), gives its GPU copy back once the frames that drew with it are submitted (`deleted-objects.js`
   `collectDeleted`), and so does a renderbuffer, deleted or given other storage. A window's
-  surfaces of a size it has no more go once no context draws into them (`letGoOfUnused`). Contexts current on several threads record side by side: each
+  surfaces of a size it has no more go once no context draws into them (`letGoOfUnused`), and
+  a destroyed window's or pbuffer's when the program next lets go of a context or gives a window
+  its pixel format (`wgl.js` `forgetDestroyed`). Contexts current on several threads record side by side: each
   recording has its number from when it opens (`Cuts.open` in `scope.js`), so whatever is let
   go of or written over waits for all those open, whichever is shown first. A context that never
   swaps is sent once others have recorded eight more, and any recording once it holds 32 MB of
   commands, uniforms and texels and of what was let go of meanwhile (`recordingInto`): the call
-  that filled it waits for its replay.
+  that filled it waits for its replay, and on the graphics worker the calls after it wait in
+  the ring (`remote/opengl.js` `spent`).
   `gpu-allocation.test.js` counts each API's textures on the device, by format
   and size, on both threads that draw.
 - **Dynamic buffers.** A program may write a dynamic buffer through the pointer a lock gave it,

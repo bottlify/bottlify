@@ -989,6 +989,9 @@ export function createGraphicsModule(){
                     /** @param {number} hdc */
                     describeDrawable: hdc=>clientDrawable(win32.gdi().describeDrawable(hdc),
                         win32.windows()),
+                    /** @param {number} window */
+                    windowLives: window=>win32.windows().some(
+                        (/** @type {{ hwnd: string }} */ each)=>Number(each.hwnd) === window),
                     // A context on a memory DC draws into the bitmap selected
                     // there (`wgl-bitmap.js`).
                     /** @param {number} hdc */

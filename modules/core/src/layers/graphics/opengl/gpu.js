@@ -8046,6 +8046,17 @@ export function createGpuRenderer(services){
             useSurfaces(readers, context, drawable.read ? surfacesFor(drawable.read) : surfaces);
         },
 
+        /** A window or a pbuffer destroyed. @param {string} key */
+        forgetDrawable(key){
+            const held = windows.get(key);
+            if (held)
+            {
+                windows.delete(key);
+                held.kept = false;
+                letGoOfUnused(held);
+            }
+        },
+
         /** A context deleted: it uses no surfaces more. @param {object} context */
         detach(context){
             useSurfaces(drawables, context, null);
