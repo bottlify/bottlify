@@ -100,7 +100,7 @@ export function createRegions(state){
     const byPage = new Map();
     const GRANULES = 1 << (12 - Tables.CODE_GRANULE_SHIFT);
     /**
-     * By code page, how many regions' extents there start at each granule and
+     * By code page, how many pieces of regions' code there start at each granule and
      * end at each: the page's code range is the first start and the last end,
      * so a region that goes takes its own out rather than the range being made
      * again from every region left -- a page of small functions formed into
@@ -111,8 +111,7 @@ export function createRegions(state){
     const pageExtents = new Map();
     /** @param {RegionRecord} record @param {1 | -1} sign */
     const countExtents = (record, sign)=>{
-        for (const [page, [from, to]] of record.extents)
-        {
+        rt.facts.granules(record.facts, (page, from, to)=>{
             let tally = pageExtents.get(page);
             if (tally === undefined)
             {
@@ -121,7 +120,7 @@ export function createRegions(state){
             }
             tally[from] += sign;
             tally[GRANULES + 1 + to] += sign;
-        }
+        });
     };
 
     /**
@@ -132,9 +131,9 @@ export function createRegions(state){
      * @param {RegionRecord[]} records
      */
     const unpublish = records=>{
-        // The pages the dropped regions spanned, taken before the records
-        // leave their sets.
-        const touched = new Set(records.flatMap(record=>[...record.pages]));
+        // The pages the dropped regions lay on.
+        /** @type {Set<number>} */
+        const touched = new Set();
         for (const record of records)
         {
             for (const slot of record.slots)
@@ -144,17 +143,19 @@ export function createRegions(state){
             }
             releaseFunction(record);
             leaveHeld(record);
-            for (const p of record.pages)
+            for (const p of rt.facts.pages(record.facts))
             {
+                touched.add(p);
                 byPage.get(p)?.delete(record);
             }
             countExtents(record, -1);
-            for (const start of record.closed ?? [])
+            for (const start of rt.facts.closed(record.facts))
             {
                 forgetClosed(start, record);
             }
             copiesWanted.delete(record);
             regions.delete(record);
+            rt.facts.drop(record);
         }
         for (const p of touched)
         {
@@ -200,7 +201,6 @@ export function createRegions(state){
         forgetClosed,
         copiesWanted,
         byPage,
-        GRANULES,
         countExtents,
         unpublish,
     };

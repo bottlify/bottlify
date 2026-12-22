@@ -1065,7 +1065,9 @@ function describeCork(cork, say){
         say(shared ? `    store sharing: ${shared.putAgain} keys put again,`
             + ` ${shared.missedInFlight} misses of a put on its way,`
             + ` ${shared.missedThenPut} keys missed then put,`
-            + ` ${shared.missedNeverPut} missed and never put` : '    store sharing: not measured');
+            + ` ${shared.missedNeverPut} missed and never put, of the run's first`
+            + ` ${shared.keys} keys; ${shared.untraced} asks of others`
+            : '    store sharing: not measured');
     }
     for (const checks of [cork.transferChecks, cork.belowBlock?.transferChecks])
     {

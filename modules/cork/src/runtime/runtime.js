@@ -505,6 +505,7 @@ export function createCorkRuntime(env){
             endStore();
             rt.releaseModules();
             entries.release();
+            rt.facts.release();
         },
         /** The store's records named on disk (`flushStore`), then the workers ended. */
         async flush(){

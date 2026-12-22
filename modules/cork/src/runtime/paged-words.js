@@ -17,49 +17,51 @@ export const PAGE_WORDS = 1 << PAGE_SHIFT;
 export const PAGE_MASK = PAGE_WORDS - 1;
 const PAGE_BYTES = PAGE_WORDS * 4;
 
-/** @param {import('./spare-pages.js').WorkspaceRun | null | undefined} run */
+/** @typedef {import('./spare-pages.js').WorkspaceRun} WorkspaceRun */
+
+/** @param {WorkspaceRun | null | undefined} run */
 export function createPagedWords(run){
     /** @type {Uint32Array[]} */
     const pages = [];
-    let shared = 0;
-    /** @returns {Uint32Array} zeros */
-    const page = ()=>{
-        if (sharesPages(run) && spareCount(run.pages) > 0)
-        {
-            const at = takeSpare(run, 1);
-            if (at !== null)
-            {
-                shared++;
-                return new Uint32Array(run.memory.buffer, at, PAGE_WORDS).fill(0);
-            }
-        }
-        return new Uint32Array(PAGE_WORDS);
+    /** One page more, of zeros. @returns {number} its number */
+    const add = ()=>{
+        const at = sharesPages(run) && spareCount(run.pages) > 0 ? takeSpare(run, 1) : null;
+        return pages.push(at === null ? new Uint32Array(PAGE_WORDS)
+            : new Uint32Array(/** @type {WorkspaceRun} */ (run).memory.buffer, at, PAGE_WORDS)
+                .fill(0)) - 1;
     };
+    /** @param {Uint32Array} words */
+    const own = words=>words.buffer instanceof ArrayBuffer;
     return {
         /** By number; word i is `pages[i >>> PAGE_SHIFT][i & PAGE_MASK]`. */
         pages,
+        add,
         /** Room for `words` of them. @param {number} words */
         reach(words){
             while (pages.length * PAGE_WORDS < words)
             {
-                pages.push(page());
+                add();
             }
         },
         /** Every page given back; the table is empty, and takes no page of the run again. */
         release(){
             for (const words of pages.splice(0))
             {
-                if (words.buffer instanceof ArrayBuffer)
+                if (!own(words))
                 {
-                    continue;
+                    giveSpare(/** @type {WorkspaceRun} */ (run), words.byteOffset, PAGE_BYTES);
                 }
-                giveSpare(/** @type {import('./spare-pages.js').WorkspaceRun} */ (run),
-                    words.byteOffset, PAGE_BYTES);
-                shared--;
             }
             run = null;
         },
         /** The bytes in the run's memory, and in arrays of their own. */
-        bytes: ()=>({ shared: shared * PAGE_BYTES, own: (pages.length - shared) * PAGE_BYTES }),
+        bytes(){
+            const held = { shared: 0, own: 0 };
+            for (const words of pages)
+            {
+                held[own(words) ? 'own' : 'shared'] += words.byteLength;
+            }
+            return held;
+        },
     };
 }

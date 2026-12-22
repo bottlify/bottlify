@@ -16,7 +16,6 @@
  * `markWritten`) and the threads' stacks (`noteStack`) - all end here.
  */
 
-import { hashOfPlan } from '../region.js';
 import { GUEST_PAGE, PageFlag } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
 
@@ -91,7 +90,7 @@ export function createCodeWrites(state){
         }
     };
 
-    /** @param {Set<number>} of */
+    /** @param {Iterable<number>} of */
     const stamp = of=>[...of].map(page=>generation.get(page) ?? 0).join(',');
 
     /**
@@ -271,17 +270,7 @@ export function createCodeWrites(state){
      * @param {RegionRecord} record
      */
     const bytesChanged = record=>{
-        if (record.sources !== undefined)
-        {
-            return sourcesChanged(record.sources, 0, 0x100000000);
-        }
-        const summary = rt.summaryKept(rt.storedOf(record));
-        if (typeof summary !== 'string')
-        {
-            counts.laps.unread++;
-            return true;
-        }
-        return hashOfPlan(read, JSON.parse(summary).plan) !== record.hash;
+        return rt.facts.hash(record.facts, read) !== record.hash;
     };
 
     /** @param {any} record */

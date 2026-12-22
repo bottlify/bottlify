@@ -239,7 +239,6 @@ test('a timeout uses the last frame report and says when it could not read one',
 
 test('the journal\'s laps are one line, and not measured where a runtime does not say', ()=>{
     assert.equal(describeLaps({}), 'journal laps: not measured');
-    assert.equal(describeLaps({ journalLaps: { laps: 2, checked: 90, dropped: 7, unread: 5 } }),
-        'journal laps: 2; 90 regions checked, 7 dropped, 5 of them only as their record was'
-        + ' not at hand');
+    assert.equal(describeLaps({ journalLaps: { laps: 2, checked: 90, dropped: 7 } }),
+        'journal laps: 2; 90 regions checked, 7 dropped');
 });

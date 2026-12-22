@@ -23,7 +23,7 @@ import { CODE, POOL, bodyOf, preambleOf, programBytes, random } from '../testing
 import { nested, pool } from '../testing/long-machine.js';
 import { callsOf, codeSpansOf, crtOf, emptiesOf, regionOfSummary, spansOf, summaryOf,
     throughStack, usesX87 } from './summary.js';
-import { flatSpans } from './spans.js';
+import { NO_FACTS } from './region-facts.js';
 import { afterBlock, isX87, stackUse, stackUseRecord } from '../emit/x87-stack.js';
 import { step } from '../emit/x87.js';
 import { relinkJob } from './emit-built.js';
@@ -37,7 +37,7 @@ const REGIONS = 40;
  *     form: Parameters<typeof formRegion>[2] }} Body */
 
 /** Code held elsewhere at every third address, for `stopsOf`. @param {number} address */
-const holderAt = address=>(address % 3 === 0 ? flatSpans([[0, 2 ** 32]]) : null);
+const holderAt = address=>(address % 3 === 0 ? 0 : NO_FACTS);
 
 /** What publishing asks of a region. @param {Region} region @param {number} top */
 const published = (region, top)=>({
@@ -52,7 +52,7 @@ const published = (region, top)=>({
 });
 
 /** @param {Region} region @param {number} top */
-const answers = (region, top)=>({ stops: stopsOf(region, top, holderAt),
+const answers = (region, top)=>({ stops: stopsOf(region, top, holderAt, ()=>true),
     ...published(region, top) });
 
 /**
