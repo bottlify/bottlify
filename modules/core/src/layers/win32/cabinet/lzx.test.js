@@ -132,7 +132,7 @@ test('a block and the window carry from one frame to the next', ()=>{
     write(frameTwo, tail);
 
     const decoder = createLzxDecoder(15);
-    const one = decoder.decodeFrame(frameOne.done(), FRAME_SIZE);
+    const one = decoder.decodeFrame(frameOne.done(), FRAME_SIZE).slice();
     const two = decoder.decodeFrame(frameTwo.done(), 100);
     assert.equal(one[FRAME_SIZE - 1], ((FRAME_SIZE - 1) * 13) & 0xff);
     for (let i = 0; i < 100; i++)
@@ -153,7 +153,7 @@ const translatedFrame = (bytes, translation)=>{
     w.bits(translation & 0xffff, 16);
     const tokens = [...bytes].map(literal=>({ literal }));
     encoder(15).block(w, 1, bytes.length, tokens)(w, tokens);
-    return createLzxDecoder(15).decodeFrame(w.done(), bytes.length);
+    return createLzxDecoder(15).decodeFrame(w.done(), bytes.length).slice();
 };
 
 /** @param {number} size @param {[number, number][]} calls */

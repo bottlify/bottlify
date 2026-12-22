@@ -17,7 +17,9 @@
  * ones.
  */
 
+import { ByteRange } from '../../../system/byte-range.js';
 import { byteOf, sourceAt, sourceFields } from '../../../system/byte-source.js';
+import { writeRange } from '../../../system/port.js';
 import {
     CabinetError, COMPRESSION, checkBlock, createFolderDecoder, decodeBlock, folderOf,
     ifoldCONTINUED_TO_NEXT, readCabinet,
@@ -55,6 +57,28 @@ const EMPTY = new Uint8Array(0);
 const HEAD = 64 * 1024;
 const BATCH = 1024 * 1024;
 
+/**
+ * A cabinet's file on the volume, read into one range of the process's memory: each
+ * read lets go of the last, `release` of the range.
+ *
+ * @param {import('../kernel32/vfs.js').ReadsInto} files @param {any} node
+ * @param {number} size @param {import('../../../system/byte-range.js').ByteRun} [run]
+ * @returns {ByteSource & { release: () => void }}
+ */
+export function fileSource(files, node, size, run){
+    const range = new ByteRange(run);
+    return {
+        size,
+        async read(offset, length){
+            range.reserveInRun(length);
+            const count = await files.readInto(node, offset, length, (part, at)=>
+                writeRange(range.bytes, at, part));
+            return range.bytes.subarray(0, count);
+        },
+        release: ()=>range.dispose(),
+    };
+}
+
 /** @param {ReadWindow} window @param {number} start @param {number} end */
 function borrow(window, start, end){
     const span = window.span?.(start, end);
@@ -82,7 +106,8 @@ export async function readCabinetHead(source){
         }
         try
         {
-            return readCabinet(head, !!window.span || !(window instanceof Uint8Array));
+            // The directory alone: the bytes read are the source's until the next read.
+            return readCabinet(head, true);
         }
         catch (e){
             if (!(e instanceof CabinetError) || e.kind !== 'format' || length >= source.size)
@@ -101,6 +126,7 @@ export async function readCabinetHead(source){
  * @param {(file: import('./cabinet.js').CabinetFile)
  *     => FileSink | null | Promise<FileSink | null>} sink
  * @param {{ eager?: boolean, cabinet?: import('./cabinet.js').Cabinet,
+ *     run?: import('../../../system/byte-range.js').ByteRun,
  *     nextCabinet?: (cabinet: import('./cabinet.js').Cabinet) => Promise<void> }} [options]
  *        `eager`: every file of a folder is asked for before the folder is
  *        read, so a folder none is wanted from is not read at all; otherwise
@@ -109,10 +135,28 @@ export async function readCabinetHead(source){
  *        expects. `nextCabinet`: the files that go on into the next cabinet
  *        are asked for too, as FDI tells of them, and the last folder's
  *        block that goes on there is told of by calling it, as FDI's
- *        fdintNEXT_CABINET; reading on in the next is not done here.
+ *        fdintNEXT_CABINET; reading on in the next is not done here. `run`:
+ *        the process's memory, which an LZX folder is decoded in.
  * @returns {Promise<void>}
  */
 export async function extractCabinet(source, sink, options = {}){
+    const memory = new ByteRange(options.run);
+    try
+    {
+        await extractFolders(source, sink, options, memory);
+    }
+    finally
+    {
+        memory.dispose();
+    }
+}
+
+/**
+ * @param {ByteSource} source @param {Parameters<typeof extractCabinet>[1]} sink
+ * @param {NonNullable<Parameters<typeof extractCabinet>[2]>} options
+ * @param {ByteRange} memory  What one folder's decoder after another works in.
+ */
+async function extractFolders(source, sink, options, memory){
     const { eager = false, nextCabinet } = options;
     const cabinet = options.cabinet ?? await readCabinetHead(source);
     const last = cabinet.folders.at(-1);
@@ -125,7 +169,10 @@ export async function extractCabinet(source, sink, options = {}){
         {
             continue;
         }
-        const decode = createFolderDecoder(folder.compression);
+        const decode = createFolderDecoder(folder.compression, size=>{
+            memory.reserveInRun(size);
+            return memory.bytes.subarray(0, size);
+        });
         // The files are asked for as the folder's output reaches them, one
         // after another, as an extractor that opens a file when it is told of
         // it and closes it when it has all of it expects them to be.

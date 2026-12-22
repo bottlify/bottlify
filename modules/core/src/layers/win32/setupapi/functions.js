@@ -6,7 +6,8 @@
 
 import { INF_STYLE_OLDNT, INF_STYLE_WIN4, InfReader, parseInf } from './inf.js';
 import { CabinetError, folderOf } from '../cabinet/cabinet.js';
-import { extractCabinet, readCabinetHead } from '../cabinet/stream.js';
+import { roomDenied } from '../../../system/byte-range.js';
+import { extractCabinet, fileSource, readCabinetHead } from '../cabinet/stream.js';
 import { HEADER_SIZE, createExpander, readHeader as lzHeader } from '../lz32/expand.js';
 import { ERROR_DISK_FULL, diskFull, readInOrder, readNamed } from '../kernel32/vfs.js';
 import {
@@ -75,6 +76,10 @@ function copyFailure(/** @type {unknown} */ error){
     if (error === SHORT_WRITE)
     {
         return ERROR_WRITE_FAULT;
+    }
+    if (roomDenied(error))
+    {
+        return ERROR_NOT_ENOUGH_MEMORY;
     }
     throw error;
 }
@@ -597,18 +602,21 @@ export function createSetupapiFunctions(host){
      */
     const withCabinet = async(from, use, unreadable)=>await readNamed(host.files, from,
         async(node, size)=>{
-            const source = { size, read: (/** @type {number} */ offset,
-                /** @type {number} */ length)=>host.files.read(node, offset, length) };
+            const source = fileSource(host.files, node, size, guest.run);
             try
             {
                 return await use(source, await readCabinetHead(source));
             }
             catch (e){
-                if (!(e instanceof CabinetError))
+                if (!(e instanceof CabinetError) && !roomDenied(e))
                 {
                     throw e;
                 }
                 return unreadable;
+            }
+            finally
+            {
+                source.release();
             }
         });
 
@@ -657,7 +665,7 @@ export function createSetupapiFunctions(host){
                     }
                     found = true;
                     return { write: (at, bytes)=>writePiece(node, at, bytes), close: ()=>{} };
-                }, { eager: true });
+                }, { eager: true, run: guest.run });
                 return ERROR_SUCCESS;
             }
             catch (e){
@@ -1075,15 +1083,11 @@ export function createSetupapiFunctions(host){
                         await extracted(target, status);
                     },
                 };
-            }, { nextCabinet });
+            }, { nextCabinet, run: guest.run });
             return ERROR_SUCCESS;
         }
         catch (e){
-            if (!(e instanceof WalkEnded))
-            {
-                throw e;
-            }
-            return e.code;
+            return e instanceof WalkEnded ? e.code : copyFailure(e);
         }
         finally
         {

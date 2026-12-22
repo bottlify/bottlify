@@ -23,7 +23,8 @@
 import { writeAt } from '../kernel32/vfs.js';
 import { MSICONDITION } from './condition.js';
 import { INSTALLSTATE, normalize } from './session.js';
-import { extractCabinet } from '../cabinet/stream.js';
+import { extractCabinet, fileSource } from '../cabinet/stream.js';
+import { roomDenied } from '../../../system/byte-range.js';
 import { REG_DWORD, REG_EXPAND_SZ, REG_SZ } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { runCustomAction } from './custom.js';
@@ -49,6 +50,8 @@ import {
     componentWide, registryPath, registryRoot, registryValue,
 } from './steps.js';
 import { windows1252 } from '../../../system/text.js';
+
+const ERROR_OUTOFMEMORY = 14;
 
 export {
     INSTALLMESSAGE, readFile, writeFile,
@@ -337,6 +340,7 @@ async function copyFiles(engine){
         const cabinet = row[3] === null ? '' : String(row[3]);
         /** @type {import('../cabinet/stream.js').ByteSource | null} */
         let source = null;
+        const { run } = engine.host.memory.guest;
         /** @type {any} */
         let opened = null;
         if (cabinet.startsWith('#'))
@@ -363,8 +367,7 @@ async function copyFiles(engine){
             if (opened)
             {
                 const node = opened;
-                source = { size: stat.size,
-                    read: (offset, length)=>files.read(node, offset, length) };
+                source = fileSource(files, node, stat.size, run);
             }
         }
         if (!source)
@@ -417,13 +420,21 @@ async function copyFiles(engine){
                     await progressed(engine, file.size);
                 },
             };
-        }, { eager: true });
+        }, { eager: true, run });
         try
         {
             await extracting;
         }
+        catch (e){
+            if (!roomDenied(e))
+            {
+                throw e;
+            }
+            return ERROR_OUTOFMEMORY;
+        }
         finally
         {
+            source.release?.();
             if (opened)
             {
                 files.close(opened);

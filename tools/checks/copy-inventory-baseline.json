@@ -898,8 +898,7 @@
    "block copied (.slice)": 2
   },
   "src/layers/win32/cabinet/lzx.js": {
-   "block into block (.set)": 3,
-   "block copied (.slice)": 1
+   "block into block (.set)": 3
   },
   "src/layers/win32/cabinet/cabinet.js": {
    "block copied (.slice)": 1,
@@ -1716,6 +1715,9 @@
   "src/layers/win32/dsetup/functions.js": {
    "block copied (.slice)": 1,
    "host -> guest (writeMemory)": 1
+  },
+  "src/layers/win32/cabinet/stream.js": {
+   "block into block (.set)": 1
   },
   "src/layers/win32/setupapi/stringtable.js": {
    "guest -> host, string": 3
