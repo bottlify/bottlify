@@ -33,7 +33,7 @@ for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, 0x90000000],
         /** @type {Set<number>} */
         const live = new Set();
         const allocate = (/** @type {number} */ bytes)=>{
-            const at = process.allocate(bytes);
+            const at = process.allocateFar(bytes);
             live.add(at);
             return at;
         };
@@ -42,7 +42,7 @@ for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, 0x90000000],
             return 1;
         };
         const text = (/** @type {string} */ value)=>{
-            const at = process.allocate(value.length * 2 + 2);
+            const at = process.allocateFar(value.length * 2 + 2);
             [...value, '\0'].forEach((unit, index)=>
                 guest.set16(at + index * 2, unit.charCodeAt(0)));
             return at;
@@ -64,7 +64,7 @@ for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, 0x90000000],
             safeArray: { destroy: free, copy: copyArray },
             call: async(/** @type {number} */ entry, /** @type {number[]} */ [self])=>
                 called.push([entry, self]) }));
-        const [source, copy] = [process.allocate(PV.SIZE), process.allocate(PV.SIZE)];
+        const [source, copy] = [process.allocateFar(PV.SIZE), process.allocateFar(PV.SIZE)];
         /** Copies the value at `source`, lets `check` look at the copy, and clears the copy. */
         const copied = async(/** @type {(at: number) => void} */ check)=>{
             assert.equal(await table.PropVariantCopy.handler([copy, source]), 0);
@@ -96,7 +96,7 @@ for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, 0x90000000],
             guest.set16(source, vt);
             await copied(at=>sameText(guest, guest.ptr(at + PV.pvRecord), words, 'words'));
         }
-        const clsid = process.allocate(16);
+        const clsid = process.allocateFar(16);
         guest.setGuid(clsid, '{0000000B-0000-0000-C000-000000000046}');
         guest.set16(source, VT.CLSID);
         guest.setPtr(source + PV.pvRecord, clsid);
@@ -109,13 +109,13 @@ for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, 0x90000000],
         const { process, guest, PV, text, source, copied } = setUp();
         const words = [text('one'), text('two')];
         guest.set32(source + PV.cElems, 2);
-        const pointers = process.allocate(2 * width);
+        const pointers = process.allocateFar(2 * width);
         words.forEach((word, index)=>guest.setPtr(pointers + index * width, word));
         guest.set16(source, VT.VECTOR | VT.LPWSTR);
         guest.setPtr(source + PV.pElems, pointers);
         await copied(at=>['one', 'two'].forEach((word, index)=>sameText(guest,
             guest.ptr(guest.ptr(at + PV.pElems) + index * width), words[index], word)));
-        const values = process.allocate(2 * PV.SIZE);
+        const values = process.allocateFar(2 * PV.SIZE);
         words.forEach((word, index)=>{
             guest.set16(values + index * PV.SIZE, VT.LPWSTR);
             guest.setPtr(values + index * PV.SIZE + PV.pvRecord, word);
@@ -136,7 +136,7 @@ for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, 0x90000000],
         guest.setPtr(source + PV.pElems, data);
         await copied(at=>sameText(guest, guest.ptr(at + PV.pElems), data, 'data'));
         // CLIPDATA: its size counts the format, and its pointer is at 8 at either width.
-        const clip = process.allocate(8 + width);
+        const clip = process.allocateFar(8 + width);
         guest.set32(clip, 14);
         guest.setPtr(clip + 8, data);
         guest.set16(source, VT.CF);
@@ -155,7 +155,7 @@ for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, 0x90000000],
 
     test(`an interface and a record are shared with a reference, ${bits}`, async()=>{
         const { process, guest, PV, source, copied, called } = setUp();
-        const [object, methods] = [process.allocate(width), process.allocate(3 * width)];
+        const [object, methods] = [process.allocateFar(width), process.allocateFar(3 * width)];
         const code = (/** @type {number} */ slot)=>base + 0x1000 + slot * 16;
         guest.setPtr(object, methods);
         [0, ADD_REF, RELEASE].forEach(slot=>guest.setPtr(methods + slot * width, code(slot)));

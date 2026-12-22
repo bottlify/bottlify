@@ -52,7 +52,7 @@ const propertySets = async(/** @type {WideProcess} */ process)=>
 const FORMAT = '{0002E013-0000-0000-C000-000000000046}';
 const CREATE_SET = 3;
 const propertySet = async(/** @type {WideProcess} */ process)=>{
-    const [format, out] = [process.allocate(16), process.allocate(8)];
+    const [format, out] = [process.allocateFar(16), process.allocateFar(8)];
     guestOf(process).setGuid(format, FORMAT);
     assert.equal(await process.call(await propertySets(process), CREATE_SET,
         [format, 0, 0, STGM.CREATE | RW, out]), 0);
@@ -66,7 +66,7 @@ const propertySet = async(/** @type {WideProcess} */ process)=>{
 const oneSet = async(process, sets, part)=>{
     guestOf(process).setGuid(part(0), FORMAT);
     assert.equal(await process.call(sets, CREATE_SET, [part(0), 0, 0, STGM.CREATE | RW,
-        process.allocate(8)]), 0);
+        process.allocateFar(8)]), 0);
 };
 /** Bytes to read, in a stream. */
 const SET_SIZE = 6;
@@ -84,9 +84,9 @@ const docfile = async(/** @type {WideProcess} */ process)=>{
  * @param {string} text @param {number[]} args
  */
 const inside = async(process, storage, slot, text, ...args)=>{
-    const at = process.allocate(64);
+    const at = process.allocateFar(64);
     name(process, at, text);
-    const out = process.allocate(8);
+    const out = process.allocateFar(8);
     assert.equal(await process.call(storage, slot, [at, ...args, out]), 0, text);
     return process.memory.guest.ptr(out);
 };
@@ -96,7 +96,7 @@ const ENUM_ELEMENTS = 11;
 const elements = async(/** @type {WideProcess} */ process)=>{
     const storage = await docfile(process);
     await inside(process, storage, CREATE_STREAM, 'one', RW, 0, 0);
-    const out = process.allocate(8);
+    const out = process.allocateFar(8);
     assert.equal(await process.call(storage, ENUM_ELEMENTS, [0, 0, 0, out]), 0);
     return process.memory.guest.ptr(out);
 };
@@ -111,7 +111,7 @@ const CLSID_CATEGORIES = '{0002E005-0000-0000-C000-000000000046}';
 const advised = (/** @type {(number | ((process: WideProcess) => number))[]} */ ...first)=>
     (/** @type {WideProcess} */ process, /** @type {number} */ made)=>process.call(made, 3, [
         ...first.map(one=>(typeof one === 'number' ? one : one(process))),
-        ...first.length > 0 ? [0] : [], process.base, process.allocate(8)]);
+        ...first.length > 0 ? [0] : [], process.base, process.allocateFar(8)]);
 const ADVF_PRIMEFIRST = 2;
 
 /** An object of the class a library registers, by one of its interfaces. */
@@ -139,7 +139,7 @@ const clipboard = async(/** @type {WideProcess} */ process)=>{
 const moniker = (/** @type {string} */ which, /** @type {string[]} */ ...texts)=>
     (/** @type {WideProcess} */ process)=>{
         const names = texts.map(text=>{
-            const at = process.allocate(64);
+            const at = process.allocateFar(64);
             name(process, at, text);
             return at;
         });
@@ -188,8 +188,8 @@ const cached = (/** @type {string} */ iid)=>async(/** @type {WideProcess} */ pro
         } });
     const object = /** @type {any} */ (caches.create(0, CLSID_DIB));
     const cache = ole.publish(object, '{00000128-0000-0000-C000-000000000046}');
-    assert.equal(await process.call(cache, SET_DATA, [dib(process, process.allocate(32)),
-        picture(process, process.allocate(32)), 0]), 0);
+    assert.equal(await process.call(cache, SET_DATA, [dib(process, process.allocateFar(32)),
+        picture(process, process.allocateFar(32)), 0]), 0);
     return ole.publish(object, iid);
 };
 const handled = (/** @type {string} */ iid)=>async(/** @type {WideProcess} */ process)=>{
@@ -203,7 +203,7 @@ const handled = (/** @type {string} */ iid)=>async(/** @type {WideProcess} */ pr
         ...createOle2Functions(ole), ...createAdviseFunctions(ole) });
     const handlers = createDefaultHandlers({ ole, util, caches,
         callExport: async(which, _, args)=>(await exports[which].handler(...[args([])])) | 0 });
-    const out = process.allocate(8);
+    const out = process.allocateFar(8);
     assert.equal(await handlers.create('{9474BA1A-258B-490B-BC13-516E9239ACE0}', 0, 1, 0, iid, out,
         ole.callerThread()), 0);
     return process.memory.guest.ptr(out);
@@ -262,7 +262,7 @@ const INTERFACES = await Promise.all([
     interfaceOf('IEnumSTATSTG', elements),
     interfaceOf('IDataAdviseHolder', holder('CreateDataAdviseHolder'), { given: {
         Advise: [[P, P, ADVF_PRIMEFIRST, P, P]],
-    }, before: { SendOnDataChange: advised(0, process=>process.allocate(32)) } }),
+    }, before: { SendOnDataChange: advised(0, process=>process.allocateFar(32)) } }),
     interfaceOf('IOleAdviseHolder', holder('CreateOleAdviseHolder'), {
         before: { SendOnRename: advised() } }),
     interfaceOf('IMalloc', allocator),
@@ -303,7 +303,7 @@ const INTERFACES = await Promise.all([
         WritePropertyNames: (process, _, part)=>{
             const guest = guestOf(process);
             guest.set32(part(1), 5);
-            guest.setPtr(part(2), process.allocate(8));
+            guest.setPtr(part(2), process.allocateFar(8));
         },
     } }),
     interfaceOf('IOleCache2', cached('{00000128-0000-0000-C000-000000000046}'),
@@ -385,9 +385,9 @@ for (const pointerSize of /** @type {const} */ ([4, 8]))
         const whole = await madeBy(process, /** @type {any} */ (createMonikerFunctions(
             oleEnv(process).ole)).CreateGenericComposite, left, right);
         const slot = slotOf(process, whole, 'Enum');
-        const out = process.allocate(8);
+        const out = process.allocateFar(8);
         assert.equal(await process.call(whole, slot, [1, out]), 0);
-        const [array, count] = [process.allocate(32), process.allocate(8)];
+        const [array, count] = [process.allocateFar(32), process.allocateFar(8)];
         guest.fill(array, 0xee, 32);
         const NEXT = 3;
         assert.equal(await process.call(guest.ptr(out), NEXT, [2, array, count]), 0);

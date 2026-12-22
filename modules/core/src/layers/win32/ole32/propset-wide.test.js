@@ -34,16 +34,16 @@ for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, 0x90000000],
             STGM.CREATE | RW, 0);
         const sets = await madeBy(process, /** @type {any} */ (createPropertySetFunctions(ole))
             .StgCreatePropSetStg, file, 0);
-        const format = process.allocate(16);
+        const format = process.allocateFar(16);
         guest.setGuid(format, FORMAT);
-        const out = process.allocate(width);
+        const out = process.allocateFar(width);
         const invoke = async(/** @type {number} */ on_, /** @type {string} */ method,
             /** @type {number[]} */ ...args)=>
             (await process.call(on_, slotOf(process, on_, method), args)) | 0;
         assert.equal(await invoke(sets, 'Create', format, 0, 0, STGM.CREATE | RW, out), 0);
         const set = guest.ptr(out);
         const text = (/** @type {string} */ value)=>{
-            const at = process.allocate(value.length * 2 + 2);
+            const at = process.allocateFar(value.length * 2 + 2);
             guest.writeWide(at, value);
             return at;
         };
@@ -58,14 +58,14 @@ for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, 0x90000000],
     test(`properties written by identifier and by name read back, ${bits}`, async()=>{
         const { process, guest, text, set, invoke } = await propertySet();
         const [specs, values, read] = [SPEC_BYTES, VARIANT_BYTES, VARIANT_BYTES]
-            .map(bytes=>process.allocate(4 * bytes));
+            .map(bytes=>process.allocateFar(4 * bytes));
         [10, 11, 12].forEach((id, index)=>{
             guest.set32(specs + index * SPEC_BYTES, 1);
             guest.set32(specs + index * SPEC_BYTES + width, id);
         });
         guest.setPtr(specs + 3 * SPEC_BYTES + width, text('named'));
         const data = text('blob');
-        const clip = process.allocate(8 + width);
+        const clip = process.allocateFar(8 + width);
         guest.set32s(clip, [12, 7]);
         guest.setPtr(clip + 8, data);
         const value = (/** @type {number} */ index)=>values + index * VARIANT_BYTES;
@@ -90,11 +90,11 @@ for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, 0x90000000],
         assert.deepEqual(blob(guest.ptr(copy + 8)), blob(data));
         assert.equal(guest.u32(back(3) + 8), 1234);
 
-        const out = process.allocate(width);
+        const out = process.allocateFar(width);
         assert.equal(await set('Enum', out), 0);
-        const records = process.allocate(4 * (8 + width));
+        const records = process.allocateFar(4 * (8 + width));
         assert.equal(await invoke(guest.ptr(out), 'Next', 4, records,
-            process.allocate(4)), 0);
+            process.allocateFar(4)), 0);
         assert.deepEqual([0, 1, 2, 3].map(index=>{
             const at = records + index * (8 + width);
             const name = guest.ptr(at);
@@ -107,8 +107,8 @@ for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, 0x90000000],
 
     test(`every name asked for is written, read and deleted, ${bits}`, async()=>{
         const { process, guest, text, set } = await propertySet();
-        const [ids, names, read] = [process.allocate(8), process.allocate(2 * width),
-            process.allocate(2 * width)];
+        const [ids, names, read] = [process.allocateFar(8), process.allocateFar(2 * width),
+            process.allocateFar(2 * width)];
         guest.set32s(ids, [5, 6]);
         ['five', 'six'].forEach((name, index)=>guest.setPtr(names + index * width, text(name)));
         assert.equal(await set('WritePropertyNames', 2, ids, names), 0);

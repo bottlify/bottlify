@@ -20,6 +20,8 @@ import { createPublisher } from './com.js';
 /** One argument's part of the program's memory, and how many there are. */
 const PART = 0x8000;
 const PARTS = 16;
+/** After them, the program's heap: an object's pointer, and what an answer is allocated in. */
+const HEAP = 1 << 20;
 /** The process's own memory: what a seam allocates, and what a device's resources lie in. */
 const LOW = 2 << 20;
 
@@ -30,10 +32,11 @@ const LOW = 2 << 20;
  */
 export function processAt(pointerSize, base){
     const low = new Uint8Array(LOW);
-    const far = new Uint8Array(PART * PARTS);
+    const far = new Uint8Array(PART * PARTS + HEAP);
     /** Every address asked of the memory or of the publisher. @type {Set<number>} */
     const seen = new Set();
     let next = 0x10000;
+    let farNext = base + PART * PARTS;
     /** @param {number} address @param {number} length */
     const at = (address, length)=>{
         seen.add(address);
@@ -66,6 +69,12 @@ export function processAt(pointerSize, base){
     };
     const memory = withPointers({ ...access }, pointerSize);
     const allocate = (/** @type {number} */ bytes)=>(next += bytes + 15 & ~15) - (bytes + 15 & ~15);
+    /** A block of the program's heap. @param {number} bytes */
+    const allocateFar = bytes=>{
+        const block = farNext;
+        farNext += bytes + 15 & ~15;
+        return block;
+    };
     /** @type {Map<number, any>} */
     const registered = new Map();
     const vtables = createVtables({
@@ -74,7 +83,7 @@ export function processAt(pointerSize, base){
             registered.set(registered.size + 1, fn);
             return registered.size;
         },
-        heap: { allocate },
+        heap: { allocate: allocateFar },
         long: ()=>pointerSize === 8,
     });
     const published = createPublisher({
@@ -90,6 +99,7 @@ export function processAt(pointerSize, base){
         /** For an object that is no seam's: published as the engine publishes it. */
         vtables,
         allocate,
+        allocateFar,
         far,
         seen,
         end: ()=>placed.forEach(place=>run.give(place)),

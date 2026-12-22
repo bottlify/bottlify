@@ -823,8 +823,10 @@ export function createPropertySetFunctions(env){
         }
         if (fixed !== undefined)
         {
-            const typed = join([le32(vt), guest.snapshot(at + PV.value, 8)]);
-            return decodeValue(new DataView(typed.buffer), 0, CP_UNICODE);
+            const typed = new DataView(new ArrayBuffer(12));
+            typed.setUint32(0, vt, true);
+            typed.setBigUint64(4, guest.u64(at + PV.value), true);
+            return decodeValue(typed, 0, CP_UNICODE);
         }
         switch (vt)
         {

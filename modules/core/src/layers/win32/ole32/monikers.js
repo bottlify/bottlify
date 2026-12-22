@@ -539,7 +539,7 @@ export function createMonikerFunctions(env){
      * @param {string} text @param {number} out
      */
     const answerString = (text, out)=>{
-        const block = env.taskAlloc((text.length + 1) * 2) >>> 0;
+        const block = wholeAddress(env.taskAlloc((text.length + 1) * 2));
         if (block === 0)
         {
             return E_OUTOFMEMORY;

@@ -20,7 +20,7 @@ import { createStorageFunctions } from './storage.js';
  * A process of the sweep's (`processAt`), by what is used of it here.
  *
  * @typedef {{ base: number, memory: any, far: Uint8Array, seen: Set<number>, vtables: any,
- *     allocate: (bytes: number) => number, end: () => void,
+ *     allocateFar: (bytes: number) => number, end: () => void,
  *     call: (pointer: number, slot: number, args: number[]) => any }} WideProcess
  *
  * @typedef {{ given?: Record<string, (number | null)[][]>,
@@ -94,12 +94,12 @@ export function oleEnv(process){
         return known;
     }
     const guest = guestOf(process);
-    const { env, registry } = oleProcess({ pointerSize: guest.pointerSize });
+    const { env, registry } = oleProcess({ guest });
     /** @type {Map<number, { size: number, capacity: number }>} */
     const live = new Map();
     const heap = {
         allocate: (/** @type {number} */ size)=>{
-            const at = process.allocate(Math.max(size, 16));
+            const at = process.allocateFar(Math.max(size, 16));
             live.set(at, { size, capacity: Math.max(size, 16) });
             return at;
         },
@@ -168,7 +168,7 @@ export function oleEnv(process){
  * @param {WideProcess} process @param {{ handler: Function }} fn @param {number[]} args
  */
 export async function madeBy(process, fn, ...args){
-    const out = process.allocate(8);
+    const out = process.allocateFar(8);
     const hr = await fn.handler([...args, out]) | 0;
     if (hr !== 0)
     {

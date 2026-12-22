@@ -1633,7 +1633,7 @@
   "src/layers/win32/ole32/mmdevapi.js": {
    "block into block (.set)": 2,
    "guest -> host, string": 1,
-   "host -> guest (writeMemory)": 3
+   "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/ole32/monikers.js": {
    "block into block (.set)": 1,
@@ -1660,9 +1660,9 @@
    "block copied (.slice)": 3,
    "block into a JS array ([...])": 1,
    "block into block (.set)": 7,
-   "guest -> host (readMemory)": 5,
+   "guest -> host (readMemory)": 4,
    "guest -> host, string": 7,
-   "guest read use": 5,
+   "guest read use": 4,
    "host -> guest (writeMemory)": 4
   },
   "src/layers/win32/ole32/propvariant.js": {
