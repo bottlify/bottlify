@@ -33,53 +33,8 @@ index c7280a140..bb4e3727c 100644
      if (isLong(e))
      {
          // The low half alone: the index only picks which case's address the
-diff --git a/modules/cork/src/emit/memory.js b/modules/cork/src/emit/memory.js
-index f43a3fc75..059a4ada3 100644
---- a/modules/cork/src/emit/memory.js
-+++ b/modules/cork/src/emit/memory.js
-@@ -23,7 +23,7 @@ import { registerLocal, shiftCountMask } from './width.js';
- import { Body, EMPTY, ValType } from '../wasm/encoder.js';
- import { DF } from '../decode/table.js';
- import { isX87Opcode } from '../decode/decoder.js';
--import { Tables, spaceBits, wrappedAddress } from '../runtime/layout.js';
-+import { Mechanism, Tables, spaceBits, wrappedAddress } from '../runtime/layout.js';
- 
- export { wrappedAddress };
- import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
-@@ -3115,7 +3115,8 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
-         const stores = plan.get(id, SPAN);
-         const bits = PageFlag.INACCESSIBLE | (stores ? STORE_FLAGS : 0);
-         pageIndex(e, 0, true);
--        loadFlags(e, table, 'i32_16u').i32const(bits * 0x01010101).op(I32.and);
-+        loadFlags(e, table, 'i32_16u').localTee(Local.pflags)
-+            .i32const(bits * 0x01010101).op(I32.and);
-         if (e.width.bits === 64)
-         {
-             b.op(I32.or);
-@@ -3129,6 +3130,13 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
-             highBeyond(e);
-             leaveWindowIf(e, at, shared, 'beyond');
-         }
-+        // The next page's flag matters only to a window that reaches it: a stack's last
-+        // page lies before a closed one, and each store there made the call below.
-+        b.localGet(Local.pflags).i32const(bits).op(I32.and)
-+            .localGet(Local.addr).i32const(20).op(I32.shl)
-+            .i32const((0x1000 - width) << 20).op(I32.gtU).op(I32.or);
-+        e.openGuard('windowPages', EMPTY);
-+        e.countMechanism(Mechanism.WINDOW_HIT);
-         b.localGet(Local.addr).widenGuest().i32const(width - 1);
-         if (stores > 0 && !plan.span(stores, 2))
-         {
-@@ -3170,6 +3178,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
-         }
-         leaveWindowIf(e, at, shared, 'window');
-         e.close();
-+        e.close();
-     }
-     if (shared)
-     {
 diff --git a/modules/cork/src/emit/region.js b/modules/cork/src/emit/region.js
-index 5121a9c7f..280392fe8 100644
+index 5121a9c7f..63c33ebf9 100644
 --- a/modules/cork/src/emit/region.js
 +++ b/modules/cork/src/emit/region.js
 @@ -299,7 +299,7 @@ const EXIT_KINDS = 8;
@@ -107,12 +62,12 @@ index 5121a9c7f..280392fe8 100644
 -    const { order, loops } = layout;
 +    const { order } = layout;
 +    // Scratch: in a function of many blocks, back edges go through its one dispatch.
-+    const loops = globalThis.SKEL && blocks.length > 160 ? new Map() : layout.loops;
++    const loops = globalThis.SKEL && process.env.DISP !== '0' && blocks.length > 160 ? new Map() : layout.loops;
      edges.order = order;
      const reordered = !order.every((at, i)=>at === i);
      const emitted = reordered ? edges.lists(JUMP) : successors;
 diff --git a/modules/cork/src/region.js b/modules/cork/src/region.js
-index e997b8d3f..98179e786 100644
+index e997b8d3f..8d895e3af 100644
 --- a/modules/cork/src/region.js
 +++ b/modules/cork/src/region.js
 @@ -1054,6 +1054,18 @@ function preserves(code, start, first, second){
@@ -120,7 +75,7 @@ index e997b8d3f..98179e786 100644
      const { instructions } = block;
      const jump = instructions[instructions.length - 1];
 +    // Scratch: `mov r, [table + i*4]; jmp r`, the entry loaded by the instruction before.
-+    const loaded = globalThis.SKEL && jump.op === 'jmp' && jump.operands[0].kind === 'reg'
++    const loaded = globalThis.SKEL && process.env.JT !== '0' && jump.op === 'jmp' && jump.operands[0].kind === 'reg'
 +        ? instructions[instructions.length - 2] : undefined;
 +    const through = loaded?.op === 'mov' && loaded.operands[0].kind === 'reg'
 +        && loaded.operands[0].reg === jump.operands[0].reg && loaded.operands[1].kind === 'mem';
@@ -134,8 +89,28 @@ index e997b8d3f..98179e786 100644
      const operand = jump.operands[0];
      if (jump.op !== 'jmp' || operand.kind !== 'mem' || operand.size !== 4
          || (operand.base ?? -1) >= 0 || (operand.index ?? -1) < 0 || operand.scale !== 4
+diff --git a/modules/cork/src/runtime/diagnostics.js b/modules/cork/src/runtime/diagnostics.js
+index fb1b7f518..e84c2b940 100644
+--- a/modules/cork/src/runtime/diagnostics.js
++++ b/modules/cork/src/runtime/diagnostics.js
+@@ -260,6 +260,7 @@ export function createDiagnostics(state){
+         // The regions taken from the store this run and forgotten at its end, never entered.
+         forgotten: 0,
+         chargeRefused: 0, overdrawnBytes: 0,
++        longestForming: { ms: 0, entry: 0, blocks: 0, bytes: 0, first: false },
+         formingMs: 0, lookupMs: 0, emitMs: 0, encodeMs: 0, storeMs: 0, instantiateMs: 0,
+         publishMs: 0,
+         // Emitting and encoding the worker did: reported apart from
+@@ -659,6 +660,7 @@ export function createDiagnostics(state){
+             translateMs: counts.formingMs + counts.lookupMs + counts.emitMs
+                 + counts.encodeMs + counts.storeMs + counts.instantiateMs + counts.publishMs,
+             formingMs: counts.formingMs,
++            longestForming: counts.longestForming,
+             lookupMs: counts.lookupMs,
+             emitMs: counts.emitMs,
+             encodeMs: counts.encodeMs,
 diff --git a/modules/cork/src/runtime/forming.js b/modules/cork/src/runtime/forming.js
-index 27fe13f1c..0de0aa873 100644
+index 27fe13f1c..730f97f23 100644
 --- a/modules/cork/src/runtime/forming.js
 +++ b/modules/cork/src/runtime/forming.js
 @@ -428,7 +428,15 @@ export function createForming(state){
@@ -145,7 +120,7 @@ index 27fe13f1c..0de0aa873 100644
 -            const owner = storedOwner(eip, key % 16, true);
 +            let owner = storedOwner(eip, key % 16, true);
 +            const skeleton = globalThis.SKEL?.owner(eip) ?? -1;
-+            if (owner < 0 && skeleton >= 0 && skeleton !== eip
++            if (owner < 0 && skeleton >= 0 && skeleton !== eip && process.env.START !== '0'
 +                && (globalThis.SKEL.ran?.(eip) ?? true) && entries.entryOf(skeleton, key % 16) < 0
 +                && translatable(skeleton) && !globalThis.SKEL.tried.has(skeleton))
 +            {
@@ -155,19 +130,23 @@ index 27fe13f1c..0de0aa873 100644
              if (owner >= 0)
              {
                  unqueue(owner);
-diff --git a/modules/cork/src/runtime/layout.js b/modules/cork/src/runtime/layout.js
-index d3ffa19bf..3e1dcf03c 100644
---- a/modules/cork/src/runtime/layout.js
-+++ b/modules/cork/src/runtime/layout.js
-@@ -182,6 +182,8 @@ export const Mechanism = Object.freeze({
-     JUMP_OUT: 22,
-     /** A call out of its region to a callee another region translated (`stops`, translated-once.js). */
-     APART_TRANSLATED: 23,
-+    /** An access group's window looked at by the helper: a flag up on a page it reaches. */
-+    WINDOW_HIT: 24,
- });
- 
- /** The names of `Mechanism`'s counts, by index. */
+@@ -466,8 +474,16 @@ export function createForming(state){
+                 }
+                 codeShared.markForming(key);
+             }
++            const formingAt = performance.now();
+             const region = regionOfRecord(record, eip) ?? (record === null
+                 ? formNew(eip, entryTop, shared) : formAt(eip, record.shape, shared));
++            const formingTook = performance.now() - formingAt;
++            if (formingTook > counts.longestForming.ms)
++            {
++                counts.longestForming = { ms: formingTook, entry: eip, blocks: region.blocks.length,
++                    bytes: region.blocks.reduce((sum, one)=>sum + one.end - one.start, 0),
++                    first: record === null };
++            }
+             const { seen } = rt;
+             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && seen !== null
+                 && record === null)
 diff --git a/modules/cork/src/runtime/store.js b/modules/cork/src/runtime/store.js
 index 63a570523..b649a5fea 100644
 --- a/modules/cork/src/runtime/store.js
@@ -183,7 +162,7 @@ index 63a570523..b649a5fea 100644
              stops: region.stops === undefined ? unrun : [...unrun, ...region.stops],
              bases: region.bases }, shared);
 diff --git a/modules/cork/src/runtime/translated-once.js b/modules/cork/src/runtime/translated-once.js
-index 0024999ec..fb0d6ddb5 100644
+index 0024999ec..fc2919196 100644
 --- a/modules/cork/src/runtime/translated-once.js
 +++ b/modules/cork/src/runtime/translated-once.js
 @@ -275,6 +275,7 @@ function looping(walk, at, link){
@@ -194,7 +173,7 @@ index 0024999ec..fb0d6ddb5 100644
  /** @param {Region} region @param {number} entryTop
   * @param {(address: number, top: number) => import('./spans.js').Spans | null} holderAt */
  export function stopsOf(region, entryTop, holderAt){
-@@ -295,6 +296,14 @@ export function stopsOf(region, entryTop, holderAt){
+@@ -295,6 +296,16 @@ export function stopsOf(region, entryTop, holderAt){
              if (top === undefined || (flags & INSIDE) && !(flags & CALLEE)
                  || link[at] < 0 && !(flags & CALLEE))
              {
@@ -202,8 +181,10 @@ index 0024999ec..fb0d6ddb5 100644
 +                if (PART && link[at] < 0 && top !== undefined && !(flags & INSIDE)
 +                    && block.start !== entry && globalThis.SKEL
 +                    && globalThis.SKEL.owner(block.start) === globalThis.SKEL.owner(entry)
++                    && (PART < 2 || !globalThis.SKEL.looped.has(block.start))
 +                    && holderAt(block.start, top) !== null)
 +                {
++                    (globalThis.SKEL.stopped ??= []).push([block.start, entry]);
 +                    stops.push(block.start);
 +                }
                  continue;

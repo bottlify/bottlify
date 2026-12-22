@@ -37,17 +37,22 @@ bounded by the compare before it; a jump to another function's start is taken fo
 
 ## regions.patch
 
-The scratch change behind the figures of one region a function, on cork 9691e2d05, with
-the next-page window fix of `cloud/cork-next-page` under it. It reads a global, `SKEL`, which a runner fills: `owner(address)`, the start of the function an
-address lies in, from the scan; `tried`, a set; and, for the first figures only, `ran(address)`
-from an earlier run's profile. Without `ran` it goes by the live hot counts.
+The scratch change behind the figures of one region a function, on cork 8cbf42372, with
+longest-forming.patch in it. It reads a global, `SKEL`, which a runner fills from the scan's
+`--json`: `owner(address)`, the start of the function an address lies in; `looped`, the set of
+blocks on a loop of their function; `tried`, a set; and, for the first figures only,
+`ran(address)` from an earlier run's profile. Without `ran` it goes by the live hot counts. The
+scan gives addresses as the file says them: shift them where the image loads elsewhere.
 
 - `runtime/forming.js`: a hot block inside a known function has the function's start formed,
   once a function;
 - `runtime/translated-once.js`, with PART=1 in the environment: a region stops at a block on no
-  loop that another region of the same function holds;
+  loop of its own that another region of the same function holds, with PART=2 at no block on a
+  loop of the function either (the rule taken);
 - `emit/region.js`: past 160 blocks, back edges go through the function's own dispatch;
 - `region.js`, `emit/integer.js`: `mov r, [table + i*4]; jmp r` taken as a switch at 32 bits.
+
+START=0, JT=0 and DISP=0 in the environment switch off the first, the last and the third.
 
 Not in it: code written over, several executors, a store, any gate.
 
@@ -75,3 +80,12 @@ counts the regions that start inside one function.
 What it cannot see: other executors' regions; a callee copied twice inside one region, if its
 spans hold it once; a loop closed through an indirect jump. Functions are the scan's, so a
 start it missed gives its blocks to the function before it.
+
+## runs.mjs
+
+Short `rep movs`, `rep stos`, `memcpy` and `strlen` of two trees, turn by turn in one process:
+
+    node --import A/modules/cork/src/testing/workspace.preload.js \
+        --import B/modules/cork/src/testing/workspace.preload.js runs.mjs 32|64 A B [rounds]
+
+It imports Cellar by an absolute path; run it both ways round, the order alone moves a row.

@@ -27,7 +27,9 @@ page by the path that drops its translations.
    dispatch, not out through the entry hash.
 3. The scan, in a translation worker, its table in the guest's memory, serving what it has
    found so far.
-4. One region a function, filled from the hot counts.
+4. One region a function, filled from the hot counts, stopping where another region of the
+   function begins, but never at a block on a loop of the function
+   ([its speed](#the-rules-apart-and-their-speed)).
 
 Before 3 and 4: what filling costs; a first answer is under
 [Live](#live-with-no-record-of-an-earlier-run). Re-forming a region each time a block first ran was refuted
@@ -109,6 +111,44 @@ output equal to the processor's, regions of the usual 128 blocks; today is cork 
 - Regions of up to 640 blocks hold more, not less: SQLite 25.4 MB, Lua 6.3.
 - A callee on no loop never formed into its caller, with no skeleton: SQLite 21.0 to 20.7 MB,
   the bench 4.0 to 4.4 MB. Not worth it.
+
+### The rules apart, and their speed
+
+2026-12-22, over cork 8cbf42372, so the next-page fix is in every arm. Node 24.24, 4-core Xeon at
+2.10 GHz, seven rounds, the arms alternating, each program's output the same in every arm. Time is
+the median of each round's ratio to today, the range in brackets.
+
+- dispatch: steps 1 and 2 alone. The weight is step 2's: SQLite x86 made 20.2 MB with it alone,
+  22.2 with step 1 alone (one run each).
+- cut anywhere: a region starts at its function's start and stops at any block on no loop of its
+  own that another region of the function holds.
+- loops whole: the same, but not at a block on a loop of the function, which the scan knows.
+
+| time | dispatch | cut anywhere | loops whole |
+| --- | --- | --- | --- |
+| SQLite x86 | 0.98 (0.87-1.26) | 0.90 (0.87-1.15) | **0.94 (0.86-0.99)** |
+| SQLite x64 | 0.98 (0.85-1.13) | 1.17 (1.02-1.41) | **0.88 (0.82-0.99)** |
+| Lua x86 | 0.90 (0.80-1.06) | 0.88 (0.73-1.15) | 0.91 (0.77-1.12) |
+| Lua x64 | 1.01 (0.88-1.06) | 1.03 (0.89-1.07) | 1.03 (0.84-1.15) |
+| CoreMark x86 | 1.00 (0.85-1.11) | 0.92 (0.84-1.03) | 0.91 (0.89-1.28) |
+| geometric mean | 0.973 | 0.976 | **0.933** |
+
+| wasm made, MB (median) | today | dispatch | cut anywhere | loops whole |
+| --- | ---: | ---: | ---: | ---: |
+| SQLite x86 | 22.3 | 20.2 | 17.5 | 19.0 |
+| SQLite x64 | 33.5 | 30.1 | 17.8 | 25.5 |
+| Lua x86 | 8.8 | 7.1 | 5.8 | 6.3 |
+| Lua x64 | 6.4 | 6.1 | 5.8 | 5.8 |
+| CoreMark x86 | 0.38 | 0.38 | 0.34 | 0.34 |
+
+Loops whole is the rule taken: it was faster than today in every round on SQLite at both widths.
+Cutting anywhere is lighter and was slower in every round on SQLite x64: its regions part inside
+loops, 54 M transfers against 46. The rows of Lua and CoreMark lie inside this machine's noise.
+
+The longest single forming does not change: SQLite 31-36 ms in every arm, Lua 12-23, CoreMark 8-9.
+
+An image does not always load where its file says (SQLite and Lua x64 load at 0x400000, not at
+0x140000000): the table holds offsets into the image.
 
 On today's cork SQLite's copies are 64.8 % overlap inside one function, 21.6 % callees on no
 loop and 13.4 % callees on a loop (Lua 25.1, 51.1 and 22.4). A quarter of what SQLite's regions
