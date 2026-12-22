@@ -671,8 +671,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const unit = emitRegion(ctx, region, {});
         finishModule(ctx, [unit.functionIndex]);
         const weight = builder.toBytes().length / code.length;
-        // Each load's rare exits one test and one call of the shared helper (`frameHit`):
-        // 50.5 wasm bytes a guest byte (32-bit) and 51.4 (64-bit), 87.0 and 87.9 inline.
+        // Each load's rare exits one test and one way out (`takeFrameEntry`).
         assert.ok(weight < 60, `${weight.toFixed(1)} wasm bytes a guest byte`);
     });
 
