@@ -19,7 +19,7 @@
  * the same entry - code the program patches as it runs - is kept beside it,
  * under that key and its own bytes' hash.
  *
- * A record is the module's bytes behind a small header of what the
+ * A record is the module's bytes behind a few words of what the
  * runtime needs to publish it without the emitter: the block starts and
  * their labels, the labels cut, the x87 top it was compiled for, the
  * instruction count, the shape.
@@ -27,15 +27,12 @@
 
 import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from '../hash.js';
 import { wholeSummary } from './summary.js';
-import { decodeText } from './text.js';
-
-const encoder = new TextEncoder();
 
 /**
  * Bumped whenever the emitter changes what it emits for the same bytes, or
  * the record's format changes: a record of another version is a miss.
  */
-export const CACHE_VERSION = 225;
+export const CACHE_VERSION = 227;
 
 /** Only checked functions need the private labels and the live MMX top. */
 export const TRANSFER_CHECKS_VARIANT = 'V2';
@@ -143,57 +140,120 @@ export function moduleKey(of, bytes, digest = moduleDigest(bytes)){
 /** The room a module leaves before its bytes for its record's header (`toBytes(RECORD_ROOM)`). */
 export const RECORD_ROOM = 128;
 
-/** Where a record's header is encoded, to be copied once into the record. */
-let texts = new Uint8Array(1 << 12);
+/**
+ * A record's words, by place: MAGIC and VERSION; WORDS, how many there are, the summary's last
+ * (`summary.js`), and FROM, where it begins; what `CachedRegion` says in a number each, EXPORT
+ * the function's of `r<number>` plus one; how many there are of each list, plus one where one
+ * can be absent, TARGETS in words; and the two words of the bytes' hash. The lists follow in
+ * the order of their counts, KEY the module key's characters, four a word.
+ */
+const VERSION = 1, WORDS = 2, FROM = 3, FLAGS = 4, ENTRY_TOP = 5, INSTRUCTIONS = 6, EXPORT = 7,
+    FALLBACK = 8, HASH = 9;
+const LABELS = 11, CUT = 12, CLOSED = 13, PRIVATE = 14, STOPS = 15, BASES = 16, TARGETS = 17,
+    KEY = 18;
+const HEADER = 19;
+/** The words one of each list takes, from LABELS on; an address of a list a run's samples or
+ * registers gave takes two, as it can lie past 4 GiB. */
+const WIDTHS = [2, 1, 1, 2, 2, 4, 1, 1];
+/** The lists that can be absent, which is not the same as empty. */
+const ABSENT = PRIVATE;
 
-/** `text` encoded into `texts`, answering its length there. @param {string} text */
-function encode(text){
-    // A UTF-16 unit is three bytes at most.
-    if (texts.length < 3 * text.length)
+/** `linked`, whether there is a shape, and what of a shape is so or not. */
+const LINKED = 1, SHAPED = 2;
+const SHAPE_FLAGS = /** @type {const} */ (['wide', 'narrow', 'floats', 'moved', 'checked',
+    'ownWindows', 'copies']);
+const SHAPE_FLAG = 4;
+
+/** Where a record's words are written before it is laid out. */
+let page = new Uint32Array(1 << 10);
+let next = 0;
+
+/** @param {number} word */
+function put(word){
+    if (next === page.length)
     {
-        texts = new Uint8Array(6 * text.length);
+        const longer = new Uint32Array(2 * next);
+        longer.set(page);
+        page = longer;
     }
-    return encoder.encodeInto(text, texts).written;
+    page[next++] = word;
+}
+
+/** @param {number} address */
+function putAddress(address){
+    put(address);
+    put(Math.floor(address / 2 ** 32));
+}
+
+/** The number an export's name is made of. @param {string} name */
+function exportNumber(name){
+    const number = Number(name.slice(1));
+    if (name !== `r${number >>> 0}`)
+    {
+        throw new Error(`cork: a record of the function ${name}`);
+    }
+    return number;
 }
 
 /**
- * A region's record: a header, then its module. `inPlace`: the module was made with
- * room before it in its buffer (`toBytes(RECORD_ROOM)`), which the header takes - the
+ * A region's record: its words, then its module. `inPlace`: the module was made with
+ * room before it in its buffer (`toBytes(RECORD_ROOM)`), which the words take - the
  * record is then a view over that buffer, its module not copied.
  *
  * @param {CachedRegion} region @param {number} [version] @param {boolean} [inPlace]
  * @returns {Uint8Array}
  */
 export function packRegion(region, version = CACHE_VERSION, inPlace = false){
-    const { summary, ...shape } = region.shape ?? {};
-    // The summary apart, after the header: its words as they are.
-    const summaryBytes = summary?.byteLength ?? 0;
-    const headerBytes = encode(JSON.stringify({
-        labels: region.labels, cut: region.cut, entryTop: region.entryTop,
-        instructions: region.instructions,
-        ...(region.privateLabels ? { privateLabels: region.privateLabels } : {}),
-        ...(region.exportName === undefined ? {} : { exportName: region.exportName }),
-        ...(region.moduleKey === undefined ? {} : { moduleKey: region.moduleKey }),
-        ...(region.linked ? { linked: true } : {}),
-        ...(region.closed?.length ? { closed: region.closed } : {}),
-        ...(region.shape === undefined ? {} : { shape }),
-        ...(summaryBytes === 0 ? {} : { summaryBytes }),
-    }));
-    const head = 12 + headerBytes + summaryBytes;
+    const { labels, cut, closed = [], privateLabels, shape, moduleKey: key } = region;
+    next = 0;
+    for (let i = 0; i < HEADER; i++)
+    {
+        put(0);
+    }
+    page[0] = MAGIC;
+    page[VERSION] = version;
+    page[FLAGS] = (region.linked === true ? LINKED : 0) | (shape === undefined ? 0 : SHAPED);
+    page[ENTRY_TOP] = region.entryTop;
+    page[INSTRUCTIONS] = region.instructions;
+    page[EXPORT] = region.exportName === undefined ? 0 : exportNumber(region.exportName) + 1;
+    page[LABELS] = labels.length;
+    page[CUT] = cut.length;
+    page[CLOSED] = closed.length;
+    putPairs(labels);
+    cut.forEach(put);
+    closed.forEach(put);
+    if (privateLabels)
+    {
+        page[PRIVATE] = privateLabels.length + 1;
+        putPairs(privateLabels);
+    }
+    if (shape !== undefined)
+    {
+        putShape(shape);
+    }
+    if (key !== undefined)
+    {
+        page[KEY] = key.length + 1;
+        for (let i = 0; i < key.length; i += 4)
+        {
+            // A character past the string is NaN, and no bits.
+            put(key.charCodeAt(i) | key.charCodeAt(i + 1) << 8 | key.charCodeAt(i + 2) << 16
+                | key.charCodeAt(i + 3) << 24);
+        }
+    }
+    page[FROM] = next;
+    const summary = shape?.summary;
+    const words = page[WORDS] = next + (summary?.length ?? 0);
     const { module } = region;
+    const head = 4 * words;
     const laid = inPlace && head <= Math.min(RECORD_ROOM, module.byteOffset);
     const out = laid
         ? new Uint8Array(module.buffer, module.byteOffset - head, head + module.length)
         : new Uint8Array(head + module.length);
-    const view = new DataView(out.buffer, out.byteOffset, head);
-    view.setUint32(0, MAGIC, true);
-    view.setUint32(4, version, true);
-    view.setUint32(8, headerBytes, true);
-    out.set(texts.subarray(0, headerBytes), 12);
+    out.set(new Uint8Array(page.buffer, 0, 4 * next));
     if (summary !== undefined)
     {
-        out.set(new Uint8Array(summary.buffer, summary.byteOffset, summaryBytes),
-            12 + headerBytes);
+        out.set(new Uint8Array(summary.buffer, summary.byteOffset, summary.byteLength), 4 * next);
     }
     if (!laid)
     {
@@ -202,61 +262,260 @@ export function packRegion(region, version = CACHE_VERSION, inPlace = false){
     return out;
 }
 
+/** @param {[number, number][]} pairs */
+function putPairs(pairs){
+    for (let i = 0; i < pairs.length; i++)
+    {
+        put(pairs[i][0]);
+        put(pairs[i][1]);
+    }
+}
+
+/** @param {RegionShape} shape */
+function putShape(shape){
+    SHAPE_FLAGS.forEach((name, i)=>{
+        page[FLAGS] |= shape[name] === true ? SHAPE_FLAG << i : 0;
+    });
+    page[FALLBACK] = shape.frameFallback ?? 0;
+    page[HASH] = parseInt(shape.hash.slice(0, 8), 16);
+    page[HASH + 1] = parseInt(shape.hash.slice(8), 16);
+    if (shape.stops !== undefined)
+    {
+        page[STOPS] = shape.stops.length + 1;
+        shape.stops.forEach(putAddress);
+    }
+    if (shape.bases !== undefined)
+    {
+        page[BASES] = shape.bases.length + 1;
+        shape.bases.forEach(base=>base.forEach(putAddress));
+    }
+    if (shape.targets !== undefined)
+    {
+        const from = next;
+        for (const [site, callees] of shape.targets)
+        {
+            putAddress(site);
+            put(callees.length);
+            callees.forEach(putAddress);
+        }
+        page[TARGETS] = next - from + 1;
+    }
+}
+
+/** The key read last, and its words: a batch's regions name one module. */
+let lastKey = '';
+let lastWords = new Uint32Array(0);
+
+/**
+ * A record read back: its words, copied once out of the store's memory, and what
+ * `CachedRegion` says of them, each list made when it is asked for - a lookup reads many
+ * records it does not take.
+ * @implements {CachedRegion}
+ */
+class StoredRegion {
+    /** @param {Uint32Array} words @param {Uint8Array} module */
+    constructor(words, module){
+        this.words = words;
+        this.module = module;
+        /** @type {RegionShape | null | undefined} */
+        this.made = undefined;
+        /** @type {[number, number][] | undefined} */
+        this.starts = undefined;
+    }
+
+    get entryTop(){
+        return this.words[ENTRY_TOP];
+    }
+
+    get instructions(){
+        return this.words[INSTRUCTIONS];
+    }
+
+    get exportName(){
+        return this.words[EXPORT] === 0 ? undefined : `r${this.words[EXPORT] - 1}`;
+    }
+
+    get linked(){
+        return (this.words[FLAGS] & LINKED) !== 0 ? true : undefined;
+    }
+
+    get labels(){
+        return this.starts ??= pairsOf(this.words, LABELS);
+    }
+
+    get privateLabels(){
+        return this.words[PRIVATE] === 0 ? undefined : pairsOf(this.words, PRIVATE);
+    }
+
+    get cut(){
+        return numbersOf(this.words, CUT);
+    }
+
+    get closed(){
+        return this.words[CLOSED] === 0 ? undefined : numbersOf(this.words, CLOSED);
+    }
+
+    get moduleKey(){
+        return this.words[KEY] === 0 ? undefined : keyOfWords(this.words);
+    }
+
+    get shape(){
+        if (this.made === undefined)
+        {
+            this.made = (this.words[FLAGS] & SHAPED) === 0 ? null : shapeOfWords(this.words);
+        }
+        return this.made ?? undefined;
+    }
+}
+
+/** How many of a list there are. @param {Uint32Array} words @param {number} list */
+const countOf = (words, list)=>(list < ABSENT ? words[list] : Math.max(0, words[list] - 1));
+
+/** The words a list takes. @param {Uint32Array} words @param {number} list */
+const lengthOf = (words, list)=>(list === KEY ? Math.ceil(countOf(words, KEY) / 4)
+    : countOf(words, list) * WIDTHS[list - LABELS]);
+
+/** Where a list begins; past KEY: where they end. @param {Uint32Array} words
+ * @param {number} list */
+function placeOf(words, list){
+    let place = HEADER;
+    for (let before = LABELS; before < list; before++)
+    {
+        place += lengthOf(words, before);
+    }
+    return place;
+}
+
+/** @param {Uint32Array} words @param {number} list @returns {[number, number][]} */
+function pairsOf(words, list){
+    const from = placeOf(words, list);
+    const pairs = new Array(countOf(words, list));
+    for (let i = 0; i < pairs.length; i++)
+    {
+        pairs[i] = [words[from + 2 * i], words[from + 2 * i + 1]];
+    }
+    return pairs;
+}
+
+/** @param {Uint32Array} words @param {number} list @returns {number[]} */
+function numbersOf(words, list){
+    const from = placeOf(words, list);
+    const numbers = new Array(countOf(words, list));
+    for (let i = 0; i < numbers.length; i++)
+    {
+        numbers[i] = words[from + i];
+    }
+    return numbers;
+}
+
+/** @param {Uint32Array} words @param {number} at */
+const addressAt = (words, at)=>words[at] + (words[at + 1] | 0) * 2 ** 32;
+
+/** @param {Uint32Array} words */
+function keyOfWords(words){
+    const from = placeOf(words, KEY);
+    const length = words[KEY] - 1;
+    const count = Math.ceil(length / 4);
+    let same = lastKey.length === length;
+    for (let i = 0; same && i < count; i++)
+    {
+        same = lastWords[i] === words[from + i];
+    }
+    if (!same)
+    {
+        lastWords = words.slice(from, from + count);
+        lastKey = String.fromCharCode(...new Uint8Array(lastWords.buffer, 0, length));
+    }
+    return lastKey;
+}
+
+/** @param {Uint32Array} words @returns {RegionShape} */
+function shapeOfWords(words){
+    /** @param {number} at */
+    const lane = at=>words[at].toString(16).padStart(8, '0');
+    /** @type {RegionShape} */
+    const shape = { hash: lane(HASH) + lane(HASH + 1) };
+    for (let i = 0; i < SHAPE_FLAGS.length; i++)
+    {
+        if ((words[FLAGS] & SHAPE_FLAG << i) !== 0)
+        {
+            shape[SHAPE_FLAGS[i]] = true;
+        }
+    }
+    if (words[FALLBACK] !== 0)
+    {
+        shape.frameFallback = words[FALLBACK];
+    }
+    if (words[STOPS] !== 0)
+    {
+        const from = placeOf(words, STOPS);
+        shape.stops = Array.from({ length: words[STOPS] - 1 }, (_, i)=>
+            addressAt(words, from + 2 * i));
+    }
+    if (words[BASES] !== 0)
+    {
+        const from = placeOf(words, BASES);
+        shape.bases = Array.from({ length: words[BASES] - 1 }, (_, i)=>
+            [addressAt(words, from + 4 * i), addressAt(words, from + 4 * i + 2)]);
+    }
+    if (words[TARGETS] !== 0)
+    {
+        const end = placeOf(words, KEY);
+        shape.targets = [];
+        for (let at = placeOf(words, TARGETS); at < end; at += 3 + 2 * words[at + 2])
+        {
+            const first = at + 3;
+            shape.targets.push([addressAt(words, at), Array.from({ length: words[at + 2] },
+                (_, i)=>addressAt(words, first + 2 * i))]);
+        }
+    }
+    if (words[FROM] < words.length)
+    {
+        shape.summary = words.subarray(words[FROM]);
+    }
+    return shape;
+}
+
+/** Whether the lists of a record's words, and its summary, are as long as its counts say.
+ * @param {Uint32Array} words */
+function whole(words){
+    const from = words[FROM];
+    const key = placeOf(words, KEY);
+    if (key + lengthOf(words, KEY) !== from || from > words.length)
+    {
+        return false;
+    }
+    let at = placeOf(words, TARGETS);
+    while (at < key)
+    {
+        at += 3 + 2 * words[at + 2];
+    }
+    return at === key && (from === words.length || wholeSummary(words.subarray(from)));
+}
+
+/** A word of bytes not laid on a word's edge. @param {Uint8Array} bytes @param {number} word */
+const wordAt = (bytes, word)=>(bytes[4 * word] | bytes[4 * word + 1] << 8
+    | bytes[4 * word + 2] << 16 | bytes[4 * word + 3] << 24) >>> 0;
+
 /**
  * The region back, or null for bytes of another version or shape.
  *
  * @param {Uint8Array} bytes @returns {CachedRegion | null}
  */
 export function unpackRegion(bytes, version = CACHE_VERSION){
-    if (bytes.length < 12)
+    if (bytes.length < 4 * HEADER)
     {
         return null;
     }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    if (view.getUint32(0, true) !== MAGIC || view.getUint32(4, true) !== version)
+    const count = wordAt(bytes, WORDS);
+    if (wordAt(bytes, 0) !== MAGIC || wordAt(bytes, VERSION) !== version
+        || count < HEADER || 4 * count > bytes.length)
     {
         return null;
     }
-    const length = view.getUint32(8, true);
-    if (12 + length > bytes.length)
-    {
-        return null;
-    }
-    try
-    {
-        const header = JSON.parse(decodeText(bytes.subarray(12, 12 + length)));
-        const summaryAt = 12 + length;
-        const summaryEnd = summaryAt + (header.summaryBytes ?? 0);
-        if (!Array.isArray(header.labels) || !Array.isArray(header.cut)
-            || typeof header.entryTop !== 'number' || typeof header.instructions !== 'number'
-            || !Number.isInteger(summaryEnd) || summaryEnd > bytes.length)
-        {
-            return null;
-        }
-        if (summaryEnd > summaryAt && typeof header.shape?.hash === 'string')
-        {
-            // Copied out of the store's memory, and to where words can be read.
-            const words = new Uint32Array(bytes.slice(summaryAt, summaryEnd).buffer);
-            if (!wholeSummary(words))
-            {
-                return null;
-            }
-            header.shape.summary = words;
-        }
-        return {
-            module: bytes.subarray(summaryEnd), labels: header.labels, cut: header.cut,
-            entryTop: header.entryTop, instructions: header.instructions,
-            ...(Array.isArray(header.privateLabels) ? { privateLabels: header.privateLabels } : {}),
-            ...(typeof header.exportName === 'string' ? { exportName: header.exportName } : {}),
-            ...(typeof header.moduleKey === 'string' ? { moduleKey: header.moduleKey } : {}),
-            ...(header.linked === true ? { linked: true } : {}),
-            ...(Array.isArray(header.closed) ? { closed: header.closed } : {}),
-            ...(typeof header.shape?.hash === 'string' ? { shape: header.shape } : {}),
-        };
-    }
-    catch {
-        return null;
-    }
+    // Copied out of the store's memory, and to where words can be read.
+    const words = new Uint32Array(bytes.slice(0, 4 * count).buffer);
+    return whole(words) ? new StoredRegion(words, bytes.subarray(4 * count)) : null;
 }
 
 /**

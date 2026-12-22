@@ -163,9 +163,9 @@ function transitions(region, full, where, next){
  * @param {string} where
  */
 function stored(full, top, read, where){
-    // By way of a record, its header of every length from a word's edge.
+    // By way of a record.
     const record = unpackRegion(packRegion({ module: new Uint8Array(3), labels: [], cut: [],
-        entryTop: top, instructions: 0, exportName: 'r'.repeat(full.entry & 3),
+        entryTop: top, instructions: 0,
         shape: { hash: full.hash, summary: summaryOf(full, top) } }));
     const summed = /** @type {Region} */ (regionOfSummary(full.entry, full.hash,
         /** @type {import('./summary.js').RegionSummary} */ (record?.shape?.summary), {
