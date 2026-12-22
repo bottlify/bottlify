@@ -2236,6 +2236,8 @@ export function createWin32Module(){
                     return false;
                 }
             };
+            /** What `gdi()` answers, made once: a swap asks for it every frame. @type {any} */
+            let surfaceContexts = null;
             const gdi = createGdiFunctions({
                 // What a bitmap the program has no address for keeps: the run's cache.
                 hold: (name, length)=>host.requireApi('cache').hold(name, length),
@@ -7364,7 +7366,7 @@ export function createWin32Module(){
                  * into, which is what a program is really asking for when it takes
                  * a device context on a surface and then uses GDI on it.
                  */
-                gdi: ()=>({
+                gdi: ()=>(surfaceContexts ??= {
                     /** @param {any} attributes */
                     createSurfaceDc: attributes=>gdi.createSurfaceDc(attributes),
                     /** @param {number} handle */

@@ -760,14 +760,18 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             }
             // The call returns where it was always going to, with the value it
             // gives: neither is the answer's to move.
-            const rest = Object.fromEntries(Object.entries(registers ?? {})
-                .filter(([name])=>name !== 'eip' && name !== 'esp' && name !== 'eax'));
-            kernel.scheduleResume(thread, {
-                eip: call.hostReturn,
-                esp: call.restingStack,
-                returnValue,
-                ...Object.keys(rest).length > 0 ? { registers: rest } : {},
-            });
+            /** @type {{ eip: number, esp: number, returnValue: number | bigint,
+             *     registers?: Record<string, number> }} */
+            const where = { eip: call.hostReturn, esp: call.restingStack, returnValue };
+            for (const name in registers)
+            {
+                if (name !== 'eip' && name !== 'esp' && name !== 'eax')
+                {
+                    where.registers ??= {};
+                    where.registers[name] = registers[name];
+                }
+            }
+            kernel.scheduleResume(thread, where);
         },
 
         /**
