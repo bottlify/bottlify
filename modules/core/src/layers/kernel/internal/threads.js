@@ -1847,17 +1847,25 @@ export function createScheduler(options){
 
     /**
      * Whether the slice running here has had its turn's time and a ready thread would be
-     * chosen before its own; the one turn a boost lasts without `boostMs` is left whole.
+     * chosen before its own, or a deadline has come, as a timer's interrupt ends one; the
+     * one turn a boost lasts without `boostMs` is left whole.
      * Windows counts a quantum in time: counted in instructions, a thread polling a mutex
      * held the processor a hundred times longer than the mutex's owner.
      */
     const turnOver = ()=>{
-        if (turnMs === 0 || !inSlice || current === null || current.boosted && current !== raised
-            || wall() - times[BEGAN] < turnMs)
+        if (turnMs === 0 || !inSlice || current === null || current.boosted && current !== raised)
         {
             return false;
         }
         const at = now();
+        if (at >= soonestDue())
+        {
+            return true;
+        }
+        if (wall() - times[BEGAN] < turnMs)
+        {
+            return false;
+        }
         const mine = current === raised ? RAISED : absolutePriority(current.priority);
         for (let i = 0; i < threads.length; i++)
         {
@@ -2266,7 +2274,7 @@ export function createScheduler(options){
             instructions += cpu.runSlice(ATOMIC_STEP);
         }
         const held = wall() - began;
-        if (instructions >= asked && held > 0)
+        if (held > 0 && (instructions >= asked || turnMs > 0 && held >= turnMs))
         {
             next.perMs = next.perMs === 0 ? instructions / held
                 : next.perMs * 0.75 + instructions / held * 0.25;
@@ -2859,7 +2867,7 @@ export function createScheduler(options){
                 crossRate: 0,
                 /**
                  * Instructions it retires a host ms here, its calls included, averaged over
-                 * its turns that ran their whole budget; 0 before the first.
+                 * its turns that ran their whole budget or time; 0 before the first.
                  */
                 perMs: 0,
                 crossSeen: false,

@@ -445,6 +445,76 @@ test('a turn\'s instructions are what its own thread retires in turnMs, whatever
     assert.deepEqual(turns, { loader: 750, poller: 250 }, 'a quarter of a ms each');
 });
 
+test('a turn that calls the host ends at a deadline, and sizes the next by its own rate', ()=>{
+    // Its turns ended by time had no rate: given the computing thread's, thirty times its own,
+    // they ran past the deadline of a time-critical thread asleep, 5 ms each.
+    let wall = 0;
+    const turn = { stopped: false };
+    let crossing = ()=>{};
+    /** @type {any} */
+    let sched = null;
+    /** @type {number[]} */
+    const asked = [];
+    const cpu = { ...fakeCpu(),
+        beforeTrap: (/** @type {() => void} */ hook)=>{
+            crossing = hook;
+        },
+        stop: ()=>{
+            turn.stopped = true;
+        },
+        runSlice: (/** @type {number} */ max)=>{
+            if (sched.current().name === 'loader')
+            {
+                wall += max / 1_000_000;
+                return max;
+            }
+            asked.push(max);
+            const state = { done: 0 };
+            turn.stopped = false;
+            for (; state.done < max && !turn.stopped; state.done += 40)
+            {
+                wall += 0.002;
+                crossing();
+            }
+            return state.done;
+        } };
+    sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 100_000,
+        soloQuantum: 1_000_000, turnMs: 0.25, wall: ()=>wall, now: ()=>wall });
+    const loader = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'loader' });
+    sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'renderer' });
+    const sound = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xc000, name: 'sound' });
+    sound.priority = 15;
+    sched.block(sound, 'Sleep', { deadline: 100 });
+    for (let round = 0; round < 6; round++)
+    {
+        sched.runOnce();
+    }
+    // Alone but for the sleeper: no thread is ready to end its turn for.
+    sched.block(loader, 'an event');
+    sched.block(sound, 'Sleep', { deadline: wall + 1 });
+    asked.length = 0;
+    const due = wall + 1;
+    sched.runOnce();
+    assert.ok(asked[0] < 25_000, `a ms of its own rate, not of the loader's (${asked[0]})`);
+    assert.ok(wall < due + 0.13, `late by a look at most (${wall - due} ms)`);
+
+    // A deadline set while it runs, sooner than its turn was sized for.
+    sched.block(sound, 'Sleep', { deadline: Infinity });
+    let set = false;
+    const before = crossing;
+    crossing = ()=>{
+        if (!set)
+        {
+            set = true;
+            sched.block(sound, 'Sleep', { deadline: wall + 0.5 });
+        }
+        before();
+    };
+    const from = wall;
+    sched.runOnce();
+    assert.ok(wall - from < 0.5 + 0.13, `ended at the deadline (${wall - from} ms)`);
+});
+
 test('a starved thread\'s one turn is not ended by its time', ()=>{
     // Raised once in four seconds, a thread that calls the host kept a quantum of it; cut to
     // turnMs it would wait sixteen times as long for the same work.
