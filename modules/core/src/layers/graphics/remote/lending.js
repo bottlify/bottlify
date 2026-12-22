@@ -32,6 +32,12 @@ export const LEND_SLOTS = 4096;
  */
 export const STASH_BYTES = 16 << 20;
 
+/** The frames of 4 GiB, which a space has unless it reaches past them. */
+export const LOW_FRAMES = 0x10000;
+const FRAME_BYTES = 0x10000;
+/** The frame an address lies in, past 4 GiB too. @param {number} address */
+const frameOf = address=>(address < 2 ** 32 ? address >>> 16 : Math.floor(address / FRAME_BYTES));
+
 /** The longest lend Cellar takes. */
 const LEND_MOST = 0x7fffffff;
 
@@ -61,28 +67,30 @@ const AHEAD_ROOMLESS = Object.freeze({ pieces: true });
 const NO_WAIT = Object.freeze({ wait: false });
 
 /**
- * Where `length` bytes from guest `address` lie in `memory` - the RAM, byte 0 at
- * `base` - by the frame table at byte `frames` of its buffer (Cellar's format,
- * `roadmap/mmu.md`): their frames one after another, or -1. A frame with
- * FRAME_CHECK - not mapped, closed, out, trimmed - is never an address to hand on.
+ * Where `length` bytes from guest `address` lie in `memory`, the RAM from `base`, by the
+ * frame table at byte `frames` of its buffer: their frames one after another, or -1, as for
+ * a frame with FRAME_CHECK (not mapped, closed, out, trimmed).
  *
  * @param {Uint8Array} memory @param {number} frames @param {number} base
- * @param {number} address @param {number} length @param {number} [entryBytes]  the table's
- *     entries, a memory64's 8 (Cellar's `entryBytes`)
+ * @param {number} address @param {number} length @param {number} [entryBytes]  4, or 8
+ * @param {number} [frameCount]  how many the table has
  */
-export function placeOf(memory, frames, base, address, length, entryBytes = 4){
+export function placeOf(memory, frames, base, address, length, entryBytes = 4,
+    frameCount = LOW_FRAMES)
+{
     return frames < 0 ? address - base
-        : placeIn(tableAt(memory.buffer, frames, entryBytes), base, address, length);
+        : placeIn(tableAt(memory.buffer, frames, entryBytes, frameCount), base, address, length);
 }
 
 /**
- * A 4 GiB space's frame table at `frames` of `buffer`, its entries `entryBytes` each.
+ * A space's frame table at `frames` of `buffer`, `count` entries of `entryBytes` each.
  *
  * @param {ArrayBufferLike} buffer @param {number} frames @param {number} entryBytes
+ * @param {number} count
  * @returns {Int32Array | BigInt64Array}
  */
-const tableAt = (buffer, frames, entryBytes)=>(entryBytes === 8
-    ? new BigInt64Array(buffer, frames, 0x10000) : new Int32Array(buffer, frames, 0x10000));
+const tableAt = (buffer, frames, entryBytes, count)=>(entryBytes === 8
+    ? new BigInt64Array(buffer, frames, count) : new Int32Array(buffer, frames, count));
 
 /**
  * `placeOf` by the frame table itself.
@@ -91,8 +99,14 @@ const tableAt = (buffer, frames, entryBytes)=>(entryBytes === 8
  * @param {number} length
  */
 function placeIn(table, base, address, length){
-    const delta = frameDelta(table, address >>> 16);
-    for (let frame = (address >>> 16) + 1; frame <= (address + length - 1) >>> 16; frame++)
+    const first = frameOf(address);
+    const last = frameOf(address + length - 1);
+    if (last >= table.length)
+    {
+        return -1;
+    }
+    const delta = frameDelta(table, first);
+    for (let frame = first + 1; frame <= last; frame++)
     {
         if ((frameBits(table, frame) & FRAME_CHECK) !== 0 || frameDelta(table, frame) !== delta)
         {
@@ -167,6 +181,7 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  * @param {number} [options.base]    the guest address of the RAM's first byte
  * @param {number} [options.frames]  the frame table's place in the memory (`placeOf`)
  * @param {number} [options.entryBytes]  its entries' bytes, a memory64's 8
+ * @param {number} [options.frameCount]  and how many it has
  * @param {(detail: string) => void} options.lost  a read that did not end in time:
  *     the program writes over bytes the played side has not read
  * @param {() => void} [options.beforeWait]  sends what was lent and not sent, before a
@@ -176,13 +191,14 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  * @returns {Lender}
  */
 export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
-    entryBytes = 4, lost, beforeWait, recordOpen = ()=>false })
+    entryBytes = 4, frameCount = LOW_FRAMES, lost, beforeWait, recordOpen = ()=>false })
 {
     const lender = openLender(lending, { base: 0 }, { identity,
         ...beforeWait ? { beforeWait } : {} });
     // The table lies below anything the memory grows by: a view made once reaches it.
     const table = frames < 0 ? null
-        : tableAt(/** @type {WebAssembly.Memory} */ (lending.memory).buffer, frames, entryBytes);
+        : tableAt(/** @type {WebAssembly.Memory} */ (lending.memory).buffer, frames, entryBytes,
+            frameCount);
     /** The lends made since the last `sent`, kept from batch to batch. */
     const unsent = new NumberList();
     let closed = false;
@@ -226,11 +242,18 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         const end = address + length;
         for (let at = address; at < end;)
         {
-            const delta = frameDelta(table, at >>> 16);
-            let next = Math.min(end, ((at >>> 16) + 1) * 65536);
-            while (next < end && frameDelta(table, next >>> 16) === delta)
+            const frame = frameOf(at);
+            if (frame >= table.length)
             {
-                next = Math.min(end, next + 65536);
+                // Past the space, where nothing was lent.
+                return;
+            }
+            const delta = frameDelta(table, frame);
+            let next = Math.min(end, (frame + 1) * FRAME_BYTES);
+            while (next < end && frameOf(next) < table.length
+                && frameDelta(table, frameOf(next)) === delta)
+            {
+                next = Math.min(end, next + FRAME_BYTES);
             }
             // A 4-byte entry's delta is mod 2^32, an 8-byte one's whole.
             const place = entryBytes === 8 ? at + delta : (at + delta) % 2 ** 32;
@@ -362,7 +385,8 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         },
         pieces(address, length, pieces){
             pieces.clear();
-            if (table === null)
+            // One past the space is one piece, which `lend` refuses.
+            if (table === null || frameOf(address + length - 1) >= table.length)
             {
                 pieces.push(address);
                 pieces.push(length);
@@ -370,14 +394,14 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             }
             const end = address + length;
             let from = address;
-            const last = Math.floor((end - 1) / 0x10000);
-            for (let frame = Math.floor(address / 0x10000) + 1; frame <= last; frame++)
+            const last = frameOf(end - 1);
+            for (let frame = frameOf(address) + 1; frame <= last; frame++)
             {
                 if (frameDelta(table, frame) !== frameDelta(table, frame - 1))
                 {
                     pieces.push(from);
-                    pieces.push(frame * 0x10000 - from);
-                    from = frame * 0x10000;
+                    pieces.push(frame * FRAME_BYTES - from);
+                    from = frame * FRAME_BYTES;
                 }
             }
             pieces.push(from);

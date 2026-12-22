@@ -780,7 +780,7 @@ export function serveGraphics(scope, deps){
      * @param {import('./channel.js').RootRings} rings
      * @param {Uint8Array | null} given  the guest's RAM, where it is shared
      * @param {{ lending: import('@bottlify/cellar').LendingMemory, frames?: number,
-     *     entryBytes?: number } | null}
+     *     entryBytes?: number, frameCount?: number } | null}
      *     lending  where the engine lends guest memory rather than copying it: the lending
      *     placed in the run's memory (`lending.js`) and the frame table's place in it
      * @param {number | undefined} source  the process it draws for
@@ -851,6 +851,7 @@ export function serveGraphics(scope, deps){
         const table = lending?.frames ?? -1;
         /** Its entries' bytes, a memory64's 8. */
         const entryBytes = lending?.entryBytes ?? 4;
+        const frameCount = lending?.frameCount;
         /**
          * Where a span of guest memory lies in the shared RAM, whole and in bounds, or -1:
          * a guest address goes through the frame table (`roadmap/mmu.md`).
@@ -862,7 +863,7 @@ export function serveGraphics(scope, deps){
             {
                 return -1;
             }
-            const at = placeOf(memory, table, 0, address, length, entryBytes);
+            const at = placeOf(memory, table, 0, address, length, entryBytes, frameCount);
             return at >= 0 && at + length <= memory.length ? at : -1;
         };
         // What the engine lends, read where it lies: the borrower reaches a grown memory
@@ -872,7 +873,7 @@ export function serveGraphics(scope, deps){
         const borrower = driven ? driven.borrow() : createBorrower(
             /** @type {NonNullable<typeof lending>} */ (lending).lending,
             (address, length)=>placeOf(/** @type {Uint8Array} */ (memory), table, 0, address,
-                length, entryBytes), here);
+                length, entryBytes, frameCount), here);
         /**
          * A read-back may finish after a page was lent or remapped. Its
          * owner must settle holds before writing and translate the destination
@@ -1198,6 +1199,7 @@ export function serveGraphics(scope, deps){
             const loan = data.lending;
             takeRoot({ ...data, memory: data.memory && rangeAt(data.memory),
                 lending: loan && { frames: loan.frames, entryBytes: loan.entryBytes,
+                    frameCount: loan.frameCount,
                     lending: { memory: runMemory, at: loan.at, slots: loan.slots,
                         stash: loan.stash } },
                 cache: data.cache && cacheAt(data.cache) }, group);

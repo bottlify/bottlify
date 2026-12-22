@@ -622,6 +622,7 @@ export function createGraphicsModule(){
                     // back in place, and says only where.
                     sharedMemory: ()=>memory.shared() ?? null,
                     framesAt: ()=>memory.framesAt(),
+                    frameCount: ()=>memory.frameCount(),
                     ramInRun: ()=>memory.ramInRun(),
                     run: config?.run,
                     memoryGrown: listener=>memory.onGrow(listener),

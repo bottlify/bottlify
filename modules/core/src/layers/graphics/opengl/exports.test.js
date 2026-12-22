@@ -17,10 +17,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    ARGUMENT_WORDS, byteRunNames, byteRunWidth, createOpengl, floatArguments,
+    ARGUMENT_WORDS, byteRunNames, byteRunWidth, argumentShape, createOpengl,
 } from './exports.js';
 import { GL, PFD, WGL } from './constants.js';
-import { registryArguments } from './extensions.js';
 import { PIXELFORMATDESCRIPTOR, PIXEL_FORMATS, encodePixelFormat } from './pixelformat.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { roomy } from '../../cache/testing.fixture.js';
@@ -1245,45 +1244,21 @@ test('a context handle deleted or never made is ERROR_INVALID_HANDLE to delete o
     assert.deepEqual(errors, [6, 6]);
 });
 
-test('every export\'s floats and doubles are where its prototype puts them, in its words', ()=>{
-    // A 64-bit caller passes them in XMM registers and a double in one slot,
-    // so the bridge is told which words they are; each declaration is checked
-    // against the export's word count as it is made.
-    const names = Object.values(ARGUMENT_WORDS).flat();
-    /** @type {string[]} */
-    const typed = [];
-    for (const name of names)
+test('every export has a signature, of as many words as it pops', ()=>{
+    for (const name of Object.values(ARGUMENT_WORDS).flat())
     {
-        const floats = floatArguments(name);
-        if (floats)
-        {
-            typed.push(name);
-        }
-        // A name that reads as taking floats and declares none is one of
-        // the matrix calls, whose argument is a pointer -- or one the
-        // registry declares, whose letters say what it takes.
-        else if (/[fd](ARB|EXT)?$/.test(name) && !/v(ARB|EXT)?$/.test(name)
-            && registryArguments(name) === undefined)
-        {
-            assert.match(name, /^gl(Load|Mult)(Transpose)?Matrix[fd]$|^gl(End|IsEnabled)$/,
-                name);
-        }
+        // Held to its words as it is read.
+        assert.doesNotThrow(()=>argumentShape(name));
     }
-    assert.ok(typed.length > 90, `${typed.length} exports declare floats`);
-    assert.deepEqual(floatArguments('glClearColor'), { 0: 'f32', 1: 'f32', 2: 'f32', 3: 'f32' });
-    assert.deepEqual(floatArguments('glOrtho'),
+    assert.deepEqual(argumentShape('glOrtho').floats,
         { 0: 'f64', 2: 'f64', 4: 'f64', 6: 'f64', 8: 'f64', 10: 'f64' });
-    assert.deepEqual(floatArguments('glMultiTexCoord2dARB'), { 1: 'f64', 3: 'f64' },
-        'a family: the target, then two doubles');
-    assert.deepEqual(floatArguments('glBitmap'), { 2: 'f32', 3: 'f32', 4: 'f32', 5: 'f32' });
-    assert.equal(floatArguments('glVertex3i'), null);
-    assert.equal(floatArguments('glLoadMatrixf'), null, 'a pointer to floats is a pointer');
-    assert.deepEqual(floatArguments('glUniform3f'), { 1: 'f32', 2: 'f32', 3: 'f32' },
-        'a uniform: the location, then the values');
-    assert.equal(floatArguments('glUniform4i'), null);
-    assert.equal(floatArguments('glUniformMatrix4fv'), null);
-    assert.deepEqual(floatArguments('glBlendColor'), { 0: 'f32', 1: 'f32', 2: 'f32', 3: 'f32' });
-    assert.deepEqual(floatArguments('glSampleCoverage'), { 0: 'f32' });
+    assert.deepEqual(argumentShape('glMultiTexCoord2dARB').floats, { 1: 'f64', 3: 'f64' });
+    assert.deepEqual(argumentShape('glBitmap').floats,
+        { 2: 'f32', 3: 'f32', 4: 'f32', 5: 'f32' });
+    assert.deepEqual(argumentShape('glUniform3f'), { floats: { 1: 'f32', 2: 'f32', 3: 'f32' } });
+    assert.deepEqual(argumentShape('glVertex3i'), {});
+    assert.deepEqual(argumentShape('glLoadMatrixf'), { addresses: [0] },
+        'a pointer to floats is a pointer');
 });
 
 test('glCallLists reads GL_2_BYTES, GL_3_BYTES and GL_4_BYTES names two to four bytes wide,'

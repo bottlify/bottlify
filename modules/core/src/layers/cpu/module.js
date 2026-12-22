@@ -1547,6 +1547,7 @@ export function createCpuModule(){
                 /** @param {number} address */
                 placed: address=>started().placed?.(address) ?? address,
                 framesAt: ()=>started().framesAt?.() ?? -1,
+                frameCount: ()=>started().frameCount?.() ?? 0,
                 /** @param {number} at @param {number} length @param {unknown} [other] */
                 shareFrames: (at, length, other)=>
                     state.host?.frames?.()?.share(at, length, other) ?? null,

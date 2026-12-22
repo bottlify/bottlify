@@ -238,7 +238,7 @@
  "modules/core/src/layers/graphics/opengl/exports-debug.js": 1,
  "modules/core/src/layers/graphics/opengl/exports-later.js": 2,
  "modules/core/src/layers/graphics/opengl/exports-legacy.js": 1,
- "modules/core/src/layers/graphics/opengl/exports.js": 15,
+ "modules/core/src/layers/graphics/opengl/exports.js": 14,
  "modules/core/src/layers/graphics/opengl/extensions.js": 1,
  "modules/core/src/layers/graphics/opengl/formats.js": 3,
  "modules/core/src/layers/graphics/opengl/glsl-builtins.js": 1,
