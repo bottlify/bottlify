@@ -18,8 +18,10 @@ import {
     TB_ADDBUTTONSA, TB_INSERTBUTTONA, TB_DELETEBUTTON, TB_BUTTONCOUNT, TB_GETBUTTON,
     TB_GETITEMRECT, TB_COMMANDTOINDEX, TB_ISBUTTONENABLED, TB_ISBUTTONCHECKED,
     TB_ISBUTTONPRESSED, TB_CHECKBUTTON, TB_ENABLEBUTTON, TB_SETPARENT, TB_GETSTATE,
-    TB_HITTEST, TB_REPLACEBITMAP, TB_GETBUTTONINFOA, TB_SETBUTTONINFOA, createToolbarProcedure,
+    TB_AUTOSIZE, TBSTATE_WRAP, TB_HITTEST, TB_REPLACEBITMAP, TB_GETBUTTONINFOA,
+    TB_SETBUTTONINFOA, createToolbarProcedure,
 } from './toolbar.js';
+import { CCS_NODIVIDER, CCS_NOPARENTALIGN, CCS_NORESIZE, CCS_TOP } from './placement.js';
 import { wideControl } from './wide.fixture.js';
 
 /** The fixture over the graphics layer's drawing engine. */
@@ -359,6 +361,29 @@ test('in a 64-bit process TBADDBITMAP and TBREPLACEBITMAP are read block the wid
     guest.set32(block + 32, 4);
     await control.send(TB_REPLACEBITMAP, 0, block);
     assert.deepEqual(loaded.at(-1), [MODULE, 0x66], 'the old bitmap found, the new one loaded');
+});
+
+test('TB_AUTOSIZE puts a toolbar along its parent\'s top edge as tall as its rows', async()=>{
+    const context = setupBars();
+    const parent = await context.makeParent();
+    const { width } = context.clientSize(parent);
+    /** @param {number} style @param {number[]} place @returns {Promise<any>} */
+    const sized = async(style, place)=>{
+        const { hwnd } = await toolbar(context, style, [{ command: 100 }, { command: 101,
+            state: TBSTATE_ENABLED | TBSTATE_WRAP }, { command: 102 }], place);
+        await context.send([hwnd, TB_AUTOSIZE, 0, 0]);
+        return context.recordOf(hwnd);
+    };
+    // Two rows of 22, a margin of 2 above and below, a divider of 2: a one-row toolbar of
+    // standard buttons is 28 tall.
+    const top = await sized(CCS_TOP, [0, 0, 0, 0]);
+    assert.deepEqual([top.x, top.y, top.width, top.height], [0, 0, width, 50]);
+    const plain = await sized(CCS_TOP | CCS_NODIVIDER, [0, 0, 10, 10]);
+    assert.equal(plain.height, 48);
+    const kept = await sized(CCS_TOP | CCS_NOPARENTALIGN, [5, 60, 90, 10]);
+    assert.deepEqual([kept.x, kept.y, kept.width, kept.height], [5, 60, 90, 50]);
+    const fixed = await sized(CCS_TOP | CCS_NORESIZE, [5, 60, 90, 10]);
+    assert.deepEqual([fixed.x, fixed.y, fixed.width, fixed.height], [5, 60, 90, 10]);
 });
 
 test('in a 64-bit process TBBUTTON and TBBUTTONINFO carry an item\'s own number and text whole',

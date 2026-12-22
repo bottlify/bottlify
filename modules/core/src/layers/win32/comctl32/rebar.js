@@ -41,6 +41,7 @@ import {
     COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_BTNTEXT,
 } from '../user32/controls.js';
 import { NMHDR, notifyWindow, sendNotify } from './notify.js';
+import { CCS_NOPARENTALIGN, CCS_NORESIZE, CCS_VERT, dividerOf, placeAlong } from './placement.js';
 import { readText, writeText } from './strings.js';
 import { CCM_GETVERSION, CCM_SETVERSION, answerVersion } from './version.js';
 
@@ -50,14 +51,7 @@ export const REBAR_CLASS = 'ReBarWindow32';
 /** The atom spacing a build without a bridge gives the class's procedure. */
 export const REBAR_ATOM = 0x801b;
 
-/** The bar's styles, the common controls' beside its own. */
-export const CCS_TOP = 0x0001;
-const CCS_NOMOVEY = 0x0002;
-const CCS_BOTTOM = 0x0003;
-const CCS_NORESIZE = 0x0004;
-const CCS_NOPARENTALIGN = 0x0008;
-export const CCS_NODIVIDER = 0x0040;
-export const CCS_VERT = 0x0080;
+/** The bar's own styles. */
 const RBS_VARHEIGHT = 0x0200;
 export const RBS_BANDBORDERS = 0x0400;
 export const RBS_AUTOSIZE = 0x2000;
@@ -481,44 +475,12 @@ export function createRebarProcedure(host, tk, images){
     };
 
     /**
-     * Where the bar goes at the thickness it was laid out at, or null where
-     * it stays: a bar of CCS_NORESIZE, or one with no parent.
+     * Where the bar goes at the thickness it was laid out at, past its divider; null: it stays.
      *
      * @param {any} record
      */
-    const placement = record=>{
-        const held = state(record);
-        const thickness = /** @type {number} */ (held.thickness);
-        const vertical = (record.style & CCS_VERT) !== 0;
-        const parent = record.parent ? host.live(record.parent) : null;
-        if ((record.style & CCS_NORESIZE) !== 0 || !parent)
-        {
-            return null;
-        }
-        const client = host.clientSize(record);
-        const frame = { width: record.width - client.width, height: record.height - client.height };
-        if ((record.style & CCS_NOPARENTALIGN) !== 0)
-        {
-            return { x: record.x, y: record.y,
-                width: vertical ? thickness + frame.width : record.width,
-                height: vertical ? record.height : thickness + frame.height };
-        }
-        const room = host.clientSize(parent);
-        const align = record.style & 0x3;
-        const divider = (record.style & CCS_NODIVIDER) === 0 && (record.style & WS_BORDER) === 0
-            ? 2 : 0;
-        if (vertical)
-        {
-            const width = thickness + frame.width;
-            const x = align === CCS_NOMOVEY ? record.x
-                : align === CCS_BOTTOM ? room.width - width : divider;
-            return { x, y: -frame.height / 2, width, height: room.height + frame.height };
-        }
-        const height = thickness + frame.height;
-        const y = align === CCS_NOMOVEY ? record.y
-            : align === CCS_BOTTOM ? room.height - height : divider;
-        return { x: -frame.width / 2, y, width: room.width + frame.width, height };
-    };
+    const placement = record=>placeAlong(host, record,
+        /** @type {number} */ (state(record).thickness), dividerOf(record));
 
     /**
      * What puts each band's child where its band is - past the header, as

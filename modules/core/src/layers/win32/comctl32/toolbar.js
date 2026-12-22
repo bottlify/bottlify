@@ -38,8 +38,11 @@
  * is made again at the new size when TB_SETBITMAPSIZE or a standard strip
  * changes it; a list the program handed over keeps its size.
  *
+ * TB_AUTOSIZE and WM_SIZE have the toolbar place itself along its parent's edge (`placement.js`)
+ * as tall as its rows, their margins and the divider.
+ *
  * What is not here: tooltips, the hot look of a flat button under the mouse,
- * drop-down buttons, customization, TB_AUTOSIZE, wrapping by width, and
+ * drop-down buttons, customization, wrapping by width, the divider's line, and
  * comctl32's standard bitmaps, whose images are left blank.
  */
 
@@ -58,6 +61,7 @@ import {
 } from './structs.js';
 import { readText, textPointer, writeText, LPSTR_TEXTCALLBACK } from './strings.js';
 import { CCM_GETVERSION, CCM_SETVERSION, answerVersion } from './version.js';
+import { dividerOf, placeAlong } from './placement.js';
 import { stripOfBitmapId } from './strips.js';
 import { utf16z } from '../common/utf16.js';
 import { POINT, RECT } from '../../../system/layout.js';
@@ -118,6 +122,7 @@ export const TB_GETITEMRECT = WM_USER + 29;
 export const TB_BUTTONSTRUCTSIZE = WM_USER + 30;
 export const TB_SETBUTTONSIZE = WM_USER + 31;
 export const TB_SETBITMAPSIZE = WM_USER + 32;
+export const TB_AUTOSIZE = WM_USER + 33;
 const TB_GETTOOLTIPS = WM_USER + 35;
 const TB_SETTOOLTIPS = WM_USER + 36;
 export const TB_SETPARENT = WM_USER + 37;
@@ -173,6 +178,7 @@ const TBIF_BYINDEX = 0x80000000;
 /** What the toolbar tells its owner, off TBN_FIRST (-700). */
 export const TBN_HOTITEMCHANGE = -713 >>> 0;
 const WM_CREATE = 0x0001;
+const WM_SIZE = 0x0005;
 const WM_STYLECHANGED = 0x007d;
 const GWL_STYLE = -16;
 const WM_NOTIFY = 0x004e;
@@ -211,7 +217,7 @@ export const TOOLBAR_STRUCTURES = new Map([
     [TB_ADDBITMAP, TBADDBITMAP], [TB_REPLACEBITMAP, TBREPLACEBITMAP], [TB_GETITEMRECT, RECT],
     [TB_GETRECT, RECT], [TB_HITTEST, POINT], [TB_GETMAXSIZE, POINT]]);
 const ILC_MASK_COLOR32 = 0x0021;
-/** The first row's distance from the top, and a separator's width when it gives none. */
+/** The distance of the first row from the top and of the bottom from the last row, and a separator's width when it gives none. */
 const TOP_MARGIN = 2;
 const SEPARATOR_WIDTH = 8;
 const DT_CENTER = 0x0001;
@@ -281,7 +287,7 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
      *     hotList: number, tooltips: number, textRows: number, strings: string[],
      *     declared: number, sources: Source[], pressed: number, said: Set<number>,
      *     padding: { cx: number, cy: number }, hot: number, top: number, unicode: boolean,
-     *     version?: number }}
+     *     version?: number, placing?: boolean }}
      */
     const state = record=>{
         const held = tk.stateOf(record);
@@ -380,6 +386,31 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
                 y += held.button.cy + (separator ? (flat ? width : Math.floor(width * 2 / 3)) : 0);
             }
             return rect;
+        });
+    };
+
+    /** @param {any} record */
+    const rowsOf = record=>1 + state(record).buttons.filter(button=>
+        (button.state & (TBSTATE_WRAP | TBSTATE_HIDDEN)) === TBSTATE_WRAP).length;
+
+    /**
+     * The toolbar put along its parent's edge at the height its rows need.
+     *
+     * @param {any} record @returns {number | Promise<number>}
+     */
+    const autoSize = record=>{
+        const held = state(record);
+        const place = placeAlong(host, record, held.top + rowsOf(record) * held.button.cy
+            + TOP_MARGIN + dividerOf(record), 0);
+        if (!place || !host.move || held.placing || (place.x === record.x && place.y === record.y
+            && place.width === record.width && place.height === record.height))
+        {
+            return 0;
+        }
+        held.placing = true;
+        return after(host.move(record.hwnd, place.x, place.y, place.width, place.height), ()=>{
+            held.placing = false;
+            return 0;
         });
     };
 
@@ -1229,8 +1260,7 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
                 return 1;
             }
             case TB_GETROWS:
-                return 1 + held.buttons.filter(button=>(button.state & TBSTATE_WRAP) !== 0
-                    && (button.state & TBSTATE_HIDDEN) === 0).length;
+                return rowsOf(record);
             case TB_ADDSTRINGA:
             case TB_ADDSTRINGW: {
                 const wide = id === TB_ADDSTRINGW;
@@ -1458,6 +1488,10 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
             }
             case TB_GETUNICODEFORMAT:
                 return held.unicode ? 1 : 0;
+            case TB_AUTOSIZE:
+                return autoSize(record);
+            case WM_SIZE:
+                return after(tk.common(record, message, thread), ()=>autoSize(record));
             case WM_CREATE: {
                 // It asks its owner which notifications it takes.
                 const to = ownerOf(record);

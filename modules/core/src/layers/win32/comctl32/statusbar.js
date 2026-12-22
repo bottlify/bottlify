@@ -25,6 +25,7 @@
  * What is not here: icons in a part, tips and the size grip.
  */
 
+import { CCS_NOMOVEY, CCS_NOPARENTALIGN, CCS_NORESIZE, CCS_TOP } from './placement.js';
 import { sendDrawItem } from '../user32/owner-draw.js';
 import { after } from '../common/after.js';
 import {
@@ -45,12 +46,6 @@ export const STATUSBAR_CLASS = 'msctls_statusbar32';
 
 /** The atom spacing a build without a bridge gives the class's procedure. */
 export const STATUSBAR_ATOM = 0x8016;
-
-/** Styles. */
-export const CCS_TOP = 0x0001;
-const CCS_NOMOVEY = 0x0002;
-export const CCS_NORESIZE = 0x0004;
-const CCS_NOPARENTALIGN = 0x0008;
 
 /** How a part's text is drawn, in SB_SETTEXT's wParam beside the part. */
 export const SBT_NOBORDERS = 0x0100;
