@@ -1871,6 +1871,15 @@ export function createDirectInput(
     let enumerations = 0;
 
     /**
+     * One DIDEVICEINSTANCE, in the width the interface asked about.
+     *
+     * @param {number} at @param {string} guid @param {number} devType
+     * @param {string} name @param {string} product @param {boolean} wide
+     */
+    const writeInstance = (at, guid, devType, name, product, wide)=>
+        guest.setBytes(at, deviceInstanceBytes(guid, devType, name, product, wide));
+
+    /**
      * Describes the attached devices to a program's own callback, as Windows
      * does.
      *
@@ -1931,8 +1940,8 @@ export function createDirectInput(
             deviceType === 0 || (offer.devType & 0xff) === deviceType);
         return listing.run(callback >>> 0, wide ? DIDEVICEINSTANCE.SIZE_W
             : DIDEVICEINSTANCE.SIZE_A, offers, (offer, at)=>{
-            guest.setBytes(at, deviceInstanceBytes(offer.guid, offer.devType, offer.name,
-                offer.product, wide));
+            writeInstance(at, offer.guid, offer.devType, offer.name,
+                offer.product, wide);
             return [at, context >>> 0];
         });
     };
@@ -2106,8 +2115,8 @@ export function createDirectInput(
             return listing.run(callback >>> 0, wide ? DIDEVICEINSTANCE.SIZE_W
                 : DIDEVICEINSTANCE.SIZE_A, attached(),
             ({ offer, device, left }, at)=>{
-                guest.setBytes(at, deviceInstanceBytes(offer.guid,
-                    devTypeOf(offer.kind, false), offer.name, offer.name, wide));
+                writeInstance(at, offer.guid,
+                    devTypeOf(offer.kind, false), offer.name, offer.name, wide);
                 const pointer = publisher.publish(device, deviceInterfaces(),
                     wide ? IID_IDirectInputDevice8W : IID_IDirectInputDevice8A);
                 const mapped = semantics.some(semantic=>objectForSemantic(device, semantic));
