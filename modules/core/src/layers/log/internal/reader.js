@@ -6,7 +6,7 @@
 
 import { createJournalCursor, openJournalMemory, INLINE_TEMPLATE } from './shared-journal.js';
 import { openAccount, openTable } from '@bottlify/cellar';
-import { ACCOUNTED_ZONES, NOT_MEASURED, heldTable } from './metrics.js';
+import { ACCOUNTED_ZONES, NOT_MEASURED, heldTable } from './metric-names.js';
 import { Level, formatText, levelName } from './journal.js';
 import { FRAME_DELTAS, NOTES_PER_FRAME, PhaseKind } from './profiler.js';
 

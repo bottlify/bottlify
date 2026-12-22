@@ -123,6 +123,7 @@
  "layers/loader/internal/tls.js",
  "layers/loader/internal/windows-libraries.js",
  "layers/log/internal/journal.js",
+ "layers/log/internal/metric-names.js",
  "layers/log/internal/metrics.js",
  "layers/log/internal/profiler.js",
  "layers/log/internal/reader.js",
