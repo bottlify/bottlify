@@ -340,6 +340,7 @@ export function depthFormatForDepth(bitDepth){
  * @property {number} backBufferCount
  * @property {number} mipMapCount     Levels from this one down; zero off a mip chain.
  * @property {Surface | null} mipNext The next smaller level.
+ * @property {() => void} goWithTop
  * @property {Surface | null} mipAbove The level it is the next smaller of.
  * @property {(next: Surface | null) => void} setMipNext
  * @property {(faces: Surface[]) => void} setFaces  A cube map's other faces, on its first.
@@ -895,6 +896,7 @@ export function createDirectDraw(options = {}){
      * @property {boolean} dead
      * @property {() => number} addRef
      * @property {() => number} release
+     * @property {() => void} end  at once, whatever is counted
      */
 
     /**
@@ -927,9 +929,16 @@ export function createDirectDraw(options = {}){
                 {
                     return life.count;
                 }
-                life.dead = true;
-                destroy();
+                life.end();
                 return 0;
+            },
+            end(){
+                if (!life.dead)
+                {
+                    life.count = 0;
+                    life.dead = true;
+                    destroy();
+                }
             },
         };
         return life;
@@ -1326,15 +1335,12 @@ export function createDirectDraw(options = {}){
                 depth.release(depthHeld);
                 depth = null;
             }
-            if (mipNext)
-            {
-                mipNext.release();
-                mipNext = null;
-            }
-            for (const face of faces)
-            {
-                face.release();
-            }
+            // A level or a face made with its texture goes with it, whatever references the
+            // program took on it: an enumeration's, never given back, kept them listed (Wine's
+            // dsurface CubeMapTest).
+            mipNext?.goWithTop();
+            mipNext = null;
+            faces.forEach(face=>face.goWithTop());
             faces = [];
             if (spec.owner)
             {
@@ -1410,6 +1416,12 @@ export function createDirectDraw(options = {}){
                 interfaceCounts.set(name, count - 1);
                 life.release();
                 return count - 1;
+            },
+
+            /** The texture it was made a level or a face of is gone: so is this. */
+            goWithTop(){
+                interfaceCounts.clear();
+                life.end();
             },
 
             get caps(){

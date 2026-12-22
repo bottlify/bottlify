@@ -1223,6 +1223,9 @@ test('a cube map is its six faces, the others attached to the first, each with i
     assert.ok(faces.every(face=>levelsOf(face).length === 2), 'two levels on every face');
     assert.equal(new Set(faces.map(face=>face.buffer)).size, 6, 'six faces, six buffers');
     assert.equal(root.enumAttachedSurfaces().length, 6, 'its level, then the five faces');
+    // An enumeration's references, never given back by the program.
+    faces.slice(1).forEach(face=>face.addRef());
+    levelsOf(faces[2])[1].addRef();
     assert.equal(ddraw.surfaceCount, 12);
     assert.equal(root.release(), 0);
     assert.equal(ddraw.surfaceCount, 0, 'the faces and their levels go with the first');
