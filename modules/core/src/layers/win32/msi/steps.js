@@ -20,8 +20,9 @@ import {
 } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { inView } from '../advapi32/wow64-registry.js';
+import { pourFile } from '../common/pour-file.js';
 import { saveFile } from '../common/save-file.js';
-import { streamFile, writeAt } from '../kernel32/vfs.js';
+import { streamFile } from '../kernel32/vfs.js';
 import { createMd5 } from '../crypto/digest.js';
 import { windows1252 } from '../../../system/text.js';
 
@@ -204,55 +205,29 @@ export async function readFile(files, path){
     }
 }
 
-const SHORT_WRITE = Symbol('short write');
-
 /** The most of a database's stream a copy to a file holds at once. */
 const STREAM_PIECE = 0x10000;
 
 /**
- * A file of `size` bytes made of the pieces `pour` hands on, none of them
- * kept: false where it could not be made or not all of it was written, and
+ * A file of `size` bytes made of the pieces `pour` hands on, its directory made
+ * first: false where it could not be made or not all of it was written, and
  * then it is gone.
  *
  * @param {any} files @param {string} to @param {number} size
  * @param {(take: (bytes: Uint8Array) => void) => unknown} pour
- * @returns {Promise<boolean>}
  */
-async function pourFile(files, to, size, pour){
+async function makeFile(files, to, size, pour){
     const node = create(files, to);
     if (!node)
     {
         return false;
     }
-    let at = 0;
-    let complete = false;
-    try
+    const { written, error } = await pourFile(files, node, pour, to);
+    if (error === 0 && written !== size)
     {
-        await pour(bytes=>{
-            if (writeAt(files, node, at, bytes) !== bytes.length)
-            {
-                throw SHORT_WRITE;
-            }
-            at += bytes.length;
-        });
-        complete = at === size;
-        return complete;
+        files.remove(to);
     }
-    catch (e){
-        if (e !== SHORT_WRITE)
-        {
-            throw e;
-        }
-        return false;
-    }
-    finally
-    {
-        files.close(node);
-        if (!complete)
-        {
-            files.remove(to);
-        }
-    }
+    return error === 0 && written === size;
 }
 
 /**
@@ -266,7 +241,7 @@ async function pourFile(files, to, size, pour){
 export async function copyFile(files, from, to){
     const stat = files.stat(from);
     return !stat || stat.exists === false || stat.isDirectory ? null
-        : pourFile(files, to, stat.size, take=>streamFile(files, from, take));
+        : makeFile(files, to, stat.size, take=>streamFile(files, from, take));
 }
 
 /**
@@ -281,7 +256,7 @@ export async function copyFile(files, from, to){
  */
 export async function copyStream(files, db, name, to){
     const size = db.streamSize(name);
-    return size === null ? null : pourFile(files, to, size, async take=>{
+    return size === null ? null : makeFile(files, to, size, async take=>{
         for (let at = 0; at < size; at += STREAM_PIECE)
         {
             const bytes = await db.readStreamRange(name, at, STREAM_PIECE);
