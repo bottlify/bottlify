@@ -50,6 +50,8 @@ export function wideControl(build, answer = ()=>undefined, more = {}, { width = 
         clientSize: ()=>({ width: 200, height: 30 }),
         invalidate: ()=>{},
         children: ()=>[],
+        contextOn: ()=>({ hdc: 0 }),
+        endPaint: ()=>{},
         sysColor: ()=>0,
         ...more,
     };

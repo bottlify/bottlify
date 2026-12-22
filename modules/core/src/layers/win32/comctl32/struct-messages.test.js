@@ -15,6 +15,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fieldsOf } from '../../../system/layout.js';
 import { wideControl } from './wide.fixture.js';
+import { HEADER_STRUCTURES, createHeaderProcedure } from './header.js';
+import { LISTVIEW_STRUCTURES, createListViewProcedure } from './listview.js';
 import { STATUSBAR_STRUCTURES, createStatusBarProcedure } from './statusbar.js';
 import { TAB_STRUCTURES, createTabProcedure } from './tab.js';
 import { TREEVIEW_STRUCTURES, createTreeViewProcedure } from './treeview.js';
@@ -22,6 +24,8 @@ import { TREEVIEW_STRUCTURES, createTreeViewProcedure } from './treeview.js';
 /** @type {[string, Map<number, import('../../../system/layout.js').Layout>, any][]} */
 const CONTROLS = [
     ['msctls_statusbar32', STATUSBAR_STRUCTURES, createStatusBarProcedure],
+    ['SysHeader32', HEADER_STRUCTURES, createHeaderProcedure],
+    ['SysListView32', LISTVIEW_STRUCTURES, createListViewProcedure],
     ['SysTabControl32', TAB_STRUCTURES, createTabProcedure],
     ['SysTreeView32', TREEVIEW_STRUCTURES, createTreeViewProcedure],
 ];
@@ -42,11 +46,14 @@ const places = (layout, width, base = 0)=>fieldsOf(layout.at(width)).flatMap(fie
         .flatMap(offset=>(field.of ? places(field.of, width, offset)
             : [{ name: field.name, kind: field.kind, offset, size: field.size }])));
 
-/** What a field is given: every bit of a mask, no text at a pointer, a small number else. */
+/**
+ * What a field is given: every bit of a mask, no text at a pointer, no subitem, for an item is
+ * inserted without one, and one else.
+ */
 const planted = (/** @type {{ name: string, kind: string, size: number }} */ { name, kind, size })=>
     Array.from({ length: size }, (_, at)=>(name === 'mask' ? 0xff
         : ['ptr', 'iptr'].includes(kind) ? Math.floor(EMPTY / 2 ** (8 * at)) & 0xff
-            : at === 0 ? 1 : 0));
+            : at === 0 && name !== 'iSubItem' ? 1 : 0));
 
 for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
 {
@@ -71,9 +78,16 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
                     fields.forEach(field=>control.plant(AT + field.offset, planted(field)));
                     await control.send(message, 0, AT);
                     assert.notEqual(touched.length, 0, `message 0x${message.toString(16)} read`);
+                    /** @param {number} offset */
+                    const at = offset=>touched.some(one=>one.offset === offset);
+                    // A field from its start; a wide one by its dwords, both of them - but of a
+                    // handle the low one alone may be read.
                     const stray = touched.filter(({ offset, size })=>!fields.some(field=>
-                        (field.offset === offset && field.size >= size)
-                        || (field.size === 8 && field.offset + 4 === offset && size === 4)));
+                        (field.offset === offset && field.size >= size
+                            && (field.size !== 8 || size === 8 || field.kind === 'handle'
+                                || at(offset + 4)))
+                        || (field.size === 8 && field.offset + 4 === offset && size === 4
+                            && at(field.offset))));
                     assert.deepEqual(stray, [], `message 0x${message.toString(16)}`);
                 }
             });

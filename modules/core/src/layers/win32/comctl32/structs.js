@@ -32,6 +32,41 @@ export const TCITEM = struct([['mask', 'u32'], ['dwState', 'u32'], ['dwStateMask
 export const TCHITTESTINFO = struct([['pt', POINT], ['flags', 'u32']]);
 export const NMMOUSE = struct([['hdr', NMHDR], ['dwItemSpec', 'iptr'], ['dwItemData', 'iptr'],
     ['pt', POINT], ['dwHitInfo', 'iptr']]);
+export const NMCUSTOMDRAW = struct([['hdr', NMHDR], ['dwDrawStage', 'u32'], ['hdc', 'handle'],
+    ['rc', RECT], ['dwItemSpec', 'ptr'], ['uItemState', 'u32'], ['lItemlParam', 'iptr']]);
+
+export const HDITEM = struct([['mask', 'u32'], ['cxy', 'i32'], ['pszText', 'iptr'],
+    ['hbm', 'handle'], ['cchTextMax', 'i32'], ['fmt', 'u32'], ['lParam', 'iptr'],
+    ['iImage', 'i32'], ['iOrder', 'i32'], ['type', 'u32'], ['pvFilter', 'ptr'], ['state', 'u32']]);
+export const HDHITTESTINFO = struct([['pt', POINT], ['flags', 'u32'], ['iItem', 'i32']]);
+export const HDLAYOUT = struct([['prc', 'ptr'], ['pwpos', 'ptr']]);
+export const NMHEADER = struct([['hdr', NMHDR], ['iItem', 'i32'], ['iButton', 'i32'],
+    ['pitem', 'ptr']]);
+export const NMHDDISPINFO = struct([['hdr', NMHDR], ['iItem', 'i32'], ['mask', 'u32'],
+    ['pszText', 'iptr'], ['cchTextMax', 'i32'], ['iImage', 'i32'], ['lParam', 'iptr']]);
+
+export const LVITEM = struct([['mask', 'u32'], ['iItem', 'i32'], ['iSubItem', 'i32'],
+    ['state', 'u32'], ['stateMask', 'u32'], ['pszText', 'iptr'], ['cchTextMax', 'i32'],
+    ['iImage', 'i32'], ['lParam', 'iptr'], ['iIndent', 'i32'], ['iGroupId', 'i32'],
+    ['cColumns', 'u32'], ['puColumns', 'ptr'], ['piColFmt', 'ptr'], ['iGroup', 'i32']]);
+export const LVCOLUMN = struct([['mask', 'u32'], ['fmt', 'u32'], ['cx', 'i32'],
+    ['pszText', 'iptr'], ['cchTextMax', 'i32'], ['iSubItem', 'i32'], ['iImage', 'i32'],
+    ['iOrder', 'i32'], ['cxMin', 'i32'], ['cxDefault', 'i32'], ['cxIdeal', 'i32']]);
+export const LVFINDINFO = struct([['flags', 'u32'], ['psz', 'ptr'], ['lParam', 'iptr'],
+    ['pt', POINT], ['vkDirection', 'u32']]);
+export const LVHITTESTINFO = struct([['pt', POINT], ['flags', 'u32'], ['iItem', 'i32'],
+    ['iSubItem', 'i32'], ['iGroup', 'i32']]);
+export const NMLISTVIEW = struct([['hdr', NMHDR], ['iItem', 'i32'], ['iSubItem', 'i32'],
+    ['uNewState', 'u32'], ['uOldState', 'u32'], ['uChanged', 'u32'], ['ptAction', POINT],
+    ['lParam', 'iptr']]);
+export const NMLVDISPINFO = struct([['hdr', NMHDR], ['item', LVITEM]]);
+export const NMLVFINDITEM = struct([['hdr', NMHDR], ['iStart', 'i32'], ['lvfi', LVFINDINFO]]);
+export const NMLVODSTATECHANGE = struct([['hdr', NMHDR], ['iFrom', 'i32'], ['iTo', 'i32'],
+    ['uNewState', 'u32'], ['uOldState', 'u32']]);
+export const NMLVCUSTOMDRAW = struct([[null, NMCUSTOMDRAW], ['clrText', 'u32'],
+    ['clrTextBk', 'u32'], ['iSubItem', 'i32'], ['dwItemType', 'u32'], ['clrFace', 'u32'],
+    ['iIconEffect', 'i32'], ['iIconPhase', 'i32'], ['iPartId', 'i32'], ['iStateId', 'i32'],
+    ['rcText', RECT], ['uAlign', 'u32']]);
 
 /**
  * A control's reading and writing of its structures: a field by its name, in the structure's

@@ -56,7 +56,9 @@ export function notifiesWide(host, record, thread){
  *     send: import('../user32/controls.js').ControlHost['send'] }} host
  * @param {{ hwnd: number, id: number }} record @param {number} to
  * @param {number} code @param {number} size @param {unknown} thread
- * @param {(block: number) => void} [fill] @param {(block: number) => void} [read]
+ * @param {(block: number) => void} [fill]
+ * @param {(block: number, answer: number) => any} [read]  What it returns is the answer, if
+ *     it returns anything.
  * @returns {number | Promise<number>}
  */
 export function sendNotify(host, record, to, code, size, thread, fill, read){
@@ -73,8 +75,8 @@ export function sendNotify(host, record, to, code, size, thread, fill, read){
     write(guest, block, header, 'code', code);
     fill?.(block);
     return after(host.send(to, WM_NOTIFY, record.id, block, thread), answer=>{
-        read?.(block);
+        const told = read?.(block, answer);
         host.release?.(block);
-        return answer;
+        return told ?? answer;
     });
 }

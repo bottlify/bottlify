@@ -7,11 +7,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeAnsi } from '../kernel32/locale.js';
-import { LVCF_TEXT, LVCF_WIDTH, LVCOLUMN, LVIF_PARAM, LVIF_STATE, LVIF_TEXT, LVIS_FOCUSED,
-    LVIS_SELECTED, LVITEM, LVM, LVS_OWNERDATA, LVS_REPORT, LVS_SINGLESEL,
+import { LVCF_TEXT, LVCF_WIDTH, LVIF_PARAM, LVIF_STATE, LVIF_TEXT, LVIS_FOCUSED,
+    LVIS_SELECTED, LVM, LVS_OWNERDATA, LVS_REPORT, LVS_SINGLESEL,
     createListViewProcedure } from './listview.js';
 import { guestOver } from '../common/guest.fixture.js';
+import * as structs from './structs.js';
+import { HIGH, wideControl } from './wide.fixture.js';
 
+const [LVITEM, LVCOLUMN] = [structs.LVITEM.at(4), structs.LVCOLUMN.at(4)];
 const ITEM = 0x10100;
 const TEXT = 0x10200;
 const BUFFER = 0x10400;
@@ -37,6 +40,8 @@ function listview(style, answer = ()=>0, setBkMode = undefined){
     let heap = 0x11000;
     /** @type {number[][]} */
     const heard = [];
+    /** The texts drawn, in order. @type {string[]} */
+    const drawn = [];
     const procedure = createListViewProcedure(/** @type {any} */ ({
         guest: guestOver(bytes),
         allocate: (/** @type {number} */ n)=>{
@@ -62,8 +67,9 @@ function listview(style, answer = ()=>0, setBkMode = undefined){
             {
                 const item = view.getInt32(lParam + 12 + LVITEM.iItem, true);
                 const buffer = view.getUint32(lParam + 12 + LVITEM.pszText, true);
-                [...`asked ${item}\0`].forEach((c, i)=>view.setUint16(buffer + i * 2,
-                    c.charCodeAt(0), true));
+                const subItem = view.getInt32(lParam + 12 + LVITEM.iSubItem, true);
+                [...`asked ${item}${subItem === 0 ? '' : `.${subItem}`}\0`].forEach((c, i)=>
+                    view.setUint16(buffer + i * 2, c.charCodeAt(0), true));
                 heard.push([code, item]);
                 return 0;
             }
@@ -74,7 +80,9 @@ function listview(style, answer = ()=>0, setBkMode = undefined){
         draw: { fill: ()=>true },
     }), { stateOf: (/** @type {any} */ record)=>(record.held ??= {}), common: ()=>0,
         painting: (/** @type {any} */ _record, /** @type {any} */ paint)=>paint(0x99,
-            { left: 0, top: 0, right: 200, bottom: 100 }) }, setBkMode);
+            { left: 0, top: 0, right: 200, bottom: 100 }),
+        drawText: (/** @type {number} */ _hdc, /** @type {string} */ text)=>drawn.push(text),
+    }, setBkMode);
     const record = { hwnd: 0x50, id: 3, parent: 0x40, style };
     const send = (/** @type {number} */ message, /** @type {number} */ wParam,
         /** @type {number} */ lParam)=>procedure(record, { hwnd: 0x50, message, wParam, lParam });
@@ -102,7 +110,7 @@ function listview(style, answer = ()=>0, setBkMode = undefined){
         return ITEM;
     };
     const string = (/** @type {number} */ at)=>decodeAnsi(bytes.subarray(at, bytes.indexOf(0, at)));
-    return { send, item, view, bytes, heard, record, string };
+    return { send, item, view, bytes, heard, record, string, drawn };
 }
 
 test('an inserted item is told after the state it takes; a focus moves from the item that had it',
@@ -251,6 +259,37 @@ test('a list view tells its custom draw with the context TRANSPARENT', async()=>
         'TRANSPARENT before NM_CUSTOMDRAW\'s first stage');
 });
 
+test('a row is drawn with what the parent says of a callback, of a subitem never set and of a list'
+    + ' whose data is its owner\'s', async()=>{
+    // Wine's listview test_columns: after a column is added an item's subitem is there, and its
+    // text asked of the parent.
+    const WM_PAINT = 0x000f;
+    for (const [style, want] of /** @type {[number, string[]][]} */ ([
+        [LVS_REPORT, ['here', 'asked 0.1', 'asked 1', 'set']],
+        [LVS_REPORT | LVS_OWNERDATA, ['asked 0', 'asked 0.1', 'asked 1', 'asked 1.1']]]))
+    {
+        const lv = listview(style);
+        await lv.send(0x0001, 0, 0);
+        const column = lv.item(0, 0);
+        lv.view.setUint32(column, LVCF_WIDTH, true);
+        lv.view.setInt32(column + LVCOLUMN.cx, 60, true);
+        await lv.send(LVM.INSERTCOLUMNA, 0, column);
+        await lv.send(LVM.INSERTCOLUMNA, 1, column);
+        if (style & LVS_OWNERDATA)
+        {
+            await lv.send(LVM.SETITEMCOUNT, 2, 0);
+        }
+        else
+        {
+            await lv.send(LVM.INSERTITEMA, 0, lv.item(LVIF_TEXT, 0, { text: 'here' }));
+            await lv.send(LVM.INSERTITEMA, 0, lv.item(LVIF_TEXT, 1, { text: null }));
+            await lv.send(LVM.SETITEMA, 0, lv.item(LVIF_TEXT, 1, { text: 'set', subItem: 1 }));
+        }
+        await lv.send(WM_PAINT, 0, 0);
+        assert.deepEqual(lv.drawn, want);
+    }
+});
+
 test('the selection mark follows a focus that moves, not a selection; a count below it drops it',
     async()=>{
         const lv = listview(LVS_REPORT);
@@ -322,4 +361,66 @@ test('LVM_SUBITEMHITTEST in the report view finds the column, and counts rows as
             'a full row answers the whole item');
         assert.deepEqual(hit(LVM.HITTEST, 50, middle), [0, 0, 10, 0x4],
             'its first column still its part');
+    });
+
+test('a 64-bit list reads its columns and items where the program put them, and asks at that width',
+    async()=>{
+        // commctrl.h under _WIN64: LVCOLUMN's pszText at 16; LVITEM's pszText at 24, cchTextMax
+        // 32, lParam 40, 88 bytes; NMLVDISPINFO's item and NMLISTVIEW's iItem at 24, its lParam
+        // at 56.
+        const [AT, NAME, OUT] = [HIGH + 0x1000, HIGH + 0x2000, HIGH + 0x3000];
+        const PARAM = 0x1_4000_0010;
+        /** @type {[number, number, number][]} */
+        const told = [];
+        /** @type {ReturnType<typeof wideControl>} */
+        const wide = wideControl(createListViewProcedure, (hwnd, message, id, at)=>{
+            if (message !== WM_NOTIFY)
+            {
+                return message === 0x0055 ? 2 : 0;
+            }
+            const code = wide.guest.i32(at + 16);
+            const asked = code === LVN_GETDISPINFOW;
+            told.push([code, wide.guest.i32(at + 24 + (asked ? 4 : 0)),
+                wide.guest.iptr(at + (asked ? 24 + 40 : 56))]);
+            if (asked)
+            {
+                wide.putWide(wide.guest.ptr(at + 24 + 24), 'given');
+            }
+            return 0;
+        });
+        wide.record.style = LVS_REPORT;
+        await wide.send(0x0001, 0, 0);
+        wide.guest.set32(AT, LVCF_TEXT | LVCF_WIDTH);
+        wide.guest.set32(AT + 8, 70);
+        wide.guest.setPtr(AT + 16, NAME);
+        wide.putWide(NAME, 'Name');
+        assert.equal(await wide.send(LVM.INSERTCOLUMNW, 0, AT), 0);
+        /** @param {number} index @param {number} text @param {number} param */
+        const insert = (index, text, param)=>{
+            wide.guest.fill(AT, 0, 88);
+            wide.guest.set32(AT, LVIF_TEXT | LVIF_PARAM);
+            wide.guest.set32(AT + 4, index);
+            wide.guest.setIptr(AT + 24, text);
+            wide.guest.setIptr(AT + 40, param);
+            return wide.send(LVM.INSERTITEMW, 0, AT);
+        };
+        wide.putWide(NAME, '7z.exe');
+        assert.equal(await insert(0, NAME, PARAM), 0);
+        assert.equal(await insert(1, -1, -1), 1, 'LPSTR_TEXTCALLBACK, an lParam of -1');
+        told.length = 0;
+        /** @param {number} index */
+        const read = async index=>{
+            wide.guest.fill(OUT, 0, 88);
+            wide.guest.set32(OUT, LVIF_TEXT | LVIF_PARAM);
+            wide.guest.set32(OUT + 4, index);
+            wide.guest.setPtr(OUT + 24, OUT + 0x100);
+            wide.guest.set32(OUT + 32, 20);
+            assert.equal(await wide.send(LVM.GETITEMW, 0, OUT), 1);
+            return [wide.guest.wstr(OUT + 0x100, 40), wide.guest.iptr(OUT + 40)];
+        };
+        assert.deepEqual(await read(0), ['7z.exe', PARAM]);
+        assert.deepEqual(await read(1), ['given', -1]);
+        assert.deepEqual(told.splice(0), [[LVN_GETDISPINFOW, 1, -1]]);
+        await wide.send(LVM.DELETEITEM, 0, 0);
+        assert.deepEqual(told, [[LVN_DELETEITEM, 0, PARAM]], 'the lParam whole');
     });

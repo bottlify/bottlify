@@ -1946,8 +1946,6 @@
    "guest -> host, string": 1
   },
   "src/layers/win32/comctl32/tab.js": {
-   "guest read use": 1,
-   "guest -> host (readMemory)": 1,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/comctl32/tooltips.js": {
