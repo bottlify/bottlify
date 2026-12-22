@@ -27,10 +27,12 @@
  * bench spends writing the ring); then a
  * run more under V8's sampling heap profiler, garbage included, for the bytes a frame and a
  * draw each side allocates (`side-allocations.mjs`), and the `--sites` functions that
- * allocate most a side. `--cases` adds to a frame, called on the device rather than through
- * the ring, that many draws of the kinds the renderer takes apart or puts together itself:
- * strips and fans, points and wireframe, user pointers, one shader without the other, fog
- * under a shader, a further stream, and a texture written between two draws of the frame.
+ * allocate most a side; a line says whether each is told apart from its caller, as it is under
+ * node's --no-turbo-inlining --no-maglev-inlining. `--cases` adds to a frame, called on the
+ * device rather than through the ring, that many draws of the kinds the renderer takes apart or
+ * puts together itself: strips and fans, points and wireframe, user pointers, one shader
+ * without the other, fog under a shader, a further stream, and a texture written between two
+ * draws of the frame.
  * `--digest` prints instead a hash of everything each frame asked of
  * the GPU, with the fake GPU keeping its log: a remote run and a direct one of a seed ask
  * the same (`d3d9-garbage.itest.js`).
@@ -636,13 +638,14 @@ if (args.includes('--profile'))
 {
     writeFileSync(flag('--profile', ''), JSON.stringify(profile));
 }
-const { engine, worker, sites } = allocatedBySide(profile);
+const { engine, worker, sites, told } = allocatedBySide(profile);
 const measured = frames - warm;
 const kb = (/** @type {number} */ total)=>`${Math.round(total / measured / 1024)} KB`;
 console.log(`allocated a frame, sampled: engine ${kb(engine)}`
     + (remote ? `, worker ${kb(worker)}` : '')
     + `; a draw: engine ${Math.round(engine / measured / (draws + cases))} bytes`
     + (remote ? `, worker ${Math.round(worker / measured / (draws + cases))} bytes` : ''));
+console.log(told);
 for (const side of /** @type {const} */ (['engine', 'worker']))
 {
     const top = [...sites[side]].sort((a, b)=>b[1] - a[1]).slice(0, topSites);
