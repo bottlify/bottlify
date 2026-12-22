@@ -25,6 +25,7 @@ import { portOver } from '../../memory/pointers.fixture.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { glRun } from './run.fixture.js';
+import { settledBytes } from './allocation.fixture.js';
 
 /** The dword a guest pushes for a GLfloat. @param {number} value */
 function floatBits(value){
@@ -1622,3 +1623,38 @@ test('glTexParameteriv takes a whole swizzle, four words', ()=>{
     assert.deepEqual([0, 4, 8, 12].map(at=>view.getInt32(out + at, true)),
         [GL.ALPHA, GL.ZERO, GL.ONE, GL.RED]);
 });
+
+test('a vertex given by calls, its attributes before it, leaves next to nothing for the collector',
+    async()=>{
+        const { opengl, table } = library();
+        table.wglSetPixelFormat.handler([1, 1, 0]);
+        assert.equal(table.wglMakeCurrent.handler([1, table.wglCreateContext.handler([1])]), 1);
+        const { handler: colour } = table.glColor4f;
+        const { handler: normal } = table.glNormal3f;
+        const { handler: coordinates } = table.glTexCoord2f;
+        const { handler: second } = table.glMultiTexCoord2fARB;
+        const { handler: double } = table.glTexCoord2d;
+        /** The words of each call, as a caller has them: fractions, another every round. */
+        const words = [4, 3, 2, 3, 4].map(count=>new Array(count).fill(floatBits(0.3)));
+        words[3][0] = GL.TEXTURE0 + 1;
+        const CALLS = 2000;
+        const attributes = ()=>{
+            for (let n = 0; n < CALLS; n++)
+            {
+                for (let k = 0; k < words.length; k++)
+                {
+                    words[k][k === 3 ? 1 : 0] = 0x3e000000 + n * 64;
+                }
+                colour(words[0]);
+                normal(words[1]);
+                coordinates(words[2]);
+                second(words[3]);
+                double(words[4]);
+            }
+        };
+        const bytes = await settledBytes(attributes, CALLS * 24);
+        // Each of the seventeen components was handed on as a number of its own, 240 bytes a
+        // round; 12 are left, one number's.
+        assert.ok(bytes <= CALLS * 24, `${bytes / CALLS} bytes a round of five calls`);
+        assert.equal(opengl.table.glGetError.handler([]), GL.NO_ERROR);
+    });

@@ -337,25 +337,90 @@ function asDouble(low, high){
 }
 
 /**
- * How each GL type's word decodes: to a number as it stands, and to the
- * normalised 0..1 form a colour or a normal takes.
+ * How each GL type's word decodes: to a number `x` as it stands, and to the normalised 0..1
+ * form a colour or a normal takes, `(2x + 1) / onto` for a signed type, `x / onto` for one
+ * that is not.
  *
  * @type {Record<string, { words: number, bytes: number,
- *        read: (view: DataView, at: number) => number,
- *        normalise: (value: number) => number }>}
+ *        read: (view: DataView, at: number) => number, signed?: boolean, onto: number }>}
  */
 const TYPES = {
-    f: { words: 1, bytes: 4, read: (v, at)=>v.getFloat32(at, true), normalise: x=>x },
-    d: { words: 2, bytes: 8, read: (v, at)=>v.getFloat64(at, true), normalise: x=>x },
-    b: { words: 1, bytes: 1, read: (v, at)=>v.getInt8(at), normalise: x=>(2 * x + 1) / 255 },
-    ub: { words: 1, bytes: 1, read: (v, at)=>v.getUint8(at), normalise: x=>x / 255 },
-    s: { words: 1, bytes: 2, read: (v, at)=>v.getInt16(at, true),
-        normalise: x=>(2 * x + 1) / 65535 },
-    us: { words: 1, bytes: 2, read: (v, at)=>v.getUint16(at, true), normalise: x=>x / 65535 },
-    i: { words: 1, bytes: 4, read: (v, at)=>v.getInt32(at, true),
-        normalise: x=>(2 * x + 1) / 4294967295 },
-    ui: { words: 1, bytes: 4, read: (v, at)=>v.getUint32(at, true),
-        normalise: x=>x / 4294967295 },
+    f: { words: 1, bytes: 4, read: (v, at)=>v.getFloat32(at, true), onto: 1 },
+    d: { words: 2, bytes: 8, read: (v, at)=>v.getFloat64(at, true), onto: 1 },
+    b: { words: 1, bytes: 1, read: (v, at)=>v.getInt8(at), signed: true, onto: 255 },
+    ub: { words: 1, bytes: 1, read: (v, at)=>v.getUint8(at), onto: 255 },
+    s: { words: 1, bytes: 2, read: (v, at)=>v.getInt16(at, true), signed: true, onto: 65535 },
+    us: { words: 1, bytes: 2, read: (v, at)=>v.getUint16(at, true), onto: 65535 },
+    i: { words: 1, bytes: 4, read: (v, at)=>v.getInt32(at, true), signed: true,
+        onto: 4294967295 },
+    ui: { words: 1, bytes: 4, read: (v, at)=>v.getUint32(at, true), onto: 4294967295 },
+};
+
+/** A value of a type onto 0..1. @param {string} type @param {number} x */
+const normalisedOf = (type, x)=>(TYPES[type].signed ? 2 * x + 1 : x) / TYPES[type].onto;
+
+/**
+ * The components of the call being made, which the context reads before it returns: a list,
+ * as a fraction handed over by itself is made on the heap, four a vertex.
+ */
+const COMPONENTS = new Float64Array(4);
+const WORDS = new Uint32Array(2);
+const AS_FLOAT = new Float32Array(WORDS.buffer);
+const AS_DOUBLE = new Float64Array(WORDS.buffer);
+
+/**
+ * The first `count` of the components, normalised if asked, and the defaults after them.
+ *
+ * @param {number} count @param {string} type @param {boolean} normalised
+ * @param {readonly number[]} defaults
+ */
+const completed = (count, type, normalised, defaults)=>{
+    for (let k = 0; k < 4; k++)
+    {
+        if (k >= count)
+        {
+            COMPONENTS[k] = defaults[k];
+        }
+        else if (normalised && TYPES[type].onto !== 1)
+        {
+            COMPONENTS[k] = normalisedOf(type, COMPONENTS[k]);
+        }
+    }
+    return COMPONENTS;
+};
+
+/** `count` components from a call's words, `from` on. @param {number[]} args @param {number} from @param {number} count @param {string} type */
+const takeWords = (args, from, count, type)=>{
+    const decode = DECODE[type];
+    for (let k = 0; k < count; k++)
+    {
+        if (type === 'f')
+        {
+            WORDS[0] = args[from + k];
+            COMPONENTS[k] = AS_FLOAT[0];
+        }
+        else if (type === 'd')
+        {
+            WORDS[0] = args[from + 2 * k];
+            WORDS[1] = args[from + 2 * k + 1];
+            COMPONENTS[k] = AS_DOUBLE[0];
+        }
+        else
+        {
+            COMPONENTS[k] = decode(args, from + k);
+        }
+    }
+};
+
+/** What a form short of four components leaves out. */
+const UNGIVEN = [0, 0, 0, 1];
+
+/** The same from a list. @param {ArrayLike<number>} list @param {number} count */
+const takeList = (list, count)=>{
+    for (let k = 0; k < count; k++)
+    {
+        COMPONENTS[k] = list[k];
+    }
 };
 
 /**
@@ -413,9 +478,6 @@ const DECODE = {
     i: (words, at)=>words[at] | 0,
     ui: (words, at)=>words[at] >>> 0,
 };
-
-/** @param {number} x @returns {number} */
-const unchanged = x=>x;
 
 /**
  * The pixel types glCallLists can index with, and their width.
@@ -1208,7 +1270,7 @@ export function createOpengl(services){
      *
      * Everything a form's name decides -- its decoder, its reader, whether it
      * normalises, how many components it has -- is decided here, once, so a
-     * call decodes its components straight into the context's arguments and
+     * call decodes its components straight into the one list the context reads and
      * allocates nothing.
      *
      * @param {string} stem  'glVertex'
@@ -1217,28 +1279,21 @@ export function createOpengl(services){
      * @param {boolean} normalised  whether the integer forms map onto 0..1
      * @param {readonly number[]} defaults  what a form short of four
      *        components passes for each one it lacks
-     * @param {(context: any, x: number, y: number, z: number, w: number) => void} apply
+     * @param {(context: any, v: Float64Array) => void} apply
      * @param {string} [suffix]  an extension suffix, after the type letter
      */
     function family(stem, counts, types, normalised, defaults, apply, suffix = ''){
-        const [, d1, d2, d3] = defaults;
         for (const count of counts)
         {
             for (const type of types)
             {
-                const spec = TYPES[type];
-                const decode = DECODE[type];
-                const step = spec.words;
-                const convert = normalised ? spec.normalise : unchanged;
                 const read = vectorReader(type);
                 implemented[`${stem}${count}${type}${suffix}`] = args=>{
                     const context = current();
                     if (context)
                     {
-                        apply(context, convert(decode(args, 0)),
-                            count > 1 ? convert(decode(args, step)) : d1,
-                            count > 2 ? convert(decode(args, 2 * step)) : d2,
-                            count > 3 ? convert(decode(args, 3 * step)) : d3);
+                        takeWords(args, 0, count, type);
+                        apply(context, completed(count, type, normalised, defaults));
                     }
                     return 0;
                 };
@@ -1246,11 +1301,8 @@ export function createOpengl(services){
                     const context = current();
                     if (context)
                     {
-                        const v = read(address, count);
-                        apply(context, convert(v[0]),
-                            count > 1 ? convert(v[1]) : d1,
-                            count > 2 ? convert(v[2]) : d2,
-                            count > 3 ? convert(v[3]) : d3);
+                        takeList(read(address, count), count);
+                        apply(context, completed(count, type, normalised, defaults));
                     }
                     return 0;
                 };
@@ -1262,17 +1314,17 @@ export function createOpengl(services){
     const SIGNED = ['d', 'f', 'i', 's'];
 
     family('glVertex', [2, 3, 4], SIGNED, false, [0, 0, 0, 1],
-        (context, x, y, z, w)=>context.glVertex4f(x, y, z, w));
+        (context, v)=>context.glVertex4fv(v));
     family('glColor', [3, 4], ALL, true, [0, 0, 0, 1],
-        (context, r, g, b, a)=>context.glColor4f(r, g, b, a));
+        (context, v)=>context.glColor4fv(v));
     family('glNormal', [3], ['b', 'd', 'f', 'i', 's'], true, [0, 0, 0, 0],
-        (context, x, y, z)=>context.glNormal3f(x, y, z));
+        (context, v)=>context.glNormal3fv(v));
     family('glTexCoord', [1, 2, 3, 4], SIGNED, false, [0, 0, 0, 1],
-        (context, s, t, r, q)=>context.glTexCoord4f(s, t, r, q));
+        (context, v)=>context.glTexCoord4fv(v));
     family('glRasterPos', [2, 3, 4], SIGNED, false, [0, 0, 0, 1],
-        (context, x, y, z, w)=>context.glRasterPos4f(x, y, z, w));
+        (context, v)=>context.glRasterPos4f(v[0], v[1], v[2], v[3]));
     family('glSecondaryColor', [3], ALL, true, [0, 0, 0, 0],
-        (context, r, g, b)=>context.glSecondaryColor3fEXT(r, g, b), 'EXT');
+        (context, v)=>context.glSecondaryColor3fEXT(v[0], v[1], v[2]), 'EXT');
     // glIndex has no component count in its name, and glRect takes four
     // scalars or two pointers: neither is the family helper's pattern.
     for (const type of ['d', 'f', 'i', 's', 'ub'])
@@ -1301,21 +1353,16 @@ export function createOpengl(services){
      * @param {string} type
      * @param {number} count
      * @param {string} suffix
-     * @param {(context: any, index: number, x: number, y: number, z: number, w: number)
-     *     => void} apply
+     * @param {(context: any, index: number, v: Float64Array) => void} apply
      */
     const indexedVector = (name, type, count, suffix, apply)=>{
-        const decode = DECODE[type];
-        const step = TYPES[type].words;
         const read = vectorReader(type);
         implemented[`${name}${type}${suffix}`] = args=>{
             const context = current();
             if (context)
             {
-                apply(context, args[0] >>> 0, decode(args, 1),
-                    count > 1 ? decode(args, 1 + step) : 0,
-                    count > 2 ? decode(args, 1 + 2 * step) : 0,
-                    count > 3 ? decode(args, 1 + 3 * step) : 1);
+                takeWords(args, 1, count, type);
+                apply(context, args[0] >>> 0, completed(count, type, false, UNGIVEN));
             }
             return 0;
         };
@@ -1323,9 +1370,8 @@ export function createOpengl(services){
             const context = current();
             if (context)
             {
-                const v = read(address, count);
-                apply(context, index >>> 0, v[0], count > 1 ? v[1] : 0, count > 2 ? v[2] : 0,
-                    count > 3 ? v[3] : 1);
+                takeList(read(address, count), count);
+                apply(context, index >>> 0, completed(count, type, false, UNGIVEN));
             }
             return 0;
         };
@@ -1336,7 +1382,7 @@ export function createOpengl(services){
         for (const type of SIGNED)
         {
             indexedVector(`glMultiTexCoord${count}`, type, count, 'ARB',
-                (context, unit, s, t, r, q)=>context.glMultiTexCoord4fARB(unit, s, t, r, q));
+                (context, unit, v)=>context.glMultiTexCoord4fvARB(unit, v));
         }
     }
 
@@ -1349,7 +1395,7 @@ export function createOpengl(services){
         for (const type of ['s', 'f', 'd'])
         {
             indexedVector(`glVertexAttrib${count}`, type, count, 'ARB',
-                (context, index, x, y, z, w)=>context.glVertexAttrib4fARB(index, x, y, z, w));
+                (context, index, v)=>context.glVertexAttrib4fARB(index, v[0], v[1], v[2], v[3]));
         }
     }
     /** @type {[string, string, boolean][]} the four-component vector forms */
@@ -1362,12 +1408,11 @@ export function createOpengl(services){
     ];
     for (const [suffix, type, normalised] of attribVectors)
     {
-        const convert = normalised ? TYPES[type].normalise : unchanged;
         const read = vectorReader(type);
         implemented[`glVertexAttrib${suffix}ARB`] = ([index, address])=>call(context=>{
-            const v = read(address, 4);
-            context.glVertexAttrib4fARB(index >>> 0, convert(v[0]), convert(v[1]),
-                convert(v[2]), convert(v[3]));
+            takeList(read(address, 4), 4);
+            const v = completed(4, type, normalised, UNGIVEN);
+            context.glVertexAttrib4fARB(index >>> 0, v[0], v[1], v[2], v[3]);
         });
     }
 
@@ -1398,7 +1443,7 @@ export function createOpengl(services){
                     const head = headOf(args);
                     const value = decode(args, leading);
                     apply(context, head, [integer && colours.has(head[leading - 1])
-                        ? TYPES.i.normalise(value) : value]);
+                        ? normalisedOf(type, value) : value]);
                 }
                 return 0;
             };
@@ -1413,7 +1458,7 @@ export function createOpengl(services){
                     {
                         for (let index = 0; index < values.length; index++)
                         {
-                            values[index] = TYPES.i.normalise(values[index]);
+                            values[index] = normalisedOf(type, values[index]);
                         }
                     }
                     apply(context, head, values);
@@ -2260,7 +2305,7 @@ export function createOpengl(services){
     });
     Object.assign(implemented, debug.plain);
     family('glWindowPos', [2, 3], SIGNED, false, [0, 0, 0, 1],
-        (context, x, y, z)=>context.glWindowPos3f(x, y, z));
+        (context, v)=>context.glWindowPos3f(v[0], v[1], v[2]));
     // A version's name for what an extension brought, and an extension's
     // spelling of what has a core one, are the same handler.
     for (const name of [...Object.values(GL_VERSIONS).flat(),

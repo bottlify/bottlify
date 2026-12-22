@@ -3787,7 +3787,7 @@ export function createGpuRenderer(services){
         }
     };
 
-    /** @param {readonly number[]} a @param {readonly number[]} b */
+    /** @param {ArrayLike<number>} a @param {ArrayLike<number>} b */
     const sameNumbers = (a, b)=>{
         if (a === b)
         {
@@ -3855,10 +3855,14 @@ export function createGpuRenderer(services){
     };
 
     /**
+     * @typedef {{ color: ArrayLike<number>, secondary: ArrayLike<number>,
+     *     normal: ArrayLike<number>, texCoords: ArrayLike<ArrayLike<number>>, fogCoord: number,
+     *     version?: number }} CurrentNumbers
+     */
+    /**
      * Whether the current attributes read as the cache's parts did: the context's record
      * (`currentAttributes`) at the version they were taken at, or the same values.
-     * @param {Omit<import('./pipeline.js').Scene['current'], 'position'>} a  the cache's own
-     * @param {import('./pipeline.js').Scene['current']} b
+     * @param {CurrentNumbers} a  the cache's own @param {CurrentNumbers} b
      */
     const sameCurrent = (a, b)=>{
         if (b.version !== undefined && a.version === b.version)
@@ -3953,8 +3957,8 @@ export function createGpuRenderer(services){
      * @type {WeakMap<object, { matrices: object, matrixVersion: number,
      *           unitIndices: number[], unitColours: any[], unitCount: number,
      *           unitsGenerate: boolean,
-     *           current: { color: number[], secondary: number[], normal: number[],
-     *               texCoords: number[][], fogCoord: number, version: number | undefined },
+     *           current: { color: Float64Array, secondary: Float64Array, normal: Float64Array,
+     *               texCoords: Float64Array[], fogCoord: number, version: number | undefined },
      *           fog: import('./pipeline.js').Scene['fog'],
      *           fogValues: NonNullable<import('./pipeline.js').Scene['fog']>,
      *           alphaTest: import('./pipeline.js').Scene['alphaTest'],
@@ -4078,8 +4082,8 @@ export function createGpuRenderer(services){
         // nor its records, which the next draw fills again.
         const kept = cached ?? { matrices: scene.matrices, matrixVersion: 0,
             unitIndices: [], unitColours: [], unitCount: 0, unitsGenerate: false,
-            current: { color: [], secondary: [], normal: [], texCoords: [], fogCoord: 0,
-                version: -1 },
+            current: { color: new Float64Array(4), secondary: new Float64Array(4),
+                normal: new Float64Array(3), texCoords: [], fogCoord: 0, version: -1 },
             fog: null, fogValues: { mode: 0, density: 0, start: 0, end: 0, colour: [],
                 fromCoordinate: false }, alphaTest: null, depthDirection, block: slot,
             lit: false, clipPlanes: [], clipCount: 0, ySign, height: 0, upperLeft, zeroToOne };
@@ -4087,16 +4091,16 @@ export function createGpuRenderer(services){
         kept.matrixVersion = scene.matrices.version;
         keepUnits(kept, scene.units);
         const parts = kept.current;
-        keepNumbers(parts, 'color', current.color);
-        keepNumbers(parts, 'secondary', current.secondary);
-        keepNumbers(parts, 'normal', current.normal);
+        parts.color.set(current.color);
+        parts.secondary.set(current.secondary);
+        parts.normal.set(current.normal);
         while (parts.texCoords.length > texCoords.length)
         {
             parts.texCoords.pop();
         }
         for (let unit = 0; unit < texCoords.length; unit++)
         {
-            keepNumbers(parts.texCoords, unit, texCoords[unit]);
+            (parts.texCoords[unit] ??= new Float64Array(4)).set(texCoords[unit]);
         }
         parts.fogCoord = current.fogCoord;
         parts.version = current.version;
