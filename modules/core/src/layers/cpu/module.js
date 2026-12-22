@@ -2319,6 +2319,13 @@ export function createCpuModule(){
                 pageAccess: (address, length, open)=>
                     state.host?.pageAccess?.(address, length, open) ?? false,
                 /**
+                 * The program closed pages of its own to a read, meaning to be told of one:
+                 * where translated reads test no page (`flatSpace`), they do from now on.
+                 */
+                readsDenied: ()=>{
+                    state.host?.readsDenied?.();
+                },
+                /**
                  * Holds whole pages from the program's accesses while another
                  * thread reads them where they lie, or lets them go (the host's
                  * `holdPages`): false where they cannot be held, and none is.

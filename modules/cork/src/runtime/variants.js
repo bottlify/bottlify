@@ -240,8 +240,10 @@ export function createVariants(state, onStackChecks){
         dropWrapped();
     };
     /** The regions that wrapped their reads into RAM go. */
-    const dropWrapped = ()=>{
-        const on = new Set([...regions].filter(record=>record.wrapped)
+    const dropWrapped = ()=>dropWhere(record=>record.wrapped === true);
+    /** @param {(record: import('./state.js').RegionRecord) => boolean} which */
+    const dropWhere = which=>{
+        const on = new Set([...regions].filter(which)
             .flatMap(record=>rt.facts.pages(record.facts)));
         for (const page of on)
         {
@@ -257,6 +259,11 @@ export function createVariants(state, onStackChecks){
     let mapped = false;
     /** A frame has a closed page while code is flat: its reads are tested (`readsChecked`). */
     let closedUnderFlat = false;
+    /**
+     * Whether a page of the space's run may have nothing under it (`inRun`): flat code tests
+     * its reads until the host says none has (`runWhole`), then compares with the run's ends.
+     */
+    let runAway = layout.runBase !== undefined;
     const flatPageClosed = ()=>{
         if (mapped || closedUnderFlat)
         {
@@ -290,6 +297,19 @@ export function createVariants(state, onStackChecks){
         else if (closed)
         {
             flatPageClosed();
+        }
+    };
+    /** Everything mapped in the run has its memory, and will: the regions that test their
+     * reads for it go. */
+    const runWhole = ()=>{
+        if (!runAway)
+        {
+            return;
+        }
+        runAway = false;
+        if (!mapped && !readsChecked)
+        {
+            dropWhere(record=>!record.wrapped);
         }
     };
     /** Where and when flat addressing ended, for the report.
@@ -537,13 +557,15 @@ export function createVariants(state, onStackChecks){
         precisionFlags,
         precisionJob,
         get readsChecked(){
-            return readsChecked || closedUnderFlat && !mapped && settings.checkReads !== false;
+            return readsChecked
+                || (closedUnderFlat || runAway) && !mapped && settings.checkReads !== false;
         },
         get mapped(){ return mapped; },
         get mappedAt(){ return mappedAt; },
         framesWritten,
         framesMapped,
         flatPageClosed,
+        runWhole,
         get loose(){ return loose; },
         stackPages,
         watchable,

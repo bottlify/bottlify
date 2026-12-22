@@ -852,6 +852,8 @@ export function engineContractProblem(engineModule, url){
  *     sampler, with the x87 top a region there is compiled for.
  * @property {() => void} [readsFaulted]  The program faulted on a page it cannot reach: translated
  *     reads test their pages from now on (`checkReads` left unset).
+ * @property {() => void} [runWhole]  Every frame mapped in the space's run has its memory and
+ *     keeps it: translated reads test no page until `readsFaulted`.
  * @property {() => void} [runLeft]  The space's frames lie in one run no more (`inRun`): translated
  *     code reads the frame table from now on.
  * @property {() => void} [closedReached]  The host's interpreter met a closed page, held for

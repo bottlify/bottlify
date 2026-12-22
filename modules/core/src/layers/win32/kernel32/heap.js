@@ -1460,6 +1460,9 @@ const viewPageProtection = (view, page)=>{
  *           a reservation's pages not committed, and those protected
  *           PAGE_NOACCESS, fault on any access, as on Windows. False where the
  *           processor does not fault a read, and then every page reads.
+ * @property {() => void} [readsDenied]  The program closed pages of its own to a read: one
+ *           there has to fault from now on, whatever that costs the others (the memory
+ *           layer's `readsDenied`).
  * @property {(bytes: number) => boolean} [charge]  Bytes the guest is given past its
  *           arena taken from the machine's memory (the memory layer's `charge`), false
  *           where it has no room.
@@ -2001,6 +2004,18 @@ export function createHeapFunctions(host){
             MEM_COMMIT, protect, MEM_IMAGE);
     };
 
+    /**
+     * A protection the program gives committed pages itself: one that refuses a read is
+     * told, as the program means to be. A stack's guard page is the system's, and told not.
+     *
+     * @param {number} protection
+     */
+    const chosen = protection=>{
+        if ((protection & 0xff) === PAGE_NOACCESS || (protection & PAGE_GUARD) !== 0)
+        {
+            host.readsDenied?.();
+        }
+    };
     /** @param {number} from @param {number} to */
     const closePages = (from, to)=>host.pageAccess?.(from, to - from, false);
 
@@ -2783,6 +2798,7 @@ export function createHeapFunctions(host){
             view.copies.watch = host.watchWrites?.(view.base, roundUp(view.length, PAGE_SIZE))
                 ?? null;
         }
+        chosen(protection & 0xff);
         host.pageAccess?.(from, end - from, (protection & 0xff) !== PAGE_NOACCESS);
     };
 
@@ -3677,8 +3693,13 @@ export function createHeapFunctions(host){
             sig: 'LPVOID VirtualAlloc(LPVOID lpAddress, SIZE_T dwSize, DWORD flAllocationType, '
                 + 'DWORD flProtect)',
             /** @param {number[]} args */
-            handler: ([pointer, bytes, type, protect])=>
-                virtualAlloc(pointer, bytes, type, protect, null),
+            handler: ([pointer, bytes, type, protect])=>{
+                if ((type & MEM_COMMIT) !== 0)
+                {
+                    chosen(protect);
+                }
+                return virtualAlloc(pointer, bytes, type, protect, null);
+            },
         },
 
         /**
@@ -3709,6 +3730,10 @@ export function createHeapFunctions(host){
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
+                }
+                if ((type & MEM_COMMIT) !== 0)
+                {
+                    chosen(protect);
                 }
                 return placeholderAlloc(pointer, size, type, protect, where)
                     ?? virtualAlloc(pointer, size, type, protect, where);
@@ -4322,6 +4347,7 @@ export function createHeapFunctions(host){
                 {
                     const end = Math.min(roundUp(wholeAddress(address) + size, PAGE_SIZE),
                         block.address + block.capacity);
+                    chosen(protect);
                     noteProtection(block.address, first, end, protect >>> 0);
                     settleAccess(block.address, first, end);
                 }

@@ -3984,6 +3984,7 @@ export function createWin32Module(){
                         /** @param {number} address @param {number} length @param {boolean} open */
                         pageAccess: (address, length, open)=>
                             memory.pageAccess(address, length, open) === true,
+                        readsDenied: ()=>memory.readsDenied(),
                         /** @param {number} bytes */
                         charge: bytes=>memory.charge(bytes) !== false,
                         /** @param {number} address @param {number} length */

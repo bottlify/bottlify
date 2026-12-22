@@ -843,6 +843,7 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
     const table = frameTableOf(memory, layout);
     const nullFrame = nullFrameOf(layout);
     const last = Math.min(to, table.length);
+    let closed = false;
     if (layout.runBase !== undefined)
     {
         const runFrames = /** @type {number} */ (layout.runSize) / 0x10000;
@@ -852,13 +853,12 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
             const found = frame < runFrames && entryDelta(table, frame) === layout.runBase;
             if (!found && !shutWhole(flags, frame))
             {
-                return { flat: false, closed: true, at: frame };
+                return { flat: false, closed, at: frame };
             }
         }
-        return { flat: true, closed: true };
+        return { flat: true, closed };
     }
     const ramFrames = Math.ceil(layout.ramSize / 0x10000);
-    let closed = false;
     for (let frame = Math.max(0, from); frame < last; frame++)
     {
         const bits = frameBits(table, frame) & 0xffff;

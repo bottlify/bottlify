@@ -89,7 +89,9 @@ const PAGE_NO_EXECUTE = 16;
  * (`holdPages`): the translator has no use for the bit, past its own flags'.
  */
 const PAGE_HELD = 128;
-/** `Frames.windowStateAt`'s word once the space's frames lie in one run no more. */
+/** `Frames.windowStateAt`'s word: every frame of the space in its run has its page, or the
+ * space's frames lie in one run no more. */
+const RUN_WHOLE = 0;
 const RUN_LEFT = 2;
 
 /** The default x87 control word: double-extended precision, round to nearest. */
@@ -1075,10 +1077,8 @@ export function createCorkHost(config){
         pages: /** @type {NonNullable<typeof spacePages>} */ (spacePages),
         quiet: /** @type {NonNullable<typeof section>} */ (section).quiet,
         pageFile: config.pageFile ?? null, prefix: `frames/${framesAt / 65536}/`,
-        // The space in one run of the memory, where it can be had, a page of it with no
-        // memory under it told translated code by the flag a held page has.
-        ...corkConfig?.flatSpace === true && !long && entryWords === 1
-            ? { window: { flags: { at: engine.pageFlagsAt(own), bit: PAGE_HELD } } } : {} });
+        // The space in one run of the memory, where it can be had.
+        window: corkConfig?.flatSpace === true && !long && entryWords === 1 });
     /** The space's one run (Cellar's `Frames.window`), null where it has none. */
     const spaceRun = frames?.window ?? null;
     /** The word saying how the run may be read (`runNow`), null where there is none. */
@@ -1123,13 +1123,14 @@ export function createCorkHost(config){
             && (entry & ~FRAME_ENTRY_BITS) >>> 0 === spaceRun?.at;
     };
     /**
-     * Whether a page is held for another thread's read (`holdPages`): with a run, the bit
-     * says so only of a page in it, elsewhere that flat code does not find the page.
+     * Whether a page whose flags were `found` is held for another thread's read
+     * (`holdPages`): with a run, the bit says so only of a page in it, elsewhere that flat
+     * code does not find the page. One look at the flags: another thread may move them.
      *
-     * @param {number} page
+     * @param {number} found @param {number} page
      */
-    const heldPage = page=>(/** @type {NonNullable<typeof runtime.pages>} */ (runtime.pages)
-        .get(page) & PAGE_HELD) !== 0 && (spaceRun === null || inRunNow(page >>> 4));
+    const isHeld = (found, page)=>(found & PAGE_HELD) !== 0
+        && (spaceRun === null || inRunNow(page >>> 4));
     /**
      * Raises CHECK on the mapped frames of [from, to) with a page the program or the
      * engine closed, and drops it where none is left (`markFrameClosed`): an entry
@@ -1153,7 +1154,7 @@ export function createCorkHost(config){
             for (let page = frame * 16; page < frame * 16 + 16 && !closed; page++)
             {
                 const flags = flagsOf.get(page);
-                closed = (flags & PAGE_INACCESSIBLE) !== 0 && !heldPage(page);
+                closed = (flags & PAGE_INACCESSIBLE) !== 0 && !isHeld(flags, page);
             }
             // Under the frames' lock where a space has them, so the layout epoch moves.
             if (frames === null)
@@ -1563,7 +1564,8 @@ export function createCorkHost(config){
      * Backs the space's frames of [from, to), none backed yet, with `source` (Cellar's
      * `source`). A clean frame is the source's, let go of and filled again, and charged to
      * none; those the program may write are its own, and charged, from now. `clean` at
-     * `cleanAt` counts the clean ones. False where there is no room or one is backed already.
+     * `cleanAt` counts the clean ones. False where there is no room, one is backed already or
+     * the space lies in one run.
      *
      * @param {number} from @param {number} to @param {RangeSource} source
      * @param {Int32Array} [clean] @param {number} [cleanAt]
@@ -1572,6 +1574,11 @@ export function createCorkHost(config){
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         const first = frameOf(from);
         const end = Math.ceil(to / 0x10000);
+        if (spaceRun !== null)
+        {
+            // Code flat over the run sees no first access: the caller writes the bytes there now.
+            return false;
+        }
         const written = [...source.owned ?? []];
         const charge = written.length * 0x10000;
         if (end <= first || !chargeRam(charge))
@@ -3332,7 +3339,7 @@ export function createCorkHost(config){
         // the program's own closed one by them. A hold waited out is an access to make
         // again, whatever the flags say by now: it waits the next one out too.
         const found = flags.get(pageOf(address));
-        if (!heldPage(pageOf(address)))
+        if (!isHeld(found, pageOf(address)))
         {
             return (found & PAGE_INACCESSIBLE) === 0;
         }
@@ -3453,9 +3460,17 @@ export function createCorkHost(config){
         {
             // Asked inside the section: a run left is left once no section entered before
             // this look is open, so no code made for it runs after.
-            if (runWord !== null && Atomics.load(runWord, 0) === RUN_LEFT)
+            if (runWord !== null)
             {
-                runtime.runLeft?.();
+                const word = Atomics.load(runWord, 0);
+                if (word === RUN_WHOLE)
+                {
+                    runtime.runWhole?.();
+                }
+                else if (word === RUN_LEFT)
+                {
+                    runtime.runLeft?.();
+                }
             }
             return runSliceInside(maxInstructions);
         }
@@ -4361,6 +4376,14 @@ export function createCorkHost(config){
             return typeof engine.wrappedAddress === 'function'
                 ? engine.wrappedAddress(address, memorySize) : null;
         },
+        /** The program closed pages of its own to a read (the cpu layer's `readsDenied`):
+         * through the frame table a closed frame is found by its entry, in a run it is not. */
+        readsDenied: ()=>{
+            if (spaceRun !== null)
+            {
+                runtime.readsFaulted?.();
+            }
+        },
         /**
          * Opens or closes pages to the program, as a reservation's commit and
          * VirtualProtect do: a closed one faults any access, with its address.
@@ -4412,7 +4435,7 @@ export function createCorkHost(config){
                         }
                         // A held page the program opens stays closed until the hold ends;
                         // one it closes stays closed after (`keptShut`, `holdPages`).
-                        const holding = heldPage(page);
+                        const holding = isHeld(runtime.pages.get(page), page);
                         if (open && !holding)
                         {
                             runtime.pages.clearRange(page * 4096, 4096, PAGE_INACCESSIBLE);
@@ -4511,7 +4534,7 @@ export function createCorkHost(config){
             {
                 const pageFlags = flags.get(page);
                 // One flat code finds elsewhere has no flag of its own to be held by.
-                if (!heldPage(page) && ((pageFlags & PAGE_INACCESSIBLE) !== 0
+                if (!isHeld(pageFlags, page) && ((pageFlags & PAGE_INACCESSIBLE) !== 0
                     || engineHolds(page * 4096) || (mapped && !isBacked(page >>> 4))
                     || (spaceRun !== null && !inRunNow(page >>> 4))))
                 {
@@ -4532,7 +4555,7 @@ export function createCorkHost(config){
             let earlier;
             for (let page = low; page < end / 4096; page++)
             {
-                if (heldPage(page))
+                if (isHeld(flags.get(page), page))
                 {
                     continue;
                 }
@@ -4601,7 +4624,7 @@ export function createCorkHost(config){
             const last = pageOf(Math.min(spaceTop, start + length) - 1);
             for (let page = pageOf(start); page <= last; page++)
             {
-                if (heldPage(page))
+                if (isHeld(flags.get(page), page))
                 {
                     return true;
                 }

@@ -1267,6 +1267,62 @@ for (const spaced of [false, true])
     });
 }
 
+/** A space in one run of its memory (`flatSpace`), a program at 0x20000 that is translated.
+ * @param {number[]} code */
+async function flatHost(code){
+    const run = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
+    const h = spaceHost({ run, cork: { flatSpace: true } });
+    assert.ok(h.back(0x20000, 0x30000));
+    assert.ok(h.back(0x400000, 0x420000));
+    h.writePhysical(0x20000, Uint8Array.from(code));
+    h.runSlice(1);
+    h.cork().noteHot(0x20000, 0);
+    assert.ok(await h.cork().translatePending() >= 1);
+    /** @type {number | null} */
+    let faulted = null;
+    h.onFault((/** @type {{ address: number }} */ fault)=>{
+        faulted = fault.address;
+        return true;
+    });
+    return { h,
+        /** What the read left in eax, or the address it faulted at. @param {number} ebx */
+        from(ebx){
+            faulted = null;
+            h.writeReg32('eax', 0x5a5a5a5a);
+            h.writeReg32('ebx', ebx);
+            h.writeReg32('eip', 0x20000);
+            h.runSlice(100);
+            return faulted === null ? { eax: h.readReg32('eax') } : { faulted };
+        } };
+}
+
+// mov eax, [ebx]; hlt
+const READ = [0x8b, 0x03, 0xf4];
+
+test('a read in a space of one run finds what was written, and faults at the null pointer\'s'
+    + ' range and past the run\'s end, its last byte over it too', async()=>{
+    const { h, from } = await flatHost(READ);
+    assert.equal(h.placed(0x400123), SPACE_RAM + 0x400123, 'the frame past its address by the run');
+    h.writePhysical(0x40fffe, Uint8Array.of(0x78, 0x56, 0x34, 0x12));
+    assert.deepEqual(from(0x40fffe), { eax: 0x12345678 }, 'over the frames\' edge');
+    assert.equal(h.corkDiagnostics().framesMapped, false);
+    for (const at of [0, 0x10, 0xfffc, 0x7ffffffe, 0x80000000, 0xc0000000, 0xfffffffe])
+    {
+        // Others' memory lies where the constant alone would reach.
+        assert.deepEqual(from(at), { faulted: at }, `0x${at.toString(16)}`);
+    }
+});
+
+test('a page the program closes in a space of one run faults its reads from then on', async()=>{
+    const { h, from } = await flatHost(READ);
+    h.writeU32Data(0x410000, 7);
+    assert.deepEqual(from(0x410000), { eax: 7 });
+    assert.equal(h.pageAccess(0x410000, 0x1000, false), true);
+    h.readsDenied();
+    assert.deepEqual(from(0x410000), { faulted: 0x410000 });
+    assert.deepEqual(from(0x40fff0), { eax: 0 }, 'the page before it reads on');
+});
+
 // An allocation backed over a frame given back and the held frame beside it (a heap's
 // block freed and placed again, a texture lent from the next frame): the held frame is
 // neither moved nor opened.

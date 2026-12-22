@@ -109,6 +109,9 @@ export function readsWrapped(context){
 }
 
 
+/** The null pointer's range, closed to every program. */
+const NULL_RANGE = 0x10000;
+
 /**
  * Wraps the address in the i32 local `addr` into RAM for a read left
  * untested, as `wrappedAddress` says: with RAM a power of two, one `and`; with
@@ -145,6 +148,18 @@ function wrapIntoRam(b, layout, addr = Local.addr){
     b.localGet(addr).i32const(below - 1).op(I32.and).i32const(ramSize - below | 0).op(I32.add);
     b.localGet(addr).i32const(ramSize | 0).op(I32.ltU);
     b.select().localSet(addr);
+}
+
+/**
+ * Pushes whether `width` bytes at the address in `addr` are not all in the space's run
+ * (`flatLayout`) past its first 64 KiB, which no program has: a sum past either end is a
+ * larger number than what lies between them.
+ *
+ * @param {E} e @param {number} width
+ */
+function pastRun(e, width){
+    e.b.localGet(Local.addr).i32const(NULL_RANGE).op(I32.sub)
+        .i32const(e.layout.ramSize - NULL_RANGE - width + 1 | 0).op(I32.geU);
 }
 
 /**
@@ -284,7 +299,16 @@ export function checkAccess(e, size, options = NO_OPTIONS){
         {
             windowTest(e, size, counted);
         }
-        if (e.frames === null || e.layout.wrap !== undefined)
+        if (e.layout.runBase !== undefined && e.frames === null && !stack)
+        {
+            // Nothing of the run is away, and past it lies memory of others': the null
+            // pointer's range and all outside the run leave, by one compare.
+            pastRun(e, size);
+            e.openAccessGuard('flagged', EMPTY);
+            faultHere(e, counted);
+            e.close();
+        }
+        else if (e.frames === null || e.layout.wrap !== undefined)
         {
             // Under the frame table an address past the RAM maps to the null frame
             // (`closeFramesPastRam`): nothing to wrap. A growing memory still wraps.
@@ -3563,7 +3587,12 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
                     streamFrame(e, stream, width, 'leave');
                     b.op(I32.or);
                 }
-                if (e.frames === null || e.layout.wrap !== undefined)
+                if (e.frames === null && e.layout.runBase !== undefined)
+                {
+                    pastRun(e, width);
+                    b.op(I32.or);
+                }
+                else if (e.frames === null || e.layout.wrap !== undefined)
                 {
                     b.localGet(Local.addr);
                     if (e.layout.wrap !== undefined)

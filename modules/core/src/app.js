@@ -3697,6 +3697,9 @@ function refuseNoSpace(options){
     }
 }
 
+/** What a 32-bit program addresses of its own: the user half of its 4 GiB. */
+const GUEST_SPACE = 2 ** 31;
+
 /** The threads one run names at once in its memory's identities: every worker, with room. */
 const RUN_THREADS = 256;
 
@@ -3716,7 +3719,11 @@ export async function runMemoryOf(options){
     // Ask for no backing there, without opening the store a second time.
     const spec = options.pageFile ?? 'local';
     const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
-    const run = await createMemory({ memory: { hot }, threads: RUN_THREADS,
+    // Addresses for one 32-bit process's memory in a run past the RAM (`flatSpace`), where
+    // both fit a memory32: past 4 GiB every address would be a memory64's.
+    const window = options.cork?.config?.flatSpace === true && hot + GUEST_SPACE <= 2 ** 32
+        ? GUEST_SPACE : 0;
+    const run = await createMemory({ memory: { hot, window }, threads: RUN_THREADS,
         diskRoom: disk ? undefined : 0 });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;

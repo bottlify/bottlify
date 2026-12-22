@@ -468,6 +468,13 @@ export function createMemoryModule(){
                     holds.finishWrite();
                     return machine.pageAccess(address, length, open) === true;
                 },
+                /** The program closed pages of its own to a read (the cpu layer's). */
+                readsDenied: ()=>{
+                    if (live())
+                    {
+                        machine.readsDenied();
+                    }
+                },
                 /**
                  * Holds whole pages from the program's writes, its stores on any
                  * executor and the host's, while `reader` reads them where they lie:
