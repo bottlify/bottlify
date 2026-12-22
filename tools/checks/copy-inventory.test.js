@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import ts from 'typescript';
 import { fileReadUses } from './returned-reads.mjs';
-import { inventory } from './copy-inventory.mjs';
+import { countByFile, inventory } from './copy-inventory.mjs';
 
 /** @param {string} code */
 function kindsOf(code){
@@ -381,4 +381,12 @@ test('direct output sites have no staged write and replacing each writer restore
     }
     const writes = kindsOf(samples.join('\n')).filter(kind=>kind.endsWith('(writeMemory)'));
     assert.deepEqual(writes, expected);
+});
+
+test('the counts are written in the order of the names, whatever order the sites come in', ()=>{
+    const sites = [['b.js', 'y'], ['a.js', 'z'], ['b.js', 'x'], ['a.js', 'z']]
+        .map(([file, kind])=>({ file, kind }));
+    const written = '{"a.js":{"z":2},"b.js":{"x":1,"y":1}}';
+    assert.equal(JSON.stringify(countByFile(sites)), written);
+    assert.equal(JSON.stringify(countByFile(sites.reverse())), written);
 });
