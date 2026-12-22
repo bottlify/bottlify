@@ -1,0 +1,65 @@
+# The skeleton in the product
+
+Status: plan, no code, 2026-12-22. What it rests on: [the prototype](skeleton-plan.md) and its run
+on Doom 3 (about 20 % less translated code held in each of three rounds, no loss of time seen, no
+gain claimed). Numbers marked (est.) are not measured.
+
+**What it is.** For each image, where its functions and blocks start and which blocks lie on a
+loop. A hint: it says what to form together, never what to leave out. Wrong or missing, it costs
+time; the interpreter and the checks of today stay.
+
+**Where the scan runs.** On a translation worker, a second kind of job beside a batch. The worker
+reads the image in place through the live frame table, as a relink does (`relinkPages`). The
+loader says an image is mapped or gone, through the cpu layer (new: `imageMapped(base, size)`,
+`imageGone(base)`); the translator does not search memory for headers as the prototype did. The
+job waits while batches wait, and is cut into pieces of a few milliseconds so that none waits long
+behind it. With no worker (a virtual clock) there is no scan, and regions form as today.
+
+**What is kept, and where.** One flat body an image, in the run's cache beside the kept functions,
+kept for later runs as the store's records are, read in place by every executor:
+
+- a head: version, size, counts;
+- a row a page: where its blocks begin, and the last function start before it, 8 bytes;
+- a block, 16 bits: 12 of its place in the page, one for "a function starts here", one for "on a
+  loop", two free.
+
+SQLite x64, 909 KB of code and 55 370 blocks, is 113 KB; about an eighth of the code (est. for
+games). Its name is a hash of the code as mapped with its base, so another build or another base is
+another body. No JS object is made for a function or a block.
+
+**Code that changes.** One bit a page in the process's shared memory, set by the path that drops a
+page's regions (`storeIntoBlock`, `takeCodeWrites`) and when an image goes. A page with its bit set
+has no skeleton: unpacked, patched and generated code forms as today. The kept body is never
+changed. The first version does not scan written code again.
+
+**Forming.** One path. `stopsOf` and the choice of where to begin ask one question, "what is known
+of this page"; the answer "nothing" is today's behaviour. Two rules: a function is formed from its
+start once, when a block in it runs hot; a region stops at a block another region of the function
+holds, unless the block is on a loop of the function.
+
+**What goes.** The prototype's image search, its globals and its scan on the executor. Nothing of
+today's forming goes in this change: it is what runs until a scan is there. Afterwards, with
+numbers: the second and third forming of one region (`formNew`), for functions the scan knows.
+
+**Files.** New: the scan, the body's reader, a gate for each. Changed: `translators.js` and
+`translator.worker.js` (the job), `forming.js`, `translated-once.js`, `code-writes.js`,
+`shared-code.js` (the bits), the loader and `cork-host.js` (the two calls). Not touched: both
+`region.js`. The dispatch commit before it touches `layoutBlocks` in `emit/region.js` alone, the
+jump tables `switchTable` in `src/region.js` alone.
+
+**Gates.** (1) Seeded programs with the skeleton, without it, and with a spoiled one (starts
+missing, false, shifted): registers, memory, exits and faults equal, at both widths; among them
+calls and jumps into the middle of functions, jump tables, tail calls, code written over inside a
+cut region. (2) Two executors reading a body while a third writes the page. (3) A second start
+scans nothing. (4) No forming step longer than today's longest, on the stand. Then instruction
+counts and time at both widths, the digest, and the games on maps.
+
+**Size.** About 700 lines of product and 500 of tests (est.). In commits: the dispatch; the scan
+with its body and its gate, used by nothing; the job and the two calls; the forming rules and the
+gates.
+
+**Not known yet.**
+- What a scan that arrives late costs: until it comes, regions form in today's shapes and stay.
+  Measured first, by holding the prototype's scan back 0.5, 1 and 3 seconds.
+- How much memory reading a whole image raises from its file, and how soon it goes back.
+- How a second start's regions, stored in shapes formed before the scan came, meet the new rules.
