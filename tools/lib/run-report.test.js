@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeBatchRooms, describeBuffers, describeFrames, describeKept, describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
-    describeCodeMarks,
+    describeCodeDrops, describeCodeMarks,
     describeStoresOnCode, describeStoredModules, describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
 
@@ -263,4 +263,14 @@ test('where the stores into code fell is one line over the executors, and says w
         + ' (60.0 %), beside the page\'s code 30 (30.0 %), on a page nobody dropped code of 5'
         + ' (5.0 %), not followed 5 (5.0 %); 2 longer than 32 bytes; 2 pages, the busiest 0x401:'
         + ' 90, 30 beside, code in 2 of 128; 0x500: 5, 0 beside, code in 0 of 128');
+});
+
+test('the drops of code pages are one line, by who dropped them', ()=>{
+    assert.equal(describeCodeDrops({ codeMarks: {} }), 'code drops: not measured');
+    const by = (/** @type {number[]} */ ...[pages, unchanged, regions, same])=>
+        ({ pages, unchanged, regions, same });
+    assert.equal(describeCodeDrops({ codeMarks: { drops: { found: by(1, 0, 2, 1),
+        looked: by(9, 8, 40, 38), ms: 3.4 } } }), 'code drops: at its own stores 1 pages, 0 with no'
+        + ' byte of a region changed; 2 regions, 1 unchanged; at a look 9 pages, 8 with no byte of'
+        + ' a region changed; 40 regions, 38 unchanged; counted in 3 ms');
 });

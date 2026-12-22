@@ -13,7 +13,7 @@
 
 import { Tables } from './layout.js';
 import { PAGE_MASK, PAGE_SHIFT } from './paged-words.js';
-import { BLOCKS, FORMABLE, OWN, READ, SHARED, eachPiece, endAt, listOf, one, pagesBy,
+import { BLOCKS, FORMABLE, OWN, READ, SHARED, eachPiece, endAt, hashOfWords, listOf, one, pagesBy,
     partAt, spansOf } from './region-words.js';
 import { SUMMARY_PARTS } from './summary.js';
 import { createWordRuns } from './word-runs.js';
@@ -169,6 +169,12 @@ export function createRegionFacts(run){
             const at = facts & PAGE_MASK;
             eachPiece(wordsAt(facts), at, at + HEADER, (start, end)=>
                 granulesOf(start, end, each));
+        },
+        /** The hash of the bytes it was formed of, as they are now.
+         * @param {number} facts @param {(address: number) => number} read */
+        hash(facts, read){
+            const at = facts & PAGE_MASK;
+            return hashOfWords(read, wordsAt(facts), at, at + HEADER);
         },
         /** The runtime ends: every region's facts are gone. */
         release(){

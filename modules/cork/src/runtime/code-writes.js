@@ -35,6 +35,27 @@ export function createCodeWrites(state){
     /** Where stores into code fell and the code was (`code-granules.js`). */
     const granules = import.meta.BOTTLIFY_DIAGNOSTICS !== false && codeShared !== null
         ? createCodeGranules() : null;
+    /** Of the pages dropped whole, as one is with several executors: by who dropped it, the
+     * finder of the store or an executor at its look, how many pages and regions, and how many
+     * of either no store had changed a byte of; and what counting them cost. */
+    const drops = { found: { pages: 0, unchanged: 0, regions: 0, same: 0 },
+        looked: { pages: 0, unchanged: 0, regions: 0, same: 0 }, ms: 0 };
+    let looking = false;
+    /** @param {Set<RegionRecord>} on  the regions of a page about to go */
+    const noteDrop = on=>{
+        const began = performance.now();
+        const by = looking ? drops.looked : drops.found;
+        let same = 0;
+        for (const record of on)
+        {
+            same += rt.facts.hash(record.facts, read) === record.hash ? 1 : 0;
+        }
+        by.pages++;
+        by.regions += on.size;
+        by.same += same;
+        by.unchanged += same === on.size ? 1 : 0;
+        drops.ms += performance.now() - began;
+    };
     /** The code of a page about to be dropped for a store there.
      * @param {number} page @param {Iterable<RegionRecord>} on */
     const noteCode = (page, on)=>{
@@ -320,9 +341,10 @@ export function createCodeWrites(state){
                 continue;
             }
             const on = byPage.get(page);
-            if (granules !== null && on !== undefined)
+            if (granules !== null && on !== undefined && on.size > 0)
             {
                 noteCode(page, on);
+                noteDrop(on);
             }
             // With other executors beside this one a page goes whole, as before:
             // their stores reach this one's regions only when it next looks
@@ -557,7 +579,15 @@ export function createCodeWrites(state){
         {
             rt.flatPageClosed();
         }
-        return codeShared?.take(pageWritten) ?? 0;
+        looking = true;
+        try
+        {
+            return codeShared?.take(pageWritten) ?? 0;
+        }
+        finally
+        {
+            looking = false;
+        }
     };
     /**
      * Unchecked stack stores target the low 4 GiB, regardless of where
@@ -604,6 +634,7 @@ export function createCodeWrites(state){
         codeWritten,
         tellOthers,
         codeGranules: ()=>granules?.report(),
+        codeDrops: ()=>(granules === null ? undefined : drops),
         takeWrites,
         markWritten,
         takeCodeWrites,

@@ -97,6 +97,27 @@ export function describeCodeMarks(cork){
 }
 
 /**
+ * Of the pages of code an executor dropped for stores there, how many had no region whose
+ * bytes a store had changed, in one line (cork's `codeMarks.drops`): translations thrown away
+ * for nothing, by the finder of the store and at an executor's look at the others'.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeCodeDrops(cork){
+    const drops = cork?.codeMarks?.drops;
+    if (drops === undefined)
+    {
+        return 'code drops: not measured';
+    }
+    /** @param {{ pages: number, unchanged: number, regions: number, same: number }} by */
+    const said = by=>`${by.pages} pages, ${by.unchanged} with no byte of a region changed;`
+        + ` ${by.regions} regions, ${by.same} unchanged`;
+    return `code drops: at its own stores ${said(drops.found)}; at a look ${said(drops.looked)};`
+        + ` counted in ${drops.ms.toFixed(0)} ms`;
+}
+
+/**
  * Where the stores into code fell, over a process's executors, in one line (cork's
  * `codeMarks.granules`, joined by `storesOnCode`): on bytes near code, which must leave
  * translated code, or on data between a page's code, which leaves it for its place alone.

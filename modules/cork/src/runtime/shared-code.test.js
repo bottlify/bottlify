@@ -466,6 +466,39 @@ test('the stores into code are told on it from beside it by what the reader drop
     assert.deepEqual(pages, [{ page: 0x100, stores: 102, beside: 100, granules: 2 }]);
 });
 
+test('a page dropped for a store says how many of its regions a store had changed', async()=>{
+    const { a, b, bytes } = sharedRuntimes();
+    const [data, patched] = [0x100000, 0x110000];
+    const translate = async()=>{
+        for (const [runtime, at] of /** @type {const} */ ([[a, data], [b, data], [b, data + 0x80],
+            [b, patched], [b, patched + 0x80]]))
+        {
+            bytes.set([0x40, 0xf4], at);
+            runtime.noteHot(at);
+            runtime.noteHot(at);
+            await runtime.translatePending();
+            assert.ok(runtime.entryOf(at) >= 0);
+        }
+    };
+    await translate();
+    // Data between the two functions of one page; the first of the other's rewritten.
+    bytes[data + 0x40] = 9;
+    a.codeWritten(data + 0x40, 1);
+    bytes[patched] = 0x48;
+    a.codeWritten(patched, 1);
+    b.takeCodeWrites();
+    const dropsOf = (/** @type {any} */ runtime)=>runtime.diagnostics().codeMarks.drops;
+    assert.deepEqual(dropsOf(a).found, { pages: 1, unchanged: 1, regions: 1, same: 1 });
+    assert.deepEqual(dropsOf(b).looked, { pages: 2, unchanged: 1, regions: 4, same: 3 });
+    assert.deepEqual([dropsOf(a).looked.pages, dropsOf(b).found.pages], [0, 0]);
+    // The bytes already there written again change nothing.
+    await translate();
+    bytes[patched] = 0x40;
+    a.codeWritten(patched, 1);
+    b.takeCodeWrites();
+    assert.deepEqual(dropsOf(b).looked, { pages: 3, unchanged: 2, regions: 6, same: 5 });
+});
+
 test('a range crossing the far end also invalidates the last page of the low block', async()=>{
     const end = 2 ** 32;
     const layout = ownLayout({ ramSize: 4 << 20, ramBase: 0, hashSlots: 1 << 16,
