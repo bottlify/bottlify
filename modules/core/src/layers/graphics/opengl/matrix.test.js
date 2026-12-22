@@ -95,14 +95,14 @@ test('the product applies its right operand to a vector first', ()=>{
 });
 
 test('a rotation about z by ninety degrees turns x into y', ()=>{
-    const m = rotation(m16(), 90, 0, 0, 1);
+    const m = rotation(m16(), [90, 0, 0, 1]);
 
     assertClose(transform(m, [1, 0, 0, 1]), [0, 1, 0, 1], 'x becomes y');
     assertClose(transform(m, [0, 1, 0, 1]), [-1, 0, 0, 1], 'and y becomes minus x');
 });
 
 test('a zero-length rotation axis yields the identity rather than a matrix of NaN', ()=>{
-    assertClose(rotation(m16(), 45, 0, 0, 0), [...IDENTITY], 'degenerate axis');
+    assertClose(rotation(m16(), [45, 0, 0, 0]), [...IDENTITY], 'degenerate axis');
 });
 
 test('an orthographic projection maps its box onto the clip cube', ()=>{
@@ -155,7 +155,7 @@ test('a transpose swaps rows and columns of a column-major matrix', ()=>{
 });
 
 test('an inverse multiplies back to the identity, and a singular matrix has none', ()=>{
-    const m = multiply(translation(m16(), 4, -2, 7), rotation(m16(), 35, 1, 2, 3), m16());
+    const m = multiply(translation(m16(), 4, -2, 7), rotation(m16(), [35, 1, 2, 3]), m16());
     multiply(m, scaling(m16(), 2, 3, 4), m);
     const inv = invert(m, m16());
     assertClose(multiply(m, inv, m16()), [...IDENTITY], 'M * M^-1 = I');

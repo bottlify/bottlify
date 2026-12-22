@@ -886,7 +886,7 @@ export function indexBounds(bytes, type, count, from = 0,
     {
         BOUNDS_RUN.size = size;
         BOUNDS_RUN.into = bounds;
-        visitRecordRanges(bytes.guest.foldBytes, bytes.address + from, count, size,
+        visitRecordRanges(bytes.guest.foldRuns, bytes.address + from, count, size,
             boundsOfRun);
     }
     else

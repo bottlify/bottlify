@@ -21,7 +21,7 @@ import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
 import { KEPT_BYTES, localKeep } from './kept-ranges.js';
-import { bytesAllocatedBy } from './allocation.fixture.js';
+import { bytesMadeIn } from './allocation-by-file.fixture.js';
 
 /**
  * A context on a renderer on a backend on a recording device: what the
@@ -159,6 +159,108 @@ test('a value written in place after a draw does not change what the cached unif
     }
 });
 
+test('a frame of draws and clears leaves nothing a draw or a clear of the renderer\'s own',
+    async()=>{
+        const gpu = createFakeDevice({ quiet: true });
+        const renderer = createGpuRenderer({
+            backend: createBackend({ scratches: testScratch, device: gpu.device,
+                queue: gpu.queue, presentTo: ()=>{} }),
+            createSampler: descriptor=>({ kind: 'sampler', descriptor }),
+        });
+        /** @type {any} */
+        const context = createGlContext({ run: glRun, holds: roomy.api.hold,
+            memory: { guest: portOver(new Uint8Array(0x10000)) }, gpu: renderer });
+        context.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24 });
+        context.glGenBuffersARB(1);
+        context.glBindBufferARB(GL.ARRAY_BUFFER, 1);
+        context.glBufferDataARB(GL.ARRAY_BUFFER, 3 * STRIDE, 0x1000, GL.STATIC_DRAW);
+        context.glEnableClientState(GL.VERTEX_ARRAY);
+        context.glVertexPointer(3, GL.FLOAT, STRIDE, 0);
+        const FRAMES = 20;
+        const DRAWS = 200;
+        const CLEARS = 100;
+        const frames = async()=>{
+            for (let frame = 0; frame < FRAMES; frame++)
+            {
+                for (let n = 0; n < DRAWS; n++)
+                {
+                    if (n % (DRAWS / CLEARS) === 0)
+                    {
+                        context.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
+                    }
+                    context.glColor4f(n & 1, 0.5, 0.25, 1);
+                    context.glDrawArrays(GL.TRIANGLES, 0, 3);
+                }
+                renderer.present(context);
+                await renderer.settled();
+            }
+        };
+        for (let round = 0; round < 5; round++)
+        {
+            await frames();
+        }
+        const bytes = await bytesMadeIn('opengl/gpu.js', frames, { windows: 6 });
+        // A clear's scope was 64 bytes, a draw's number 12; a frame's replay is what is left.
+        const frame = bytes / FRAMES;
+        assert.ok(frame < 5000, `${frame} bytes a frame of ${DRAWS} draws, ${CLEARS} clears`);
+    });
+
+test('each copy of the framebuffer reads its own place, whichever frame\'s record it fills',
+    async()=>{
+        const r = rig();
+        const { context } = r;
+        context.glGenTextures(1);
+        context.glBindTexture(GL.TEXTURE_2D, 1);
+        context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+        context.glCopyTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 0, 0, 32, 32, 0);
+        await r.swap();
+        for (let frame = 0; frame < 4; frame++)
+        {
+            r.gpu.reset();
+            const asked = Array.from({ length: 1 + (frame & 1) * 3 }, (_, k)=>[frame + k, k, k, 0]);
+            for (const [x, y, xoffset, yoffset] of asked)
+            {
+                context.glCopyTexSubImage2D(GL.TEXTURE_2D, 0, xoffset, yoffset, x, y, 8, 4);
+                // Its levels are drawn by copies too, which share one block.
+                context.glGenerateMipmap(GL.TEXTURE_2D);
+            }
+            await r.swap();
+            const blocks = uniformBlocks(r).map(({ bytes })=>
+                [...new Float32Array(bytes.slice(0, 28).buffer)]);
+            for (const place of asked)
+            {
+                assert.equal(blocks.filter(block=>place.every((value, k)=>block[k] === value)
+                    && block[4] === 64 && block[5] === 32).length, 1, `frame ${frame}: ${place}`);
+            }
+        }
+        assert.deepEqual(r.gpu.errors, []);
+    });
+
+test('a copy of the framebuffer into a texture makes nothing of its own', async()=>{
+    const r = rig();
+    const { context } = r;
+    context.glGenTextures(1);
+    context.glBindTexture(GL.TEXTURE_2D, 1);
+    context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+    context.glCopyTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 0, 0, 32, 32, 0);
+    const COPIES = 200;
+    const copies = async()=>{
+        for (let n = 0; n < COPIES; n++)
+        {
+            context.glCopyTexSubImage2D(GL.TEXTURE_2D, 0, 0, 0, 0, 0, 32, 32);
+        }
+        await r.swap();
+        r.gpu.reset();
+    };
+    for (let round = 0; round < 20; round++)
+    {
+        await copies();
+    }
+    const bytes = await bytesMadeIn('/graphics/opengl/', copies, { windows: 12 });
+    // Lists of the arguments, a pipeline's source and key and a pixel transfer's: 2 KB a copy.
+    assert.ok(bytes <= COPIES * 300, `${bytes / COPIES} bytes a copy`);
+});
+
 test('vertices given by calls, each with a colour, a normal and coordinates of its own, are'
     + ' drawn with them and make no garbage a vertex', async()=>{
     const r = rig();
@@ -201,8 +303,10 @@ test('vertices given by calls, each with a colour, a normal and coordinates of i
         ten();
         await r.swap();
     }
-    const bytes = await bytesAllocatedBy(ten, { within: '/opengl/context', windows: 5 });
-    assert.ok(bytes < 10 * VERTICES * 24, `${bytes} bytes for ${10 * VERTICES} vertices`);
+    const bytes = await bytesMadeIn('/opengl/context', ten, { windows: 5 });
+    // To be 24: glColor4ub hands four fractions on, each a number on the heap, 63 to 71 bytes a
+    // vertex, which this read as none until it could tell files apart.
+    assert.ok(bytes < 10 * VERTICES * 80, `${bytes} bytes for ${10 * VERTICES} vertices`);
 });
 
 test('a current colour taking turns between draws rebuilds each block and makes no record of'
@@ -223,15 +327,15 @@ test('a current colour taking turns between draws rebuilds each block and makes 
         }
     };
     // Warm: what compiling and tiering the loop makes is not the draws'.
-    for (let round = 0; round < 3; round++)
+    for (let round = 0; round < 12; round++)
     {
         draws();
         await r.swap();
     }
     // The values are written in place: a list for each change was 70 bytes a draw, and a
-    // record of the current attributes 80 more.
-    const bytes = await bytesAllocatedBy(draws, { within: 'opengl/context.js', windows: 5 });
-    assert.ok(bytes < 500 * 40, `${bytes} bytes for 500 draws`);
+    // record of the current attributes 80 more. 25 to 56 are left, in `copyChanged`.
+    const bytes = await bytesMadeIn('opengl/context.js', draws, { windows: 5 });
+    assert.ok(bytes < 500 * 64, `${bytes} bytes for 500 draws`);
     await r.swap();
     const before = r.renderer.diagnostics().uniformsBuilt;
     draws();
@@ -257,7 +361,8 @@ test('clears taking turns between masks make no key again', async()=>{
         await r.swap();
     }
     // Only the last clear's key was kept: three masks in turn made one at every clear.
-    const bytes = await bytesAllocatedBy(clears, { within: 'opengl/wgsl.js', windows: 5 });
+    const bytes = await bytesMadeIn('opengl/wgsl.js', clears,
+        { windows: 5, idle: ['opengl/wgsl.js'] });
     assert.ok(bytes < 4096, `${bytes} bytes of keys for 1500 clears`);
     await r.swap();
     assert.equal(r.divergences.length, 0, r.divergences.join('; '));

@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as matrices from './matrix.js';
-import { bytesAllocatedBy } from './allocation.fixture.js';
+import { bytesMadeIn } from './allocation-by-file.fixture.js';
 import { glRun } from './run.fixture.js';
 
 /**
@@ -47,7 +47,7 @@ test('an operation on matrices writes where it is told and makes nothing', async
         {
             M.identity(product);
             M.multiply(current, M.translation(operand, n, 2, 3), product);
-            M.multiply(product, M.rotation(operand, n, 0, 0, 1), product);
+            M.multiply(product, M.rotation(operand, [n, 0, 0, 1]), product);
             M.multiply(product, M.scaling(operand, 2, 2, 2), product);
             M.ortho(operand, 0, 640, 480, 0, -1, 1);
             M.frustum(operand, -1, 1, -1, 1, 1, 100);
@@ -59,7 +59,7 @@ test('an operation on matrices writes where it is told and makes nothing', async
     {
         work();
     }
-    const bytes = await bytesAllocatedBy(work, { within: 'opengl/matrix.js' });
+    const bytes = await bytesMadeIn('opengl/matrix.js', work, { windows: 5 });
     // A matrix of its own came to 128 bytes and its view, a result each.
     assert.ok(bytes < 4096, `${bytes} bytes made for 20000 rounds of every operation`);
     assert.ok(product.some(value=>value !== 0) && transposed.some(value=>value !== 0),
@@ -101,7 +101,7 @@ test('a stack pushes, pops and settles in its own cells, and the version moves o
     {
         work();
     }
-    const bytes = await bytesAllocatedBy(work, { within: 'opengl/matrix.js' });
+    const bytes = await bytesMadeIn('opengl/matrix.js', work, { windows: 5 });
     assert.ok(bytes < 4096, `${bytes} bytes made for 20000 pops, pushes and loads`);
     placed.give();
 });

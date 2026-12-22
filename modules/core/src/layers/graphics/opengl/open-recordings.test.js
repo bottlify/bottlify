@@ -18,6 +18,26 @@ import { GL } from './constants.js';
 
 const HDC = 0x900d;
 
+/**
+ * The device's shaders take `ms` to compile: what a recording's pipelines wait for.
+ *
+ * @param {any} gpu @param {number} ms
+ */
+function compilesFor({ device }, ms){
+    const { createShaderModule } = device;
+    device.createShaderModule = (/** @type {any} */ descriptor)=>{
+        const module = createShaderModule(descriptor);
+        const { getCompilationInfo } = module;
+        module.getCompilationInfo = async()=>{
+            await new Promise(resolve=>{
+                setTimeout(resolve, ms);
+            });
+            return getCompilationInfo();
+        };
+        return module;
+    };
+}
+
 for (const where of PLACES)
 {
     for (const what of ['texture', 'buffer'])
@@ -148,7 +168,8 @@ for (const where of PLACES)
 {
     test(`drawn on the ${where}: a flush that ends late submits no frame but its own`,
         { timeout: 30_000 }, async t=>{
-            const { gpu, held, process, end } = await runOn(t, where, { pipelineDelayMs: 30 });
+            const { gpu, held, process, end } = await runOn(t, where);
+            compilesFor(gpu, 30);
             const { api, guest } = await process();
             const table = api.create('opengl', { present: ()=>{} }).table;
             /** @param {string} name @param {number[]} args */
@@ -422,3 +443,45 @@ test('one turn of the program holds no more than a recording may: the call that 
         await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, at + 0x100);
         assert.equal(gpu.stats.draws, DRAWS, 'every draw is sent, once');
     });
+
+for (const where of PLACES)
+{
+    test(`drawn on the ${where}: what waits for a shader to compile holds no more than a recording`
+        + ' may', { timeout: 60_000 }, async t=>{
+        const { gpu, held, process } = await runOn(t, where, { quiet: true });
+        compilesFor(gpu, 500);
+        const { api, guest } = await process();
+        const table = api.create('opengl', { present: ()=>{} }).table;
+        /** @param {string} name @param {number[]} args */
+        const gl = (name, ...args)=>table[name].handler(args);
+        const at = guest.allocate(0x1000);
+        const data = guest.allocate(1 << 20);
+        gl('wglSetPixelFormat', HDC, 1, 0);
+        assert.equal(gl('wglMakeCurrent', HDC, gl('wglCreateContext', HDC)), 1);
+        gl('glGenBuffersARB', 1, at);
+        gl('glBindBufferARB', GL.ARRAY_BUFFER,
+            new DataView(guest.whole.buffer).getUint32(at, true));
+        gl('glEnableClientState', GL.VERTEX_ARRAY);
+        const DRAWS = 200;
+        let most = 0;
+        for (let draw = 0; draw < DRAWS; draw++)
+        {
+            for (const answer of [
+                gl('glBufferDataARB', GL.ARRAY_BUFFER, 1 << 20, data, GL.STREAM_DRAW),
+                gl('glVertexPointer', 2, GL.FLOAT, 0, 0),
+                gl('glDrawArrays', GL.TRIANGLES, 0, 3)])
+            {
+                await answer;
+            }
+            await new Promise(resolve=>{
+                setImmediate(resolve);
+            });
+            most = Math.max(most, held.all().buffers.bytes);
+        }
+        await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, at + 0x100);
+        most = Math.max(most, held.all().buffers.bytes);
+        assert.ok(most < 64 << 20, `${most >> 20} MB of buffers held at once`);
+        assert.equal(gpu.stats.draws, DRAWS, 'every draw is sent, once');
+        assert.deepEqual(gpu.errors, []);
+    });
+}

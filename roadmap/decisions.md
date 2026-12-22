@@ -2989,16 +2989,18 @@ the old bytes instead. A frame that cannot be zeroed is mapped again; a reservat
 takes none. `HEAP_ZERO_MEMORY` zeroes as before. Commit, `GetProcessMemoryInfo` and
 `VirtualQuery` answer by blocks and do not change. *2026-12-18.*
 
-**A302. A managed vertex buffer's bytes are guest memory's alone, and points gathered from it on
-the processor read them as they are when the draw is played.** Direct3D keeps a managed resource's
-system copy and one on the GPU. Here the lock hands out the system copy, guest memory, and the
-renderer kept a third in the run's cache to upload from; now it sends the unlock's bytes straight
-from guest memory. Reading them back from the GPU instead would make a lock wait for a frame. One
-draw reads vertices on the processor: an indexed `D3DPT_POINTLIST`, whose points are gathered in
-index order. If the program locks the buffer and writes it again before the graphics
-worker plays that draw, its points stand where the new vertices are. Index buffers keep their copy:
-a strip is looked through for WebGPU's restart value and a fan rewritten as a list from what the
-unlock sent. *2026-12-21.*
+**A302. A managed buffer's bytes are guest memory's alone, and a lock waits where a draw not played
+yet has still to read them.** Direct3D keeps a managed resource's system copy and one on the GPU.
+Here the lock hands out the system copy, guest memory, and the renderer kept a third in the run's
+cache to upload from; now it sends the unlock's bytes straight from guest memory. Reading them back
+from the GPU instead would make a lock wait for a frame. What the processor reads of such a buffer to
+make a draw - the indices of a fan, a flat-shaded strip, a wireframe or points, and the vertices of
+points - goes to the graphics worker with the draw. An indexed strip with 0xFFFF (0xFFFFFFFF in 32
+bits) among its indices is rewritten too, and looking for one at every strip would cost each draw its
+indices: they are looked through when the program next locks any of them to write, and if one is there
+the lock returns once the draws before it are played. A lock that finds none costs 5 us at 3000
+indices drawn, 39 at 30000 and 140 to 280 at 100000 (16-bit, median of 200 locks, node 24 over a
+test's shared memory; in a browser not measured). *2026-12-21, indices 2026-12-22.*
 
 **A303. Views of one file agree at the edges of a turn, through the file.**
 Windows keeps one copy of a file's pages, which every view and handle reads and writes. Here the

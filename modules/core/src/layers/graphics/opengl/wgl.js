@@ -105,12 +105,16 @@ const TEXTURE_TARGETS = new Set(/** @type {number[]} */ ([WGL.NO_TEXTURE_ARB, WG
  *           A DC of a pbuffer of this size, which `describeDrawable` then names;
  *           absent, the pbuffers' DCs are numbered and described here
  * @property {(hdc: number) => void} [deleteDc]  a pbuffer's DC, gone with it
+ * @property {(window: number) => boolean} [windowLives]  whether a drawable's window is one
+ *           still; absent, every window is
  */
 
 /**
  * @typedef {Object} WglOptions
  * @property {WglGdi} gdi
  * @property {() => number} currentThread
+ * @property {(key: string) => void} [drawableGone]
+ *           A drawable that had a format is no more: its window or pbuffer was destroyed.
  * @property {(code: number) => void} [setLastError]
  *           Where the guest's last-error slot lives. A mirror is kept here
  *           either way, so a test never needs one.
@@ -180,6 +184,29 @@ export function createWgl(options){
     const describe = hdc=>ownDcs.get(hdc >>> 0) ?? gdi.describeDrawable(hdc);
     /** @type {Map<string, number>} drawable key -> how many times it was presented */
     const swaps = new Map();
+    /** The windows given a format, by their drawable's key. @type {Map<string, number>} */
+    const windows = new Map();
+
+    /** @param {string} key */
+    const drawableGone = key=>{
+        formats.delete(key);
+        swaps.delete(key);
+        windows.delete(key);
+        options.drawableGone?.(key);
+    };
+    /**
+     * The windows destroyed since: looked for where a program that makes a window for each
+     * display mode lets go of the last one's context or gives the next one its format.
+     */
+    const forgetDestroyed = ()=>{
+        for (const [key, window] of windows)
+        {
+            if (gdi.windowLives?.(window) === false)
+            {
+                drawableGone(key);
+            }
+        }
+    };
 
     /**
      * `size` for a context on a memory DC: the bitmap's selected when it was
@@ -305,7 +332,13 @@ export function createWgl(options){
                 fail(WIN32_ERROR.INVALID_PIXEL_FORMAT);
                 return false;
             }
+            forgetDestroyed();
             formats.set(drawable.key, index);
+            // Another process's window is on no list of this one's.
+            if (drawable.window && gdi.windowLives?.(drawable.window))
+            {
+                windows.set(drawable.key, drawable.window);
+            }
             return true;
         },
 
@@ -438,6 +471,7 @@ export function createWgl(options){
             live.delete(context);
             context.flushDevice?.();
             context.destroy();
+            forgetDestroyed();
             return true;
         },
 
@@ -704,7 +738,7 @@ export function createWgl(options){
                 const drawable = describe(pbuffer.dc);
                 if (drawable)
                 {
-                    formats.delete(drawable.key);
+                    drawableGone(drawable.key);
                 }
                 if (!ownDcs.delete(pbuffer.dc))
                 {

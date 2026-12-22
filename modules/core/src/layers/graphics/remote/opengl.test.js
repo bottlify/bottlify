@@ -228,7 +228,10 @@ async function framesThrough(remote){
             await new Promise(resolve=>setTimeout(resolve, 0));
         }
         await queued[frame];
-        frames.push(JSON.stringify(plain(gpu.calls)));
+        // Where in the caller's own memory a write's bytes lay is not asked of the GPU: a
+        // played side hands them where the program's memory holds them.
+        frames.push(JSON.stringify(plain(gpu.calls.map(call=>(call.op === 'writeBuffer'
+            ? { ...call, dataOffset: 0 } : call)))));
         gpu.reset();
 
         shared.writing(0x1000, 0x10);
@@ -542,3 +545,34 @@ test('OpenGL frames whose calls cross a root\'s rings draw as the contexts thems
         }
     }
 });
+
+test('a batch that filled a recording is given back once it is sent, and where sending failed',
+    async()=>{
+        for (const settle of ['resolve', 'reject'])
+        {
+            /** @type {Record<string, (value?: any) => void>} */
+            const how = {};
+            let sent = /** @type {Promise<void> | null} */ (new Promise((resolve, reject)=>{
+                Object.assign(how, { resolve, reject });
+            }));
+            const { borrower } = await sharedGuest();
+            const played = playedOpengl(()=>({ filled: ()=>{
+                const now = sent;
+                sent = null;
+                return now;
+            } }), /** @type {any} */ ({ borrower, writeBack: ()=>{} }));
+            let given = 0;
+            const spent = ()=>played.spent(new ArrayBuffer(8), ()=>{
+                given++;
+            });
+            spent();
+            assert.equal(given, 0, 'the ring waits');
+            how[settle](new Error('lost'));
+            await new Promise(resolve=>{
+                setImmediate(resolve);
+            });
+            assert.equal(given, 1, `${settle}: the ring reads on`);
+            spent();
+            assert.equal(given, 2, 'and the next batch waits for nothing');
+        }
+    });

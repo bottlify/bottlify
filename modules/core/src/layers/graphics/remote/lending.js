@@ -18,6 +18,7 @@
  * what the lending is told.
  */
 
+import { NumberList } from '../internal/number-list.js';
 import { CannotWait, FRAME_CHECK, LendTimedOut, createLendingMemory, frameBits, frameDelta,
     lendingBytes, openBorrower, openLender, placeOf as placeInTable } from '@bottlify/cellar';
 import { createWriteStamps } from './write-stamps.js';
@@ -131,9 +132,9 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  *     (`aheadRoomless`), and its claim waits for the read as any lend's. One `stashed`
  *     lies on pages no hold guards: claimed at once, its copy's room taken at the lend, and
  *     refused where the stash has none (`stashRoomless`)
- * @property {(address: number, length: number, into: number[]) => number[]} pieces  the
+ * @property {(address: number, length: number, into: import('../internal/number-list.js').NumberList) => void} pieces  the
  *     range as runs of frames that lie together in the memory, an address and a length
- *     each, into the caller's array: what `lend` takes whole
+ *     each, the caller's list filled: what `lend` takes whole
  * @property {(slot: number) => boolean} settled  whether the played side is done
  *     with a lend: one load, nothing claimed
  * @property {(slot: number) => boolean} readsInPlace  whether a lend still reads its range
@@ -182,8 +183,8 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     // The table lies below anything the memory grows by: a view made once reaches it.
     const table = frames < 0 ? null
         : tableAt(/** @type {WebAssembly.Memory} */ (lending.memory).buffer, frames, entryBytes);
-    /** The lends made since the last `sent`, kept from batch to batch. @type {number[]} */
-    const unsent = [];
+    /** The lends made since the last `sent`, kept from batch to batch. */
+    const unsent = new NumberList();
     let closed = false;
     /** What each slot's lend was lent as, for the waits' count by kind. @type {string[]} */
     const kinds = new Array(LEND_SLOTS).fill('other');
@@ -360,11 +361,12 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             return lend;
         },
         pieces(address, length, pieces){
-            pieces.length = 0;
+            pieces.clear();
             if (table === null)
             {
-                pieces.push(address, length);
-                return pieces;
+                pieces.push(address);
+                pieces.push(length);
+                return;
             }
             const end = address + length;
             let from = address;
@@ -373,18 +375,19 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             {
                 if (frameDelta(table, frame) !== frameDelta(table, frame - 1))
                 {
-                    pieces.push(from, frame * 0x10000 - from);
+                    pieces.push(from);
+                    pieces.push(frame * 0x10000 - from);
                     from = frame * 0x10000;
                 }
             }
-            pieces.push(from, end - from);
-            return pieces;
+            pieces.push(from);
+            pieces.push(end - from);
         },
         settled: slot=>lender.settled(slot),
         readsInPlace: slot=>lender.readsInPlace(slot),
         unsent: ()=>unsent.length > 0,
         sent(){
-            unsent.length = 0;
+            unsent.clear();
         },
         claim,
         reader,

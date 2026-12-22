@@ -253,19 +253,15 @@ export function multiply(a, b, out){
  * A column vector through a column-major matrix: `m * v`.
  *
  * @param {ArrayLike<number>} m
- * @param {readonly number[]} v  four components
+ * @param {ArrayLike<number>} v  four components
+ * @param {number[]} [out]  filled and answered, a list of its own without it
  * @returns {number[]} four components
  */
-export function transform(m, v){
-    const out = [0, 0, 0, 0];
+export function transform(m, v, out = [0, 0, 0, 0]){
+    const [x, y, z, w] = [v[0], v[1], v[2], v[3]];
     for (let row = 0; row < 4; row++)
     {
-        let sum = 0;
-        for (let k = 0; k < 4; k++)
-        {
-            sum += m[k * 4 + row] * v[k];
-        }
-        out[row] = sum;
+        out[row] = m[row] * x + m[4 + row] * y + m[8 + row] * z + m[12 + row] * w;
     }
     return out;
 }
@@ -374,13 +370,19 @@ export function scaling(out, x, y, z){
  * first; a zero-length axis has no rotation to describe and yields the
  * identity rather than a matrix full of NaN.
  *
- * @param {Float64Array} out @param {number} angle  degrees, as the entry point takes them
- * @param {number} x @param {number} y @param {number} z
+ * @param {Float64Array} out
+ * @param {ArrayLike<number>} v  the angle in degrees, as the entry point takes it, then the
+ *     axis: a list, since four fractions handed over one by one are made on the heap
  * @returns {Float64Array} `out`
  */
-export function rotation(out, angle, x, y, z){
+export function rotation(out, v){
+    const angle = v[0];
+    const x = v[1];
+    const y = v[2];
+    const z = v[3];
     identity(out);
-    const length = Math.hypot(x, y, z);
+    // A root of its own: `Math.hypot` makes its answer on the heap.
+    const length = Math.sqrt(x * x + y * y + z * z);
     if (length === 0)
     {
         return out;

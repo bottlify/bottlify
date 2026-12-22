@@ -8,6 +8,7 @@ import { isDriven } from './drive.js';
 import { Convention } from './conventions.js';
 import { formatGuid } from '../../../system/guid.js';
 import { shapeOf as declaredBy } from '../../../system/signature.js';
+import { wholeAddress } from '../../../system/address.js';
 
 /**
  * Putting an interface into guest memory.
@@ -104,8 +105,9 @@ const LONG_WORD = 8;
  * @property {string} [returns]  The answer is an address: zero-extended into a
  *           64-bit caller's RAX (`HostFunction.returns`).
  * @property {number[]} [addresses]  The dwords, counting the interface pointer,
- *           that carry an address the method takes whole from a 64-bit caller
- *           (`HostFunction.addresses`).
+ *           that carry an address (`HostFunction.addresses`), read from `sig`. The
+ *           method is handed each as the engine holds one (`wholeAddress`): unsigned,
+ *           and whole past 4 GiB.
  */
 
 /**
@@ -319,7 +321,8 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 declared.quadwords ? declared.quadwords.join('.') : ''}:${
                 declared.structs ? JSON.stringify(declared.structs) : ''}:${
                 declared.returns ?? ''}:${
-                declared.addresses ? declared.addresses.join('.') : ''}`;
+                declared.addresses ? declared.addresses.join('.') : ''}:${
+                declared.sizes ? declared.sizes.join('.') : ''}`;
         }).join(',')}`);
     /**
      * Which object an interface pointer belongs to, and that object's own
@@ -409,6 +412,8 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 // when the next call comes, so that call gets a new one.
                 /** @type {number[]} */
                 let rest = new Array(((declared.argBytes ?? 0) >>> 2) - 1);
+                // Made once here, so that no method has to at each use of one.
+                const addresses = (declared.addresses ?? []).filter(at=>at > 0);
                 const fn = {
                     convention: Convention.STDCALL,
                     argBytes: declared.argBytes,
@@ -420,13 +425,14 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                     ...declared.structs ? { structs: declared.structs } : {},
                     ...declared.returns ? { returns: declared.returns } : {},
                     ...declared.addresses ? { addresses: declared.addresses } : {},
+                    ...declared.sizes ? { sizes: declared.sizes } : {},
                     /** @param {number[]} args */
                     handler: args=>{
                         // The first argument is the interface pointer the guest
                         // called through, not the object. What it identifies is
                         // settled here so no implementation has to know how an
                         // interface is laid out.
-                        const owner = owners.get(args[0] >>> 0);
+                        const owner = owners.get(wholeAddress(args[0]));
                         if (!owner)
                         {
                             // A pointer nobody published, or one whose object
@@ -440,7 +446,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                                 : method.stranger ?? 0x80004003;
                         }
                         if (method.checksTable === true
-                            && memory.readU32(args[0] >>> 0) !== owner.vtable)
+                            && memory.readU32(wholeAddress(args[0])) !== owner.vtable)
                         {
                             return 0;
                         }
@@ -448,6 +454,10 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                         for (let i = 1; i < args.length; i++)
                         {
                             given[i - 1] = args[i];
+                        }
+                        for (let k = 0; k < addresses.length; k++)
+                        {
+                            given[addresses[k] - 1] = wholeAddress(args[addresses[k]]);
                         }
                         const answer = dispatch(owner.object, owner.interfaceId, index,
                             owner.methods[index] ?? method, given);
@@ -750,7 +760,10 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
     function queryInterface(object, [riid, ppv]){
         const E_POINTER = 0x80004003;
         const E_NOINTERFACE = 0x80004002;
-        if ((ppv >>> 0) === 0)
+        // Whole already where the table's own QueryInterface has its signature.
+        riid = wholeAddress(riid);
+        ppv = wholeAddress(ppv);
+        if (ppv === 0)
         {
             return E_POINTER;
         }
@@ -758,17 +771,17 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         // ddraw test_surface_qi), rather than a GUID read out of address zero.
         // A runtime that answers E_POINTER and leaves the pointer alone says
         // so (DirectInput: Wine's dinput test_QueryInterface).
-        if ((riid >>> 0) === 0)
+        if (riid === 0)
         {
             if (object.nullInterface === 'pointer')
             {
                 return E_POINTER;
             }
-            memory.writePointer(ppv >>> 0, 0, wordSize());
+            memory.writePointer(ppv, 0, wordSize());
             return 0x80070057; // E_INVALIDARG
         }
 
-        const wanted = formatGuid(memory.window(riid >>> 0, 16));
+        const wanted = formatGuid(memory.window(riid, 16));
         // An object may answer QueryInterface for less than it is published
         // as (`queryFor`): an effect is handed out as ID3D10Effect and is
         // asked for it in vain.
@@ -779,7 +792,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
             // result, and a stale value there is a pointer it will follow.
             // An object may refuse with a word of its own (DirectDraw's
             // older surfaces answer E_INVALIDARG: Wine's test_surface_qi).
-            memory.writePointer(ppv >>> 0, 0, wordSize());
+            memory.writePointer(ppv, 0, wordSize());
             return object.refusal?.(wanted) ?? E_NOINTERFACE;
         }
 
@@ -794,7 +807,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         // The reference belongs to the interface the caller asked for, not to
         // the one it asked through: for an aggregated object's other faces that
         // is its controlling unknown's, a call into the program to wait for.
-        memory.writePointer(ppv >>> 0, pointer, wordSize());
+        memory.writePointer(ppv, pointer, wordSize());
         const added = object.addRef(record.sharedWith ?? wanted);
         return typeof added?.then === 'function' ? added.then(()=>0) : 0; // S_OK
     }
@@ -859,7 +872,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
          * @returns {any} the object, or null for a pointer not published here
          */
         objectAt(pointer){
-            const owner = owners.get(pointer >>> 0);
+            const owner = owners.get(wholeAddress(pointer));
             return owner ? owner.object : null;
         },
 

@@ -44,8 +44,8 @@ import { queryAs } from './guid.js';
 import { readGuid } from '../../../system/guid.js';
 import { D3DPRESENT_PARAMETERS8, D3DDISPLAYMODE, D3DVIEWPORT8, D3DCAPS8,
     D3DSURFACE_DESC8, D3DLOCKED_RECT, lockRectInto, D3DLIGHT7, RECT, POINT, createFields,
-    D3DBOX, D3DLOCKED_BOX, D3DVOLUME_DESC8, createLightReader, dwordsAt, floatsAt, putLight,
-    putMaterial, transformInto } from './structs.js';
+    D3DBOX, D3DLOCKED_BOX, D3DVOLUME_DESC8, createLightReader, dwordsAt, floatsAt, materialOf,
+    putLight, putMaterial, transformInto } from './structs.js';
 import { D3DDEVTYPE, D3DFMT, D3DFMT_INDEX, D3DRTYPE, PRIMARY_MONITOR } from '../d3d8/constants.js';
 import { andThen, createGuestSelection, createScreenState } from './d3d-common.js';
 import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
@@ -53,7 +53,7 @@ import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
 import { ADAPTER_STRING_LENGTH, D3DADAPTER_IDENTIFIER8, D3DADAPTER_IDENTIFIER8_FIELDS,
     D3DCLIPSTATUS8, D3DDEVICE_CREATION_PARAMETERS, D3DGAMMARAMP, D3DRASTER_STATUS,
     GAMMA_RAMP_ENTRIES } from '../d3d8/structs.js';
-import { vertexCountOf } from '../d3d8/render.js';
+import { vertexCountOf } from '../d3d8/primitives.js';
 import { PALETTE_BYTES } from '../d3d9/device.js';
 import { drawArray } from '../internal/guest-records.js';
 import { GuestSpan } from '../internal/guest-span.js';
@@ -84,7 +84,7 @@ import {
     lockCode, moveCopyCode, unlockCode, lockLevelCode, unlockLevelCode,
 } from './routines/locks.js';
 import { COMPILED as IN_GUEST } from './inguest.calls.js';
-import { D3D8_COMMANDS, materialOf } from '../d3d8/commands.js';
+import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { D3DTSS } from '../d3d8/constants.js';
 import { loudRefusals } from './refusals.js';
 import { wholeAddress } from '../../../system/address.js';
@@ -935,7 +935,7 @@ export function createDirect3D8Seam(
             const id = readGuid(memory.guest, riid);
             if (surface.container)
             {
-                return queryAs(publisher, fields, surface.container,
+                return queryAs(publisher, guest, surface.container,
                     textureKind(surface.container).interfaces, id, out);
             }
             const device = ownerOf(surface);
@@ -943,7 +943,7 @@ export function createDirect3D8Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            return queryAs(publisher, fields, device, deviceInterfaces, id, out);
+            return queryAs(publisher, guest, device, deviceInterfaces, id, out);
         },
         /** @param {any} surface @param {number[]} args */
         GetDesc: (surface, [out])=>{
@@ -1158,7 +1158,7 @@ export function createDirect3D8Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            return queryAs(publisher, fields, volume.container, volumeTextureInterfaces,
+            return queryAs(publisher, guest, volume.container, volumeTextureInterfaces,
                 readGuid(memory.guest, riid), out);
         },
         /** @param {any} volume @param {number[]} args */
@@ -3072,7 +3072,7 @@ export function createDirect3D8Seam(
                 // zero, out of the host's sight.
                 /** @type {ReturnType<typeof createShadow>} */
                 /** The objects each run names, a list the device's runs share. */
-                const runObjects = /** @type {any[]} */ ([]);
+                const runObjects = /** @type {any[][]} */ ([]);
                 const shadow = createShadow({
                     ringBytes,
                     allocate,

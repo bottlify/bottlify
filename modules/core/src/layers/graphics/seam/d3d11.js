@@ -319,7 +319,8 @@ const STAGE_SHADERS = Object.freeze({
  */
 
 /**
- * @param {(id: string, slots: [string, number][], implemented: Record<string, any>,
+ * @param {(id: string, slots: readonly [string, number, string?][],
+ *     implemented: Record<string, any>,
  *     guests?: Record<string, (builder: { trap: number }) => number>,
  *     released?: (target: any, pointers: Iterable<number>) => void) => any} describe
  *     the Direct3D 10 seam's: each method made after the device rings are played
