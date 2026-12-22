@@ -82,3 +82,9 @@ before a flagged next page no longer calls its helper. It costs 1.6 % more wasm 
   on another machine (4-core Xeon at 2.10 GHz): `vm` x87 0.82 of the time, `lz` x87 0.80, `vm` x64
   0.90, `lz` x64 0.99, `entities` 0.96, `containers` 1.01. The helper was called 0 times on six
   programs of seven. The machine code before and after is still to be compared.
+- The frame exit and "page", by machine instructions an iteration (`run-count.mjs`, qemu 8.2.2,
+  node 24.24, 300 warm, in a space, str, crc, vm, switch, game, tree and sort at both widths),
+  against cork 5e3ed123d: "page" 1.008 (vm x64 1.034), both 0.964; the frame exit against "page"
+  0.956, from str x64 0.913 to tree 0.998. SQLite's time, seven rounds: x86 1.01 and x64 0.96 with
+  "page", 1.01 and 0.94 with both, ranges over 1.00: no loss, no proven gain. An earlier series of
+  five rounds had x86 at 1.06, slower in all five; it did not repeat.
