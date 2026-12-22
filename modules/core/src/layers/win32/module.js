@@ -4232,9 +4232,15 @@ export function createWin32Module(){
                         /** @param {number} bytes @param {{ alignment?: number }} [options] */
                         allocate: (bytes, options)=>allocator.allocate(bytes,
                             { ...options, owner: viewOwner }),
-                        /** @param {number} address @param {number} bytes */
-                        allocateAt: (address, bytes)=>allocator.allocateAt(address, bytes,
-                            { owner: viewOwner }),
+                        /**
+                         * @param {number} address @param {number} bytes
+                         * @param {{ reserving?: boolean }} [options]
+                         */
+                        allocateAt: (address, bytes, options)=>allocator.allocateAt(address, bytes,
+                            { ...options, owner: viewOwner }),
+                        mapFile: memory.mapFile,
+                        back: memory.back,
+                        own: memory.own,
                         /**
                          * Zeroes a view's span, but for a block of arena never
                          * handed out, which reads zero already.
@@ -4277,6 +4283,9 @@ export function createWin32Module(){
                             close: node=>volume.close(node),
                             /** @param {any} node @param {any} kind */
                             section: (node, kind)=>volume.section(node, kind),
+                            /** @param {any} node */
+                            placeOf: node=>volume.placeOf(node),
+                            whenHere: action=>volume.whenHere(action),
                         },
                         currentThread: ()=>kernel.currentThread(),
                         setLastErrorFor: setErrorOn,

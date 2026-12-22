@@ -1887,8 +1887,8 @@ export function createFileFunctions(host){
         {
             return fail(ERROR_ACCESS_DENIED);
         }
-        // The file an image section maps is the program's: it stays.
-        if (files.mappedAs?.(path) === 'image')
+        // A file a section or a view maps stays, as its disposition set by a handle does.
+        if (files.mappedAs?.(path))
         {
             return fail(ERROR_ACCESS_DENIED);
         }
@@ -4754,7 +4754,7 @@ export function createFileFunctions(host){
                 {
                     return files.remove(path) ? STATUS_SUCCESS : STATUS_DIRECTORY_NOT_EMPTY;
                 }
-                if (readOnlyFile(entry) || files.mappedAs?.(path) === 'image')
+                if (readOnlyFile(entry) || files.mappedAs?.(path))
                 {
                     return STATUS_CANNOT_DELETE;
                 }

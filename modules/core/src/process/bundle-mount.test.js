@@ -501,6 +501,62 @@ test('a block let go of by the run\'s cache is fetched again as a body when a re
     }
 });
 
+test('a bundle on this device brings a block back before it answers, whatever packed it',
+    async()=>{
+        const { file, container } = await containerOf('SDZS');
+        const { fetch } = recording(container);
+        const now = (/** @type {number} */ offset, /** @type {Uint8Array} */ into)=>{
+            into.set(container.subarray(offset, offset + into.length));
+            return true;
+        };
+        const run = await mounted(Object.assign(fetch, { now }), { local: true });
+        try
+        {
+            const place = run.bundle.source.placeOf('game.dat');
+            assert.equal(place.atOnce, true, 'no call has to park for it');
+            for (let block = 0; block < 4; block++)
+            {
+                const name = `${place.prefix}${place.firstBlock + block}`;
+                run.run.reader.drop(`${place.space}/${name}`);
+                assert.equal(run.bundle.bringNow(place.space, name), true);
+                assert.deepEqual(run.run.reader.with(`${place.space}/${name}`,
+                    (/** @type {Uint8Array} */ body)=>Buffer.from(body)),
+                Buffer.from(file.subarray(block * BLOCK, (block + 1) * BLOCK)), `block ${block}`);
+            }
+            assert.equal(run.bundle.bringNow(place.space, `${place.prefix}nothing`), false);
+            assert.equal(run.bundle.bringNow('elsewhere', `${place.prefix}0`), false);
+            assert.deepEqual(run.losses, []);
+        }
+        finally
+        {
+            run.close();
+        }
+    });
+
+test('a block the device does not answer is a loss, and a bundle to be waited for has none at once',
+    async()=>{
+        const { container } = await containerOf('SS');
+        const failing = await mounted(Object.assign(recording(container).fetch, {
+            now: ()=>{
+                throw new Error('gone');
+            } }), { local: true });
+        const waited = await mounted(recording(container).fetch);
+        try
+        {
+            const place = failing.bundle.source.placeOf('game.dat');
+            assert.equal(failing.bundle.bringNow(place.space,
+                `${place.prefix}${place.firstBlock}`), false);
+            assert.match(failing.losses[0].detail, /not read again.*gone/);
+            assert.equal(waited.bundle.bringNow, undefined);
+            assert.notEqual(waited.bundle.source.placeOf('game.dat').atOnce, true);
+        }
+        finally
+        {
+            failing.close();
+            waited.close();
+        }
+    });
+
 for (const stop of [false, true])
 {
     test(`background fill wakes on ${stop ? 'stop' : 'last read'} without polling`, async t=>{

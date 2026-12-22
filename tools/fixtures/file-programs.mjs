@@ -1,0 +1,251 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * Programs over files and their views, written as a list of steps and built for
+ * either width: calls whose answers later steps use, words read and written
+ * through a pointer, and a journal of what was seen, which the program leaves
+ * in a file for the test to read.
+ */
+
+import { mkdtemp, mkdir, open, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildExe } from './make-pe.mjs';
+import { fileFetcher, writeBundle } from '../../modules/core/src/bundle-node.js';
+
+/** What a variable holds: an answer, or a structure a call fills. */
+const VARIABLE = 256;
+
+/** Where a program leaves its journal. */
+export const JOURNAL = 'C:\\journal.bin';
+
+/**
+ * A step's operand: a number, the text of a string constant, a variable an
+ * earlier call answered into (`plus` bytes on), or the address of one (`v:`, its name).
+ *
+ * @typedef {number | { text: string } | { of: string, plus?: number }
+ *     | { to: string }} Operand
+ */
+
+/**
+ * @typedef {{ call: string, with: Operand[], into?: string, note?: boolean }
+ *     | { peek: string, at: number } | { poke: string, at: number, value: number }
+ *     | { note: string } | { sweep: string, at: number, stride: number, count: number }} Step
+ *     `sweep`: the sum of `count` words `stride` bytes apart, noted.
+ */
+
+/** @param {number} value @returns {number[]} */
+const u32 = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff];
+
+/**
+ * The program that takes `steps` in turn, writes its journal - the low word of every
+ * answer noted and every word peeked - and exits with 0.
+ *
+ * @param {32 | 64} bits @param {Step[]} steps @param {string} [journal]
+ */
+export function programOf(bits, steps, journal = JOURNAL){
+    const wide = bits === 64;
+    const pointer = bits / 8;
+    /** @type {Step[]} */
+    const all = [...steps,
+        { call: 'CreateFileA', with: [{ text: journal }, 0x40000000, 0, 0, 2, 0, 0], into: 'out' },
+        { call: 'WriteFile', with: [{ of: 'out' }, { to: 'journal' },
+            4 * steps.filter(step=>!('call' in step || 'poke' in step)).length,
+            { to: 'done' }, 0] },
+        { call: 'CloseHandle', with: [{ of: 'out' }] },
+        { call: 'ExitProcess', with: [0] }];
+    /** @type {Record<string, number[]>} */
+    const data = { done: [0, 0, 0, 0], journal: new Array(4 * steps.length + 4).fill(0) };
+    /** @type {Set<string>} */
+    const calls = new Set();
+    /** @type {Map<string, string>} */
+    const texts = new Map();
+    for (const step of all)
+    {
+        if (!('call' in step))
+        {
+            continue;
+        }
+        calls.add(step.call);
+        for (const name of step.into === undefined ? [] : [`v:${step.into}`])
+        {
+            data[name] ??= new Array(VARIABLE).fill(0);
+        }
+        for (const one of step.with)
+        {
+            if (typeof one === 'object' && 'text' in one && !texts.has(one.text))
+            {
+                texts.set(one.text, `t:${texts.size}`);
+                data[`t:${texts.size - 1}`] = [...one.text].map(c=>c.charCodeAt(0)).concat(0);
+            }
+            if (typeof one === 'object' && 'to' in one && one.to.startsWith('v:'))
+            {
+                data[one.to] ??= new Array(VARIABLE).fill(0);
+            }
+        }
+    }
+    return buildExe({
+        bits, data, codeSize: 64 + all.length * 200, imports: { 'KERNEL32.dll': [...calls] },
+        code: ({ iat, at })=>{
+            /** @type {number[]} */
+            const out = wide ? [0x48, 0x83, 0xec, 0x68] : [];
+            // An absolute address: the image lies below 2 GiB and does not move.
+            const abs = (/** @type {number} */ address)=>[...(wide ? [0x04, 0x25] : [0x05]),
+                ...u32(address)];
+            const rex = wide ? [0x48] : [];
+            /** The operand in eax or rax. @param {Operand} one */
+            const load = one=>{
+                if (typeof one === 'object' && 'of' in one)
+                {
+                    out.push(...rex, 0x8b, ...abs(at(`v:${one.of}`)));
+                    if (one.plus)
+                    {
+                        out.push(...rex, 0x05, ...u32(one.plus));
+                    }
+                    return;
+                }
+                const value = typeof one === 'number' ? one
+                    : at('text' in one ? /** @type {string} */ (texts.get(one.text)) : one.to);
+                out.push(...rex, 0xc7, 0xc0, ...u32(value));
+            };
+            let noted = 0;
+            const note = ()=>{
+                out.push(0x89, ...abs(at('journal') + 4 * noted++));
+            };
+            for (const step of all)
+            {
+                if ('call' in step)
+                {
+                    const order = step.with.map((one, index)=>({ one, index }));
+                    for (const { one, index } of wide ? order : order.reverse())
+                    {
+                        load(one);
+                        // Beside the call's frame on x64, in the four registers too.
+                        out.push(...wide ? [0x48, 0x89, 0x84, 0x24, ...u32(index * pointer)]
+                            : [0x50]);
+                    }
+                    if (wide)
+                    {
+                        out.push(0x48, 0x8b, 0x0c, 0x24, 0x48, 0x8b, 0x54, 0x24, 0x08,
+                            0x4c, 0x8b, 0x44, 0x24, 0x10, 0x4c, 0x8b, 0x4c, 0x24, 0x18);
+                    }
+                    out.push(0xff, ...(wide ? [0x14, 0x25] : [0x15]), ...u32(iat(step.call)));
+                    if (step.into !== undefined)
+                    {
+                        out.push(...rex, 0x89, ...abs(at(`v:${step.into}`)));
+                    }
+                    continue;
+                }
+                if ('sweep' in step)
+                {
+                    load({ of: step.sweep, plus: step.at });
+                    out.push(0xb9, ...u32(step.count), 0x31, 0xd2, //  mov ecx, count; xor edx, edx
+                        0x03, 0x10, ...rex, 0x05, ...u32(step.stride), // add edx, [eax]; add eax
+                        0xff, 0xc9, 0x75, wide ? 0xf4 : 0xf5, //       dec ecx; jnz
+                        0x89, 0xd0); //                                mov eax, edx
+                    note();
+                    continue;
+                }
+                load({ of: 'peek' in step ? step.peek : 'poke' in step ? step.poke : step.note });
+                if ('peek' in step)
+                {
+                    out.push(0x8b, 0x80, ...u32(step.at));
+                }
+                if ('poke' in step)
+                {
+                    out.push(0xc7, 0x80, ...u32(step.at), ...u32(step.value));
+                    continue;
+                }
+                note();
+            }
+            return out;
+        },
+    });
+}
+
+/** The words a journal holds. @param {Uint8Array | null} bytes */
+export const wordsOf = bytes=>(bytes === null ? null : Array.from(
+    { length: bytes.length >> 2 }, (_, k)=>new DataView(bytes.buffer, bytes.byteOffset)
+        .getUint32(k * 4, true)));
+
+/** A file's word at `offset` in `patterned`: every word its own. @param {number} offset */
+export const wordAt = offset=>Math.imul(offset >>> 2, 0x9e3779b1) >>> 0;
+
+/** What a sweep over `patterned` notes. @param {number} at @param {number} stride
+ * @param {number} count */
+export function sweptOf(at, stride, count){
+    let sum = 0;
+    for (let k = 0; k < count; k++)
+    {
+        sum = sum + wordAt(at + k * stride) >>> 0;
+    }
+    return sum;
+}
+
+/** `length` bytes that say where they lie. @param {number} length */
+export function patterned(length){
+    const words = new Uint32Array(Math.ceil(length / 4));
+    for (let k = 0; k < words.length; k++)
+    {
+        words[k] = Math.imul(k, 0x9e3779b1);
+    }
+    return new Uint8Array(words.buffer, 0, length);
+}
+
+/**
+ * A bundle of `files`, its fetcher counting the bytes read: `local` answers at
+ * once as a file on this device does. While `read.broken` every read of it fails.
+ *
+ * @param {Record<string, Uint8Array>} files
+ * @param {{ local?: boolean, blockSize?: number, store?: boolean }} [options]
+ */
+export async function countedBundle(files, { local = true, ...options } = {}){
+    const root = await mkdtemp(join(tmpdir(), 'btl-view-'));
+    const out = await mkdtemp(join(tmpdir(), 'btl-view-out-'));
+    for (const [name, bytes] of Object.entries(files))
+    {
+        await mkdir(join(root, name, '..'), { recursive: true });
+        await writeFile(join(root, name), bytes);
+    }
+    const path = join(out, 'bundle.btl');
+    await writeBundle({ root, output: path, store: true, ...options });
+    const handle = await open(path, 'r');
+    const inner = fileFetcher(handle);
+    const read = { bytes: 0, calls: 0, broken: false };
+    const alive = ()=>{
+        if (read.broken)
+        {
+            throw new Error('the bundle cannot be read');
+        }
+    };
+    /** @type {import('../../modules/core/src/bundle-fetch.js').BundleFetch} */
+    const fetch = async(offset, places)=>{
+        alive();
+        read.calls++;
+        read.bytes += places.reduce((/** @type {number} */ sum, one)=>
+            sum + (typeof one === 'number' ? 0 : one.length), 0);
+        await inner(offset, places);
+    };
+    if (local)
+    {
+        fetch.now = (offset, into)=>{
+            alive();
+            read.calls++;
+            read.bytes += into.length;
+            return /** @type {NonNullable<typeof inner.now>} */ (inner.now)(offset, into);
+        };
+    }
+    return {
+        read,
+        bundle: { fetch, prefix: '', prefetch: false, store: null, ...local ? { local } : {} },
+        cleanup: async()=>{
+            await handle.close();
+            await rm(root, { recursive: true, force: true });
+            await rm(out, { recursive: true, force: true });
+        },
+    };
+}
