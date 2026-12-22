@@ -133,8 +133,11 @@ async function countsOf(bits, name){
     }
     const all = counted();
     /** @param {string} key */
-    const grown = key=>(SUMS[/** @type {keyof typeof SUMS} */ (key)] ?? [key])
-        .reduce((sum, one)=>sum + all[one] - warm[one], 0);
+    const grown = key=>(SUMS[/** @type {keyof typeof SUMS} */ (key)] ?? [key]).reduce((sum, one)=>{
+        // A count the runtime no longer has would make the sum NaN, which passes every comparison.
+        assert.ok(one in all, `the runtime counts no ${one}`);
+        return sum + all[one] - warm[one];
+    }, 0);
     return Object.fromEntries(KEYS.map(key=>[key, grown(key)]));
 }
 
