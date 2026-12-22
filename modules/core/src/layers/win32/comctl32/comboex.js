@@ -33,6 +33,7 @@
  * the combo box to draw the selected item's image beside its edit.
  */
 
+import { measureAtLeast, readDrawItem } from '../user32/owner-draw.js';
 import { WM_CREATE, WM_SETFOCUS, WM_KILLFOCUS, WM_SETFONT, WM_KEYDOWN, WM_GETTEXT, after }
     from '../user32/controls.js';
 import { NMHDR, notifyWindow, sendNotify } from './notify.js';
@@ -782,11 +783,7 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
     const drawItem = (record, address)=>{
         const held = state(record);
         const draw = host.draw;
-        const index = guest.i32(address + 8);
-        const itemState = guest.u32(address + 16);
-        const hdc = guest.u32(address + 24);
-        const rect = { left: guest.i32(address + 28), top: guest.i32(address + 32),
-            right: guest.i32(address + 36), bottom: guest.i32(address + 40) };
+        const { item: index, state: itemState, hdc, rect } = readDrawItem(guest, address);
         const item = held.items[index];
         if (!draw || !item)
         {
@@ -823,7 +820,7 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
         const size = held.imageList !== 0 ? images?.size(held.imageList) : null;
         if (size)
         {
-            guest.set32(address + 16, Math.max(guest.i32(address + 16), size.cy + 2));
+            measureAtLeast(guest, address, size.cy + 2);
         }
         return 1;
     };

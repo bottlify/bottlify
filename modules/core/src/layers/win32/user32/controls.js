@@ -34,6 +34,7 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { createTabWalk } from './tabwalk.js';
 import { directoryItems } from './dlgdir.js';
 import { createButtonV6 } from './button-v6.js';
+import { sendDrawItem, sendMeasureItem } from './owner-draw.js';
 import { translated } from './unicode.js';
 import { readRect, writeRect } from './structs.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
@@ -126,15 +127,8 @@ const BS_GROUPBOX = 0x07;
 const BS_AUTORADIOBUTTON = 0x09;
 const BS_OWNERDRAW = 0x0b;
 
-/**
- * Owner drawing: WM_DRAWITEM and its DRAWITEMSTRUCT -- CtlType, CtlID, itemID,
- * itemAction, itemState, hwndItem, hDC, rcItem and itemData, forty-eight
- * bytes -- with the kinds of control, the reasons to draw and the states.
- */
-const WM_DRAWITEM = 0x002b;
-const WM_MEASUREITEM = 0x002c;
+/** Owner drawing (`owner-draw.js`): the kinds of control, the reasons to draw and the states. */
 const ODT_COMBOBOX = 3;
-const DRAWITEMSTRUCT_SIZE = 48;
 const ODT_BUTTON = 4;
 const ODT_STATIC = 5;
 const ODA_DRAWENTIRE = 0x1;
@@ -1152,29 +1146,13 @@ export function createControlProcedures(host){
     const disabled = record=>(record.style & 0x08000000) !== 0;
 
     /**
-     * Hands a control's drawing to its parent: WM_DRAWITEM, the structure
-     * in guest memory for as long as the message is being answered. A build
-     * with no heap has nowhere to put it, and the control is left undrawn.
+     * Hands a control's drawing to its parent, WM_DRAWITEM.
      *
      * @param {any} record @param {number} hdc @param {Rect} rect
-     * @param {{ type: number, action: number, state: number, item?: number, data?: number }} what
-     * @param {unknown} [thread]
-     * @returns {number | Promise<number>}
+     * @param {import('./owner-draw.js').DrawnItem} what @param {unknown} [thread]
      */
-    const drawItem = (record, hdc, rect, what, thread)=>{
-        const at = record.parent && host.allocate ? host.allocate(DRAWITEMSTRUCT_SIZE) : 0;
-        if (at === 0)
-        {
-            return 0;
-        }
-        const fields = [what.type, record.id, what.item ?? 0, what.action, what.state,
-            record.hwnd, hdc, rect.left, rect.top, rect.right, rect.bottom, what.data ?? 0];
-        guest.set32s(at, fields);
-        return after(host.send(record.parent, WM_DRAWITEM, record.id, at, thread), ()=>{
-            host.release?.(at);
-            return 0;
-        });
-    };
+    const drawItem = (record, hdc, rect, what, thread)=>sendDrawItem(host, record.parent, record,
+        hdc, rect, what, thread);
 
     /**
      * The colour a control painted on WM_CTLCOLORSTATIC writes its text in:
@@ -4053,29 +4031,13 @@ export function createControlProcedures(host){
     };
 
     /**
-     * Asks an owner-draw combo box's parent how tall an item is:
-     * WM_MEASUREITEM with a MEASUREITEMSTRUCT that starts at the height the
-     * combo box would give it, item -1 the field's. A build with no heap has
-     * nowhere to put the structure, and that height stands.
+     * Asks an owner-draw combo box's parent how tall an item is, item -1 the field's.
      *
-     * @param {any} combo @param {number} item @param {number} rows
+     * @param {any} combo @param {number} item @param {number} rows  The combo box's own answer.
      * @param {unknown} [thread]
-     * @returns {number | Promise<number>}
      */
-    const measureItem = (combo, item, rows, thread)=>{
-        const size = guest.pointerSize === 8 ? 32 : 24;
-        const at = combo.parent && host.allocate ? host.allocate(size) : 0;
-        if (at === 0)
-        {
-            return rows;
-        }
-        guest.fill(guest.set32s(at, [ODT_COMBOBOX, combo.id, item, 0, rows]), 0, size - 20);
-        return after(host.send(combo.parent, WM_MEASUREITEM, combo.id, at, thread), ()=>{
-            const height = guest.u32(wholeAddress(at + 16));
-            host.release?.(at);
-            return height;
-        });
-    };
+    const measureItem = (combo, item, rows, thread)=>sendMeasureItem(host, combo.parent, combo,
+        ODT_COMBOBOX, item, rows, thread);
 
     /**
      * An owner-draw combo box's heights, which its parent decides: its

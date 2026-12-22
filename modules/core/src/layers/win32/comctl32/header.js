@@ -19,6 +19,7 @@
  * A list view in report view owns one and lays its columns out by it.
  */
 
+import { sendDrawItem } from '../user32/owner-draw.js';
 import { WM_CREATE, WM_PAINT, WM_ERASEBKGND, COLOR_3DFACE, COLOR_BTNTEXT, after }
     from '../user32/controls.js';
 import { notifyWindow } from './notify.js';
@@ -90,9 +91,7 @@ const CDDS_ITEMPOSTPAINT = 0x10002;
 const CDRF_SKIPDEFAULT = 0x04;
 const CDRF_NOTIFYPOSTPAINT = 0x10;
 const CDRF_NOTIFYITEMDRAW = 0x20;
-/** An owner-drawn item: WM_DRAWITEM with a DRAWITEMSTRUCT of ODT_HEADER. */
-const WM_DRAWITEM = 0x002b;
-const DRAWITEM_SIZE = 48;
+/** An owner-drawn item (`owner-draw.js`). */
 const ODT_HEADER = 100;
 const ODA_DRAWENTIRE = 0x0001;
 
@@ -398,19 +397,8 @@ export function createHeaderProcedure(host, tk){
         const item = state(record).items[index];
         if (item.fmt & HDF_OWNERDRAW)
         {
-            const to = notifyWindow(record);
-            const block = to !== 0 ? host.allocate?.(DRAWITEM_SIZE) ?? 0 : 0;
-            if (block === 0)
-            {
-                return 0;
-            }
-            [ODT_HEADER, record.id, index, ODA_DRAWENTIRE, 0, record.hwnd, hdc,
-                box.left, box.top, box.right, box.bottom, item.lParam]
-                .forEach((value, i)=>guest.set32(block + i * 4, value));
-            return after(host.send(to, WM_DRAWITEM, record.id, block, thread), ()=>{
-                host.release?.(block);
-                return 0;
-            });
+            return sendDrawItem(host, notifyWindow(record), record, hdc, box, { type: ODT_HEADER,
+                item: index, action: ODA_DRAWENTIRE, data: item.lParam }, thread);
         }
         tk.buttonEdge(hdc, box, false);
         const text = item.text ?? '';
