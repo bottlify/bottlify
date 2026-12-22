@@ -646,6 +646,43 @@ test('a region that leaves a block inside its loop to the host on purpose is for
     assert.equal(d.exitsByTarget[0]?.address, CODE + 0xb, 'the exits still counted');
 });
 
+test('a region that leaves held now and then keeps its windows, one that does so often loses them',
+    async()=>{
+        const m = machine();
+        // The loop above: an instruction runs before its window faults, or no leave is counted.
+        m.write(CODE, [0xb9, 10, 0, 0, 0, 0x42, 0xf6, 0xc2, 0x01, 0x74, 0x05, 0x89, 0x03,
+            0x89, 0x73, 0x04, 0x49, 0x75, 0xf2, 0xf4]);
+        // mov ecx, 20000000; L: dec ecx; jnz L; hlt: more than a span of instructions.
+        const WAIT = CODE + 0x100;
+        m.write(WAIT, [0xb9, 0x00, 0x2d, 0x31, 0x01, 0x49, 0x75, 0xfd, 0xf4]);
+        m.runtime.noteHot(CODE);
+        m.runtime.noteHot(WAIT);
+        assert.equal(await m.runtime.translatePending(), 2);
+        /** @param {number} times */
+        const leave = times=>{
+            for (let i = 0; i < times; i++)
+            {
+                m.setReg(2, 0);
+                m.setReg(3, 0x800000);
+                assert.equal(m.runtime.run(m.runtime.entryOf(CODE), 1000).kind, 'untranslated');
+            }
+        };
+        const wait = ()=>assert.equal(m.runtime.run(m.runtime.entryOf(WAIT), 50_000_000).kind,
+            'halt');
+        for (let turn = 0; turn < 3; turn++)
+        {
+            leave(60);
+            wait();
+        }
+        assert.equal(m.runtime.diagnostics().windowsOwn, 0, '180 leaves over three spans');
+        // A leave is counted as the next run ends: the last wait's end counted one.
+        leave(63);
+        assert.equal(m.runtime.diagnostics().windowsOwn, 0);
+        leave(1);
+        assert.equal(m.runtime.diagnostics().windowsOwn, 1);
+        assert.equal(m.runtime.entryOf(CODE), -1);
+    });
+
 test('a store into a code page leaves stale and drops the page\'s regions', async()=>{
     // Precise: the store's own test, and the stale exit after it (outside precise the
     // store is a window, below).

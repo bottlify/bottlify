@@ -183,9 +183,9 @@ test('a region leaving held counts its page\'s regions without an object a regio
     // As a program's page is: many regions, one of them holding the address.
     const records = Array.from({ length: 64 }, (_, i)=>({ entry: 0x10001000 + 32 * i, entryTop: 0,
         facts: factsOf(0x10001000 + 32 * i, 0x10001000 + 32 * i + 32), ownWindows: false,
-        heldMisses: 0 }));
+        heldMisses: 0, heldSpan: 0 }));
     const { heldMissed } = createVariants(/** @type {any} */ ({ settings: {}, facts,
-        layout, view: ()=>null,
+        layout, view: ()=>null, corkRetired: 2 ** 40,
         memory: new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) }),
         byPage: new Map([[0x10001, new Set(records)]]), counts: { windowsOwn: 0 },
         regions: new Set(),

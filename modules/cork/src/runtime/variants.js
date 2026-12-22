@@ -34,6 +34,12 @@ export { usesX87 };
  * under it, or one fault, leaves it.
  */
 const HELD_OWN = 64;
+/**
+ * The translated instructions those leaves must fall within, counted by spans of this many:
+ * rarer, all of them cost under 1 % of the run, and a region without its windows runs up to
+ * half as many instructions again for good.
+ */
+const HELD_SPAN = 2 ** 25;
 
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
@@ -403,11 +409,17 @@ export function createVariants(state, onStackChecks){
     let heldAddress = 0;
     /** @type {RegionRecord[]} */
     let leaving = [];
+    let heldSpan = 0;
     /** @param {RegionRecord} record */
     const countHeld = record=>{
+        if (record.ownWindows || !rt.facts.holds(record.facts, heldAddress))
+        {
+            return;
+        }
+        record.heldMisses = record.heldSpan === heldSpan ? (record.heldMisses ?? 0) + 1 : 1;
+        record.heldSpan = heldSpan;
         // The key last: it is a number past 31 bits, an object of the heap each time.
-        if (!record.ownWindows && rt.facts.holds(record.facts, heldAddress)
-            && (record.heldMisses = (record.heldMisses ?? 0) + 1) >= HELD_OWN
+        if (record.heldMisses >= HELD_OWN
             && !ownKeys.has(keyOf(record.entry, record.entryTop)))
         {
             leaving.push(record);
@@ -419,6 +431,7 @@ export function createVariants(state, onStackChecks){
      * @param {number} eip */
     const heldMissed = eip=>{
         heldAddress = eip;
+        heldSpan = Math.floor(rt.corkRetired / HELD_SPAN);
         byPage.get(eip >>> 12)?.forEach(countHeld);
         if (leaving.length === 0)
         {
