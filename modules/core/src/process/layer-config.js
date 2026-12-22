@@ -1032,9 +1032,9 @@ export async function layerConfig(deps){
                     (/** @type {string} */ library, /** @type {any} */ from)=>deps
                         .loadLibraryAtRuntime()(library, 0, kernel().currentThread(),
                             from.base ?? 0)),
-                /** @param {string} name */
-                loadError: name=>loadErrors().get(withLibraryExtension(name).toLowerCase()
-                    .replace(/\.dll$/, '')) ?? null,
+                /** @param {string} name @param {any} thread */
+                loadError: (name, thread)=>loadErrors()(thread)
+                    .get(withLibraryExtension(name).toLowerCase().replace(/\.dll$/, '')) ?? null,
                 /** @param {number} handle */
                 dataFile: handle=>dataFiles.get(handle >>> 0) ?? null,
                 /**

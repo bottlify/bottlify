@@ -59,7 +59,9 @@ The order matters in three places.
   them with `DLL_THREAD_ATTACH` before its start routine, and with `DLL_THREAD_DETACH` when it
   ends, under the same loader lock (`kernel32/thread-calls.js`), which `LoadLibrary` and
   `FreeLibrary` hold across a library's load and unload (`library-loader.js`): a thread is never
-  told of a library half attached or on its way out. The process's end and the last
+  told of a library half attached or on its way out. Two threads loading one library at once get
+  one copy of it: a load or a free that has to wait looks the library up and counts it again with
+  the lock held (`inOrder`). The process's end and the last
   `FreeLibrary` tell each image's TLS callbacks `DLL_PROCESS_DETACH` before its `DllMain`
   (`kernel32/dllentry.js`). A static import of a library found nowhere and carried by no Windows
   puts the loader's refusal in that stub's place: ExitProcess with STATUS_DLL_NOT_FOUND, nothing

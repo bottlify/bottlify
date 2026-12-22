@@ -28,7 +28,7 @@ import { D3DX10_VERSIONS, D3DX11_VERSIONS, D3DX9_VERSIONS, LIBRARY_CODE } from '
 import { WAIT_WITH_INPUT, createSyncFunctions } from './kernel32/sync.js';
 import { createCodeArena } from './kernel32/code-arena.js';
 import { createGuestHeap } from './kernel32/guest-heap.js';
-import { createCriticalSections } from './kernel32/critical.js';
+import { createCriticalSections, criticalLayout } from './kernel32/critical.js';
 import { createLocaleFunctions, decodeAnsi, encodeAnsi } from './kernel32/locale.js';
 import { createGuest } from './common/guest.js';
 import { guestEntry } from './msvcrt/guest-code.js';
@@ -4498,8 +4498,9 @@ export function createWin32Module(){
                          */
                         load: (name, flags, search)=>(search ? modules.load?.(name, flags, search)
                             : modules.load?.(name, flags)) ?? 0,
-                        /** @param {string} name */
-                        loadError: name=>modules.loadError?.(name) ?? null,
+                        /** @param {string} name @param {any} thread */
+                        loadError: (name, thread)=>modules.loadError?.(name, thread) ?? null,
+                        setLastErrorOn: setErrorOn,
                         /** @param {number} handle */
                         dataFile: handle=>modules.dataFile?.(handle) ?? null,
                         // Asked when called: the table is assembled by then.
@@ -7300,6 +7301,18 @@ export function createWin32Module(){
                  * @returns {Promise<number>}
                  */
                 callEntryPoint: image=>callEntryPoint(image),
+
+                /**
+                 * Whether another thread is inside the loader lock.
+                 *
+                 * @param {any} thread
+                 */
+                loaderLockTaken: thread=>{
+                    const lock = loaderLock();
+                    const owner = lock === null ? 0 : guest.u32(lock.address
+                        + criticalLayout(pointerSize).OWNING_THREAD);
+                    return owner !== 0 && owner !== thread?.id >>> 0;
+                },
 
                 /**
                  * Runs `work` with the loader lock held by `thread`, as Windows' loader
