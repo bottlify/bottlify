@@ -67,6 +67,11 @@ time, on Crysis, CoD4 and Doom 3 beside Lua and SQLite.
 4. The scan's coverage at 64 bits, and on games against what ran.
 5. Of the 33 wasm bytes a guest byte: how much is the frame table, how much registers stored
    and loaded at regions' edges, how much exits. Only the last two are the skeleton's to win.
+6. Two runtimes of one process each hold their own form of a function (Crysis 1.76 and 2.14,
+   counted apart). What one skeleton shared by them saves: at least one shape for both, so that
+   one's function can be taken by the other.
+7. When the scan runs again: for a second image, a library loaded late, and a program that
+   unpacks itself, whose code is bytes written after the first scan.
 
 ## Figures
 
