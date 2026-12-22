@@ -52,9 +52,13 @@ test('a listed site that makes nothing now fails until it is taken off the list'
 
 test('boxed numbers are held by thread', ()=>{
     const listed = { engine: { sites: {}, numbers: 40 } };
-    assert.deepEqual(judge({ engine: thread({}, 50) }, listed), []);
+    assert.deepEqual(judge({ engine: thread({}, 140) }, listed), [], 'within the floor');
     assert.deepEqual(judge({ engine: thread({}, 200) }, listed),
         ['engine: 200 bytes of boxed numbers a step, 40 listed']);
+    // A graphics worker's 939 a frame had become 2020, under a site's four times.
+    const frame = { graphics: { sites: {}, numbers: 939 } };
+    assert.deepEqual(judge({ graphics: thread({}, 1200) }, frame), []);
+    assert.equal(judge({ graphics: thread({}, 2020) }, frame).length, 1);
 });
 
 test('a thread that was listed and not measured, or opened unlisted, fails', ()=>{

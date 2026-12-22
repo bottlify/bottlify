@@ -16,7 +16,8 @@
  *   bytes where the growth is more than 2 % of its thread's listed bytes; and one listed
  *   that makes none now, until `--write` takes it off;
  * - boxed numbers by thread, run as V8 compiles for production, since a number is boxed or
- *   not by what was inlined. JavaScriptCore boxes none.
+ *   not by what was inlined; they fail past a quarter over the listed and 100 bytes, in each
+ *   of four runs. JavaScriptCore boxes none.
  *
  * The engine's thread also makes garbage on purpose: a run that does not find it under its
  * maker's name says it could not measure.
@@ -53,6 +54,17 @@ const WEIGHS = 0.02;
 const WRITTEN_BY = 5;
 /** The share of them that have a site for `--anew` to list it. */
 const MOST = 0.8;
+/**
+ * How far past its listed boxed numbers a thread may read: a quarter, and these bytes more, for
+ * a program whose step is one host call. A doubling passed under a site's four times.
+ */
+const NUMBERS_GROWN = 1.25;
+const NUMBERS_FLOOR = 100;
+/**
+ * Runs that have to agree on grown numbers. Two are not enough: a program of threads read up to
+ * 1.8 times its median in one run of five, one of sound 1.4, and what grew is in every run.
+ */
+const NUMBERS_AGREED = 4;
 /** Samples in every window for a site to be a step's: fewer is chance. */
 const STEADY = 4;
 /**
@@ -60,6 +72,8 @@ const STEADY = 4;
  * a small object in one run and does without it in the next, by how it optimised.
  */
 const GONE = 100;
+/** What an accusation of boxed numbers calls them. */
+const NUMBERS = 'bytes of boxed numbers';
 /** Bytes of one of the objects a run makes on purpose: three words of its own and four fields. */
 const KNOWN_BYTES = 56;
 /** Bytes between two samples, at which a boxed number is told from an object. */
@@ -167,9 +181,9 @@ export function judge(measured, listed){
                     + ' none: take it off (--write)');
             }
         }
-        if (numbers > GROWN * list.numbers)
+        if (numbers > NUMBERS_GROWN * list.numbers + NUMBERS_FLOOR)
         {
-            found.push(`${thread}: ${shown(numbers)} bytes of boxed numbers a step, `
+            found.push(`${thread}: ${shown(numbers)} ${NUMBERS} a step, `
                 + `${list.numbers} listed`);
         }
     }
@@ -326,8 +340,15 @@ export async function check(scenario, listed){
     {
         return { measured, found: [] };
     }
-    const both = agreed(measured, await measure(scenario));
-    return { measured: both, found: judge(both, listed) };
+    let both = agreed(measured, await measure(scenario));
+    let found = judge(both, listed);
+    for (let runs = 2; runs < NUMBERS_AGREED && found.length > 0
+        && found.every(line=>line.includes(NUMBERS)); runs++)
+    {
+        both = agreed(both, await measure(scenario));
+        found = judge(both, listed);
+    }
+    return { measured: both, found };
 }
 
 /** What `--write` goes by. @param {string} scenario */
