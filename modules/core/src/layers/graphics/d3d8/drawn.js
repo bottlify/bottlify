@@ -4,7 +4,8 @@
  * See LICENSE for details
  */
 
-import { D3DFMT_INDEX } from './constants.js';
+import { D3DFILL, D3DFMT_INDEX, D3DPT, D3DRS, D3DSHADE } from './constants.js';
+import { D3DPOOL } from '../d3d9/constants.js';
 import { wroteSince } from '../opengl/kept-ranges.js';
 
 /** D3DUSAGE_DYNAMIC: a buffer the program may write while the GPU reads it. */
@@ -74,6 +75,57 @@ const reportClamped = (drawsFrom, buffer, from, to)=>{
     if (end > start)
     {
         drawsFrom(buffer, start, end);
+    }
+};
+
+/**
+ * Tells `reads` what the processor reads of managed buffers, whose bytes are guest memory's
+ * alone (A302), to make a draw: the indices of one rewritten, and the vertices of points.
+ *
+ * @param {((address: number, length: number) => void) | undefined} reads
+ * @param {Map<number, number>} states  the device's render states @param {number} type  D3DPT
+ * @param {{ buffer: any, offset?: number, stride: number }} stream  the first
+ * @param {number} first  the first vertex named @param {number} count  how many may be
+ * @param {any} indices @param {number} startIndex @param {number} indexCount
+ */
+export function reportProcessorReads(reads, states, type, stream, first, count, indices,
+    startIndex, indexCount)
+{
+    if (!reads)
+    {
+        return;
+    }
+    const triangles = type === D3DPT.TRIANGLELIST || type === D3DPT.TRIANGLESTRIP
+        || type === D3DPT.TRIANGLEFAN;
+    const fill = triangles ? states.get(D3DRS.FILLMODE) ?? D3DFILL.SOLID : D3DFILL.SOLID;
+    const points = type === D3DPT.POINTLIST || fill === D3DFILL.POINT;
+    if (!points && fill !== D3DFILL.WIREFRAME && type !== D3DPT.TRIANGLEFAN
+        && !(type === D3DPT.TRIANGLESTRIP && states.get(D3DRS.SHADEMODE) === D3DSHADE.FLAT))
+    {
+        return;
+    }
+    if (indices.pool === D3DPOOL.MANAGED)
+    {
+        const size = indices.format === D3DFMT_INDEX.INDEX32 ? 4 : 2;
+        reportRange(reads, indices, startIndex * size, (startIndex + indexCount) * size);
+    }
+    if (points && stream.buffer?.pool === D3DPOOL.MANAGED)
+    {
+        const from = (stream.offset ?? 0) + first * stream.stride;
+        reportRange(reads, stream.buffer, from, from + count * stream.stride);
+    }
+}
+
+/**
+ * @param {(address: number, length: number) => void} reads @param {any} buffer
+ * @param {number} from @param {number} to
+ */
+const reportRange = (reads, buffer, from, to)=>{
+    const start = Math.max(0, from);
+    const end = Math.min(buffer.length, to);
+    if (end > start && typeof buffer.base === 'number')
+    {
+        reads(buffer.base + start, end - start);
     }
 };
 

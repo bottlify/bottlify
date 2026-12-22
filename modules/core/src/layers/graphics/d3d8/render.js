@@ -305,6 +305,20 @@ class GuestIndices {
 
 /** @typedef {GuestIndices | ArrayLike<number>} IndexOrder */
 
+/**
+ * The indices of a span of guest memory, read where they lie.
+ *
+ * @param {GuestSpan} span @param {number} size  an index's bytes
+ * @param {boolean} whole  whether they are all read before anything else of guest memory is,
+ *     which ends the window a view of them is
+ * @returns {IndexOrder}
+ */
+function guestOrder(span, size, whole){
+    const direct = whole ? span.guest.contiguous(span.address, span.length) : null;
+    return direct && direct.byteOffset % size === 0 ? indicesFrom(direct, size)
+        : new GuestIndices(span, size);
+}
+
 /** @param {IndexOrder} order @param {number} index */
 function indexAt(order, index){
     if (order instanceof GuestIndices)
@@ -6288,11 +6302,11 @@ export function createRenderer(options){
      */
     const madeBuffer = buffer=>{
         const index = buffer.format !== undefined;
-        // A managed vertex buffer's bytes are guest memory's alone, where Direct3D keeps
-        // the system copy: nothing here reads them again but a gather of points. Indices
-        // are read by draws after the unlock (a strip's restart value, a fan's list), and
-        // a buffer with no watch says of a large unlock only by comparing what changed.
-        const system = !index && buffer.pool === D3DPOOL.MANAGED && options.watchWrites
+        // A managed buffer's bytes are guest memory's alone, where Direct3D keeps the system
+        // copy: what a draw's processor reads of them it is sent (`drawn.js`
+        // reportProcessorReads), and a strip's restart values are noted as they go up. A
+        // buffer with no watch says of a large unlock only by comparing what changed.
+        const system = buffer.pool === D3DPOOL.MANAGED && options.watchWrites
             && typeof buffer.base === 'number';
         const made = {
             system,
@@ -6304,6 +6318,8 @@ export function createRenderer(options){
                 ...(system ? { source: ()=>rooms.managed.bytes(buffer.length) } : {}),
             }),
             held: null,
+            /** Where a managed index buffer names WebGPU's restart value, in order. @type {number[]} */
+            restarts: [],
             // A managed or system-memory buffer: what Direct3D first copies
             // where the GPU reads it is the whole of its system copy.
             fresh: buffer.pool === D3DPOOL.MANAGED || buffer.pool === D3DPOOL.SYSTEMMEM,
@@ -6330,7 +6346,7 @@ export function createRenderer(options){
     };
 
     /**
-     * `[from, to)` of a managed vertex buffer out of guest memory, laid at its place in the
+     * `[from, to)` of a managed buffer out of guest memory, laid at its place in the
      * room all such buffers are sent from, in the whole words the queue takes.
      *
      * @param {any} buffer @param {number} from @param {number} to
@@ -6343,13 +6359,91 @@ export function createRenderer(options){
         return room;
     };
     /**
-     * Sends `[from, to)` of a managed vertex buffer now. The backend's lock is of what is
+     * The restart values among the indices of `[from, to)`, whole ones, as they go up: a strip
+     * was looked through for one at every draw.
+     *
+     * @param {any} buffer @param {Uint8Array} bytes  the buffer's from its start
+     * @param {number} from @param {number} to
+     */
+    const noteRestarts = (buffer, bytes, from, to)=>{
+        const restarts = /** @type {number[]} */ (bufferFor(buffer).restarts);
+        const size = buffer.format === D3DFMT_INDEX.INDEX32 ? 4 : 2;
+        let left = 0;
+        for (let k = 0; k < restarts.length; k++)
+        {
+            const at = restarts[k] * size;
+            if (at < from || at >= to)
+            {
+                restarts[left++] = restarts[k];
+            }
+        }
+        const others = left;
+        for (let at = from; at + size <= to; at += size)
+        {
+            if (bytes[at] === 0xff && bytes[at + 1] === 0xff
+                && (size === 2 || (bytes[at + 2] === 0xff && bytes[at + 3] === 0xff)))
+            {
+                restarts[left++] = at / size;
+            }
+        }
+        if (restarts.length !== left)
+        {
+            restarts.length = left;
+        }
+        if (others > 0 && left > others)
+        {
+            restarts.sort((a, b)=>a - b);
+        }
+    };
+    /**
+     * Whether an index of `[first, last)` of a managed buffer is a restart value.
+     *
+     * @param {{ restarts: number[] }} entry @param {number} first @param {number} last
+     */
+    const restartsIn = (entry, first, last)=>{
+        const { restarts } = entry;
+        let low = 0;
+        let high = restarts.length;
+        while (low < high)
+        {
+            const middle = (low + high) >>> 1;
+            if (restarts[middle] < first)
+            {
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle;
+            }
+        }
+        return low < restarts.length && restarts[low] < last;
+    };
+    /**
+     * The indices of `[from, from + length)` of a buffer as its draws read them: of a managed
+     * one out of guest memory, where the draw being played was sent them.
+     *
+     * @param {any} buffer @param {number} from @param {number} length @param {number} size
+     * @param {boolean} [whole]  as `guestOrder`'s
+     */
+    const orderOf = (buffer, from, length, size, whole = false)=>{
+        const entry = bufferFor(buffer);
+        return entry.system
+            ? guestOrder(new GuestSpan(guest, buffer.base + from,
+                Math.max(0, Math.min(length, buffer.length - from))), size, whole)
+            : indicesFrom(entry.gpu.bytes(from, length), size);
+    };
+    /**
+     * Sends `[from, to)` of a managed buffer now. The backend's lock is of what is
      * sent and no longer: a draw not yet submitted that reads any of it keeps what it read.
      *
      * @param {any} buffer @param {any} gpu @param {number} from @param {number} to
      */
     const sendSystem = (buffer, gpu, from, to)=>{
-        systemBytes(buffer, from, to);
+        const room = systemBytes(buffer, from, to);
+        if (buffer.format !== undefined)
+        {
+            noteRestarts(buffer, room, from & ~3, Math.min(alignUp(to), buffer.length));
+        }
         gpu.unlock(gpu.lock(from, to - from, liveDump?.bufferLocks === 'rename'
             ? LockFlags.RENAME : LockFlags.NOOVERWRITE));
     };
@@ -10649,15 +10743,16 @@ export function createRenderer(options){
      *
      * @param {any} source  the guest's buffer
      * @param {number} base  where its vertex zero lies
-     * @param {ArrayLike<number>} order @param {number} stride
+     * @param {IndexOrder} order @param {number} stride
      */
     const gatheredPoints = (source, base, order, stride)=>{
         let lowest = Infinity;
         let highest = -1;
         for (let index = 0; index < order.length; index++)
         {
-            lowest = Math.min(lowest, order[index]);
-            highest = Math.max(highest, order[index]);
+            const at = indexAt(order, index);
+            lowest = Math.min(lowest, at);
+            highest = Math.max(highest, at);
         }
         const entry = bufferFor(source);
         const from = base + lowest * stride;
@@ -10766,8 +10861,11 @@ export function createRenderer(options){
         {
             return false;
         }
-        return !indicesFrom(bufferFor(model.indices).gpu.bytes(from, length), format.bytes)
-            .includes(format.bytes === 2 ? 0xffff : 0xffffffff);
+        const entry = bufferFor(model.indices);
+        return entry.system
+            ? !restartsIn(entry, from / format.bytes, (from + length) / format.bytes)
+            : !indicesFrom(entry.gpu.bytes(from, length), format.bytes)
+                .includes(format.bytes === 2 ? 0xffff : 0xffffffff);
     };
 
     /**
@@ -11920,8 +12018,8 @@ export function createRenderer(options){
                 record(model, prepared, list === undefined
                     ? geometryOf(zeros, indexBinding(indexBuffer.gpu, byteOffset, format.gpu),
                         count)
-                    : expandedGeometry(zeros, type, indicesFrom(indexBuffer.bytes(byteOffset,
-                        count * format.bytes), format.bytes), 0, fill), true, 0);
+                    : expandedGeometry(zeros, type, orderOf(model.indices, byteOffset,
+                        count * format.bytes, format.bytes, true), 0, fill), true, 0);
                 return;
             }
             if (prepared.state.points)
@@ -11931,8 +12029,8 @@ export function createRenderer(options){
                     skip('stream');
                     return;
                 }
-                const order = indicesFrom(bufferFor(model.indices).gpu.bytes(byteOffset,
-                    count * format.bytes), format.bytes);
+                const order = orderOf(model.indices, byteOffset, count * format.bytes,
+                    format.bytes);
                 // The base vertex carries the offset's whole vertices already.
                 const base = streamZeroStart(model) + model.baseVertexIndex * stream.stride;
                 record(model, prepared, geometryOf(
@@ -11962,14 +12060,14 @@ export function createRenderer(options){
             {
                 verify.draw(counters.frames, frameStats.draws);
                 const indexEnd = Math.min(byteOffset + count * format.bytes, model.indices.length);
-                const order = indicesFrom(indexBuffer.bytes(byteOffset, indexEnd - byteOffset),
+                const order = orderOf(model.indices, byteOffset, indexEnd - byteOffset,
                     format.bytes);
                 let low = Infinity;
                 let high = -1;
                 for (let k = 0; k < order.length; k++)
                 {
-                    low = Math.min(low, order[k]);
-                    high = Math.max(high, order[k]);
+                    low = Math.min(low, indexAt(order, k));
+                    high = Math.max(high, indexAt(order, k));
                 }
                 const more = { minIndex, numVertices, baseVertex: model.baseVertexIndex,
                     low, high, type, list: list !== undefined };
@@ -12010,10 +12108,9 @@ export function createRenderer(options){
             }
             // Out of the bytes the list path binds, so that a program's writes
             // after its unlock reach neither.
-            const order = indicesFrom(indexBuffer.bytes(byteOffset, count * format.bytes),
-                format.bytes);
-            record(model, prepared, expandedGeometry(vertices, type, order,
-                model.baseVertexIndex, fill), true, streamZeroBias(model), span);
+            record(model, prepared, expandedGeometry(vertices, type, orderOf(model.indices,
+                byteOffset, count * format.bytes, format.bytes, true), model.baseVertexIndex,
+            fill), true, streamZeroBias(model), span);
             verifySpan = null;
             if (dumping() && prepared.program)
             {
@@ -12021,7 +12118,8 @@ export function createRenderer(options){
             }
             else if (dumping())
             {
-                dumpIndexed(model, prepared, order);
+                dumpIndexed(model, prepared, orderOf(model.indices, byteOffset,
+                    count * format.bytes, format.bytes));
             }
         },
 
@@ -12090,15 +12188,8 @@ export function createRenderer(options){
             const bytes = indexData.subarray(0, count * format.bytes);
             // Only list expansion consumes the whole order before the next
             // guest access. Points and diagnostic dumps interleave vertex reads.
-            const order = (expand = false)=>{
-                if (!(bytes instanceof GuestSpan))
-                {
-                    return indicesFrom(bytes, format.bytes);
-                }
-                const direct = expand && bytes.guest.contiguous(bytes.address, bytes.length);
-                return direct && direct.byteOffset % format.bytes === 0
-                    ? indicesFrom(direct, format.bytes) : new GuestIndices(bytes, format.bytes);
-            };
+            const order = (expand = false)=>(bytes instanceof GuestSpan
+                ? guestOrder(bytes, format.bytes, expand) : indicesFrom(bytes, format.bytes));
             if (prepared.state.points)
             {
                 record(model, prepared, geometryOf(

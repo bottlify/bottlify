@@ -85,7 +85,7 @@ import { runCommands } from './commands.js';
 import { validateStages } from '../d3d8/validity.js';
 import { processStreams } from '../d3d8/process.js';
 import { createBufferLocks } from '../d3d8/buffer-locks.js';
-import { createIndexRanges, reportDynamicReads } from '../d3d8/drawn.js';
+import { createIndexRanges, reportDynamicReads, reportProcessorReads } from '../d3d8/drawn.js';
 import { storageCalls } from '../d3d8/storages.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { fullTarget, viewportState } from '../webgpu/internal/viewport.js';
@@ -626,6 +626,8 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     waits.
  * @property {boolean} [renderedElsewhere]  the device records for one that draws in
  *     another thread, which makes the GPU's copies there
+ * @property {(address: number, length: number) => void} [drawReads]  what the processor of a
+ *     device that draws elsewhere reads to make a draw (`drawn.js` reportProcessorReads)
  * @property {(buffer: any, from: number, to: number) => void} [drawsFrom]
  *     Told the bytes of each dynamic buffer a draw reads (`drawn.js`), by a
  *     device that records for one drawing elsewhere, which has to be sent
@@ -662,7 +664,7 @@ export function createDirect3D9(options = {}){
         free: giveBack, divergence, dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, leftStorage, rectangleBump, drawsNothing,
+        drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing,
         watchWrites, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
         ...caps
     } = options;
@@ -675,7 +677,7 @@ export function createDirect3D9(options = {}){
         liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, leftStorage, rectangleBump, drawsNothing,
+        drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing,
         watchWrites, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
     };
     if (backend && !guest)
@@ -3974,6 +3976,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 reportDynamicReads(services.drawsFrom, drawnStreams(), base + minIndex, numVertices,
                     indices, startIndex, vertexCountOf(type, primitiveCount),
                     indexedRead);
+                reportProcessorReads(services.drawReads, renderStates, type, model.stream,
+                    base + minIndex, numVertices, indices, startIndex,
+                    vertexCountOf(type, primitiveCount));
             }
             renderer?.drawIndexedPrimitive(model, type, startIndex, primitiveCount, minIndex,
                 numVertices);
