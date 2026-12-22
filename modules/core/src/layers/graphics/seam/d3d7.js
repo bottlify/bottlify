@@ -463,8 +463,8 @@ export function createDirect3D7Seam(
      *     taken: (name: string, args: number[]) => void } | null} [legacy]
      */
     const shade = (device, legacy = null)=>{
-        /** The objects each run names, a list the device's runs share. */
-        const runObjects = /** @type {any[]} */ ([]);
+        /** The lists the objects each run names go into, the device's own (`commandObjects`). */
+        const runObjects = /** @type {any[][]} */ ([]);
         const shadow = createShadow({
             ringBytes,
             allocate: /** @type {(bytes: number) => number} */ (allocate),

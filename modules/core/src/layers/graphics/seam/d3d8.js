@@ -3072,7 +3072,7 @@ export function createDirect3D8Seam(
                 // zero, out of the host's sight.
                 /** @type {ReturnType<typeof createShadow>} */
                 /** The objects each run names, a list the device's runs share. */
-                const runObjects = /** @type {any[]} */ ([]);
+                const runObjects = /** @type {any[][]} */ ([]);
                 const shadow = createShadow({
                     ringBytes,
                     allocate,

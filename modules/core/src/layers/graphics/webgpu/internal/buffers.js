@@ -538,7 +538,7 @@ export function createDynamicBuffer(options){
             const whole = length - length % alignment;
             if (whole && bytes instanceof GuestSpan)
             {
-                visitRecordRanges(bytes.guest.foldBytes, bytes.address + from,
+                visitRecordRanges(bytes.guest.foldRuns, bytes.address + from,
                     whole / alignment, alignment, (part, at, run, first)=>{
                         options.queue.writeBuffer(gpu, first * alignment, part, at, run);
                         writes++;

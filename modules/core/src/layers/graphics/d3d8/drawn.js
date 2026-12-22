@@ -93,17 +93,17 @@ const SCAN_RATIO = 4;
  * whole indices made for it.
  *
  * @param {{ size: number, low: number, high: number, pending: number, seen: number }} scan
- * @param {number} offset @param {Uint8Array} part
+ * @param {number} offset @param {Uint8Array} part @param {number} [from] @param {number} [length]
  */
-function scanIndices(scan, offset, part){
+function scanIndices(scan, offset, part, from = 0, length = part.length){
     const mask = scan.size - 1;
     let low = scan.low;
     let high = scan.high;
     let value = scan.pending;
-    for (let k = 0; k < part.length; k++)
+    for (let k = 0; k < length; k++)
     {
         const byte = (offset + k) & mask;
-        value |= part[k] << (8 * byte);
+        value |= part[from + k] << (8 * byte);
         if (byte === mask)
         {
             low = Math.min(low, value >>> 0);
@@ -114,7 +114,7 @@ function scanIndices(scan, offset, part){
     scan.pending = value;
     scan.low = low;
     scan.high = high;
-    scan.seen += part.length;
+    scan.seen += length;
     return scan;
 }
 
@@ -163,7 +163,7 @@ function namedRange(streams, count, indices, startIndex, indexCount, indexed){
     SCAN.high = 0;
     SCAN.pending = 0;
     SCAN.seen = 0;
-    const { low, high, seen } = indexed.guest.foldBytes(at, bytes, scanIndices, SCAN);
+    const { low, high, seen } = indexed.guest.foldRuns(at, bytes, scanIndices, SCAN);
     if (seen !== bytes)
     {
         return false;

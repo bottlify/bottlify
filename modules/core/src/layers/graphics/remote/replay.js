@@ -27,6 +27,7 @@ import { GuestSpan } from '../internal/guest-span.js';
 import { OP, SECTION, SERVICE_REF, WAIT, createReader, createSite, eachLend } from './wire.js';
 import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
 import { createDrawCheck } from './draw-check.js';
+import { sizedList } from '../internal/sized-list.js';
 import { createInPlace } from './in-place.js';
 import { createLocker } from './fence.js';
 import { createPort } from '../../../system/port.js';
@@ -269,6 +270,9 @@ function refsTo(target, count){
 
 /** No arguments to look through. */
 const NOTHING = /** @type {readonly unknown[]} */ (Object.freeze([]));
+
+/** What a promise whose answer nobody reads is ended with. */
+const NOTHING_DONE = ()=>{};
 
 /** The objects found to be a device's: one never stops being one. @type {WeakSet<object>} */
 const DEVICE_OBJECTS = new WeakSet();
@@ -874,12 +878,12 @@ export function createRecording(options){
 
     /**
      * An argument as the recorded device takes it: its own objects rather than
-     * their proxies, one level into an array - a new one, or `into` where the
+     * their proxies, one level into an array - a new one, or one of `lists` where the
      * device reads the list for the call alone (a run's, `RUN_LIST`).
      *
-     * @param {any} value @param {any[] | null} [into] @returns {any}
+     * @param {any} value @param {any[][] | null} [lists] @returns {any}
      */
-    const unwrap = (value, into = null)=>{
+    const unwrap = (value, lists = null)=>{
         const object = raws.get(value);
         if (object)
         {
@@ -898,8 +902,7 @@ export function createRecording(options){
         {
             return value;
         }
-        const out = into ?? new Array(value.length);
-        out.length = value.length;
+        const out = lists ? sizedList(lists, value.length) : new Array(value.length);
         for (let index = 0; index < value.length; index++)
         {
             const one = value[index];
@@ -908,11 +911,11 @@ export function createRecording(options){
         return out;
     };
     /**
-     * A run's list of objects as its device takes it, one a depth of calls: the
+     * A run's list of objects as its device takes it, the lists of each depth of calls: the
      * device reads it for the run alone (`runCommands`), and a list made a run
      * was a frame's garbage, a slot a record of the run.
      *
-     * @type {any[][]}
+     * @type {any[][][]}
      */
     const runLists = [];
     /**
@@ -1690,23 +1693,31 @@ export function createRecording(options){
 
     /**
      * `applied` with the argument at `index` as the device takes it, copied
-     * from `args` the first time one differs; a run's list into `list`.
+     * from `args` the first time one differs; a run's list into one of `lists`.
      *
      * @param {any[]} applied @param {any[]} args @param {number} index
-     * @param {any[] | null} [list]
+     * @param {any[][] | null} [lists]
      */
-    const unwrapInto = (applied, args, index, list = null)=>{
+    const unwrapInto = (applied, args, index, lists = null)=>{
         const arg = args[index];
         if (arg === null || typeof arg !== 'object')
         {
             return applied;
         }
-        const own = unwrap(arg, list);
+        const own = unwrap(arg, lists);
         if (own === arg)
         {
             return applied;
         }
-        const copy = applied === args ? args.slice() : applied;
+        let copy = applied;
+        if (applied === args)
+        {
+            copy = listOf(ownLists, args.length);
+            for (let at = 0; at < args.length; at++)
+            {
+                copy[at] = args[at];
+            }
+        }
         copy[index] = own;
         return copy;
     };
@@ -1831,9 +1842,14 @@ export function createRecording(options){
         const kind = `${name}:${/** @type {any} */ (target).type ?? ''}`;
         const sites = sitesByMethod.get(kind) ?? sitesByMethod.set(kind, []).get(kind)
             ?? [];
-        /** @type {(...args: any[]) => any} */
-        const call = (...args)=>{
-            const count = args.length;
+        /**
+         * The call made of its arguments in `args`, a list kept for the next call (`listOf`):
+         * what outlives the call takes a copy, and is made in a function of its own, since a
+         * closure here has every call make a context for it.
+         *
+         * @param {any[]} args @param {number} count @returns {any}
+         */
+        const make = (args, count)=>{
             if (resetting && depth === 0)
             {
                 sendCrossings();
@@ -1846,7 +1862,7 @@ export function createRecording(options){
                     ? readbacks.get(unwrap(args[0])) : undefined;
             if (filling)
             {
-                return filling.then(()=>call(...args));
+                return madeAfter(filling, call, args.slice());
             }
             /** What the device is given: its own objects rather than their proxies. */
             let applied = args;
@@ -2158,7 +2174,7 @@ export function createRecording(options){
             if (paced)
             {
                 const held = called(WAIT.PACED, name);
-                return held instanceof Promise ? held.then(()=>result) : result;
+                return held instanceof Promise ? answeredAfter(held, result) : result;
             }
             if (name === 'Issue')
             {
@@ -2194,26 +2210,7 @@ export function createRecording(options){
             if (name === 'GetRenderTargetData' && applied[1])
             {
                 const into = applied[1];
-                const filled = Promise.resolve(ask(name))
-                    .then(()=>{}, ()=>{});
-                // A texture's level is read through its texture as well; the
-                // copies back are answered in order, so the last one asked is
-                // the one to wait for.
-                const filledNow = [into, into.container].filter(
-                    one=>one !== null && typeof one === 'object');
-                for (const one of filledNow)
-                {
-                    readbacks.set(one, filled);
-                }
-                filled.then(()=>{
-                    for (const one of filledNow)
-                    {
-                        if (readbacks.get(one) === filled)
-                        {
-                            readbacks.delete(one);
-                        }
-                    }
-                });
+                fillLater(into, Promise.resolve(ask(name)).then(NOTHING_DONE, NOTHING_DONE));
                 return typeof result === 'object' ? answerOf(result) : result;
             }
             // A copy out of a render target is queued as GetRenderTargetData
@@ -2226,27 +2223,7 @@ export function createRecording(options){
             if (name === 'CopyRects' && applyMoves && copiesBack(applied[3]))
             {
                 const into = applied[3];
-                const filled = Promise.resolve(ask(name)).then(played=>{
-                    if (played.answer === 0)
-                    {
-                        applyMoves(played.outs[5]?.moves ?? []);
-                    }
-                }, ()=>{});
-                const filledNow = [into, into.container].filter(
-                    one=>one !== null && typeof one === 'object');
-                for (const one of filledNow)
-                {
-                    readbacks.set(one, filled);
-                }
-                filled.then(()=>{
-                    for (const one of filledNow)
-                    {
-                        if (readbacks.get(one) === filled)
-                        {
-                            readbacks.delete(one);
-                        }
-                    }
-                });
+                fillLater(into, movesLater(ask(name), applyMoves));
                 // The copies are made when the pixels come; made now, they
                 // would copy what the target's memory held before.
                 if (args[5] && typeof args[5] === 'object')
@@ -2259,61 +2236,159 @@ export function createRecording(options){
             }
             if (name === 'GetData' && /** @type {any} */ (target)?.type === D3DQUERYTYPE_OCCLUSION)
             {
-                const asking = { reply: /** @type {PlayedAnswer | null} */ (null), beside: false,
-                    sentAt: timed ? performance.now() : 0, cameAt: 0 };
-                counts.set(target, asking);
-                // Its answer is told (`whenCounted`) as it comes, a count or
-                // null for one to ask for again: a caller may poll it without
-                // asking here.
-                /** @type {any} */ (target).countsLater = true;
-                const asked = timed ? waiting.get(target) : undefined;
-                if (asked)
-                {
-                    asked.asks++;
-                    asked.events.push(['ask', sharedNow(), asked.polls]);
-                }
-                Promise.resolve(ask(name)).then(played=>{
-                    asking.cameAt = timed ? performance.now() : 0;
-                    asked?.events.push(['came', sharedNow(), asked.polls, played.answer]);
-                    // Still this measurement's; an answer that is not a count
-                    // yet is asked again at the next poll.
-                    if (counts.get(target) === asking)
-                    {
-                        if (played.answer === 0)
-                        {
-                            asking.reply = played;
-                            /** @type {any} */ (target).whenCounted?.(
-                                /** @type {any} */ (played.outs[0])?.value ?? 0);
-                        }
-                        else
-                        {
-                            counts.delete(target);
-                            /** @type {any} */ (target).whenCounted?.(null);
-                        }
-                    }
-                    takeCounts(target, played.counts, asking.sentAt, asking.cameAt);
-                }, ()=>{
-                    if (counts.get(target) === asking)
-                    {
-                        counts.delete(target);
-                        /** @type {any} */ (target).whenCounted?.(null);
-                    }
-                });
+                askCount(target, name);
                 return S_FALSE;
             }
-            /** @param {PlayedAnswer} played */
-            const take = played=>{
-                for (let index = 0; index < args.length; index++)
-                {
-                    copyOut(args[index], played.outs[index]);
-                }
-                return played.answer;
-            };
             const reply = /** @type {PlayedAnswer | Promise<PlayedAnswer>} */ (
                 ask(name));
-            return reply instanceof Promise ? reply.then(take) : take(reply);
+            return reply instanceof Promise ? tookLater(reply, args.slice())
+                : took(args, reply);
+        };
+        /** @type {(...args: any[]) => any} */
+        const call = function(){
+            const count = arguments.length;
+            const args = listOf(argLists, count);
+            for (let index = 0; index < count; index++)
+            {
+                args[index] = arguments[index];
+            }
+            nested++;
+            try
+            {
+                return make(args, count);
+            }
+            finally
+            {
+                // Nothing of the caller's is held past its call.
+                args.fill(null);
+                ownLists[nested]?.[count]?.fill(null);
+                nested--;
+            }
         };
         return call;
+    };
+
+    /**
+     * The arguments of the calls being made and what the device is given of them, a list for
+     * each depth of a call within a call and each count: a list a call was the engine's most
+     * for a run of commands. @type {any[][][]}
+     */
+    const argLists = [];
+    /** @type {any[][][]} */
+    const ownLists = [];
+    let nested = 0;
+    /** @param {any[][][]} lists @param {number} count @returns {any[]} */
+    const listOf = (lists, count)=>(lists[nested] ??= [])[count] ??= new Array(count).fill(null);
+
+    /**
+     * A call made again once `filling` has ended.
+     *
+     * @param {Promise<any>} filling @param {(...args: any[]) => any} call @param {any[]} args
+     */
+    const madeAfter = (filling, call, args)=>filling.then(()=>call(...args));
+
+    /** @param {Promise<any>} held @param {any} result */
+    const answeredAfter = (held, result)=>held.then(()=>result);
+
+    /**
+     * What the played device answered, in the structures the caller handed over.
+     *
+     * @param {any[]} args @param {PlayedAnswer} played
+     */
+    const took = (args, played)=>{
+        for (let index = 0; index < args.length; index++)
+        {
+            copyOut(args[index], played.outs[index]);
+        }
+        return played.answer;
+    };
+    /** @param {Promise<PlayedAnswer>} reply @param {any[]} args */
+    const tookLater = (reply, args)=>reply.then(played=>took(args, played));
+
+    /**
+     * A copy back from the GPU made once its answer comes.
+     *
+     * @param {PlayedAnswer | Promise<PlayedAnswer>} reply
+     * @param {(moves: any[]) => void} apply
+     */
+    const movesLater = (reply, apply)=>Promise.resolve(reply).then(played=>{
+        if (played.answer === 0)
+        {
+            apply(played.outs[5]?.moves ?? []);
+        }
+    }, NOTHING_DONE);
+
+    /**
+     * A surface a copy back fills until `filled`, and the texture its level is read through
+     * as well: copies back are answered in order, so the last one asked is the one to wait for.
+     *
+     * @param {any} into @param {Promise<any>} filled
+     */
+    const fillLater = (into, filled)=>{
+        const filledNow = [into, into.container].filter(
+            one=>one !== null && typeof one === 'object');
+        for (const one of filledNow)
+        {
+            readbacks.set(one, filled);
+        }
+        filled.then(()=>{
+            for (const one of filledNow)
+            {
+                if (readbacks.get(one) === filled)
+                {
+                    readbacks.delete(one);
+                }
+            }
+        });
+    };
+
+    /**
+     * An occlusion query's count asked for: told (`whenCounted`) as it comes, and answered
+     * from here to every poll after.
+     *
+     * @param {any} target @param {string} name
+     */
+    const askCount = (target, name)=>{
+        const asking = { reply: /** @type {PlayedAnswer | null} */ (null), beside: false,
+            sentAt: timed ? performance.now() : 0, cameAt: 0 };
+        counts.set(target, asking);
+        // Its answer is told (`whenCounted`) as it comes, a count or
+        // null for one to ask for again: a caller may poll it without
+        // asking here.
+        /** @type {any} */ (target).countsLater = true;
+        const asked = timed ? waiting.get(target) : undefined;
+        if (asked)
+        {
+            asked.asks++;
+            asked.events.push(['ask', sharedNow(), asked.polls]);
+        }
+        Promise.resolve(ask(name)).then(played=>{
+            asking.cameAt = timed ? performance.now() : 0;
+            asked?.events.push(['came', sharedNow(), asked.polls, played.answer]);
+            // Still this measurement's; an answer that is not a count
+            // yet is asked again at the next poll.
+            if (counts.get(target) === asking)
+            {
+                if (played.answer === 0)
+                {
+                    asking.reply = played;
+                    /** @type {any} */ (target).whenCounted?.(
+                        /** @type {any} */ (played.outs[0])?.value ?? 0);
+                }
+                else
+                {
+                    counts.delete(target);
+                    /** @type {any} */ (target).whenCounted?.(null);
+                }
+            }
+            takeCounts(target, played.counts, asking.sentAt, asking.cameAt);
+        }, ()=>{
+            if (counts.get(target) === asking)
+            {
+                counts.delete(target);
+                /** @type {any} */ (target).whenCounted?.(null);
+            }
+        });
     };
 
     /**

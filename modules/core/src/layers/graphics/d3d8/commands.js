@@ -27,6 +27,7 @@ import { DRAW, SHADOW } from '../seam/block.js';
 import { D3DERR_INVALIDCALL, D3DFMT_INDEX, D3DFVF_RESERVED0, D3DUSAGE } from './constants.js';
 import { lightFromDwords } from '../seam/structs.js';
 import { vertexCountOf } from './render.js';
+import { sizedList } from '../internal/sized-list.js';
 
 /** Where a record's arguments start, in dwords. */
 const ARGS = 2;
@@ -252,12 +253,22 @@ export function wordBase(records){
         ? records.byteOffset >>> 2 : 0;
 }
 
+/** The state blocks a run that applies none does. @type {readonly number[]} */
+const NO_TOKENS = Object.freeze([]);
 /** What a record that names no objects has of them. @type {readonly any[]} */
 const NO_OBJECTS = Object.freeze([]);
 /** What a run reads between runs: nothing. @type {Uint32Array<ArrayBufferLike>} */
 const EMPTY_WORDS = new Uint32Array(0);
 /** @type {Uint8Array<ArrayBufferLike>} */
 const EMPTY_BYTES = new Uint8Array(0);
+
+/** What `commandObjects` finds, until it knows how many: never cut, and empty between runs. */
+const FOUND = /** @type {any[]} */ ([]);
+
+/** The record `argOf` reads: one reader for every run, not one made a run. */
+const READ = { all: /** @type {CommandWords} */ (EMPTY_WORDS), at: 0 };
+/** @param {number} index */
+const argOf = index=>commandWord(READ.all, READ.at + index);
 
 /**
  * A device's command set: its table, and what the seam and the device do
@@ -282,23 +293,25 @@ export function commandSet(slots, table){
     const mostArgs = Math.max(0, ...Object.values(table).map(entry=>entry.args));
 
     /**
-     * The objects the records name, in `runCommands`'s order, into a list the
-     * caller keeps across runs. `each` sees every record on the way.
+     * The objects the records name, in `runCommands`'s order, into one of the lists the
+     * caller keeps across runs (`sizedList`). `each` sees every record on the way.
      *
      * @param {ByteSource} records
      * @param {(pointer: number) => any} objectAt
      * @param {((slot: number, arg: (index: number) => number) => void) | null} [each]
-     * @param {any[]} [into]
+     * @param {any[][]} [lists]
      * @returns {any[]}
      */
-    const commandObjects = (records, objectAt, each = null, into = [])=>{
-        const all = commandWords(records);
-        const objects = into;
+    const commandObjects = (records, objectAt, each = null, lists = [])=>{
+        const all = recordWords(records);
+        const base = wordBase(records);
+        const last = base + (records.length >>> 2);
         let count = 0;
-        let at = 0;
-        // One reader for the run, not one a record: a frame's run is hundreds.
-        const argAt = (/** @type {number} */ index)=>commandWord(all, at + ARGS + index);
-        while (at < (records.length >>> 2))
+        let at = base;
+        // `each` and `copiedObjects` read the arguments of the record they were called for,
+        // and neither walks another run.
+        READ.all = all;
+        while (at < last)
         {
             const entry = bySlot[commandWord(all, at)];
             const length = commandWord(all, at + 1) >>> 2;
@@ -306,21 +319,28 @@ export function commandSet(slots, table){
             {
                 break;
             }
-            each?.(commandWord(all, at), argAt);
+            READ.at = at + ARGS;
+            each?.(commandWord(all, at), argOf);
             const named = entry.objects ?? NO_OBJECTS;
             for (let k = 0; k < named.length; k++)
             {
-                objects[count++] = objectAt(commandWord(all, at + ARGS + named[k])) ?? null;
+                FOUND[count++] = objectAt(commandWord(all, at + ARGS + named[k])) ?? null;
             }
-            const copied = entry.copiedObjects?.(argAt) ?? 0;
+            const copied = entry.copiedObjects?.(argOf) ?? 0;
             for (let index = 0; index < copied; index++)
             {
-                objects[count++] = objectAt(commandWord(all, at + ARGS + entry.args + index))
+                FOUND[count++] = objectAt(commandWord(all, at + ARGS + entry.args + index))
                     ?? null;
             }
             at += length;
         }
-        objects.length = count;
+        READ.all = EMPTY_WORDS;
+        const objects = sizedList(lists, count);
+        for (let k = 0; k < count; k++)
+        {
+            objects[k] = FOUND[k];
+            FOUND[k] = null;
+        }
         return objects;
     };
 
@@ -330,14 +350,15 @@ export function commandSet(slots, table){
      * after the run.
      *
      * @param {ByteSource} records
-     * @returns {number[]}
+     * @returns {readonly number[]}
      */
     const tokensApplied = records=>{
-        const all = commandWords(records);
-        /** @type {number[]} */
-        const tokens = [];
-        let at = 0;
-        while (at < (records.length >>> 2))
+        const all = recordWords(records);
+        const last = wordBase(records) + (records.length >>> 2);
+        /** @type {number[] | null} */
+        let tokens = null;
+        let at = wordBase(records);
+        while (at < last)
         {
             const entry = bySlot[commandWord(all, at)];
             const length = commandWord(all, at + 1) >>> 2;
@@ -347,11 +368,11 @@ export function commandSet(slots, table){
             }
             if (entry.stale && entry.token !== undefined)
             {
-                tokens.push(commandWord(all, at + ARGS + entry.token));
+                (tokens ??= []).push(commandWord(all, at + ARGS + entry.token));
             }
             at += length;
         }
-        return tokens;
+        return tokens ?? NO_TOKENS;
     };
     /**
      * Whether a run applies a state block by its token: what it binds the run

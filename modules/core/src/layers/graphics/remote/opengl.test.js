@@ -228,7 +228,10 @@ async function framesThrough(remote){
             await new Promise(resolve=>setTimeout(resolve, 0));
         }
         await queued[frame];
-        frames.push(JSON.stringify(plain(gpu.calls)));
+        // Where in the caller's own memory a write's bytes lay is not asked of the GPU: a
+        // played side hands them where the program's memory holds them.
+        frames.push(JSON.stringify(plain(gpu.calls.map(call=>(call.op === 'writeBuffer'
+            ? { ...call, dataOffset: 0 } : call)))));
         gpu.reset();
 
         shared.writing(0x1000, 0x10);
