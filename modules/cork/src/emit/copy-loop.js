@@ -421,10 +421,9 @@ function rangeFlags(e, pointer, bytes){
 
 /**
  * Copies `bytes` (a whole number of `size`-byte elements) from the address in
- * `from` to the one in `to`, forward: eight at a time while eight are left,
- * then by four, two and one. The two do not overlap, or the destination lies
- * eight or more ahead: what a byte loop writes either way. Each side's frames were taken
- * (`takeFrames`).
+ * `from` to the one in `to`, forward by eight, then four, two and one: what a byte loop
+ * writes, as the two do not overlap or the destination lies eight or more ahead. Each
+ * side's frames were taken (`takeFrames`).
  *
  * @param {E} e @param {number} to @param {number} from @param {number} bytes
  * @param {number} at @param {number} left  scratch
