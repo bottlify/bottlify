@@ -47,7 +47,7 @@
 
 import { CF, DF, PF, ZF, ARITH_FLAGS } from '../decode/table.js';
 import { Body, EMPTY, ModuleBuilder, ValType, leb128Length, signedLength } from '../wasm/encoder.js';
-import { LocalSet } from '../wasm/local-set.js';
+import { localSet } from '../wasm/local-set.js';
 import {
     ARITH, CARRY_IN_WORD, I32, I64, Kind, MASKS, RECORD_ABSENT, eagerFlagsOf, emitCondition,
     emitFlag, kindOf, recordOffsets, widthCode,
@@ -226,6 +226,8 @@ export const CallStack = Object.freeze({
     // most the stack holds, less `SHORT`.
     LIMIT: 256,
 });
+
+/** @typedef {import('../wasm/local-set.js').LocalSet} LocalSet */
 
 /**
  * A guest call a block ends with, made as a wasm call (`callAndReturn`): the
@@ -1628,7 +1630,7 @@ export class RegionEmitter {
         /** The record's fields there. */
         this.recordFields = context.layout.bits === 64 ? RECORD_FIELDS_64 : RECORD_FIELDS;
         /** Their locals (`isRecordField`). */
-        this.recordLocals = planned?.recordLocals ?? new LocalSet().add(Local.kind)
+        this.recordLocals = planned?.recordLocals ?? localSet().add(Local.kind)
             .add(Local.res).add(Local.op1).add(Local.op2).add(Local.cin);
         /** This function's index, handed out before its copies are written (`emitCopies`). */
         this.selfIndex = -1;
@@ -3830,7 +3832,7 @@ export class RegionEmitter {
         // call's return goes on into its block after the call, its reloads.
         const blocks = this.region.blocks;
         const next = this.structure.successors;
-        const live = blocks.map(()=>new LocalSet());
+        const live = blocks.map(()=>localSet());
         for (let changed = true; changed;)
         {
             changed = false;
@@ -3845,7 +3847,7 @@ export class RegionEmitter {
                 const after = this.labels.get(blocks[i].exit.next);
                 for (let site = calls; site; site = site.previous)
                 {
-                    const reloads = site.reloads ??= new LocalSet();
+                    const reloads = site.reloads ??= localSet();
                     if (after !== undefined)
                     {
                         reloads.addAll(live[after]);
@@ -3875,8 +3877,13 @@ export class RegionEmitter {
             for (let n = 0; n < sites.length; n++)
             {
                 const site = sites[n];
-                site.reloads = new LocalSet([...width.regLocal,
-                    ...this.recordFields.map(field=>field.local), Local.flags]);
+                const reloads = localSet().add(Local.flags);
+                for (let r = 0; r < width.regLocal.length; r++)
+                {
+                    reloads.add(width.regLocal[r]);
+                }
+                reloads.addAll(this.recordLocals);
+                site.reloads = reloads;
             }
         }
         return kinds;
@@ -3936,7 +3943,7 @@ export class RegionEmitter {
      */
     writtenOnEntry(){
         const blocks = this.region.blocks;
-        const into = blocks.map(()=>new LocalSet());
+        const into = blocks.map(()=>localSet());
         const ways = this.structure.successors;
         const work = blocks.map((_, i)=>i);
         /** By block, whether it is in `work`: a byte, not a set's entry made each time. */
@@ -5514,9 +5521,9 @@ export class RegionEmitter {
         }
         this.closeSegment();
         this.segmentsBegun = true;
-        const exposed = after?.after ?? (this.blockExposed[index] ??= new LocalSet());
+        const exposed = after?.after ?? (this.blockExposed[index] ??= localSet());
         const segment = this.segmentRow ??= {
-            block: index, exposed, must: new LocalSet(), frozen: false, after, entry,
+            block: index, exposed, must: localSet(), frozen: false, after, entry,
         };
         segment.block = index;
         segment.exposed = exposed;
@@ -5659,7 +5666,7 @@ export class RegionEmitter {
         this.at = -1;
         // Until the next block starts, what is written is this block's: its
         // instructions and its ways out.
-        this.b.written = this.blockWrites[index] ??= new LocalSet();
+        this.b.written = this.blockWrites[index] ??= localSet();
         const tested = this.testedOnce.get(index);
         if (tested !== undefined && !this.copying)
         {

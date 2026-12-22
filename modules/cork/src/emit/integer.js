@@ -30,7 +30,7 @@ import { AF, ARITH_FLAGS, CF, DF, OF, PF, SF, ZF } from '../decode/table.js';
 import { guestOf } from '../region.js';
 import { SYSTEM_TABLES, cpuidLeaves, topologyOf } from '../cpuid.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
-import { LocalSet } from '../wasm/local-set.js';
+import { localSet } from '../wasm/local-set.js';
 import { I32, I64, Kind, MASKS, SIGN_BITS, widthCode } from './flags.js';
 import { CallStack, Exit, Local, STATE_PARAMS, checkSlot, controlName, keepsFlags }
     from './region.js';
@@ -350,9 +350,9 @@ function callAndReturn(e, next, target, mechanism){
         e.callSites[e.blockIndex] = call;
         if (e.pathStores)
         {
-            call.must = e.segment?.must.copy() ?? new LocalSet();
+            call.must = e.segment?.must.copy() ?? localSet();
             call.exposed = e.segment?.exposed;
-            call.after = new LocalSet();
+            call.after = localSet();
             e.sites.push(call);
         }
     }
