@@ -126,7 +126,7 @@ export function debugEntryPoints(h){
                 (count | 0) > 0 && (ids >>> 0) !== 0 ? readTyped('ui', ids, count | 0) : [],
                 (enabled & 0xff) !== 0)),
         glDebugMessageCallback: ([entry, parameter])=>answer(current()?.debugMessageCallback(
-            entry >>> 0, parameter >>> 0)),
+            wholeAddress(entry), wholeAddress(parameter))),
         glGetDebugMessageLog: ([count, size, sources, types, ids, severities, lengths, log])=>{
             const context = current();
             const messages = context?.glGetDebugMessageLog(Math.max(0, count | 0),
