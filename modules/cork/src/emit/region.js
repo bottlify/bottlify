@@ -143,30 +143,52 @@ export function mathImports(){
         sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2: Math.atan2,
         /** @param {number} x */
         exp2m1: x=>Math.expm1(x * Math.LN2),
-        log2: Math.log2, log1p: Math.log1p, libm,
+        log2: Math.log2, log1p: Math.log1p, libm: libm(),
     };
 }
 
+/** `Math`'s functions `libm` calls, in `LIBM`'s order. */
+const LIBM_MATHS = ['sin', 'cos', 'tan', 'atan', 'asin', 'acos', 'log', 'log10', 'exp', 'pow'];
+
+/** This thread's `libm`, made when first asked for. @type {WebAssembly.ExportValue | null} */
+let libmHere = null;
+
 /**
- * The C runtime's transcendentals a call to one is formed as (`emit/crt.js`), by
- * its place in `LIBM`: one import for them all, as every module imports each.
- *
- * @param {number} kind @param {number} x @param {number} y
+ * The C runtime's transcendentals a call to one is formed as (`emit/crt.js`): one import
+ * for them all, `(kind, x, y)`, as every module imports each. A wasm function that calls
+ * `Math`'s own: a JS one had each double boxed on its way in and out, 48 bytes a call
+ * and four times its time (Node 24.22.3).
  */
-function libm(kind, x, y){
-    switch (kind)
+function libm(){
+    if (libmHere === null)
     {
-        case 0: return Math.sin(x);
-        case 1: return Math.cos(x);
-        case 2: return Math.tan(x);
-        case 3: return Math.atan(x);
-        case 4: return Math.asin(x);
-        case 5: return Math.acos(x);
-        case 6: return Math.log(x);
-        case 7: return Math.log10(x);
-        case 8: return Math.exp(x);
-        default: return y ** x;
+        const m = new ModuleBuilder();
+        const f64 = ValType.f64;
+        const imports = LIBM_MATHS.map(name=>m.importFunction('Math', name,
+            m.type({ params: name === 'pow' ? [f64, f64] : [f64], results: [f64] })));
+        const b = new Body();
+        for (let kind = 0; kind <= imports.length; kind++)
+        {
+            b.block(EMPTY);
+        }
+        b.localGet(0).brTable(imports.map((_, kind)=>kind), imports.length);
+        for (let kind = 0; kind < imports.length; kind++)
+        {
+            b.end();
+            if (LIBM_MATHS[kind] === 'pow')
+            {
+                b.localGet(2);
+            }
+            b.localGet(1).call(imports[kind]).return();
+        }
+        b.end().unreachable();
+        m.function(m.type({ params: [ValType.i32, f64, f64], results: [f64] }), [], b,
+            { exportAs: 'libm' });
+        libmHere = new WebAssembly.Instance(new WebAssembly.Module(
+            /** @type {Uint8Array<ArrayBuffer>} */ (m.toBytes())),
+        { Math: /** @type {any} */ (Math) }).exports.libm;
     }
+    return libmHere;
 }
 
 /** `libm`'s kinds: the `crt` operations, in order; pow's base is `y`. */
@@ -3560,10 +3582,17 @@ export class RegionEmitter {
             {
                 return -1;
             }
-            this.stackLowOffset = Math.min(this.stackLowOffset,
-                offsetIn + windows[row], windows[row + 2]);
-            this.stackHighOffset = Math.max(this.stackHighOffset,
-                offsetIn + windows[row + 1], windows[row + 3]);
+            // Kept only where they move: a double a field is given is a number made anew.
+            const low = Math.min(offsetIn + windows[row], windows[row + 2]);
+            const high = Math.max(offsetIn + windows[row + 1], windows[row + 3]);
+            if (low < this.stackLowOffset)
+            {
+                this.stackLowOffset = low;
+            }
+            if (high > this.stackHighOffset)
+            {
+                this.stackHighOffset = high;
+            }
             const reset = windows[row + 5] === 2;
             const origin = reset ? at : fromIn;
             const delta = (reset ? 0 : offsetIn) + windows[row + 4];
