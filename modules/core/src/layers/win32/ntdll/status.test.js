@@ -166,6 +166,7 @@ test('every status translated here answers what Wine\'s ntdll error tests expect
         [STATUS.IO_TIMEOUT, 121],
         [STATUS.PIPE_BUSY, 231],
         [STATUS.MAPPED_ALIGNMENT, 1132],
+        [STATUS.IN_PAGE_ERROR, 999],
         [STATUS.INVALID_READ_MODE, 230],
         [STATUS.OBJECT_PATH_INVALID, 161],
         [STATUS.CANCELLED, 995],
