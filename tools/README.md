@@ -1097,6 +1097,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/device-lag.mjs`](lib/device-lag.mjs) - How far the device is behind the engine, for game.mjs
 - [`lib/run-report.mjs`](lib/run-report.mjs) - Which process a game report is of, the run's cache as its keeper stood, where the translator's kept functions came from and how many of its modules are alive, for game.mjs
 - [`lib/frame-window.mjs`](lib/frame-window.mjs) - The frames a watched window holds, for frames.mjs
+- [`lib/png.mjs`](lib/png.mjs) - Pixels as a PNG - a frame opaque as the page shows it, a texture with its alpha - for game.mjs, install-watch.mjs and the live snapshot
 - [`lib/timeout-report.mjs`](lib/timeout-report.mjs) - What a run that did not answer leaves, for game.mjs and drive
 - [`lib/thread-window.mjs`](lib/thread-window.mjs) - A --series window by thread and executor, for game.mjs
 
