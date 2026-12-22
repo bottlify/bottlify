@@ -15,7 +15,7 @@ import { test } from 'node:test';
 import { processAt, wrongAddresses } from '../../graphics/seam/wide.fixture.js';
 import { blockLayouts } from '../kernel32/teb.js';
 import { createOleFunctions } from './functions.js';
-import { guestOf, madeBy, methodsOf, oleEnv, slotOf } from './wide-ole.fixture.js';
+import { guestOf, madeBy, methodsOf, oleEnv, programOf, slotOf } from './wide-ole.fixture.js';
 
 /** @typedef {import('../../graphics/seam/wide.fixture.js').WideProcess} WideProcess */
 
@@ -33,8 +33,7 @@ const IID = {
 /** @type {WeakMap<WideProcess, any>} */
 const made = new WeakMap();
 /**
- * ole32 in `process`, its thread in a single-threaded apartment. The program's objects have no
- * code: each answers S_OK, and QueryInterface with itself.
+ * ole32 in `process`, its thread in a single-threaded apartment.
  *
  * @param {WideProcess} process
  */
@@ -44,37 +43,12 @@ const ole32 = async process=>{
     {
         return known;
     }
-    const whole = guestOf(process);
     const { ole } = oleEnv(process);
-    const guest = Object.create(whole, { method: {
-        value: (/** @type {number} */ object, /** @type {number} */ slot)=>{
-            process.seen.add(object);
-            return process.vtables.objectAt(object) ? whole.method(object, slot) : 0;
-        } } });
+    const { guest, call } = programOf(process);
     const { teb: TEB } = blockLayouts(guest.pointerSize);
     const tebAddress = process.allocateFar(TEB.SIZE);
     guest.set32(tebAddress + TEB.THREAD_ID, THREAD_ID);
     const thread = { id: THREAD_ID, tebAddress };
-    const call = async(/** @type {number} */ entry, /** @type {(number | bigint)[]} */ args)=>{
-        const [self, ...rest] = args.map(Number);
-        [entry, self, ...rest].forEach(one=>process.seen.add(one));
-        if (process.vtables.objectAt(self))
-        {
-            const table = guest.ptr(self);
-            for (let slot = 0; ; slot++)
-            {
-                if (guest.ptr(table + slot * guest.pointerSize) === entry)
-                {
-                    return process.call(self, slot, rest);
-                }
-            }
-        }
-        if (rest.length === 2 && rest[1] >= process.base)
-        {
-            guest.setPtr(rest[1], self);
-        }
-        return 0;
-    };
     const functions = createOleFunctions(/** @type {any} */ ({ guest, heap: ole.heap,
         registry: ole.registry, vtables: ole.vtables, pointerSize: guest.pointerSize, call,
         currentThread: ()=>thread, callerThread: ()=>thread,

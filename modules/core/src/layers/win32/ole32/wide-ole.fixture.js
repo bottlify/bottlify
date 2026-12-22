@@ -163,6 +163,43 @@ export function oleEnv(process){
 }
 
 /**
+ * Calls into the program, for a library that makes them itself. An object published here answers
+ * by its own method; the program's has no code, answers S_OK, and QueryInterface with itself.
+ *
+ * @param {WideProcess} process
+ * @returns {{ guest: import('../common/guest.js').Guest,
+ *     call: (entry: number, args: (number | bigint)[]) => Promise<number> }}
+ */
+export function programOf(process){
+    const whole = guestOf(process);
+    const guest = Object.create(whole, { method: {
+        value: (/** @type {number} */ object, /** @type {number} */ slot)=>{
+            process.seen.add(object);
+            return process.vtables.objectAt(object) ? whole.method(object, slot) : 0;
+        } } });
+    return { guest, call: async(entry, args)=>{
+        const [self, ...rest] = args.map(Number);
+        [entry, self, ...rest].forEach(one=>process.seen.add(one));
+        if (process.vtables.objectAt(self))
+        {
+            const table = whole.ptr(self);
+            for (let slot = 0; ; slot++)
+            {
+                if (whole.ptr(table + slot * whole.pointerSize) === entry)
+                {
+                    return process.call(self, slot, rest);
+                }
+            }
+        }
+        if (rest.length === 2 && rest[1] >= process.base)
+        {
+            whole.setPtr(rest[1], self);
+        }
+        return 0;
+    } };
+}
+
+/**
  * What an export writes through its last argument.
  *
  * @param {WideProcess} process @param {{ handler: Function }} fn @param {number[]} args

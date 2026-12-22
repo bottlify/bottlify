@@ -1707,7 +1707,7 @@
    "host -> guest (writeMemory)": 15
   },
   "src/layers/win32/oleaut32/invoke.js": {
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/oleaut32/marshal.js": {
    "block copied (.slice)": 1,
@@ -1726,8 +1726,7 @@
    "host -> guest (writeMemory)": 5
   },
   "src/layers/win32/oleaut32/recordinfo.js": {
-   "guest -> host, string": 1,
-   "host -> guest (writeMemory)": 1
+   "guest -> host, string": 1
   },
   "src/layers/win32/power/functions.js": {
    "host -> guest (writeMemory)": 2

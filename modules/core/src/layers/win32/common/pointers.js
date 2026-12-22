@@ -25,7 +25,7 @@ import { highOf } from '../../../system/layout.js';
  * @property {(view: DataView, offset: number) => number} get
  * @property {(value: number) => Uint8Array} bytes  one pointer, as memory holds it
  * @property {(values: number[]) => Uint8Array} array  the pointers and a null after them
- * @property {(value: number) => (number | bigint)[]} quadword
+ * @property {(value: number | bigint) => (number | bigint)[]} quadword
  *     A 64-bit integer passed by value -- a LARGE_INTEGER, a REFERENCE_TIME -- as
  *     the arguments of a call the host makes into the guest: two dwords, low
  *     first, in a 32-bit process; one slot, a bigint the bridge writes whole,
@@ -79,7 +79,8 @@ export function pointerWidth(size = 4){
             return bytes;
         },
         quadword: value=>{
-            const whole = BigInt.asUintN(64, BigInt(Math.trunc(value)));
+            const whole = BigInt.asUintN(64,
+                typeof value === 'bigint' ? value : BigInt(Math.trunc(value)));
             return size === 8 ? [whole]
                 : [Number(whole & 0xffffffffn), Number(whole >> 32n)];
         },
