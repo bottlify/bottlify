@@ -819,17 +819,19 @@ export function createDirectDraw(options = {}){
      * interface is not reachable from the one asked through.
      *
      * @param {string} id
-     * @param {string} through
+     * @param {string} [through]
      * @returns {string | null}
      */
-    function d3dGenerationFor(id, through){
+    function d3dGenerationFor(id, through = seed){
         if (id === 'IDirect3D7')
         {
             // IDirect3D7 exists only on the newest generation, and the newest
             // generation answers for nothing older.
-            return through === 'IDirectDraw7' ? 'IDirectDraw7' : null;
+            return through === 'IDirectDraw7' || through === 'IDirect3D7' ? 'IDirectDraw7' : null;
         }
-        if (through === 'IDirectDraw7' || through === 'IDirect3D7')
+        // Nor does an object made as the seventh, through an older interface of its own
+        // (Wine's refcount test_iface_refcnt).
+        if (through === 'IDirectDraw7' || through === 'IDirect3D7' || seed === 'IDirectDraw7')
         {
             return null;
         }
@@ -2808,6 +2810,7 @@ export function createDirectDraw(options = {}){
         },
         queryInterface,
         legacyD3dGeneration: legacyD3dGenerationHeld,
+        d3dGenerationFor,
 
         /**
          * What SetCooperativeLevel's flags ask before anything changes: a

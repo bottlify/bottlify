@@ -60,7 +60,7 @@ import {
     DDERR_ALREADYINITIALIZED, DDERR_INVALIDPARAMS, DDERR_NOTFOUND, DEVICE_IDS,
 } from '../d3d7/constants.js';
 import {
-    CLASS_E_NOAGGREGATION, DDSCAPS_TEXTURE, DDSD_CAPS, DDSD_PIXELFORMAT,
+    CLASS_E_NOAGGREGATION, DDERR_NOPALETTEATTACHED, DDSCAPS_TEXTURE, DDSD_CAPS, DDSD_PIXELFORMAT,
 } from '../ddraw/constants.js';
 import { clipVolumeMatrix, createLegacyDirect3D, createTextureHandles } from '../d3d7/legacy.js';
 import { deviceTargetRefusal } from '../d3d7/device.js';
@@ -820,8 +820,11 @@ export function createLegacyDirect3DSeam(
     };
     const viewportInterfaces = [
         describe(IID_IDirect3DViewport3, IDIRECT3DVIEWPORT3_SLOTS, viewportMethods),
-        describe(IID_IDirect3DViewport2, IDIRECT3DVIEWPORT2_SLOTS, viewportMethods),
-        describe(IID_IDirect3DViewport, IDIRECT3DVIEWPORT_SLOTS, viewportMethods),
+        // The older two are its front, at one pointer (Wine's d3d ViewportTest).
+        { ...describe(IID_IDirect3DViewport2, IDIRECT3DVIEWPORT2_SLOTS, viewportMethods),
+            sharedWith: IID_IDirect3DViewport3 },
+        { ...describe(IID_IDirect3DViewport, IDIRECT3DVIEWPORT_SLOTS, viewportMethods),
+            sharedWith: IID_IDirect3DViewport3 },
     ];
 
     // --- textures, on surfaces ---
@@ -847,11 +850,14 @@ export function createLegacyDirect3DSeam(
          *
          * @param {any} surface @param {number[]} args
          */
-        Load: (surface, [source])=>loadTexture({
-            guest: memory.guest, dest: surface, destPoint: null, src: publisher.objectAt(source),
-            srcRect: null,
-            keepDestinationKey: true,
-        }),
+        Load: (surface, [source])=>{
+            const from = publisher.objectAt(source);
+            // A palette has to have one to go into (Wine's d3d TextureLoadTest).
+            return from?.palette && !surface.palette ? DDERR_NOPALETTEATTACHED : loadTexture({
+                guest: memory.guest, dest: surface, destPoint: null, src: from, srcRect: null,
+                keepDestinationKey: true,
+            });
+        },
 
         Initialize: ()=>DDERR_ALREADYINITIALIZED,
         Unload: ()=>D3D_OK,

@@ -145,6 +145,11 @@ const IID_IDirect3D7 = '{F5049E77-4861-11D2-A407-00A0C90629A8}';
 
 /** The older Direct3D interfaces, which share the count of one earlier generation. */
 const LEGACY_D3D_IIDS = Object.freeze(new Set([IID_IDirect3D, IID_IDirect3D2, IID_IDirect3D3]));
+/** Every Direct3D interface a DirectDraw object answers to, by the model's name of it. */
+const D3D_NAMES = Object.freeze(/** @type {Record<string, string>} */ ({
+    [IID_IDirect3D]: 'IDirect3D', [IID_IDirect3D2]: 'IDirect3D2', [IID_IDirect3D3]: 'IDirect3D3',
+    [IID_IDirect3D7]: 'IDirect3D7',
+}));
 
 /** A pointer argument the call could not use: the generic COM refusal. */
 const E_INVALIDARG = 0x80070057;
@@ -584,6 +589,11 @@ export function createDirectDrawSeam(
         // hands out answers each method with its own recorded call.
         const facade = Object.create(root);
         facade.addRef = (/** @type {string} */ id)=>root.addRef(generationOf(id));
+        // Which Direct3D an object gives is by what it was made as and asked through, and the
+        // older ones count against the interface the first of them was asked through.
+        facade.answers = (/** @type {string} */ id, /** @type {string | undefined} */ through)=>
+            D3D_NAMES[id] === undefined || root.d3dGenerationFor(D3D_NAMES[id],
+                D3D_NAMES[through ?? ''] ?? generationOf(through)) !== null;
         facade.release = (/** @type {string} */ id)=>{
             const left = root.release(generationOf(id));
             // Gone, it puts back a mode it set and left, once the Release is
@@ -1834,7 +1844,10 @@ export function createDirectDrawSeam(
         {
             return ()=>true;
         }
+        // The rate is in the mip count's place (Wine's ddrawmodes enumdisplaymodes).
         return (width, height, depth)=>((asked.flags & DDSD_WIDTH) === 0 || asked.width === width)
+            && ((asked.flags & DDSD_REFRESHRATE) === 0 || asked.mipMapCount === 0
+                || asked.mipMapCount === refresh())
             && ((asked.flags & DDSD_HEIGHT) === 0 || asked.height === height)
             && ((asked.flags & DDSD_PIXELFORMAT) === 0 || asked.pixelFormat.bitCount === depth);
     };
