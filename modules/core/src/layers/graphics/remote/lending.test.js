@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
-import { FRAME_CHECK, FRAME_CLOSED } from '@bottlify/cellar';
+import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED } from '@bottlify/cellar';
 import { STASH_BYTES, createBorrower, createLender, placeOf } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { NumberList } from '../internal/number-list.js';
@@ -219,35 +219,48 @@ test('a lend is read where the frame table puts it, a range over frames apart no
         assert.equal(lender.diagnostics().stashed, 1);
     });
 
-// An entry with CHECK is never added to an address (`roadmap/mmu.md`): a frame not mapped
-// points at the null frame, one with a closed page needs its page flags read. Neither is lent.
-test('a range in a frame whose entry has CHECK is not lent, whole or in part', async()=>{
-    const { ram, lender } = await pair(0x30000 + 0x40000, 0x30000);
-    const table = tableIn(ram);
-    table[1] = (0x20000 - 0x10000) | FRAME_CHECK;
-    table[2] = FRAME_CHECK;
-    assert.equal(lender.lend(0x10040, 16), -1, 'in a frame not mapped');
-    assert.equal(lender.lend(0x20040, 16), -1, 'in a frame with a closed page');
-    assert.equal(lender.lend(0xfff8, 16), -1, 'from a mapped frame into one not mapped');
+// An entry's reasons say whether its delta still places it (Cellar's `frame-table.js`): one
+// with a page closed lies where it did, one out or trimmed does not, one not mapped has none.
+test('a range beside a closed page is lent where it lies; none in a frame not mapped, out or'
+    + ' trimmed', async()=>{
+    const { ram, lender, read } = await pair(0x40000 + 0x40000, 0x40000);
+    const table = new Int32Array(ram.buffer, ram.byteOffset + 0x40000, 0x10000);
+    // Frames 1 and 2 lie one after another in the third and the fourth, frame 1 with a page
+    // the program never committed: its vertices were read as zeros.
+    table[1] = 0x10000 | FRAME_CHECK | FRAME_CLOSED;
+    table[2] = 0x10000;
+    ram.fill(7, 0x20040, 0x20050);
+    ram.fill(8, 0x2fff8, 0x30008);
+    const slot = lender.lend(0x10040, 16);
+    assert.ok(slot >= 0);
+    assert.deepEqual(read(slot, 0x10040), new Array(16).fill(7));
+    const across = lender.lend(0x1fff8, 16);
+    assert.deepEqual(read(across, 0x1fff8), new Array(16).fill(8), 'and into the next');
+    for (const [why, bits] of /** @type {[string, number][]} */ ([['not mapped', FRAME_CHECK],
+        ['out', FRAME_CHECK | FRAME_OUT], ['trimmed', FRAME_CHECK | FRAME_TRIMMED],
+        ['closed and out', FRAME_CHECK | FRAME_CLOSED | FRAME_OUT]]))
+    {
+        table[1] = 0x10000 | bits;
+        assert.equal(lender.lend(0x10040, 16), -1, why);
+        assert.equal(lender.lend(0xfff8, 16), -1, `into a frame ${why}`);
+    }
     assert.ok(lender.lend(0x40, 16) >= 0, 'a frame without CHECK is lent');
 });
 
-test('a lend in a frame closed since is claimed where it lies; a closed frame is not lent',
-    async()=>{
-        const { ram, lender, read } = await pair(0x30000 + 0x40000, 0x30000);
-        const table = tableIn(ram);
-        table[1] = 0x10000;
-        ram.fill(7, 0x20040, 0x20050);
-        const slot = lender.lend(0x10040, 16);
-        assert.ok(slot >= 0);
-        // The program closes a page of it: the entry keeps its delta, with CHECK and why.
-        table[1] = 0x10000 | FRAME_CHECK | FRAME_CLOSED;
-        assert.equal(lender.lend(0x10080, 16), -1, 'a closed frame is not lent');
-        lender.claim(0x10000, 0x10000);
-        ram.fill(0, 0x20040, 0x20050);
-        assert.deepEqual(read(slot, 0x10040), new Array(16).fill(7), 'stashed as lent');
-        assert.equal(lender.diagnostics().stashed, 1);
-    });
+test('a lend in a frame closed since is claimed where it lies', async()=>{
+    const { ram, lender, read } = await pair(0x30000 + 0x40000, 0x30000);
+    const table = tableIn(ram);
+    table[1] = 0x10000;
+    ram.fill(7, 0x20040, 0x20050);
+    const slot = lender.lend(0x10040, 16);
+    assert.ok(slot >= 0);
+    // The program closes a page of it: the entry keeps its delta, with CHECK and why.
+    table[1] = 0x10000 | FRAME_CHECK | FRAME_CLOSED;
+    lender.claim(0x10000, 0x10000);
+    ram.fill(0, 0x20040, 0x20050);
+    assert.deepEqual(read(slot, 0x10040), new Array(16).fill(7), 'stashed as lent');
+    assert.equal(lender.diagnostics().stashed, 1);
+});
 
 test('memory past 4 GiB is lent and claimed in its own frames, not in those of its low dword',
     async()=>{

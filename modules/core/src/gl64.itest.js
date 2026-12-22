@@ -18,7 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createApp } from './app.js';
-import { graphicsThread } from './host/graphics-thread.fixture.js';
+import { runInGraphicsThread } from './host/graphics-thread.fixture.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
 
 const FIXTURE = new URL('../test/fixtures/gl64.exe', import.meta.url);
@@ -98,38 +98,11 @@ async function draws(t, executable){
 
 test('a 64-bit program\'s memory past 4 GiB is read by the graphics worker where it lies',
     { timeout: 120000 }, async()=>{
-        const gpu = createFakeDevice();
-        const gpuDevice = /** @type {any} */ (gpu.device);
-        gpuDevice.features = new Set();
-        gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler',
-            descriptor });
-        const { thread, openWorker } = graphicsThread({ frames: 'none' });
-        try
-        {
-            const app = await createApp({ executable: new Uint8Array(readFileSync(FIXTURE)),
-                device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
-                    canvas: gpu.canvas, openWorker,
-                    adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
-            /** @type {string[]} */
-            const said = [];
-            app.on('divergence', (/** @type {any} */ seen)=>said.push(seen.detail));
-            /** @type {string[]} */
-            const output = [];
-            app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
-                output.push(text));
-            const code = await app.run({ timeoutMs: 100000 });
-            const graphics = app.diagnostics().find((/** @type {any} */ layer)=>
-                layer.name === 'graphics')?.metrics;
-            await app.dispose();
-            assert.deepEqual(said, []);
-            const text = output.join('');
-            assert.equal(code, 0, text);
-            assert.ok(!text.includes('FAIL'), text);
-            assert.ok(graphics?.worker?.lent.lent > 0, 'its memory was lent to the worker');
-            assert.equal(graphics.worker.lent.unplaced, 0, JSON.stringify(graphics.worker.lent));
-        }
-        finally
-        {
-            await thread.terminate();
-        }
+        const { code, text, divergences, graphics } = await runInGraphicsThread(
+            new Uint8Array(readFileSync(FIXTURE)));
+        assert.deepEqual(divergences, []);
+        assert.equal(code, 0, text);
+        assert.ok(!text.includes('FAIL'), text);
+        assert.ok(graphics?.worker?.lent.lent > 0, 'its memory was lent to the worker');
+        assert.equal(graphics.worker.lent.unplaced, 0, JSON.stringify(graphics.worker.lent));
     });

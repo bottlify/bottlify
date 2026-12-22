@@ -851,7 +851,8 @@ export function serveGraphics(scope, deps){
         const borrower = driven ? driven.borrow() : createBorrower(
             /** @type {NonNullable<typeof lending>} */ (lending).lending,
             (address, length)=>placeOf(/** @type {Uint8Array} */ (memory), table, 0, address,
-                length, entryBytes, frameCount), here);
+                length, entryBytes, frameCount), here,
+            detail=>post({ type: 'divergence', api, detail, severity: 'loss' }));
         /**
          * A read-back may finish after a page was lent or remapped. Its
          * owner must settle holds before writing and translate the destination

@@ -15,6 +15,8 @@
  * prints a line; the exit code counts the checks that failed.
  */
 
+#include "far-memory.h"
+
 typedef unsigned long DWORD;
 typedef unsigned int UINT;
 typedef unsigned short WORD;
@@ -57,8 +59,6 @@ typedef struct
 
 __declspec(dllimport) void __stdcall ExitProcess(UINT code);
 __declspec(dllimport) HANDLE __stdcall GetStdHandle(DWORD which);
-__declspec(dllimport) void *__stdcall VirtualAlloc(void *address, unsigned long long size,
-    DWORD type, DWORD protect);
 __declspec(dllimport) int __stdcall WriteFile(HANDLE file, const void *bytes, DWORD count,
     DWORD *written, void *overlapped);
 __declspec(dllimport) HINSTANCE __stdcall GetModuleHandleA(const char *name);
@@ -109,9 +109,6 @@ __declspec(dllimport) void __stdcall glTexImage2D(GLenum, GLint, GLint, GLsizei,
 __declspec(dllimport) void __stdcall glGetTexImage(GLenum, GLint, GLenum, GLenum, void *);
 __declspec(dllimport) GLenum __stdcall glGetError(void);
 
-#define MEM_COMMIT 0x1000
-#define MEM_RESERVE 0x2000
-#define PAGE_READWRITE 4
 #define WS_OVERLAPPEDWINDOW 0x00cf0000
 #define PFD_DRAW_TO_WINDOW 0x04
 #define PFD_SUPPORT_OPENGL 0x20
@@ -190,20 +187,6 @@ typedef struct
     WORD indices[3];
     UINT texture;
 } FAR_MEMORY;
-
-/* Memory past 4 GiB: address space is reserved until a block of it lies there. */
-static FAR_MEMORY *far_memory(void)
-{
-    for (int i = 0; i < 16; i++)
-    {
-        char *block = VirtualAlloc(0, 0x1ffff000, MEM_RESERVE, PAGE_READWRITE);
-        if ((unsigned long long)block >> 32)
-        {
-            return VirtualAlloc(block, 0x10000, MEM_COMMIT, PAGE_READWRITE);
-        }
-    }
-    return 0;
-}
 
 static void copy(void *to, const void *from, int bytes)
 {
@@ -289,7 +272,7 @@ int mainCRTStartup(void)
         activeTexture(0x84C0);
     }
 
-    FAR_MEMORY *far = far_memory();
+    FAR_MEMORY *far = far_memory(sizeof(FAR_MEMORY));
     check("memory past 4 GiB", far != 0);
     if (!far)
     {
