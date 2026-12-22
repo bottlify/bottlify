@@ -257,6 +257,10 @@ const hookClock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && typeof performan
  *     waiting call's answer is reported while another thread runs.
  */
 
+/** An answer as the trace shows it, a 64-bit one whole. @param {number | bigint} value */
+const answerText = value=>`0x${(typeof value === 'bigint' ? BigInt.asUintN(64, value)
+    : value >>> 0).toString(16)}`;
+
 /**
  * @param {CallRecord} record
  * @returns {string}
@@ -1323,15 +1327,15 @@ class Dispatcher {
             const asked = { ...this.recordAt(at), thread: frame.thread?.name ?? null };
             if (isDriven(result))
             {
-                result.onDone = (/** @type {number} */ value)=>{
-                    asked.result = `0x${(value >>> 0).toString(16)} (was waiting)`;
+                result.onDone = (/** @type {number | bigint} */ value)=>{
+                    asked.result = `${answerText(value)} (was waiting)`;
                     onCall(asked);
                 };
                 this.suspend(result, frame);
                 return;
             }
-            result.then((/** @type {number} */ value)=>{
-                asked.result = `0x${(value >>> 0).toString(16)} (was waiting)`;
+            result.then((/** @type {number | bigint} */ value)=>{
+                asked.result = `${answerText(value)} (was waiting)`;
                 onCall(asked);
             }, ()=>{
                 // The failure itself is whoever suspended the call's to
