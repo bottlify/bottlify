@@ -6,7 +6,8 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { agreed, judge, nodesOwn, seesWhatItMade, settled, shrink } from './check-garbage.mjs';
+import { agreed, judge, medianOf, nodesOwn, seesWhatItMade, settled, shrink }
+    from './check-garbage.mjs';
 
 const RUN = 'runHere modules/core/src/threads.js';
 /** A thread's measure. @param {Record<string, number>} sites @param {number} [numbers] */
@@ -79,6 +80,19 @@ test('the list only shrinks when it is written', ()=>{
         { engine: { sites: { [RUN]: 10 }, numbers: 40 } });
     assert.deepEqual(shrink({ engine: thread({ [RUN]: 50, 'gone a.js': 80 }, 30) }, listed), listed,
         'a little less is how runs vary, not a site cut');
+});
+
+test('the list is written by the median of several runs, not by one low reading', ()=>{
+    const listed = { engine: { sites: { [RUN]: 64, 'gone a.js': 80 }, numbers: 40 } };
+    const runs = [60, 3, 70].map(bytes=>({ engine: thread({ [RUN]: bytes }, bytes) }));
+    assert.deepEqual(shrink(runs[1], listed).engine.sites, { [RUN]: 3 }, 'one run would');
+    const middle = medianOf(runs);
+    assert.deepEqual([middle.engine.sites.get(RUN)?.bytes, middle.engine.numbers], [60, 60]);
+    assert.deepEqual(shrink(middle, listed).engine.sites, { [RUN]: 64 });
+    // One run in three had it: its median is none, and it is not gone.
+    const once = medianOf([...runs, { engine: thread({ 'gone a.js': 50 }) },
+        { engine: thread({}) }]);
+    assert.equal(shrink(once, listed).engine.sites['gone a.js'], 80);
 });
 
 test('a step\'s garbage is in every window, a lump in one', ()=>{

@@ -24,7 +24,8 @@
  * A small site shows in some windows and not in others, by V8's sampling: what eight of ten
  * runs had is on the list, so that a rare steady reading of it accuses nobody.
  *
- * The list only shrinks: `--write` lowers a site or takes it off, and never adds one.
+ * The list only shrinks: `--write` lowers a site or takes it off, by the median of five runs,
+ * and never adds one.
  * The amounts are held loosely, as the turns a machine idles through a step vary, and what a
  * run is accused of has to stand in a second one.
  *
@@ -47,6 +48,8 @@ const RUN = fileURLToPath(new URL('./garbage-run.mjs', import.meta.url));
 const GROWN = 4;
 /** And the share of its thread's listed bytes a site's growth has to be. */
 const WEIGHS = 0.02;
+/** Runs `--write` takes the median of. */
+const WRITTEN_BY = 5;
 /** Samples in every window for a site to be a step's: fewer is chance. */
 const STEADY = 4;
 /**
@@ -197,6 +200,30 @@ export const agreed = (one, other)=>Object.fromEntries(Object.entries(one)
     }));
 
 /**
+ * Several runs of a scenario as one: each site and each thread's numbers at the runs' median, a
+ * run without a site counted as none. One run is no measure to write: ten entries set by a low
+ * reading each accused an ordinary run later.
+ * @param {Record<string, Measured>[]} runs @returns {Record<string, Measured>}
+ */
+export function medianOf(runs){
+    const middle = (/** @type {number[]} */ values)=>values.sort((a, b)=>a - b)[
+        values.length >> 1];
+    return Object.fromEntries(Object.keys(runs[0]).filter(thread=>runs.every(run=>run[thread]))
+        .map(thread=>{
+            const of = runs.map(run=>run[thread]);
+            const names = new Set(of.flatMap(({ sites })=>[...sites.keys()]));
+            return [thread, { numbers: middle(of.map(({ numbers })=>numbers)),
+                grain: of.reduce((sum, { grain })=>sum + grain, 0) / of.length ** 2,
+                sites: new Map([...names].map(site=>{
+                    const made = of.map(({ sites })=>sites.get(site));
+                    return [site, { line: /** @type {Made} */ (made.find(Boolean)).line,
+                        bytes: middle(made.map(one=>one?.bytes ?? 0)),
+                        steady: made.every(one=>one?.steady) }];
+                })) }];
+        }));
+}
+
+/**
  * The list with what is gone taken off and what fell lowered; nothing added, nothing raised.
  * @param {Record<string, Measured>} measured @param {Record<string, Listed>} listed
  * @returns {Record<string, Listed>}
@@ -210,8 +237,10 @@ export function shrink(measured, listed){
                 .map(([site, bytes])=>{
                     const made = now.sites.get(site);
                     // Within what a run varies by, the larger stays: the least of many
-                    // runs would accuse the next one.
-                    return [site, made && bytes > Math.max(GROWN * made.bytes, GONE * now.grain)
+                    // runs would accuse the next one, and so would none for a site seen
+                    // now and then.
+                    return [site, made?.bytes && bytes >
+                        Math.max(GROWN * made.bytes, GONE * now.grain)
                         ? Number(shown(made.bytes)) : bytes];
                 })),
             numbers: list.numbers > GROWN * now.numbers ? Number(shown(now.numbers))
@@ -277,6 +306,16 @@ export async function check(scenario, listed){
     return { measured: both, found: judge(both, listed) };
 }
 
+/** What `--write` goes by. @param {string} scenario */
+async function rewritten(scenario){
+    const runs = [];
+    for (let run = 0; run < WRITTEN_BY; run++)
+    {
+        runs.push(await measure(scenario));
+    }
+    return { measured: medianOf(runs), found: /** @type {string[]} */ ([]) };
+}
+
 /** @returns {Record<string, Record<string, Listed>>} */
 export const baseline = ()=>JSON.parse(readFileSync(BASELINE, 'utf8'));
 
@@ -291,11 +330,13 @@ if (isMain(import.meta.url))
         {
             throw new Error(`no scenario ${scenario}: one of ${Object.keys(listed).join(', ')}`);
         }
-        const { measured, found } = await check(scenario, listed[scenario]);
+        const { measured, found: accused } = argv.includes('--write') ? await rewritten(scenario)
+            : await check(scenario, listed[scenario]);
         if (argv.includes('--write'))
         {
             listed[scenario] = shrink(measured, listed[scenario]);
         }
+        const found = argv.includes('--write') ? judge(measured, listed[scenario]) : accused;
         process.exitCode = found.length > 0 ? 1 : process.exitCode;
         const sums = Object.entries(measured).map(([thread, { sites, numbers }])=>`${thread} ${
             shown([...sites.values()].reduce((sum, { bytes })=>sum + bytes, 0))} + ${
