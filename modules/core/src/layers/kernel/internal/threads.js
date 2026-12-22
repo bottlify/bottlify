@@ -1227,7 +1227,6 @@ export function createScheduler(options){
         }
         return false;
     };
-    /** The processor time every slice of the process has taken, in milliseconds. */
     /** Slices run on the other executors, and the most threads running at once, this one's included. */
     let executorSlices = 0;
     let mostAtOnce = 0;
