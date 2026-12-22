@@ -32,7 +32,7 @@ import { sharedModulesOf } from '@bottlify/cork';
 import { machine, piece, translateUntil } from '../../../../../cork/src/testing/seeded-pieces.js';
 import { placeTestWorkspace } from '../../../../../cork/src/testing/workspace.fixture.js';
 import { testAccount } from '../testing.fixture.js';
-import { runSharedCharge } from './cork-host.js';
+import { runSharedCharge } from './shared-charge.js';
 import * as recordFrames from '../../../../../cork/src/runtime/record-frame.js';
 
 /** @param {any} value */

@@ -9,6 +9,7 @@ import { visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
 import { filmSurface, isShown, placementOf } from './letterbox.js';
 import { assembleModules } from './core.js';
+import { bringLayers } from './layers/index.js';
 import { createEvents } from './events.js';
 
 import { captureTrace, formatTrace } from './trace.js';
@@ -16,7 +17,7 @@ import { NOT_MEASURED } from './memory-zones.js';
 import {
     DEFAULT_INITIAL_STACK, DEFAULT_MEMORY_SIZE, DEFAULT_THUNK_BASE, DEFAULT_THUNK_CAPACITY,
     MAX_EXECUTORS, processorsFor,
-} from './layers/cpu/module.js';
+} from './layers/cpu/machine.js';
 import { engineContractProblem } from './layers/cpu/engine.js';
 import { SETTINGS } from './settings.js';
 import { createPresenter } from './layers/graphics/webgpu/internal/presenter.js';
@@ -58,7 +59,7 @@ import { remoteClassTable } from './com-link.js';
 import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
-import { runSharedCharge } from './layers/cpu/internal/cork-host.js';
+import { runSharedCharge } from './layers/cpu/internal/shared-charge.js';
 import { createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
     openDoorbell } from '@bottlify/cellar';
 import { timerAt, waitForWake } from '@bottlify/cellar/advanced';
@@ -2236,6 +2237,8 @@ async function buildApp(options){
 
     /** Where each of the engine's libraries lies (`process/library-layout.js`). */
     const places = options.libraryPlaces ?? libraryPlaces(processBits);
+    // The layers first: what guest code there is, they declare.
+    await bringLayers();
     await loadGuestCode(processBits);
     const core = await assembleModules(await layerConfig({
         librarySlots: places.stubs,
@@ -3821,8 +3824,13 @@ export async function createApp(options){
  */
 function askAhead(options){
     const kind = options.executable ? imageKind(options.executable) : null;
-    const guest = kind?.kind === 'pe' && kind.bits ? loadGuestCode(kind.bits) : null;
-    guest?.catch(()=>{});
+    if (kind?.kind === 'pe' && kind.bits)
+    {
+        // Before the layers, which declare most of it: the width alone is said now, and
+        // the layers' files are asked for with their guest code of it (`ahead.js`).
+        loadGuestCode(kind.bits).catch(()=>{});
+    }
+    bringLayers().catch(()=>{});
     engineVersion(options.cork).catch(()=>{});
 }
 

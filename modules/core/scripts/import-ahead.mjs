@@ -17,7 +17,8 @@ import { fileURLToPath } from 'node:url';
 const SRC = fileURLToPath(new URL('../src/', import.meta.url));
 
 /** The modules whose lazy imports happen while a program runs or waits to. */
-const IMPORTERS = ['layers/win32/library-code.js', 'layers/graphics/remote/apis.js'];
+const IMPORTERS = ['layers/index.js', 'layers/win32/library-code.js',
+    'layers/graphics/remote/apis.js'];
 
 /** What stands for an import's files until the chunks have their names. */
 const PLACE = /["'`]@chunks-behind:([^"'`]+)@["'`]/g;

@@ -241,7 +241,8 @@ export function findBoundaryIssues({ src, vendor, requires, dependencies }){
         }
         if (rel[0] === 'layers')
         {
-            return rel[1] === 'index.js'
+            // The list of all layers, and the half of it a process's machine brings.
+            return rel[1] === 'index.js' || rel[1] === 'machine.js'
                 ? { kind: 'layers-index', layer: null }
                 : { kind: 'layer', layer: rel[1] };
         }

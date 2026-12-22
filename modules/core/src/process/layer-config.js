@@ -12,7 +12,7 @@ import {
     moduleKeyOf, walkFile, WHOLE_READ_BYTES, withLibraryExtension,
 } from './libraries.js';
 import { GRAPHICS_CHOICES } from '../layers/graphics/choice.js';
-import { CORK_TSC_MHZ } from '../layers/cpu/internal/cork-host.js';
+import { CORK_TSC_MHZ } from '../layers/cpu/machine.js';
 import { DIR_EXCEPTION } from '../layers/loader/internal/pe.js';
 import { wholeAddress } from '../system/address.js';
 import { guestFields } from '../system/port.js';

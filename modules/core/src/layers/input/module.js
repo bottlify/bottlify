@@ -26,7 +26,7 @@ import { createXInput } from './xinput.js';
  * `attach`, a test produces them directly, and neither can tell the difference.
  */
 
-/** The input layer's module for one graph; see `defaultModules`. */
+/** The input layer's module for one graph; see `bringLayers`. */
 /**
  * Where on the screen a viewport of this size begins: the client of the one
  * visible top-level window that size, whose picture alone it then shows, or
@@ -54,7 +54,7 @@ export function createInputModule(){
     /**
      * The instance this module object made last, for `diagnostics()` and
      * `dispose()`. Every graph is given module objects of its own
-     * (`defaultModules`), so a child's graph built beside its parent's has
+     * (`bringLayers`), so a child's graph built beside its parent's has
      * its own and neither one's going reaches the other's.
      *
      * @type {any}

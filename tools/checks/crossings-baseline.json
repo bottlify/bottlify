@@ -359,13 +359,6 @@
     "reason": "error message for an unknown Windows version at startup"
    }
   },
-  "core/src/layers/win32/module.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "error message for an unknown DirectX choice at startup"
-   }
-  },
   "core/src/layers/win32/msi/sql.js": {
    "JSON.stringify": {
     "count": 1,

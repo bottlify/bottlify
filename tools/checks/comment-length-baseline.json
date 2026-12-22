@@ -699,7 +699,7 @@
  "modules/core/src/layers/win32/mfplat/kit.js": 3,
  "modules/core/src/layers/win32/mfplat/objects.js": 1,
  "modules/core/src/layers/win32/mfreadwrite/functions.js": 1,
- "modules/core/src/layers/win32/module.js": 17,
+ "modules/core/src/layers/win32/module.js": 16,
  "modules/core/src/layers/win32/mpr/functions.js": 2,
  "modules/core/src/layers/win32/msacm32/codecs.js": 2,
  "modules/core/src/layers/win32/msacm32/functions.js": 5,

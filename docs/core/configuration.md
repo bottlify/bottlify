@@ -13,7 +13,8 @@ not settings to ship with.
   `host.provide(name, api)` only for the layer's own name (`src/system/host.js`).
 - `assembleModules(config)` (`src/core.js`) takes `{ layerName: true | false | config }`, orders the
   layers by `requires` and creates them. A disabled layer that another needs is an error before
-  anything is created, naming the layer and the one that requires it; one nothing needs is left out.
+  anything is created, naming the layer and the one that requires it; one nothing needs is left out, its code not
+  loaded.
   A `create` that throws disposes the layers created before it, last first, and the caller gets
   that error; a `dispose` that throws does not stop the rest, and the teardown rejects with an
   `AggregateError` of every cause.

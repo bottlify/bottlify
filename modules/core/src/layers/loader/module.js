@@ -170,10 +170,10 @@ function deferredPlacement(build, done){
     };
 }
 
-/** The loader layer's module for one graph; see `defaultModules`. */
+/** The loader layer's module for one graph; see `bringLayers`. */
 export function createLoaderModule(){
     // What this graph's loader has loaded and bound. Every graph is given module
-    // objects of its own (`defaultModules`), so a child's images are not its parent's.
+    // objects of its own (`bringLayers`), so a child's images are not its parent's.
     /** @type {{ name?: string, base: number, entryPoint: number, unresolved: string[] }[]} */
     let loaded = [];
     /** @type {{ bound: string[], refused: string[], pending: string[] }} */

@@ -515,7 +515,7 @@ function holdingOf(holds){
 // names from the keeper's positive, unpadded owner numbers on that reader.
 let standaloneOwners = 0;
 
-/** The cache layer's module for one graph; see `defaultModules`. */
+/** The cache layer's module for one graph; see `bringLayers`. */
 export function createCacheModule(){
     /** @type {Reader | null} */
     let reader = null;

@@ -28,10 +28,12 @@
  */
 
 import { writeMade } from '../../../system/port.js';
-import { ACCOUNT_UNIT, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_TRIMMED, RUN_HOLDER,
+import { ACCOUNT_UNIT, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_TRIMMED,
     framesBytes, isUnmapped, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
     bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
+import { CORK_TSC_MHZ } from '../machine.js';
+import { TRANSLATION_WEIGHT, runSharedCharge } from './shared-charge.js';
 import { exceptionName, hostFault } from './faults.js';
 import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
@@ -54,15 +56,6 @@ import { bodiesFile, laidSource, readMapped, writeMapped } from '../../../system
 export function guestByLength(asked){
     return asked === 'length' || (asked === undefined && runsJavaScriptCore());
 }
-
-/**
- * What a byte of a translated module held costs the tab, its own included:
- * the compiled machine code, the engine's metadata for the module, and the
- * translator's records of its regions on the JavaScript heap. Measured on the
- * .NET Framework 4.8's setup in Chrome, five processes standing: 14
- * (`roadmap/decisions.md` A245).
- */
-const TRANSLATION_WEIGHT = 14;
 
 /** The account rounds the outstanding amount of each charge as a whole.
  * @param {number} wasmBytes */
@@ -430,15 +423,6 @@ const frameOf = address=>Math.floor(address / 0x10000);
 /** The page an address lies in, of a space past 4 GiB too. @param {number} address */
 const pageOf = address=>Math.floor(address / 4096);
 
-/**
- * The rate cork's time-stamp counter advances at, in MHz, which is the speed
- * the machine reports everywhere else too -- the registry's `~MHz` and CPUID
- * leaves 0x15 and 0x16 -- because a program turns rdtsc deltas into seconds with it. A
- * machine's era is read off this figure: a program that finds 1 GHz picks the
- * settings it ships for the slowest machine it supports.
- */
-export const CORK_TSC_MHZ = 3000;
-
 /** The least a runtime is given to hold its modules in: its own `cacheBytes` 0 would be none. */
 const LEAST_CACHE = 8 << 20;
 
@@ -494,28 +478,6 @@ export function cacheShare(bytes, executors, executor){
     const share = executors <= 1 ? bytes
         : executor === 0 ? bytes * 3 / 4 : bytes / 4 / (executors - 1);
     return Math.max(LEAST_CACHE, Math.floor(share));
-}
-
-/** The run's charge for the modules kept for its processes, by its tab's account. @type {WeakMap<object, ReturnType<typeof openCharge>>} */
-const sharedCharges = new WeakMap();
-
-/**
- * What the translator's modules kept for every process of a run are taken from:
- * the run's own part of the tab's account (`RUN_HOLDER`), one charge for the
- * run, so its processes share one keeping and another run on the same store
- * keeps its own (`sharedModulesOf`).
- *
- * @param {import('../../cache/account.js').RunAccounts} budget  the run's (`memoryBudget`)
- */
-export function runSharedCharge(budget){
-    let charge = sharedCharges.get(budget.tab);
-    if (charge === undefined)
-    {
-        charge = openCharge(openAccount(budget.tab, { holder: RUN_HOLDER }), 'translation',
-            TRANSLATION_WEIGHT);
-        sharedCharges.set(budget.tab, charge);
-    }
-    return charge;
 }
 
 /**
