@@ -36,8 +36,6 @@ export const Level = Object.freeze({
     TRACE: 5,
 });
 
-/** @type {Map<string, number>} */
-const LEVEL_BY_NAME = new Map(Object.entries(Level));
 /** @type {Record<number, string>} */
 const LEVEL_NAMES = {
     1: 'error',
@@ -63,22 +61,16 @@ export function toLevel(value){
     {
         return value;
     }
-    const named = typeof value === 'string' ? LEVEL_BY_NAME.get(value.toUpperCase()) : undefined;
-    if (named !== undefined)
+    if (typeof value === 'string')
     {
-        return named;
+        const found = Object.entries(Level).find(([name])=>name === value.toUpperCase());
+        if (found)
+        {
+            return found[1];
+        }
     }
     throw new Error(`"${String(value)}" is not a log level`);
 }
-
-/**
- * A record's level, given as one or by its name. A name that is none is an error, seen rather than
- * thrown: a write never ends the run it is about.
- *
- * @param {number | string} level @returns {number}
- */
-export const levelGiven = level=>(typeof level === 'number' ? level
-    : LEVEL_BY_NAME.get(level.toUpperCase()) ?? Level.ERROR);
 
 /** How often a drain reader's lap is written into the log, at most. */
 const WARN_EVERY_MS = 1000;
@@ -321,6 +313,13 @@ export function createJournal(options){
          * @param {any} [a] @param {any} [b] @param {any} [c] @param {any} [d]
          */
         write(level, category, message, a, b, c, d){
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && typeof level !== 'number')
+            {
+                // A level's name passes every comparison below and is written at no level.
+                this.write(Level.ERROR, 'log', '{0} is no level of a record of {1}: {2}',
+                    String(level), category, message);
+                return;
+            }
             if (level === Level.OFF || level > (levels.get(category) ?? fallback))
             {
                 rejected++;

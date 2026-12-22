@@ -458,7 +458,7 @@ export function createBridgeModule(){
                 comMissing.set(label, count);
                 if (count === 1 || count % 256 === 0)
                 {
-                    /** @type {any} */ (host.requireApi('log')).write('warn', 'unimplemented',
+                    /** @type {any} */ (host.requireApi('log')).warn('unimplemented',
                         '{0} answered E_NOTIMPL, call {1}', label, count);
                 }
             };
@@ -611,7 +611,7 @@ export function createBridgeModule(){
                     catch (e){
                         // It ends the program that imports the function, so it is said here:
                         // from a worker its death alone is seen.
-                        log.write('error', 'refused', 'a function was not registered: {0}',
+                        log.error('refused', 'a function was not registered: {0}',
                             String(/** @type {Error} */ (e).message));
                         throw e;
                     }

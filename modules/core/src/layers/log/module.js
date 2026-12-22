@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { Level, createJournal, levelGiven, toLevel } from './internal/journal.js';
+import { Level, createJournal, toLevel } from './internal/journal.js';
 import {
     FRAME_COLUMNS, FRAME_MIRROR, PHASE_COLUMNS, PHASE_ROWS, PhaseKind, createProfiler,
 } from './internal/profiler.js';
@@ -294,8 +294,7 @@ export function createLogModule(){
                 trace: at(Level.TRACE),
 
                 /**
-                 * @param {number | string} level  or its name, as the process's events carry it
-                 * @param {string} category @param {string} message
+                 * @param {number} level @param {string} category @param {string} message
                  * @param {any} [a] @param {any} [b] @param {any} [c] @param {any} [d]
                  */
                 write: (level, category, message, a, b, c, d)=>{
@@ -303,7 +302,7 @@ export function createLogModule(){
                     {
                         return;
                     }
-                    journal.write(levelGiven(level), category, message, a, b, c, d);
+                    journal.write(level, category, message, a, b, c, d);
                 },
 
                 /** @param {string} category @param {number} level */
