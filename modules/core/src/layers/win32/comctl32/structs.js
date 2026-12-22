@@ -68,6 +68,31 @@ export const NMLVCUSTOMDRAW = struct([[null, NMCUSTOMDRAW], ['clrText', 'u32'],
     ['iIconEffect', 'i32'], ['iIconPhase', 'i32'], ['iPartId', 'i32'], ['iStateId', 'i32'],
     ['rcText', RECT], ['uAlign', 'u32']]);
 
+/** TTTOOLINFO: its version 1 ends before lParam, 2 before lpReserved. */
+export const TTTOOLINFO = struct([['cbSize', 'u32'], ['uFlags', 'u32'], ['hwnd', 'handle'],
+    ['uId', 'iptr'], ['rect', RECT], ['hinst', 'ptr'], ['lpszText', 'iptr'], ['lParam', 'iptr'],
+    ['lpReserved', 'ptr']]);
+export const TTHITTESTINFO = struct([['hwnd', 'handle'], ['pt', POINT], ['ti', TTTOOLINFO]]);
+export const TTGETTITLE = struct([['dwSize', 'u32'], ['uTitleBitmap', 'u32'], ['cch', 'u32'],
+    ['pszTitle', 'ptr']]);
+/** @param {'u8' | 'u16'} unit  A character of the text's own buffer. */
+const tipDisplay = unit=>struct([['hdr', NMHDR], ['lpszText', 'iptr'], ['szText', unit, 80],
+    ['hinst', 'ptr'], ['uFlags', 'u32'], ['lParam', 'iptr']]);
+export const NMTTDISPINFOA = tipDisplay('u8');
+export const NMTTDISPINFOW = tipDisplay('u16');
+
+/** The same shape in both spellings; version 1 ends before the header's title, 2 before hActCtx. */
+export const PROPSHEETPAGE = struct([['dwSize', 'u32'], ['dwFlags', 'u32'], ['hInstance', 'ptr'],
+    ['pszTemplate', 'ptr'], ['hIcon', 'ptr'], ['pszTitle', 'ptr'], ['pfnDlgProc', 'ptr'],
+    ['lParam', 'iptr'], ['pfnCallback', 'ptr'], ['pcRefParent', 'ptr'], ['pszHeaderTitle', 'ptr'],
+    ['pszHeaderSubTitle', 'ptr'], ['hActCtx', 'ptr'], ['hbmHeader', 'ptr']]);
+/** Version 1 ends before the watermark. */
+export const PROPSHEETHEADER = struct([['dwSize', 'u32'], ['dwFlags', 'u32'],
+    ['hwndParent', 'handle'], ['hInstance', 'ptr'], ['hIcon', 'ptr'], ['pszCaption', 'ptr'],
+    ['nPages', 'u32'], ['nStartPage', 'ptr'], ['phpage', 'ptr'], ['pfnCallback', 'ptr'],
+    ['hbmWatermark', 'ptr'], ['hplWatermark', 'handle'], ['hbmHeader', 'ptr']]);
+export const PSHNOTIFY = struct([['hdr', NMHDR], ['lParam', 'iptr']]);
+
 /**
  * A control's reading and writing of its structures: a field by its name, in the structure's
  * table at the process's width, never by a number.

@@ -19,6 +19,7 @@ import { HEADER_STRUCTURES, createHeaderProcedure } from './header.js';
 import { LISTVIEW_STRUCTURES, createListViewProcedure } from './listview.js';
 import { STATUSBAR_STRUCTURES, createStatusBarProcedure } from './statusbar.js';
 import { TAB_STRUCTURES, createTabProcedure } from './tab.js';
+import { TOOLTIPS_STRUCTURES, createTooltipProcedure } from './tooltips.js';
 import { TREEVIEW_STRUCTURES, createTreeViewProcedure } from './treeview.js';
 
 /** @type {[string, Map<number, import('../../../system/layout.js').Layout>, any][]} */
@@ -27,6 +28,7 @@ const CONTROLS = [
     ['SysHeader32', HEADER_STRUCTURES, createHeaderProcedure],
     ['SysListView32', LISTVIEW_STRUCTURES, createListViewProcedure],
     ['SysTabControl32', TAB_STRUCTURES, createTabProcedure],
+    ['tooltips_class32', TOOLTIPS_STRUCTURES, createTooltipProcedure],
     ['SysTreeView32', TREEVIEW_STRUCTURES, createTreeViewProcedure],
 ];
 
@@ -48,12 +50,14 @@ const places = (layout, width, base = 0)=>fieldsOf(layout.at(width)).flatMap(fie
 
 /**
  * What a field is given: every bit of a mask, no text at a pointer, no subitem, for an item is
- * inserted without one, and one else.
+ * inserted without one, a size its control takes, and one else.
  */
-const planted = (/** @type {{ name: string, kind: string, size: number }} */ { name, kind, size })=>
+const planted = (/** @type {{ name: string, kind: string, size: number }} */ { name, kind, size },
+    /** @type {import('../../../system/layout.js').Table} */ table)=>
     Array.from({ length: size }, (_, at)=>(name === 'mask' ? 0xff
-        : ['ptr', 'iptr'].includes(kind) ? Math.floor(EMPTY / 2 ** (8 * at)) & 0xff
-            : at === 0 && name !== 'iSubItem' ? 1 : 0));
+        : name === 'cbSize' ? (at === 0 ? table.lpReserved ?? table.SIZE : 0)
+            : ['ptr', 'iptr'].includes(kind) ? Math.floor(EMPTY / 2 ** (8 * at)) & 0xff
+                : at === 0 && name !== 'iSubItem' ? 1 : 0));
 
 for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
 {
@@ -75,7 +79,8 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
                 {
                     touched.length = 0;
                     const fields = places(layout, width);
-                    fields.forEach(field=>control.plant(AT + field.offset, planted(field)));
+                    fields.forEach(field=>control.plant(AT + field.offset,
+                        planted(field, layout.at(width))));
                     await control.send(message, 0, AT);
                     assert.notEqual(touched.length, 0, `message 0x${message.toString(16)} read`);
                     /** @param {number} offset */
