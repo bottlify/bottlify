@@ -1113,11 +1113,12 @@ test('a scroll bar\'s thumb held and moved has what each SB_THUMBTRACK scrolled 
     dispatched.length = 0;
     queue.post({ hwnd: 0, message: WM_LBUTTONDOWN, wParam: 1, lParam: 0, time: 0,
         x: 10 + 300 - 8, y: 20 + 20 });
-    // What the pointer does while the window holds the mouse, in its client
-    // coordinates, as the input layer hands it on.
+    // What the pointer does while the window holds the mouse, at 100,60 of its client area:
+    // the mouse's own, so taken after the press.
     for (const message of [WM_MOUSEMOVE, WM_LBUTTONUP])
     {
-        queue.post({ hwnd, message, wParam: 0, lParam: (60 << 16 | 100) >>> 0, time: 0 });
+        queue.post({ hwnd, message, wParam: 0, lParam: (60 << 16 | 100) >>> 0, time: 0,
+            x: 110, y: 80 });
     }
     await drain();
     const seen = dispatched.filter(one=>one.hwnd === hwnd

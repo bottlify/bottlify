@@ -1488,12 +1488,20 @@ export function createMessageQueue(options = {}){
             // A loop rather than findIndex, and the filter copied only where
             // it names no thread: an empty queue is looked at hundreds of
             // thousands of times a second, and each look's garbage counts.
+            // What was posted comes before the input: the character a key makes is
+            // taken before the next key, however fast the keys came.
             let index = -1;
             for (let at = 0; at < pending.length; at++)
             {
-                if (belongs(pending[at], asking) && accepts(pending[at], filter))
+                const fromInput = input.has(pending[at]);
+                if ((index >= 0 && fromInput) || !belongs(pending[at], asking)
+                    || !accepts(pending[at], filter))
                 {
-                    index = at;
+                    continue;
+                }
+                index = at;
+                if (!fromInput)
+                {
                     break;
                 }
             }
