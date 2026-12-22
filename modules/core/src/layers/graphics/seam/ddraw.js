@@ -98,7 +98,7 @@ import { textureFormatOffered } from './texture-formats.js';
 import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, registryMode } from '../../win32/user32/display.js';
 import { readGuid } from '../../../system/guid.js';
 import { wholeAddress } from '../../../system/address.js';
-import { createEnumerations } from './enumerations.js';
+import { createEnumerations } from '../../../system/enumerations.js';
 import { slotsOf } from '../../../system/signature.js';
 import { WNDCLASSA, write } from '../../../system/layout.js';
 
@@ -527,7 +527,9 @@ export function createDirectDrawSeam(
         now, refresh, height: ()=>root.displayMode.height,
     });
 
-    const enumerations = createEnumerations({ callGuest, currentThread, scratch });
+    const enumerations = createEnumerations({ currentThread,
+        callGuest: callGuest && ((entry, args, thread)=>callGuest({ entry, args, thread })),
+        allocate: scratch && (bytes=>scratch.allocate(bytes)) });
     /** What a surface or a mode is described in, of either generation. */
     const DESCRIPTOR_BYTES = SURFACE_DESC2.sizeOf(guest.pointerSize);
 

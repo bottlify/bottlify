@@ -48,7 +48,7 @@ import {
 } from './structs-legacy.js';
 import { readGuid } from '../../../system/guid.js';
 import { SURFACE_DESC, writeSurfaceDesc } from '../ddraw/structs.js';
-import { createEnumerations } from './enumerations.js';
+import { createEnumerations } from '../../../system/enumerations.js';
 import { guidBytes } from '../../../system/guid.js';
 import {
     D3DCOLOR_MONO, D3DCOLOR_RGB, D3DDD, D3DDEVCAPS_FLOATTLVERTEX,
@@ -172,7 +172,9 @@ export function createLegacyDirect3DSeam(
         return made;
     };
 
-    const enumerations = createEnumerations({ callGuest, currentThread, scratch });
+    const enumerations = createEnumerations({ currentThread,
+        callGuest: callGuest && ((entry, args, thread)=>callGuest({ entry, args, thread })),
+        allocate: scratch && (bytes=>scratch.allocate(bytes)) });
 
     /** @param {number} pointer @param {any} object @param {any[]} interfaces @param {string} id */
     const handBack = (pointer, object, interfaces, id)=>{

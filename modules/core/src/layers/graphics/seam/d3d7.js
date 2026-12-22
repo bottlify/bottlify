@@ -39,7 +39,7 @@ import { readGuid } from '../../../system/guid.js';
 import { struct } from '../../../system/layout.js';
 import { TEXTURE_FORMATS } from './texture-formats.js';
 import { DDPIXELFORMAT, writePixelFormat } from '../ddraw/structs.js';
-import { createEnumerations } from './enumerations.js';
+import { createEnumerations } from '../../../system/enumerations.js';
 import { depthFormatForDepth } from '../ddraw/objects.js';
 import {
     D3DVBCAPS_DONOTCLIP, DDERR_INVALIDPARAMS, D3D_OK,
@@ -560,7 +560,9 @@ export function createDirect3D7Seam(
         return made;
     };
 
-    const enumerations = createEnumerations({ callGuest, currentThread, scratch });
+    const enumerations = createEnumerations({ currentThread,
+        callGuest: callGuest && ((entry, args, thread)=>callGuest({ entry, args, thread })),
+        allocate: scratch && (bytes=>scratch.allocate(bytes)) });
     /**
      * A device's description and name, which a program may keep: written once each and handed
      * out by every enumeration, whatever the program wrote over them (Wine's d3d
