@@ -1167,6 +1167,7 @@ export function createSyncFunctions(host){
         WaitForMultipleObjects: {
             sig: 'DWORD WaitForMultipleObjects(DWORD nCount, const HANDLE *lpHandles, '
                 + 'BOOL bWaitAll, DWORD dwMilliseconds)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([count, handles, all, timeout])=>waitMany(count, handles, all, timeout),
         },
@@ -1549,6 +1550,7 @@ export function createSyncFunctions(host){
 
         SuspendThread: {
             sig: 'DWORD SuspendThread(HANDLE hThread)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const child = onChildThread(handle, 'SuspendThread');
@@ -1580,6 +1582,7 @@ export function createSyncFunctions(host){
 
         ResumeThread: {
             sig: 'DWORD ResumeThread(HANDLE hThread)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle])=>{
                 // A child's first thread is resumed where the child runs: one

@@ -6186,6 +6186,7 @@ export function createFileFunctions(host){
         SetFilePointer: {
             sig: 'DWORD SetFilePointer(HANDLE, LONG lDistanceToMove, PLONG lpDistanceToMoveHigh, '
                 + 'DWORD dwMoveMethod)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle, distance, highPointer, method])=>{
                 const file = object(handle, 'file');
@@ -6300,6 +6301,7 @@ export function createFileFunctions(host){
          */
         GetFileSize: {
             sig: 'DWORD GetFileSize(HANDLE, LPDWORD lpFileSizeHigh)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle, highPointer])=>{
                 const file = object(handle, 'file');
@@ -6385,8 +6387,8 @@ export function createFileFunctions(host){
         RemoveDirectoryW: signed('BOOL RemoveDirectoryW(LPCSTR)', removeDirectory.wide),
 
         /** One body, both spellings. */
-        GetFileAttributesA: signed('DWORD GetFileAttributes(LPCSTR)', getFileAttributes.ansi),
-        GetFileAttributesW: signed('DWORD GetFileAttributesW(LPCSTR)', getFileAttributes.wide),
+        GetFileAttributesA: signed('DWORD GetFileAttributes(LPCSTR)', getFileAttributes.ansi, -1),
+        GetFileAttributesW: signed('DWORD GetFileAttributesW(LPCSTR)', getFileAttributes.wide, -1),
         GetFileAttributesExA: getFileAttributesEx.ansi,
         GetFileAttributesExW: getFileAttributesEx.wide,
 

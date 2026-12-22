@@ -251,18 +251,18 @@ export function createUsKeyFunctions(host){
 
     return {
         ...signedAll(
-            'LONG SHRegOpenUSKeyA(LPCSTR pszPath, REGSAM samDesired, '
+            'LSTATUS SHRegOpenUSKeyA(LPCSTR pszPath, REGSAM samDesired, '
                 + 'HUSKEY hRelativeUSKey, PHUSKEY phNewUSKey, BOOL fIgnoreHKCU)',
             both('SHRegOpenUSKey', 20, (width, args)=>openUs(width, args, false))),
 
         /** Made under the roots the SHREGSET flags name. */
         ...signedAll(
-            'LONG SHRegCreateUSKeyA(LPCSTR pszPath, REGSAM samDesired, '
+            'LSTATUS SHRegCreateUSKeyA(LPCSTR pszPath, REGSAM samDesired, '
                 + 'HUSKEY hRelativeUSKey, PHUSKEY phNewUSKey, DWORD dwFlags)',
             both('SHRegCreateUSKey', 20, (width, args)=>openUs(width, args, true))),
 
         SHRegCloseUSKey: {
-            sig: 'LONG SHRegCloseUSKey(HUSKEY hUSKey)',
+            sig: 'LSTATUS SHRegCloseUSKey(HUSKEY hUSKey)',
             /** @param {number[]} args */
             handler: ([handle])=>{
                 const key = keys.get(handle >>> 0);
@@ -287,7 +287,7 @@ export function createUsKeyFunctions(host){
          * data in its place, as SHRegGetUSValue answers.
          */
         ...signedAll(
-            'LONG SHRegQueryUSValueA(HUSKEY hUSKey, LPCSTR pszValue, '
+            'LSTATUS SHRegQueryUSValueA(HUSKEY hUSKey, LPCSTR pszValue, '
                 + 'DWORD *pdwType, void *pvData, DWORD *pcbData, BOOL fIgnoreHKCU, '
                 + 'void *pvDefaultData, DWORD dwDefaultDataSize)',
             both('SHRegQueryUSValue', 32, (width, args)=>{
@@ -329,7 +329,7 @@ export function createUsKeyFunctions(host){
             })),
 
         ...signedAll(
-            'LONG SHRegWriteUSValueA(HUSKEY hUSKey, LPCSTR pszValue, DWORD dwType, '
+            'LSTATUS SHRegWriteUSValueA(HUSKEY hUSKey, LPCSTR pszValue, DWORD dwType, '
                 + 'const void *pvData, DWORD cbData, DWORD dwFlags)',
             both('SHRegWriteUSValue', 24, (width, args)=>{
                 const key = keys.get(args[0] >>> 0);
@@ -338,7 +338,7 @@ export function createUsKeyFunctions(host){
 
         /** SHRegCreateUSKey, SHRegWriteUSValue and SHRegCloseUSKey in one. */
         ...signedAll(
-            'LONG SHRegSetUSValueA(LPCSTR pszSubKey, LPCSTR pszValue, '
+            'LSTATUS SHRegSetUSValueA(LPCSTR pszSubKey, LPCSTR pszValue, '
                 + 'DWORD dwType, const void *pvData, DWORD cbData, DWORD dwFlags)',
             both('SHRegSetUSValue', 24, (width, [subKey, value, type, data, size, flags])=>{
                 if (!usable())
@@ -371,7 +371,7 @@ export function createUsKeyFunctions(host){
             })),
 
         ...signedAll(
-            'LONG SHRegDeleteUSValueA(HUSKEY hUSKey, LPCSTR pszValue, '
+            'LSTATUS SHRegDeleteUSValueA(HUSKEY hUSKey, LPCSTR pszValue, '
                 + 'SHREGDEL_FLAGS delRegFlags)',
             both('SHRegDeleteUSValue', 12, (width, [handle, value, flags])=>{
                 const key = keys.get(handle >>> 0);
@@ -390,7 +390,7 @@ export function createUsKeyFunctions(host){
 
         /** SHDeleteEmptyKey under the sides the flags name. */
         ...signedAll(
-            'LONG SHRegDeleteEmptyUSKeyA(HUSKEY hUSKey, LPCSTR pszSubKey, '
+            'LSTATUS SHRegDeleteEmptyUSKeyA(HUSKEY hUSKey, LPCSTR pszSubKey, '
                 + 'SHREGDEL_FLAGS delRegFlags)',
             both('SHRegDeleteEmptyUSKey', 12, (width, [handle, subKey, flags])=>{
                 const key = keys.get(handle >>> 0);
@@ -419,7 +419,7 @@ export function createUsKeyFunctions(host){
             })),
 
         ...signedAll(
-            'LONG SHRegEnumUSKeyA(HUSKEY hUSKey, DWORD dwIndex, LPSTR pszName, '
+            'LSTATUS SHRegEnumUSKeyA(HUSKEY hUSKey, DWORD dwIndex, LPSTR pszName, '
                 + 'LPDWORD pcchName, SHREGENUM_FLAGS enumRegFlags)',
             both('SHRegEnumUSKey', 20, (width, [handle, index, name, size, flags])=>{
                 const key = keys.get(handle >>> 0);
@@ -430,7 +430,7 @@ export function createUsKeyFunctions(host){
             })),
 
         ...signedAll(
-            'LONG SHRegEnumUSValueA(HUSKEY hUSKey, DWORD dwIndex, '
+            'LSTATUS SHRegEnumUSValueA(HUSKEY hUSKey, DWORD dwIndex, '
                 + 'LPSTR pszValueName, LPDWORD pcchValueNameLen, LPDWORD pdwType, void *pvData, '
                 + 'LPDWORD pcbData, SHREGENUM_FLAGS enumRegFlags)',
             both('SHRegEnumUSValue', 32, (width, args)=>{
@@ -443,7 +443,7 @@ export function createUsKeyFunctions(host){
             })),
 
         ...signedAll(
-            'LONG SHRegQueryInfoUSKeyA(HUSKEY hUSKey, LPDWORD pcSubKeys, '
+            'LSTATUS SHRegQueryInfoUSKeyA(HUSKEY hUSKey, LPDWORD pcSubKeys, '
                 + 'LPDWORD pcchMaxSubKeyLen, LPDWORD pcValues, LPDWORD pcchMaxValueNameLen, '
                 + 'SHREGENUM_FLAGS enumRegFlags)',
             both('SHRegQueryInfoUSKey', 24, (width, args)=>{

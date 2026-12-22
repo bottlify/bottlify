@@ -558,6 +558,56 @@ export function resultKindOf(written){
     return bare === 'void' || bare === 'VOID' ? 'void' : kindOf(bare);
 }
 
+/** The error codes a result's type carries itself, for want of memory. */
+const NO_MEMORY = new Map(Object.entries({
+    HRESULT: 0x8007000e, // E_OUTOFMEMORY
+    NTSTATUS: 0xc0000017, // STATUS_NO_MEMORY
+    MMRESULT: 7, // MMSYSERR_NOMEM
+    Status: 3, // GDI+'s OutOfMemory
+    RPC_STATUS: 14, // RPC_S_OUT_OF_MEMORY
+    CONFIGRET: 2, // CR_OUT_OF_MEMORY
+    LSTATUS: 8, // ERROR_NOT_ENOUGH_MEMORY
+    NETIOAPI_API: 8,
+    NETIO_STATUS: 8,
+    NET_API_STATUS: 8,
+    PDH_STATUS: 0xc0000bbb, // PDH_MEMORY_ALLOCATION_FAILURE
+    errno_t: 12, // ENOMEM
+}));
+/** A handle, whose failure is NULL but for `INVALID_HANDLES` and an HFILE's, HFILE_ERROR. */
+const HANDLES = /^(?:H(?!FILE$|RESULT$)[A-Z0-9_]+|SC_HANDLE)$/;
+/** The functions whose failure is INVALID_HANDLE_VALUE, as their pages say, A/W and Ex off. */
+const INVALID_HANDLES = new Set(['CreateFile', 'CreateFile2', 'CreateFileTransacted', 'ReOpenFile',
+    'CreateNamedPipe', 'CreateMailslot', 'CreateToolhelp32Snapshot', 'CreateConsoleScreenBuffer',
+    'FindFirstFile', 'FindFirstFileName', 'FindFirstStream', 'FindFirstVolume',
+    'FindFirstVolumeMountPoint', 'FindFirstChangeNotification', 'GetStdHandle', 'IcmpCreateFile',
+    'Icmp6CreateFile', 'CryptCATOpen', 'SetupDiGetClassDevs', 'SetupDiCreateDeviceInfoList',
+    'SetupOpenInfFile']);
+
+/**
+ * What a function answers when there is no memory for what it was asked, by its result's
+ * type: a code that says so, or 0 where failure is FALSE or NULL and the last error says
+ * why. Null where the type does not tell (a DWORD, a LONG, an int): the function's
+ * declaration says it, by `noRoom`.
+ *
+ * @param {string} written  the result as the signature writes it
+ * @param {string} [name]  the function's
+ * @returns {number | null}
+ */
+export function noRoomOf(written, name = ''){
+    const type = lastWord(written.replace(NOT_TYPE, ' ').trim());
+    if (written.includes('*') || returnsPointer(written))
+    {
+        return 0;
+    }
+    if (HANDLES.test(type))
+    {
+        return INVALID_HANDLES.has(name.replace(/(?:Ex)?[AW]?$/, '')) ? -1 : 0;
+    }
+    return NO_MEMORY.get(type)
+        ?? (type === 'BOOL' || type === 'BOOLEAN' || type === 'ATOM' || type === 'D3DXHANDLE'
+            ? 0 : null);
+}
+
 /**
  * What a declaration says of a call, each field of it the bridge reads
  * (`bridge/internal/dispatch.js`'s `shape`).
@@ -620,6 +670,21 @@ export function partsOf(sig){
     }
     return { result: head.slice(0, named.index).trim(), name: named[0],
         params: sig.slice(open + 1, close).replace(/\r?\n\s*\*/g, ' ') };
+}
+
+/**
+ * What a declared function answers for want of memory: its own `noRoom`, or what its
+ * signature's type tells (`noRoomOf`); null where neither does.
+ *
+ * @param {{ sig?: string, noRoom?: number }} fn @returns {number | null}
+ */
+export function noRoomFor({ sig, noRoom }){
+    if (noRoom !== undefined || sig === undefined)
+    {
+        return noRoom ?? null;
+    }
+    const { result, name } = partsOf(sig);
+    return noRoomOf(result, name);
 }
 
 /** @type {Map<string, Shape>} */
@@ -772,15 +837,17 @@ export const argBytesOf = (spec, form)=>{
  * @template {object} T
  * @param {string} sig  `RET Name(params)`
  * @param {T} spec
+ * @param {number} [noRoom]  its answer for want of memory, where its type does not tell
  * @returns {T & { sig: string }}
  */
-export const signed = (sig, spec)=>{
+export const signed = (sig, spec, noRoom)=>{
     if (spec !== undefined && (typeof spec !== 'object' || spec === null))
     {
         throw new TypeError(`signed: ${sig} is given ${typeof spec}, not a spec`);
     }
     // An absent spec stays absent (a library that has not the function).
-    return /** @type {T & { sig: string }} */ (spec === undefined ? undefined : { ...spec, sig });
+    return /** @type {T & { sig: string }} */ (spec === undefined ? undefined
+        : { ...spec, sig, ...noRoom === undefined ? {} : { noRoom } });
 };
 
 /**

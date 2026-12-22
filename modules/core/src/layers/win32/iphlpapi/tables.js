@@ -655,6 +655,7 @@ export function createIphlpapiTables(host, model){
         GetExtendedTcpTable: {
             sig: 'DWORD GetExtendedTcpTable(PVOID pTcpTable, PDWORD pdwSize, BOOL bOrder, '
                 + 'ULONG ulAf, TCP_TABLE_CLASS TableClass, ULONG Reserved)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([out, size, order, family, tableClass])=>{
                 const kind = wholeAddress(tableClass);
@@ -689,6 +690,7 @@ export function createIphlpapiTables(host, model){
         GetExtendedUdpTable: {
             sig: 'DWORD GetExtendedUdpTable(PVOID pUdpTable, PDWORD pdwSize, BOOL bOrder, '
                 + 'ULONG ulAf, UDP_TABLE_CLASS TableClass, ULONG Reserved)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([out, size, order, family, tableClass])=>{
                 const kind = wholeAddress(tableClass);
@@ -816,6 +818,7 @@ export function createIphlpapiTables(host, model){
 
         GetIfTable: {
             sig: 'DWORD GetIfTable(PMIB_IFTABLE pIfTable, PULONG pdwSize, BOOL bOrder)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([out, size, order])=>{
                 const rows = interfaces().map(one=>one.index);
@@ -848,6 +851,7 @@ export function createIphlpapiTables(host, model){
         GetIpForwardTable: {
             sig: 'DWORD GetIpForwardTable(PMIB_IPFORWARDTABLE pIpForwardTable, PULONG pdwSize, '
                 + 'BOOL bOrder)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([out, size, order])=>sized(out, size, forwardTable((order | 0) !== 0)),
         },
@@ -915,6 +919,7 @@ export function createIphlpapiTables(host, model){
 
         GetTcpTable: {
             sig: 'DWORD GetTcpTable(PMIB_TCPTABLE TcpTable, PULONG SizePointer, BOOL Order)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([out, size, order])=>sized(out, size,
                 table(tcpRows((order | 0) !== 0), 20, 4, (view, at, row)=>{
@@ -928,6 +933,7 @@ export function createIphlpapiTables(host, model){
 
         GetUdpTable: {
             sig: 'DWORD GetUdpTable(PMIB_UDPTABLE UdpTable, PULONG SizePointer, BOOL Order)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([out, size, order])=>sized(out, size,
                 table(udpRows((order | 0) !== 0), 8, 4, (view, at, local)=>{
@@ -943,6 +949,7 @@ export function createIphlpapiTables(host, model){
          */
         SetTcpEntry: {
             sig: 'DWORD SetTcpEntry(PMIB_TCPROW pTcpRow)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([row])=>{
                 if (wholeAddress(row) === 0 || readU32(wholeAddress(row)) !== TCP_DELETE_TCB)
@@ -1008,6 +1015,7 @@ export function createIphlpapiTables(host, model){
          */
         GetNetworkParams: {
             sig: 'DWORD GetNetworkParams(PFIXED_INFO pFixedInfo, PULONG pOutBufLen)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([out, size])=>{
                 const bytes = new Uint8Array(FIXED.SIZE);
@@ -1038,6 +1046,7 @@ export function createIphlpapiTables(host, model){
         GetPerAdapterInfo: {
             sig: 'DWORD GetPerAdapterInfo(ULONG IfIndex, PIP_PER_ADAPTER_INFO pPerAdapterInfo, '
                 + 'PULONG pOutBufLen)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([index, out, size])=>{
                 if (wholeAddress(size) === 0)
@@ -1064,6 +1073,7 @@ export function createIphlpapiTables(host, model){
 
         GetAdapterIndex: {
             sig: 'DWORD GetAdapterIndex(LPWSTR AdapterName, PULONG IfIndex)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([name, out])=>{
                 if (wholeAddress(name) === 0 || wholeAddress(out) === 0)
@@ -1084,6 +1094,7 @@ export function createIphlpapiTables(host, model){
         GetBestRoute: {
             sig: 'DWORD GetBestRoute(DWORD dwDestAddr, DWORD dwSourceAddr, '
                 + 'PMIB_IPFORWARDROW pBestRoute)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([destination, , out])=>{
                 if (wholeAddress(out) === 0)
@@ -1102,6 +1113,7 @@ export function createIphlpapiTables(host, model){
 
         GetBestInterfaceEx: {
             sig: 'DWORD GetBestInterfaceEx(struct sockaddr *pDestAddr, PDWORD pdwBestIfIndex)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([address, out])=>{
                 if (wholeAddress(address) === 0 || wholeAddress(out) === 0)
@@ -1493,6 +1505,7 @@ export function createIphlpapiTables(host, model){
         GetOwnerModuleFromTcpEntry: {
             sig: 'DWORD GetOwnerModuleFromTcpEntry(PMIB_TCPROW_OWNER_MODULE pTcpEntry, '
                 + 'TCPIP_OWNER_MODULE_INFO_CLASS Class, PVOID pBuffer, PDWORD pdwSize)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([entry, , , size])=>(wholeAddress(entry) === 0 || wholeAddress(size) === 0
                 ? ERROR_INVALID_PARAMETER : ERROR_NOT_FOUND),
