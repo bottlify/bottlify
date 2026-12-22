@@ -549,7 +549,7 @@ const STAGE_SHADERS = Object.freeze({
  */
 
 /**
- * @param {(id: string, slots: readonly [string, number, string?][],
+ * @param {(id: string, slots: readonly [string, number, string][],
  *     implemented: Record<string, any>,
  *     guests?: Record<string, (builder: { trap: number }) => number>,
  *     released?: (target: any, pointers: Iterable<number>) => void) => any} describe

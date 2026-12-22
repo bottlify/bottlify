@@ -1017,7 +1017,7 @@ export function createDirect3D9Seam(
      * A texture kind's own interface, and the two it derives from over the
      * same methods: their slots are the front of its own.
      *
-     * @param {string} id @param {readonly [string, number, string?][]} slots @param {any} methods
+     * @param {string} id @param {readonly [string, number, string][]} slots @param {any} methods
      */
     const textureFamily = (id, slots, methods, guests = {})=>[
         describeResource(id, slots, methods, guests, retire),

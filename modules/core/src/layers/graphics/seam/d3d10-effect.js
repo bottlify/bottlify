@@ -123,7 +123,7 @@ export const ID3D10EFFECTVARIABLE_SLOTS = slotsOf([
  * Each kind's interface: its id and the methods it adds after
  * ID3D10EffectVariable's.
  *
- * @type {Readonly<Record<string, { iid: string, slots: readonly [string, number, string?][] }>>}
+ * @type {Readonly<Record<string, { iid: string, slots: readonly [string, number, string][] }>>}
  */
 export const EFFECT_VARIABLE_INTERFACES = Object.freeze({
     [VARIABLE_KIND.VARIABLE]: { iid: IID.ID3D10EffectVariable, slots: [] },
@@ -270,7 +270,7 @@ export function createEffectSeam(context){
 
     /**
      * @param {string} id
-     * @param {readonly [string, number, string?][]} slots
+     * @param {readonly [string, number, string][]} slots
      * @param {Record<string, (target: any, args: number[]) => number | void>} implemented
      * @param {boolean} [bare]
      */

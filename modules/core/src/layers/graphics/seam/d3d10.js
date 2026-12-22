@@ -84,12 +84,12 @@ import { labelAt } from '../internal/guest-text.js';
  * implementation says a number, so the map is widened once, here.
  *
  * @param {string} id
- * @param {readonly [string, number, string?][]} slots
+ * @param {readonly [string, number, string][]} slots
  * @param {Record<string, (target: any, args: number[]) => number | void | Promise<number>>}
  *     implemented
  */
 /**
- * @param {string} id @param {readonly [string, number, string?][]} slots
+ * @param {string} id @param {readonly [string, number, string][]} slots
  * @param {Record<string, (target: any, args: number[]) => number | void | Promise<number>>}
  *     implemented
  * @param {Record<string, (builder: { trap: number }) => number>} [guests]
@@ -954,7 +954,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /**
      * An interface whose methods the host makes after the rings are played.
      *
-     * @param {string} id @param {readonly [string, number, string?][]} slots
+     * @param {string} id @param {readonly [string, number, string][]} slots
      * @param {Record<string, (target: any, args: number[]) => number | void | Promise<number>>}
      *     implemented
      * @param {Record<string, (options: { trap: number }) => number>} [guests]
@@ -1301,7 +1301,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * The same method map under an interface and the bases it extends: a base
      * is a prefix of the derived vtable, so the map serves both.
      *
-     * @param {[string, readonly [string, number, string?][]][]} faces  Interface id and its slots.
+     * @param {[string, readonly [string, number, string][]][]} faces  Interface id and its slots.
      * @param {Record<string, (target: any, args: number[]) => number | void | Promise<number>>}
      *     methods
      */
@@ -1310,15 +1310,15 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * out under IDXGIFactory1 to 7 with one vtable, and a program calls IDXGIFactory2's
      * methods through the pointer CreateDXGIFactory1 gave it.
      *
-     * @param {readonly [string, number, string?][]} slots
-     * @param {[string, readonly [string, number, string?][]][]} faces
-     * @returns {readonly [string, number, string?][]}
+     * @param {readonly [string, number, string][]} slots
+     * @param {[string, readonly [string, number, string][]][]} faces
+     * @returns {readonly [string, number, string][]}
      */
     const widest = (slots, faces)=>faces.reduce((best, [, other])=>(other.length > best.length
         && slots.every(([name], index)=>other[index]?.[0] === name) ? other : best), slots);
 
     /**
-     * @param {[string, readonly [string, number, string?][]][]} faces @param {any} methods
+     * @param {[string, readonly [string, number, string][]][]} faces @param {any} methods
      * @param {Record<string, (builder: { trap: number }) => number>} [guests]
      */
     const describeAll =(faces, methods, guests)=>faces.map(([id, slots])=>describe(id,
@@ -2772,7 +2772,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /**
      * @param {string} id
      * @param {import('../d3d10/structs.js').ViewUnion} union  How its description is laid out.
-     * @param {[string, readonly [string, number, string?][]][]} [later]  Its later versions.
+     * @param {[string, readonly [string, number, string][]][]} [later]  Its later versions.
      * @param {import('../d3d10/structs.js').ViewUnion} [union1]  The 10.1 description's.
      */
     const viewInterfaces = (id, union, later = [], union1 = union)=>describeAll([
@@ -2817,7 +2817,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
     /**
      * @param {string} id
      * @param {(desc: any, out: number) => void} write
-     * @param {[string, readonly [string, number, string?][]][]} [later]  Its later versions.
+     * @param {[string, readonly [string, number, string][]][]} [later]  Its later versions.
      */
     const stateInterfaces = (id, write, later = [])=>describeAll([
         [id, ID3D10STATE_SLOTS], [IID.ID3D10DeviceChild, ID3D10DEVICECHILD_SLOTS], ...later,
