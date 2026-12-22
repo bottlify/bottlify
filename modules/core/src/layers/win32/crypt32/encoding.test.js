@@ -257,6 +257,20 @@ test('CertNameToStr writes a name in either width, cut to its room, or says the 
     }
 });
 
+test('CertNameToStr answers a name it cannot decode with an empty string', ()=>{
+    const { call, put, guest } = setup();
+    for (const bytes of [[], [0x30], [0x04, 0x01, 0x00], [0x30, 0x7f, 0x31]])
+    {
+        const blob = put(new Uint8Array(8));
+        guest.set32(blob, bytes.length);
+        guest.setPtr(blob + 4, put(Uint8Array.from(bytes)));
+        const out = put(new Uint8Array(8).fill(0xee));
+        assert.equal(call('CertNameToStrA', 1, blob, 3, 0, 0), 1);
+        assert.equal(call('CertNameToStrA', 1, blob, 3, out, 8), 1);
+        assert.equal(guest.u8(out), 0);
+    }
+});
+
 test('binary to text keeps the whole input, output and size addresses on x64', ()=>{
     const { call, put, guest } = setup({ pointerSize: 8, at: 2 ** 32 });
     const data = put(Uint8Array.of(0xab, 0xcd));

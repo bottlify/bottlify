@@ -645,12 +645,28 @@ export function createEncodingFunctions(host){
         }
     };
 
-    /** CertNameToStrA/W at one width. @param {boolean} wide */
+    /**
+     * CertNameToStrA/W at one width: a string always, the empty one for a name that does
+     * not decode.
+     *
+     * @param {boolean} wide
+     */
     const nameToStr = wide=>({
         argBytes: 20,
         /** @param {number[]} args */
         handler: ([, name, type, out, room])=>{
-            const text = nameToString(blobBytes(guest, name), type >>> 0);
+            let text = '';
+            try
+            {
+                text = nameToString(blobBytes(guest, name), type >>> 0);
+            }
+            catch (e){
+                if (!(e instanceof DerError))
+                {
+                    throw e;
+                }
+                fail(CRYPT_E_ASN1_BADTAG);
+            }
             return !out || (room >>> 0) === 0 ? text.length + 1
                 : guest.setText(out, text, wide, room >>> 0) + 1;
         },
