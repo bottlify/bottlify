@@ -760,6 +760,8 @@ export function createDiagnostics(state){
             // Whether stores through esp go untested (`looseStacks`), and how
             // often code on a stack switched that off (once at most).
             looseStacks: rt.loose,
+            // What switched it off, in words.
+            stacksTestedFor: rt.stacksTestedFor,
             stackCode: counts.stackCode,
             stackFar: counts.stackFar,
             heldEntries: counts.heldEntries,

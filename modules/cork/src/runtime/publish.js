@@ -322,7 +322,10 @@ export function createPublish(state){
             {
                 if (!rt.watchable(page))
                 {
-                    stackCodeSeen();
+                    const on = region.blocks.find(block=>block.start >>> 12 === page);
+                    stackCodeSeen('stackCode', `code at 0x${(on?.start ?? page * 4096)
+                        .toString(16)} on a stack, in the region at 0x${
+                        region.entry.toString(16)}`);
                     // Dropping loose neighbours can clear pages this region just marked.
                     markCode(summary);
                     break;

@@ -268,7 +268,8 @@ reads, which do not test their page, are not made to test from then on.
   cannot reach; from that fault on, every region tests the pages it reads. Every write checks the page's flag byte (the accesses a block makes off one register once
   for all of them, as one window). A store through `esp` alone goes unchecked while no translated
   code lies on a thread's stack (`looseStacks`); once code is translated there, every region checks
-  those too. Meanwhile no page of a stack is held for another thread's read (`storesTested`): a
+  those too, and the diagnostics say which code it was (`stacksTestedFor`). A region takes in no
+  code on a stack from outside one, so only code that has run there does that. Meanwhile no page of a stack is held for another thread's read (`storesTested`): a
   hold would not stop such a store. In long mode such an access through rsp takes rsp's low half, without the test of
   the 4 GiB window.
   When the program writes where translated code lies on a page, the region exits. The first such

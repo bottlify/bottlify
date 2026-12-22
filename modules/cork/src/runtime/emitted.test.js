@@ -259,6 +259,8 @@ const EMITTED = {
     231: '253fdf3112b87e32',
     // A region kept held by a window tests each access by itself.
     232: 'e9dd876dd714ad18',
+    // A switch's base read from a register leads near its jump.
+    234: 'e9dd876dd714ad18',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

@@ -134,7 +134,8 @@ export function engineContractProblem(engineModule, url){
  * @property {string} id           A hash of every field above.
  */
 
-/** @typedef {(why: 'stackCode' | 'stackFar') => void} CheckStackStores */
+/** @typedef {(why: 'stackCode' | 'stackFar', said: string) => void} CheckStackStores
+ *  `said`: the reason in words, for the diagnostics. */
 
 /**
  * What the layer hands an engine factory.
@@ -715,6 +716,8 @@ export function engineContractProblem(engineModule, url){
  *     stored (`fnstsw`) while not `precise`: reads that may see a bit only `precise` keeps.
  * @property {boolean} [looseStacks]  Whether stores through esp alone go untested: until code
  *     is translated on a thread's stack (`noteStack`).
+ * @property {string | null} [stacksTestedFor]  What switched that off, in words: the address of
+ *     the code on a stack and the region that has it; null while they go untested.
  * @property {number} [stackCode]  Times code on a stack switched that off (once at most).
  * @property {{ wide: number, narrow: number, mixed: number }} [precision]  The x87 entries by
  *     the precision control they are compiled for: the wide ones, single, or either (a test

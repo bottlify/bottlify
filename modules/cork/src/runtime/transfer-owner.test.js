@@ -220,14 +220,13 @@ for (const bits of /** @type {const} */ ([32, 64]))
             clean(runtime, 'tail');
         });
 
-    test(`a region reaching the stack keeps its other page watched, ${bits}-bit`, async()=>{
+    test(`a region entered on the stack keeps its other page watched, ${bits}-bit`, async()=>{
         const { runtime, translate, set, bytes, layout, view } = machines(bits, {})[0];
         runtime.noteStack(STACK, 4096);
-        bytes[STACK] = 0xf4;
+        bytes.set([0xb8, ...le(1), 0xf4], TARGET);
         await translate(0x2000, [0xf4]);
-        // The jump onto the stack drops the loose neighbour at 0x2000.
-        const target = [0xb8, ...le(1), 0xe9, ...le(STACK - TARGET - 10)];
-        await translate(TARGET, target);
+        // Code on the stack, running on at TARGET, drops the loose neighbour at 0x2000.
+        await translate(STACK, [0xe9, ...le(TARGET - STACK - 5)]);
         assert.equal(runtime.entryOf(0x2000), -1);
         await translate(CALLER, [0xbf, ...le(TARGET + 1), 0xc6, 7, 2, ...JUMP]);
         set(1, TARGET);
@@ -238,7 +237,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         bytes[TARGET + 1] = 2;
         runtime.codeWritten(TARGET + 1, 1);
         assert.equal(runtime.entryOf(TARGET), -1);
-        runtime.noteHot(STACK);
+        runtime.noteHot(TARGET);
         await runtime.translatePending();
         assert.equal(runtime.run(runtime.entryOf(TARGET), 100).kind, 'halt');
         assert.equal(view.getUint32(layout.regs, true), 2);

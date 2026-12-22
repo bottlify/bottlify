@@ -67,26 +67,83 @@ test('a switch whose base was set before the region is read through the base it 
     assert.equal(again.hash, based.hash);
 });
 
+/**
+ * The region of the loop where the switch's register holds `held` and `words` lie there.
+ * @param {number} held @param {number[]} words
+ */
+const guessing = (held, words)=>formRegion(address=>(address >= held && address < held + 12
+    ? le(words[address - held >> 2])[address - held & 3] : read(address)), LOOP,
+{ mode: MODE_64, baseOf: ()=>held });
+
+test('a register that holds something else as the region is formed is no switch\'s base', ()=>{
+    const near = BASE + 0x800;
+    const cases = [0x40102b, 0x401030, 0x401035];
+    assert.equal(dispatch(guessing(near, cases.map(at=>at - near)))?.table?.entries.length, 3,
+        'a table there is read');
+    for (const [name, held, words] of /** @type {[string, number, number[]][]} */ ([
+        ['zeros of a stack', 0x81fd808, [0, 0, 0]],
+        ['zeros near the jump', near, [0, 0, 0]],
+        ['small numbers near the jump', near, [1, 7, 11]],
+        ['text near the jump', near, [0x6c6c6548, 0x6f77206f, 0x21646c72]],
+        ['one case of three past the reach', near, [...cases.slice(1), BASE + 0x200000]
+            .map(at=>at - near)]]))
+    {
+        const region = guessing(held, words);
+        assert.equal(dispatch(region)?.table, undefined, name);
+        assert.ok(region.blocks.every(block=>block.start < BASE + CODE.length), name);
+    }
+    // Known from the code itself, the cases may lie as far as they do.
+    const far = [...CODE.slice(0, -1), 0x01];
+    const known = formRegion(address=>far[address - BASE] ?? 0xf4, BASE, { mode: MODE_64 });
+    assert.equal(dispatch(known)?.table?.entries[2], 0x2401035);
+});
+
+/** The third case moved out of the loop's code: shl eax, 1; jmp NEXT. */
+const FAR_CASE = 0x700000;
+
+/**
+ * Runs the loop to its end, its third case at `third`.
+ * @param {number} third
+ */
+async function ran(third){
+    const host = createCorkHost({ memoryBudget: testAccount(), engine, memorySize: 16 << 20,
+        trapPort: 0xb077, entryVector: ENTRY_VECTOR, initialStack: 0x800000, bits: 64,
+        cork: { countTransfers: true, sliceMs: Infinity } });
+    host.writePhysical(BASE, Uint8Array.from([...CODE.slice(0, -4), ...le(third - TABLE)]));
+    host.writePhysical(FAR_CASE,
+        Uint8Array.from([0xd1, 0xe0, 0xe9, ...le(0x401039 - FAR_CASE - 7)]));
+    host.writePhysical(DATA, Uint8Array.from({ length: TURNS }, (_, i)=>i * 7 % 3));
+    const vector = new Uint8Array(4);
+    new DataView(vector.buffer).setUint32(0, BASE, true);
+    host.writePhysical(ENTRY_VECTOR, vector);
+    host.runSlice(100_000);
+    while (!host.halted())
+    {
+        await host.cork().translatePending();
+        host.runSlice(100_000);
+    }
+    const { transfers = -1 } = host.cork().diagnostics();
+    return { transfers, rax: host.readReg64('rax') };
+}
+
+/** What the loop leaves in rax: its cases, in the data's order. */
+const RESULT = BigInt(Array.from({ length: TURNS }, (_, i)=>i * 7 % 3).reduce((sum, which)=>
+    (which === 0 ? sum + 1 : which === 1 ? sum + 3 : sum << 1) >>> 0, 0));
+
 test('a loop dispatching through such a switch runs as one region, not a transfer a case',
     async()=>{
-        const host = createCorkHost({ memoryBudget: testAccount(), engine, memorySize: 16 << 20,
-            trapPort: 0xb077, entryVector: ENTRY_VECTOR, initialStack: 0x800000, bits: 64,
-            cork: { countTransfers: true, sliceMs: Infinity } });
-        host.writePhysical(BASE, Uint8Array.from(CODE));
-        host.writePhysical(DATA, Uint8Array.from({ length: TURNS }, (_, i)=>i * 7 % 3));
-        const vector = new Uint8Array(4);
-        new DataView(vector.buffer).setUint32(0, BASE, true);
-        host.writePhysical(ENTRY_VECTOR, vector);
-        host.runSlice(100_000);
-        while (!host.halted())
-        {
-            await host.cork().translatePending();
-            host.runSlice(100_000);
-        }
-        const { transfers = -1 } = host.cork().diagnostics();
+        const { transfers, rax } = await ran(0x401035);
+        assert.equal(rax, RESULT);
         assert.ok(transfers >= 0 && transfers < TURNS / 10,
             `${transfers} transfers between regions over ${TURNS} turns`);
     });
+
+test('a switch with a case past the reach goes where the program says, by transfers', async()=>{
+    const { transfers, rax } = await ran(FAR_CASE);
+    assert.equal(rax, RESULT);
+    assert.ok(transfers > TURNS / 2, `${transfers} transfers: the table was not read`);
+});
+
 
 test('a running switch retains its table base in the job sent to the relinker', ()=>{
     const region = formRegion(read, LOOP, { mode: MODE_64, baseOf: r=>(r === 13 ? TABLE : null) });

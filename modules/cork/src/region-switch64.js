@@ -29,6 +29,12 @@
  * table.
  */
 
+/**
+ * How far from the jump a case may lie where the table's base is what a register happened to
+ * hold: past any function. The register may be another's by then - a stack address once.
+ */
+const CASE_REACH = 1 << 20;
+
 /** What may stand between the bound test and the table read: a write to another register. */
 const PLAIN_WRITES = new Set([
     'mov', 'movzx', 'movsx', 'movsxd', 'lea', 'add', 'sub', 'and', 'or', 'xor', 'inc', 'dec', 'not',
@@ -305,6 +311,7 @@ function relativeTable(block, blocks, dword, most, baseOf){
     }
     /** @type {number | null} */
     let baseValue;
+    let guessed = false;
     if (lea >= 0)
     {
         const made = instructions[lea];
@@ -320,7 +327,9 @@ function relativeTable(block, blocks, dword, most, baseOf){
         // loop: the one lea of it among the region's blocks, else what the
         // register holds as the region is formed. Either is a guess the
         // dispatch checks, a case taken only where the jump goes to it.
-        baseValue = uniqueBase(blocks, base) ?? baseOf?.(base) ?? null;
+        baseValue = uniqueBase(blocks, base);
+        guessed = baseValue === null;
+        baseValue ??= baseOf?.(base) ?? null;
     }
     if (baseValue === null || baseValue < 0 || baseValue >= 2 ** 32)
     {
@@ -346,7 +355,11 @@ function relativeTable(block, blocks, dword, most, baseOf){
     {
         const entry = dword(address + i * 4);
         const landing = baseValue + (signed ? entry | 0 : entry);
-        if (landing < 0 || landing >= 2 ** 32)
+        // No case is the base itself or lies in the table: zeros and small numbers there are
+        // another's data.
+        if (landing < 0 || landing >= 2 ** 32
+            || guessed && (entry === 0 || Math.abs(landing - jump.eip) > CASE_REACH
+                || landing >= address && landing < address + count * 4))
         {
             return null;
         }
