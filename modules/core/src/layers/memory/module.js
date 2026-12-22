@@ -300,6 +300,47 @@ export function createMemoryModule(){
                 }
                 return ramQuads;
             };
+            /**
+             * A swap no one access makes is a read and a write, which only a process with
+             * one executor may do: beside another, its store between the two would be undone.
+             *
+             * @param {number} address
+             */
+            const alone = address=>{
+                if (/** @type {any} */ (cpu).executorBell() !== null)
+                {
+                    throw new Error('memory: the word at 0x'
+                        + `${wholeAddress(address).toString(16)} cannot be swapped in one step`
+                        + ' beside another executor');
+                }
+            };
+            /**
+             * An unaligned dword swapped with the aligned quadword it lies in.
+             *
+             * @param {number} address @param {number} inside  its bytes into the quadword
+             * @param {number} expected @param {number} value
+             */
+            const swapInside = (address, inside, expected, value)=>{
+                const at = atomicDestination(address - inside, 8);
+                const quads = /** @type {BigInt64Array} */ (sharedQuads(at + 8));
+                const shift = BigInt(inside * 8);
+                const mask = 0xffffffffn << shift;
+                for (;;)
+                {
+                    const quad = Atomics.load(quads, at / 8);
+                    const was = Number(quad >> shift & 0xffffffffn);
+                    if (was !== expected)
+                    {
+                        return was;
+                    }
+                    if (Atomics.compareExchange(quads, at / 8, quad,
+                        quad & ~mask | BigInt(value) << shift) === quad)
+                    {
+                        state.accessors.adopt(address, 4);
+                        return was;
+                    }
+                }
+            };
             // A memory that grows as the guest is given more: these views end where
             // it ended, and are taken again.
             /** @type {any} */ (cpu).onGrow(()=>{
@@ -890,7 +931,8 @@ export function createMemoryModule(){
                     }
                     // Only a native CAS needs a writable physical mapping up front.
                     // The fallback goes through the guest port and can miss on a read alone.
-                    const at = (address & 3) === 0 && sharedWords(0) !== null
+                    const within8 = address % 8;
+                    const at = (within8 & 3) === 0 && sharedWords(0) !== null
                         ? atomicDestination(address, 4) : null;
                     const shared = at === null ? null : sharedWords(at + 4);
                     if (at !== null && shared !== null && within(shared, at, 4))
@@ -903,6 +945,11 @@ export function createMemoryModule(){
                         }
                         return was;
                     }
+                    if (within8 < 4 && within8 > 0 && sharedQuads(0) !== null)
+                    {
+                        return swapInside(address, within8, expected >>> 0, value >>> 0);
+                    }
+                    alone(address);
                     const was = state.accessors.readU32(address);
                     if (was === expected >>> 0)
                     {
@@ -939,6 +986,7 @@ export function createMemoryModule(){
                         }
                         return was;
                     }
+                    alone(address);
                     const was = BigInt(state.accessors.readU32(address))
                         | BigInt(state.accessors.readU32(address + 4)) << 32n;
                     if (was === BigInt.asUintN(64, expected))

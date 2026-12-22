@@ -483,6 +483,42 @@ test('a lock\'s word is swapped in one step where the RAM is only for who looks 
         await memoryModule.dispose();
     });
 
+test('beside another executor a swap is one step or an error, never a read and a write', async()=>{
+    const ram = new Uint8Array(new SharedArrayBuffer(0x4000));
+    const view = new DataView(ram.buffer);
+    const machine = { ...wideMachine().cpu, executorBell: ()=>({}) };
+    /** @param {any} shown */
+    const opened = async shown=>{
+        const memory = await open(await testLog(), { ...machine, ramView: ()=>shown,
+            placed: (/** @type {number} */ address)=>address });
+        memory.register({ name: 'low', base: 0x1000, size: 0x1000, kind: 'thunk-data',
+            access: 'rw' });
+        return memory;
+    };
+    const memory = await opened(ram);
+    // A section in a packed structure: its dword inside an aligned quadword is one step.
+    for (const at of [0x1001, 0x1002, 0x1004])
+    {
+        view.setBigUint64(0x1000, 0x8877665544332211n, true);
+        const held = view.getUint32(at, true);
+        assert.equal(memory.compareExchangeU32(at, held ^ 1, 5), held, 'refused');
+        assert.equal(view.getBigUint64(0x1000, true), 0x8877665544332211n);
+        assert.equal(memory.compareExchangeU32(at, held, 0xfffffffa), held);
+        assert.equal(view.getUint32(at, true), 0xfffffffa);
+        view.setUint32(at, held, true);
+        assert.equal(view.getBigUint64(0x1000, true), 0x8877665544332211n, 'its neighbours stay');
+    }
+    // Across two quadwords no one access reaches it.
+    assert.throws(()=>memory.compareExchangeU32(0x1005, 0, 1), /one step/);
+    assert.throws(()=>memory.compareExchangeU64(0x1004, 0n, 1n), /one step/);
+    await memoryModule.dispose();
+    // And where the RAM is shown to nobody.
+    const hidden = await opened(null);
+    assert.throws(()=>hidden.compareExchangeU32(0x1000, 0, 1), /one step/);
+    assert.throws(()=>hidden.compareExchangeU64(0x1000, 0n, 1n), /one step/);
+    await memoryModule.dispose();
+});
+
 test('a swap or a worker\'s write taken as the host\'s is not written again:'
     + ' another thread\'s store between stays', async()=>{
     // The words the guest and the host both swap (an event's, a mutex's) live
