@@ -301,11 +301,13 @@ export function valueAt(bytes, at){
     return new Reader(bytes, at, bytes.length).value();
 }
 
-/** @param {unknown} value */
-export function valueBytes(value){
+/** @param {unknown} value @param {Uint8Array} [reused]  an earlier answer's, written over
+ *     where the value fits its buffer */
+export function valueBytes(value, reused){
     const size = new Writer();
     size.value(value);
-    const bytes = new Uint8Array(size.at);
+    const bytes = reused && size.at <= reused.buffer.byteLength
+        ? new Uint8Array(reused.buffer, 0, size.at) : new Uint8Array(size.at);
     new Writer(bytes).value(value);
     return bytes;
 }

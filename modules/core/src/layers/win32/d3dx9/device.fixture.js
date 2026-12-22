@@ -66,13 +66,15 @@ const BYTES = new Map([[20, 3], [21, 4], [22, 4], [23, 2], [24, 2], [25, 2], [26
  * @param {{ caps?: Partial<Record<'textureCaps' | 'maxWidth' | 'maxHeight' | 'maxVolume'
  *     | 'vertexShader' | 'pixelShader',
  *     number>>,
- *     viewport?: number[], refused?: number[], pointerSize?: 4 | 8 }} [options]
+ *     viewport?: number[], refused?: number[], pointerSize?: 4 | 8,
+ *     memory?: Uint8Array<ArrayBuffer> }} [options]
+ *     `memory`: the guest's, one of its own by default;
  *     `refused`: the formats CheckDeviceFormat refuses, R8G8B8 by default, as
  *     a card without 24-bit textures does; `pointerSize` 8: a 64-bit process's device,
  *     its tables' slots, the pointers it writes out and its locked rectangle's quadwords
  */
 export function deviceRig(options = {}){
-    const memory = new Uint8Array(1 << 22);
+    const memory = options.memory ?? new Uint8Array(1 << 22);
     const view = new DataView(memory.buffer);
     const pointer = options.pointerSize ?? 4;
     let next = 0x1000;

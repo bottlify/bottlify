@@ -8,8 +8,9 @@ import { INF_STYLE_OLDNT, INF_STYLE_WIN4, InfReader, parseInf } from './inf.js';
 import { CabinetError, folderOf } from '../cabinet/cabinet.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { extractCabinet, fileSource, readCabinetHead } from '../cabinet/stream.js';
-import { HEADER_SIZE, createExpander, readHeader as lzHeader } from '../lz32/expand.js';
-import { ERROR_DISK_FULL, diskFull, readInOrder, readNamed } from '../kernel32/vfs.js';
+import { HEADER_SIZE, expanded, readHeader as lzHeader } from '../lz32/expand.js';
+import { pourFile, storeAt } from '../common/pour-file.js';
+import { readInOrder, readNamed } from '../kernel32/vfs.js';
 import {
     commitQueue, lookup, pushCopy, queueFileList, queueInfCopy, queueInstallSection,
     targetDirectory as listTarget,
@@ -64,25 +65,6 @@ const ERROR_ACCESS_DENIED = 5;
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INVALID_DATA = 13;
-const ERROR_WRITE_FAULT = 29;
-// Unwind both the source read and any LZ expansion on the first failed write.
-const SHORT_WRITE = Symbol('short write');
-
-function copyFailure(/** @type {unknown} */ error){
-    if (diskFull(error))
-    {
-        return ERROR_DISK_FULL;
-    }
-    if (error === SHORT_WRITE)
-    {
-        return ERROR_WRITE_FAULT;
-    }
-    if (roomDenied(error))
-    {
-        return ERROR_NOT_ENOUGH_MEMORY;
-    }
-    throw error;
-}
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_INVALID_USER_BUFFER = 1784;
@@ -101,6 +83,15 @@ const ERROR_INVALID_CLASS = 0xe0000206;
 const ERROR_BAD_SERVICE_INSTALLSECT = 0xe0000217;
 const ERROR_SERVICE_EXISTS = 1073;
 const ERROR_INVALID_FLAGS = 1004;
+
+/** A cabinet the process's memory has no room to decode. @param {unknown} error */
+const noRoom = error=>{
+    if (!roomDenied(error))
+    {
+        throw error;
+    }
+    return ERROR_NOT_ENOUGH_MEMORY;
+};
 
 /** A callback's answer that ends a cabinet's walk with its error. */
 class WalkEnded extends Error {
@@ -515,14 +506,6 @@ export function createSetupapiFunctions(host){
             ?? ERROR_ACCESS_DENIED;
     };
 
-    /** @param {any} node @param {number} at @param {Uint8Array} bytes */
-    const writePiece = (node, at, bytes)=>{
-        if (host.files.write(node, at, bytes) !== bytes.length)
-        {
-            throw SHORT_WRITE;
-        }
-    };
-
     /**
      * Copy only while each source range is valid. Raw copies need no LZ
      * dictionary and resident files still complete inside the current call.
@@ -546,39 +529,15 @@ export function createSetupapiFunctions(host){
         {
             return node;
         }
-        let at = 0;
-        const write = (/** @type {Uint8Array} */ piece)=>{
-            reader?.push(piece);
-            writePiece(node, at, piece);
-            at += piece.length;
-        };
-        let answer;
-        try
-        {
-            const expander = raw ? null : createExpander(write);
-            const count = readInOrder(host.files, input, 0, size,
-                expander ? bytes=>expander.push(bytes) : write);
-            const finish = (/** @type {number} */ read)=>{
-                if (read !== size)
-                {
-                    return ERROR_INVALID_DATA;
-                }
-                expander?.end();
-                return ERROR_SUCCESS;
-            };
-            answer = typeof count === 'number' ? finish(count)
-                : count.then(finish).catch(copyFailure);
-        }
-        catch (e){
-            host.files.close(node);
-            return copyFailure(e);
-        }
-        if (answer instanceof Promise)
-        {
-            return answer.finally(()=>host.files.close(node));
-        }
-        host.files.close(node);
-        return answer;
+        /** @param {import('../common/pour-file.js').Poured<number>} poured */
+        const answer = ({ error, read })=>error
+            || (read === size ? ERROR_SUCCESS : ERROR_INVALID_DATA);
+        const poured = pourFile(host.files, node, raw
+            ? take=>readInOrder(host.files, input, 0, size, bytes=>{
+                reader?.push(bytes);
+                take(bytes);
+            }) : expanded(host.files, input, size));
+        return poured instanceof Promise ? poured.then(answer) : answer(poured);
     };
 
     /** @param {string | null} from @param {string | null} to @param {boolean} raw */
@@ -657,23 +616,20 @@ export function createSetupapiFunctions(host){
             let found = false;
             try
             {
-                await extractCabinet(source, file=>{
-                    if (found || file.name !== wanted.name || file.folder !== wanted.folder
-                        || file.offset !== wanted.offset)
-                    {
-                        return null;
-                    }
-                    found = true;
-                    return { write: (at, bytes)=>writePiece(node, at, bytes), close: ()=>{} };
-                }, { eager: true, run: guest.run });
-                return ERROR_SUCCESS;
+                const { error } = await pourFile(host.files, node, take=>
+                    extractCabinet(source, file=>{
+                        if (found || file.name !== wanted.name || file.folder !== wanted.folder
+                            || file.offset !== wanted.offset)
+                        {
+                            return null;
+                        }
+                        found = true;
+                        return { write: (_at, bytes)=>take(bytes), close: ()=>{} };
+                    }, { eager: true, run: guest.run }));
+                return error;
             }
             catch (e){
-                return copyFailure(e);
-            }
-            finally
-            {
-                host.files.close(node);
+                return noRoom(e);
             }
         }, ERROR_INVALID_DATA) ?? ERROR_FILE_NOT_FOUND;
 
@@ -1068,13 +1024,7 @@ export function createSetupapiFunctions(host){
                     write: (at, bytes)=>{
                         if (status === ERROR_SUCCESS)
                         {
-                            try
-                            {
-                                writePiece(node, at, bytes);
-                            }
-                            catch (e){
-                                status = copyFailure(e);
-                            }
+                            status = storeAt(host.files, node, at, bytes);
                         }
                     },
                     close: async()=>{
@@ -1087,7 +1037,7 @@ export function createSetupapiFunctions(host){
             return ERROR_SUCCESS;
         }
         catch (e){
-            return e instanceof WalkEnded ? e.code : copyFailure(e);
+            return e instanceof WalkEnded ? e.code : noRoom(e);
         }
         finally
         {
@@ -2637,11 +2587,7 @@ export function createSetupapiFunctions(host){
         }
         try
         {
-            writePiece(node, host.files.stat(path)?.size ?? 0, encodeAnsi(line));
-            return ERROR_SUCCESS;
-        }
-        catch (e){
-            return copyFailure(e);
+            return storeAt(host.files, node, host.files.stat(path)?.size ?? 0, encodeAnsi(line));
         }
         finally
         {

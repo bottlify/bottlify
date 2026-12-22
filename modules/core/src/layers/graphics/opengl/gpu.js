@@ -176,6 +176,8 @@ function keyHash(state){
 
 /** @type {readonly UniformBlockBinding[]} */
 const NO_BLOCKS = Object.freeze([]);
+/** The order of a primitive with no vertex. */
+const NO_ORDER = new Uint32Array(0);
 /** A draw's slots where its vertices come out of passes before it. @type {readonly any[]} */
 const NO_SLOTS = Object.freeze([]);
 
@@ -410,6 +412,20 @@ const DUMPS_KEPT = 120;
 const CHECKED_FRAME_BYTES = 32 << 20;
 /** The most of one range a check reads back: a draw from a large buffer reads its start. */
 const CHECKED_BYTES = 1 << 18;
+/**
+ * How many later recordings of other contexts one may stay open beside before it is sent. A
+ * choice, not tuned: more holds more frames' releases, fewer adds a submit more often.
+ */
+const OPEN_CUTS = 8;
+/**
+ * The bytes a recording may hold, with what was let go of beside it, before it is sent in the
+ * middle of its frame. A choice between a frame split, which costs a submit, and what is held:
+ * a frame of 690 draws holds 1 MB, and uniform pages must fit a small run's cache. In bytes,
+ * not commands: a program that writes a 1 MB buffer again for each draw holds 1 MB a command.
+ */
+const RECORDING_BYTES = 32 << 20;
+/** What a command of a recording weighs with its records. */
+const COMMAND_BYTES = 640;
 /** Bytes of kept ranges' device buffers let go that wait for a range of their size. */
 const KEPT_SPARE_BYTES = 8 << 20;
 
@@ -794,13 +810,14 @@ export function createGpuRenderer(services){
      * them no more), and the key the command holds in their place. The frame
      * lets them go once it is replayed (`releaseKept`).
      *
-     * @param {{ texels: string[] }} recording @param {Uint8Array} bytes
+     * @param {{ texels: string[], bytes: number }} recording @param {Uint8Array} bytes
      * @returns {string}
      */
     const keptForReplay = (recording, bytes)=>{
         const key = `frame:${++keptForFrames}`;
         texelStore.put(key, bytes);
         recording.texels.push(key);
+        recording.bytes += bytes.byteLength;
         return key;
     };
     /** @param {Recording} recording */
@@ -901,6 +918,8 @@ export function createGpuRenderer(services){
      * @property {number} width
      * @property {number} height
      * @property {DrawTarget} target  the back buffer as a target
+     * @property {number} users  the contexts that draw into it or read it, each use counted
+     * @property {boolean} kept  whether they are the window's own, which outlive its contexts
      */
     /** @type {WeakMap<object, DrawableSurfaces>} context -> its drawable's surfaces */
     const drawables = new WeakMap();
@@ -965,9 +984,12 @@ export function createGpuRenderer(services){
      *     once it has been replayed and counted
      * @property {string[]} texels  the keys of what its uploads and depth writes keep in
      *     the store until it is replayed (`keptForReplay`)
+     * @property {number} bytes  what the store keeps for it
+     * @property {number} cut  the number of its cut, had since it was opened
+     * @property {number} aside  the backend's count of what was let go of, as it was opened
      */
-    /** @type {WeakMap<object, Recording>} */
-    const recordings = new WeakMap();
+    /** By context, those open. @type {Map<object, Recording>} */
+    const recordings = new Map();
     let nextFrame = 1;
     /** Frames recorded and not yet flushed: what a buffer write may still collide with. */
     /** @type {Set<number>} */
@@ -996,7 +1018,7 @@ export function createGpuRenderer(services){
     const samplers = new ValueMap();
     const stats = {
         frames: 0, pipelines: 0, draws: 0, clears: 0, fallbacks: 0, uploads: 0, renames: 0,
-        refused: 0, skipped: 0, cut: 0,
+        refused: 0, skipped: 0, cut: 0, filled: 0,
         // Texels and S3TC blocks let go once on the device, in bytes, and
         // levels carried from a texture's old copy to the one that replaced
         // it (`textureFor`).
@@ -1414,7 +1436,8 @@ export function createGpuRenderer(services){
         /** Where `writeNow` and `putNow` answer, filled again by each. */
         const now = { gpu: /** @type {any} */ (null), offset: 0 };
         /**
-         * @param {number} length @param {ByteSource | ((bytes: Uint8Array) => void)} input
+         * @param {number} length
+         * @param {ByteSource | Uint8Array[] | ((bytes: Uint8Array) => void)} input
          * @param {{ gpu: any, offset: number } | null} [into]  filled and answered
          * @param {number} [from]  where in `input` its bytes begin
          * @returns {{ gpu: any, offset: number }}
@@ -1444,7 +1467,14 @@ export function createGpuRenderer(services){
                 }
                 else
                 {
-                    putBytes(lock.bytes, lock.offset, input, from, length);
+                    // One source, or the pieces it lies in one after another.
+                    for (let k = 0, at = 0; at < length; k++)
+                    {
+                        const part = Array.isArray(input) ? input[k] : input;
+                        const bytes = Math.min(length - at, part.length - from);
+                        putBytes(lock.bytes, lock.offset + at, part, from, bytes);
+                        at += bytes;
+                    }
                 }
             }
             catch (e){
@@ -1977,7 +2007,7 @@ export function createGpuRenderer(services){
         /** @type {Uint8Array | null} */
         let bytes = null;
         chain = recorded.then(async()=>{
-            const frame = backend.beginFrame();
+            const frame = backend.beginFrame({ cut: null });
             const reads = Array.from({ length: layers }, (_, layer)=>frame.snapshot({
                 texture: home.texture, width: image.width, height: rows, format: home.format,
                 mipLevel: home.level, layer: home.face + layer }));
@@ -2231,6 +2261,7 @@ export function createGpuRenderer(services){
             const key = `frame:${++keptForFrames}`;
             texelStore.fill(key, length, write);
             recording.texels.push(key);
+            recording.bytes += length;
             recording.commands.push({ kind: 'upload',
                 upload: { ...request, origin: { ...request.origin }, staging: true }, key });
             return;
@@ -2686,7 +2717,7 @@ export function createGpuRenderer(services){
         givenTexture = null;
         // One with no base level is incomplete: nothing goes up until it has one.
         if (given && !given.texture.view && given.texture.dirty.size > 0 && given.alive()
-            && drawables.has(given.context) && hasBase(given.texture))
+            && hasBase(given.texture) && recordingInto(given.context))
         {
             textureFor(given.texture, recordingOf(given.context));
         }
@@ -3208,6 +3239,9 @@ export function createGpuRenderer(services){
                 replayed: null,
                 texels: [],
                 uniforms: backend.recordUniforms(),
+                bytes: 0,
+                cut: backend.openRecording(),
+                aside: backend.frames.aside,
             };
             unflushed.add(recording.id);
             recordings.set(context, recording);
@@ -3698,6 +3732,24 @@ export function createGpuRenderer(services){
         return matrices.mvp;
     };
 
+    /**
+     * `values` copied into the list at `at` of `lists`, made once: what a cache compares
+     * later is its own, since the context writes its lists in place.
+     *
+     * @param {any} lists @param {number | string} at @param {ArrayLike<number>} values
+     */
+    const keepNumbers = (lists, at, values)=>{
+        const own = lists[at] ??= [];
+        while (own.length > values.length)
+        {
+            own.pop();
+        }
+        for (let i = 0; i < values.length; i++)
+        {
+            own[i] = values[i];
+        }
+    };
+
     /** @param {readonly number[]} a @param {readonly number[]} b */
     const sameNumbers = (a, b)=>{
         if (a === b)
@@ -3736,8 +3788,8 @@ export function createGpuRenderer(services){
         for (let i = 0; i < units.length; i++)
         {
             const unit = units[i];
-            if (unit.index !== kept.unitIndices[i] || unit.env.colour !== kept.unitColours[i]
-                || unit.generation !== null)
+            if (unit.index !== kept.unitIndices[i] || unit.generation !== null
+                || !sameNumbers(unit.env.colour, kept.unitColours[i]))
             {
                 return false;
             }
@@ -3760,7 +3812,7 @@ export function createGpuRenderer(services){
         for (let i = 0; i < units.length; i++)
         {
             kept.unitIndices[i] = units[i].index;
-            kept.unitColours[i] = units[i].env.colour;
+            keepNumbers(kept.unitColours, i, units[i].env.colour);
             kept.unitsGenerate ||= units[i].generation !== null;
         }
     };
@@ -3768,7 +3820,7 @@ export function createGpuRenderer(services){
     /**
      * Whether the current attributes read as the cache's parts did: the context's record
      * (`currentAttributes`) at the version they were taken at, or the same values.
-     * @param {import('./pipeline.js').Scene['current']} a  the cache's own record of the parts
+     * @param {Omit<import('./pipeline.js').Scene['current'], 'position'>} a  the cache's own
      * @param {import('./pipeline.js').Scene['current']} b
      */
     const sameCurrent = (a, b)=>{
@@ -3827,7 +3879,8 @@ export function createGpuRenderer(services){
             return false;
         }
         return a.mode === b.mode && a.density === b.density && a.start === b.start
-            && a.end === b.end && a.fromCoordinate === b.fromCoordinate && a.colour === b.colour;
+            && a.end === b.end && a.fromCoordinate === b.fromCoordinate
+            && sameNumbers(a.colour, b.colour);
     };
 
     /**
@@ -3863,7 +3916,8 @@ export function createGpuRenderer(services){
      * @type {WeakMap<object, { matrices: object, matrixVersion: number,
      *           unitIndices: number[], unitColours: any[], unitCount: number,
      *           unitsGenerate: boolean,
-     *           current: import('./pipeline.js').Scene['current'],
+     *           current: { color: number[], secondary: number[], normal: number[],
+     *               texCoords: number[][], fogCoord: number, version: number | undefined },
      *           fog: import('./pipeline.js').Scene['fog'],
      *           fogValues: NonNullable<import('./pipeline.js').Scene['fog']>,
      *           alphaTest: import('./pipeline.js').Scene['alphaTest'],
@@ -3985,22 +4039,35 @@ export function createGpuRenderer(services){
         // nor its records, which the next draw fills again.
         const kept = cached ?? { matrices: scene.matrices, matrixVersion: 0,
             unitIndices: [], unitColours: [], unitCount: 0, unitsGenerate: false,
-            current: { ...scene.current },
+            current: { color: [], secondary: [], normal: [], texCoords: [], fogCoord: 0,
+                version: -1 },
             fog: null, fogValues: { mode: 0, density: 0, start: 0, end: 0, colour: [],
                 fromCoordinate: false }, alphaTest: null, depthDirection, block: slot,
             lit: false, clipPlanes: [], clipCount: 0, ySign, height: 0, upperLeft, zeroToOne };
         kept.matrices = scene.matrices;
         kept.matrixVersion = scene.matrices.version;
         keepUnits(kept, scene.units);
-        // The parts, which are never written in place, not the context's record, which is.
         const parts = kept.current;
-        parts.color = current.color;
-        parts.secondary = current.secondary;
-        parts.normal = current.normal;
-        parts.texCoords = current.texCoords;
+        keepNumbers(parts, 'color', current.color);
+        keepNumbers(parts, 'secondary', current.secondary);
+        keepNumbers(parts, 'normal', current.normal);
+        while (parts.texCoords.length > texCoords.length)
+        {
+            parts.texCoords.pop();
+        }
+        for (let unit = 0; unit < texCoords.length; unit++)
+        {
+            keepNumbers(parts.texCoords, unit, texCoords[unit]);
+        }
         parts.fogCoord = current.fogCoord;
         parts.version = current.version;
-        kept.fog = scene.fog === null ? null : Object.assign(kept.fogValues, scene.fog);
+        kept.fog = scene.fog === null ? null : kept.fogValues;
+        if (scene.fog !== null)
+        {
+            const { colour } = kept.fogValues;
+            Object.assign(kept.fogValues, scene.fog).colour = colour;
+            keepNumbers(kept.fogValues, 'colour', scene.fog.colour);
+        }
         kept.alphaTest = scene.alphaTest;
         kept.depthDirection = depthDirection;
         kept.block = slot;
@@ -4008,7 +4075,7 @@ export function createGpuRenderer(services){
         kept.clipCount = scene.clipPlanes.length;
         for (let plane = 0; plane < kept.clipCount; plane++)
         {
-            kept.clipPlanes[plane] = scene.clipPlanes[plane];
+            keepNumbers(kept.clipPlanes, plane, scene.clipPlanes[plane]);
         }
         kept.ySign = ySign;
         kept.height = target.height;
@@ -5650,6 +5717,17 @@ export function createGpuRenderer(services){
         return levelView(attachment.texture, attachment.level, attachment.face, recording);
     };
 
+    /** Its surface goes back: deleted, or given other storage.
+     * @param {import('./objects.js').RenderbufferObject} rb */
+    const renderbufferGone = rb=>{
+        const made = renderbufferSurfaces.get(rb);
+        if (made)
+        {
+            renderbufferSurfaces.delete(rb);
+            backend.releaseSurface(made.surface);
+        }
+    };
+
     /**
      * A renderbuffer's surface, made again when its storage is. A colour one
      * is a copy's source and destination too (glCopyImageSubData).
@@ -5661,6 +5739,7 @@ export function createGpuRenderer(services){
         let made = renderbufferSurfaces.get(rb);
         if (!made || made.version !== rb.version)
         {
+            renderbufferGone(rb);
             made = {
                 version: rb.version,
                 surface: backend.createSurface({
@@ -5738,7 +5817,7 @@ export function createGpuRenderer(services){
      * @returns {boolean} whether the device copies it
      */
     const copyImage = (context, from, into, size)=>{
-        if (!drawables.has(context))
+        if (!recordingInto(context))
         {
             return false;
         }
@@ -5960,6 +6039,31 @@ export function createGpuRenderer(services){
         return !image.compressed && !(storage && (!storage.renderable || storage.depth));
     };
 
+    /** The one list a packed draw names its vertices in. @type {{ gpu: any, offset: number }[]} */
+    const packedSlots = [{ gpu: null, offset: 0 }];
+    /**
+     * Draws `count` vertices of the canonical layout, on the processor's side in `source`.
+     *
+     * @param {object} context
+     * @param {() => import('./pipeline.js').Scene} scene  built when the draw is recorded
+     * @param {number} mode
+     * @param {Uint8Array[] | ((bytes: Uint8Array) => void)} source @param {number} count
+     */
+    const drawCanonical = (context, scene, mode, source, count)=>{
+        const expanded = count > 0 ? expandIndices(mode, null, count) : NO_ORDER;
+        if (expanded?.length === 0)
+        {
+            // A fan, a strip or a polygon too short for a triangle draws nothing.
+            return;
+        }
+        recordingInto(context);
+        scratchVertices.put(count * CANONICAL_STRIDE, source, packedSlots[0]);
+        const indices = expanded
+            ? boundIndices(scratchIndices.writeNow(expanded), 'uint32', expanded.length) : null;
+        record(context, scene(), CANONICAL_LAYOUT, packedSlots, indices,
+            expanded ? expanded.length : count, 0, 0, topologyOf(mode));
+    };
+
     /**
      * Draws vertices assembled on the processor, packed into the canonical
      * layout.
@@ -5969,27 +6073,29 @@ export function createGpuRenderer(services){
      * @param {number} mode
      * @param {readonly import('./pipeline.js').PipelineVertex[]} vertices
      */
-    const drawPacked = (context, scene, mode, vertices)=>{
-        if (vertices.length === 0)
-        {
-            return;
-        }
-        const expanded = expandIndices(mode, null, vertices.length);
-        if (expanded?.length === 0)
-        {
-            // A fan, a strip or a polygon too short for a triangle draws nothing.
-            return;
-        }
+    const drawAssembled = (context, scene, mode, vertices)=>{
         packedSample = dumpDraws ? vertices[0] : null;
-        const packed = scratchVertices.put(vertices.length * CANONICAL_STRIDE, bytes=>{
-            const out = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4);
-            packVertices(vertices, out);
-        });
-        const indices = expanded
-            ? { ...scratchIndices.write(expanded), format: 'uint32', count: expanded.length }
-            : null;
-        record(context, scene(), CANONICAL_LAYOUT, [packed], indices,
-            indices ? indices.count : vertices.length, 0, 0, topologyOf(mode));
+        drawCanonical(context, scene, mode, bytes=>packVertices(vertices,
+            new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4)), vertices.length);
+    };
+
+    /**
+     * Draws what glBegin and glEnd held, packed as the calls came (`immediate.js`).
+     *
+     * @param {object} context
+     * @param {() => import('./pipeline.js').Scene} scene  built when the draw is recorded
+     * @param {number} mode @param {Uint8Array[]} pieces @param {number} count
+     */
+    const drawImmediate = (context, scene, mode, pieces, count)=>{
+        packedSample = null;
+        if (dumpDraws && count > 0)
+        {
+            const [{ buffer, byteOffset }] = pieces;
+            const at = new Float32Array(buffer, byteOffset, CANONICAL_STRIDE / 4);
+            packedSample = { color: [at[4], at[5], at[6], at[7]],
+                texCoords: [[at[16], at[17], at[18], at[19]]] };
+        }
+        drawCanonical(context, scene, mode, pieces, count);
     };
 
     /**
@@ -6244,7 +6350,7 @@ export function createGpuRenderer(services){
      * @param {() => import('./pipeline.js').Scene} scene  built when the draw is recorded
      */
     const drawArrays = (context, request, scene)=>{
-        if (!drawables.has(context))
+        if (!recordingInto(context))
         {
             return false;
         }
@@ -6620,7 +6726,7 @@ export function createGpuRenderer(services){
     const copyToTexture = (context, texture, level, face, xoffset, yoffset, x, y, width,
         height, readFbo = null)=>
     {
-        const surfaces = drawables.get(context);
+        const surfaces = recordingInto(context);
         const layered = texture.target === TEX.TEXTURE_2D_ARRAY
             || texture.target === TEX.TEXTURE_1D_ARRAY
             || texture.target === TEX.TEXTURE_CUBE_MAP_ARRAY;
@@ -6666,6 +6772,49 @@ export function createGpuRenderer(services){
     };
 
     /**
+     * Surfaces of a size the window has no more, or of a context alone, go back once no
+     * context uses them.
+     *
+     * @param {DrawableSurfaces} surfaces
+     */
+    const letGoOfUnused = surfaces=>{
+        if (surfaces.users > 0 || surfaces.kept)
+        {
+            return;
+        }
+        for (const one of [surfaces.colour, surfaces.front, ...surfaces.shown, surfaces.depth])
+        {
+            if (one)
+            {
+                backend.releaseSurface(one);
+            }
+        }
+    };
+    /**
+     * What a context draws into (`drawables`) or reads (`readers`) from here on.
+     *
+     * @param {WeakMap<object, DrawableSurfaces>} by @param {object} context
+     * @param {DrawableSurfaces | null} surfaces  null for a context deleted
+     */
+    const useSurfaces = (by, context, surfaces)=>{
+        const before = by.get(context);
+        if (surfaces)
+        {
+            surfaces.users++;
+            by.set(context, surfaces);
+        }
+        else
+        {
+            by.delete(context);
+        }
+        if (before)
+        {
+            before.users--;
+            letGoOfUnused(before);
+        }
+    };
+
+    /**
      * A drawable's colour pair and depth-stencil surface: a window's, found by
      * its key if it has them at this size, made otherwise.
      *
@@ -6679,6 +6828,11 @@ export function createGpuRenderer(services){
         if (held && held.width === width && held.height === height)
         {
             return held;
+        }
+        if (held)
+        {
+            held.kept = false;
+            letGoOfUnused(held);
         }
         const usage = TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING
             | TextureUsage.COPY_SRC;
@@ -6701,6 +6855,8 @@ export function createGpuRenderer(services){
             width,
             height,
             target: /** @type {any} */ (null),
+            users: 0,
+            kept: drawable.key !== undefined,
         };
         surfaces.target = {
             key: 'window', width, height, flipped: false, colours: [surfaces.colour],
@@ -6748,7 +6904,7 @@ export function createGpuRenderer(services){
      * @param {import('./pipeline.js').Scene} scene  the draw target's, and the read one's
      */
     const blit = (context, request, scene)=>{
-        const surfaces = drawables.get(context);
+        const surfaces = recordingInto(context);
         if (!surfaces)
         {
             return;
@@ -6799,7 +6955,7 @@ export function createGpuRenderer(services){
      * @param {number} [only]
      */
     const generateMipmap = (context, texture, only)=>{
-        if (!drawables.has(context))
+        if (!recordingInto(context))
         {
             return;
         }
@@ -6864,7 +7020,7 @@ export function createGpuRenderer(services){
      * @param {ClearRequest} request
      */
     const clear = (context, request)=>{
-        const surfaces = drawables.get(context);
+        const surfaces = recordingInto(context);
         if (!surfaces)
         {
             return;
@@ -7017,7 +7173,7 @@ export function createGpuRenderer(services){
             return;
         }
         chain = chain.then(async()=>{
-            const frame = backend.beginFrame();
+            const frame = backend.beginFrame({ cut: null });
             /** @type {() => Promise<any>} */
             let read;
             // Ended whatever the read says: a format with no row pitch to
@@ -7130,13 +7286,11 @@ export function createGpuRenderer(services){
      * @param {DrawableSurfaces} target
      * @param {any} shown   the opaque copy this frame is shown through, or null
      *        for the part of a frame a read needs drawn, which is not shown
-     * @param {number | undefined} cut   the backend's cut this recording was
-     *        queued as; none for that part of a frame
      * @param {any} [read]   a surface whose texels the frame ends by copying out
      * @returns {Promise<{ width: number, height: number, data: Uint8Array } | null>}
      *     what `read` held once the recording was drawn
      */
-    const replay = async(recording, target, shown, cut, read)=>{
+    const replay = async(recording, target, shown, read)=>{
         const show = shown ? pipelineFor(showKey(COLOUR_FORMAT), generateShow(),
             showDescriptor(COLOUR_FORMAT), SINGLE_TEXTURE_PLAN) : null;
         const listed = show ? [...recording.pipelines, show] : recording.pipelines;
@@ -7182,7 +7336,7 @@ export function createGpuRenderer(services){
         let tessellatedDraws = NO_ITEMS;
         /** @type {(() => Promise<Uint8Array[]>) | null} */
         let roomRead = null;
-        const frame = backend.beginFrame({ cut });
+        const frame = backend.beginFrame({ cut: recording.cut });
         const probing = recording === newest;
         // Which candidates the read-backs go to: the window the probe named,
         // or the frame's last draws sampling the texture. Chosen here, where
@@ -7642,6 +7796,52 @@ export function createGpuRenderer(services){
     };
 
     /**
+     * What the context recorded so far, cut off to be replayed. What is let go of waits for
+     * the recordings of every context, so one left open for long, by a thread that loads and
+     * never swaps, is sent first.
+     *
+     * @param {object} context
+     * @returns {Recording}
+     */
+    const cutOff = context=>{
+        const recording = recordingOf(context);
+        recordings.delete(context);
+        for (const [other, open] of recordings)
+        {
+            const surfaces = drawables.get(other);
+            if (surfaces && open.cut < recording.cut - OPEN_CUTS)
+            {
+                void flush(other, surfaces, null);
+            }
+        }
+        backend.markPresent(undefined, recording.cut);
+        return recording;
+    };
+
+    /** The replay of the last recording sent for holding its fill, until `takeFilled`.
+     * @type {Promise<any> | null} */
+    let filled = null;
+    /**
+     * The surfaces of a context that draws, clears or copies, null for one with none. Asked
+     * before the call records anything: a recording that holds its fill, of a context that
+     * never swaps, is sent here.
+     *
+     * @param {object} context
+     * @returns {DrawableSurfaces | null}
+     */
+    const recordingInto = context=>{
+        const surfaces = drawables.get(context) ?? null;
+        const open = recordings.get(context);
+        if (surfaces && open && open.commands.length * COMMAND_BYTES + open.uniforms.bytes
+            + open.bytes + backend.frames.aside - open.aside > RECORDING_BYTES)
+        {
+            stats.filled++;
+            filled = flush(context, surfaces, null);
+        }
+        return surfaces;
+    };
+
+    /**
      * Replays what the context recorded so far now, in a frame of its own
      * that shows nothing; what it draws next goes into a recording of its
      * own over the result.
@@ -7651,13 +7851,12 @@ export function createGpuRenderer(services){
      * @returns {Promise<{ width: number, height: number, data: Uint8Array } | null>}
      */
     const flush = (context, surfaces, read)=>{
-        const recording = recordingOf(context);
-        recordings.delete(context);
+        const recording = cutOff(context);
         /** @type {{ width: number, height: number, data: Uint8Array } | null} */
         let shot = null;
         chain = chain
             .then(async()=>{
-                shot = await replay(recording, surfaces, null, undefined, read);
+                shot = await replay(recording, surfaces, null, read);
             })
             .catch(error=>{
                 unflushed.delete(recording.id);
@@ -7718,8 +7917,11 @@ export function createGpuRenderer(services){
          * @param {() => import('./pipeline.js').Scene} sceneOf
          * @returns {boolean} whether it was recorded
          */
-        dispatchCompute: (context, request, sceneOf)=>computes.dispatch(context, request,
-            { ...sceneOf(), arena: recordingOf(context).uniforms }),
+        dispatchCompute(context, request, sceneOf){
+            recordingInto(context);
+            return computes.dispatch(context, request,
+                { ...sceneOf(), arena: recordingOf(context).uniforms });
+        },
 
         /**
          * A buffer object's bytes as the device holds them, once every
@@ -7742,7 +7944,7 @@ export function createGpuRenderer(services){
             /** @type {Uint8Array | null} */
             let bytes = null;
             chain = recorded.then(async()=>{
-                const frame = backend.beginFrame();
+                const frame = backend.beginFrame({ cut: null });
                 const read = frame.copyOut([{ buffer: held.gpu.gpu, offset: 0,
                     size: buffer.size }]);
                 frame.end();
@@ -7838,10 +8040,16 @@ export function createGpuRenderer(services){
          */
         attach(context, drawable){
             const surfaces = surfacesFor(drawable);
-            drawables.set(context, surfaces);
+            useSurfaces(drawables, context, surfaces);
             // WGL_ARB_make_current_read: what the default framebuffer is read
             // from is the read DC's window.
-            readers.set(context, drawable.read ? surfacesFor(drawable.read) : surfaces);
+            useSurfaces(readers, context, drawable.read ? surfacesFor(drawable.read) : surfaces);
+        },
+
+        /** A context deleted: it uses no surfaces more. @param {object} context */
+        detach(context){
+            useSurfaces(drawables, context, null);
+            useSurfaces(readers, context, null);
         },
 
         /** @param {object} context */
@@ -7874,6 +8082,7 @@ export function createGpuRenderer(services){
         textureGone(texture){
             replaceCopy(texture);
         },
+        renderbufferGone,
 
         clear,
         blit,
@@ -7885,7 +8094,8 @@ export function createGpuRenderer(services){
             stats.assembled.vertices += vertices;
             stats.assembled.byReason[why] = (stats.assembled.byReason[why] ?? 0) + 1;
         },
-        draw: drawPacked,
+        draw: drawAssembled,
+        drawImmediate,
         copyToTexture,
         copyImage,
 
@@ -7911,8 +8121,7 @@ export function createGpuRenderer(services){
             {
                 return null;
             }
-            const recording = recordings.get(context) ?? recordingOf(context);
-            recordings.delete(context);
+            const recording = cutOff(context);
             newest = recording;
             stats.frames++;
             if (dumpDraws)
@@ -7954,10 +8163,9 @@ export function createGpuRenderer(services){
                 [target.colour, target.front] = [target.front, target.colour];
                 target.target = { ...target.target, colours: [target.colour] };
             }
-            const cut = backend.markPresent();
             chain = chain
                 .then(async()=>{
-                    await replay(recording, drawn, shown, cut);
+                    await replay(recording, drawn, shown);
                 })
                 .catch(error=>{
                     unflushed.delete(recording.id);
@@ -8197,6 +8405,18 @@ export function createGpuRenderer(services){
 
         /** Every replay queued so far has run. */
         settled: ()=>chain,
+
+        /**
+         * What the call that filled a recording waits for, once: a replay runs when the
+         * program's thread yields, and one turn of it may record without end.
+         *
+         * @returns {Promise<any> | null}
+         */
+        takeFilled(){
+            const wait = filled;
+            filled = null;
+            return wait;
+        },
 
         /**
          * The texels of the given textures that no draw has needed, and the

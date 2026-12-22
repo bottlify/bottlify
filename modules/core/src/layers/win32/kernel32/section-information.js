@@ -24,7 +24,7 @@ const IMAGE_FLAGS = { comPlusNativeReady: 0x1, comPlusIlOnly: 0x2, dynamicallyRe
 /** The .NET header's flags this reads. */
 const COMIMAGE_FLAGS = { ilOnly: 0x1, required32: 0x2, preferred32: 0x20000 };
 /** The COM descriptor's data directory: a .NET image's header. */
-const COM_DESCRIPTOR = 14;
+export const COM_DESCRIPTOR = 14;
 
 /**
  * A section can exist before any view is mapped. A process, by contrast,

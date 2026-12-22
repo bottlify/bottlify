@@ -10,9 +10,11 @@
  */
 
 import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
+import { piecesOf } from './batch-rooms.js';
 import { batchWords, readRequest, transferOf, writeAnswer } from './batch-record.js';
 import { placeWorkerWorkspace } from '../emit/workspace.js';
 import { moduleDigest, packRegion } from './cache.js';
+import { framing } from './record-frame.js';
 import { relinkBatch } from './emit-built.js';
 import { keptEmitCache, readingSpace } from './kept.js';
 
@@ -64,6 +66,10 @@ function connection(send, loan = null){
     let kept = null;
     /** @type {Float64Array | null} */
     let words = null;
+    /** Where the batch under way makes its module and the functions it hands over. */
+    let room = piecesOf(null);
+    /** @param {number} length */
+    const take = length=>room.take(length);
     /** @type {any} */
     let setup;
     const progress = loan && loan.place.count > JOB ? loan.view.subarray(JOB, JOB + 1) : undefined;
@@ -103,7 +109,7 @@ function connection(send, loan = null){
     /**
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
-     *     doorbell?: any, storeVersion?: number,
+     *     doorbell?: any, storeVersion?: number, frames?: boolean, room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     kept?: { shared: import('@bottlify/cellar').SharedIndex, prefix: string } | null }} data
      */
@@ -128,7 +134,7 @@ function connection(send, loan = null){
                     keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false,
                         raiseLater(){}, drop(){} } });
                 const space = readingSpace((name, read)=>reader.with(prefix + name, read),
-                    name=>reader.look(prefix + name));
+                    name=>reader.look(prefix + name), take);
                 kept = { reader, space };
                 cache = keptEmitCache(space);
             }
@@ -141,7 +147,7 @@ function connection(send, loan = null){
             ring();
             return;
         }
-        const { id, storeVersion } = data;
+        const { id, storeVersion, frames } = data;
         const { layout, features, options } = setup;
         // The whole of what the batch held this worker for, forming a relink and
         // compiling included: how busy the worker is, which its parts do not say.
@@ -155,6 +161,8 @@ function connection(send, loan = null){
         next = job ? started + interval : 0;
         Object.assign(options, data.options);
         options.progress = began;
+        room = piecesOf(data.room);
+        options.room = take;
         const hitsBefore = cache?.hits ?? 0;
         try
         {
@@ -170,13 +178,18 @@ function connection(send, loan = null){
             const { compiled, compileError } = compileHere(batch.module);
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
-            // copying its megabytes there held the thread a few milliseconds
-            // an answer.
+            // compressing its megabytes there held the thread some twenty
+            // milliseconds a megabyte.
             if (typeof storeVersion === 'number')
             {
                 batch.digest = moduleDigest(batch.module);
                 batch.packed = packRegion({ module: batch.module, labels: [], cut: [],
                     entryTop: 0, instructions: 0 }, storeVersion, true);
+                if (frames)
+                {
+                    const { length, write } = framing(batch.packed);
+                    write(batch.framed = take(length));
+                }
             }
             const handed = kept?.space.taken() ?? [];
             const record = writeAnswer(words, batch, handed);
@@ -186,6 +199,7 @@ function connection(send, loan = null){
             const compileMs = packAt - compileAt;
             const packMs = started + busyMs - packAt;
             send({ id, record, compiled, compileError, busyMs, compileMs, packMs,
+                made: { needed: room.needed, own: room.own },
                 keptHits: (cache?.hits ?? 0) - hitsBefore }, transferOf(batch, handed));
             if (loan)
             {

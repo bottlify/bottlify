@@ -2489,9 +2489,9 @@ test('a trip to the event loop makes nothing beside the trip itself', async()=>{
     const trip = pacedYield({ macrotask: ()=>settled, now: ()=>clock++, intervalMs: 0 });
     const pending = { suspended: 0, fetching: 0, idlers: 0, spun: 1 };
     // The promise that resets the clock when the trip ends, and its reaction
-    // (168 bytes, node): no closure a trip, which made it 226.
+    // (97 bytes, node): no closure a trip, which makes it 152.
     const bytes = await bytesPerAwait(()=>/** @type {Promise<void>} */ (trip(pending)));
-    assert.ok(bytes < 200, `${bytes.toFixed(1)} bytes a trip`);
+    assert.ok(bytes < 130, `${bytes.toFixed(1)} bytes a trip`);
 });
 
 test('resource handles point at live PE data entries until their module goes away', ()=>{

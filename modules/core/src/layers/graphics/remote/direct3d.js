@@ -135,8 +135,11 @@ export function recordedDirect3D(factory, services, transport){
             recording?.drawsFrom(buffer, from, to),
         // A buffer moved off a storage (`d3d8/storages.js`): the program may
         // write there again once what was lent of it is claimed.
-        leftStorage: (/** @type {number} */ address, /** @type {number} */ length)=>
-            recording?.claim(address, length),
+        /** @param {number} address @param {number} length @param {any} buffer */
+        leftStorage(address, length, buffer){
+            recording?.moved(buffer);
+            recording?.claim(address, length);
+        },
         // What the device writes there the played side is told of.
         guest: createPort(observed(memory, {
             writing: (address, length)=>recording?.writing(address, length),
@@ -299,7 +302,7 @@ export function playedDirect3D(factory, services){
         // the program sets it on; this one only has to know whether it does.
         gamma: services.gamma && { applies: ()=>services.gamma.applies(), set: ()=>{} },
     }), { write: services.writeBack, borrower: services.borrower,
-        pointerSize: services.pointerSize });
+        pointerSize: services.pointerSize, takesIn: true });
     const { root } = played;
     return {
         ...played,

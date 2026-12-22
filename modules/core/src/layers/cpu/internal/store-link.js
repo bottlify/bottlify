@@ -42,8 +42,7 @@
  */
 
 import { writeRange } from '../../../system/port.js';
-import { framing } from './record-frame.js';
-import { readsImmediately, reportingWrites, writeInput } from './store-writes.js';
+import { neededBy, readsImmediately, reportingWrites, writeInput } from './store-writes.js';
 import { runsJavaScriptCore } from './gc-nudge.js';
 import { errorText } from '../../../system/error-text.js';
 
@@ -256,12 +255,12 @@ export function remoteStore(link, agent = undefined, records = null, said = cons
     const write = reportingWrites(send, loss);
     const written = readsImmediately({
         stats: ()=>({ refused }),
-        /** @param {string} key @param {Uint8Array} bytes @param {{ needs?: string }} [options] */
+        /** @param {string} key @param {Uint8Array} bytes
+         * @param {{ needs?: string, framed?: Uint8Array }} [options] */
         put: async(key, bytes, options)=>{
             if (records)
             {
-                const frame = framing(bytes);
-                const kept = records.publish(key, frame instanceof Promise ? await frame : frame);
+                const kept = records.publish(key, bytes, options?.framed);
                 write('recorded', [key, kept]);
                 if (!kept)
                 {
@@ -269,7 +268,8 @@ export function remoteStore(link, agent = undefined, records = null, said = cons
                 }
                 return;
             }
-            write('put', options === undefined ? [key, bytes] : [key, bytes, options]);
+            const needs = neededBy(options);
+            write('put', needs === undefined ? [key, bytes] : [key, bytes, needs]);
         },
         /** @param {string} key @param {Uint8Array} bytes */
         append: async(key, bytes)=>{

@@ -2625,10 +2625,13 @@ export function createOpengl(services){
     // many calls -- the split the bridge's own sample of a crossing lacks.
     let untilTimed = TIMED_EVERY;
     const timed = { ringMs: 0, callMs: 0 };
-    for (const entry of Object.values(table))
+    /** The handlers that answer at once, for a caller on this side that cannot wait.
+     * @type {Record<string, (args: number[]) => number | Promise<number>>} */
+    const atOnce = {};
+    for (const [name, entry] of Object.entries(table))
     {
         const handler = entry.handler;
-        entry.handler = args=>{
+        const made = atOnce[name] = args=>{
             if (--untilTimed > 0)
             {
                 drain();
@@ -2655,6 +2658,13 @@ export function createOpengl(services){
                 timed.ringMs += (drained - began) * TIMED_EVERY;
                 timed.callMs += (performance.now() - drained) * TIMED_EVERY;
             }
+        };
+        // A call that filled its context's recording answers once that is on the queue: the
+        // thread waits, where its turn could go on recording.
+        entry.handler = services.remote || !onDevice ? made : args=>{
+            const answered = made(args);
+            const sent = root.filled();
+            return sent ? sent.then(()=>answered) : answered;
         };
     }
 
@@ -2703,7 +2713,7 @@ export function createOpengl(services){
          */
         entry: name=>(implemented[name]
             // The calls that may wait are not among these.
-            ? /** @type {(args: number[]) => number} */ (table[name].handler)
+            ? /** @type {(args: number[]) => number} */ (atOnce[name])
             : null),
 
         /**

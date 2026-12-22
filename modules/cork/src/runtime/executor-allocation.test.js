@@ -10,8 +10,10 @@ import { heapPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { MODE_64 } from '../decode/decoder.js';
 import { formRegion, releaseBlocks, waysOn } from '../region.js';
 import { createStore } from './store.js';
+import { createVariants } from './variants.js';
 import { StoredBlocks } from './stored-blocks.js';
 import { keyOf } from './entries.js';
+import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { random } from '../testing/sequences.js';
 import { stopsOf, unrunStops } from './translated-once.js';
 import { flatSpans } from './spans.js';
@@ -166,4 +168,36 @@ test('resumed async lookups ask for the same keys as a fresh scan after publicat
         state.readsChecked = (turn & 16) !== 0;
     }
     assert.ok(asked.length > 64 * 8);
+});
+
+test('a region leaving held counts its page\'s regions without an object a region', async t=>{
+    const layout = ownLayout({ ramSize: 1 << 20 });
+    /** @type {any[]} */
+    const gone = [];
+    // As a program's page is: many regions, one of them holding the address.
+    const records = Array.from({ length: 64 }, (_, i)=>({ entry: 0x10001000 + 32 * i, entryTop: 0,
+        spans: flatSpans([[0x10001000 + 32 * i, 0x10001000 + 32 * i + 32]]), ownWindows: false,
+        heldMisses: 0 }));
+    const { heldMissed } = createVariants(/** @type {any} */ ({ settings: {},
+        layout, view: ()=>null,
+        memory: new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) }),
+        byPage: new Map([[0x10001, new Set(records)]]), counts: { windowsOwn: 0 },
+        regions: new Set(),
+        unpublish: (/** @type {any[]} */ going)=>gone.push(...going) }));
+    const heap = await heapPerCall(()=>{
+        records[3].heldMisses = 0;
+        heldMissed(records[3].entry + 4);
+    }, { calls: 5000 });
+    t.diagnostic(`${heap} B a region left held`);
+    assert.ok(heap < 32, `${heap} bytes`);
+    assert.equal(gone.length, 0);
+    for (let i = 1; i < 64; i++)
+    {
+        heldMissed(records[3].entry + 4);
+    }
+    assert.deepEqual(gone, [records[3]], 'the 64th makes it test its own windows');
+    assert.ok(records.every((record, i)=>i === 3 || record.heldMisses === 0));
+    // Formed again meanwhile: counted out by its key, not let go twice.
+    heldMissed(records[3].entry + 4);
+    assert.equal(gone.length, 1);
 });

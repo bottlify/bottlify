@@ -27,10 +27,11 @@ import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
 import { verifyGuestRange } from '../../../system/port.js';
 import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
 import {
-    BUFFER_ROW, Level, LevelBytes, TextureParameters, createTextureObject, dropRgba, forgetRgba,
-    isTextureComplete, keepRgba, levelKey, ownRgba, markDirty as markLevelDirty, rgbaCache,
-    replaceBytes,
+    BUFFER_ROW, Level, LevelBytes, TextureParameters, createTextureObject,
+    dropRgba, forgetRgba, isTextureComplete, keepRgba, levelKey, ownRgba,
+    markDirty as markLevelDirty, replaceBytes, rgbaCache,
 } from './objects.js';
+import { collectDeleted } from './deleted-objects.js';
 import { CONVENTIONAL_UNITS, TEXTURE_UNITS, holdsValues } from './state.js';
 import {
     baseFormatOf, compressedBytes, conformTexels, copyTextureEnvironment, createTextureEnvironment,
@@ -299,19 +300,6 @@ const DEPTH_TEXTURE_MODES = new Set([GL.LUMINANCE, GL.INTENSITY, GL.ALPHA, GL.RE
  */
 const environmentBase = sized=>(sized.base === GL.RED || sized.base === TEX.RG
     ? GL.RGB : sized.base);
-
-/**
- * Whether a deleted texture is still referred to in its share group: attached to
- * a framebuffer, which keeps it (3.0 section 4.4.2), or a view's root (4.3 section
- * 8.18).
- *
- * @param {import('./objects.js').ShareGroup} group
- * @param {import('./objects.js').TextureObject} texture
- */
-const referredTo = (group, texture)=>[...group.framebuffers.values()].some(fbo=>fbo
-    && [...fbo.attachments.values()].some(attachment=>attachment.kind === 'texture'
-        && attachment.texture === texture))
-    || [...group.textures.objects.values()].some(other=>other?.view?.root === texture);
 
 /**
  * Pixels a list holds already in the level's own layout: replayed, they are
@@ -699,6 +687,24 @@ export function installTextureCalls(context, kernel){
     Object.assign(kernel.side, {
         units,
         texCoords,
+        /** Raised where one of them changes. */
+        texCoordsVersion: 0,
+        /**
+         * A unit's current coordinates, written in place: a reader that keeps them copies.
+         * @param {number} unit @param {number} s @param {number} t @param {number} r
+         * @param {number} q
+         */
+        setTexCoord(unit, s, t, r, q){
+            const coords = texCoords[unit];
+            if (!holdsValues(coords, s, t, r, q))
+            {
+                coords[0] = s;
+                coords[1] = t;
+                coords[2] = r;
+                coords[3] = q;
+                kernel.side.texCoordsVersion++;
+            }
+        },
         activeUnit: ()=>active,
 
         /**
@@ -4599,14 +4605,7 @@ export function installTextureCalls(context, kernel){
                 }
                 // And detaches it from the framebuffers bound.
                 kernel.side.textureDeleted?.(texture);
-                // Referred to by nothing now - no other context may bind it - its copy on
-                // the device and its levels' bytes go, rather than when the collector
-                // finds them.
-                if (group.contexts <= 1 && !referredTo(group, texture))
-                {
-                    kernel.textureGone?.(texture);
-                    texture.levels.clear();
-                }
+                collectDeleted(kernel, texture);
             }
         },
 
@@ -5101,10 +5100,7 @@ export function installTextureCalls(context, kernel){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            if (!holdsValues(texCoords[unit - GL.TEXTURE0], s, t, r, q))
-            {
-                texCoords[unit - GL.TEXTURE0] = [s, t, r, q];
-            }
+            kernel.side.setTexCoord(unit - GL.TEXTURE0, s, t, r, q);
         },
 
         // --- GL_ARB_texture_compression ---

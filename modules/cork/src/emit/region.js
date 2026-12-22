@@ -56,10 +56,10 @@ import { addSlowCall, emitInstruction, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     addUndoHelper, armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
-    fixedFrameMiss, isStackPointer,
+    fixedFrameMiss, isStackPointer, leftUnwritten,
     planLoop, planInTables, WindowPlan, ramAlways, readsWrapped, registersChanged, registerValues,
     stackWindow,
-    HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS,
+    HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS, fixedEnd,
 } from './memory.js';
 import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, shiftCountMask, widthOf } from './width.js';
@@ -210,10 +210,10 @@ export const CallStack = Object.freeze({
  * block and the locals it wrote before the call. Under `planPaths` also the
  * block's code the call is in, what that code wrote on every way to the call
  * (`must`), the locals the code after the call reads before writing (`after`),
- * and what the return reloads (`reloads`).
+ * and what it reloads (`reloads`); without, whether it empties the record (`emptied`).
  *
  * @typedef {{ block: number, written: LocalSet, must?: LocalSet, previous?: CallSite,
- *     exposed?: LocalSet, after?: LocalSet, reloads?: LocalSet }} CallSite
+ *     exposed?: LocalSet, after?: LocalSet, reloads?: LocalSet, emptied?: boolean }} CallSite
  */
 
 /**
@@ -299,7 +299,7 @@ const EXIT_KINDS = 8;
 const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from: 13,
     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
     fixedBits: 20, frameMiss: 21, frameCode: 22, pageLow: 23, pageHigh: 24, openPage: 25,
-    pagesShut: 26 };
+    pagesShut: 26, runAway: 27, crtSize: 28 };
 
 /** The mark of the region's end, before its epilogue (`markBlock`). */
 export const BLOCK_MARK_END = 0xfff;
@@ -1653,7 +1653,7 @@ export class RegionEmitter {
         /** A memory64's (`Body.memory64`): a store's values held in the frames' scratch. */
         this.memory64 = memory64Of(this.layout, scratch);
         this.b.memory64 = this.memory64;
-        /** Each access group's frame delta local (`frameDelta`). @type {Map<object, number>} */
+        /** Each access group's frame delta local (`frameDelta`). @type {Map<object | number, number>} */
         this.frameDeltas = new Map();
         /** The stack's delta local (`stackDelta`), -1 until made. */
         this.stackDeltaLocal = -1;
@@ -1666,7 +1666,7 @@ export class RegionEmitter {
         this.fixedFrames = new Map();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
         this.fixedPages = new Map();
-        this.lazyLocals = i32Table(LOCAL_USES.pagesShut + 1).fill(-1);
+        this.lazyLocals = i32Table(LOCAL_USES.crtSize + 1).fill(-1);
         this.hasFixedOperands = this.frames !== null && !(frameFallback & 2)
             && this.use.fixed;
         this.stackLowOffset = 0;
@@ -2202,9 +2202,10 @@ export class RegionEmitter {
 
     /**
      * The local a group's frame delta is kept in from its check to its accesses
-     * (`emitGroupChecks`, `planned` in `memory.js`).
+     * (`emitGroupChecks`, `planned` in `memory.js`), or a pointer's, a local, whose frame
+     * was taken for a run (`takeFrame`).
      *
-     * @param {object} group
+     * @param {object | number} group
      */
     frameDelta(group){
         let local = this.frameDeltas.get(group);
@@ -3352,9 +3353,16 @@ export class RegionEmitter {
                 {
                     continue;
                 }
-                if (kind === 'load' && (always || main.uses(local)) && reloadedAt(local, site))
+                if (kind === 'load' && (always || main.uses(local)))
                 {
-                    atState(this.context, b).loadAt(kind64, offset).localSet(local);
+                    if (reloadedAt(local, site))
+                    {
+                        atState(this.context, b).loadAt(kind64, offset).localSet(local);
+                    }
+                    else
+                    {
+                        leftUnwritten(this, local);
+                    }
                 }
                 if (kind === 'store' && (always || main.writes(local))
                     && dueAt(local, stores, chained, site, entered))
@@ -3411,16 +3419,28 @@ export class RegionEmitter {
                         b.i32const(RECORD_ABSENT).localSet(Local.kind);
                     }
                 }
+                else if (kind === 'load' && record === true && site?.emptied === true)
+                {
+                    this.clearRecord(main);
+                }
                 else if (kind === 'load')
                 {
                     for (let f = 0; f < this.recordFields.length; f++)
                     {
                         const { local, offset, wide } = this.recordFields[f];
-                        if (record === true && main.uses(local) && reloadedAt(local, site))
+                        if (record !== true || !main.uses(local))
+                        {
+                            continue;
+                        }
+                        if (reloadedAt(local, site))
                         {
                             atState(this.context, b)
                                 .loadAt(wide ? 'i64' : 'i32', this.flagRecord + offset)
                                 .localSet(local);
+                        }
+                        else
+                        {
+                            leftUnwritten(this, local);
                         }
                     }
                 }
@@ -4507,7 +4527,11 @@ export class RegionEmitter {
         this.b.i32const(code).localSet(Local.t0);
     }
 
-    clearRecord(){
+    /**
+     * The record's locals emptied: all of them, or those a finished body names.
+     * @param {Body} [used]
+     */
+    clearRecord(used = undefined){
         const { b } = this;
         // By type, so each zero after the first is the one before teed (`teesConstant`).
         for (const wide of [false, true])
@@ -4515,7 +4539,7 @@ export class RegionEmitter {
             for (let n = 0; n < this.recordFields.length; n++)
             {
                 const field = this.recordFields[n];
-                if (field.wide === wide)
+                if (field.wide === wide && (used === undefined || used.uses(field.local)))
                 {
                     (wide ? b.i64const(0n) : b.i32const(0)).localSet(field.local);
                 }
@@ -5507,12 +5531,13 @@ export class RegionEmitter {
 
     /**
      * A store of the registers outside a call, noted for `planPaths` with what
-     * the code before it wrote.
+     * the code before it wrote. One that empties the record writes its fields first, in
+     * a guard, where `must` counts no write: it read as a use of them after every call.
      *
-     * @param {'exit' | 'ret' | 'full'} kind
+     * @param {'exit' | 'ret' | 'full'} kind @param {boolean} [emptied]
      * @returns {number | undefined}
      */
-    notePoint(kind){
+    notePoint(kind, emptied = false){
         const { segment } = this;
         if (segment === null && this.segmentsBegun)
         {
@@ -5533,7 +5558,10 @@ export class RegionEmitter {
         const written = !segment || segment.entry ? 0 : this.snapshot(this.b.written);
         this.points[at + SOURCE] = !segment ? 0 : segment.after === null
             ? segment.block + 1 : ~this.sites.lastIndexOf(segment.after);
-        this.points[at + SNAPSHOT] = (written & 0xffff) | this.snapshot(segment?.must) << 16;
+        const zeroed = emptied
+            ? this.recordFields.reduce((bits, { local })=>bits | storeBit(local), 0) : 0;
+        this.points[at + SNAPSHOT] = (written & 0xffff)
+            | (this.snapshot(segment?.must) | zeroed) << 16;
         this.points[at + STORES] = kind === 'ret' ? RETURN_STORE : kind === 'full' ? FULL_STORE : 0;
         return at;
     }
@@ -6415,7 +6443,7 @@ export class RegionEmitter {
         if (table === undefined || next.instructions.length !== 1 || this.width.bits !== 32
             || this.x87.active || this.context.precise === true || !readsWrapped(this.context)
             || branch?.op !== 'ja' || compare?.op !== 'cmp'
-            || table.address + 4 * table.entries.length > this.layout.ramSize
+            || table.address + 4 * table.entries.length > fixedEnd(this)
         || this.layout.space !== undefined)
         {
             return false;
@@ -7067,7 +7095,7 @@ export class RegionEmitter {
             {
                 this.exits = this.moreFixups(this.exits);
             }
-            const point = this.pathStores ? this.notePoint('exit') : -1;
+            const point = this.pathStores ? this.notePoint('exit', emptied) : -1;
             if (this.inlineExits)
             {
                 if (code !== undefined)

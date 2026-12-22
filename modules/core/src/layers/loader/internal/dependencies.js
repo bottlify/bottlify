@@ -81,7 +81,8 @@ import { foldName } from '../../../system/text.js';
  * @param {(name: string) => boolean} [options.isWindowsLibrary]
  *        Whether Windows itself carries the library. Not given, every missing
  *        name is taken to be one, and nothing is `absent`.
- * @returns {Promise<{ order: Dependency[], missing: string[], absent: string[] }>}
+ * @returns {Promise<{ order: Dependency[], missing: string[], absent: string[],
+ *        system: string[] }>}
  *        `order` is dependency-first and excludes the executable. `missing`
  *        names libraries that are neither ours nor present in the volume --
  *        recorded rather than thrown, because a program that never calls into
@@ -98,6 +99,8 @@ export async function planDependencies(options){
     const missing = [];
     /** @type {string[]} */
     const absent = [];
+    /** The libraries the system answers itself, each once. @type {Set<string>} */
+    const system = new Set();
     /** Lower-cased, because an import descriptor's spelling is not dependable. */
     const seen = new Set(entryName ? [foldName(entryName)] : []);
 
@@ -174,8 +177,13 @@ export async function planDependencies(options){
         for (const { dll: name, entries, delayed } of imports)
         {
             const key = foldName(name);
-            if (seen.has(key) || isKnownDll(name))
+            if (seen.has(key))
             {
+                continue;
+            }
+            if (isKnownDll(name))
+            {
+                system.add(key);
                 continue;
             }
             // Marked before its own imports are walked, so a cycle terminates
@@ -188,7 +196,11 @@ export async function planDependencies(options){
             {
                 // Ours only when no such file exists: the table is the
                 // fallback, not the first answer.
-                if (!isSystem(name))
+                if (isSystem(name))
+                {
+                    system.add(key);
+                }
+                else
                 {
                     missing.push(name);
                     if (!delayed && !isWindowsLibrary(name))
@@ -204,5 +216,5 @@ export async function planDependencies(options){
     };
 
     await visit(importsOf(entry));
-    return { order, missing, absent };
+    return { order, missing, absent, system: [...system] };
 }

@@ -25,10 +25,13 @@ import { openRunCache } from './run-cache.js';
  * run's.
  *
  * @param {any} root @param {string} name  the bundle's
+ * @param {import('../layers/cpu/engine.js').RecordFrames} frames  the translator's
  * @param {{ budget?: number }} [options]  the keeper's, 64 MiB by default
  * @returns {Promise<SeedableStore>}
  */
-export async function createDirectoryTranslationStore(root, name, { budget = 64 << 20 } = {}){
+export async function createDirectoryTranslationStore(root, name, frames,
+    { budget = 64 << 20 } = {})
+{
     /** @type {string | null} */
     let lost = null;
     const run = await openRunCache({ budget, store: root, onLoss: detail=>{
@@ -39,7 +42,7 @@ export async function createDirectoryTranslationStore(root, name, { budget = 64 
         run.close();
         throw new Error(`translation store: ${lost ?? 'no store opened'}`);
     }
-    const store = createCacheTranslationStore(run, name);
+    const store = createCacheTranslationStore(run, name, frames);
     return { ...store,
         async close(){
             await store.close();
