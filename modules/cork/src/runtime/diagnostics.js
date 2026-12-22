@@ -245,6 +245,8 @@ export function createDiagnostics(state){
         windowsOwn: 0,
         // Stores into pages of code the runtime was told of (`storedInto`).
         codeStores: 0,
+        // The laps of the executors' journal, each checking every region against its bytes.
+        laps: { laps: 0, checked: 0, dropped: 0, unread: 0 },
         // The milliseconds of translating, by the part of a batch they are:
         // `translateMs` is their sum, so a frame's own figure and the split
         // always agree.
@@ -782,6 +784,8 @@ export function createDiagnostics(state){
             ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.traceStore
                 ? { storeTrace } : {}),
             invalidations: counts.invalidations,
+            // `dropped` by a lap, `unread` of them as their record could not be read at once.
+            journalLaps: { ...counts.laps },
             dropped: counts.dropped,
             queued: rt.queue.size,
             barren: rt.barren.size,

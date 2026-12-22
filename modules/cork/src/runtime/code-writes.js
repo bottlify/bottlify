@@ -276,8 +276,12 @@ export function createCodeWrites(state){
             return sourcesChanged(record.sources, 0, 0x100000000);
         }
         const summary = rt.summaryKept(rt.storedOf(record));
-        return typeof summary !== 'string'
-            || hashOfPlan(read, JSON.parse(summary).plan) !== record.hash;
+        if (typeof summary !== 'string')
+        {
+            counts.laps.unread++;
+            return true;
+        }
+        return hashOfPlan(read, JSON.parse(summary).plan) !== record.hash;
     };
 
     /** @param {any} record */
@@ -520,7 +524,11 @@ export function createCodeWrites(state){
         if (size === -1 || size === 0xffffffff)
         {
             // A lap loses the addresses. Check every region against its bytes.
+            const { laps } = counts;
+            laps.laps++;
+            laps.checked += rt.regions.size;
             const changed = new Set([...rt.regions].filter(bytesChanged));
+            laps.dropped += changed.size;
             for (const [page, on] of [...byPage])
             {
                 invalidatePage(page, [...on].filter(record=>changed.has(record)));
