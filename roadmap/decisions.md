@@ -3001,6 +3001,17 @@ worker plays that draw, its points stand where the new vertices are. Index buffe
 a strip is looked through for WebGPU's restart value and a fan rewritten as a list from what the
 unlock sent. *2026-12-21.*
 
+**A303. A critical section is not first come, first served, on every Windows this machine can be.**
+Windows XP handed a section left to its first waiter; since Server 2003 SP1 a thread that enters
+before the waiter has run takes it. Handing it over made a pattern that keeps itself going where
+threads take turns on one processor: the thread that left finds the section taken at its next entry
+and gives its turn away there, every time. Two threads that look up files in one archive as Call of
+Duty 4 does (`archive.c`) read another entry's header in 2942 of 3000 lookups on one processor, and
+now in under 1 %. An SRW lock is the same (2580 of 3000), handed to a writer or to readers; those
+are documented as neither fair nor first come, first served. A waiter passed over for 100 ms of the
+guest's clock keeps the lock it is handed (the bound is chosen, not Windows'). An XP program that
+counts on the order does not get it. *2026-12-22.*
+
 ## Graphics replies under pressure (2026-12-15)
 
 The graphics worker serves several roots. A full reply ring must leave it

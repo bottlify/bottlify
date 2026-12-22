@@ -41,6 +41,10 @@ import { imm32 } from '../../../system/x86.js';
  * race sees either no owner or a stranger and waits in both cases; the
  * hand-off writes the owner for it before it is woken.
  *
+ * A hand-off is not first come, first served, as it is not on Windows since
+ * Server 2003 SP1: until the thread handed the section has run, a running
+ * thread that enters takes it back (`roadmap/decisions.md` A303).
+ *
  * What the host keeps per section is only what a wait needs: who is queued,
  * and how many wakes arrived before their waiter did. That second number is
  * the semaphore Windows uses for the same purpose -- a thread can increment
@@ -71,6 +75,13 @@ export const CS = criticalLayout(4);
 /** What a wait on a section whose LockSemaphore is no handle raises, not continuable. */
 const STATUS_INVALID_HANDLE = 0xc0000008;
 const EXCEPTION_NONCONTINUABLE = 1;
+
+/**
+ * How long a waiter may be passed over by threads that enter before it has run:
+ * past this the section it is handed is its own, or a thread that leaves and
+ * enters in a loop could keep it waiting for ever.
+ */
+export const PASSED_OVER_MS = 100;
 
 /** Where a thread's id lives in its environment block. */
 const TEB_THREAD_ID = 0x24;
@@ -410,6 +421,9 @@ export function tryEnterLongCode(counters){
  * @property {() => any} currentThread
  * @property {(thread: any, reason: string) => void} block
  * @property {(thread: any, result?: number) => boolean} wake
+ * @property {(thread: any, reason: string) => boolean} rewait  Takes the wake from the wait
+ *           `reason` names back from a thread that has not run since; false where it has.
+ * @property {() => number} now  The guest's clock, for how long a waiter has been passed over.
  * @property {(thread?: any) => any} park
  * @property {(bytes: number) => number} allocate
  *           Guest memory for the two counters the fast paths keep.
@@ -427,15 +441,18 @@ export function tryEnterLongCode(counters){
 export function createCriticalSections(host){
     const { guest } = host;
     const cs = criticalLayout(host.pointerSize);
+    /** @typedef {{ thread: any, since: number, reason: string }} Waiter */
     /**
      * @typedef {Object} Queue
-     * @property {any[]} waiters
+     * @property {Waiter[]} waiters
      * @property {number} owed
      *           Wakes that arrived before their waiter did. A thread that has
      *           incremented LockCount and not yet trapped is owed exactly one.
+     * @property {Waiter | null} handed  The waiter handed the section last.
      */
     /** @type {Map<number, Queue>} */
     const queues = new Map();
+    let takenBack = 0;
     let waits = 0;
     let wakes = 0;
     let handoffs = 0;
@@ -459,7 +476,7 @@ export function createCriticalSections(host){
         let queue = queues.get(address);
         if (!queue)
         {
-            queue = { waiters: [], owed: 0 };
+            queue = { waiters: [], owed: 0, handed: null };
             queues.set(address, queue);
         }
         return queue;
@@ -508,13 +525,26 @@ export function createCriticalSections(host){
                 handOver(address, thread);
                 return 0;
             }
-            queue.waiters.push(thread);
+            // Handed to a waiter that has not run since: the running thread takes it.
+            const { handed } = queue;
+            if (handed && guest.u32(address + cs.OWNING_THREAD) === handed.thread.id
+                && host.now() - handed.since < PASSED_OVER_MS
+                && host.rewait(handed.thread, handed.reason))
+            {
+                queue.handed = null;
+                queue.waiters.unshift(handed);
+                takenBack++;
+                handOver(address, thread);
+                return 0;
+            }
             // The structure as the waiter saw it, for the report's blocked-thread
             // line: a wait with no owner names a lost release, not contention.
-            host.block(thread, `critical section 0x${address.toString(16)}`
+            const reason = `critical section 0x${address.toString(16)}`
                 + ` (lock ${guest.u32(address + cs.LOCK_COUNT) | 0},`
                 + ` owner ${guest.u32(address + cs.OWNING_THREAD)},`
-                + ` recursion ${guest.u32(address + cs.RECURSION_COUNT) | 0}, me ${thread.id})`);
+                + ` recursion ${guest.u32(address + cs.RECURSION_COUNT) | 0}, me ${thread.id})`;
+            queue.waiters.push({ thread, since: host.now(), reason });
+            host.block(thread, reason);
             return host.park(thread);
         },
 
@@ -531,12 +561,13 @@ export function createCriticalSections(host){
             // A suspended waiter is not waiting while it is suspended, so the
             // section goes to the first that can run. With none, the release
             // is owed, as a wake that came before its waiter is.
-            const at = queue.waiters.findIndex(thread=>!(thread.suspendCount > 0));
+            const at = queue.waiters.findIndex(({ thread })=>!(thread.suspendCount > 0));
             if (at >= 0)
             {
                 const [next] = queue.waiters.splice(at, 1);
-                handOver(address, next);
-                host.wake(next, 0);
+                queue.handed = next;
+                handOver(address, next.thread);
+                host.wake(next.thread, 0);
                 return 0;
             }
             queue.owed++;
@@ -552,7 +583,7 @@ export function createCriticalSections(host){
         resumed(thread){
             for (const [address, queue] of queues)
             {
-                const at = queue.waiters.indexOf(thread);
+                const at = queue.waiters.findIndex(waiter=>waiter.thread === thread);
                 if (at >= 0 && queue.owed > 0)
                 {
                     queue.owed--;
@@ -575,7 +606,7 @@ export function createCriticalSections(host){
 
         /** @returns {string[]} one line per thread queued behind a section */
         waiting: ()=>[...queues].flatMap(([address, queue])=>
-            queue.waiters.map(thread=>
+            queue.waiters.map(({ thread })=>
                 `${thread.name}: critical section 0x${address.toString(16)}`)),
 
         diagnostics: ()=>({
@@ -585,6 +616,7 @@ export function createCriticalSections(host){
             waits,
             wakes,
             handoffs,
+            takenBack,
             queued: [...queues.values()].reduce((total, queue)=>total + queue.waiters.length, 0),
             owed: [...queues.values()].reduce((total, queue)=>total + queue.owed, 0),
         }),

@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { criticalLayout } from './critical.js';
+import { PASSED_OVER_MS, criticalLayout } from './critical.js';
 import { wholeAddress } from '../common/pointers.js';
 import { imm32 } from '../../../system/x86.js';
 
@@ -511,14 +511,17 @@ export function createSlimSync(host, enterCritical, enterSection){
     /** An SRW lock, condition variable, INIT_ONCE or context: a pointer's width. */
     const WORD = host.pointerSize ?? 4;
 
+    /** @typedef {{ thread: any, exclusive: boolean, since: number, reason: string }} Waiter */
     /**
      * The threads waiting for each SRW lock, in arrival order. The word itself
      * is the lock (`SRW`): the guest's own instructions take and let go of one
      * nobody waits for, and only what they cannot do comes here.
      *
-     * @type {Map<number, { thread: any, exclusive: boolean }[]>}
+     * @type {Map<number, Waiter[]>}
      */
     const locks = new Map();
+    /** Whom each lock was handed on to last: a writer, or readers. @type {Map<number, Waiter[]>} */
+    const handed = new Map();
     /** @type {Map<number, any[]>} */
     const conditions = new Map();
 
@@ -582,6 +585,41 @@ export function createSlimSync(host, enterCritical, enterSection){
         }
     };
 
+    /** The word of a lock these hold: free, a writer's, or so many readers'. @param {Waiter[]} holders */
+    const heldBy = holders=>(holders.length === 0 ? 0
+        : holders[0].exclusive ? SRW.HELD : SRW.HELD | holders.length * SRW.SHARED);
+
+    /**
+     * Takes a lock for the running thread back from those it was handed on to,
+     * none of whom has run since, as a section is (`critical.js`,
+     * `roadmap/decisions.md` A303): they wait on, first in the queue.
+     *
+     * @param {number} address @param {number} word @param {boolean} exclusive
+     */
+    const takeBack = (address, word, exclusive)=>{
+        const holders = handed.get(address);
+        if (!holders || (word & ~SRW.WAITING) !== heldBy(holders)
+            || kernel.clock.virtualTime() - holders[0].since >= PASSED_OVER_MS
+            // A reader joins readers, or waits behind the writer who waits for them.
+            || (!exclusive && !holders[0].exclusive))
+        {
+            return false;
+        }
+        const back = holders.filter(({ thread, reason })=>kernel.rewait(thread, reason));
+        const taken = (exclusive ? SRW.HELD : SRW.HELD | SRW.SHARED) | SRW.WAITING;
+        if (back.length < holders.length || swapWord(address, word, taken) !== word)
+        {
+            for (const { thread } of back)
+            {
+                kernel.wake(thread, 0);
+            }
+            return false;
+        }
+        handed.delete(address);
+        locks.set(address, [...holders, ...locks.get(address) ?? []]);
+        return true;
+    };
+
     /**
      * Hands a lock its last holder let go of to whoever waits first: one
      * writer, or every reader queued before the next writer. The word says
@@ -592,23 +630,20 @@ export function createSlimSync(host, enterCritical, enterSection){
      */
     const handOn = (address, word)=>{
         const waiters = locks.get(address) ?? [];
-        let next;
-        if (waiters[0]?.exclusive === true)
+        const writer = waiters.findIndex(waiter=>waiter.exclusive);
+        const taking = waiters.splice(0, writer === 0 ? 1 : writer < 0 ? waiters.length : writer);
+        for (const { thread } of taking)
         {
-            kernel.wake(waiters[0].thread, 0);
-            waiters.shift();
-            next = SRW.HELD;
+            kernel.wake(thread, 0);
+        }
+        let next = heldBy(taking);
+        if (taking.length > 0)
+        {
+            handed.set(address, taking);
         }
         else
         {
-            let readers = 0;
-            while (waiters.length > 0 && !waiters[0].exclusive)
-            {
-                kernel.wake(waiters[0].thread, 0);
-                waiters.shift();
-                readers++;
-            }
-            next = readers > 0 ? SRW.HELD | readers * SRW.SHARED : 0;
+            handed.delete(address);
         }
         if (waiters.length > 0)
         {
@@ -636,6 +671,10 @@ export function createSlimSync(host, enterCritical, enterSection){
                 }
                 continue;
             }
+            if (takeBack(address, word, exclusive))
+            {
+                return 0;
+            }
             // Marked as waited for first: from then on a release cannot be
             // the guest's own and comes here to hand the lock on.
             if ((word & SRW.WAITING) === 0
@@ -644,10 +683,11 @@ export function createSlimSync(host, enterCritical, enterSection){
                 continue;
             }
             const waiters = locks.get(address) ?? [];
-            waiters.push({ thread, exclusive });
+            const reason = `${exclusive ? 'exclusive' : 'shared'} SRW lock`
+                + ` 0x${address.toString(16)}`;
+            waiters.push({ thread, exclusive, since: kernel.clock.virtualTime(), reason });
             locks.set(address, waiters);
-            kernel.block(thread, `${exclusive ? 'exclusive' : 'shared'} SRW lock`
-                + ` 0x${address.toString(16)}`);
+            kernel.block(thread, reason);
             return host.park(thread);
         }
     };

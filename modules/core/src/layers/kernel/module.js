@@ -1140,6 +1140,15 @@ export function createKernelModule(){
                 },
 
                 /**
+                 * Takes the wake from the wait `reason` names back from a thread
+                 * that has not run since it.
+                 *
+                 * @param {any} thread @param {string} reason
+                 * @returns {boolean} whether it waits again
+                 */
+                rewait: (thread, reason)=>live() && state.scheduler.rewait(thread, reason),
+
+                /**
                  * Told when a thread's timed wait ran out, so a queue kept outside
                  * the kernel can drop a thread that has stopped waiting.
                  *
