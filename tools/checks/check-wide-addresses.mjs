@@ -148,6 +148,7 @@ export async function layerAt(base){
     const { win32Module } = await load('win32/module.js');
     // A handler that places its routine reads the code of the process's width.
     await import('../../modules/core/scripts/guest-code/loaded.mjs');
+    const { createBrought } = await load('win32/brought.fixture.js');
     const window = new Uint8Array(WINDOW);
     /** @param {number} at @param {number} length */
     const slice = (at, length)=>{
@@ -231,7 +232,7 @@ export async function layerAt(base){
         requireApi: name=>apis[name] ?? standIn(name),
         provide: ()=>{},
     };
-    const api = await win32Module.create(/** @type {any} */ ({
+    const api = await createBrought(/** @type {any} */ ({
         bits: 64,
         arena: { base: base + ARENA.offset, size: ARENA.size },
         idle: ()=>new Promise(()=>{}),

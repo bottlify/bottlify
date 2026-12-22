@@ -130,8 +130,8 @@
   across the processes on the engine's thread at the edges of their turns: what one writes the
   other reads from its next turn on, and two views in one process agree from one turn to the next,
   not within one. Each turn compares the views of every section with two views or more, so its
-  cost grows with the bytes shared. A view of a file, and a process in a worker of its own, keep a
-  copy of their own.
+  cost grows with the bytes shared. A process in a worker of its own agrees with itself alone.
+  Views of a file: [Files](README.md#files).
 - Named pipes are the run's, one namespace for every process wherever it runs: byte and message
   pipes, overlapped reads and connects completed through their event and completion port, and a
   pipe end a child inherits (`bInheritHandles`, or a STARTUPINFOEX handle list) under its parent's

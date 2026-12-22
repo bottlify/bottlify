@@ -532,7 +532,7 @@ test('StrNCat, StrRChrI, StrSpn and StrTrim work in place as documented', ()=>{
 test('StrRetToStr hands the text out in a block of the COM allocator', ()=>{
     /** @type {number[]} */
     const allocated = [];
-    const m = shlwapiMachine({ library: (/** @type {string} */ name)=>(name === 'OLE32.dll' ? {
+    const m = shlwapiMachine({ library: (/** @type {string} */ name)=>(name === 'ole32.dll' ? {
         CoTaskMemAlloc: { handler: (/** @type {number[]} */ [size])=>{
             allocated.push(size);
             return 0x60000;

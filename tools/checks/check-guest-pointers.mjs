@@ -330,6 +330,7 @@ async function build(){
     const { win32Module } = await load('win32/module.js');
     // A handler that places its routine reads the code of the process's width.
     await import('../../modules/core/scripts/guest-code/loaded.mjs');
+    const { createBrought } = await load('win32/brought.fixture.js');
 
     const bytes = new Uint8Array(HEAP.base + HEAP.size);
     const raw = {
@@ -426,7 +427,7 @@ async function build(){
         requireApi: name=>apis[name] ?? standIn(name),
         provide: ()=>{},
     };
-    const api = await win32Module.create(/** @type {any} */ ({
+    const api = await createBrought(/** @type {any} */ ({
         arena: { base: HEAP.base + 2 * LONG, size: HEAP.size - 4 * LONG },
         // Nothing to wait for: a call that would idle until the program
         // acts waits for ever, rather than spinning the sweep's turn.

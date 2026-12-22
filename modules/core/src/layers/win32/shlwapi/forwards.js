@@ -231,25 +231,28 @@ export const SHLWAPI_ORDINALS = Object.freeze(Object.fromEntries([
 /**
  * The functions of the table above, each answering as its target does.
  *
- * @param {(library: string) => Record<string, { handler: (args: number[]) => any }> | undefined}
- *     library  Another library's exports, asked for when a call is made: the one
- *              that is not there is said so, and answers nothing.
+ * @param {(library: string, use: (exports: Record<string, { handler: (args: number[]) => any }>
+ *     | undefined) => any) => any} arrived
+ *     What `use` makes of another library's exports, waited for where the library is not
+ *     here yet: the one that is not there is said so, and answers nothing.
  * @param {(api: string, detail: string) => void} [report]
  * @returns {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>}
  */
-export function createForwards(library, report){
+export function createForwards(arrived, report){
     return Object.fromEntries(SHLWAPI_FORWARDS.map(([ordinal, name, home, target, words])=>[name, {
         argBytes: words * 4,
         /** @param {number[]} args */
         handler: args=>{
-            const entry = library(home)?.[target];
-            if (!entry)
-            {
-                report?.('SHLWAPI', `#${ordinal} ${name} is ${home}!${target}, which is not`
-                    + ' implemented, and answered 0');
-                return 0;
-            }
-            return entry.handler(args);
+            return arrived(home, library=>{
+                const entry = library?.[target];
+                if (!entry)
+                {
+                    report?.('SHLWAPI', `#${ordinal} ${name} is ${home}!${target}, which is not`
+                        + ' implemented, and answered 0');
+                    return 0;
+                }
+                return entry.handler(args);
+            });
         },
     }]));
 }

@@ -182,6 +182,8 @@ export const Mechanism = Object.freeze({
     JUMP_OUT: 22,
     /** A call out of its region to a callee another region translated (`stops`, translated-once.js). */
     APART_TRANSLATED: 23,
+    /** An access group's window looked at by the helper: a flag up on a page it reaches. */
+    WINDOW_HIT: 24,
 });
 
 /** The names of `Mechanism`'s counts, by index. */

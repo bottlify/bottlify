@@ -190,7 +190,7 @@ test('a URL is dormant until an explicit prepare or first clip, even for concurr
                 assert.equal(url, wasmUrl);
                 return new Response(fixture, { headers: { 'content-type': 'application/wasm' } });
             });
-        const streamed = t.mock.method(WebAssembly, 'instantiateStreaming');
+        const streamed = t.mock.method(WebAssembly, 'compileStreaming');
         const api = await mediaModule.create({ wasmUrl });
         assert.ok(api.available());
         assert.equal(mediaModule.diagnostics().metrics?.configured, true);

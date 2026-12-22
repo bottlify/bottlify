@@ -25,7 +25,7 @@ import { decodeAnsi } from '../kernel32/locale.js';
 import { displayModes } from './display.js';
 import { createHive } from '../advapi32/registry.js';
 import { createRegistryService } from '../advapi32/registry-service.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, readIntoPieces } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const CLASS_NAME = 0x10000;
@@ -209,15 +209,16 @@ function fakeContexts(){
  * @param {any} [options.draw]  What draws on a context, for a test that reads its clip.
  * @param {() => unknown} [options.callerThread]  The thread a call is made on.
  * @param {(id: number) => boolean} [options.processExists]  Which process ids are live.
+ * @param {number} [options.memorySize]  Bytes of guest memory.
  */
 function setup(
     { cursor, keyState, asyncKeyState, keyboardState, setKeyboardState,
         findResource, loadString, dispatch = ()=>0, screen, regionBox,
         moduleBase, bitmapFromDib, files, allocate, release, call, draw, callerThread,
-        processExists, registry } = {})
+        processExists, registry, memorySize } = {})
 {
     screen ??= { ...SCREEN, displayWidth: SCREEN.width, displayHeight: SCREEN.height };
-    const memory = fakeMemory();
+    const memory = fakeMemory(memorySize);
     const clock = { at: 0 };
     // The same key-state thunk the real host hands to both, as in module.js:
     // a hot key fires on a combination, and the queue is what reads it.
@@ -1439,6 +1440,17 @@ test('a bitmap resource is made from its packed DIB, past the header and its col
     assert.equal(fns.LoadBitmapA.handler([HINSTANCE, 999]), 0, 'and one it does not carry is null');
 });
 
+/**
+ * `readInto` over a node that is its file's bytes, a piece at a time, later.
+ *
+ * @param {Uint8Array} node @param {number} at @param {number} length
+ * @param {(bytes: Uint8Array, at: number) => void} put
+ */
+const laterInPieces = async(node, at, length, put)=>{
+    await Promise.resolve();
+    return readIntoPieces(held=>held)(node, at, length, put);
+};
+
 test('LR_LOADFROMFILE makes a bitmap of a .bmp file, its pixels where bfOffBits says', async()=>{
     // A setup's banner is a file beside it: LoadImage(hinst, "AutoRun\\AutoRun.bmp",
     // IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION). The module
@@ -1487,9 +1499,9 @@ test('LR_LOADFROMFILE makes a bitmap of a .bmp file, its pixels where bfOffBits 
         stat: (/** @type {string} */ path)=>(find(path)
             ? { exists: true, isDirectory: false, size: find(path)?.length ?? 0 } : null),
         open: (/** @type {string} */ path)=>find(path) ?? null,
+        read: ()=>assert.fail('the file taken out to a host array'),
         // Read as a bundle's file is, later.
-        read: (/** @type {Uint8Array} */ node, /** @type {number} */ at,
-            /** @type {number} */ length)=>Promise.resolve(node.slice(at, at + length)),
+        readInto: laterInPieces,
         close: ()=>{},
     };
     /** @type {{ info: number, bits: number, header: number }[]} */
@@ -1509,14 +1521,14 @@ test('LR_LOADFROMFILE makes a bitmap of a .bmp file, its pixels where bfOffBits 
     memory.putString(TEXT_BUFFER, 'C:\\Setup\\AutoRun\\AutoRun.bmp');
     assert.equal(await fns.LoadImageA.handler([HINSTANCE, TEXT_BUFFER, IMAGE_BITMAP, 0, 0,
         LR_LOADFROMFILE | LR_CREATEDIBSECTION]), 0x7101);
-    assert.deepEqual(made[0], { info: SCRATCH, bits: SCRATCH + 40 + 2, header: 40 },
+    assert.deepEqual(made[0], { info: SCRATCH + 16, bits: SCRATCH + 16 + 40 + 2, header: 40 },
         'the DIB behind the file header, its pixels where the header says');
     assert.deepEqual(released, [SCRATCH], 'and the copy goes once the bitmap is made');
 
     memory.putString(TEXT_BUFFER, 'C:\\Setup\\Packed.bmp');
     assert.equal(await fns.LoadImageA.handler([0, TEXT_BUFFER, IMAGE_BITMAP, 0, 0,
         LR_LOADFROMFILE]), 0x7102, 'no module needed');
-    assert.equal(made[1].bits, SCRATCH + 40, 'packed: no colours for 24 bits');
+    assert.equal(made[1].bits, SCRATCH + 16 + 40, 'packed: no colours for 24 bits');
 
     memory.putString(TEXT_BUFFER, 'C:\\Setup\\Notes.txt');
     assert.equal(await fns.LoadImageA.handler([0, TEXT_BUFFER, IMAGE_BITMAP, 0, 0,
@@ -1537,6 +1549,68 @@ test('LR_LOADFROMFILE makes a bitmap of a .bmp file, its pixels where bfOffBits 
             LR_LOADFROMFILE]), 0, name);
     }
     assert.equal(made.length, 2);
+});
+
+test('LoadImage reads a .bmp larger than a piece straight to the block it is made from', async()=>{
+    const HEAD = 14 + 40;
+    const bytes = new Uint8Array(HEAD + 300 * 100 * 3);
+    const view = new DataView(bytes.buffer);
+    bytes.set([0x42, 0x4d]);
+    view.setUint32(14, 40, true);
+    view.setInt32(18, 300, true);
+    view.setInt32(22, 100, true);
+    view.setUint16(26, 1, true);
+    view.setUint16(28, 24, true);
+    bytes.forEach((_, at)=>{
+        bytes[at] = at < HEAD ? bytes[at] : at * 7 & 0xff;
+    });
+    const SCRATCH = 0x10000;
+    /** @type {number[]} */
+    const asked = [];
+    /** @type {number[]} */
+    const released = [];
+    let closed = 0;
+    let made = 0;
+    let room = true;
+    let fails = false;
+    const { memory, fns, errors } = setup({
+        memorySize: 0x30000,
+        files: /** @type {any} */ ({
+            stat: ()=>({ exists: true, isDirectory: false, size: bytes.length }),
+            open: ()=>bytes,
+            read: ()=>assert.fail('the file taken out to a host array'),
+            readInto: (/** @type {any} */ node, /** @type {number} */ at,
+                /** @type {number} */ length, /** @type {any} */ put)=>(fails
+                ? Promise.reject(new Error('device')) : laterInPieces(node, at, length, put)),
+            close: ()=>{
+                closed++;
+            },
+        }),
+        allocate: size=>{
+            asked.push(size);
+            return room ? SCRATCH : 0;
+        },
+        release: address=>released.push(address),
+        bitmapFromDib: (info, bits)=>{
+            made++;
+            assert.deepEqual([info, bits], [SCRATCH + 16, SCRATCH + 16 + 40]);
+            assert.ok(Buffer.from(memory.bytes.subarray(info, info + bytes.length - 14))
+                .equals(bytes.subarray(14)), 'the DIB, whole');
+            return 0x7101;
+        },
+    });
+    memory.putString(TEXT_BUFFER, 'C:\\Setup\\Large.bmp');
+    const load = async()=>fns.LoadImageA.handler([0, TEXT_BUFFER, 0, 0, 0, 0x10]);
+    assert.equal(await load(), 0x7101);
+    assert.deepEqual([asked, released, closed], [[bytes.length + 2], [SCRATCH], 1]);
+    room = false;
+    assert.equal(await load(), 0, 'no room in the heap');
+    assert.equal(errors.at(-1), 8, 'ERROR_NOT_ENOUGH_MEMORY');
+    room = true;
+    fails = true;
+    await assert.rejects(load, /device/);
+    assert.deepEqual([released, closed, made], [[SCRATCH, SCRATCH], 3, 1],
+        'the block and the file given back whatever happened');
 });
 
 test('a bitmap the module does not carry, and a program-manager conversation, are refused', ()=>{
@@ -3761,8 +3835,8 @@ test('LoadCursorFromFile loads a .cur or .ani; SetSystemCursor replaces a system
             ? { exists: true, isDirectory: false, size: disk.get(path.toUpperCase())?.length ?? 0 }
             : null),
         open: (/** @type {string} */ path)=>disk.get(path.toUpperCase()) ?? null,
-        read: (/** @type {Uint8Array} */ node, /** @type {number} */ at,
-            /** @type {number} */ length)=>Promise.resolve(node.slice(at, at + length)),
+        read: ()=>assert.fail('the file taken out to a host array'),
+        readInto: laterInPieces,
         close: ()=>{},
     };
     const { memory, fns, cursors } = setup({ files });
@@ -3822,8 +3896,8 @@ test('LoadImage loads an icon out of an .ico file with LR_LOADFROMFILE', async()
             ? { exists: true, isDirectory: false, size: disk.get(path.toUpperCase())?.length ?? 0 }
             : null),
         open: (/** @type {string} */ path)=>disk.get(path.toUpperCase()) ?? null,
-        read: (/** @type {Uint8Array} */ node, /** @type {number} */ at,
-            /** @type {number} */ length)=>Promise.resolve(node.slice(at, at + length)),
+        read: ()=>assert.fail('the file taken out to a host array'),
+        readInto: laterInPieces,
         close: ()=>{},
     };
     const { memory, fns, cursors } = setup({ files });

@@ -26,7 +26,9 @@ const views = new Array(1024);
  * @typedef {(bytesNeeded: number) => Range} Grow
  * @typedef {(offset: number) => void} Give
  * @typedef {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
- *     give: (at: number) => void }} WorkspaceRun
+ *     give: (at: number) => void,
+ *     pages: Pick<import('@bottlify/cellar').Pages,
+ *         'free' | 'takeRun' | 'give' | 'demand' | 'run'> }} WorkspaceRun
  */
 
 /** @type {ArrayBufferLike | null} */

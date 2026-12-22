@@ -80,14 +80,14 @@ export function buildImage(file, { resolveImport, base, missing, wide = false, b
         : mapImage(file, base, { wide, bits });
     // Taken before binding writes over them: what the file left in the IAT is
     // in the mapping only until then.
-    const imports = importsOf(mapped);
+    const imports = mappedImports(mapped);
     const unbound = importSlots(mapped, imports);
     const unresolved = bindImports(mapped, resolveImport, missing, imports);
     return { ...mapped, unbound, unresolved };
 }
 
-/** @param {Mapped} mapped */
-function importsOf(mapped){
+/** What a mapped image imports, by library. @param {Mapped} mapped */
+export function mappedImports(mapped){
     const { guest, at } = spaceOf(mapped);
     return readGuestImports(guest, mapped.image, at);
 }
@@ -101,7 +101,7 @@ function importsOf(mapped){
  * @returns {{ rva: number, value: number }[]}  the slot's low dword, which the
  *     unbound view of the PEB and IAT restores
  */
-export function importSlots(mapped, imports = importsOf(mapped)){
+export function importSlots(mapped, imports = mappedImports(mapped)){
     const { guest, at } = spaceOf(mapped);
     return imports.flatMap(({ entries })=>entries.map(({ iatRva })=>
         ({ rva: iatRva, value: guest.u32(at + iatRva) })));
@@ -378,7 +378,7 @@ export const imageSource = (file, image, base)=>laidSource(file,
  * @param {import('./pe.js').ImportedDll[]} [imports] The unbound directory for this load.
  * @returns {string[]} what nothing claimed, as "dll!name"
  */
-export function bindImports(mapped, resolveImport, missing, imports = importsOf(mapped)){
+export function bindImports(mapped, resolveImport, missing, imports = mappedImports(mapped)){
     const { image } = mapped;
     const { guest, at: origin } = spaceOf(mapped);
     /** @type {string[]} */

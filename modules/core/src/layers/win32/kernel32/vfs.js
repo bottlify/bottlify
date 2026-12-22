@@ -25,6 +25,26 @@ import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { foldName } from '../../../system/text.js';
 
 /**
+ * The volume as it is here: a block not here yet is thrown (`whenHere`).
+ *
+ * @typedef {{ readInto: (node: any, offset: number, length: number,
+ *         put: (bytes: Uint8Array, at: number) => void) => number,
+ *     write: (node: any, offset: number, bytes: Uint8Array) => number }} FilesHere
+ */
+
+/**
+ * The views of files over a volume's tree (`file-views.js`), told of each read and
+ * write by a handle.
+ *
+ * @type {WeakMap<object, {
+ *     settle: (node: any, offset: number, length: number) => Promise<void> | null,
+ *     wrote: (node: any, offset: number, end: number) => void }>}
+ */
+export const viewsOver = new WeakMap();
+/** @param {any} node */
+const viewsOf = node=>(node?.tree ? viewsOver.get(node.tree) ?? null : null);
+
+/**
  * A file read may borrow one guest range at a time, never across a wait.
  * @param {import('../common/guest.js').Guest} guest
  * @param {number | { address: (at: number, length: number) => number | null,
@@ -142,24 +162,6 @@ export function replaceContents(files, node, bytes, previous){
     const complete = written === bytes.length
         && (written >= previous || truncateTo(files, node, written));
     return { written, complete };
-}
-
-/**
- * Replace an existing file without truncating it before its space request
- * succeeds. The volume rejects a refused growth before writing any bytes.
- * @param {Writer & {truncate: (node: any, size: number) => void,
- *     close: (node: any) => void}} files
- * @param {any} node @param {Uint8Array} bytes @param {number} previous
- */
-export function replaceAndClose(files, node, bytes, previous){
-    try
-    {
-        return replaceContents(files, node, bytes, previous).complete;
-    }
-    finally
-    {
-        files.close(node);
-    }
 }
 
 /** @param {{truncate: (node: any, size: number) => void}} files
@@ -965,6 +967,19 @@ export function createVolume(fs, fetchBlocks){
         }
     };
 
+    /** The volume with no wait: a block not here yet is thrown. */
+    const here = {
+        /**
+         * @param {any} node @param {number} offset @param {number} length
+         * @param {(bytes: Uint8Array, at: number) => void} put
+         * @returns {number}
+         */
+        readInto(node, offset, length, put){
+            fs.seek(node, offset, SeekFrom.BEGIN);
+            return fs.readInto(node, length, put);
+        },
+    };
+
     return {
         /**
          * @param {string} path
@@ -1204,6 +1219,11 @@ export function createVolume(fs, fetchBlocks){
          * @returns {Uint8Array | Promise<Uint8Array>}
          */
         read(node, offset, length){
+            const settling = viewsOf(node)?.settle(node, offset, length);
+            if (settling)
+            {
+                return settling.then(()=>this.read(node, offset, length));
+            }
             fs.seek(node, offset, SeekFrom.BEGIN);
             try
             {
@@ -1234,10 +1254,14 @@ export function createVolume(fs, fetchBlocks){
          * @returns {number | Promise<number>}
          */
         readInto(node, offset, length, put){
-            fs.seek(node, offset, SeekFrom.BEGIN);
+            const settling = viewsOf(node)?.settle(node, offset, length);
+            if (settling)
+            {
+                return settling.then(()=>this.readInto(node, offset, length, put));
+            }
             try
             {
-                return fs.readInto(node, length, put);
+                return here.readInto(node, offset, length, put);
             }
             catch (e){
                 if (/** @type {any} */ (e)?.code !== 'BLOCK_MISS' || !fetchBlocks)
@@ -1250,17 +1274,55 @@ export function createVolume(fs, fetchBlocks){
             return readIntoInPieces(node, offset, length, put);
         },
 
-
         /** @param {any} node @param {number} offset @param {Uint8Array} bytes */
         write(node, offset, bytes){
             fs.seek(node, offset, SeekFrom.BEGIN);
             const written = fs.write(node, bytes);
+            viewsOf(node)?.wrote(node, offset, offset + written);
             const path = watches.size > 0 ? openedAt.get(node) : undefined;
             if (path !== undefined && bytes.length > 0)
             {
                 changed(path, CHANGE_SIZE | CHANGE_LAST_WRITE, FILE_ACTION_MODIFIED);
             }
             return written;
+        },
+
+        /**
+         * `action` over the volume as it is here, asked again once the blocks it missed
+         * are fetched: its answer, or a promise of it.
+         *
+         * @template T
+         * @param {(files: FilesHere) => T} action
+         * @returns {T | Promise<T>}
+         */
+        whenHere(action){
+            const files = { readInto: here.readInto,
+                write: (/** @type {any} */ node, /** @type {number} */ offset,
+                    /** @type {Uint8Array} */ bytes)=>writeAt(this, node, offset, bytes) };
+            try
+            {
+                return action(files);
+            }
+            catch (e){
+                const miss = /** @type {any} */ (e);
+                if (miss?.code !== 'BLOCK_MISS' || !fetchBlocks)
+                {
+                    throw miss;
+                }
+                return fetchedAgain(()=>action(files), miss, 'a view not written back');
+            }
+        },
+
+        /**
+         * Where the file `node` has open lies in the run's cache, for frames filled from
+         * it as they are touched where its blocks come at once (`atOnce`, A297); null for
+         * a file the program wrote or one kept elsewhere.
+         *
+         * @param {any} node
+         * @returns {import('../../filesystem/internal/memory-store.js').FilePlace | null}
+         */
+        placeOf(node){
+            return attempt(()=>node.tree?.placeOf?.(node.components, false), null) ?? null;
         },
 
         /**

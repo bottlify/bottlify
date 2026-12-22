@@ -144,17 +144,32 @@ function namespace(real){
  * FFmpeg still *references* a handful of host entry points it never calls, and
  * which ones they are changes whenever the codec set does. Answering the whole
  * namespace with a function that returns zero keeps a rebuild from turning into
- * a link error here, and leaves the two that need real behaviour explicit.
+ * a link error here, and leaves the ones that need real behaviour explicit.
  *
+ * @param {() => WebAssembly.Memory} memory
  * @returns {WebAssembly.Imports}
  */
-function hostImports(){
+function hostImports(memory){
     return {
         wasi_snapshot_preview1: namespace({
             // A decoder that decides to exit has nothing left to say through a
             // return code, so it says it by failing the call it was inside.
             proc_exit: (/** @type {number} */ code)=>{
                 throw new Error(`media: the decoder aborted (exit ${code})`);
+            },
+            // What FFmpeg says of a damaged file. Nobody reads it - the failure
+            // comes back as a code - but C writes again what was not taken.
+            fd_write(/** @type {number} */ _fd, /** @type {number} */ parts,
+                /** @type {number} */ count, /** @type {number} */ taken)
+            {
+                const view = new DataView(memory().buffer);
+                let length = 0;
+                for (let at = parts; at < parts + count * 8; at += 8)
+                {
+                    length += view.getUint32(at + 4, true);
+                }
+                view.setUint32(taken, length, true);
+                return 0;
             },
         }),
         env: namespace({
@@ -166,10 +181,10 @@ function hostImports(){
 }
 
 /**
- * Instantiates the decoder.
+ * Compiles the decoder.
  *
- * The returned instance is the shared half: the compiled module, its linear
- * memory, the codec set and the counters of everything decoded through them. It
+ * What is returned is the shared half: the compiled module, the codec set, the
+ * counters of everything decoded, and linear memory while a clip is open. It
  * can be built once and used by one machine after another -- see
  * `decoderSession`, which is the half that belongs to a single machine.
  *
@@ -177,8 +192,7 @@ function hostImports(){
  * @returns {Promise<any>}
  */
 export async function createDecoder(wasmBytes){
-    const { instance } = await WebAssembly.instantiate(wasmBytes, hostImports());
-    return decoderOver(instance);
+    return decoderOver(await WebAssembly.compile(wasmBytes));
 }
 
 /**
@@ -194,30 +208,60 @@ export async function fetchDecoder(url, signal){
     {
         throw new Error(`media: decoder request returned HTTP ${response.status}`);
     }
-    if (typeof WebAssembly.instantiateStreaming === 'function'
+    if (typeof WebAssembly.compileStreaming === 'function'
         && response.headers.get('content-type')?.toLowerCase() === 'application/wasm')
     {
-        const { instance } = await WebAssembly.instantiateStreaming(response, hostImports());
-        return decoderOver(instance);
+        return decoderOver(await WebAssembly.compileStreaming(response));
     }
     const bytes = await response.arrayBuffer();
     signal.throwIfAborted();
     return createDecoder(bytes);
 }
 
-/** @param {WebAssembly.Instance} instance */
-function decoderOver(instance){
-    const wasm = /** @type {DecoderExports} */ (/** @type {unknown} */ (instance.exports));
-
-    const infoBuffer = wasm.media_alloc(INFO_FIELDS * 4);
-    if (!infoBuffer)
-    {
-        throw new Error('media: the decoder would not give up its first allocation');
-    }
+/**
+ * The decoder over one compiled module. Linear memory only grows, and a film is
+ * read into it whole: with no clip open the instance is let go of, and the next
+ * film makes a new one. A closed clip a program still holds reaches the memory
+ * through `wasm` alone, so it keeps nothing alive.
+ *
+ * @param {WebAssembly.Module} module
+ */
+function decoderOver(module){
+    /** @type {DecoderExports} */
+    let wasm;
+    let infoBuffer = 0;
+    let live = false;
 
     const counters = { opened: 0, frames: 0, audioBytes: 0 };
     /** @type {Set<{ close: () => void }>} */
     const open = new Set();
+    /** Opens under way, which hold the instance as an open clip does. */
+    let opening = 0;
+    const enter = ()=>{
+        if (!live)
+        {
+            const instance = new WebAssembly.Instance(module, hostImports(()=>wasm.memory));
+            wasm = /** @type {DecoderExports} */ (/** @type {unknown} */ (instance.exports));
+            infoBuffer = wasm.media_alloc(INFO_FIELDS * 4);
+            if (!infoBuffer)
+            {
+                throw new Error('media: the decoder would not give up its first allocation');
+            }
+            live = true;
+        }
+        opening++;
+    };
+    const rest = ()=>{
+        if (live && opening === 0 && open.size === 0)
+        {
+            live = false;
+            wasm = /** @type {any} */ (null);
+        }
+    };
+    const leave = ()=>{
+        opening--;
+        rest();
+    };
 
     /** @param {number} pointer @param {number} length @returns {Uint8Array} */
     const view = (pointer, length)=>new Uint8Array(wasm.memory.buffer, pointer, length);
@@ -433,6 +477,7 @@ function decoderOver(instance){
                 closed = true;
                 open.delete(clip);
                 wasm.media_close(id);
+                rest();
             },
         };
         open.add(clip);
@@ -449,6 +494,7 @@ function decoderOver(instance){
          */
         async openFrom(read, owner){
             const source = { block: 0, byteLength: 0 };
+            enter();
             try
             {
                 await fillContainer(read, size=>{
@@ -464,6 +510,7 @@ function decoderOver(instance){
                 {
                     wasm.media_free(source.block);
                 }
+                leave();
             }
         },
 
@@ -487,15 +534,21 @@ function decoderOver(instance){
          * @returns {any} the clip
          */
         open(bytes, owner){
-            const picture = openKept(bytes, Keep.VIDEO);
+            let picture = null;
             let sound = null;
+            enter();
             try
             {
+                picture = openKept(bytes, Keep.VIDEO);
                 sound = openKept(bytes, Keep.AUDIO);
             }
             catch (e){
                 picture?.close();
                 throw e;
+            }
+            finally
+            {
+                leave();
             }
             if (!picture && !sound)
             {
@@ -567,7 +620,7 @@ function decoderOver(instance){
             return {
                 ...counters,
                 clips: open.size,
-                heapBytes: wasm.memory.buffer.byteLength,
+                heapBytes: live ? wasm.memory.buffer.byteLength : 0,
             };
         },
     };
@@ -620,10 +673,10 @@ async function openLegacy(instance, read, owner, check, run){
 /**
  * A view of one decoder instance for one owner.
  *
- * A machine is a process, and the decoder is not: the compiled module and its
- * linear memory outlive the machine that first needed them, so the process that
- * replaces it -- or the next game in the same session -- opens clips over the
- * same instance instead of paying for another instantiation. What does belong
+ * A machine is a process, and the decoder is not: the compiled module outlives
+ * the machine that first needed it, so the process that replaces it -- or the
+ * next game in the same session -- opens clips over the same decoder instead of
+ * paying for another compilation. What does belong
  * to the machine is the clips it opened: closing this view closes exactly those
  * and leaves the instance ready for whoever holds it next.
  *

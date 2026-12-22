@@ -721,6 +721,7 @@ export function createCpuModule(){
                 // for -- which is unbounded in principle and in the low thousands
                 // in practice.
                 thunkCapacity: config?.thunkCapacity ?? DEFAULT_THUNK_CAPACITY,
+                librarySlots: config?.librarySlots ?? 0,
                 // Executors of the process: the process's own thread, and each
                 // past the first a worker running its threads at once with the
                 // others (`internal/executor.js`); under cork, and with the atomic
@@ -1115,7 +1116,8 @@ export function createCpuModule(){
                      * A body of the run's cache an image's frame is filled from, brought
                      * back for the thread that faulted on it: a cold one now, one no
                      * longer there asked of whoever makes it (`cache.bring`), for a later
-                     * slice. An executor asks it across its link (`createRemoteExecutor`).
+                     * slice, or why it cannot be had. An executor asks it across its link
+                     * (`createRemoteExecutor`).
                      *
                      * @param {string} space @param {string} key
                      */
@@ -1124,8 +1126,7 @@ export function createCpuModule(){
                         {
                             return true;
                         }
-                        cache.bring(space, key);
-                        return false;
+                        return cache.bring(space, key) ?? false;
                     };
                     /**
                      * The same, waited for here where another thread fetches it (a process
@@ -1284,6 +1285,7 @@ export function createCpuModule(){
                         // The same span the region is registered with, so the table
                         // refuses a slot rather than laying one outside it.
                         capacity: settings.thunkCapacity,
+                        librarySlots: settings.librarySlots,
                     });
                     // Another executor's ask, at a back edge of this one's
                     // slice (`interruptProcess`): answered as at a crossing,
@@ -1702,15 +1704,14 @@ export function createCpuModule(){
                 },
 
                 /**
-                 * The stub table's slots by name (`thunks.js` `laidOut`,
-                 * `follow`): what this process took, and the slots another's
-                 * layout gave each name taken here.
+                 * The stubs `place` registers, taken from a library's own slots
+                 * (`thunks.js` `within`).
+                 *
+                 * @template T @param {number} from @param {number} to
+                 * @param {() => T} place @returns {T}
                  */
-                trapLayout: {
-                    laidOut: ()=>(started(), state.thunks).laidOut(),
-                    /** @param {{ names: Map<string, number[]>, end: number }} layout */
-                    follow: layout=>(started(), state.thunks).follow(layout),
-                },
+                trapsWithin: (from, to, place)=>(started(), state.thunks)
+                    .within(from, to, place),
 
                 /**
                  * The stub table, to be written at `layout.thunkBase`.

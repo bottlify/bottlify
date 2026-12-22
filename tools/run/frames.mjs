@@ -31,7 +31,7 @@ import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { frameSpread } from '../lib/frame-window.mjs';
-import { summariseAllocations } from '../lib/profile.mjs';
+import { heapSites, siteLines } from '../lib/heap-sites.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { frameDrops } from '../../modules/core/src/frame-drops.js';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -226,12 +226,10 @@ function describe(before, after, windowMs){
 
     if (after.allocations)
     {
-        const { total, sites } = after.allocations;
-        say(`what the engine allocated in the window, sampled`
-            + ` (${(total / 1024 / 1024).toFixed(1)} MiB, ${(total / 1024 / 1024 / seconds).toFixed(1)} MiB/s):`);
-        for (const row of sites)
+        say('what the engine allocated in the window, sampled:');
+        for (const line of siteLines(after.allocations, { seconds }))
         {
-            say(`  ${(row.share * 100).toFixed(1).padStart(5)}%  ${(row.bytes / 1024 / 1024).toFixed(1).padStart(7)} MiB  ${row.site}`);
+            say(`  ${line}`);
         }
         say('');
     }
@@ -565,7 +563,7 @@ try
     if (options.allocations)
     {
         const { profile } = await cdp.send('HeapProfiler.stopSampling', {}, sessionId);
-        after.allocations = summariseAllocations(profile);
+        after.allocations = heapSites(profile);
     }
 
     console.log('');

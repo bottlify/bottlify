@@ -188,4 +188,8 @@ test('the driver takes only films and its own aliases', async()=>{
 test('a build with no decoder leaves every film to the answer of a machine without one', async()=>{
     const video = createMciVideo({ film: ()=>null, keyDown: ()=>false });
     assert.equal(video.command(['open', 'intro.avi', 'type', 'avivideo', 'alias', 'intro']), null);
+    // The same where the player's code is waited for (`film` a promise).
+    const later = createMciVideo({ film: async()=>null, keyDown: ()=>false });
+    assert.equal(await later.command(['open', 'intro.avi', 'type', 'avivideo', 'alias',
+        'intro']), null);
 });

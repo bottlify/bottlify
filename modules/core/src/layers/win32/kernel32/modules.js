@@ -166,8 +166,9 @@ export function searchesBesideProgram(knownDll, mappedFromFile){
  *           instead of the standard ones.
  * @property {(name: string) => string | undefined} [environmentVariable]  A variable
  *           of the process's environment as it is now: PATH, the standard search's end.
- * @property {(name: string) => number | null} [loadError]
- *           Why `load` answered zero for that name, when it was not that nothing
+ * @property {(thread: any, code: number) => void} [setLastErrorOn]  A waited call's thread's.
+ * @property {(name: string, thread: any) => number | null} [loadError]
+ *           Why the thread's `load` answered zero for that name, when it was not that nothing
  *           was found: ERROR_BAD_EXE_FORMAT for a file that is no image for the
  *           process. Null: ERROR_MOD_NOT_FOUND.
  * @property {4 | 8} [pointerSize]  8 in a 64-bit process, whose HMODULE is a quadword
@@ -261,11 +262,21 @@ export function createModuleFunctions(host){
         // A path's trailing spaces are not part of it: Windows drops them
         // from a name as it makes it a path ("kernel32   " is kernel32.dll).
         const name = asked.replace(/ +$/, '');
+        // Named before anything waits: by then another thread is the running one.
+        const thread = host.currentThread?.();
         /** @param {number} base @param {string} [tried] */
         const settle = (base, tried = name)=>{
             if (base === 0)
             {
-                host.setLastError(host.loadError?.(tried) ?? ERROR_MOD_NOT_FOUND);
+                const code = host.loadError?.(tried, thread) ?? ERROR_MOD_NOT_FOUND;
+                if (thread && host.setLastErrorOn)
+                {
+                    host.setLastErrorOn(thread, code);
+                }
+                else
+                {
+                    host.setLastError(code);
+                }
             }
             return base;
         };

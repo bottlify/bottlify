@@ -314,6 +314,11 @@ export function remoteVolume(ask, memory = null, tell = null){
             drive.read = (/** @type {string[]} */ components, /** @type {number} */ offset,
                 /** @type {number} */ length)=>kept.read(components, offset, length);
         }
+        // The run's thread fetches a block meanwhile, so a wait here always ends.
+        drive.placeOf = (/** @type {any[]} */ ...args)=>{
+            const place = call('placeOf', args);
+            return place && { ...place, atOnce: true };
+        };
         // The system's side answers a read across threads in bytes of its
         // own, handed on as they came.
         /**

@@ -17,10 +17,10 @@ import { createCorkRuntime } from '../runtime/runtime.js';
 
 /**
  * @param {Record<string, unknown>} config
- * @param {{ shared?: boolean }} [options]  `shared`: the memory a run of several
- *     threads has, which a worker can be given without a copy
+ * @param {{ shared?: boolean, now?: () => number }} [options]  `shared`: the memory a run of
+ *     several threads has, which a worker can be given without a copy; `now`: its clock
  */
-export function machine(config = {}, { shared = false } = {}){
+export function machine(config = {}, { shared = false, now = ()=>0 } = {}){
     const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16 });
     const pages = pagesFor(layout, tablesSize(layout));
     const memory = new WebAssembly.Memory(shared
@@ -33,9 +33,9 @@ export function machine(config = {}, { shared = false } = {}){
         memory, layout, config,
         read: address=>bytes()[layout.ramBase + address],
         imports: { trap: ()=>0, rdtsc: ()=>0 },
-        // A page's rewrites timed on a clock of the test's, standing still: how
-        // many make a page volatile, not how fast the machine made them.
-        now: ()=>0,
+        // A page's rewrites timed on a clock of the test's, standing still unless it
+        // says: how many make a page volatile, not how fast the machine made them.
+        now,
     });
     return {
         runtime,

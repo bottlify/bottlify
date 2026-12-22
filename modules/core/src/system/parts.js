@@ -20,6 +20,8 @@ export function createParts(what, imports){
     /** @type {Map<K, Promise<void>>} */
     const loading = new Map();
     return Object.freeze({
+        /** Whether a part is here. @param {K} name */
+        has: name=>loaded.has(name),
         /** Brings a part, once however many ask. @param {K} name @returns {Promise<void>} */
         load(name){
             const known = loading.get(name);

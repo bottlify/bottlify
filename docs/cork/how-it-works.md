@@ -67,12 +67,20 @@ A translator takes one batch at a time. Its [record](../../modules/cork/src/runt
 uses the worker's shared workspace before and after emission. The worker reads the request
 before taking any tables. The executor reads the answer before sending another batch.
 Numbers that do not fit travel in the same order in the message. Text travels as a list.
-The compiled module travels by handle. Each backing buffer changes hands once.
+The compiled module travels by handle. Its bytes, and the functions the worker hands over to
+keep, are written once into ranges of the run's memory that the executor lends the batch
+([`batch-rooms.js`](../../modules/cork/src/runtime/batch-rooms.js)): compiled, hashed and given
+its record's header there, stored from there, and the ranges given back when the store has read
+them. A module made on the executor's own thread lies in such a range too. A batch is lent only
+pages free at that moment, an eighth of them at most, in as many as eight runs: none is asked of
+the program's frames or the cache, and none is waited for. What does not fit, and every batch
+where no page is to spare, the engine does not compile from shared memory or the store keeps the
+arrays it is put (it does not say `lent`), goes into arrays of its own, each handed over once.
 
 A pool loan has a word for the current job. A runtime’s own worker keeps that word
 after its tables and reports progress at job boundaries on a clock. A silent worker loses its batch after the timeout and two event loop turns.
-Recall lets the last batch finish. A cancelled worker's workspace stays reserved while it
-could still write to it.
+Recall lets the last batch finish. A cancelled worker's workspace and its batch's ranges stay
+reserved while it could still write to them.
 
 A relink can reuse a function from the run's cache without forming its region again.
 The worker and the inline translator check the emitting options and the inputs that
