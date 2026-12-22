@@ -44,6 +44,9 @@ const Keep = { VIDEO: 1, AUDIO: 2 };
 /** media_open's refusal of a file with no stream of the kind asked for. */
 const NO_STREAM = -5;
 
+/** How long one call decodes again what was shown before (`reopen`). */
+const CATCH_UP_MS = 8;
+
 /** What media_decode() answers with, by its status code. */
 const Status = /** @type {const} */ (['frame', 'end', 'audio']);
 
@@ -342,12 +345,16 @@ function decoderOver(module){
             return null;
         }
         let closed = false;
-        /** Set while the film stands still for bytes on their way. */
+        /** Set while the reading is opened again. */
         let waiting = false;
         /** The file could not be read on: the reading is over, which was said. */
         let over = false;
         /** What was taken of this reading: frames, or bytes of sound. */
         let taken = 0;
+        /** How much of that a reading opened again has yet to decode. */
+        let behind = 0;
+        /** Since the film last went on. @type {ReturnType<typeof patience> | null} */
+        let again = null;
         /** @param {string} what */
         const alive = what=>{
             if (closed)
@@ -369,66 +376,52 @@ function decoderOver(module){
             return pending;
         };
 
-        /** Decodes a reading opened again up to what was taken of it. */
-        const replay = ()=>{
-            wasm.media_close(id);
-            id = NO_STREAM;
-            id = openId(source, keep);
-            for (let done = 0; done < taken;)
+        /** @param {unknown} error */
+        const stop = error=>{
+            if (!closed && !over)
             {
-                const status = wasm.media_decode(id);
-                const error = reading.failure();
-                if (error)
-                {
-                    throw error;
-                }
-                if (keep === Keep.VIDEO)
-                {
-                    done++;
-                }
-                else
-                {
-                    done += dropAudio(taken - done);
-                }
-                if (status < 0 || Status[status] === 'end')
-                {
-                    break;
-                }
+                over = true;
+                file.lost?.(error);
             }
         };
 
         /**
-         * Stands still until `blocks` are here. FFmpeg does not go on from a
-         * read that failed inside a packet: a reading that met one is opened
-         * again and decoded up to where it was, which a stretch fetched ahead
-         * (`film-reading.js`) leaves to a jump nobody could foresee.
+         * FFmpeg does not go on from a read that failed inside a packet: a
+         * reading that met a miss is opened again once its blocks are here, and
+         * decoded up to where it was. Fetching ahead (`film-reading.js`) leaves
+         * this to a jump nobody could foresee.
          *
-         * @param {any[]} blocks @param {boolean} broken
+         * @param {any} miss @param {number} at  where in the file it was
          */
-        const wait = async(blocks, broken)=>{
+        const reopen = async(miss, at)=>{
             waiting = true;
-            const again = patience();
+            again ??= patience();
             try
             {
-                for (let need = /** @type {any[] | null} */ (blocks); need;)
+                for (let error = miss; error;)
                 {
-                    await file.fetch?.(need);
-                    need = null;
-                    if (broken && !closed)
+                    again(at);
+                    await file.fetch?.(error.blocks);
+                    error = null;
+                    if (closed)
                     {
-                        try
+                        return;
+                    }
+                    try
+                    {
+                        counters.reopened++;
+                        behind = taken;
+                        wasm.media_close(id);
+                        id = NO_STREAM;
+                        id = openId(source, keep);
+                    }
+                    catch (e){
+                        if (!isMiss(e))
                         {
-                            counters.reopened++;
-                            replay();
+                            throw e;
                         }
-                        catch (e){
-                            if (!isMiss(e) || !file.fetch)
-                            {
-                                throw e;
-                            }
-                            again(reading.failedAt);
-                            need = /** @type {any} */ (e).blocks;
-                        }
+                        error = e;
+                        at = missedAt;
                     }
                 }
             }
@@ -441,15 +434,6 @@ function decoderOver(module){
             }
         };
 
-        /** @param {unknown} error */
-        const stop = error=>{
-            if (!closed && !over)
-            {
-                over = true;
-                file.lost?.(error);
-            }
-        };
-
         /**
          * One step of the decoder: 'wait' while bytes are on their way.
          * @returns {'frame' | 'audio' | 'wait' | 'end'}
@@ -459,20 +443,29 @@ function decoderOver(module){
             {
                 return 'end';
             }
-            const wanted = waiting ? null : reading.wanted();
-            if (wanted)
-            {
-                void wait(wanted, false);
-            }
-            if (waiting)
+            if (waiting || reading.short())
             {
                 return 'wait';
             }
-            const status = wasm.media_decode(id);
-            const error = reading.failure();
+            // Caught up a slice a call: the whole of it would stop the program
+            // for a second and more, far into a film.
+            const until = behind > 0 ? performance.now() + CATCH_UP_MS : 0;
+            let status = wasm.media_decode(id);
+            let error = reading.failure();
+            while (behind > 0 && !error)
+            {
+                behind -= keep === Keep.VIDEO ? 1 : dropAudio(behind);
+                if (behind <= 0 || status < 0 || Status[status] === 'end'
+                    || performance.now() >= until)
+                {
+                    break;
+                }
+                status = wasm.media_decode(id);
+                error = reading.failure();
+            }
             if (isMiss(error) && file.fetch)
             {
-                void wait(error.blocks, true);
+                void reopen(error, reading.failedAt);
                 return 'wait';
             }
             if (error)
@@ -484,6 +477,11 @@ function decoderOver(module){
             {
                 throw new Error(`media: decode failed (${status})`);
             }
+            if (until > 0)
+            {
+                return Status[status] === 'end' ? 'end' : 'wait';
+            }
+            again = null;
             return Status[status];
         };
 

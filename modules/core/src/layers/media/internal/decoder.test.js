@@ -237,6 +237,76 @@ test('a film whose blocks are fetched as it plays is the same film', async t=>{
     assert.equal(decoder.diagnostics().heapBytes, 0);
 });
 
+test('a film plays on while its next stretch comes, and stands still only without it', async t=>{
+    const decoder = await decoderFor(t);
+    if (!decoder)
+    {
+        return;
+    }
+    // A sound of 6 MiB; what is asked for comes when `arrive` is called.
+    const bytes = wav(new Int16Array(3 << 20).fill(5), 44100);
+    const { file, counts } = fetched(bytes, { block: 65536 });
+    /** @type {(() => void)[]} */
+    const asked = [];
+    let held = false;
+    const clip = await decoder.openFile({ ...file, fetch: async(/** @type {number[]} */ blocks)=>{
+        if (held)
+        {
+            await new Promise(resolve=>asked.push(()=>resolve(null)));
+        }
+        await file.fetch(blocks);
+    } });
+    const turn = ()=>new Promise(resolve=>setImmediate(resolve));
+    const step = ()=>{
+        const status = clip.decodeAudio();
+        return [status, clip.readAudio()?.length ?? 0];
+    };
+    while (step()[0] === 'wait')
+    {
+        await turn();
+    }
+    held = true;
+    let alone = 0;
+    for (let [status, length] = step(); status === 'audio'; [status, length] = step())
+    {
+        alone += Number(length) * 2;
+        await turn();
+    }
+    assert.ok(alone >= 2 ** 19, `${alone} bytes played with the next stretch on its way`);
+    assert.equal(asked.length, 1, 'asked for once');
+    assert.equal(step()[0], 'wait');
+    held = false;
+    asked[0]();
+    await turn();
+    assert.equal(step()[0], 'audio', 'on again');
+    clip.close();
+    assert.equal(decoder.diagnostics().reopened, 0);
+    assert.deepEqual(counts.lost, []);
+});
+
+test('a miss that comes back after every fetch ends the film rather than hold it', async t=>{
+    const decoder = await decoderFor(t);
+    if (!decoder)
+    {
+        return;
+    }
+    const [, bytes] = (await films()).filter(([name])=>name === 'media.wmv')[0];
+    const { file, counts } = fetched(bytes, { blind: true });
+    const from = Math.floor(bytes.length * 0.75);
+    const clip = await decoder.openFile({ ...file, read(/** @type {number} */ offset,
+        /** @type {Uint8Array} */ into)
+    {
+        if (offset + into.length > from)
+        {
+            throw Object.assign(new Error('absent'), { code: 'BLOCK_MISS', blocks: [0] });
+        }
+        return file.read(offset, into);
+    } });
+    const { frames } = (await played(clip)).film;
+    assert.ok(frames > 0 && frames < 30, `${frames} frames`);
+    assert.match(String(counts.lost[0]), /do not stay in the run's cache/);
+});
+
 test('a film that cannot be read on ends there and says so, once a reading', async t=>{
     const decoder = await decoderFor(t);
     if (!decoder)

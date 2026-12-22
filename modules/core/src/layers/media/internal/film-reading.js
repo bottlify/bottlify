@@ -8,7 +8,7 @@
  * One reading of a film's file, for its picture or its sound. The decoder asks for
  * bytes inside a call and cannot wait there: where they may be missing - blocks of
  * a bundle fetched on this very thread - the next stretch is looked for before
- * each call, and fetched while the film stands still.
+ * each call and fetched while the film plays on what it has.
  */
 
 /**
@@ -22,8 +22,10 @@
  *     close: () => void }} FilmFile
  */
 
-/** How far ahead of a place being read the bytes are held present. */
+/** How far ahead of a place being read the bytes are fetched. */
 export const AHEAD = 1 << 20;
+/** How little of that may be left before the film stands still for them. */
+const NEAR = AHEAD / 4;
 
 /**
  * The places one reading is followed at. An AVI with its sound laid behind its
@@ -60,7 +62,9 @@ export const isMiss = error=>error?.code === 'BLOCK_MISS';
 
 /** @param {FilmFile} file */
 export function createReading(file){
-    /** Least recently read first; bytes up to `seen` were found here. @type {{ at: number, seen: number }[]} */
+    /**
+     * Least recently read first; bytes up to `seen` were found here, more on their way
+     * while `coming`. @type {{ at: number, seen: number, coming: boolean }[]} */
     const places = [];
     const reading = {
         file,
@@ -94,7 +98,7 @@ export function createReading(file){
                 {
                     places.splice(places.indexOf(place), 1);
                 }
-                place ??= { at: end, seen: end };
+                place ??= { at: end, seen: end, coming: false };
                 place.at = end;
                 places.push(place);
                 if (places.length > PLACES)
@@ -120,23 +124,38 @@ export function createReading(file){
             return error;
         },
 
-        /** The blocks to fetch before the decoder is called again, or null. */
-        wanted(){
-            for (const place of places)
+        /**
+         * Fetches what is missing ahead, and says whether the film stands still
+         * for it. A stretch is asked for once: a cache too small to keep it
+         * must not hold the film for ever, and one that would not come is met
+         * again where it is read, which says so.
+         */
+        short(){
+            const { missing, fetch, size } = file;
+            for (const place of missing && fetch ? places : [])
             {
-                if (file.missing && place.at + AHEAD / 2 > place.seen && place.seen < file.size)
+                if (!place.coming && place.at + AHEAD * 3 / 4 > place.seen && place.seen < size)
                 {
-                    // Asked once a stretch: a cache too small to keep it all
-                    // must not hold the film for ever.
-                    place.seen = place.at + AHEAD;
-                    const blocks = file.missing(place.at, AHEAD);
+                    // Half of it first where the film stands still for it.
+                    const length = place.at + NEAR > place.seen ? AHEAD / 2 : AHEAD;
+                    const end = place.at + length;
+                    const blocks = missing?.(place.at, length);
                     if (blocks)
                     {
-                        return blocks;
+                        place.coming = true;
+                        const come = ()=>{
+                            place.coming = false;
+                            place.seen = Math.max(place.seen, end);
+                        };
+                        fetch?.(blocks).then(come, come);
+                    }
+                    else
+                    {
+                        place.seen = end;
                     }
                 }
             }
-            return null;
+            return places.some(({ at, seen, coming })=>coming && at + NEAR > seen);
         },
     };
     return reading;
