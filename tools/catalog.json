@@ -1061,7 +1061,8 @@
    "command": "node tools/checks/check-wide-addresses.mjs [--list] [--high 0x90100000] [--known FILE] [--write-known] [--trace]",
    "tests": [
     "tools/checks/check-wide-addresses.test.js",
-    "tools/checks/whole-sizes.test.js"
+    "tools/checks/whole-sizes.test.js",
+    "tools/checks/exports-register.test.js"
    ],
    "parts": [
     "tools/checks/wide-addresses-known.json",
