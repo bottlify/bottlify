@@ -33,8 +33,8 @@ import { I32, I64 } from './flags.js';
 import { Exit, Local, STATE_PARAMS } from './region.js';
 import { BlockEdges, RESET, WINDOW } from './edges.js';
 import { guestOf } from '../region.js';
-import { closeTables, f64Table, i32Table, lastingI32Table, openTables, optionalTables, u8Table }
-    from './workspace.js';
+import { closeTables, doublesOver, f64Table, i32Table, lastingI32Table, openTables,
+    optionalTables, u8Table } from './workspace.js';
 import {
     atTables, codeRangesAt, deltaType, fixedAt, intoRange, mmuAt, offsetPast,
     pageFlagsAt, helperMemory, staleSpanAt,
@@ -173,10 +173,16 @@ export const ramAlways = layout=>layout.ramFloor ?? layout.ramSize;
  *
  * @param {E} e @param {number} [offset]
  */
-export const ram = (e, offset = 0)=>({ guest: true, offset: e.layout.ramBase + offset });
+export const ram = (e, offset = 0)=>ramAt(e.layout.ramBase + offset);
+
+/** One record for them all, which the body reads before the next is asked for. */
+const MEMARG = { guest: true, offset: 0 };
 
 /** A guest access's memarg at a wasm offset already counting RAM's place (`ram`). @param {number} offset */
-export const ramAt = offset=>({ guest: true, offset });
+export function ramAt(offset){
+    MEMARG.offset = offset;
+    return MEMARG;
+}
 
 /**
  * Whether the current instruction's access goes untested, its address wrapped
@@ -462,7 +468,7 @@ function helperAddress(e, whole){
     }
     else if (typeof whole === 'number')
     {
-        b.i64const(BigInt(whole));
+        b.i64const(whole);
     }
     else if (whole)
     {
@@ -531,7 +537,7 @@ function highHalf(e, whole){
     }
     if (typeof whole === 'number')
     {
-        b.i64const(BigInt(Math.floor(whole / 2 ** 32) * 2 ** 32)).op(I64.add);
+        b.i64const(Math.floor(whole / 2 ** 32) * 2 ** 32).op(I64.add);
         return;
     }
     b.localGet(/** @type {NonNullable<E['space']>} */ (e.space).whole).i64const(HIGH_HALF)
@@ -653,7 +659,7 @@ function noteCodeStore(e, size){
             b.select().storeAt('i64', offset);
         };
         higher64(()=>b.localGet(Local.addr).widenGuest().i64const(-1n).op(I64.xor), span);
-        higher64(()=>b.localGet(Local.addr).widenGuest().i64const(BigInt(size)).op(I64.add),
+        higher64(()=>b.localGet(Local.addr).widenGuest().i64const(size).op(I64.add),
             offsetPast(span, 8));
         e.close();
         e.staleCheck = true;
@@ -1399,7 +1405,7 @@ export class WindowPlan extends AccessSlots {
         {
             const words = lastingI32Table(ROWS * WORDS).fill(0);
             this.rows.push(words);
-            this.offsets.push(new Float64Array(words.buffer, words.byteOffset, words.length / 2));
+            this.offsets.push(doublesOver(words));
         }
         const form = (base + 1) | (index + 1) << 5 | scale << 10;
         this.set(id, FORM, form | (origin ? this.get(origin, FORM) & FRAMES_ONLY : 0));
@@ -1413,7 +1419,7 @@ export class WindowPlan extends AccessSlots {
             if (!this.deltas[chunk])
             {
                 const words = lastingI32Table(ROWS * 4).fill(0);
-                this.deltas[chunk] = new Float64Array(words.buffer, words.byteOffset, ROWS * 2);
+                this.deltas[chunk] = doublesOver(words);
             }
             this.deltas[chunk][(id & 31) * 2] = db;
             this.deltas[chunk][(id & 31) * 2 + 1] = di;
@@ -1465,7 +1471,7 @@ export class WindowPlan extends AccessSlots {
         if (span >>> 5 === this.spans.length)
         {
             const words = lastingI32Table(6 * ROWS);
-            this.spans.push(new Float64Array(words.buffer, words.byteOffset, 3 * ROWS));
+            this.spans.push(doublesOver(words));
         }
         const row = this.spans[span >>> 5];
         const at = (span & 31) * 3;
@@ -1627,89 +1633,54 @@ const BASE_SYM = 0, INDEX_SYM = 1, BLOCK = 2, PREVIOUS = 3, ADDRESS = 4, KEPT = 
 const AT = 6, LENGTH = 7, FIELDS = 14;
 const START = 4, BASE_DELTA = 5, INDEX_DELTA = 6;
 
-/** @param {import('../region.js').Block[]} blocks
- * @param {NonNullable<Parameters<typeof planRegion>[1]>} options
- * @param {WindowPlan} plan @param {Uint8Array} descriptors @param {number[][]} [members] */
-function buildPlan(blocks, options, plan, descriptors, members){
-    const { entry = blocks[0]?.start ?? 0, heads, returns, reach = true, masked = false,
-        long = false, frames = false, codeBase = 0 } = options;
-    const word = long ? 8 : 4;
-    const regs = long ? 16 : 8;
-    const count = blocks.length;
-    const { startOf, inherit, slots } = plan;
-    const into = reach && count > 1 ? inheritance(blocks, entry, heads,
-        options.edges ?? new BlockEdges(blocks, returns ?? new Map(), false), inherit) : null;
-    const child = i32Table(count).fill(-1);
-    const sibling = i32Table(count).fill(-1);
-    const depth = i32Table(count);
-    const first = i32Table(count + 1);
-    const least = i32Table(count);
-    const save = i32Table(count).fill(-1);
-    let saves = 0;
-    for (let t = count - 1; t >= 0; t--)
-    {
-        const p = inherit[t];
-        if (p >= 0)
-        {
-            sibling[t] = child[p];
-            child[p] = t;
-        }
-    }
-    // A block needs its end values only for a branch or a possible
-    // shortcut past another block's entry test.
-    let forks = 0;
-    for (let t = 0; t < count; t++)
-    {
-        const p = inherit[t];
-        depth[t] = p < 0 ? 0 : depth[p] + 1;
+/** The planner's rows before it has a region. */
+/** @type {Int32Array} */
+const NO_ROWS = new Int32Array(0);
+/** @type {Uint8Array} */
+const NO_BYTES = new Uint8Array(0);
+/** @type {Float64Array} */
+const NO_DOUBLES = new Float64Array(0);
 
-        least[t] = p < 0 ? 0 : least[p] + +(sibling[t] >= 0);
-        forks = Math.max(forks, least[t]);
-        let at = first[t];
-        for (let n = startOf[t]; n < startOf[t + 1]; n++)
-        {
-            at += descriptors[n] >>> 7;
-        }
-        first[t + 1] = at;
-        if (!into || p < 0)
-        {
-            continue;
-        }
-        for (let w = into.first[t]; w < into.first[t + 1]; w++)
-        {
-            const from = into.ways[w] >> 1;
-            if (!(into.ways[w] & 1) || from === p || from >= t || loopsOnto(blocks[from]))
-            {
-                continue;
-            }
-            let c = p;
-            while (c >= 0 && c !== from && !blocks[c].instructions.some(interrupts))
-            {
-                c = inherit[c];
-            }
-            if (c === from)
-            {
-                into.ways[w] = ~from;
-                if (save[from] < 0)
-                {
-                    save[from] = saves++;
-                }
-            }
-        }
-    }
-    least.set(depth);
-    const sym = i32Table((forks + saves) * regs);
-    const delta = f64Table(sym.length);
-    const values = registerValues(regs);
-    // The slot holds the first membership until all entries have been
-    // visited. Only a memory push or call has a second membership.
-    const extra = i32Table(first[count]);
-    const buckets = i32Table(2 ** Math.ceil(Math.log2(Math.max(8, count * 2))));
+/** The planner's walks, which share what `buildPlan` sets: made once, as a closure made for
+ * each region was garbage each left. */
+function newPlanner(){
+    /** @type {import('../region.js').Block[]} */
+    let blocks = [];
+    /** @type {WindowPlan} */
+    let plan;
+    let descriptors = NO_BYTES;
+    /** @type {number[][] | undefined} */
+    let members;
+    let masked = false;
+    let long = false;
+    let frames = false;
+    let codeBase = 0;
+    /** @type {4 | 8} */
+    let word = 4;
+    let regs = 0;
+    /** @type {Ways | null} */
+    let into = null;
+    let startOf = NO_ROWS, inherit = NO_ROWS, slots = NO_ROWS;
+    let child = NO_ROWS, sibling = NO_ROWS, depth = NO_ROWS, first = NO_ROWS, least = NO_ROWS;
+    let save = NO_ROWS, sym = NO_ROWS, extra = NO_ROWS, buckets = NO_ROWS;
+    let forks = 0;
+    let delta = NO_DOUBLES;
+    /** @type {Values} */
+    let values;
     /** @type {Int32Array[]} */
     const scratch = [];
     /** @type {Float64Array[]} */
     const offsets = [];
     let open = 0;
+    // Alias rows live only down the current path. A split can still
+    // extend a window opened above it through the old base.
+    let aliases = NO_DOUBLES;
+    let used = 0;
+    // The block whose entry is planned, the first value its registers start with, and the
+    // last window it was given.
+    let s = 0;
+    let initial = 0;
+    let tail = 0;
     /** @param {number} g @param {number} field */
     const get = (g, field)=>scratch[g >>> 5][(g & 31) * FIELDS + field];
     /** @param {number} g @param {number} field @param {number} value */
@@ -1730,10 +1701,6 @@ function buildPlan(blocks, options, plan, descriptors, members){
         }
         return 0;
     };
-    // Alias rows live only down the current path. A split can still
-    // extend a window opened above it through the old base.
-    let aliases = f64Table(0);
-    let used = 0;
     /** @param {number} t */
     const split = t=>{
         for (let r = 1; r < regs; r++)
@@ -1885,8 +1852,7 @@ function buildPlan(blocks, options, plan, descriptors, members){
                     {
                         const words = i32Table(ROWS * FIELDS);
                         scratch.push(words);
-                        offsets.push(new Float64Array(words.buffer, words.byteOffset,
-                            words.length / 2));
+                        offsets.push(doublesOver(words));
                     }
                     const bucket = hash(b, j, scale);
                     set(g, BASE_SYM, b);
@@ -2005,48 +1971,6 @@ function buildPlan(blocks, options, plan, descriptors, members){
             pop(open--);
         }
     };
-    for (let t = 0; t < count; t++)
-    {
-        if (inherit[t] < 0)
-        {
-            freshValues(values);
-            walk(t, 0);
-        }
-    }
-    const origins = plan.count;
-    for (let g = 1; g <= origins; g++)
-    {
-        if (masked && !plan.get(g, SPAN))
-        {
-            plan.set(g, FORM, plan.get(g, FORM) | FRAMES_ONLY);
-        }
-    }
-    // The shallowest origin below each block tells every entry which
-    // subtrees it must visit. A parent always precedes its children.
-    for (let t = count - 1; t >= 0; t--)
-    {
-        let a = first[t];
-        for (let n = startOf[t]; n < startOf[t + 1]; n++)
-        {
-            for (let k = 0; k < accessCount(descriptors[n]); k++)
-            {
-                const g = (k ? extra[a++] : slots[n]) >> JOIN;
-                if (g)
-                {
-                    least[t] = Math.min(least[t], depth[plan.get(g, NEXT)]);
-                }
-            }
-        }
-        const p = inherit[t];
-        if (p >= 0)
-        {
-            least[p] = Math.min(least[p], least[t]);
-        }
-    }
-    let s = count;
-    let initial = 0;
-    let tail = 0;
-    let skips = 0;
     /** A shortcut has to cover each member, including other accesses
      * of the same instruction that share the window.
      * @param {number} from @param {number} by @param {number} off @param {number} size
@@ -2198,112 +2122,249 @@ function buildPlan(blocks, options, plan, descriptors, members){
             }
         }
     };
-    while (s-- > 0)
-    {
-        if (least[s] >= depth[s])
+
+    /** @param {import('../region.js').Block[]} regionBlocks
+     * @param {NonNullable<Parameters<typeof planRegion>[1]>} options
+     * @param {WindowPlan} windows @param {Uint8Array} accesses @param {number[][]} [answer] */
+    const build = (regionBlocks, options, windows, accesses, answer)=>{
+        blocks = regionBlocks;
+        plan = windows;
+        descriptors = accesses;
+        members = answer;
+        const { entry = blocks[0]?.start ?? 0, heads, returns, reach = true } = options;
+        ({ masked = false, long = false, frames = false, codeBase = 0 } = options);
+        word = long ? 8 : 4;
+        regs = long ? 16 : 8;
+        const count = blocks.length;
+        ({ startOf, inherit, slots } = plan);
+        into = reach && count > 1 ? inheritance(blocks, entry, heads,
+            options.edges ?? new BlockEdges(blocks, returns ?? new Map(), false), inherit) : null;
+        child = i32Table(count).fill(-1);
+        sibling = i32Table(count).fill(-1);
+        depth = i32Table(count);
+        first = i32Table(count + 1);
+        least = i32Table(count);
+        save = i32Table(count).fill(-1);
+        let saves = 0;
+        for (let t = count - 1; t >= 0; t--)
         {
-            continue;
-        }
-        tail = 0;
-        initial = values.next.n;
-        freshValues(values);
-        visit(s, 0);
-        for (let id = plan.entry[s]; id; id = plan.get(id, NEXT))
-        {
-            plan.set(plan.get(id, ORIGIN), LOCAL, 0);
-            // Only the low twelve bits of the difference survive in a page.
-            plan.set(id, LOCAL, (plan.get(id, LOCAL) - plan.offset(id, LOW)) & 4095);
-        }
-        if (into && tail)
-        {
-            for (let w = into.first[s]; w < into.first[s + 1]; w++)
+            const p = inherit[t];
+            if (p >= 0)
             {
-                if (into.ways[w] < 0)
-                {
-                    skips++;
-                }
+                sibling[t] = child[p];
+                child[p] = t;
             }
         }
-    }
-    if (into && skips)
-    {
-        plan.skips = lastingI32Table(2 * skips + 1);
-        let at = 1;
+        // A block needs its end values only for a branch or a possible
+        // shortcut past another block's entry test.
+        forks = 0;
         for (let t = 0; t < count; t++)
         {
-            if (!plan.entry[t])
+            const p = inherit[t];
+            depth[t] = p < 0 ? 0 : depth[p] + 1;
+
+            least[t] = p < 0 ? 0 : least[p] + +(sibling[t] >= 0);
+            forks = Math.max(forks, least[t]);
+            let at = first[t];
+            for (let n = startOf[t]; n < startOf[t + 1]; n++)
+            {
+                at += descriptors[n] >>> 7;
+            }
+            first[t + 1] = at;
+            if (!into || p < 0)
             {
                 continue;
             }
             for (let w = into.first[t]; w < into.first[t + 1]; w++)
             {
-                if (into.ways[w] < 0)
+                const from = into.ways[w] >> 1;
+                if (!(into.ways[w] & 1) || from === p || from >= t || loopsOnto(blocks[from]))
                 {
-                    plan.skips[at] = ~into.ways[w];
-                    plan.skips[at + 1] = plan.skip[t];
-                    plan.skip[t] = at;
-                    at += 2;
+                    continue;
+                }
+                let c = p;
+                while (c >= 0 && c !== from && !blocks[c].instructions.some(interrupts))
+                {
+                    c = inherit[c];
+                }
+                if (c === from)
+                {
+                    into.ways[w] = ~from;
+                    if (save[from] < 0)
+                    {
+                        save[from] = saves++;
+                    }
                 }
             }
         }
-    }
-    for (let g = 1; g <= origins; g++)
-    {
-        plan.set(g, ORIGIN, g);
-        plan.set(g, NEXT, 0);
-    }
-    for (let t = 0; t < count; t++)
-    {
-        const { instructions } = blocks[t];
-        let a = first[t];
-        for (let i = 0; i < instructions.length; i++)
+        least.set(depth);
+        sym = i32Table((forks + saves) * regs);
+        delta = f64Table(sym.length);
+        values = registerValues(regs);
+        // The slot holds the first membership until all entries have been
+        // visited. Only a memory push or call has a second membership.
+        extra = i32Table(first[count]);
+        buckets = i32Table(2 ** Math.ceil(Math.log2(Math.max(8, count * 2))));
+        scratch.length = offsets.length = 0;
+        open = 0;
+        aliases = f64Table(0);
+        used = 0;
+        for (let t = 0; t < count; t++)
         {
-            const n = startOf[t] + i;
-            const descriptor = descriptors[n];
-            const made = accessCount(descriptor);
-            if (!made)
+            if (inherit[t] < 0)
+            {
+                freshValues(values);
+                walk(t, 0);
+            }
+        }
+        const origins = plan.count;
+        for (let g = 1; g <= origins; g++)
+        {
+            if (masked && !plan.get(g, SPAN))
+            {
+                plan.set(g, FORM, plan.get(g, FORM) | FRAMES_ONLY);
+            }
+        }
+        // The shallowest origin below each block tells every entry which
+        // subtrees it must visit. A parent always precedes its children.
+        for (let t = count - 1; t >= 0; t--)
+        {
+            let a = first[t];
+            for (let n = startOf[t]; n < startOf[t + 1]; n++)
+            {
+                for (let k = 0; k < accessCount(descriptors[n]); k++)
+                {
+                    const g = (k ? extra[a++] : slots[n]) >> JOIN;
+                    if (g)
+                    {
+                        least[t] = Math.min(least[t], depth[plan.get(g, NEXT)]);
+                    }
+                }
+            }
+            const p = inherit[t];
+            if (p >= 0)
+            {
+                least[p] = Math.min(least[p], least[t]);
+            }
+        }
+        s = count;
+        initial = 0;
+        tail = 0;
+        let skips = 0;
+        while (s-- > 0)
+        {
+            if (least[s] >= depth[s])
             {
                 continue;
             }
-            const group = (slots[n] & MEMBER) >> JOIN;
-            let check = 0;
-            let checks = 0;
-            let flags = 0;
-            let all = true;
-            let same = true;
-            for (let k = 0; k < made; k++)
+            tail = 0;
+            initial = values.next.n;
+            freshValues(values);
+            visit(s, 0);
+            for (let id = plan.entry[s]; id; id = plan.get(id, NEXT))
             {
-                const joined = k ? extra[a++] : slots[n];
-                const g = (joined & MEMBER) >> JOIN;
-                const kept = !!g;
-                all &&= kept && !(joined & DROPPED);
-                same &&= g === group;
-                if (kept && (joined & FIRST))
+                plan.set(plan.get(id, ORIGIN), LOCAL, 0);
+                // Only the low twelve bits of the difference survive in a page.
+                plan.set(id, LOCAL, (plan.get(id, LOCAL) - plan.offset(id, LOW)) & 4095);
+            }
+            if (into && tail)
+            {
+                for (let w = into.first[s]; w < into.first[s + 1]; w++)
                 {
-                    if (check)
+                    if (into.ways[w] < 0)
                     {
-                        plan.set(check, NEXT, g);
+                        skips++;
                     }
-                    check ||= g;
-                    checks++;
-                }
-                flags |= joined & STORED ? WRITE : 0;
-                flags |= g && plan.get(g, FORM) & FRAMES_ONLY ? LOOSE : 0;
-            }
-            if (all)
-            {
-                const size = operandOf(instructions[i], descriptor, word, 0)?.size ?? word;
-                flags |= size << SIZE;
-                if (same && !STACK_TOO.has(instructions[i].op))
-                {
-                    flags |= DELTA;
-                    check = group;
                 }
             }
-            slots[n] = check << GROUP | checks | (all ? flags : 0);
         }
-    }
+        if (into && skips)
+        {
+            plan.skips = lastingI32Table(2 * skips + 1);
+            let at = 1;
+            for (let t = 0; t < count; t++)
+            {
+                if (!plan.entry[t])
+                {
+                    continue;
+                }
+                for (let w = into.first[t]; w < into.first[t + 1]; w++)
+                {
+                    if (into.ways[w] < 0)
+                    {
+                        plan.skips[at] = ~into.ways[w];
+                        plan.skips[at + 1] = plan.skip[t];
+                        plan.skip[t] = at;
+                        at += 2;
+                    }
+                }
+            }
+        }
+        for (let g = 1; g <= origins; g++)
+        {
+            plan.set(g, ORIGIN, g);
+            plan.set(g, NEXT, 0);
+        }
+        for (let t = 0; t < count; t++)
+        {
+            const { instructions } = blocks[t];
+            let a = first[t];
+            for (let i = 0; i < instructions.length; i++)
+            {
+                const n = startOf[t] + i;
+                const descriptor = descriptors[n];
+                const made = accessCount(descriptor);
+                if (!made)
+                {
+                    continue;
+                }
+                const group = (slots[n] & MEMBER) >> JOIN;
+                let check = 0;
+                let checks = 0;
+                let flags = 0;
+                let all = true;
+                let same = true;
+                for (let k = 0; k < made; k++)
+                {
+                    const joined = k ? extra[a++] : slots[n];
+                    const g = (joined & MEMBER) >> JOIN;
+                    const kept = !!g;
+                    all &&= kept && !(joined & DROPPED);
+                    same &&= g === group;
+                    if (kept && (joined & FIRST))
+                    {
+                        if (check)
+                        {
+                            plan.set(check, NEXT, g);
+                        }
+                        check ||= g;
+                        checks++;
+                    }
+                    flags |= joined & STORED ? WRITE : 0;
+                    flags |= g && plan.get(g, FORM) & FRAMES_ONLY ? LOOSE : 0;
+                }
+                if (all)
+                {
+                    const size = operandOf(instructions[i], descriptor, word, 0)?.size ?? word;
+                    flags |= size << SIZE;
+                    if (same && !STACK_TOO.has(instructions[i].op))
+                    {
+                        flags |= DELTA;
+                        check = group;
+                    }
+                }
+                slots[n] = check << GROUP | checks | (all ? flags : 0);
+            }
+        }
+        blocks = [];
+        members = undefined;
+        into = null;
+        scratch.length = offsets.length = 0;
+    };
+    return build;
 }
+
+const buildPlan = newPlanner();
 
 /** @param {import('../decode/decoder.js').Instruction} ins */
 const interrupts = ins=>HOST_OPS.has(ins.op) || isX87Opcode(ins.opcode);
@@ -2933,7 +2994,7 @@ function groupSum(e, base, index, scale, start, wide){
         {
             if (wide)
             {
-                b.i64const(BigInt(Math.log2(scale)));
+                b.i64const(Math.log2(scale));
             }
             else
             {
@@ -2953,7 +3014,7 @@ function groupSum(e, base, index, scale, start, wide){
     }
     if (wide)
     {
-        b.i64const(BigInt(start));
+        b.i64const(start);
     }
     else
     {
@@ -3094,8 +3155,11 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
                 : delta;
             // A window whose pages are tested below need not leave for a closed page
             // elsewhere in its frame; one of reads alone tests them with its frame.
-            checkedWindow(e, width, first, true,
-                framesOnly ? 'test' : 'tested', ()=>leaveWindowIf(e, at, shared, 'frames'));
+            // Taken where it is found, in the branch for an entry with a bit: merged with
+            // the common way's 0 it was hinted twice.
+            openWindow(e, width, first, true, framesOnly ? 'test' : 'tested', EMPTY);
+            leaveWindowIf(e, at, shared, 'frames');
+            closeWindow(e, first, true);
             if (first !== delta)
             {
                 b.localGet(first).localGet(delta).op(e.layout.entryBytes === 8 ? I64.ne : I32.ne);
@@ -3509,11 +3573,11 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
             }
             if (stream.index >= 0)
             {
-                b.localGet(registerLocal(e, stream.index)).i64const(BigInt(stream.scale))
+                b.localGet(registerLocal(e, stream.index)).i64const(stream.scale)
                     .op(I64.mul).op(I64.add);
             }
-            b.i64const(BigInt(from)).op(I64.add).localTee(Local.t64)
-                .localGet(Local.t64).i64const(BigInt(width - 1)).op(I64.add).op(I64.or)
+            b.i64const(from).op(I64.add).localTee(Local.t64)
+                .localGet(Local.t64).i64const(width - 1).op(I64.add).op(I64.or)
                 .i64const(32n).op(I64.shrU);
             highBeyond(e);
             b.op(I32.or);
@@ -3619,12 +3683,12 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
         b.localGet(registerLocal(e, range.base));
         if (range.index >= 0)
         {
-            b.localGet(registerLocal(e, range.index)).i64const(BigInt(range.scale))
+            b.localGet(registerLocal(e, range.index)).i64const(range.scale)
                 .op(I64.mul).op(I64.add);
         }
-        b.localTee(Local.t64).i64const(BigInt(range.lo + Math.min(0, span))).op(I64.add)
-            .localGet(Local.t64).i64const(BigInt(range.hi + Math.max(0, span))).op(I64.add)
-            .op(I64.or).i64const(BigInt(spaceBits(e.layout))).op(I64.shrU).op(I64.wrap)
+        b.localTee(Local.t64).i64const(range.lo + Math.min(0, span)).op(I64.add)
+            .localGet(Local.t64).i64const(range.hi + Math.max(0, span)).op(I64.add)
+            .op(I64.or).i64const(spaceBits(e.layout)).op(I64.shrU).op(I64.wrap)
             .op(I32.or);
     }
     b.op(I32.eqz);
@@ -3751,11 +3815,14 @@ function streamFrame(e, stream, width, pages){
         throw new Error(`emit: a stream window of ${width} bytes, past what one frame's entry`
             + ' vouches for');
     }
-    checkedWindow(e, width, e.frameDelta(stream), true, pages);
+    const first = e.frameDelta(stream);
+    openWindow(e, width, first, true, pages, ValType.i32);
+    e.b.else().i32const(0);
+    closeWindow(e, first, true);
 }
 
 /**
- * The widest window one frame table entry vouches for (`checkedWindow`): its frame and,
+ * The widest window one frame table entry vouches for (`openWindow`): its frame and,
  * where the entry has no SEAM, the next one, which a window no wider than a frame reaches.
  */
 export const FRAME_REACH = 0x10000;
@@ -3772,18 +3839,18 @@ export const FRAME_REACH = 0x10000;
 /**
  * Whether `width` bytes from `addr` may not take the first frame's entry, which goes into
  * `first` without its bits: CHECK (a closed page as `pages` says), or SEAM and the bytes
- * run past the frame's end. Pushed as a value, or taken by `leave` where it is found, in the
- * branch for an entry with a bit: merged with the common way's 0 it was hinted twice.
+ * run past the frame's end. Pushed inside the branch for an entry with a bit, of `type`,
+ * which `closeWindow` ends.
  * @param {E} e @param {number} width @param {number} first
  * @param {boolean | number} whole  where the address is held @param {ClosedPages} pages
- * @param {() => void} [leave]
+ * @param {number} type
  */
-function checkedWindow(e, width, first, whole, pages, leave){
+function openWindow(e, width, first, whole, pages, type){
     const { b } = e;
     frameSlot(e, whole);
     loadEntry(e).localTee(first);
     entryLow(e).i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
-    e.openAccessGuard('frameBits', leave ? EMPTY : ValType.i32);
+    e.openAccessGuard('frameBits', type);
     if (pages === 'leave')
     {
         entryOf(e, first).i32const(FRAME_CHECK).op(I32.and);
@@ -3807,14 +3874,11 @@ function checkedWindow(e, width, first, whole, pages, leave){
         b.op(I32.and).op(I32.or);
     }
     maskEntry(e, first);
-    if (leave)
-    {
-        leave();
-    }
-    else
-    {
-        b.else().i32const(0);
-    }
+}
+
+/** The end of `openWindow`'s branch.
+ * @param {E} e @param {number} first @param {boolean | number} whole */
+function closeWindow(e, first, whole){
     e.close();
     // Either way its delta now, of the whole address: its high half added.
     addHigh(e, first, whole);
@@ -4039,7 +4103,8 @@ export function stackAccess(e, size){
     }
     else if (e.width.bits === 64)
     {
-        windowAddress(e, ()=>e.b.localGet(registerLocal(e, 4)));
+        e.b.localGet(registerLocal(e, 4));
+        windowAddress(e);
     }
     else
     {
@@ -4079,7 +4144,7 @@ export function stackLow(e, below){
         e.b.localGet(rsp);
         if (below !== 0)
         {
-            e.b.i64const(BigInt(below)).op(I64.sub);
+            e.b.i64const(below).op(I64.sub);
         }
         e.b.localSet(e.space.whole);
     }
@@ -4092,15 +4157,14 @@ export function stackLow(e, below){
 }
 
 /**
- * Long mode's address of an access, the i64 `pushAddress` pushes, into `addr`
+ * Long mode's address of an access, the i64 on the stack, into `addr`
  * as its low 32 bits, the whole of it kept (`windowLocal`) for the access's
  * `checkAccess` (`window`) to fault (#GP) where any of its bytes lies past the
  * space, as the processor faults on an address no page maps there.
  *
- * @param {E} e @param {() => void} pushAddress
+ * @param {E} e
  */
-export function windowAddress(e, pushAddress){
-    pushAddress();
+export function windowAddress(e){
     e.b.localTee(windowLocal(e)).op(I64.wrap).localSet(Local.addr);
 }
 
@@ -4161,7 +4225,7 @@ function pageIndex(e, delta = 0, whole = false){
         b.localGet(e.space.whole);
         if (delta !== 0)
         {
-            b.i64const(BigInt(delta)).op(I64.add);
+            b.i64const(delta).op(I64.add);
         }
         b.i64const(12n).op(I64.shrU).op(I64.wrap).i32const(spacePagesMask(e.layout)).op(I32.and);
         return;
@@ -4222,7 +4286,7 @@ function windowTest(e, size, counted){
     // Past the space where its last byte is: one compare, unsigned, which takes
     // an address near 2^64 (a negative pointer) as past it too.
     b.localGet(windowLocal(e))
-        .i64const(BigInt(2 ** spaceBits(e.layout) - Math.max(size, 1))).op(I64.gtU);
+        .i64const(2 ** spaceBits(e.layout) - Math.max(size, 1)).op(I64.gtU);
     e.openAccessGuard('window', EMPTY);
     faultHere(e, counted);
     e.close();

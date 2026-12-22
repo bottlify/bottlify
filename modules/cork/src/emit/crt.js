@@ -86,7 +86,7 @@ function crtCall(e, instruction){
         if (isLong(e))
         {
             b.load('i64', { guest: true, offset: e.layout.ramBase })
-                .i64const(BigInt(/** @type {number} */ (instruction.crtTarget))).op(I64.ne);
+                .i64const(/** @type {number} */ (instruction.crtTarget)).op(I64.ne);
         }
         else
         {
@@ -324,7 +324,7 @@ function chkstk64(e, instruction){
     // The limit's address, in RAM and its quadword in an open page.
     atState(e.context, b).load('i64', { offset: /** @type {number} */ (e.layout.gsBase) })
         .i64const(0x10n).op(I64.add).localTee(Local.t64)
-        .i64const(BigInt(Math.min(e.layout.ramSize, 2 ** 32) - 8)).op(I64.gtU);
+        .i64const(Math.min(e.layout.ramSize, 2 ** 32) - 8).op(I64.gtU);
     b.if(EMPTY);
     b.i32const(-1).localSet(Local.addr);
     b.else();

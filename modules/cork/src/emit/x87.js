@@ -4614,8 +4614,13 @@ function keepsCompare(instruction){
  *
  * @param {Body} b @param {FloatCompare} compare @param {number} cc
  */
-export function floatCondition(b, { a, c, double }, cc){
-    floatConditionOf(b, ()=>b.localGet(a), ()=>b.localGet(c), double, cc);
+export function floatCondition(b, compare, cc){
+    floatConditionOf(b, comparedFloat, compare, compare.double, cc);
+}
+
+/** @param {Body} b @param {FloatCompare} compare @param {number} which */
+function comparedFloat(b, compare, which){
+    b.localGet(which === 0 ? compare.a : compare.c);
 }
 
 /** The status word's bits a module that is not `precise` does not keep: the
@@ -5019,7 +5024,7 @@ function storeInt(e, operand, local, truncate){
         b.localGet(rounded).f64const(MAGIC).op(F64.add).op(I64.reinterpretF64)
             .localTee(Local.t64).op(I64.wrap).i32const(operand.size === 2 ? 0x8000 : -0x80000000);
         b.localGet(Local.t64).i64const(MAGIC_BITS - BigInt(limit)).op(I64.sub)
-            .i64const(BigInt(2 * limit)).op(I64.ltU);
+            .i64const(2 * limit).op(I64.ltU);
         b.select();
         b.store(operand.size === 2 ? 'i32_16' : 'i32', ram(e));
         return;

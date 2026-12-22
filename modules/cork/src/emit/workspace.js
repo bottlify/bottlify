@@ -13,13 +13,19 @@
  * given back when the outermost scope closes.
  */
 
-/** Tables start on 8 bytes, so an f64 table lies aligned whatever came before it. */
-const ALIGN = 8;
+/** Where a table may start: coarse, so another region's tables fall on places whose views
+ * are kept. On 8 bytes they met one so seldom that views were three times the garbage. */
+const ALIGN = 128;
 
 // A view can serve the same span again after its scope closes. Bound the
 // number of headers independently of the range size and drop them with it.
+const VIEWS = 1024;
 /** @type {(Int32Array | undefined)[]} */
-const views = new Array(1024);
+const words = new Array(VIEWS);
+/** @type {(Uint8Array | undefined)[]} */
+const bytes8 = new Array(VIEWS / 4);
+/** @type {(Float64Array | undefined)[]} */
+const doubles = new Array(VIEWS / 4);
 
 /**
  * @typedef {{ buffer: ArrayBufferLike, offset: number, bytes: number }} Range
@@ -85,7 +91,8 @@ export function placeWorkspace(at, offset, bytes, grow, give){
     {
         return;
     }
-    if (offset % ALIGN !== 0 || bytes <= 0 || offset + bytes > at.byteLength)
+    // An f64 table lies on its eight bytes wherever a table may start.
+    if (offset % 8 !== 0 || bytes <= 0 || offset + bytes > at.byteLength)
     {
         throw new RangeError(`workspace: ${bytes} bytes at ${offset} do not lie in the memory`);
     }
@@ -107,7 +114,7 @@ export function releaseWorkspace(){
     fixed = false;
     const give = giveRange;
     const held = buffer === null ? -1 : base;
-    views.fill(undefined);
+    dropViews();
     buffer = null;
     growRange = null;
     giveRange = null;
@@ -283,7 +290,7 @@ function take(bytes, lasting = false){
     spent += used + size - top;
     high = Math.max(high, spent + whole);
     epoch++;
-    views.fill(undefined);
+    dropViews();
     buffer = range.buffer;
     base = range.offset;
     size = range.bytes;
@@ -292,14 +299,25 @@ function take(bytes, lasting = false){
     return base + (lasting ? top : 0);
 }
 
+/** The views of a range this thread has left. */
+function dropViews(){
+    words.fill(undefined);
+    bytes8.fill(undefined);
+    doubles.fill(undefined);
+}
+
+/** Where a kept view of `length` elements at `at` lies among `kept` (a power of two).
+ * @param {number} at @param {number} length @param {number} kept */
+const slotOf = (at, length, kept)=>((at - base) / ALIGN + length * 31) & (kept - 1);
+
 /** @param {number} at @param {number} length */
 function wordsAt(at, length){
-    const slot = ((at - base) / ALIGN + length * 31) & (views.length - 1);
-    let view = views[slot];
+    const slot = slotOf(at, length, words.length);
+    let view = words[slot];
     if (view === undefined || view.byteOffset !== at || view.length !== length)
     {
         view = new Int32Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
-        views[slot] = view;
+        words[slot] = view;
     }
     return view;
 }
@@ -335,18 +353,35 @@ export function u16Table(length){
 /** @param {number} length @returns {Uint8Array} */
 export function u8Table(length){
     const at = take(length);
-    const view = new Uint8Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
-    view.fill(0);
+    const slot = slotOf(at, length, bytes8.length);
+    let view = bytes8[slot];
+    if (view === undefined || view.byteOffset !== at || view.length !== length)
+    {
+        view = new Uint8Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
+        bytes8[slot] = view;
+    }
+    return view.fill(0);
+}
+
+/** @param {number} at @param {number} length */
+function doublesAt(at, length){
+    const slot = slotOf(at, length, doubles.length);
+    let view = doubles[slot];
+    if (view === undefined || view.byteOffset !== at || view.length !== length)
+    {
+        view = new Float64Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
+        doubles[slot] = view;
+    }
     return view;
 }
 
 /** @param {number} length @returns {Float64Array} */
 export function f64Table(length){
-    const at = take(length * 8);
-    const view = new Float64Array(/** @type {ArrayBufferLike} */ (buffer), at, length);
-    view.fill(0);
-    return view;
+    return doublesAt(take(length * 8), length).fill(0);
 }
+
+/** The doubles in a table of words just taken. @param {Int32Array} table */
+export const doublesOver = table=>doublesAt(table.byteOffset, table.length / 2);
 
 /**
  * The bytes a thread's workspace starts with: the most one translation took on the

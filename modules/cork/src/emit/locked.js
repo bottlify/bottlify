@@ -742,11 +742,10 @@ export function emitLockedLong(e, instruction, flagsLive){
                     b.localGet(Local.t2);
                 }
                 b.i32const(count - 1).op(I32.and).localSet(Local.count);
-                windowAddress(e, ()=>{
-                    emitAddress64(e, dst);
-                    b.localGet(W0).i64const(BigInt(Math.log2(count))).op(I64.shrS)
-                        .i64const(BigInt(Math.log2(size))).op(I64.shl).op(I64.add);
-                });
+                emitAddress64(e, dst);
+                b.localGet(W0).i64const(Math.log2(count)).op(I64.shrS)
+                    .i64const(Math.log2(size)).op(I64.shl).op(I64.add);
+                windowAddress(e);
                 checkAccess(e, size, { window: true, store: true });
                 noteStore(e, size);
             }
