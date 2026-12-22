@@ -4308,6 +4308,13 @@ function guard(cx, fill = false){
         return;
     }
     x.guards++;
+    // A page an operand lies on faults before the stack does: the processor leaves the x87 as
+    // it was, and the instruction is run again on it once the page is there.
+    const operand = e.current.operands.find(one=>one.kind === 'mem');
+    if (operand !== undefined)
+    {
+        prepare(e, operand);
+    }
     if (((read | (overflowChecked ? into : 0)) & known.stale) !== 0)
     {
         // A bit the check reads is one the block has not written yet.
