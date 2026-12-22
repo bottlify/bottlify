@@ -468,7 +468,7 @@ export function installLegacyCalls(context, kernel){
             colour: [...record(GL.CURRENT_COLOR).values],
             index: [...record(GL.CURRENT_INDEX).values],
             normal: [...record(GL.CURRENT_NORMAL).values],
-            texCoord: kernel.side.texCoords[0],
+            texCoord: [...kernel.side.texCoords[0]],
         };
         kernel.executed(()=>{
             if (on(LEGACY.MAP1_INDEX + offset))
@@ -509,7 +509,8 @@ export function installLegacyCalls(context, kernel){
         setState(GL.CURRENT_COLOR, saved.colour);
         setState(GL.CURRENT_INDEX, saved.index);
         setState(GL.CURRENT_NORMAL, saved.normal);
-        kernel.side.texCoords[0] = saved.texCoord;
+        const [s, t, r, q] = saved.texCoord;
+        kernel.side.setTexCoord(0, s, t, r, q);
     };
 
     /**

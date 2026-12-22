@@ -8,6 +8,7 @@ import { ErrorCode, fsError } from './internal/errors.js';
 import { Disposition, SeekFrom, createFileTable, createSharing } from './internal/handles.js';
 import { bytesOf, piecesOf } from './internal/memory-store.js';
 import { createPageFileStore } from './internal/page-file.js';
+import { watchReads } from './internal/read-watch.js';
 import { createOverlay } from './internal/tree.js';
 import {
     createDirectoryState,
@@ -250,6 +251,7 @@ export function createFilesystemModule(){
              *
              * @type {{ drives: Map<string, any>, writables: Map<string, any>,
              *     volumes: Map<string, any>, directories: any, files: any, disposed: boolean,
+             *     reads: ReturnType<typeof watchReads> | null,
              *     unwatch: () => void,
              *     view: ((drive: string, components: string[]) => string[] | null) | null,
              *     bypass: number }}
@@ -267,6 +269,7 @@ export function createFilesystemModule(){
                 writables: shared?.writables ?? new Map(),
                 directories: null,
                 files: createFileTable({ sharing: shared?.sharing }),
+                reads: null,
                 disposed: false,
                 unwatch: ()=>{},
                 /**
@@ -489,6 +492,11 @@ export function createFilesystemModule(){
              * not there, rather than dereferencing what disposal took away.
              */
             const live = ()=>!state.disposed;
+
+            /** @param {any} handle @param {number} length @returns {Uint8Array} */
+            const read = (handle, length)=>(live() ? state.files.read(handle, length)
+                : new Uint8Array(0));
+            state.reads = config?.watchReads === true ? watchReads(read) : null;
 
             current = state;
             return {
@@ -1313,10 +1321,7 @@ export function createFilesystemModule(){
                     });
                 },
 
-                /** @param {any} handle @param {number} length @returns {Uint8Array} */
-                read: (handle, length)=>live()
-                    ? state.files.read(handle, length)
-                    : new Uint8Array(0),
+                read: state.reads?.read ?? read,
                 /**
                  * @param {any} handle @param {number} length
                  * @param {(bytes: Uint8Array, at: number) => void} put
@@ -1510,6 +1515,8 @@ export function createFilesystemModule(){
                     ...pageFile ? { pageFile } : {},
                     volumes,
                     handles: instance.files.diagnostics(),
+                    // The arrays `read` answered, by who asked (`read-watch.js`).
+                    readArrays: instance.reads?.diagnostics() ?? 'not measured',
                     // A relative path that resolves somewhere unexpected is one
                     // of the harder failures to see from the outside.
                     current: formatPath(

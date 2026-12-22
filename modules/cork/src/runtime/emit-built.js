@@ -68,7 +68,7 @@ import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
  * @property {number} emitMs
  * @property {number} encodeMs
  * @property {string} [digest]  `moduleDigest` of `module`, taken by a translation worker
- * @property {Uint8Array} [packed]  and the store's record of `module` (`packRegion`)
+ * @property {Uint8Array} [packed]  its record (`packRegion`) @property {Uint8Array} [framed] kept
  */
 
 /**
@@ -100,6 +100,8 @@ import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
  * @property {string} missed  why the last lookup found nothing: `absent`, `cold` (on the
  *     run's disk), `other key`, `unverified` (shape only) or `shape`; '' after a hit
  * @property {(key: string) => string} nameOf  the name a key's function is kept under
+ * @property {ReturnType<typeof import('./kept-tally.js').createKeptTally>} [tally]
+ *     counts what is read again, for a run under `timings`
  */
 
 /**
@@ -345,8 +347,9 @@ function keptOf(m, first, own, region){
  *     looseStacks?: boolean, checkReads?: boolean, flat?: boolean, watchWrites?: boolean,
  *     memory?: { shared?: boolean, maxPages?: number },
  *     expansion?: import('../emit/region.js').ExpansionNote | null,
- *     progress?: (index: number) => void }}
+ *     progress?: (index: number) => void, room?: (length: number) => Uint8Array }}
  *     [options]
+ *     room: gives the module its buffers (`batch-rooms.js`), its own without it;
  *     progress: told the index of each job as its emitting begins (and, of a relink's, its
  *     forming before that): a worker's sign of life to its runtime, and the job it is on;
  *     timings: `emitMs` and `encodeMs` are measured (the runtime's `timings`), else 0;
@@ -382,7 +385,7 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
     const leaveOut = options.leaveOut instanceof Set
         ? options.leaveOut
         : new Set(options.leaveOut ?? []);
-    const m = new ModuleBuilder();
+    const m = new ModuleBuilder(options.room);
     const context = prepareModule(m, layout, features, options.memory ?? {}, {
         hash: options.hash === true,
         checkTransfers: options.checkTransfers === true,
@@ -553,8 +556,10 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
     const encodedAt = clock();
     // Room before the bytes for the record the store keeps them as (`packRegion`).
     const module = m.toBytes(RECORD_ROOM);
-    return { module, results, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
+    const batch = { module, results, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
         keptAs, keptHow };
+    cache?.tally?.batch(batch, before);
+    return batch;
 }
 
 /**
@@ -630,8 +635,8 @@ export function relinkJob(region, one, precision){
         ...formationOf(region, one.targets), formable: [...region.formable ?? region.pages] };
 }
 
-/** A nested relink must leave the outer job's instructions intact.
- * @type {{workspace: DecodeWorkspace, chunks: Int16Array[]}[]} */
+/** A nested relink must leave the outer job's instructions and signature intact.
+ * @type {{workspace: DecodeWorkspace, chunks: Int16Array[], signature?: Uint8Array}[]} */
 const idleDecoders = [];
 
 /**
@@ -665,9 +670,6 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
     // The pages a region may be formed over: its own, else the batch's, else the given.
     const batchFormable = formable === undefined ? given : new Set(formable);
     let allowed = formable;
-    // The module context omits forming limits and helpers. Only the lists vary by job.
-    // The cache consumes them synchronously, including on a miss that keeps a function.
-    const signature = cache && valueBytes(form);
     /** @type {Inputs | undefined} */
     let inputs;
     const flags = ram && pageFlagsAt(ram);
@@ -719,6 +721,9 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
     };
     const decoder = idleDecoders.pop() ?? { workspace: new DecodeWorkspace(), chunks: [] };
     const { workspace, chunks } = decoder;
+    // The module context omits forming limits and helpers. Only the lists vary by job.
+    // The cache consumes them synchronously, including on a miss that keeps a function.
+    const signature = cache && (decoder.signature = valueBytes(form, decoder.signature));
     // A writer could change a byte between its decoding and its inclusion in
     // sources. On shared memory misses give both the first value observed.
     /** @type {Map<number, Int16Array> | null} */

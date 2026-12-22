@@ -139,6 +139,11 @@ export function createLibraryLoader(deps){
         const target = dot <= 0 ? null : findModule(library);
         if (target)
         {
+            const coming = load ? modules.bring(target) : null;
+            if (coming)
+            {
+                return coming.then(()=>exportOf(module, name, ordinal, load, hops));
+            }
             markLoaded(target);
             return next(target);
         }
@@ -331,14 +336,37 @@ export function createLibraryLoader(deps){
      */
     const absentLibraries = new Set();
     /**
-     * Libraries whose last load failed for a reason of its own, and LoadLibrary's
-     * error for it in place of ERROR_MOD_NOT_FOUND: a file that is no image for
-     * this process (not a PE, or the other machine's) is ERROR_BAD_EXE_FORMAT, an
-     * image no span or no memory can be found for ERROR_NOT_ENOUGH_MEMORY.
+     * Why a thread's load found nothing, by module key: the thread's own, since
+     * another's load of the same name may fail between its load and its reading it.
      *
-     * @type {Map<string, number>}
+     * @type {WeakMap<object, Map<string, number>>}
      */
-    const loadErrors = new Map();
+    const errorsByThread = new WeakMap();
+    const noThread = {};
+    /** @param {any} thread @returns {Map<string, number>} */
+    const loadErrors = thread=>{
+        const errors = errorsByThread.get(thread ?? noThread) ?? new Map();
+        errorsByThread.set(thread ?? noThread, errors);
+        return errors;
+    };
+
+    /** What a step of `inOrder` answers when it has to wait, and so to hold the lock. */
+    const NEEDS_LOCK = Symbol('needs the loader lock');
+    /**
+     * A load or a free, as the loader lock orders them. One that waits for nothing is
+     * answered at once while no other thread is inside the lock; any other runs whole
+     * under it, looking the libraries up again: before the wait they were others.
+     *
+     * @param {any} thread
+     * @param {(locked: boolean) => number | Promise<number> | typeof NEEDS_LOCK} step
+     * @returns {number | Promise<number>}
+     */
+    const inOrder = (thread, step)=>{
+        const answer = win32.loaderLockTaken(thread) ? NEEDS_LOCK : step(false);
+        return answer !== NEEDS_LOCK ? /** @type {number | Promise<number>} */ (answer)
+            : win32.underLoaderLock(thread, ()=>/** @type {number | Promise<number>} */ (
+                step(true)));
+    };
     /** Where the next runtime library goes. Set once the shipped ones are placed. */
     let nextLibraryBase = 0;
 
@@ -430,13 +458,32 @@ export function createLibraryLoader(deps){
      * back after. A library the program itself imports is pinned and never
      * unloaded.
      *
-     * @param {any} held
+     * @param {any} held @param {any} [thread]  Whose call lets go of it.
      * @returns {number | Promise<number>}
      */
-    const releaseLibrary = held=>{
+    const releaseLibrary = (held, thread = kernel.currentThread())=>
+        inOrder(thread, locked=>release(held, thread, locked));
+
+    /**
+     * `releaseLibrary`'s step.
+     *
+     * @param {any} held @param {any} thread @param {boolean} locked
+     */
+    const release = (held, thread, locked)=>{
         if (held.pinned || !(held.references > 0))
         {
             return 1;
+        }
+        const routines = held.attached === false ? [] : [
+            ...threadLocalImages.get(held.base)?.callbacks ?? [],
+            ...held.entryPoint && held.entryPoint !== held.base ? [held.entryPoint] : [],
+        ];
+        // The last reference is let go of with the lock held where anyone is told of
+        // it: a load meanwhile would count on a library on its way out.
+        if (!locked && held.references === 1
+            && (routines.length > 0 || dllNotifications.size > 0 || debuggerNow()))
+        {
+            return NEEDS_LOCK;
         }
         held.references--;
         if (held.references > 0)
@@ -444,7 +491,6 @@ export function createLibraryLoader(deps){
             return 1;
         }
         const unload = ()=>{
-            const thread = kernel.currentThread();
             const told = tellNotified(LDR_DLL_NOTIFICATION_REASON_UNLOADED, held, thread);
             // Its debugger hears of it before it is unmapped, the thread
             // waiting for the answer.
@@ -487,25 +533,15 @@ export function createLibraryLoader(deps){
             let after = /** @type {number | Promise<number>} */ (/** @type {unknown} */ (1));
             for (const other of holds)
             {
-                after = after instanceof Promise ? after.then(()=>releaseLibrary(other))
-                    : releaseLibrary(other);
+                after = after instanceof Promise ? after.then(()=>releaseLibrary(other, thread))
+                    : releaseLibrary(other, thread);
             }
             return after instanceof Promise ? after.then(()=>1) : 1;
         };
-        const routines = held.attached === false ? [] : [
-            ...threadLocalImages.get(held.base)?.callbacks ?? [],
-            ...held.entryPoint && held.entryPoint !== held.base ? [held.entryPoint] : [],
-        ];
-        if (routines.length > 0)
-        {
-            // Detached and unmapped under the loader lock: a thread starting or ending
-            // meanwhile is never told of a library on its way out (`thread-calls.js`).
-            const thread = kernel.currentThread();
-            return win32.underLoaderLock(thread, ()=>win32.callEntryPoint({
-                routines, base: held.base, reason: DLL_PROCESS_DETACH, reserved: 0, thread,
-            }).then(unload));
-        }
-        return unload();
+        // Detached and unmapped under the loader lock: a thread starting or ending
+        // meanwhile is never told of a library on its way out (`thread-calls.js`).
+        return routines.length === 0 ? unload() : win32.callEntryPoint({ routines,
+            base: held.base, reason: DLL_PROCESS_DETACH, reserved: 0, thread }).then(unload);
     };
 
     /** The libraries this build synthesises, as opposed to ones a program brings. */
@@ -575,6 +611,10 @@ export function createLibraryLoader(deps){
         },
     });
 
+    /** A library's code asked for did not come. @param {string} what @param {any} error */
+    const notBrought = (what, error)=>void events.emit('loss',
+        { api: 'LoadLibrary', detail: `the code of ${what} did not come: ${error.message}` });
+
     // Binds the sidecar's entries for one image, once the sidecar is set up
     // (below); until then a library loaded at run time has nothing to bind.
     /** @type {((image: { name: string, base: number, sizeOfImage: number,
@@ -607,18 +647,31 @@ export function createLibraryLoader(deps){
      * @returns {number | Promise<number>}
      */
     const loadLibraryAtRuntime = (requested, flags = 0, thread, importer = 0, search = null)=>{
-        const name = withLibraryExtension(requested);
-        const only = searchedDirectories(search, options.imagePath ?? 'C:\\app.exe');
-        if ((flags & LOAD_AS_DATA) !== 0)
-        {
-            return loadAsData(name, flags, only);
-        }
         // Read now, before anything is awaited: this is the thread whose
         // LoadLibrary call is being answered, and it is the one whose stack the
         // library's entry point has to run on -- the dependencies' entry points
         // too, which are loaded after awaits, when the thread on the processor
         // is any other.
         const asked = thread ?? kernel.currentThread();
+        return inOrder(asked, locked=>load(requested, flags, asked, importer, search, locked));
+    };
+
+    /**
+     * `loadLibraryAtRuntime`'s step.
+     *
+     * @param {string} requested @param {number} flags @param {any} asked  Whose load it is.
+     * @param {number} importer
+     * @param {import('../layers/win32/kernel32/modules.js').LibrarySearch | null} search
+     * @param {boolean} locked  Whether the loader lock is held for it.
+     */
+    const load = (requested, flags, asked, importer, search, locked)=>{
+        const name = withLibraryExtension(requested);
+        const only = searchedDirectories(search, options.imagePath ?? 'C:\\app.exe');
+        const errors = loadErrors(asked);
+        if ((flags & LOAD_AS_DATA) !== 0)
+        {
+            return loadAsData(name, flags, only, errors);
+        }
         const unresolved = (flags & DONT_RESOLVE_DLL_REFERENCES) !== 0;
         const key = name.toLowerCase().replace(/\.dll$/, '');
         if (isKnownDll(name) && /[\\/]/.test(name))
@@ -630,7 +683,7 @@ export function createLibraryLoader(deps){
         {
             return 0;
         }
-        loadErrors.delete(key);
+        errors.delete(key);
         // A KnownDLL is always ours, and a file of that name beside the
         // program is ignored; for every other name the program's own file wins
         // and our table is only the fallback. So the file is looked for before
@@ -693,12 +746,16 @@ export function createLibraryLoader(deps){
             {
                 // Mapped, bound and attached under the loader lock: a thread starting
                 // meanwhile is told of the library only once its DllMain has run.
-                return win32.underLoaderLock(asked, async()=>{
+                if (!locked)
+                {
+                    return NEEDS_LOCK;
+                }
+                return (async()=>{
                     // Read by offset where it lies, never whole into a host array.
                     const opened = await openImageFile(filesystem, deps.blocks(), wanted, code=>{
                         if (code === 'SHARING_VIOLATION')
                         {
-                            loadErrors.set(key, ERROR_SHARING_VIOLATION);
+                            errors.set(key, ERROR_SHARING_VIOLATION);
                         }
                     });
                     if (!opened)
@@ -722,14 +779,14 @@ export function createLibraryLoader(deps){
                         events.emit('library-missing', {
                             name, path: wanted, reason: /** @type {Error} */ (e).message,
                         });
-                        loadErrors.set(key, ERROR_BAD_EXE_FORMAT);
+                        errors.set(key, ERROR_BAD_EXE_FORMAT);
                         return 0;
                     }
                     const place = placeLibrary(image, { next: nextLibraryBase, ...librarySpace });
                     if ('refused' in place)
                     {
                         absentLibraries.add(key);
-                        loadErrors.set(key, place.error);
+                        errors.set(key, place.error);
                         events.emit('libraries-missing', { names: [name], reason: place.refused });
                         return 0;
                     }
@@ -757,7 +814,7 @@ export function createLibraryLoader(deps){
                         // goes on with the error to read. Thrown, it ended the
                         // process.
                         librarySpace.giveBack(base);
-                        loadErrors.set(key, code === 'MACHINE_MEMORY' ? ERROR_NOT_ENOUGH_MEMORY
+                        errors.set(key, code === 'MACHINE_MEMORY' ? ERROR_NOT_ENOUGH_MEMORY
                             : ERROR_BAD_EXE_FORMAT);
                         events.emit('library-missing', {
                             name, path: wanted, reason: /** @type {Error} */ (e).message,
@@ -886,7 +943,7 @@ export function createLibraryLoader(deps){
                             {
                                 if (other)
                                 {
-                                    await releaseLibrary(other);
+                                    await releaseLibrary(other, asked);
                                 }
                             }
                             events.emit('libraries-missing', { names: [name], reason });
@@ -897,6 +954,16 @@ export function createLibraryLoader(deps){
                             return refuse(`it imports ${absent.join(', ')}`);
                         }
 
+                        // Binding cannot wait: their code first.
+                        try
+                        {
+                            await deps.bringImports(mapped);
+                        }
+                        catch (e){
+                            notBrought(`a library ${name} imports`, e);
+                            errors.set(key, ERROR_MOD_NOT_FOUND);
+                            return refuse('the code of a library it imports did not come');
+                        }
                         // What its imports reach through a forwarder, loaded
                         // before it is bound, as Windows' loader snaps a
                         // forwarded import by loading the forwarder's target.
@@ -936,7 +1003,7 @@ export function createLibraryLoader(deps){
                             if (directory && !giveThreadLocals(base, directory))
                             {
                                 directory.owner?.dispose();
-                                loadErrors.set(key, ERROR_NOT_ENOUGH_MEMORY);
+                                errors.set(key, ERROR_NOT_ENOUGH_MEMORY);
                                 return refuse('no room for thread-local storage');
                             }
                         }
@@ -946,7 +1013,7 @@ export function createLibraryLoader(deps){
                             {
                                 throw e;
                             }
-                            loadErrors.set(key, ERROR_NOT_ENOUGH_MEMORY);
+                            errors.set(key, ERROR_NOT_ENOUGH_MEMORY);
                             return refuse('no room for the thread-local template');
                         }
                         if (directory)
@@ -1032,15 +1099,15 @@ export function createLibraryLoader(deps){
                             Object.assign(held, { attached: false });
                         }
                         Object.assign(held, { references: 1 });
-                        await releaseLibrary(held);
+                        await releaseLibrary(held, asked);
                         for (const other of brought)
                         {
                             if (other)
                             {
-                                await releaseLibrary(other);
+                                await releaseLibrary(other, asked);
                             }
                         }
-                        loadErrors.set(key, ERROR_DLL_INIT_FAILED);
+                        errors.set(key, ERROR_DLL_INIT_FAILED);
                         events.emit('libraries-missing', { names: [name],
                             reason: raised !== null ? `its initialisation raised 0x${
                                 (raised >>> 0).toString(16)}` : 'its DllMain answered FALSE' });
@@ -1048,7 +1115,7 @@ export function createLibraryLoader(deps){
                     }
                     events.emit('library-loaded', { name, base });
                     return base;
-                });
+                })();
             }
         }
         // Under a LoadLibraryEx search, the engine's own library is the system
@@ -1058,28 +1125,54 @@ export function createLibraryLoader(deps){
             || isKnownDll(name) || loaded?.loaded !== false ? loaded : null);
         if (table)
         {
-            markLoaded(table);
-            table.references = (table.references ?? 0) + 1;
-            // One of ours asked for unresolved is left unattached, and a later
-            // load attaches it: its entry point is our own setup, which the
-            // rest of it relies on.
-            if (table.attached !== false || !table.entryPoint || table.inert || unresolved)
+            if (!locked)
             {
-                return table.base;
+                // Asked for already while the lock is waited for; its failure is the step's
+                // that asks again.
+                const coming = modules.bring(table);
+                coming?.catch(()=>{});
+                if (coming)
+                {
+                    return NEEDS_LOCK;
+                }
+                // Made here, as the load makes it: its entry point is known only then.
+                table.place?.();
+                if (table.attached === false && table.entryPoint && !table.inert && !unresolved)
+                {
+                    return NEEDS_LOCK;
+                }
             }
-            // Its first LoadLibrary: the entry point runs now, on the thread
-            // that asked, exactly as a library read off the volume gets its
-            // DllMain above. Marked first, so a load the entry point itself
-            // provokes does not run it twice.
-            table.attached = true;
-            return win32.underLoaderLock(asked, ()=>bridge.callGuest({
-                entry: table.entryPoint,
-                args: [table.base, DLL_PROCESS_ATTACH, 0],
-                thread: asked,
-            })).then(()=>{
-                attachOrder.push(table);
-                return table.base;
-            });
+            const attach = ()=>{
+                markLoaded(table);
+                table.references = (table.references ?? 0) + 1;
+                // One of ours asked for unresolved is left unattached, and a later
+                // load attaches it: its entry point is our own setup, which the
+                // rest of it relies on.
+                if (table.attached !== false || !table.entryPoint || table.inert || unresolved)
+                {
+                    return table.base;
+                }
+                // Its first LoadLibrary: the entry point runs now, on the thread
+                // that asked, exactly as a library read off the volume gets its
+                // DllMain above. Marked first, so a load the entry point itself
+                // provokes does not run it twice.
+                table.attached = true;
+                return bridge.callGuest({
+                    entry: table.entryPoint,
+                    args: [table.base, DLL_PROCESS_ATTACH, 0],
+                    thread: asked,
+                }).then(()=>{
+                    attachOrder.push(table);
+                    return table.base;
+                });
+            };
+            // Its code first, where nothing loaded it yet. One that does not come
+            // is a load that fails, as Windows fails a file it cannot read.
+            return modules.bring(table)?.then(attach, (/** @type {Error} */ error)=>{
+                notBrought(name, error);
+                errors.set(key, ERROR_MOD_NOT_FOUND);
+                return 0;
+            }) ?? attach();
         }
         // Said out loud, because this is the failure a program reports as
         // "could not open" and then exits on. Without it the only trace is a
@@ -1134,12 +1227,14 @@ export function createLibraryLoader(deps){
      *
      * @param {string} name
      * @param {number} flags
-     * @param {string[]} [only]  A LoadLibraryEx search's places (`searchedDirectories`).
+     * @param {string[] | undefined} only  A LoadLibraryEx search's places
+     *     (`searchedDirectories`).
+     * @param {Map<string, number>} errors  The thread's (`loadErrors`).
      * @returns {number | Promise<number>}
      */
-    const loadAsData = (name, flags, only = undefined)=>{
+    const loadAsData = (name, flags, only, errors)=>{
         const key = name.toLowerCase().replace(/\.dll$/, '');
-        loadErrors.delete(key);
+        errors.delete(key);
         const named = findModule(name);
         // A path is a file: one of ours answers it in the system directory,
         // where Windows has it, or where a file of it stands.
@@ -1179,7 +1274,7 @@ export function createLibraryLoader(deps){
             // A path names its file, which CreateFile does not find.
             if (/[\\/]/.test(name))
             {
-                loadErrors.set(key, ERROR_FILE_NOT_FOUND);
+                errors.set(key, ERROR_FILE_NOT_FOUND);
             }
             events.emit('library-missing', { name, path: 'as data' });
             return 0;
@@ -1188,7 +1283,7 @@ export function createLibraryLoader(deps){
             const file = (await openImageFile(filesystem, deps.blocks(), wanted, code=>{
                 if (code === 'SHARING_VIOLATION')
                 {
-                    loadErrors.set(key, ERROR_SHARING_VIOLATION);
+                    errors.set(key, ERROR_SHARING_VIOLATION);
                 }
             }))?.bytes ?? null;
             let image;
@@ -1206,7 +1301,7 @@ export function createLibraryLoader(deps){
                 // refused as Windows refuses its format.
                 if (file)
                 {
-                    loadErrors.set(key, file.length === 0 ? ERROR_FILE_INVALID
+                    errors.set(key, file.length === 0 ? ERROR_FILE_INVALID
                         : ERROR_BAD_EXE_FORMAT);
                 }
                 events.emit('library-missing', { name, path: wanted, reason: 'not an image' });
@@ -1224,7 +1319,7 @@ export function createLibraryLoader(deps){
                         shareWrite: false, shareDelete: true });
                 }
                 catch (e){
-                    loadErrors.set(key, /** @type {any} */ (e)?.code === 'SHARING_VIOLATION'
+                    errors.set(key, /** @type {any} */ (e)?.code === 'SHARING_VIOLATION'
                         ? ERROR_SHARING_VIOLATION : ERROR_FILE_NOT_FOUND);
                     return 0;
                 }
@@ -1239,7 +1334,7 @@ export function createLibraryLoader(deps){
                 {
                     filesystem.close(hold);
                 }
-                loadErrors.set(key, place.error);
+                errors.set(key, place.error);
                 events.emit('libraries-missing', { names: [name], reason: place.refused });
                 return 0;
             }

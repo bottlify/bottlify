@@ -16,6 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
+import { fixedPastFourGiB } from './fixed-base.fixture.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
 
 const FIXTURE = new URL('../test/fixtures/gl64.exe', import.meta.url);
@@ -35,14 +36,23 @@ const holds = (bytes, part)=>{
     return false;
 };
 
-test('a 64-bit program draws with OpenGL: a clear and a triangle, swapped',
-    { timeout: 120000 }, async t=>{
+/**
+ * What fails with the image past 4 GiB, which fails this test once it passes: the command
+ * ring carries an array's pointer as one dword (`glVertexPointer`, commands.js).
+ */
+const FAILING_PAST_4_GIB = ['FAIL glGetPointerv writes the pointer whole'];
+
+for (const fixed of [false, true])
+{
+    test(`a 64-bit program draws with OpenGL: a clear and a triangle, swapped${
+        fixed ? ', its image past 4 GiB' : ''}`, { timeout: 120000 }, async t=>{
         const gpu = createFakeDevice();
         const gpuDevice = /** @type {any} */ (gpu.device);
         gpuDevice.features = new Set();
         gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             descriptor });
-        const app = await createApp({ executable: new Uint8Array(await readFile(FIXTURE)),
+        const bytes = new Uint8Array(await readFile(FIXTURE));
+        const app = await createApp({ executable: fixed ? fixedPastFourGiB(bytes) : bytes,
             commandLine: '"C:\\gl64.exe"',
             device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
                 canvas: gpu.canvas,
@@ -55,9 +65,10 @@ test('a 64-bit program draws with OpenGL: a clear and a triangle, swapped',
         const code = await app.run({ timeoutMs: 100000 });
         const text = output.join('');
         const lines = text.split('\r\n').filter(Boolean);
-        assert.deepEqual(lines.filter(line=>!line.startsWith('ok   ')), [], text);
+        assert.deepEqual(lines.filter(line=>!line.startsWith('ok   ')),
+            fixed ? FAILING_PAST_4_GIB : [], text);
         assert.equal(lines.length, 13, `every check was reached:\n${text}`);
-        assert.equal(code, 0, text);
+        assert.equal(code, fixed ? FAILING_PAST_4_GIB.length : 0, text);
 
         /** @param {number[]} values */
         const reached = values=>gpu.of('writeBuffer').some((/** @type {any} */ call)=>
@@ -67,3 +78,4 @@ test('a 64-bit program draws with OpenGL: a clear and a triangle, swapped',
         assert.ok(reached([0.5, -0.5]), 'and its corners');
         assert.ok(gpu.of('draw').length >= 2, 'the clear and the triangle are drawn');
     });
+}

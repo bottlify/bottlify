@@ -228,9 +228,7 @@ test('a draw assembled vertex by vertex is counted, with why it was', ()=>{
 });
 
 test('an immediate vertex keeps the attributes current at its glVertex, whatever comes after', ()=>{
-    // It holds the current values by reference, which is right only while a
-    // change replaces them whole: a write in place would repaint the vertices
-    // before it.
+    // The current values are written in place, which must not repaint the vertices before.
     /** @type {any[][]} */
     const drawn = [];
     /** @type {any} */
@@ -262,7 +260,7 @@ test('an immediate vertex keeps the attributes current at its glVertex, whatever
     assert.deepEqual([...first.texCoords[0]].slice(0, 2), [0.25, 0.5]);
     assert.deepEqual([...second.color], [0, 1, 0, 1]);
     assert.deepEqual([...second.texCoords[0]].slice(0, 2), [0.75, 1]);
-    assert.equal(third.color, second.color, 'unchanged between them: the same values, shared');
+    assert.deepEqual(third.color, second.color, 'unchanged between them');
 });
 
 test('a texture copied from the framebuffer reads as one blank image, not one a draw', ()=>{

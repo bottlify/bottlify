@@ -16,7 +16,11 @@ import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { createApp } from './app.js';
+import { LISTED_BYTES } from './system/buffers.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+
+/** Small enough that the worker lists tables of its own, so its answer is seen to come. */
+const WATCHED_BYTES = LISTED_BYTES / 4;
 
 /** @param {number} value */
 const u32 = value=>[0, 8, 16, 24].map(at=>(value >>> at) & 0xff);
@@ -41,7 +45,7 @@ test('the buffers of a run whose program stands in a worker of its own list that
             executable: made(),
             imagePath: 'C:\\alone.exe',
             concurrency: 2,
-            watchBuffers: true,
+            watchBuffers: WATCHED_BYTES,
         });
         t.after(()=>app.dispose());
         const running = app.run({ timeoutMs: 90_000 });
@@ -53,6 +57,10 @@ test('the buffers of a run whose program stands in a worker of its own list that
         gc();
         await new Promise(resolve=>setTimeout(resolve, 50));
         gc();
+        // The worker's first turn, which the program's file came in, holds it to its
+        // end: the first report is let go by, and the second collects in a later one.
+        await app.report();
+        await new Promise(resolve=>setTimeout(resolve, 50));
         const report = await app.report();
         /** @type {any[]} */
         const listed = report.buffers?.metrics?.listed ?? [];
@@ -61,8 +69,9 @@ test('the buffers of a run whose program stands in a worker of its own list that
             listed.map(one=>[one.realm, one.purpose]))}`);
         assert.equal(new Set(listed.map(one=>one.realm)).size >= 2, true,
             'the engine\'s thread and the program\'s worker each under a name of its own');
-        assert.deepEqual(listed.filter(one=>!one.named).map(one=>one.site), [],
-            'every one named by its creation site');
+        assert.deepEqual(listed.filter(one=>!one.named && one.bytes >= LISTED_BYTES)
+            .map(one=>one.site), [],
+        'every one named by its creation site');
         // The program's image lies in its worker's memory, read there: neither
         // the engine's thread nor the worker keeps the file it was started from.
         assert.deepEqual(listed.filter(one=>one.purpose === 'program file').map(one=>

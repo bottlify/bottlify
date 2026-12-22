@@ -253,8 +253,7 @@ export function createRegistryHelpers(host){
                 }
                 return 0;
             }
-            const create = (host.library?.('ole32.dll') ?? host.library?.('OLE32.dll'))
-                ?.CreateStreamOnHGlobal;
+            const create = host.library?.('ole32.dll')?.CreateStreamOnHGlobal;
             const read = create ? readValue(width, key, subKey, value) : null;
             if (!create || !read || !host.allocate)
             {
@@ -629,8 +628,7 @@ export function createRegistryHelpers(host){
             {
                 return stream;
             }
-            const create = (host.library?.('ole32.dll') ?? host.library?.('OLE32.dll'))
-                ?.CreateStreamOnHGlobal;
+            const create = host.library?.('ole32.dll')?.CreateStreamOnHGlobal;
             const out = host.allocate?.(4) ?? 0;
             if (!create || !out)
             {
