@@ -54,7 +54,9 @@ const WRITES = [
     ['ntdll.dll', 'TpAllocCleanupGroup', out=>[out]],
     ['ADVAPI32.dll', 'RegOpenKeyExA', out=>[HKEY_LOCAL_MACHINE, { text: 'SOFTWARE' }, 0, 0x20019,
         out]],
-    // HKEY_CURRENT_USER itself, a LONG widened with its sign.
+    // A predefined key itself, a LONG widened with its sign.
+    ['ADVAPI32.dll', 'RegOpenKeyExW', out=>[HKEY_LOCAL_MACHINE, 0, 0, 0x20019, out], 0xffffffff],
+    ['ADVAPI32.dll', 'RegOpenKeyA', out=>[HKEY_LOCAL_MACHINE, 0, out], 0xffffffff],
     ['ADVAPI32.dll', 'RegOpenCurrentUser', out=>[0x20019, out], 0xffffffff],
     ['KERNEL32.dll', 'GetProcessWorkingSetSize', (out, other)=>[SELF, out, other]],
 ];
