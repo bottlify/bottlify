@@ -12,6 +12,7 @@
  *         [--truth symbols.txt] [--json out.json] [--warm N]
  */
 import { readFileSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 const args = process.argv.slice(2); const opt = n => { const i = args.indexOf(n); return i < 0 ? null : args[i + 1]; };
 const { decodeScratch, MODE_64 } = await import('../../../modules/cork/src/decode/decoder.js');
 export function scan(file) {
@@ -61,8 +62,9 @@ export function scan(file) {
     const ms = performance.now() - t0; const blocks = [...blockOf.keys()].sort((a, b) => a - b); const fs = [...starts.keys()].sort((a, b) => a - b);
     const varint = d => d < 128 ? 1 : d < 16384 ? 2 : 3; let bytes = 0; let p = 0; for (const b of blocks) { bytes += varint(b - p); p = b; } p = 0; for (const f of fs) { bytes += varint(f - p); p = f; } for (const l of tables.values()) bytes += 4 + 2;
     for (const k of starts.values()) kinds[k] = (kinds[k] ?? 0) + 1;
-    return { base, wide, text: text.reduce((s, x) => s + x.end - x.va, 0), ms, insns, relocs: relocs.size, starts: fs.map(f => f + base), kinds, blocks: blocks.map(b => b + base), tables: [...tables].filter(t => t[1].length > 1).length, bytes };
+    return { base, size, mem, wide, text: text.reduce((s, x) => s + x.end - x.va, 0), ms, insns, relocs: relocs.size, starts: fs.map(f => f + base), kinds, blocks: blocks.map(b => b + base), tables: [...tables].filter(t => t[1].length > 1).length, bytes };
 }
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
 const f = args[0]; const file = new Uint8Array(readFileSync(f)); const warm = Number(opt('--warm') ?? 3); let first; let r; for (let i = 0; i < warm; i++) { r = scan(file); first ??= r.ms; }
 console.log(`${f.split('/').pop()}: ${r.wide ? 64 : 32} bits, code ${r.text} B, ${r.insns} instructions, relocations ${r.relocs}; ${r.starts.length} functions ${JSON.stringify(r.kinds)}, ${r.blocks.length} blocks, ${r.tables} tables; first ${first.toFixed(0)} ms, warm ${r.ms.toFixed(0)} ms; skeleton ${r.bytes} B`);
 if (opt('--ran')) { const ran = JSON.parse(readFileSync(opt('--ran'))).map(x => x[0]).filter(a => a >= r.base && a < r.base + 0x2000000); const bl = new Set(r.blocks); const miss = ran.filter(a => !bl.has(a));
@@ -71,3 +73,4 @@ if (opt('--ran')) { const ran = JSON.parse(readFileSync(opt('--ran'))).map(x => 
         const entered = new Set(ran.filter(a => a <= syms[syms.length - 1]).map(own)); const found = new Set(r.starts); const s = new Set(syms); const lost = [...entered].filter(a => !found.has(a));
         console.log(`  functions a run entered ${entered.size}, found ${entered.size - lost.length} (${(100 * (1 - lost.length / entered.size)).toFixed(1)} %); starts that are no symbol ${r.starts.filter(a => !s.has(a)).length} of ${r.starts.length}`, lost.slice(0, 6).map(x => x.toString(16))); } }
 if (opt('--json')) writeFileSync(opt('--json'), JSON.stringify({ starts: r.starts, blocks: r.blocks }));
+}

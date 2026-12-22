@@ -49,3 +49,28 @@ finding it costs:
 - `region.js`, `emit/integer.js`: `mov r, [table + i*4]; jmp r` taken as a switch at 32 bits.
 
 Not in it: hot counts filling a region as the program runs, code written over, any gate.
+
+## doubled.mjs
+
+Which guest code a run's regions hold more than once, and why:
+
+    node tools/prototype/skeleton-scan/doubled.mjs game-<stamp>-blocks.json \
+        --image Crysis.exe@400000 --image CryGame.dll@<base> ... [--top N]
+
+The blocks file is one written with `regions` (a run with `blockProfile`); a base is where the
+run loaded the image, in hex, its preferred one unless given. For each block held by several
+regions one holder is taken as its own - a region of its function where there is one - and each
+other copy is put to why it is there:
+
+- `the same function`: regions that overlap inside one function, what one region a function
+  removes;
+- `callee formed in, on a loop`: a copy a call in a loop may be worth;
+- `callee formed in, on no loop`: a copy nothing in the region repeats;
+- `outside the images`: code no `--image` covers (system code, memory made at run time).
+
+`never ran` is the share of those bytes in blocks with no count. `functions with more than one`
+counts the regions that start inside one function.
+
+What it cannot see: other executors' regions; a callee copied twice inside one region, if its
+spans hold it once; a loop closed through an indirect jump. Functions are the scan's, so a
+start it missed gives its blocks to the function before it.
