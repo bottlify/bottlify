@@ -309,11 +309,16 @@ export function cutHandlers(libraries, only = null){
 
 /** A pointer-sized integer only a bigint holds: `>>> 0`, `| 0` and `+ 1` throw on it. */
 const PAST_NUMBER = 0x7ff8_1234_5678_9abdn;
+/**
+ * What a program passes as one, each in the form the bridge hands it: a handler that makes a
+ * bigint of every one throws on the small number as one that takes numbers alone does on the last.
+ */
+const WHOLE_NUMBERS = [5, -5, 0xffff_fff5, 0x100_0000_0005, PAST_NUMBER];
 
 /**
  * The handlers that throw on a pointer-sized integer handed whole, with where: a cut or a sum
- * made of it in a helper, which the handler's own source does not show. Each is called with a
- * value only a bigint holds, every other argument once a small count and once a pointer.
+ * made of it in a helper, which the handler's own source does not show. Each is called with
+ * every form of one (`WHOLE_NUMBERS`), every other argument once a small count and once a pointer.
  *
  * @param {Layer} layer @param {RegExp | null} [only]
  * @returns {Promise<{ called: number, found: Map<string, string[]> }>}
@@ -339,15 +344,19 @@ export async function mixedNumbers(layer, only = null){
             const words = ((declared.argBytes ?? 0) >>> 2) + (thiscall ? 1 : 0);
             /** @type {Set<string>} */
             const where = new Set();
-            for (const [small, pointers] of [[0, false], [1, false], [0, true], [1, true],
-                [2, true]])
+            const forms = [[0, false], [1, false], [0, true], [1, true], [2, true]].flatMap(
+                ([small, pointers])=>WHOLE_NUMBERS.map(given=>({ small: Number(small),
+                    pointers: Boolean(pointers), given })));
+            for (const { small, pointers, given } of forms)
             {
+                /** A negative one is no UINT_PTR. @param {number} at */
+                const passed = at=>(given < 0 && declared.numbers?.[at] === 'uptr' ? 5 : given);
                 /** @type {any} */
                 const args = Array.from({ length: words }, (_, at)=>(places.includes(at)
-                    ? PAST_NUMBER : pointers && declared.addresses?.includes(at)
+                    ? passed(at) : pointers && declared.addresses?.includes(at)
                         ? layer.base + DATA + at * 0x100 : small));
                 args.high = args.map((/** @type {number | bigint} */ value)=>
-                    Number(BigInt(value) >> 32n));
+                    Number(BigInt.asUintN(32, BigInt(value) >> 32n)));
                 const said = await thrownBy(spec.handler, args);
                 if (said instanceof TypeError && /BigInt/.test(said.message))
                 {
