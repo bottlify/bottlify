@@ -379,8 +379,6 @@
   "d3dx9_24.dll!D3DXCreateCubeTextureFromFileW": "argument 3 a pointer: memory differs at window offset 0x10000, 0x10004",
   "d3dx9_24.dll!D3DXCreateCubeTextureFromResourceA": "argument 4 a pointer: threw nothing low, GUEST_ACCESS high",
   "d3dx9_24.dll!D3DXCreateCubeTextureFromResourceW": "argument 4 a pointer: threw nothing low, GUEST_ACCESS high",
-  "d3dx9_24.dll!D3DXCreateEffectCompilerFromFileA": "argument 5 a pointer: memory differs at window offset 0x10000",
-  "d3dx9_24.dll!D3DXCreateEffectCompilerFromFileW": "argument 5 a pointer: memory differs at window offset 0x10000",
   "d3dx9_24.dll!D3DXCreateTeapot": "argument 2 a pointer: memory differs at window offset 0x10000",
   "d3dx9_24.dll!D3DXCreateTextA": "argument 6 a pointer: memory differs at window offset 0x10000",
   "d3dx9_24.dll!D3DXCreateTextureFromFileA": "argument 3 a pointer: memory differs at window offset 0x10000, 0x10004",
