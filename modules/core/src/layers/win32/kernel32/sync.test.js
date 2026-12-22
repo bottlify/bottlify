@@ -118,7 +118,9 @@ function fakeKernel(){
             state.blocked.push(thread);
             return null;
         },
-        clock: { virtualTime: ()=>state.now, wallClock: ()=>state.now },
+        timeNow: ()=>state.now,
+        // As last credited: behind, and no deadline is counted from it.
+        clock: { virtualTime: ()=>state.now - 3, wallClock: ()=>state.now },
         /** @param {any[]} objects @param {any} thread @param {any} [timed] */
         waitAll(objects, thread, timed){
             state.timed.push(timed);
@@ -906,7 +908,7 @@ test('a thread that moves itself off its processor gives up its turn and answers
         assert.deepEqual(blocked, []);
         assert.equal(fns.SetThreadAffinityMask.handler([0xfffffffe, 1]), PARKED, 'off 2');
         assert.deepEqual(blocked, [{ thread: host.threads.first, reason: 'SetThreadAffinityMask',
-            timed: { deadline: 50, result: 0xc } }], 'woken at once, with the mask before');
+            timed: { deadline: 47, result: 0xc } }], 'woken at once, with the mask before');
         assert.equal(host.threads.first.affinityMask, 1);
 
         host.register(0x20, 'thread', host.threads.second);

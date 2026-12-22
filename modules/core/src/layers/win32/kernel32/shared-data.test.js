@@ -37,6 +37,14 @@ test('clock words are pinned on a backed page and survive its protection change'
     clock.refresh(123, 456);
     assert.equal(words[KUSER.TICK_COUNT_LOW / 4], 123);
     assert.equal(words[KUSER.NT_MAJOR_VERSION / 4], 6);
+    // A thread told a later time moved the count on: a refresh behind it takes nothing back.
+    const { tickWords } = clock;
+    assert.deepEqual(tickWords?.at.map(at=>words[at]), [123, 123]);
+    words[KUSER.TICK_COUNT_LOW / 4] = 130;
+    clock.refresh(129, 456);
+    assert.equal(words[KUSER.TICK_COUNT_LOW / 4], 130);
+    clock.refresh(131, 456);
+    assert.equal(words[KUSER.TICK_COUNT_LOW / 4], 131);
 });
 
 test('the page is written once a millisecond, however often it is brought up to date', ()=>{

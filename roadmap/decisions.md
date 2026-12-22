@@ -3026,6 +3026,16 @@ section, read another's record in 4 200 of 6 000 on one processor and in 16 on t
 the same, woken as a writer or as the readers before the next. A waiter passed over for 100 ms of the
 guest's clock is handed the lock (the bound is chosen, not Windows'). *2026-12-22.*
 
+**A305. The millisecond clocks step by one millisecond, whatever timer period a program asks for.**
+On Windows GetTickCount goes by the system's tick, "typically" 10 to 16 ms, and timeBeginPeriod
+does not make it finer; timeGetTime's precision is "five milliseconds or more" until a program asks
+for a period ([the page](https://learn.microsoft.com/en-us/windows/win32/api/timeapi/nf-timeapi-timegettime),
+[both measured](https://randomascii.wordpress.com/2013/05/09/timegettime-versus-gettickcount/)).
+Here both, GetTickCount64 and the shared page's count are whole milliseconds of the clock
+QueryPerformanceCounter reads: no program can count on a coarse one, and a game that times its
+frames by either runs smoother. Look again at a program that breaks on it, one that waits for equal
+answers in a row. *2026-12-22.*
+
 ## Graphics replies under pressure (2026-12-15)
 
 The graphics worker serves several roots. A full reply ring must leave it

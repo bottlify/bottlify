@@ -1362,6 +1362,7 @@ export function createWin32Module(){
             const queue = createMessageQueue({
                 onThreadEnd: kernel.onThreadEnd,
                 now: ()=>kernel.clock.virtualTime(),
+                timeNow: ()=>kernel.timeNow(),
                 keyState: config?.keyState,
                 currentThread: ()=>kernel.currentThread(),
             });
@@ -2505,6 +2506,7 @@ export function createWin32Module(){
                 /** @param {any} thread */
                 park: thread=>bridge.park(thread),
                 now: ()=>kernel.clock.virtualTime(),
+                timeNow: ()=>kernel.timeNow(),
                 clockTimer: ()=>kernel.createTimer({ name: 'multimedia timer' }),
                 /** @param {any} timer @param {number} due @param {number} period
                  *  @param {(at: number) => void} fired */
@@ -2549,7 +2551,7 @@ export function createWin32Module(){
                 // The guest's clock, never the host's. A frame loop that timed an
                 // interval with one and read it with another would disagree with
                 // itself about how long its own frame took.
-                now: ()=>kernel.clock.virtualTime(),
+                now: ()=>kernel.timeNow(),
                 // Where the samples go, when anything is listening. The audio layer
                 // is above this one and cannot be imported from here, so the
                 // assembling caller hands it down -- as a thunk, because audio is
@@ -3990,6 +3992,8 @@ export function createWin32Module(){
                         currentThread: ()=>kernel.currentThread(),
                         now: ()=>kernel.clock.virtualTime(),
                         systemTimeMs: ()=>kernel.clock.wallClock(),
+                        timeNow: ()=>kernel.timeNow(),
+                        wallNow: ()=>kernel.wallNow(),
                         // The clock a program reads without calling us: the block
                         // is refreshed wherever guest time moves, so a routine that
                         // reads it answers what a call would have answered.
@@ -4048,7 +4052,7 @@ export function createWin32Module(){
                                     && !thread.awaitingHost && (thread.priority ?? 0) >= mine)
                                 {
                                     kernel.block(self, 'Sleep', {
-                                        deadline: kernel.clock.virtualTime() + SLEEP_ZERO_ASIDE_MS,
+                                        deadline: kernel.timeNow() + SLEEP_ZERO_ASIDE_MS,
                                         result: 0 });
                                     return true;
                                 }
@@ -4205,7 +4209,7 @@ export function createWin32Module(){
                         /** @param {number} ms @param {() => void} tick */
                         every: (ms, tick)=>{
                             const timer = kernel.createTimer({ name: 'section watch' });
-                            kernel.armTimer(timer, kernel.clock.virtualTime() + ms, ms, tick);
+                            kernel.armTimer(timer, kernel.timeNow() + ms, ms, tick);
                             return ()=>kernel.cancelTimer(timer);
                         },
                         /** @param {number} bytes @param {{ alignment?: number }} [options] */
@@ -4614,8 +4618,8 @@ export function createWin32Module(){
                         heapHandle: ()=>crtHeap(),
                         allocateCode: bytes=>heap.allocateCode(bytes),
                         sharedPart: config?.sharedPart,
-                        systemTimeMs: ()=>kernel.clock.wallClock(),
-                        now: ()=>kernel.clock.virtualTime(),
+                        systemTimeMs: ()=>kernel.wallNow(),
+                        now: ()=>kernel.timeNow(),
                         // The same command line GetCommandLineA reports, because a
                         // program is free to read either and compare them.
                         commandLine: ()=>config?.commandLine ?? `"${modules.imagePath()}"`,
@@ -5917,7 +5921,7 @@ export function createWin32Module(){
                     later: (/** @type {number} */ delay, /** @type {() => void} */ fire)=>{
                         desktopClock ??= kernel.createTimer({ name: 'desktop' });
                         return desktopClock !== null && kernel.armTimer(desktopClock,
-                            kernel.clock.virtualTime() + delay, 0, ()=>fire()) === true;
+                            kernel.timeNow() + delay, 0, ()=>fire()) === true;
                     },
                     dispatching,
                     // Every structure user32 reads or writes is laid out at
@@ -6014,6 +6018,7 @@ export function createWin32Module(){
                     /** @param {number} thread @param {any} event */
                     inputArrived: (thread, event)=>kernel.setEvent(event),
                     now: ()=>kernel.clock.virtualTime(),
+                    timeNow: ()=>kernel.timeNow(),
                     created: config?.created ?? (()=>{}),
                     /** @param {number} instance @param {number} id */
                     loadString: (instance, id)=>modules.loadString?.(instance, id) ?? null,

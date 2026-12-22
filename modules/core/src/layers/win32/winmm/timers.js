@@ -65,7 +65,9 @@ export const MAX_PERIOD = 1000000;
  *           the deadline, when the thread resumes with `result`.
  * @property {(thread: any, result: number) => boolean} wake
  * @property {(thread: any) => any} park
- * @property {() => number} now  Guest milliseconds.
+ * @property {() => number} now  Guest milliseconds, as last credited.
+ * @property {() => number} timeNow  `now` brought up to the host's clock: what a due time
+ *     is counted from.
  * @property {() => any} [clockTimer]  A timer the kernel's clock fires on the
  *           host (a waitable timer); with the two below, an event timer's.
  * @property {(timer: any, due: number, period: number,
@@ -285,7 +287,7 @@ export function createTimerService(deps){
             const id = nextId++;
             /** @type {Timer} */
             const timer = {
-                id, due: deps.now() + delay, period: (flags & TIME_PERIODIC) ? delay : 0,
+                id, due: deps.timeNow() + delay, period: (flags & TIME_PERIODIC) ? delay : 0,
                 target, user, flags, when, slot: -1,
             };
             timers.set(id, timer);

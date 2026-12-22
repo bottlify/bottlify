@@ -599,7 +599,7 @@ export function createThreadPool(host){
         kernel.cancelTimer(timer.clock);
         timer.period = period;
         timer.spent = false;
-        const now = kernel.clock.virtualTime();
+        const now = kernel.timeNow();
         if (due === 0)
         {
             fire(timer);
@@ -797,7 +797,7 @@ export function createThreadPool(host){
     const startTimeout = wait=>{
         if (wait.timeout !== INFINITE && wait.home)
         {
-            wait.home.deadlines.move(wait.id, kernel.clock.virtualTime() + wait.timeout);
+            wait.home.deadlines.move(wait.id, kernel.timeNow() + wait.timeout);
         }
     };
 

@@ -332,12 +332,15 @@ export function createKernelModule(){
 
             state.switcher = createSwitcher({ cpu, memory });
             const hostClock = createHostClock(()=>cpu.virtualNow());
-            state.clock = createClock({ now: hostClock.now, ...config?.clock });
+            // A clock a test moves has no date to be held to but its own.
+            state.clock = createClock({ now: hostClock.now,
+                date: config?.clock?.now ? null : hostClock.date, ...config?.clock });
             // The time-stamp counter counts the same time QueryPerformanceCounter
             // reads, so a program calibrating one against the other measures the
             // frequency CPUID states, on whichever executor it reads it.
             cpu.useGuestClock(()=>state.clock.virtualTime(),
-                (/** @type {() => void} */ listener)=>state.clock.whenMoved(listener));
+                (/** @type {() => void} */ listener)=>state.clock.whenMoved(listener),
+                ()=>state.refreshClock?.());
             state.scheduler = createScheduler({
                 run: config?.run,
                 cpu,
@@ -776,6 +779,20 @@ export function createKernelModule(){
                  */
                 refreshClockWith(refresh){
                     state.refreshClock = refresh;
+                },
+                /**
+                 * Milliseconds of guest time as a program asks for it by a call: the clock
+                 * brought up to the host's first, which moves it alone and wakes nobody. Not
+                 * for whoever the clock tells of its moves.
+                 */
+                timeNow(){
+                    state.refreshClock?.();
+                    return state.clock.virtualTime();
+                },
+                /** The guest's wall clock the same way, in milliseconds since 1970. */
+                wallNow(){
+                    state.refreshClock?.();
+                    return state.clock.wallClock();
                 },
                 /**
                  * Whether another process of the run is running beside this
@@ -1258,6 +1275,9 @@ export function createKernelModule(){
                     {
                         return;
                     }
+                    // From now: from the clock as last credited, a sleep ended early by
+                    // what ran since, on the clock the program reads.
+                    state.refreshClock?.();
                     state.scheduler.block(thread, `${milliseconds} ms`, {
                         deadline: state.clock.virtualTime() + milliseconds,
                         result: 0,

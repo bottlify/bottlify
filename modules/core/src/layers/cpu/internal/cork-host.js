@@ -27,7 +27,7 @@
  * and page arithmetic) is handed in by `module.js`, which loaded it by URL.
  */
 
-import { CLOCK_CREDIT_CAP_MS } from '../../../system/guest-time.js';
+import { CLOCK_CREDIT_CAP_MS, countForward } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_TRIMMED,
     framesBytes, isUnmapped, mapFrame,
@@ -69,8 +69,12 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
 const REGISTERS64 = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi', 'r8', 'r9', 'r10',
     'r11', 'r12', 'r13', 'r14', 'r15'];
 
-/** How many rdtscs in a row read the clocks once (`readTsc`). */
+/**
+ * How many rdtscs in a row read the clocks once (`readTsc`), and within how many
+ * instructions they are in a row: about a microsecond of them.
+ */
 const TSC_LOOK_EVERY = 8;
+const TSC_LOOK_WORK = 2000;
 
 /** The translator's page flag that closes a page (`PageFlag.INACCESSIBLE`). */
 const PAGE_INACCESSIBLE = 1;
@@ -2307,6 +2311,8 @@ export function createCorkHost(config){
         : openTsc(tsc, runOf('a shared time-stamp counter').identity);
     /** @type {(() => number) | null} milliseconds of guest time */
     let guestClock = null;
+    /** @type {(() => void) | null} moves the guest's clock up to the host's */
+    let creditGuest = null;
     /**
      * The guest's clock as it was last moved, and the host's then, in microseconds: the
      * host's from an origin every thread of the run has.
@@ -2324,22 +2330,56 @@ export function createCorkHost(config){
         return shared.later(ticks);
     };
     /**
-     * The rdtscs read since the clocks were last read. A game reads the
-     * counter in every loop that waits on time, and two reads of the page's
-     * clock a time were a seventh of the engine thread; the clock moves in
-     * 5 us steps on an isolated page, so reads in a row mostly found it where
-     * it was and gave the last count and one. The clocks are read at a slice's
-     * first rdtsc and every TSC_LOOK_EVERY after; between, the count goes on by
-     * one, as it did when the clock had not moved.
+     * The rdtscs read since the clocks were last read, and what was left of the run's budget
+     * then. A game reads the counter in every loop that waits on time, and the page's clock,
+     * read each time, was a seventh of the engine thread; it moves in 5 us steps on an
+     * isolated page, so reads in a row go by one look at it, the count going on by one. In
+     * a row means with next to nothing between them: a frame computed between two reads was
+     * told as nothing.
      */
-    let tscLooks = 0;
-    let tscTicks = 0;
-    const readTsc = ()=>{
-        if (tscLooks++ % TSC_LOOK_EVERY !== 0)
+    /** @type {{ words: Int32Array, at: number[] } | null} */
+    let mirror = null;
+    let mirroredMs = -1;
+    /**
+     * The guest's memory counts the milliseconds too, on the page a program reads with no
+     * call: moved on to what a thread was told here, on whichever executor, so that
+     * the page read after it is no earlier.
+     *
+     * @param {number} count @returns {number} the same
+     */
+    const mirrored = count=>{
+        const milliseconds = Math.floor(count / TICKS_PER_MS);
+        if (milliseconds !== mirroredMs)
         {
-            return later(tscTicks);
+            mirror ??= shared?.mirrored() ?? null;
+            if (mirror !== null)
+            {
+                mirroredMs = milliseconds;
+                countForward(mirror.words, mirror.at[0], milliseconds);
+                countForward(mirror.words, mirror.at[1], milliseconds);
+            }
         }
+        return count;
+    };
+    let tscLooks = 0;
+    let tscBudget = 0;
+    let tscTicks = 0;
+    /** @param {number} [budget]  what is left of the run's; none from the interpreter, which looks */
+    const readTsc = budget=>{
+        const ran = budget === undefined ? TSC_LOOK_WORK : tscBudget - budget;
+        if (tscLooks++ % TSC_LOOK_EVERY !== 0 && ran >= 0 && ran < TSC_LOOK_WORK)
+        {
+            return mirrored(later(tscTicks));
+        }
+        tscLooks = 1;
+        tscBudget = budget ?? 0;
         const at = now();
+        // What else says the time moves with the count a program was told: the shared page,
+        // the block, the deadlines. Not on another executor, which has no clock to credit.
+        if (guestClock !== null && creditGuest !== null && originMs + at - moved[1] / 1000 >= 1)
+        {
+            creditGuest();
+        }
         if (guestClock !== null || shared?.read(moved) === true)
         {
             const since = Math.max(0, originMs + at - moved[1] / 1000);
@@ -2350,7 +2390,7 @@ export function createCorkHost(config){
         {
             tscTicks = Math.floor((at - tscBase) * TICKS_PER_MS);
         }
-        return later(tscTicks);
+        return mirrored(later(tscTicks));
     };
     const ports = createPorts(()=>readTsc() / TICKS_PER_MS);
     // A slow slice's account of itself reads the clock around every range the
@@ -4823,10 +4863,21 @@ export function createCorkHost(config){
      * Runs the time-stamp counter on the guest's clock from here on.
      *
      * @param {() => number} readMs  milliseconds of guest time
+     * @param {(() => void) | null} [credit]  moves it up to the host's clock, waking nobody
      */
-    host.useGuestClock = readMs=>{
+    host.useGuestClock = (readMs, credit = null)=>{
         guestClock = readMs;
+        creditGuest = credit;
         host.publishGuestClock();
+    };
+    /**
+     * Where the guest's memory counts the milliseconds of that clock, for every executor.
+     *
+     * @param {{ words: Int32Array, at: number[] }} at
+     */
+    host.mirrorTicks = at=>{
+        mirror = at;
+        shared?.mirror(at);
     };
     /**
      * The guest's clock was moved: what the counter goes on from, here and on the process's

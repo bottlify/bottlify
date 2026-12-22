@@ -1295,6 +1295,32 @@ export function createWinmmFunctions(host){
         }
     };
 
+    /**
+     * How often each period under the system's tick is held, its index: Windows grants one
+     * 65535 times and ends only what was begun. A longer one changes nothing and is not held.
+     */
+    const periods = new Uint16Array(16);
+    /** @param {number[]} args */
+    const beginPeriod = ([period])=>{
+        const asked = period >>> 0;
+        if (asked === 0 || periods[asked] === 0xffff)
+        {
+            return TIMERR_NOCANDO;
+        }
+        periods[asked]++;
+        return MMSYSERR_NOERROR;
+    };
+    /** @param {number[]} args */
+    const endPeriod = ([period])=>{
+        const asked = period >>> 0;
+        if (asked === 0 || periods[asked] === 0)
+        {
+            return TIMERR_NOCANDO;
+        }
+        periods[asked]--;
+        return MMSYSERR_NOERROR;
+    };
+
     const table = {
         /**
          * The guest's own clock. A frame loop divides by the difference between
@@ -1309,14 +1335,10 @@ export function createWinmmFunctions(host){
         },
 
         /**
-         * A request for finer timer resolution. There is one clock here and it
-         * is as fine as it is, so the request is granted by having nothing to
-         * do -- which is also what happens on a machine already at that period.
+         * Granted by having nothing to do: the clocks count milliseconds without a
+         * period, as on a machine where another process holds one of a millisecond.
          */
-        timeBeginPeriod: {
-            sig: 'MMRESULT timeBeginPeriod(UINT uPeriod)',
-            handler: ()=>MMSYSERR_NOERROR,
-        },
+        timeBeginPeriod: { sig: 'MMRESULT timeBeginPeriod(UINT uPeriod)', handler: beginPeriod },
 
         /**
          * The timer's routine runs on the timer thread (`timers.js`), never
@@ -1338,7 +1360,7 @@ export function createWinmmFunctions(host){
             /** @param {number[]} args */
             handler: ([id])=>(host.timers ? host.timers.kill(id >>> 0) : MMSYSERR_INVALPARAM),
         },
-        timeEndPeriod: { argBytes: 4, handler: ()=>MMSYSERR_NOERROR },
+        timeEndPeriod: { sig: 'MMRESULT timeEndPeriod(UINT uPeriod)', handler: endPeriod },
 
         timeGetSystemTime: {
             sig: 'MMRESULT timeGetSystemTime(LPMMTIME pmmt, UINT cbmmt)',

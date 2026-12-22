@@ -795,6 +795,45 @@ test('the cpu layer is given the guest\'s clock, for the time-stamp counter', as
     await kernelModule.dispose();
 });
 
+test('a sleep is as long as asked from the moment it began, not from the last credit', async()=>{
+    const { kernel } = await makeKernel();
+    let owed = 12;
+    kernel.refreshClockWith(()=>{
+        const credit = owed;
+        owed = 0;
+        kernel.clock.advance(credit);
+    });
+    const thread = kernel.createThread({ entry: 0x00402000, name: 'asleep' });
+    kernel.sleep(thread, 20);
+    assert.equal(kernel.nextDeadline(), 32);
+    await kernelModule.dispose();
+});
+
+test('a program that asks the time has it as it is, and a thread whose wait came due sleeps on',
+    async()=>{
+        const { kernel } = await makeKernel();
+        let owed = 0;
+        kernel.refreshClockWith(()=>{
+            const credit = owed;
+            owed = 0;
+            kernel.clock.advance(credit);
+        });
+        /** @type {number[]} */
+        const told = [];
+        kernel.clock.whenMoved(()=>told.push(kernel.clock.virtualTime()));
+        const asleep = kernel.createThread({ entry: 0x00402000, name: 'asleep' });
+        kernel.block(asleep, 'a sleep', { deadline: 5, result: 0 });
+        owed = 12;
+        assert.equal(kernel.timeNow(), 12);
+        assert.deepEqual(told, [12], 'whoever mirrors the clock is told');
+        assert.equal(asleep.state, kernel.ThreadState.BLOCKED,
+            'nobody is woken inside the call that asked');
+        owed = 3;
+        assert.equal(kernel.wallNow() - kernel.clock.wallClock(), 0);
+        assert.equal(kernel.clock.virtualTime(), 15);
+        await kernelModule.dispose();
+    });
+
 test('a thread ended while it waits leaves the queue, and a live waiter gets the signal', async()=>{
     const { kernel } = await makeKernel();
     const dying = kernel.createThread({ entry: 0x00402000, name: 'dying' });

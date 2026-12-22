@@ -102,7 +102,9 @@ function machine(width, given = {}){
                     return event;
                 },
             },
-            clock: { virtualTime: ()=>now, wallClock: ()=>1_000_000 },
+            timeNow: ()=>now,
+            // As last credited: behind, and no timer's due time is counted from it.
+            clock: { virtualTime: ()=>now - 3, wallClock: ()=>1_000_000 },
         },
         register: (name, fn)=>{
             traps[name] = fn;
@@ -525,7 +527,7 @@ function waitMachine(width, { divergence } = {}){
                 alerted.push([thread.name, result]);
                 return true;
             },
-            clock: { virtualTime: ()=>now },
+            timeNow: ()=>now, clock: { virtualTime: ()=>now },
             handles: { resolve: (/** @type {number} */ handle)=>(handle === 0xdead ? null : {}) },
         },
         register: (name, fn)=>{

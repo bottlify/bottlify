@@ -15,6 +15,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { KUSER, SHARED_USER_DATA } from './layers/win32/kernel32/shared-data.js';
 import { createApp } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
@@ -30,22 +31,22 @@ const KEPT = { ebx: 0x42424242, esi: 0x51515151, edi: 0x7e7e7e7e, ebp: 0x3c3c3c3
 /**
  * timeGetTime and GetTickCount read one after the other, twice, a sleep between:
  * each pair in order on one clock, the sleep seen by both, timeBeginPeriod
- * granted, the stack and the kept registers as they were, and the import bound
- * to the address GetProcAddress hands out.
+ * granted, the stack and the kept registers as they were, the import bound to the
+ * address GetProcAddress hands out, and the four millisecond clocks in one order.
  */
 function buildClockExe(){
     return buildExe({
         imports: {
             'WINMM.dll': ['timeGetTime', 'timeBeginPeriod'],
-            'KERNEL32.dll': ['GetTickCount', 'Sleep', 'GetModuleHandleA', 'GetProcAddress',
-                'ExitProcess'],
+            'KERNEL32.dll': ['GetTickCount', 'GetTickCount64', 'Sleep', 'GetModuleHandleA',
+                'GetProcAddress', 'ExitProcess'],
         },
         data: {
             t1: u32(0), g1: u32(0), t2: u32(0), g2: u32(0), sp: u32(0),
             winmm: [...Buffer.from('WINMM.dll'), 0],
             name: [...Buffer.from('timeGetTime'), 0],
         },
-        codeSize: 0x300,
+        codeSize: 0x400,
         code: ({ iat, at })=>{
             const call = (/** @type {string} */ name)=>[0xff, 0x15, ...u32(iat(name))];
             const keep = (/** @type {string} */ name)=>[0xa3, ...u32(at(name))];
@@ -106,6 +107,22 @@ function buildClockExe(){
                 [0x68, ...u32(at('name'))], [0x50], call('GetProcAddress'),
                 [0x3b, 0x05, ...u32(iat('timeGetTime'))]);               // cmp eax, [iat]
             failIf(JNE);
+            // 13-16: the clocks in a row, a thousand times over work between the rows, each
+            // no earlier than the one before: the call brings the shared page's count along.
+            pieces.push([0xbf, ...u32(1000)]);                           // mov edi, 1000
+            const row = pieces.length;
+            pieces.push([0xbb, ...u32(2000), 0x83, 0xeb, 0x01, 0x75, 0xfb]); // 2000 turns
+            for (const read of [call('timeGetTime'), call('GetTickCount'),
+                call('GetTickCount64'), [0xa1, ...u32(SHARED_USER_DATA + KUSER.TICK_COUNT_LOW)]])
+            {
+                pieces.push(read, [0x3b, 0x05, ...u32(at('t2'))]);       // cmp eax, [t2]
+                failIf(JB);
+                pieces.push(keep('t2'));
+            }
+            const bytes = pieces.slice(row).reduce((sum, piece)=>
+                sum + (Array.isArray(piece) ? piece.length : piece.jump.length + 4), 0);
+            const again = [0x83, 0xef, 0x01, 0x0f, 0x85];                // sub edi, 1; jnz row
+            pieces.push([...again, ...u32(-(bytes + again.length + 4))]);
             pieces.push([0x6a, 0x00], call('ExitProcess'));
 
             // Laid out with each failing jump to an exit of its own that
@@ -161,7 +178,7 @@ test(`timeGetTime is GetTickCount's routine in the guest`,
         const { code, hot } = await run();
         assert.equal(code, 0, 'the number of the first check that failed');
         const crossed = hot.map(([name])=>name);
-        assert.deepEqual(crossed.filter(name=>/timeGetTime|GetTickCount|tick-count/.test(name)),
+        assert.deepEqual(crossed.filter(name=>/timeGetTime|GetTickCount$|tick-count/.test(name)),
             [], 'and neither crossed into the host');
         assert.ok(crossed.includes('WINMM.dll!timeBeginPeriod'),
             'where timeBeginPeriod, a handler, did');

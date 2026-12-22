@@ -180,6 +180,9 @@ const ERROR_NOACCESS = 998;
  * @property {() => any} currentThread     The record per-thread state hangs on.
  * @property {() => number} now            Guest milliseconds since boot.
  * @property {() => number} systemTimeMs   Guest wall clock, milliseconds since 1970.
+ * @property {() => number} [timeNow]  `now` brought up to the host's clock, for a program that
+ *     asks; `now` itself is what the clock block is written from as the clock moves.
+ * @property {() => number} [wallNow]  `systemTimeMs` the same way.
  * @property {(name: string | null) => number} moduleHandle
  *           The base of a loaded module, or 0; null asks for the running image.
  * @property {(address: number) => number} [moduleContaining]
@@ -742,12 +745,21 @@ export function queryPerformanceFrequencyCode64(at, trap,
 }
 
 /**
- * GetTickCount's x86-64: the block's word, read through an absolute address.
+ * GetTickCount's x86-64: as `tickCountCode`, the block's word read through an absolute
+ * address.
  *
- * @param {number} block  below 4 GiB
+ * @param {number} block  below 4 GiB @param {number} [perMs]
  */
-export function tickCountCode64(block){
-    return new Uint8Array([
+export function tickCountCode64(block, perMs = 0){
+    return perMs > 0 ? new Uint8Array([
+        0x0f, 0x31,                                                  // rdtsc
+        0x48, 0xc1, 0xe2, 0x20,                                      // shl rdx, 32
+        0x48, 0x09, 0xd0,                                            // or rax, rdx
+        0x31, 0xd2,                                                  // xor edx, edx
+        0xb9, ...imm32(perMs),                                       // mov ecx, perMs
+        0x48, 0xf7, 0xf1,                                            // div rcx
+        0xc3,                                                        // ret
+    ]) : new Uint8Array([
         0x8b, 0x04, 0x25, ...imm32(block + CLOCK.TICKS),             // mov eax, [block+ticks]
         0xc3,                                                        // ret
     ]);
@@ -819,15 +831,26 @@ export function sleepCode(at, trap, word, ex = false){
 }
 
 /**
- * GetTickCount as guest code -- and WINMM's timeGetTime, bound to the same
- * routine (`win32/module.js`), which answers the same milliseconds. Neither
- * takes an argument and neither can fail, so there is no case left for the
- * host and no trap to leave for.
+ * GetTickCount as guest code, and WINMM's timeGetTime (`win32/module.js`): no argument and
+ * no failure, so no trap to leave for. Counted from the time-stamp counter, which goes on
+ * inside a turn: the block's word is the turn's start, and a game that times its frames by
+ * timeGetTime was told the frame before's.
  *
  * @param {number} block
+ * @param {number} [perMs]  time-stamp ticks a millisecond, a whole number; 0 for the word
  */
-export function tickCountCode(block){
-    return new Uint8Array([
+export function tickCountCode(block, perMs = 0){
+    return perMs > 0 ? new Uint8Array([
+        0x0f, 0x31,                                                  // rdtsc
+        0x50,                                                        // push eax
+        0x89, 0xd0,                                                  // mov eax, edx
+        0x31, 0xd2,                                                  // xor edx, edx
+        0xb9, ...imm32(perMs),                                       // mov ecx, perMs
+        0xf7, 0xf1,                                                  // div ecx
+        0x58,                                                        // pop eax
+        0xf7, 0xf1,                                                  // div ecx, the rest carried
+        0xc3,                                                        // ret
+    ]) : new Uint8Array([
         0xa1, ...imm32(block + CLOCK.TICKS),                         // mov eax, [block+8]
         0xc3,                                                        // ret
     ]);
@@ -844,6 +867,8 @@ export function tickCountCode(block){
 export function createProcessFunctions(host){
     const { guest } = host;
     const width = pointerWidth(host.pointerSize);
+    const timeNow = host.timeNow ?? host.now;
+    const wallNow = host.wallNow ?? host.systemTimeMs;
     const performanceFrequency = host.performanceFrequency ?? Number(PERFORMANCE_FREQUENCY);
     if (!Number.isInteger(performanceFrequency) || performanceFrequency < 1
         || performanceFrequency > 0xffffffff)
@@ -1022,7 +1047,7 @@ export function createProcessFunctions(host){
      * where the routine keeps it too.
      */
     const nextCount = ()=>{
-        const clock = ticksOf(host.now());
+        const clock = ticksOf(timeNow());
         if (clockAt === 0)
         {
             lastCount = clock > lastCount ? clock : lastCount + 1n;
@@ -1158,7 +1183,8 @@ export function createProcessFunctions(host){
                 (at, trap)=>(long ? queryPerformanceFrequencyCode64
                     : queryPerformanceFrequencyCode)(at, trap, performanceFrequency)),
             ticks: place('<tick-count>', 'GetTickCount',
-                ()=>(long ? tickCountCode64 : tickCountCode)(block)),
+                ()=>(long ? tickCountCode64 : tickCountCode)(block,
+                    (host.timeStampMhz ?? 0) * 1000)),
         };
         return clocks;
     };
@@ -1564,7 +1590,7 @@ export function createProcessFunctions(host){
             // two readings gets the right answer across the wrap, code that
             // compares them does not, and that is the behaviour it was written
             // against.
-            handler: ()=>Math.floor(host.now()) >>> 0,
+            handler: ()=>Math.floor(timeNow()) >>> 0,
             ...clockGuest('ticks'),
         },
 
@@ -1576,7 +1602,7 @@ export function createProcessFunctions(host){
             GetTickCount64: {
                 sig: 'ULONGLONG GetTickCount64(VOID)',
                 handler: ()=>{
-                    const ticks = BigInt(Math.floor(host.now()));
+                    const ticks = BigInt(Math.floor(timeNow()));
                     setRegisters({ edx: Number(ticks >> 32n & 0xffffffffn) });
                     return Number(ticks & 0xffffffffn);
                 },
@@ -1587,7 +1613,7 @@ export function createProcessFunctions(host){
             sig: 'VOID GetSystemTimeAsFileTime(LPFILETIME lpSystemTimeAsFileTime)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                const units = (BigInt(Math.floor(host.systemTimeMs())) + FILETIME_EPOCH_MS)
+                const units = (BigInt(Math.floor(wallNow())) + FILETIME_EPOCH_MS)
                     * 10_000n;
                 guest.set64(wholeAddress(pointer), units);
                 return 0;
@@ -1605,7 +1631,7 @@ export function createProcessFunctions(host){
             sig: 'VOID GetSystemTimePreciseAsFileTime(LPFILETIME lpSystemTimeAsFileTime)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                guest.set64(wholeAddress(pointer), BigInt(Math.floor(host.systemTimeMs() * 10_000))
+                guest.set64(wholeAddress(pointer), BigInt(Math.floor(wallNow() * 10_000))
                     + FILETIME_EPOCH_MS * 10_000n);
                 return 0;
             },
@@ -1659,7 +1685,7 @@ export function createProcessFunctions(host){
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.set64(wholeAddress(pointer), BigInt(Math.floor(host.now() * 10_000)));
+                guest.set64(wholeAddress(pointer), BigInt(Math.floor(timeNow() * 10_000)));
                 return 1;
             },
         },
@@ -1669,7 +1695,7 @@ export function createProcessFunctions(host){
             handler: ([pointer])=>{
                 if ((pointer >>> 0) !== 0)
                 {
-                    guest.set64(wholeAddress(pointer), BigInt(Math.floor(host.now() * 10_000)));
+                    guest.set64(wholeAddress(pointer), BigInt(Math.floor(timeNow() * 10_000)));
                 }
                 return 0;
             },

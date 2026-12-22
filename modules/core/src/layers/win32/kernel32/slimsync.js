@@ -559,7 +559,7 @@ export function createSlimSync(host, enterCritical, enterSection){
         kernel.block(thread, `condition variable 0x${variable.toString(16)}`,
             wait === INFINITE
                 ? undefined
-                : { deadline: kernel.clock.virtualTime() + wait, result: 0 });
+                : { deadline: kernel.timeNow() + wait, result: 0 });
         letGo();
         return host.park(thread);
     };

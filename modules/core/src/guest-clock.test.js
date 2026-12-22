@@ -7,7 +7,8 @@
 /**
  * The guest's clock, its credit and the time-stamp counter of a process on two
  * executors, over a host's clock the test moves: what a program that times its frames
- * by QueryPerformanceCounter, made of that counter, is told.
+ * by QueryPerformanceCounter, made of that counter, is told; and the counter read twice
+ * inside one slice, over the machine's own clock.
  */
 
 import { test } from 'node:test';
@@ -20,7 +21,9 @@ import { CORK_TSC_MHZ } from './layers/cpu/machine.js';
 import { placeTsc } from './layers/cpu/internal/tsc.js';
 import { testAccount } from './layers/cpu/testing.fixture.js';
 import { createClock } from './layers/kernel/internal/time.js';
-import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
+import { tickCountCode, tickCountCode64 } from './layers/win32/kernel32/process.js';
+import { CLOCK_CREDIT_CAP_MS, countForward } from './system/guest-time.js';
+import { placeWords, wordsAt } from './system/placed-words.js';
 
 /** What a read may differ from the time told: the counts reads in a row are apart. */
 const NEAR_MS = 0.01;
@@ -55,7 +58,7 @@ async function machine(t){
         last = ms;
         return ms;
     };
-    return { first, second, credit, read,
+    return { first, second, credit, read, run,
         /** @param {number} ms */
         pass: ms=>{
             hostMs += ms;
@@ -110,3 +113,110 @@ test('a page paused for a minute is a quarter of a second to its program', async
     credit();
     near(read(second) - from, CLOCK_CREDIT_CAP_MS + 16, 'its next frame is a frame');
 });
+
+test('the page that counts milliseconds is never behind what a thread was told, on either executor',
+    async t=>{
+        const { first, second, credit, read, pass, run } = await machine(t);
+        const words = wordsAt(placeWords(run, 8));
+        const page = { words, at: [2, 5] };
+        first.mirrorTicks(page);
+        credit();
+        for (const on of [second, first, second])
+        {
+            // No credit between: the process is inside a long turn.
+            pass(7.3);
+            const told = Math.floor(read(on));
+            assert.deepEqual([words[2], words[5]], [told, told]);
+        }
+        const told = words[2];
+        countForward(words, 2, told - 1);
+        assert.equal(words[2], told, 'the process, a millisecond behind, takes nothing back');
+        words[2] = -2;
+        countForward(words, 2, 1);
+        assert.equal(words[2], 1, 'on over the dword\'s wrap');
+        countForward(words, 2, -2);
+        assert.equal(words[2], 1);
+    });
+
+test('two reads inside one turn are as far apart as the work between them took', async t=>{
+    // A game reads the counter twice a frame, and a turn may hold both: only reads with
+    // next to nothing between them may go by one look at the host's clock.
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    t.after(()=>run.close());
+    const h = createCorkHost({ memoryBudget: testAccount(), run, engine, memorySize: 8 << 20,
+        trapPort: 0x1234, entryVector: 0x7000, initialStack: 0x300000,
+        cork: { sliceMs: Infinity } });
+    h.useGuestClock(()=>5000);
+    const READS = 8;
+    const OUT = 0x20000;
+    const turns = [0x80, 0x84, 0x1e, 0x00]; // 2 000 000, all of them well inside a credit's cap
+    const code = [0xbe, 0, 0, 2, 0]; //                             mov esi, OUT
+    for (let at = 0; at < READS; at++)
+    {
+        code.push(0xb9, ...turns, 0x83, 0xe9, 0x01, 0x75, 0xfb, // mov ecx, turns; sub ecx, 1; jnz
+            0x0f, 0x31, 0x89, 0x06, 0x89, 0x56, 0x04, //           rdtsc; mov [esi], edx:eax
+            0x83, 0xc6, 0x08); //                                  add esi, 8
+    }
+    h.writePhysical(0x11000, Uint8Array.from([...code, 0xf4]));
+    h.writeReg32('eip', 0x11000);
+    h.wake?.();
+    const from = performance.now();
+    h.runSlice(2 ** 31 - 1);
+    const tookMs = performance.now() - from;
+    assert.ok(h.halted(), 'one slice');
+    const view = new DataView(h.readPhysical(OUT, READS * 8).slice().buffer);
+    const told = Array.from({ length: READS }, (_, at)=>
+        (view.getUint32(at * 8, true) + view.getUint32(at * 8 + 4, true) * 2 ** 32)
+            / (CORK_TSC_MHZ * 1000) - 5000);
+    const steps = told.map((ms, at)=>ms - (told[at - 1] ?? 0));
+    // On a machine that took longer than a credit may be, it stops there.
+    assert.ok(steps.every((ms, at)=>ms > 0.1 || told[at] > CLOCK_CREDIT_CAP_MS - 1),
+        `${steps} of ${tookMs} ms`);
+});
+
+for (const long of [false, true])
+{
+    test('GetTickCount goes on inside a turn, never ahead of the counter, never back, at most a '
+        + `millisecond behind: ${long ? 64 : 32} bits`, async t=>{
+        const run = await createMemory({ memory: { hot: 4 << 20 } });
+        t.after(()=>run.close());
+        const h = createCorkHost({ memoryBudget: testAccount(), run, engine,
+            memorySize: 8 << 20, trapPort: 0x1234, entryVector: 0x7000,
+            initialStack: 0x300000, bits: long ? 64 : 32, cork: { sliceMs: Infinity } });
+        // Past the 49.7 days the count wraps at.
+        h.useGuestClock(()=>2 ** 32 + 5000.5);
+        const [TICKS, OUT, LOOKS, PER_MS] = [0x12000, 0x20000, 40, CORK_TSC_MHZ * 1000];
+        h.writePhysical(TICKS, (long ? tickCountCode64 : tickCountCode)(0, PER_MS));
+        /** @type {number[]} */
+        const code = [0xbe, 0, 0, 2, 0]; //                               mov esi, OUT
+        /** rdtsc; mov [esi+to], it @param {number} to */
+        const stamp = to=>[0x0f, 0x31, 0x89, 0x46, to, 0x89, 0x56, to + 4];
+        for (let at = 0; at < LOOKS; at++)
+        {
+            code.push(0xb9, 0x40, 0x42, 0x0f, 0, 0x83, 0xe9, 0x01, 0x75, 0xfb, // 1 000 000 turns
+                ...stamp(0));
+            const by = TICKS - (0x11000 + code.length + 5);
+            code.push(0xe8, by & 0xff, by >> 8 & 0xff, by >> 16 & 0xff, by >> 24 & 0xff,
+                0x89, 0x46, 0x10, ...stamp(8), 0x83, 0xc6, 0x14); // call; mov [esi+16], eax
+        }
+        h.writePhysical(0x11000, Uint8Array.from([...code, 0xf4]));
+        h.writeReg32('eip', 0x11000);
+        h.wake?.();
+        h.runSlice(2 ** 31 - 1);
+        assert.ok(h.halted(), 'one slice');
+        const view = new DataView(h.readPhysical(OUT, LOOKS * 20).slice().buffer);
+        /** The counter's milliseconds past the wrap. @param {number} from */
+        const msAt = from=>(view.getUint32(from, true)
+            + view.getUint32(from + 4, true) * 2 ** 32) / PER_MS - 2 ** 32;
+        let last = 0;
+        for (let at = 0; at < LOOKS; at++)
+        {
+            const told = view.getUint32(at * 20 + 16, true);
+            const [before, after] = [msAt(at * 20), msAt(at * 20 + 8)];
+            assert.ok(told <= after && told > before - 1, `${told} between ${before} and ${after}`);
+            assert.ok(told >= last, `back from ${last} to ${told}`);
+            last = told;
+        }
+        assert.ok(last > view.getUint32(16, true), 'the turn was long enough to tell');
+    });
+}

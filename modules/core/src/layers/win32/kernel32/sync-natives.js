@@ -373,7 +373,7 @@ export function createSyncNatives(host){
             {
                 return STATUS.TIMEOUT;
             }
-            deadline = kernel.clock.virtualTime() + ms;
+            deadline = kernel.timeNow() + ms;
         }
         if (!watchingTimeouts)
         {
@@ -771,7 +771,7 @@ export function createSyncNatives(host){
                     return STATUS.INVALID_PARAMETER_MIX;
                 }
                 const was = timer.signalled ? 1 : 0;
-                const due = kernel.clock.virtualTime() + dueInMs(
+                const due = kernel.timeNow() + dueInMs(
                     guest.i64(wholeAddress(dueTime)), kernel.clock.wallClock());
                 const thread = host.currentThread();
                 const fired = wholeAddress(routine) === 0 || !host.queueApc ? null : ()=>{

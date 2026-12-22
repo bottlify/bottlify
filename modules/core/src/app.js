@@ -779,6 +779,11 @@ export function clockCredit(source, clock, cap){
         const now = source();
         const credit = Math.min(limit, Math.max(0, now - creditedTo[0]));
         creditedTo[0] = now;
+        if (credit === 0)
+        {
+            // Asked again within one step of the host's clock: nobody is told of nothing.
+            return 0;
+        }
         clock.advance(credit);
         return credit;
     };
@@ -3222,6 +3227,10 @@ async function buildApp(options){
     {
         refresh();
         kernel.clock.whenMoved(refresh);
+        if (sharedData.tickWords !== null)
+        {
+            cpu.mirrorTicks(sharedData.tickWords);
+        }
     }
 
     /**

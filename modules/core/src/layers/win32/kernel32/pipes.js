@@ -2964,7 +2964,7 @@ export function createNamedPipes(host){
             pipe.waiters.push({ ctx, thread });
             waitedOn.add(pipe);
             kernel.block(thread, `pipe ${pipe.name}`, wait === NMPWAIT_WAIT_FOREVER
-                ? undefined : { deadline: kernel.clock.virtualTime() + wait, result: 0 });
+                ? undefined : { deadline: kernel.timeNow() + wait, result: 0 });
             return host.park();
         }
         // The time-out is a timer of the guest's clock, which the waiter
@@ -2980,7 +2980,7 @@ export function createNamedPipes(host){
         pipe.waiters.push(waiter);
         if (timer)
         {
-            kernel.armTimer(timer, kernel.clock.virtualTime() + wait, 0, ()=>{
+            kernel.armTimer(timer, kernel.timeNow() + wait, 0, ()=>{
                 const at = pipe.waiters.indexOf(waiter);
                 if (at !== -1)
                 {
@@ -3799,7 +3799,7 @@ export function createNamedPipes(host){
         pipe.waiters.push({ ctx, thread, block: block >>> 0 });
         waitedOn.add(pipe);
         kernel.block(thread, `pipe ${pipe.name}`,
-            { deadline: kernel.clock.virtualTime() + wait, result: STATUS.IO_TIMEOUT });
+            { deadline: kernel.timeNow() + wait, result: STATUS.IO_TIMEOUT });
         return { parked: host.park() };
     };
 

@@ -601,7 +601,7 @@ function declareImports(layout, width, min, max, shared, hashed, hasTrap){
             m.type({ params: [ValType.i32], results: [ValType.i32] }));
     // A double carries the host clock exactly below 2^53 and avoids a BigInt per read.
     const rdtsc = m.importFunction('env', 'rdtsc',
-        m.type({ params: [], results: [ValType.f64] }));
+        m.type({ params: [ValType.i32], results: [ValType.f64] }));
     // The transcendentals wasm has no operation for, as the host's Math.
     const unary = m.type({ params: [ValType.f64], results: [ValType.f64] });
     /** @type {Record<string, number>} the others' types, by name */

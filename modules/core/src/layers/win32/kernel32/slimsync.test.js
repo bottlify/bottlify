@@ -58,7 +58,9 @@ function setup(pointerSize = 4){
         },
         /** @param {(thread: any) => void} handler */
         onTimeout: handler=>timeouts.push(handler),
-        clock: { virtualTime: ()=>clock.now },
+        timeNow: ()=>clock.now,
+        // As last credited: behind, and no deadline is counted from it.
+        clock: { virtualTime: ()=>clock.now - 3 },
     };
     let free = 0x800;
     /** @type {{ label: string, trap: any }[]} */
