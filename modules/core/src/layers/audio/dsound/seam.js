@@ -706,10 +706,10 @@ export function createDirectSound({
      * @param {any} buffer
      */
     const deliver = buffer=>{
-        const events = buffer.drainNotifications();
-        for (let at = 0; at < events.length; at++)
+        const passed = buffer.drainNotifications();
+        for (let at = 0; at < passed.length; at++)
         {
-            signal?.(events[at]);
+            signal?.(passed[at]);
         }
     };
 
