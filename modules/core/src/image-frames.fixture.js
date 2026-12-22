@@ -122,6 +122,7 @@ export async function hostReadOfGoneBlocks(seed, engine){
     const asked = [];
     /** @type {string[]} */
     const losses = [];
+    await engine.loadInterpreter();
     const first = host(engine, { run, cacheSpace,
         onLoss: (/** @type {string} */ detail)=>losses.push(detail),
         warmBody: (/** @type {string} */ _space, /** @type {string} */ key)=>{

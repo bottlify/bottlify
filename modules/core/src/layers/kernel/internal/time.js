@@ -32,11 +32,14 @@ export function createClock({
 {
     const startedAt = now();
     const epochMs = startedAt;
-    let virtualMs = 0;
-    let creditedMs = 0;
+    /**
+     * The guest's time, and how much of it was credited and skipped. In an array: the clock
+     * moves at every turn, and a variable a closure moves is a number boxed each time.
+     */
+    const ms = new Float64Array(3);
+    const [VIRTUAL, CREDITED, SKIPPED] = [0, 1, 2];
     let capped = 0;
     let ignored = 0;
-    let skippedMs = 0;
     let overtaken = 0;
     /** @type {number | null} */
     let suspendedAt = null;
@@ -48,9 +51,9 @@ export function createClock({
      */
     const moved = [];
     const tell = ()=>{
-        for (const listener of moved)
+        for (let at = 0; at < moved.length; at++)
         {
-            listener();
+            moved[at]();
         }
     };
 
@@ -67,7 +70,7 @@ export function createClock({
         },
 
         /** Milliseconds of guest time since boot. */
-        virtualTime: ()=>virtualMs,
+        virtualTime: ()=>ms[VIRTUAL],
 
         /**
          * The guest's wall clock, in milliseconds since 1970.
@@ -77,7 +80,7 @@ export function createClock({
          * must get the same interval its own clock reports, or its notion of how
          * long a frame took disagrees with the one it timed with.
          */
-        wallClock: ()=>epochMs + virtualMs,
+        wallClock: ()=>epochMs + ms[VIRTUAL],
 
         /**
          * The guest ran for real: advance its clock by the wall time that passed.
@@ -85,7 +88,7 @@ export function createClock({
          * @param {number} elapsedMs
          */
         advance(elapsedMs){
-            virtualMs += elapsedMs;
+            ms[VIRTUAL] += elapsedMs;
             tell();
         },
 
@@ -107,15 +110,15 @@ export function createClock({
          */
         skipTo(targetMs){
             const limit = Math.min(targetMs, now() - startedAt);
-            const jump = Math.max(0, limit - virtualMs);
+            const jump = Math.max(0, limit - ms[VIRTUAL]);
             if (jump === 0)
             {
                 overtaken++;
                 return 0;
             }
-            virtualMs += jump;
+            ms[VIRTUAL] += jump;
             tell();
-            skippedMs += jump;
+            ms[SKIPPED] += jump;
             return jump;
         },
 
@@ -153,17 +156,17 @@ export function createClock({
             {
                 capped++;
             }
-            virtualMs += credit;
-            creditedMs += credit;
+            ms[VIRTUAL] += credit;
+            ms[CREDITED] += credit;
             tell();
             return credit;
         },
 
         diagnostics(){
             return {
-                virtualMs: Math.round(virtualMs),
+                virtualMs: Math.round(ms[VIRTUAL]),
                 wallMs: Math.round(now() - startedAt),
-                creditedMs: Math.round(creditedMs),
+                creditedMs: Math.round(ms[CREDITED]),
                 // Frequent capping means the host is stalling for longer than the
                 // guest can be told about, and the two clocks are drifting apart.
                 capped,
@@ -171,7 +174,7 @@ export function createClock({
                 // Guest time handed over for a wait nobody had to sit through,
                 // and the times that was refused because the clock had already
                 // caught up with the host's.
-                skippedMs: Math.round(skippedMs),
+                skippedMs: Math.round(ms[SKIPPED]),
                 overtaken,
             };
         },

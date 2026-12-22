@@ -28,14 +28,16 @@ import { createParts } from '../../system/parts.js';
 
 /**
  * `around` runs each library's making, for a check of what it did; `brought` is waited for
- * with each library's code: the guest code it declares.
+ * with each library's code: the guest code it declares; `windows`, the major version of
+ * the machine's, which has no class of a later one.
  *
  * @param {{ around?: (name: string, make: () => Library) => Library,
  *     code?: Readonly<Record<string, import('./library-code.js').LibraryCode>>,
- *     brought?: () => Promise<void> }} [options]
+ *     brought?: () => Promise<void>, windows?: number }} [options]
  */
 export function createLazyLibraries(options = {}){
-    const { around = (name, make)=>make(), code = {}, brought = async()=>{} } = options;
+    const { around = (name, make)=>make(), code = {}, brought = async()=>{},
+        windows = Infinity } = options;
     const parts = createParts('library', Object.fromEntries(
         Object.entries(code).filter(([, one])=>one.code).map(([name, one])=>[name,
             async()=>{
@@ -47,7 +49,7 @@ export function createLazyLibraries(options = {}){
     const codeOf = name=>(code[name]?.code ? parts.get(name) : undefined);
     /** The library that serves each COM class. @type {Map<string, string>} */
     const servers = new Map(Object.entries(code).flatMap(([name, one])=>
-        (one.classes ?? []).map(clsid=>[clsid, name])));
+        ((one.since ?? 0) > windows ? [] : one.classes ?? []).map(clsid=>[clsid, name])));
     /** What a library needs, itself first and each once. @param {string} name */
     const withNeeds = name=>{
         const all = new Set([name]);

@@ -98,7 +98,7 @@ the summary's fields parses it.
 
 Each executor's entry hash maps a block address and x87 top to a function table cell
 and a label in that function. Addresses 0 and 0xffffffff mark empty and removed slots,
-so only the host map holds entries at those addresses. Each region record owns its cell,
+so only the host's rows hold entries at those addresses. Each region record owns its cell,
 even when two tops use the same stored function. A relink installs the new function and
 moves the entries before releasing the old cell. A write that changes the code removes
 the entries, including any shortcut for an empty function, before the cell can be reused.

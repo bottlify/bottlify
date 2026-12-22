@@ -11,7 +11,8 @@
  * before its next write, on any way through the finished function: proved on the module's
  * own code (`testing/wasm-liveness.js`), at both widths, flat, through the frame table and
  * as a process in a space has it. A program's run sees a stale scratch only where the value
- * left there happens to be wrong.
+ * left there happens to be wrong. A read found is walked again before it counts
+ * (`readOnAWay`): the first pass takes a dispatch to go anywhere, whatever label it was given.
  */
 
 import { readFileSync, readdirSync } from 'node:fs';

@@ -639,6 +639,19 @@ test('GetCurrentPosition writes both cursors, and the write cursor leads', ()=>{
     assert.ok(f.memory.u32(write) > f.memory.u32(play));
 });
 
+test('the report has the last calls in order, each with what it was asked and answered', ()=>{
+    const f = createRoot();
+    const buffer = createBuffer(f, { bytes: 88200 });
+    f.bridge.call(buffer, 'Lock', [400, 1000, 0x1900, 0x1904, 0x1908, 0x190c, 0]);
+    f.bridge.call(buffer, 'Unlock', [f.memory.u32(0x1900), 1000, 0, 0]);
+    f.bridge.call(buffer, 'GetCurrentPosition', [0x1900, 0x1904]);
+    const [lock, unlock, position] = f.dsound.diagnostics().events.slice(-3);
+    assert.match(lock, /^b\d+ Lock off=400 bytes=1000$/);
+    assert.match(unlock, /^b\d+ Unlock$/);
+    assert.equal(position.replace(/^b\d+ /, ''),
+        `GetPos p=${f.memory.u32(0x1900)} w=${f.memory.u32(0x1904)} st=0`);
+});
+
 test('GetCurrentPosition accepts a null for either cursor', ()=>{
     const f = createRoot();
     const buffer = createBuffer(f);

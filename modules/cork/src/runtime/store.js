@@ -185,7 +185,7 @@ export function createStore(state){
      *     targets?: [number, number[]][],
      *     wide?: boolean, narrow?: boolean, floats?: boolean, checked?: boolean,
      *     frameFallback?: number, ownWindows?: boolean,
-     *     copies?: boolean, summaryText?: string }} one
+     *     copies?: boolean, summaryText?: string | null }} one
      * @returns {import('./cache.js').RegionShape}
      */
     const shapeOf = one=>({ hash: one.region.hash,
@@ -219,6 +219,21 @@ export function createStore(state){
         frameFallback: record.frameFallback, ownWindows: record.ownWindows,
         loose: record.loose, wrapped: record.wrapped, flat: record.flat,
         targets: record.targets, anyTop: record.anyTop, byHash: record.byHash });
+    /** Whether a running region's summary is read from its record in the store, which every
+     * executor reads in place, rather than kept beside it on the heap. */
+    const summaryStored = ()=>typeof storeHere()?.readCurrent === 'function';
+    /**
+     * A running region's summary: its own, else its record's. Null where the store has no
+     * record of the region now, or one of other bytes; a promise where it is fetched.
+     *
+     * @param {ReturnType<typeof storedOf>} one
+     * @returns {string | null | Promise<string | null>}
+     */
+    const summaryKept = one=>one.summaryText ?? storeHere()?.readCurrent?.(storeKey(one),
+        (/** @type {Uint8Array} */ bytes)=>{
+            const shape = unpackRegion(bytes, cacheVersion)?.shape;
+            return shape?.hash === one.region.hash ? shape.summaryText ?? null : null;
+        }) ?? null;
     /** @param {unknown} a @param {unknown} b @returns {boolean} */
     const same = (a, b)=>a === b || Array.isArray(a) && Array.isArray(b)
         && a.length === b.length && a.every((value, i)=>same(value, b[i]));
@@ -294,9 +309,9 @@ export function createStore(state){
     /** A region's summary as its record's shape holds it: the formed region's, or
      * the one a running region's record kept (`RegionRecord.summaryText`).
      * @param {{ region: any, entryTop: number,
-     *     summaryText?: string }} one */
+     *     summaryText?: string | null }} one  null: none to be had */
     const summed = one=>{
-        if (settings.summaries === false)
+        if (settings.summaries === false || one.summaryText === null)
         {
             return {};
         }
@@ -620,6 +635,15 @@ export function createStore(state){
         ? null : (settings.store ?? null));
     /** @type {ReturnType<typeof setInterval> | null} */
     let sending = null;
+    /** Set at the runtime's end, after which nothing starts the interval. */
+    let ended = false;
+    const stopSending = ()=>{
+        if (sending !== null)
+        {
+            clearInterval(sending);
+            sending = null;
+        }
+    };
     /** The read of `storedBlocks`, which a flush waits for before it writes them back. */
     const blocksRead = (async()=>{
         const store = storeHere();
@@ -682,8 +706,7 @@ export function createStore(state){
             const owner = keyOf(record.entry, record.entryTop);
             for (const slot of record.slots)
             {
-                const { eip, top } = entries.at(slot);
-                const block = keyOf(eip, top);
+                const block = keyOf(entries.eipOf(slot), entries.topOf(slot));
                 if (storedBlocks?.get(block) !== owner)
                 {
                     ours.set(block, owner);
@@ -711,7 +734,7 @@ export function createStore(state){
      * @param {any} store
      */
     function startSending(store){
-        if (store === null || typeof store.append !== 'function' || sending !== null)
+        if (store === null || typeof store.append !== 'function' || sending !== null || ended)
         {
             return;
         }
@@ -1354,11 +1377,7 @@ export function createStore(state){
         takenHere.clear();
         // The map's read starts the interval when it ends: stopped after it, not before.
         await blocksRead;
-        if (sending !== null)
-        {
-            clearInterval(sending);
-            sending = null;
-        }
+        stopSending();
         // This run's blocks not yet in the map, and every process of the run appends its own:
         // a tool's runtime started before the program's appends no map it read.
         if (store !== null && typeof store.append === 'function')
@@ -1438,6 +1457,8 @@ export function createStore(state){
         besideKey,
         shapeOf,
         storedOf,
+        summaryKept,
+        summaryStored,
         relinkedElsewhere,
         formAt,
         formNew,
@@ -1462,5 +1483,10 @@ export function createStore(state){
         lookUpOn,
         lookUpLater,
         flushStore,
+        /** The runtime ends, flushed or not: it sends no more blocks. */
+        endStore(){
+            ended = true;
+            stopSending();
+        },
     };
 }

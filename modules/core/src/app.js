@@ -44,7 +44,7 @@ import { KUSER, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
 import { windowsFor, windowsVersion } from './layers/win32/kernel32/versions.js';
 import { graphicsChoice } from './layers/graphics/choice.js';
 
-import { announceSteamClient } from './layers/win32/steamclient/functions.js';
+import { announceSteamClient } from './layers/win32/steamclient/client.js';
 import { synthesiseProcessInit, synthesiseStartRefused } from './layers/loader/internal/init.js';
 import {
     createSharingMemory, openSharedSharing,
@@ -90,7 +90,8 @@ import { classServers } from './process/servers.js';
 import { IDLE_LOOK_MS } from './process/run-waits.js';
 import { ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE } from './process/process-layout.js';
 import {
-    buildSystemHost, corkArtifacts, inputRecipient, journalEvents, recordFramesOf,
+    buildSystemHost, corkArtifacts, engineVersion, inputRecipient, journalEvents,
+    recordFramesOf,
 } from './process/system-host.js';
 import { furnishVolume, openSession } from './process/session.js';
 import { mountBundle } from './process/bundle-mount.js';
@@ -728,11 +729,12 @@ export function filmSoundOwed(ledger, played){
  *     and says how much; a limit of its own for a wait that was asked for in full
  */
 export function clockCredit(source, clock, cap){
-    let creditedTo = source();
+    // In an array: a variable a closure moves is a number boxed at every credit.
+    const creditedTo = new Float64Array([source()]);
     return (limit = cap)=>{
         const now = source();
-        const credit = Math.min(limit, Math.max(0, now - creditedTo));
-        creditedTo = now;
+        const credit = Math.min(limit, Math.max(0, now - creditedTo[0]));
+        creditedTo[0] = now;
         clock.advance(credit);
         return credit;
     };
@@ -1891,7 +1893,7 @@ async function buildApp(options){
         /** @param {number} callback @param {number} context */
         register: (callback, context)=>{
             const cookie = nextNotificationCookie++;
-            notifications.set(cookie, { callback: callback >>> 0, context: context >>> 0 });
+            notifications.set(cookie, { callback, context });
             return cookie;
         },
         /** @param {number} cookie */
@@ -2551,7 +2553,11 @@ async function buildApp(options){
         clientFiles: options.win32?.steam?.clientFiles,
         reportDivergence: (api, detail)=>reportDivergence(api, detail),
         release: record=>releaseLibrary(record),
-        bring: name=>win32.bring?.(name) ?? null,
+        // Its own code, and what plays its devices in the graphics worker.
+        bring: name=>{
+            const coming = [win32.bring?.(name), graphics.bring?.(name)].filter(Boolean);
+            return coming.length === 0 ? null : Promise.all(coming).then(()=>{});
+        },
         placing: place=>/** @type {any} */ (win32).placing?.(place) ?? place(),
         engine: { from: MODULE_BASE, within: (from, to, place, name)=>
             engineCode.within(from, to, place, name) },
@@ -3751,6 +3757,20 @@ export async function createApp(options){
 }
 
 /**
+ * Asks for the files a process of this thread waits for one after another as it is
+ * built: over a network each is a wait of its own unless they are on their way together.
+ * What does not come is said by whoever waits for it.
+ *
+ * @param {AppOptions} options
+ */
+function askAhead(options){
+    const kind = options.executable ? imageKind(options.executable) : null;
+    const guest = kind?.kind === 'pe' && kind.bits ? loadGuestCode(kind.bits) : null;
+    guest?.catch(()=>{});
+    engineVersion(options.cork).catch(()=>{});
+}
+
+/**
  * @param {AppOptions} options
  * @param {(close: () => any) => void} onFailure
  * @returns {Promise<any>}
@@ -3767,6 +3787,10 @@ async function startApp(options, onFailure){
     // fails later somewhere that says nothing about why.
     windowsVersion(options.windows);
     refuseNoSpace(options);
+    if (options.system || (options.concurrency ?? 1) <= 1)
+    {
+        askAhead(options);
+    }
     // Settled once, here, so every process the run makes is built in it.
     options = withConcurrency(withCpuSetup(options));
     options = { ...options, processId: options.processId ?? runProcessId() };

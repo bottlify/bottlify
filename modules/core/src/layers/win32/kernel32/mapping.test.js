@@ -9,7 +9,7 @@ import { createMemory, framesBytes, mapFrame, openFrames, openQuiet, placeOf,
 import { createSharedViews } from './shared-views.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver, recordingGuest, splitGuestOver } from '../common/guest.fixture.js';
+import { guestOver, recordingGuest, splitGuestOver, testAtWidths } from '../common/guest.fixture.js';
 import { createMappingFunctions, imageRefusal, imageSections } from './mapping.js';
 import { writeImageInformation } from './section-information.js';
 import { mapImage } from '../../loader/internal/image.js';
@@ -236,6 +236,93 @@ test('a flushed view reaches its file at once, from the address flushed on, and 
 
     assert.equal(fns.FlushViewOfFile.handler([view, 0]), 0, 'unmapped, there is nothing to flush');
     assert.equal(errors.at(-1), 87);
+});
+
+// Microsoft's MapViewOfFile page: the offset is a multiple of the allocation granularity, and
+// every byte lies within the section. What a refusal answers is Wine's tests' to say:
+// ntdll:virtual maps at offset 1 (STATUS_MAPPED_ALIGNMENT), kernel32:virtual a view one byte
+// longer than its section (STATUS_INVALID_VIEW_SIZE), and ntdll:error has both as Win32 errors.
+test('a view starts on a granule of its file and ends within it', ()=>{
+    const { fns, bytes, errors, file, fileHandle } = setup();
+    file.data = new Uint8Array(0x20010);
+    const mapping = fns.CreateFileMappingA.handler([fileHandle, 0, PAGE_READWRITE, 0, 0, 0]);
+    const map = (/** @type {number[]} */ ...at)=>{
+        errors.length = 0;
+        const view = fns.MapViewOfFile.handler([mapping, FILE_MAP_READ, ...at]);
+        return view === 0 ? errors.at(-1) : 'mapped';
+    };
+    assert.equal(map(0, 0x10000, 0x10010), 'mapped', 'to the last byte');
+    assert.equal(map(0, 0x20000, 0), 'mapped', 'the rest of it');
+    assert.equal(map(0, 0x1000, 0x1000), 1132, 'ERROR_MAPPED_ALIGNMENT');
+    assert.equal(map(0, 0x10000, 0x10011), 5, 'a byte past: ERROR_ACCESS_DENIED');
+    assert.equal(map(0, 0x30000, 0), 5, 'nothing there');
+    assert.equal(map(1, 0, 0x1000), 5, 'past 4 GiB, and the file is not');
+    // The native call says the same in its own words, and maps nothing.
+    const { NtMapViewOfSection } = fns.CreateFileMappingW.natives;
+    const native = (/** @type {number} */ offset, /** @type {number} */ size)=>{
+        const at = new DataView(bytes.buffer);
+        at.setUint32(0x100, 0, true);
+        at.setUint32(0x108, offset, true);
+        at.setUint32(0x10c, 0, true);
+        at.setUint32(0x110, size, true);
+        return Number(NtMapViewOfSection.handler([mapping, 0xffffffff, 0x100, 0, 0, 0x108,
+            0x110, 2, 0, PAGE_READONLY])) >>> 0;
+    };
+    assert.equal(native(0x1000, 0x1000), 0xc0000220, 'STATUS_MAPPED_ALIGNMENT');
+    assert.equal(native(0x10000, 0x10011), 0xc000001f, 'STATUS_INVALID_VIEW_SIZE');
+    assert.equal(native(0x10000, 0x10010), 0);
+});
+
+testAtWidths('the native section calls read and write handles, addresses and sizes at the'
+    + ' pointer\'s width', width=>{
+    const memory = recordingGuest({ pointerSize: width,
+        names: { 0x900: 'Local\\Survey' } });
+    const output = new Uint8Array(0x100000);
+    memory.use(output);
+    const { fns, fileHandle } = setup({}, { guest: memory.guest, pointerSize: width });
+    const { NtCreateSection, NtMapViewOfSection, NtOpenSection } = fns.CreateFileMappingW.natives;
+    const at = new DataView(output.buffer);
+    const wide = width === 8;
+    /** @param {number} where */
+    const word = where=>(wide ? at.getBigUint64(where, true) : BigInt(at.getUint32(where, true)));
+    const [HANDLE, BASE, SIZE] = [0x200, 0x220, 0x240];
+    // Past a field of the narrow width, what a 32-bit program keeps there stays.
+    output.fill(0xcc, HANDLE, HANDLE + 0x60);
+    assert.equal(NtCreateSection.handler(
+        [HANDLE, 0, 0, 0, PAGE_READONLY, SEC_COMMIT, fileHandle]), 0);
+    const section = Number(word(HANDLE));
+    /** @param {number} size @param {number} high  the dword past a size's low one */
+    const map = (size, high)=>{
+        output.fill(0xcc, BASE, SIZE + 0x20);
+        output.fill(0, BASE, BASE + width);
+        at.setUint32(SIZE, size, true);
+        at.setUint32(SIZE + 4, high, true);
+        return Number(NtMapViewOfSection.handler([section, CURRENT_PROCESS, BASE, 0, 0, 0, SIZE,
+            1, 0, PAGE_READONLY])) >>> 0;
+    };
+    // 4 GiB and 6 bytes of an 8-byte file: only a 32-bit program's next dword may hold the 1.
+    assert.equal(map(6, 1), wide ? 0xc000001f : 0, 'the size is a SIZE_T');
+    assert.equal(map(6, 0), 0);
+    const view = Number(word(BASE));
+    assert.deepEqual([...output.slice(view, view + 6)], [1, 2, 3, 4, 5, 6]);
+    assert.equal(word(SIZE), 0x1000n, 'and written back as one');
+    assert.deepEqual([output[HANDLE + width], output[BASE + width]], [0xcc, 0xcc],
+        'nothing past them');
+
+    // OBJECT_ATTRIBUTES and its UNICODE_STRING, laid out at the width too.
+    assert.notEqual(fns.CreateFileMappingA.handler(
+        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 0x1000, 0x900]), 0);
+    const [OBJECT, NAME, TEXT] = [0x400, 0x440, 0x460];
+    const path = '\\BaseNamedObjects\\Survey';
+    output.set(new Uint8Array(Buffer.from(path, 'utf16le')), TEXT);
+    at.setUint16(NAME, path.length * 2, true);
+    at.setUint16(NAME + 2, path.length * 2, true);
+    at.setUint32(NAME + width, TEXT, true);
+    at.setUint32(OBJECT, 6 * width, true);
+    at.setUint32(OBJECT + 2 * width, NAME, true);
+    output.fill(0xcc, HANDLE, HANDLE + 0x10);
+    assert.equal(NtOpenSection.handler([HANDLE, 4, OBJECT]), 0);
+    assert.ok(word(HANDLE) !== 0n && word(HANDLE) < 0x10000n, 'a handle, whole');
 });
 
 test('MapViewOfFileEx puts a view where it is asked, on a granule, unless that is taken', ()=>{

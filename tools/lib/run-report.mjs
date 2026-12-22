@@ -80,6 +80,20 @@ export function describeBatchRooms(cork){
 }
 
 /**
+ * How often the executors' journal of code writes lapped a runtime, in one line (cork's
+ * `journalLaps`): each lap checks every region against its bytes.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeLaps(cork){
+    const one = cork?.journalLaps;
+    return one === undefined ? 'journal laps: not measured'
+        : `journal laps: ${one.laps}; ${one.checked} regions checked, ${one.dropped} dropped,`
+            + ` ${one.unread} of them only as their record was not at hand`;
+}
+
+/**
  * Whether the modules a runtime stored were read again, in one line (cork's `storedModules`,
  * for a run under `timings`).
  *

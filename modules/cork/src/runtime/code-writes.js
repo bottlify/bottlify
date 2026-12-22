@@ -266,7 +266,7 @@ export function createCodeWrites(state){
     /**
      * Whether a region's bytes read otherwise now than when it was formed: by every
      * byte forming read where it keeps them, else by the hash of its record's
-     * summary; one with neither has changed.
+     * summary; one with neither to be had now has changed.
      *
      * @param {RegionRecord} record
      */
@@ -275,16 +275,26 @@ export function createCodeWrites(state){
         {
             return sourcesChanged(record.sources, 0, 0x100000000);
         }
-        if (record.summaryText === undefined)
+        const summary = rt.summaryKept(rt.storedOf(record));
+        if (typeof summary !== 'string')
         {
+            counts.laps.unread++;
             return true;
         }
-        return hashOfPlan(read, JSON.parse(record.summaryText).plan) !== record.hash;
+        return hashOfPlan(read, JSON.parse(summary).plan) !== record.hash;
     };
 
     /** @param {any} record */
     const sourcesOf = record=>
         /** @type {{ start: number, bytes: Uint8Array }[]} */ (record.sources);
+    /**
+     * Of `records`, those a byte they were made from differs in. Its closure is here and not
+     * in `storedInto`: a variable a closure holds costs a context at every host write.
+     * @param {any[]} records @param {number} address @param {number} end
+     */
+    const changedOf = (records, address, end)=>
+        records.filter(record=>sourcesChanged(sourcesOf(record), address, end));
+
     /**
      * Bytes at `[address, address + size)` were written while code stood on
      * their pages. A region goes when a byte it was made from now differs:
@@ -380,7 +390,7 @@ export function createCodeWrites(state){
                 // Kept up to date for the next store into none of them.
                 pageChanged(page, address, end);
             }
-            const changed = met?.filter(record=>sourcesChanged(sourcesOf(record), address, end));
+            const changed = met && changedOf(met, address, end);
             if (changed === undefined || changed.length > 0)
             {
                 // Code hot enough to have been translated runs on as it is now,
@@ -522,7 +532,11 @@ export function createCodeWrites(state){
         if (size === -1 || size === 0xffffffff)
         {
             // A lap loses the addresses. Check every region against its bytes.
+            const { laps } = counts;
+            laps.laps++;
+            laps.checked += rt.regions.size;
             const changed = new Set([...rt.regions].filter(bytesChanged));
+            laps.dropped += changed.size;
             for (const [page, on] of [...byPage])
             {
                 invalidatePage(page, [...on].filter(record=>changed.has(record)));

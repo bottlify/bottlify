@@ -35,16 +35,19 @@ const LIBRARY_MODULES = [...readFileSync(new URL('./layers/win32/library-code.js
 for (const [exe, own, other] of [['hello.exe', '.x86.js', '.x64.js'],
     ['hello64.exe', '.x64.js', '.x86.js']])
 {
-    test(`${exe} loads its own width of guest code and no library it does not use`,
-        { timeout: 120000 }, async()=>{
-            const { code, output, loaded } = await run(exe);
-            assert.equal(code, 0);
-            assert.match(output, /hello/i);
-            assert.ok(loaded.some(url=>url.endsWith(`/inguest${own}`)), 'its own width is loaded');
-            assert.deepEqual(loaded.filter(url=>url.endsWith(other)
+    test(`${exe} loads its own width of guest code, one build of the interpreter, and no `
+        + 'library it does not use',
+    { timeout: 120000 }, async()=>{
+        const { code, output, loaded } = await run(exe);
+        assert.equal(code, 0);
+        assert.match(output, /hello/i);
+        assert.ok(loaded.some(url=>url.endsWith(`/inguest${own}`)), 'its own width is loaded');
+        assert.deepEqual(loaded.filter(url=>url.endsWith(other)
                 && !url.endsWith('/system/x86.js')), []);
-            assert.ok(LIBRARY_MODULES.length > 70, `${LIBRARY_MODULES.length} modules named`);
-            assert.deepEqual(loaded.filter(url=>LIBRARY_MODULES.some(path=>url.endsWith(path))),
-                []);
-        });
+        const builds = loaded.filter(url=>/\/interp-wasm[^/]*\.bytes\.js$/.test(url));
+        assert.equal(builds.length, 1, `the interpreter's builds loaded: ${builds}`);
+        assert.ok(LIBRARY_MODULES.length > 70, `${LIBRARY_MODULES.length} modules named`);
+        assert.deepEqual(loaded.filter(url=>LIBRARY_MODULES.some(path=>url.endsWith(path))),
+            []);
+    });
 }

@@ -35,6 +35,7 @@ import {
     IID_IMEM_INPUT_PIN, IID_IPERSIST, IID_IPIN, IMEDIA_FILTER_SLOTS, IPIN_SLOTS, VTABLE,
 } from './interfaces.js';
 import { utf16z } from '../common/utf16.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /**
  * The filter removes a waiter before waking it. A deadline must remove it
@@ -796,12 +797,12 @@ export function createFilterBase(host){
                 pin.type = type;
                 if (pin.spec.allocator)
                 {
-                    pin.memInput = await queryInterface(peer >>> 0, IID_IMEM_INPUT_PIN);
+                    pin.memInput = await queryInterface(wholeAddress(peer), IID_IMEM_INPUT_PIN);
                     const decided = pin.memInput === 0 ? VFW_E_NO_TRANSPORT
                         : await decideAllocator(pin);
                     if (failed(decided))
                     {
-                        await call(peer >>> 0, VTABLE.PinDisconnect);
+                        await call(peer, VTABLE.PinDisconnect);
                         await dropConnection(pin);
                         return decided;
                     }
@@ -809,7 +810,7 @@ export function createFilterBase(host){
                 const told = await pin.spec.connected?.(pin, type, peer) ?? S_OK;
                 if (failed(told))
                 {
-                    await call(peer >>> 0, VTABLE.PinDisconnect);
+                    await call(peer, VTABLE.PinDisconnect);
                     await dropConnection(pin);
                     return told;
                 }

@@ -13,14 +13,14 @@
  */
 
 /**
- * What a library is made of: `code`, its import; `needs`,
- * the libraries its functions call at once, brought with it; `ordinals`, the
- * numbers its exports are imported by; `classes`, the COM classes its making
- * registers, by which a program may ask for it without loading it.
+ * What a library is made of: `code`, its import; `needs`, the libraries its functions
+ * call at once, brought with it; `ordinals`, the numbers its exports are imported by;
+ * `classes`, the COM classes its making registers, by which a program may ask for it
+ * without loading it; `since`, the first Windows with those, by major version.
  *
  * @typedef {{ code?: () => Promise<any>, needs?: readonly string[],
  *     ordinals?: (code: any) => Record<number, string>,
- *     classes?: readonly string[] }} LibraryCode
+ *     classes?: readonly string[], since?: number }} LibraryCode
  */
 
 /**
@@ -41,6 +41,7 @@ export const D3DX11_VERSIONS = [42, 43];
 const d3dx9 = ()=>import('./d3dx9/functions.js');
 const d3dx10 = ()=>together(d3dx9(), import('./d3dx10/functions.js'));
 const d3dx11 = ()=>import('./d3dx11/functions.js');
+const steamclient = ()=>import('./steamclient/functions.js');
 
 /** The filter graph, its mappers, clock, enumerator and filters (`quartz/interfaces.js`). */
 const QUARTZ_CLASSES = [
@@ -374,6 +375,9 @@ const OWN_CODE = {
     },
     'shdocvw.dll': { needs: ['ieframe.dll'] },
     'SHFOLDER.dll': { needs: ['SHELL32.dll'] },
+    // The Steam client's, one name a width.
+    'steamclient.dll': { code: steamclient },
+    'steamclient64.dll': { code: steamclient },
     // The servers of COM classes with no library a program loads.
     'quartz.dll': {
         code: ()=>together(import('./quartz/graph.js'), import('./devenum/devenum.js'),
@@ -391,6 +395,7 @@ const OWN_CODE = {
     },
     'MMDevAPI.dll': {
         code: ()=>import('./ole32/mmdevapi.js'),
+        since: 6,
         classes: ['{BCDE0395-E52F-467C-8E3D-C4579291692E}'],
     },
     'jscript.dll': {

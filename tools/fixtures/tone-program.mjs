@@ -31,7 +31,7 @@ const tone = frames=>{
 };
 
 /** @param {string} text @returns {number[]} a GUID's sixteen bytes */
-const guid = text=>{
+export const guid = text=>{
     const hex = text.replace(/[{}-]/g, '');
     /** @type {number[]} */
     const bytes = [];
@@ -286,9 +286,12 @@ const DS_LEAST = RATE * 2 / 100;
  * secondary buffer of 100 ms, filled before Play, then every 5 ms the stretch
  * the play cursor has left behind written again from the tone (two parts
  * where it wraps), until the tone and a buffer of silence after it are out;
- * then it waits for the buffer to be heard and exits.
+ * then it waits for the buffer to be heard and exits. `endless`: it starts the
+ * tone again instead, for a run that is measured while it plays.
+ *
+ * @param {{ endless?: boolean }} [options]
  */
-export function directSoundTone(){
+export function directSoundTone({ endless = false } = {}){
     return buildExe({
         imports: {
             'DSOUND.dll': ['DirectSoundCreate'],
@@ -376,6 +379,12 @@ export function directSoundTone(){
             bytes.push(0xa1, ...u32(at('left')), 0x2b, 0x05, ...u32(at('amount')),
                 0xa3, ...u32(at('left')), 0x0f, 0x8f);
             bytes.push(...u32(loop - (bytes.length + 4)));
+            if (endless)
+            {
+                bytes.push(0xc7, 0x05, ...u32(at('cursor')), ...u32(at('tone')),
+                    0xc7, 0x05, ...u32(at('left')), ...u32(TONE_FRAMES * 2), 0xe9);
+                bytes.push(...u32(loop - (bytes.length + 4)));
+            }
             // What is still in the buffer heard before it goes.
             bytes.push(...call(iat, 'Sleep', [300]), ...call(iat, 'ExitProcess', [0]));
             return bytes;

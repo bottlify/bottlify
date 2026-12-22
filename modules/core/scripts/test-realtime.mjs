@@ -16,6 +16,7 @@
 import { spawnSync } from 'node:child_process';
 
 const FILES = ['src/sound-delivery.itest.js',
+    'src/zero-garbage.itest.js',
     'src/layers/graphics/remote/worker-garbage.itest.js',
     'src/layers/graphics/remote/d3d9-garbage.itest.js'];
 const run = spawnSync(process.execPath,

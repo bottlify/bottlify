@@ -76,7 +76,7 @@ test('a region with a callee\'s copies runs as the interpreter runs it, from eve
     m.write(CODE, TWICE);
     m.setReg('esp', STACK);
     const unit = m.translate(CODE);
-    assert.deepEqual([...unit.translation.labels.keys()].sort((a, b)=>a - b),
+    assert.deepEqual(unit.translation.labels.map(([start])=>start).sort((a, b)=>a - b),
         [CODE, LOOP, CODE + 15, CODE + 18, F]);
     const exit = unit.run(CODE, 1000);
     assert.equal(exit.kind, Exit.HALT);

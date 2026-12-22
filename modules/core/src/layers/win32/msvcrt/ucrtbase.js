@@ -124,7 +124,7 @@ export function createUcrtbaseFunctions(crt, host){
     };
 
     /** @param {number} handler @param {number[]} args */
-    const call = (handler, args)=>host.callGuest(handler >>> 0, args, host.currentThread?.());
+    const call = (handler, args)=>host.callGuest(handler, args, host.currentThread?.());
 
     const seam = /** @type {any} */ (crt)[INVALID_PARAMETERS];
     // The universal runtime's own handler, and each thread's (decisions.md A255).
@@ -819,7 +819,7 @@ export function createUcrtbaseFunctions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([callback])=>{
-                threadLocalExit = callback >>> 0;
+                threadLocalExit = callback;
                 return 0;
             },
         },
