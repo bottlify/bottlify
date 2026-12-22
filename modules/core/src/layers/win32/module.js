@@ -2281,6 +2281,26 @@ export function createWin32Module(){
                 withHeldFile: (path, use)=>withHeldFile(volume, { heap, guest }, path, use),
                 fullPath: path=>filesystem.resolve(path).path || path,
             });
+            /**
+             * Device contexts over pixels this layer did not allocate.
+             *
+             * Not part of any library, because no program calls it: it is how a
+             * drawing surface owned elsewhere becomes something GDI can draw
+             * into, which is what a program is really asking for when it takes
+             * a device context on a surface and then uses GDI on it.
+             */
+            const surfaceDcs = {
+                /** @param {any} attributes */
+                createSurfaceDc: attributes=>gdi.createSurfaceDc(attributes),
+                /** @param {number} handle */
+                deleteSurfaceDc: handle=>gdi.deleteSurfaceDc(handle),
+                /** @param {number} width @param {number} height */
+                createPbufferDc: (width, height)=>gdi.createPbufferDc(width, height),
+                /** @param {number} hdc */
+                describeDrawable: hdc=>gdi.describeDrawable(hdc),
+                /** @param {number} hdc */
+                bitmapSurface: hdc=>gdi.bitmapSurface(hdc),
+            };
 
             // The transport is injected, as the GPU device and the block store are.
             // Without one this is a machine with a network card and no cable: every
@@ -7362,26 +7382,7 @@ export function createWin32Module(){
                  */
                 activationContexts: ()=>activation.loaderApi,
 
-                /**
-                 * Device contexts over pixels this layer did not allocate.
-                 *
-                 * Not part of any library, because no program calls it: it is how a
-                 * drawing surface owned elsewhere becomes something GDI can draw
-                 * into, which is what a program is really asking for when it takes
-                 * a device context on a surface and then uses GDI on it.
-                 */
-                gdi: ()=>({
-                    /** @param {any} attributes */
-                    createSurfaceDc: attributes=>gdi.createSurfaceDc(attributes),
-                    /** @param {number} handle */
-                    deleteSurfaceDc: handle=>gdi.deleteSurfaceDc(handle),
-                    /** @param {number} width @param {number} height */
-                    createPbufferDc: (width, height)=>gdi.createPbufferDc(width, height),
-                    /** @param {number} hdc */
-                    describeDrawable: hdc=>gdi.describeDrawable(hdc),
-                    /** @param {number} hdc */
-                    bitmapSurface: hdc=>gdi.bitmapSurface(hdc),
-                }),
+                gdi: ()=>surfaceDcs,
 
                 /**
                  * The libraries an assembly the engine's store holds carries in

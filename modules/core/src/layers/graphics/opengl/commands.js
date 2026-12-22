@@ -745,6 +745,18 @@ export function playRing(context, records, since, named){
 }
 
 /**
+ * `RUN.copies` of a nested run. Apart from `ringRun`: the closure there had every run make a
+ * scope for it.
+ *
+ * @param {import('../internal/guest-span.js').ByteSource} records
+ * @param {number[]} whole  as `RUN`'s
+ */
+const copiesOf = (records, whole)=>({
+    /** @param {number} piece */
+    record: piece=>records.subarray(whole[piece * 2] * 4, whole[piece * 2 + 1] * 4),
+});
+
+/**
  * `playRing`'s run.
  *
  * @param {any} context @param {import('../internal/guest-span.js').ByteSource} records
@@ -826,10 +838,7 @@ function ringRun(context, records, since, named){
     pieces.count = count;
     if (nested)
     {
-        return context.commands(pieces, {
-            /** @param {number} piece */
-            record: piece=>records.subarray(whole[piece * 2] * 4, whole[piece * 2 + 1] * 4),
-        });
+        return context.commands(pieces, copiesOf(records, whole));
     }
     RUN.records = records;
     return context.commands(pieces, RUN.copies);

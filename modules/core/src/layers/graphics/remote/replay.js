@@ -1829,6 +1829,8 @@ export function createRecording(options){
         const counting = name === 'addRef' || name === 'release';
         const resetting = name === 'Reset' || name === 'ResetEx';
         const running = name === RUN;
+        /** What it reads the program's memory for, asked by its name once. */
+        const reading = readsAs?.(name) ?? 'other';
         /** The method's number in the writer's table, once it has one. */
         let nameId = -1;
         /** @type {number | undefined} */
@@ -2022,7 +2024,7 @@ export function createRecording(options){
                 lent.clear();
                 if (reads.length)
                 {
-                    lendHeld(reads, lent, readsAs?.(name) ?? 'other');
+                    lendHeld(reads, lent, reading);
                 }
                 if (!failed)
                 {

@@ -891,16 +891,20 @@ export function createWgl(options){
             return address;
         },
 
-        /** @param {number} hdc @returns {boolean} */
+        /**
+         * @param {number} hdc
+         * @returns {DrawableInfo | null}  the drawable whose frame is to be shown, null for a
+         *     DC that names none
+         */
         SwapBuffers(hdc){
             const drawable = describe(hdc);
             if (!drawable)
             {
                 fail(WIN32_ERROR.INVALID_HANDLE);
-                return false;
+                return null;
             }
             swaps.set(drawable.key, (swaps.get(drawable.key) ?? 0) + 1);
-            return true;
+            return drawable;
         },
     };
 

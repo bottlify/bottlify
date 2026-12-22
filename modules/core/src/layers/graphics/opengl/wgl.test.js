@@ -166,7 +166,7 @@ test('a stale device context fails every entry point with ERROR_INVALID_HANDLE',
     assert.equal(f.wgl.DescribePixelFormat(STALE_DC, 0, 0), 0);
     assert.equal(f.wgl.getLastError(), WIN32_ERROR.INVALID_HANDLE);
 
-    assert.equal(f.wgl.SwapBuffers(STALE_DC), false);
+    assert.equal(f.wgl.SwapBuffers(STALE_DC), null);
     assert.equal(f.wgl.getLastError(), WIN32_ERROR.INVALID_HANDLE);
 
     assert.equal(f.wgl.wglCreateContext(STALE_DC), null);
@@ -543,8 +543,8 @@ test('SwapBuffers counts against the drawable, not the device context', ()=>{
     const context = f.wgl.wglCreateContext(WINDOW_DC);
     assert.equal(f.wgl.wglMakeCurrent(WINDOW_DC, context), true);
 
-    assert.equal(f.wgl.SwapBuffers(WINDOW_DC), true);
-    assert.equal(f.wgl.SwapBuffers(OTHER_WINDOW_DC), true);
+    assert.equal(f.wgl.SwapBuffers(WINDOW_DC)?.key, 'window:1');
+    assert.notEqual(f.wgl.SwapBuffers(OTHER_WINDOW_DC), null);
 
     assert.equal(f.wgl.swapCount(WINDOW_DC), 2);
     assert.equal(f.wgl.swapCount(MEMORY_DC), 0);

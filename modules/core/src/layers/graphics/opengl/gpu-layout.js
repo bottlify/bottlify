@@ -1118,8 +1118,12 @@ export class LockedReads {
 
     clear(){
         this.epoch = -1;
-        this.strides.clear();
-        this.values.clear();
+        // An empty map cleared makes a table for it all the same.
+        if (this.strides.size > 0)
+        {
+            this.strides.clear();
+            this.values.clear();
+        }
     }
 }
 

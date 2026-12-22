@@ -759,15 +759,14 @@ export function createOpengl(services){
      * the process's own executor from the thread loading behind it. Zero shows
      * it at once. A swap the device already holds has waited.
      *
-     * @param {number} hdc @param {any} answer
+     * @param {import('./wgl.js').DrawableInfo} drawable @param {any} answer
      */
-    const paced = (hdc, answer)=>{
+    const paced = (drawable, answer)=>{
         if (!services.waitUntil || answer instanceof Promise || !answer)
         {
             return answer;
         }
-        const key = describeDrawable(hdc >>> 0)?.key;
-        const interval = key === undefined ? 1 : swapIntervals.get(key) ?? 1;
+        const interval = swapIntervals.get(drawable.key) ?? 1;
         const at = clock();
         const wait = presents.present(at, interval <= 0 ? PRESENT_INTERVAL_IMMEDIATE
             : SWAP_TO_PRESENT_INTERVAL[Math.min(interval, 4)]);
@@ -1135,15 +1134,14 @@ export function createOpengl(services){
      * @returns {Promise<void> | null} what a swap on the device waits on
      *     before it answers, or null
      */
-    const presentCurrentFrame = (/** @type {number} */ hdc)=>{
-        const held = showFrame(hdc);
+    const presentCurrentFrame = (/** @type {import('./wgl.js').DrawableInfo} */ drawable)=>{
+        const held = showFrame(drawable);
         // The window's client area is the default framebuffer's size, as a
         // driver keeps it: a window resized since the context was made current
         // on it -- SDL makes it current at the size it was created and then
         // goes full-screen -- draws its next frame at the new size, the
         // viewport the program's to set.
-        const drawable = describeDrawable(hdc >>> 0);
-        if (drawable && (drawable.window ?? 0) !== 0)
+        if ((drawable.window ?? 0) !== 0)
         {
             current()?.resize(drawable.width, drawable.height);
         }
@@ -1151,7 +1149,7 @@ export function createOpengl(services){
     };
 
     /** @returns {Promise<void> | null} */
-    const showFrame = (/** @type {number} */ hdc)=>{
+    const showFrame = (/** @type {import('./wgl.js').DrawableInfo} */ drawable)=>{
         services.presented?.();
         const context = current();
         if (!context || !services.present)
@@ -1167,9 +1165,8 @@ export function createOpengl(services){
         // the screen between two frames.
         // ponytail: the size alone, not the place; a window of the screen's
         // size moved off it is still taken for one that covers it.
-        const drawable = describeDrawable(hdc >>> 0);
-        const window = drawable?.window ?? 0;
-        const exclusive = window !== 0 && drawable !== null
+        const window = drawable.window ?? 0;
+        const exclusive = window !== 0
             && drawable.width >= screen().width && drawable.height >= screen().height;
         if (onDevice)
         {
@@ -1230,6 +1227,26 @@ export function createOpengl(services){
         }, window, exclusive);
         return null;
     };
+
+    /**
+     * The frame of a DC's drawable shown, the drawable looked at once: `shown` once it may go
+     * on, `refused` for a DC that names none.
+     *
+     * @template T
+     * @param {number} hdc @param {T} shown @param {T} refused
+     * @returns {T | Promise<T>}
+     */
+    const swap = (hdc, shown, refused)=>{
+        const drawable = wgl.SwapBuffers(hdc >>> 0);
+        if (!drawable)
+        {
+            return refused;
+        }
+        const held = presentCurrentFrame(drawable);
+        return held ? answerAfter(held, shown) : paced(drawable, shown);
+    };
+    /** @template T @param {Promise<void>} held @param {T} answer */
+    const answerAfter = (held, answer)=>held.then(()=>answer);
 
     /**
      * A call that needs a current context. Without one it does nothing and
@@ -2485,24 +2502,10 @@ export function createOpengl(services){
             return packed instanceof Promise ? packed.then(write) : write(packed);
         },
 
-        wglSwapBuffers: ([hdc])=>{
-            if (!wgl.SwapBuffers(hdc >>> 0))
-            {
-                return 0;
-            }
-            const held = presentCurrentFrame(hdc);
-            return held ? held.then(()=>1) : paced(hdc, 1);
-        },
+        wglSwapBuffers: ([hdc])=>swap(hdc, 1, 0),
 
         /** The layer form, where layer bit 0 is the main plane. */
-        wglSwapLayerBuffers: ([hdc, planes])=>{
-            if ((planes & 1) === 0 || !wgl.SwapBuffers(hdc >>> 0))
-            {
-                return 0;
-            }
-            const held = presentCurrentFrame(hdc);
-            return held ? held.then(()=>1) : paced(hdc, 1);
-        },
+        wglSwapLayerBuffers: ([hdc, planes])=>((planes & 1) === 0 ? 0 : swap(hdc, 1, 0)),
     };
 
     Object.assign(swaps, debug.waiting);
@@ -2767,12 +2770,7 @@ export function createOpengl(services){
         swapBuffers(hdc){
             drain();
             publishSources();
-            if (!wgl.SwapBuffers(hdc >>> 0))
-            {
-                return false;
-            }
-            const held = presentCurrentFrame(hdc);
-            return held ? held.then(()=>true) : paced(hdc, true);
+            return swap(hdc, true, false);
         },
 
         /**
