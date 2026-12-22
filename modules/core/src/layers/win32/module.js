@@ -2521,7 +2521,6 @@ export function createWin32Module(){
             /** The WASAPI endpoint's account, once registered. @type {{ streams: () => any[] } | undefined} */
             let mmDevApi;
             const mmTimers = createTimerService({
-                long: pointerSize === 8,
                 /** @param {number} bytes */
                 allocate: bytes=>heap.allocate(bytes),
                 guest,

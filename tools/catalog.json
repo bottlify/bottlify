@@ -1784,6 +1784,15 @@
    "read": "`heap` is the sampler's JS objects a call, `buffers` the backing stores a call: the 3 MiB array is a 186-byte header to the heap and its 3 MiB in buffers. `bytesPerCall`/`bytesPerAwait` answer the two summed. A buffers figure it cannot read (every call ran a collection) is an error `buffer bytes not measured`, never 0."
   },
   {
+   "path": "tools/fixtures/call-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Build a PE program of either width from the calls it makes, with routines and COM objects of its own for the system to call",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/make-pe.mjs",
    "category": "fixtures",
    "kind": "fixture",

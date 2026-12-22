@@ -19,12 +19,19 @@
  */
 
 import { E_INVALIDARG, E_POINTER, S_OK, drive } from './kit.js';
+import { struct } from '../../../system/layout.js';
 import { wholeAddress } from '../common/pointers.js';
 
 const IID_IMFASYNCRESULT = '{AC6B7889-0740-4D51-8619-905994A55CC6}';
 
-/** MFASYNCRESULT's offsets in a 32-bit process. */
-const FIELD = Object.freeze({ CALLBACK: 24, STATUS: 28, BYTES: 32, EVENT: 36, SIZE: 40 });
+/** The object's vtable pointer, then MFASYNCRESULT's own: an OVERLAPPED and what follows it. */
+const MFASYNCRESULT = struct([
+    ['lpVtbl', 'ptr'],
+    ['Internal', 'ptr'], ['InternalHigh', 'ptr'], ['Offset', 'u32'], ['OffsetHigh', 'u32'],
+    ['overlappedEvent', 'ptr'],
+    ['pCallback', 'ptr'], ['hrStatusResult', 'i32'], ['dwBytesTransferred', 'u32'],
+    ['hEvent', 'ptr'],
+]);
 /** IMFAsyncCallback::Invoke, after IUnknown's three and GetParameters. */
 const INVOKE_SLOT = 4;
 const MF_E_INVALID_WORKQUEUE = 0xc00d36ff | 0;
@@ -42,7 +49,8 @@ const FIRST_QUEUE = 0x10000;
  * @param {import('./kit.js').MfHost & AsyncHost} host
  */
 export function createAsync(kit, host){
-    const { u32, putU32s } = kit;
+    const { guest } = host;
+    const FIELD = MFASYNCRESULT.at(guest.pointerSize);
     /** Work queues MFAllocateWorkQueue made, with their lock counts. */
     /** @type {Map<number, number>} */
     const queues = new Map();
@@ -65,7 +73,7 @@ export function createAsync(kit, host){
         // method answers.
         return drive((function* (){
             yield kit.addRef(pointer, host.callerThread?.());
-            putU32s(out, [pointer]);
+            guest.setPtr(out, pointer);
             return S_OK;
         })());
     };
@@ -74,9 +82,10 @@ export function createAsync(kit, host){
     const methods = [
         { name: 'GetState', argBytes: 8, invoke: (object, [out])=>
             handOut(/** @type {any} */ (object).state.state, out) },
-        { name: 'GetStatus', argBytes: 4, invoke: object=>u32(at(object) + FIELD.STATUS) | 0 },
+        { name: 'GetStatus', argBytes: 4, invoke: object=>
+            guest.i32(at(object) + FIELD.hrStatusResult) },
         { name: 'SetStatus', argBytes: 8, invoke: (object, [status])=>{
-            putU32s(at(object) + FIELD.STATUS, [status]);
+            guest.set32(at(object) + FIELD.hrStatusResult, status);
             return S_OK;
         } },
         { name: 'GetObject', argBytes: 8, invoke: (object, [out])=>
@@ -96,7 +105,7 @@ export function createAsync(kit, host){
      */
     const create = (object, callback, state)=>{
         const thread = host.callerThread?.();
-        const held = [object, callback, state].map(pointer=>pointer >>> 0);
+        const held = [object, callback, state].map(wholeAddress);
         const made = kit.make({
             primary: asyncResult,
             state: { object: held[0], callback: held[1], state: held[2] },
@@ -118,7 +127,8 @@ export function createAsync(kit, host){
         const pointer = at(made);
         if (pointer !== 0)
         {
-            putU32s(pointer + FIELD.CALLBACK, [held[1], S_OK, 0, 0]);
+            guest.fill(pointer + FIELD.Internal, 0, FIELD.SIZE - FIELD.Internal);
+            guest.setPtr(pointer + FIELD.pCallback, held[1]);
         }
         return { made, pointer, held: refs };
     };
@@ -130,8 +140,9 @@ export function createAsync(kit, host){
      * @param {number} result @returns {number}
      */
     const invoke = result=>{
-        const callback = u32(wholeAddress(result) + FIELD.CALLBACK);
-        if ((result >>> 0) === 0 || callback === 0)
+        const pointer = wholeAddress(result);
+        const callback = pointer === 0 ? 0 : guest.ptr(pointer + FIELD.pCallback);
+        if (callback === 0)
         {
             return E_INVALIDARG;
         }
@@ -140,10 +151,9 @@ export function createAsync(kit, host){
             kit.sayOnce('MFInvokeCallback', 'no platform thread to call the program back on');
             return E_INVALIDARG;
         }
-        kit.addRef(result, host.callerThread?.());
-        const entry = u32(u32(callback) + INVOKE_SLOT * 4);
-        host.notices.deliver(entry, [callback, result >>> 0], ()=>{
-            void kit.release(result >>> 0);
+        kit.addRef(pointer, host.callerThread?.());
+        host.notices.deliver(guest.method(callback, INVOKE_SLOT), [callback, pointer], ()=>{
+            void kit.release(pointer);
         });
         return S_OK;
     };

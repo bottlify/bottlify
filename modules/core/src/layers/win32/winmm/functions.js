@@ -38,7 +38,7 @@ import { keepWave } from './wave.js';
 import { MAX_PERIOD } from './timers.js';
 import { SOUND_ADAPTER_NAME, SOUND_DEVICE_INTERFACE } from '../devices.js';
 import { createMciVideo } from './mci-video.js';
-import { wholeAddress } from '../common/pointers.js';
+import { forwarded, pointerArg, wholeAddress } from '../common/pointers.js';
 import { bufferPort, guestFields, verifyGuestRange, writeMade } from '../../../system/port.js';
 import { signed } from '../../../system/signature.js';
 import { withGuestBytes } from '../common/guest.js';
@@ -700,7 +700,7 @@ export function createWinmmFunctions(host){
      * @property {number} bytesPerSecond
      * @property {number} callbackKind
      * @property {number} callbackTarget
-     * @property {number} callbackInstance
+     * @property {number | bigint} callbackInstance
      * @property {{ header: number, length: number }[]} queue
      * @property {number} playedBytes  Into the buffer at the head of the queue.
      * @property {number} position     Bytes played to the end since the open or the last reset.
@@ -1327,9 +1327,11 @@ export function createWinmmFunctions(host){
             sig: 'MMRESULT timeSetEvent(UINT uDelay, UINT uResolution, '
                 + 'LPTIMECALLBACK lpTimeProc, DWORD_PTR dwUser, UINT fuEvent)',
             /** @param {number[]} args */
-            handler: ([delay, , proc, user, flags])=>
-                host.timers ? host.timers.set(delay >>> 0, wholeAddress(proc), user >>> 0,
-                    flags >>> 0) : 0,
+            handler: args=>{
+                const [delay, , proc, , flags] = args;
+                return host.timers?.set(delay >>> 0, wholeAddress(proc), forwarded(args, 3),
+                    flags >>> 0) ?? 0;
+            },
         },
         timeKillEvent: {
             sig: 'MMRESULT timeKillEvent(UINT uTimerID)',
@@ -1537,7 +1539,8 @@ export function createWinmmFunctions(host){
                 + 'LPCWAVEFORMATEX pwfx, DWORD_PTR dwCallback, DWORD_PTR dwInstance, '
                 + 'DWORD fdwOpen)',
             /** @param {number[]} args */
-            handler: ([out, device, format, callback, instance, flags])=>{
+            handler: args=>{
+                const [out, device, format, , , flags] = args;
                 if ((device | 0) !== -1 && (device >>> 0) !== 0)
                 {
                     return MMSYSERR_BADDEVICEID;
@@ -1598,8 +1601,8 @@ export function createWinmmFunctions(host){
                     openedAs: device >>> 0,
                     bytesPerSecond,
                     callbackKind: (flags >>> 0) & CALLBACK_TYPEMASK,
-                    callbackTarget: callback >>> 0,
-                    callbackInstance: instance >>> 0,
+                    callbackTarget: pointerArg(args, 3),
+                    callbackInstance: forwarded(args, 4),
                     queue: [],
                     playedBytes: 0,
                     position: 0,
