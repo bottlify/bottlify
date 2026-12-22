@@ -14,6 +14,13 @@
  * opens the ranges over its page that its claim left read in place by nothing.
  */
 
+/*
+ * No hold waits for a store under way on another executor, its page tested and the bytes not
+ * yet written: nothing in the program put it after the call that lends, so on Windows it may
+ * land in what that call copies as well. One the program did put after finds the page held
+ * (`held-stores.itest.js`).
+ */
+
 /**
  * What reads pages where they lie (a graphics root's lender): asked of every page a
  * write or a trapped store reaches.
