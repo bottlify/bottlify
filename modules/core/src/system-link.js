@@ -380,7 +380,7 @@ export function remoteSystem(ask, handlers = {}, link = undefined, volume = null
             /** @param {string} space @param {string} name */
             bring(space, name){
                 awaited.add(`${space}${name}`);
-                tell('bundle', 'bring', [space, name]);
+                return call('bundle', 'bring', [space, name]);
             },
             // Asked of the run only for one asked back before.
             /** @param {string} space @param {string} name */

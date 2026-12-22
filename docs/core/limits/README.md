@@ -194,7 +194,7 @@ event, an error. Neither stops the program.
 - A view past the first 4 GiB of a file is refused.
 - A page of a mapped file whose bytes cannot be read, once the bundle's tries are over, is
   EXCEPTION_IN_PAGE_ERROR (STATUS_IO_DEVICE_ERROR under it) to the program and to a host call
-  that reads it. A store that meets it is told as a read.
+  that reads it.
 
 ## Images (WIC)
 

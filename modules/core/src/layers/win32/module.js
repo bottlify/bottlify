@@ -2729,6 +2729,7 @@ export function createWin32Module(){
                     guest,
                     unwinder,
                     longState: ()=>cpuRegisters.long(),
+                    vectored: seh.vectored,
                     /** @param {any} call */
                     callFunclet: ({ entry, rcx = 0, rdx = 0, r8 = 0, r9 = 0, stack, thread })=>
                         raxOf(bridge.callGuest({ entry, args: [rcx, rdx, r8, r9], thread,

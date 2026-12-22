@@ -362,11 +362,10 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
         });
 
     // Windows' EXCEPTION_IN_PAGE_ERROR for a page whose bytes cannot be read: the kind of
-    // access, the address, the status. Cork's interpreter says a read for a store too, so the
-    // kind of one is not held here.
+    // access, the address, the status.
     for (const [how, options, whats] of /** @type {[string, Record<string, any>, string[]][]} */ ([
         ['one executor', {}, ['read', 'read by a host call', 'written']],
-        ['two executors', { cpu: { cores: 2, eager: true } }, ['read']],
+        ['two executors', { cpu: { cores: 2, eager: true } }, ['read', 'written']],
         ['a worker of its own', { concurrency: 2 }, ['read', 'read by a host call']]]))
     {
         for (const what of whats)
@@ -383,15 +382,13 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
                 const app = await createApp({ ...machine(bits), ...options, bundle: source.bundle,
                     executable: programOf(bits, [open('f', 'data.bin', READ | WRITE),
                         section('s', 'f', PAGE_READWRITE), map('v', 's', MAP_WRITE), { note: 'v' },
-                        { catches: true }, step]) });
+                        { catches: 'filter' }, step]) });
                 t.after(()=>app.dispose());
                 source.read.broken = true;
                 assert.equal(await app.run({ timeoutMs: 30000 }), 0);
-                const [view, code, count, kind, address, status] =
-                    wordsOf(await app.files.read(JOURNAL)) ?? [];
-                assert.deepEqual([code, count, address, status],
-                    [0xc0000006, 3, view + 0x20000, 0xc0000185]);
-                what !== 'written' && assert.equal(kind, 0, 'a read');
+                const [view, ...caught] = wordsOf(await app.files.read(JOURNAL)) ?? [];
+                assert.deepEqual(caught.slice(0, 5),
+                    [0xc0000006, 3, what === 'written' ? 1 : 0, view + 0x20000, 0xc0000185]);
             });
         }
     }
