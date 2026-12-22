@@ -72,9 +72,8 @@ const NO_WAIT = Object.freeze({ wait: false });
  * frame table at byte `frames` of its buffer: their frames one after another, or -1, as for
  * a frame not mapped, out or trimmed (`lies`).
  *
- * @param {Uint8Array} memory @param {number} frames @param {number} base
- * @param {number} address @param {number} length @param {number} [entryBytes]  4, or 8
- * @param {number} [frameCount]  how many the table has
+ * @param {Uint8Array} memory @param {number} frames @param {number} base @param {number} address
+ * @param {number} length @param {number} [entryBytes] @param {number} [frameCount]  the table's
  */
 export function placeOf(memory, frames, base, address, length, entryBytes = 4,
     frameCount = LOW_FRAMES)
@@ -445,8 +444,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
 /**
  * @typedef {Object} Borrower
  * @property {ReturnType<typeof createWriteStamps>} stamps
- * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places of
- *     the lending's memory: a lend begun by number, or told and read by range
+ * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places
  * @property {(address: number, length: number) => number} placed  where a span of guest
  *     memory lies whole in the lending's memory, or -1
  * @property {() => Uint8Array} memory  the lending's memory whole, a place an offset of it
@@ -465,11 +463,10 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  * The reading side, on the played side's thread.
  *
  * @param {import('@bottlify/cellar').LendingMemory} lending
- * @param {(address: number, length: number) => number} placed  where a span lies whole
- *     in the lending's memory, as the lender found it (`placeOf`): the frame table holds
- *     while it is lent
+ * @param {Borrower['placed']} placed  as the lender found it (`placeOf`): the frame table
+ *     holds while a range is lent
  * @param {BorrowerRun} run  this thread's part of the run, which takes the lending back
- * @param {(detail: string) => void} [lost]  told what a call was to read and no place has
+ * @param {Borrower['lost']} [lost]
  * @returns {Borrower}
  */
 export function createBorrower(lending, placed, run, lost = ()=>{}){
