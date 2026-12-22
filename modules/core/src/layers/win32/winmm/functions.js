@@ -38,7 +38,7 @@ import { keepWave } from './wave.js';
 import { MAX_PERIOD } from './timers.js';
 import { SOUND_ADAPTER_NAME, SOUND_DEVICE_INTERFACE } from '../devices.js';
 import { createMciVideo } from './mci-video.js';
-import { forwarded, pointerArg, wholeAddress } from '../common/pointers.js';
+import { forwarded, lowDword, pointerArg, wholeAddress } from '../common/pointers.js';
 import { bufferPort, guestFields, verifyGuestRange, writeMade } from '../../../system/port.js';
 import { signed } from '../../../system/signature.js';
 import { withGuestBytes } from '../common/guest.js';
@@ -405,6 +405,8 @@ const NEVER_MAPPED = 0x10000;
 const WAVE_OUT_NAME = SOUND_ADAPTER_NAME;
 
 /** The driver messages a program sends through waveOutMessage and waveInMessage. */
+/** WAVE_MAPPER as a UINT: the device the mapper chooses. */
+const WAVE_MAPPER = 0xffffffff;
 const DRV_QUERYMAPPABLE = 0x0805;
 const DRV_QUERYDEVICEINTERFACE = 0x080c;
 const DRV_QUERYDEVICEINTERFACESIZE = 0x080d;
@@ -1487,7 +1489,8 @@ export function createWinmmFunctions(host){
             handler: ([hwo, message, first, second])=>{
                 const target = volumeTarget(hwo);
                 return target !== MMSYSERR_NOERROR
-                    ? target : driverMessage(message >>> 0, first >>> 0, second >>> 0, 0);
+                    ? target : driverMessage(message >>> 0, wholeAddress(Number(first)),
+                        wholeAddress(Number(second)), 0);
             },
         },
 
@@ -1541,7 +1544,8 @@ export function createWinmmFunctions(host){
             /** @param {number[]} args */
             handler: args=>{
                 const [out, device, format, , , flags] = args;
-                if ((device | 0) !== -1 && (device >>> 0) !== 0)
+                const id = lowDword(device);
+                if (id !== WAVE_MAPPER && id !== 0)
                 {
                     return MMSYSERR_BADDEVICEID;
                 }
@@ -1598,7 +1602,7 @@ export function createWinmmFunctions(host){
                 /** @type {WaveOut} */
                 const opened = {
                     handle,
-                    openedAs: device >>> 0,
+                    openedAs: id,
                     bytesPerSecond,
                     callbackKind: (flags >>> 0) & CALLBACK_TYPEMASK,
                     callbackTarget: pointerArg(args, 3),
@@ -1830,7 +1834,8 @@ export function createWinmmFunctions(host){
             handler: ([hwi, message, first, second])=>((hwi | 0) === -1
                 && (message === DRVM_MAPPER_PREFERRED_GET
                     || message === DRVM_MAPPER_CONSOLEVOICECOM_GET)
-                ? driverMessage(message >>> 0, first >>> 0, second >>> 0, -1)
+                ? driverMessage(message >>> 0, wholeAddress(Number(first)),
+                    wholeAddress(Number(second)), -1)
                 : MMSYSERR_BADDEVICEID),
         },
 

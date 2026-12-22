@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    HIGH, LOW, cutHandlers, mangledPointers, raxOf, sameAnswer, writeDifferences,
+    HIGH, LOW, cutHandlers, mangledPointers, mixedNumbers, raxOf, sameAnswer, writeDifferences,
 } from './check-wide-addresses.mjs';
 
 test('RAX is a dword sign-extended, a bigint whole, nothing for no number', ()=>{
@@ -128,6 +128,24 @@ test('a handler that cuts an address it is handed whole is found by its own sour
         'once for a spec under two names; none where nothing is handed whole');
     assert.deepEqual([...cutHandlers(libraries, /Kept/)], []);
 });
+
+test('a handler whose helper cuts a pointer-sized integer handed whole is found by its call',
+    async()=>{
+        const cut = (/** @type {number} */ value)=>value >>> 0;
+        const sig = 'BOOL PostIt(HWND hwnd, LPARAM lParam)';
+        const libraries = { 'A.dll': {
+            Cuts: { sig, handler: (/** @type {number[]} */ [, value])=>cut(value) },
+            Late: { sig, handler: async(/** @type {number[]} */ [, value])=>cut(value) },
+            Keeps: { sig, handler: (/** @type {number[]} */ [, value])=>(value === 0 ? 0 : 1) },
+            Direct: { sig, handler: (/** @type {number[]} */ [, value])=>value | 0 },
+            Without: { sig: 'BOOL Close(HWND hwnd)', handler: ()=>1 },
+        } };
+        const { called, found } = await mixedNumbers(
+            /** @type {any} */ ({ base: HIGH, libraries }));
+        assert.equal(called, 4);
+        assert.deepEqual([...found.keys()], ['A.dll!Cuts', 'A.dll!Late', 'A.dll!Direct']);
+        assert.deepEqual([...cutHandlers(libraries)], [['A.dll!Direct', ['value | 0']]]);
+    });
 
 /** @param {number} at */
 const write = at=>at;

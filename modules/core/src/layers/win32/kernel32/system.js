@@ -35,7 +35,7 @@ import { systemMessage } from './system-messages.js';
 import { compareStrings, encodeAnsi } from './locale.js';
 import { THREAD_ERROR_MODES, fromRtlMode, toRtlMode } from './error-mode.js';
 import { STATUS } from '../ntdll/status.js';
-import { highestUserAddress, wholeAddress } from '../common/pointers.js';
+import { countOf, highestUserAddress, wholeAddress } from '../common/pointers.js';
 
 const STATUS_SUCCESS = STATUS.SUCCESS;
 const STATUS_ACCESS_VIOLATION = STATUS.ACCESS_VIOLATION;
@@ -1471,7 +1471,7 @@ export function createSystemFunctions(host){
         IsBadReadPtr: {
             sig: 'BOOL IsBadReadPtr(const VOID *lp, UINT_PTR ucb)',
             /** @param {number[]} args */
-            handler: ([pointer, length])=>(accessible(wholeAddress(pointer), length >>> 0,
+            handler: ([pointer, length])=>(accessible(wholeAddress(pointer), countOf(length),
                 false) ? 0 : 1),
         },
 
@@ -1486,7 +1486,7 @@ export function createSystemFunctions(host){
         IsBadWritePtr: {
             sig: 'BOOL IsBadWritePtr(LPVOID lp, UINT_PTR ucb)',
             /** @param {number[]} args */
-            handler: ([pointer, length])=>(accessible(wholeAddress(pointer), length >>> 0,
+            handler: ([pointer, length])=>(accessible(wholeAddress(pointer), countOf(length),
                 true) ? 0 : 1),
         },
 
@@ -1504,14 +1504,14 @@ export function createSystemFunctions(host){
         IsBadStringPtrA: {
             sig: 'BOOL IsBadStringPtrA(LPCSTR lpsz, UINT_PTR ucchMax)',
             /** @param {number[]} args */
-            handler: ([pointer, count])=>stringReadable(wholeAddress(pointer), count >>> 0,
+            handler: ([pointer, count])=>stringReadable(wholeAddress(pointer), countOf(count),
                 1) ? 0 : 1,
         },
 
         IsBadStringPtrW: {
             sig: 'BOOL IsBadStringPtrW(LPCWSTR lpsz, UINT_PTR ucchMax)',
             /** @param {number[]} args */
-            handler: ([pointer, count])=>stringReadable(wholeAddress(pointer), count >>> 0,
+            handler: ([pointer, count])=>stringReadable(wholeAddress(pointer), countOf(count),
                 2) ? 0 : 1,
         },
 

@@ -4980,13 +4980,8 @@ export function createWin32Module(){
                     guest, setLastError: setError,
                     // ImmIsUIMessage hands an IME message to the window named,
                     // through user32's SendMessageA, looked up when called.
-                    /**
-                     * @param {number} hwnd @param {number} message
-                     * @param {number} wParam @param {number} lParam
-                     */
-                    sendMessage: (hwnd, message, wParam, lParam)=>
-                        libraries['USER32.dll'].SendMessageA
-                            .handler([hwnd, message, wParam, lParam]),
+                    /** @param {number[]} args */
+                    sendMessage: args=>libraries['USER32.dll'].SendMessageA.handler(args),
                 }),
 
                 'SHLWAPI.dll': ({ createShlwapiFunctions, createUnknownFunctions })=>

@@ -64,10 +64,16 @@ the return address and the 32 bytes of home space. What the handler gets:
 | a dword | the slot's low dword, signed | the slot's high dword |
 | an address | whole where the high dword names one past 4 GiB, else the low dword | the high dword |
 | a size | the largest dword (-1) where the slot is past one, else the low dword | the high dword |
-| any other pointer-sized integer (a LONG_PTR, a WPARAM), of a COM method | the number whole, by its sign; a bigint past 2^53 | the high dword |
+| any other pointer-sized integer (a LONG_PTR, a WPARAM) | the number whole, by its sign; a bigint past 2^53 | the high dword |
 | a quadword (an integer or a structure of eight bytes) | its two dwords | the high dword, at its first |
 | a float, a double | its bits: one dword, two | unchanged |
 | a structure past eight bytes | the dwords of the caller's copy, read where its address is | unchanged |
+
+A handler that wants a dword of a pointer-sized integer says so (`lowDword`; `countOf` for a count,
+the largest dword past one; `common/pointers.js`): `>>> 0` throws on a bigint.
+`check-wide-addresses.mjs` calls every export that takes one with a value only a bigint holds. A
+message's WPARAM and LPARAM go on as two dwords with the whole beside them (`messageOf`), and a
+call one export hands to another keeps its high halves (`passedOn`).
 
 At 32 bits the stack is the layout: the arguments are read in one span (`readCall`).
 

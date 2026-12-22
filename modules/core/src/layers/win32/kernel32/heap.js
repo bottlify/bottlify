@@ -19,7 +19,7 @@
  * about.
  */
 
-import { pointerArg, wholeAddress } from '../common/pointers.js';
+import { countOf, pointerArg, wholeAddress } from '../common/pointers.js';
 import { createGlobalMemory, MOVEABLE_USER_FLAGS } from './moveable.js';
 import { IMAGE_ALLOCATION_PROTECT, imageLayout } from './image-protection.js';
 import { askChild } from './cross-process.js';
@@ -4453,7 +4453,7 @@ export function createHeapFunctions(host){
                 }
                 const width = guest.pointerSize;
                 const entries = pointerArg(args, 2);
-                for (let k = 0; k < (count >>> 0); k++)
+                for (let k = 0, entered = countOf(count); k < entered; k++)
                 {
                     const at = entries + k * 2 * width;
                     const from = guest.ptr(at);

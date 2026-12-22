@@ -565,10 +565,9 @@ export function createBridgeModule(){
                     const {
                         convention = Convention.STDCALL, handler,
                         preserveResult = false, lastError = true,
-                        // A COM method's: an export takes them whole once its handler does.
-                        numbers,
                     } = spec;
-                    const { argBytes, quadwords, floats, structs, returns, addresses, sizes } =
+                    const { argBytes, quadwords, floats, structs, returns, addresses, sizes,
+                        numbers } =
                         shapeOf(spec, { thiscall: convention === Convention.THISCALL,
                             // `library!export`: a C++ export's decorated name is a declaration.
                             name: name.slice(name.indexOf('!') + 1) });

@@ -8,9 +8,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { longCall } from './long-call.fixture.js';
 import { answersAddress, shapeOf } from '../../../system/signature.js';
+import { guestOver } from './guest.fixture.js';
 import {
-    forwarded, paramsOf, pointerArg,
-    pointerWidth, wholeAddress, wholeAnswer, wideOf, wideParams,
+    countOf, forwarded, messageOf, numberAt, paramsOf, passedOn, pointerArg,
+    pointerWidth, wholeAddress, wholeNumber, wholeAnswer, wideOf, wideParams,
 } from './pointers.js';
 
 test('a 32-bit pointer is a dword', ()=>{
@@ -103,6 +104,30 @@ test('an argument handed on to a routine: whole from a 64-bit caller, by its typ
     assert.equal(forwarded(args, 1, true), -1);
     assert.equal(forwarded(args, 1), 0xffffffffffffffffn);
     assert.equal(forwarded(args, 2), 0x123456789n);
+});
+
+test('a message is made of a call\'s arguments, and a call handed on keeps its halves', ()=>{
+    const args = /** @type {any} */ ([7, 0x111, 0x123456789, 0x7ff8123456789abdn]);
+    assert.deepEqual(messageOf([7, 0x111, 5, -1], 2, 3), { wParam: 5, lParam: 0xffffffff });
+    args.high = [0, 0, 1, 0x7ff81234];
+    assert.deepEqual(messageOf(args, 2, 3), { wParam: 0x23456789, lParam: 0x56789abd,
+        wide: { w: 0x123456789n, l: 0x7ff8123456789abdn } });
+    const on = passedOn([2 ** 32 + 8, 7, 0, 0, 0], args, { 2: 1, 3: 2, 4: 3 });
+    assert.deepEqual([...on], [2 ** 32 + 8, 7, 0x111, 0x123456789, 0x7ff8123456789abdn]);
+    assert.deepEqual(on.high, [1, 0, 0, 1, 0x7ff81234]);
+    assert.equal(passedOn([1], [2], {}).high, undefined, 'a 32-bit call has none');
+});
+
+test('a pointer-sized integer is counted, answered and read whole', ()=>{
+    assert.deepEqual([5, -1, 2 ** 32 + 5, 0x7ff8123456789abdn].map(countOf),
+        [5, 0xffffffff, 0xffffffff, 0xffffffff], 'past a dword it is too many, not its low half');
+    // A dword answer is widened by its sign: 2 GiB and more go as a bigint.
+    assert.deepEqual([7, -1, 0x90000000, 0x7ff8123456789abdn].map(wholeNumber),
+        [7, -1, 0x90000000n, 0x7ff8123456789abdn]);
+    const bytes = new Uint8Array(8);
+    new DataView(bytes.buffer).setBigUint64(0, 0x7ff8123456789abdn, true);
+    assert.equal(numberAt(guestOver(bytes, 4), 0), 0x56789abd);
+    assert.equal(numberAt(guestOver(bytes, 8), 0), 0x7ff8123456789abdn);
 });
 
 test('each function is declared the address arguments its signature names', ()=>{

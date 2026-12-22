@@ -6,7 +6,7 @@
 
 import { createSeqlockMemory, openSeqlock } from '@bottlify/cellar';
 import { TEB, TEB64, blockLayouts } from './teb.js';
-import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { lowDword, pointerWidth, wholeAddress } from '../common/pointers.js';
 import { setCondition, verifyVersion, windowsVersion } from './versions.js';
 import { imm32 } from '../../../system/x86.js';
 import { argBytesOf, signed } from '../../../system/signature.js';
@@ -1837,7 +1837,7 @@ export function createProcessFunctions(host){
                 }
                 const self = host.currentThread();
                 if (self && host.reschedule
-                    && ((mask >>> 0) >>> processors.processorOf(self) & 1) === 0)
+                    && (lowDword(mask) >>> processors.processorOf(self) & 1) === 0)
                 {
                     host.reschedule('SetProcessAffinityMask', 1);
                     return host.park();

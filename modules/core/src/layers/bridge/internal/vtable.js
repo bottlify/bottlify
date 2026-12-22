@@ -324,7 +324,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 declared.returns ?? ''}:${
                 declared.addresses ? declared.addresses.join('.') : ''}:${
                 declared.sizes ? declared.sizes.join('.') : ''}:${
-                declared.numbers ? JSON.stringify(declared.numbers) : ''}`;
+                declared.numbers ? Object.entries(declared.numbers).join('.') : ''}`;
         }).join(',')}`);
     /**
      * Which object an interface pointer belongs to, and that object's own

@@ -223,6 +223,19 @@ export const wholeAddresses = (addresses, args, high)=>{
     }
 };
 
+/**
+ * The same of each declared pointer-sized integer: the number the slot holds, by its sign.
+ *
+ * @param {Record<number, 'iptr' | 'uptr'> | null | undefined} numbers
+ * @param {any[]} args @param {number[]} high
+ */
+export const wholeNumbers = (numbers, args, high)=>{
+    for (const [at, kind] of Object.entries(numbers ?? {}))
+    {
+        args[+at] = numberOf(args[+at], high[+at], kind === 'iptr');
+    }
+};
+
 /** Result kinds whose dword answer RAX takes zero-extended: an address, an unsigned integer. */
 const ZERO_EXTENDED = new Set(['pointer', 'ptr', 'u8', 'u16', 'u32']);
 /**

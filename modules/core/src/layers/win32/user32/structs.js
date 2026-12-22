@@ -178,6 +178,11 @@ export function writeFields(memory, address, layout, values){
     for (const [name, value] of Object.entries(values))
     {
         const at = address + layout[name];
+        if (typeof value === 'bigint')
+        {
+            memory.setIptr(at, value);
+            continue;
+        }
         memory.set32(at, value);
         if (wideField(layout, name))
         {
@@ -185,6 +190,20 @@ export function writeFields(memory, address, layout, values){
                 /** @type {'ptr' | 'handle'} */ (fieldOf(layout, name)?.kind)));
         }
     }
+}
+
+/**
+ * An MSLLHOOKSTRUCT or KBDLLHOOKSTRUCT put together before its process's width is known: its
+ * dwords, then dwExtraInfo in eight bytes (`lowLevelLayout`, windows.js, lays it out).
+ *
+ * @param {number[]} dwords @param {number | bigint} [extra]
+ */
+export function lowLevelBytes(dwords, extra = 0){
+    const bytes = new Uint8Array(dwords.length * 4 + 8);
+    const view = new DataView(bytes.buffer);
+    dwords.forEach((value, at)=>view.setUint32(at * 4, value, true));
+    view.setBigUint64(dwords.length * 4, BigInt.asUintN(64, BigInt(extra)), true);
+    return bytes;
 }
 
 /** @typedef {import('../../../system/port.js').Port} StructMemory */
