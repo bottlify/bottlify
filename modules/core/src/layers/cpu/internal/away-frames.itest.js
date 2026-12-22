@@ -297,7 +297,10 @@ async function hostOf(bits, cases, translated, oneRun){
         entryVector: 0x7000, initialStack: STACK_TOP,
         // As the kernel names a thread's: stores through esp go untested on it.
         stack: [CODE + 15 * FRAME, STACK_TOP + 0x8000],
-        cork: { sliceMs: Infinity, flatSpace: oneRun, hashSlots: 1 << 16, wasmInterpreter: false,
+        // By instructions, as a second of the machine's has a run with every page back read
+        // untested again, in the middle of a program here.
+        cork: { clock: 'virtual', sliceMs: Infinity, flatSpace: oneRun,
+            hashSlots: 1 << 16, wasmInterpreter: false,
             hotThreshold: translated ? 1 : 1e9,
             helpersAlso: Object.entries(ROUTINES[bits]).map(([name, code])=>
                 ({ name, does: name, code, bits })) } });
