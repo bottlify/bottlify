@@ -7881,6 +7881,20 @@ export function createGpuRenderer(services){
         }
     };
 
+    /** The cut a recording still open is sent if it was begun before, for `sendLongOpen`. */
+    let openSince = 0;
+    /** Apart from `cutOff`: a walk of the map's pairs made one a frame. @param {Recording} open @param {object} context */
+    const sendLongOpen = (open, context)=>{
+        const surfaces = drawables.get(context);
+        if (surfaces && open.cut < openSince)
+        {
+            // Sent through `cutOff`, which looks for those older than this one.
+            const since = openSince;
+            void flush(context, surfaces, null);
+            openSince = since;
+        }
+    };
+
     /**
      * What the context recorded so far, cut off to be replayed. What is let go of waits for
      * the recordings of every context, so one left open for long, by a thread that loads and
@@ -7892,14 +7906,8 @@ export function createGpuRenderer(services){
     const cutOff = context=>{
         const recording = recordingOf(context);
         recordings.delete(context);
-        for (const [other, open] of recordings)
-        {
-            const surfaces = drawables.get(other);
-            if (surfaces && open.cut < recording.cut - OPEN_CUTS)
-            {
-                void flush(other, surfaces, null);
-            }
-        }
+        openSince = recording.cut - OPEN_CUTS;
+        recordings.forEach(sendLongOpen);
         backend.markPresent(undefined, recording.cut);
         return recording;
     };
