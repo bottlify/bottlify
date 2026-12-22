@@ -139,11 +139,17 @@ test('a handler whose helper cuts a pointer-sized integer handed whole is found 
             Keeps: { sig, handler: (/** @type {number[]} */ [, value])=>(value === 0 ? 0 : 1) },
             Direct: { sig, handler: (/** @type {number[]} */ [, value])=>value | 0 },
             Without: { sig: 'BOOL Close(HWND hwnd)', handler: ()=>1 },
+            // A bigint made of every one: right for a pointer, thrown on by a sum of numbers.
+            Makes: { sig, handler: (/** @type {number[]} */ [, value])=>{
+                const made = /** @type {any} */ (BigInt.asUintN(64, BigInt(value)));
+                return Number(value) < 100 ? made + 1 : 1;
+            } },
         } };
         const { called, found } = await mixedNumbers(
             /** @type {any} */ ({ base: HIGH, libraries }));
-        assert.equal(called, 4);
-        assert.deepEqual([...found.keys()], ['A.dll!Cuts', 'A.dll!Late', 'A.dll!Direct']);
+        assert.equal(called, 5);
+        assert.deepEqual([...found.keys()], ['A.dll!Cuts', 'A.dll!Late', 'A.dll!Direct',
+            'A.dll!Makes']);
         assert.deepEqual([...cutHandlers(libraries)], [['A.dll!Direct', ['value | 0']]]);
     });
 
