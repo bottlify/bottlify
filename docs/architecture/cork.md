@@ -293,8 +293,8 @@ reads, which do not test their page, are not made to test from then on.
   its waits go by it too, and a fetch takes 5 ms of the guest's time: on one executor and one
   process the run is the same to the instruction, a race between its threads included
   ([`repeatable-run.itest.js`](../../modules/core/src/repeatable-run.itest.js)), and another
-  `quantum` is another run that repeats. A run cache so full that reads wait for room in it, what
-  the program draws at random and what an earlier run kept are the machine's still.
+  `quantum` is another run that repeats. What the program draws at random and what an earlier run
+  kept are the machine's still.
 - **Several executors of a process.** How many a run gets, when they open, what the program is
   told of its processors and what an affinity mask means are in
   [`core/configuration.md`](../core/configuration.md#cpu) (`cpu.cores`, `cpu.eager`).

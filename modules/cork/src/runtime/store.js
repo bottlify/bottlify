@@ -721,13 +721,15 @@ export function createStore(state){
         return store.append(blocksKey(), StoredBlocks.fromMap(ours).bytes()).then(marked, ()=>{});
     };
     /**
-     * `sendBlocks` every `BLOCKS_EVERY_MS`, where the store appends.
+     * `sendBlocks` every `BLOCKS_EVERY_MS`, where the store appends; on the virtual clock
+     * at the flush alone: what a timer put in a full cache, another body went for.
      * ponytail: walks every published region each time (a WeakSet check apiece); a list of
      * the regions published since, if a run of hundreds of thousands shows it.
      * @param {any} store
      */
     function startSending(store){
-        if (store === null || typeof store.append !== 'function' || sending !== null || ended)
+        if (store === null || typeof store.append !== 'function' || sending !== null || ended
+            || settings.clock === 'virtual')
         {
             return;
         }

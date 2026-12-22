@@ -85,6 +85,7 @@ too).
 | `--js-flags FLAGS` | none | V8 flags for the browser (`--no-liftoff`), for a question about the wasm tiers |
 | `--mode NAME` | none | a run mode by name, the player's own ([`../play/modes.js`](play/modes.js)): its cores and translator settings, under any `--executors` or `--cork-config` given |
 | `--executors N` | the mode's | executors of the program's process (`createApp`'s `cpu.cores`): past one, threads ready together run at once |
+| `--quantum N` | the engine's | guest instructions a thread runs before another has its turn, with `--profile` or without (over its quantum). On `--executors 1 --cork-config '{"clock":"virtual"}'` each N is another run that repeats: [`quantum-sweep.mjs`](quantum-sweep.mjs) goes over a list of them |
 | `--placement spread\|concentrate` | the engine's | where ready threads run past one executor (`cpu.placement`, a debugging switch) |
 | `--concurrency N` | the engine's | processes at once, each child in a worker of its own |
 | `--memory MB` | 2048 | the machine's memory as the launcher's setting gives it, so a run meets a player's address space |

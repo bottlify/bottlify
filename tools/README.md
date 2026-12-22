@@ -232,6 +232,30 @@ From `node tools/run/vcredist-matrix.mjs --fetch (21 rows, 0 DIFF)`. A row a run
 Needs the shared browser, a GPU or a phone: no sample yet from this
 machine's data. Run `open tools/run/webkit-probe/tail-calls.html or storage.html from the launcher on the phone` and put what it prints here.
 
+### At which quantum does a race between a program's threads show - every time, so it can be hunted?
+
+[`run/quantum-sweep.mjs`](run/quantum-sweep.mjs): `node tools/run/quantum-sweep.mjs <program.exe> [--args S] [--file HOST=GUEST]... | --game <bundle-id> --count REGEX [-- game.mjs flags]  [--quanta N,N,...] [--count REGEX]... [--jobs N]`
+
+```
+quantum    20011  100308593 instructions  exit 0, ^wrong (\d+): 0
+quantum    30011  100308593 instructions  exit 0, ^wrong (\d+): 0
+quantum    50021  100308593 instructions  exit 0, ^wrong (\d+): 0
+quantum    70001  100308593 instructions  exit 0, ^wrong (\d+): 0
+quantum   100003  100308593 instructions  exit 0, ^wrong (\d+): 2
+quantum   130003  100308575 instructions  exit 0, ^wrong (\d+): 1
+quantum   170003  100308575 instructions  exit 0, ^wrong (\d+): 0
+quantum   250007  100308575 instructions  exit 0, ^wrong (\d+): 1
+quantum   500009  100308575 instructions  exit 0, ^wrong (\d+): 0
+quantum  1000003  100308575 instructions  exit 0, ^wrong (\d+): 0
+
+10 runs, outcomes: 3
+  7 x exit 0, ^wrong (\d+): 0: --quantum 20011 repeats it
+  1 x exit 0, ^wrong (\d+): 2: --quantum 100003 repeats it
+  2 x exit 0, ^wrong (\d+): 1: --quantum 130003 repeats it
+```
+
+From `node tools/run/quantum-sweep.mjs modules/core/test/fixtures/archive.exe --args '|opens 500 20000 1' --file archive.iwd='C:\Game\archive.iwd' --count '^wrong (\d+)' (the archive as repeatable-run.itest.js makes it)`. A line a quantum: the instructions run and what the counts came to. Then each outcome once, with a quantum that gives it: that one is run a second time, and `came out OTHERWISE` (exit code 1) says the program does not repeat, so no line above can be relied on. Here two threads share an archive with no lock, and a wrong lookup shows at three quanta of ten. One executor and one process only.
+
 ### What is a game a person plays doing right now, on every worker of the run: console, phases, profile, memory, picture, sound?
 
 [`live/live.mjs`](live/live.mjs): `node tools/live/live.mjs help | <command> [args]`

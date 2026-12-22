@@ -985,6 +985,20 @@
    ]
   },
   {
+   "path": "tools/run/quantum-sweep.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "At which quantum does a race between a program's threads show - every time, so it can be hunted?",
+   "command": "node tools/run/quantum-sweep.mjs <program.exe> [--args S] [--file HOST=GUEST]... | --game <bundle-id> --count REGEX [-- game.mjs flags]  [--quanta N,N,...] [--count REGEX]... [--jobs N]",
+   "tests": [
+    "tools/run/quantum-sweep.test.js"
+   ],
+   "sample": "quantum    20011  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum    30011  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum    50021  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum    70001  100308593 instructions  exit 0, ^wrong (\\d+): 0\nquantum   100003  100308593 instructions  exit 0, ^wrong (\\d+): 2\nquantum   130003  100308575 instructions  exit 0, ^wrong (\\d+): 1\nquantum   170003  100308575 instructions  exit 0, ^wrong (\\d+): 0\nquantum   250007  100308575 instructions  exit 0, ^wrong (\\d+): 1\nquantum   500009  100308575 instructions  exit 0, ^wrong (\\d+): 0\nquantum  1000003  100308575 instructions  exit 0, ^wrong (\\d+): 0\n\n10 runs, outcomes: 3\n  7 x exit 0, ^wrong (\\d+): 0: --quantum 20011 repeats it\n  1 x exit 0, ^wrong (\\d+): 2: --quantum 100003 repeats it\n  2 x exit 0, ^wrong (\\d+): 1: --quantum 130003 repeats it",
+   "source": "node tools/run/quantum-sweep.mjs modules/core/test/fixtures/archive.exe --args '|opens 500 20000 1' --file archive.iwd='C:\\Game\\archive.iwd' --count '^wrong (\\d+)' (the archive as repeatable-run.itest.js makes it)",
+   "read": "A line a quantum: the instructions run and what the counts came to. Then each outcome once, with a quantum that gives it: that one is run a second time, and `came out OTHERWISE` (exit code 1) says the program does not repeat, so no line above can be relied on. Here two threads share an archive with no lock, and a wrong lookup shows at three quanta of ten. One executor and one process only."
+  },
+  {
    "path": "tools/lib/test-run.mjs",
    "category": "lib",
    "kind": "library",

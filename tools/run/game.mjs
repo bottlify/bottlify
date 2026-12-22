@@ -20,7 +20,8 @@
  *                                  [--dump-draws] [--skip-texture tN] [--no-video] [--no-hooks]
  *                                  [--keep-images N,M] [--watch-import LIB.dll[#ord+ord]]
  *                                  [--click x,y[,after]] [--key Code[,after]] [--coi]
- *                                  [--mode NAME] [--executors N] [--cork-config JSON]
+ *                                  [--mode NAME] [--executors N] [--quantum N]
+ *                                  [--cork-config JSON]
  *                                  [--watch-writes ADDRESS:LENGTH]...
  *                                  [--win32-config JSON] [--cpu-config JSON]
  *                                  [--placement spread|concentrate]
@@ -674,13 +675,13 @@ function parse(argv){
         // asked for: a title's draws pay for it, and a measurement run should
         // not without asking.
         trace: argv.includes('--trace'),
-        // Guest instructions per scheduler turn when a profile is asked for.
+        // Guest instructions per scheduler turn: `--quantum N`, or a profile's.
         // Lowering it is what makes a sample a measurement rather than a
         // rumour: a sample lands at a turn boundary, so the turn is the
         // resolution.
-        quantum: argv.includes('--profile')
+        quantum: number('--quantum', argv.includes('--profile')
             ? number('--profile', 2000) || 2000
-            : 0,
+            : 0),
         // Executors of the program's process (`createApp`'s `cpu.cores`): past
         // one, threads that are ready together run at once.
         executors: number('--executors', mode.cores ?? 0),
