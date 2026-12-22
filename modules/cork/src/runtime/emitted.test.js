@@ -253,6 +253,8 @@ const EMITTED = {
     221: 'f3b3851a0b4bf910',
     // The same code as 221: a region's record holds its summary as words.
     226: 'f3b3851a0b4bf910',
+    // An access over a frame's end leaves only where the frame has a seam.
+    229: '253fdf3112b87e32',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

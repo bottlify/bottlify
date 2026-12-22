@@ -395,13 +395,15 @@ function takeFrameEntry(e, size, counted, testPages, whole){
     loadEntry(e).localTee(entry);
     entryLow(e).i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
     e.openAccessGuard('frameBits', EMPTY);
-    // Whether the access may leave: its frame away, its bytes past the frame's end or, for a
-    // read under CHECK, its page or the next one closed.
+    // Whether the access may leave: its frame away, its bytes past a seam or, for a read under
+    // CHECK, its page or the next one closed. With no seam the next frame lies after this one
+    // and the access goes on: held there, it would leave for the interpreter at every turn.
     entryOf(e, entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and);
     if (size > 1)
     {
+        // The compare's one bit, against SEAM moved to it.
         crossesFrame(e, size);
-        b.op(I32.or);
+        entryOf(e, entry).i32const(Math.log2(FRAME_SEAM)).op(I32.shrU).op(I32.and).op(I32.or);
     }
     if (testPages)
     {
