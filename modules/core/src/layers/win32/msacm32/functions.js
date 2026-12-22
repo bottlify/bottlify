@@ -68,7 +68,7 @@ const streamHeader = reserved=>struct([['cbStruct', 'u32'], ['fdwStatus', 'u32']
     ['dwUser', 'ptr'], ['pbSrc', 'ptr'], ['cbSrcLength', 'u32'], ['cbSrcLengthUsed', 'u32'],
     ['dwSrcUser', 'ptr'], ['pbDst', 'ptr'], ['cbDstLength', 'u32'], ['cbDstLengthUsed', 'u32'],
     ['dwDstUser', 'ptr'], ['dwReservedDriver', 'u32', reserved]]);
-const STREAM_HEADER = Object.freeze({ 4: streamHeader(10), 8: streamHeader(15) });
+export const STREAM_HEADER = Object.freeze({ 4: streamHeader(10), 8: streamHeader(15) });
 const ACMSTREAMHEADER_STATUSF_DONE = 0x00010000;
 const ACMSTREAMHEADER_STATUSF_PREPARED = 0x00020000;
 const ACMSTREAMHEADER_STATUSF_INQUEUE = 0x00100000;

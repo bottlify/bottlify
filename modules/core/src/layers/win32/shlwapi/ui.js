@@ -11,7 +11,7 @@
  * what these did.
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { passedOn, wholeAddress } from '../common/pointers.js';
 import { signedAll } from '../../../system/signature.js';
 
 const MF_BYPOSITION = 0x400;
@@ -322,11 +322,11 @@ export function createUiFunctions(host, { A, W }){
             ['A', 'W'].reduce((all, suffix)=>({ ...all, [`SHSendMessageBroadcast${suffix}`]: {
                 argBytes: 12,
                 /** @param {number[]} args */
-                handler: (/** @type {number[]} */ [message, wParam, lParam])=>scratch(8, at=>{
+                handler: (/** @type {number[]} */ args)=>scratch(8, at=>{
                 // A DWORD_PTR the call writes: eight bytes in a 64-bit process.
                     guest.fill(at, 0, 8);
-                    user32(`SendMessageTimeout${suffix}`, [HWND_BROADCAST, message, wParam, lParam,
-                        SMTO_ABORTIFHUNG, 15000, at]);
+                    user32(`SendMessageTimeout${suffix}`, passedOn([HWND_BROADCAST, 0, 0, 0,
+                        SMTO_ABORTIFHUNG, 15000, at], args, { 1: 0, 2: 1, 3: 2 }));
                     return guest.u32(at);
                 }, 0),
             } }), {})),

@@ -935,7 +935,7 @@ export function createDirect3D8Seam(
             const id = readGuid(memory.guest, riid);
             if (surface.container)
             {
-                return queryAs(publisher, fields, surface.container,
+                return queryAs(publisher, guest, surface.container,
                     textureKind(surface.container).interfaces, id, out);
             }
             const device = ownerOf(surface);
@@ -943,7 +943,7 @@ export function createDirect3D8Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            return queryAs(publisher, fields, device, deviceInterfaces, id, out);
+            return queryAs(publisher, guest, device, deviceInterfaces, id, out);
         },
         /** @param {any} surface @param {number[]} args */
         GetDesc: (surface, [out])=>{
@@ -1158,7 +1158,7 @@ export function createDirect3D8Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            return queryAs(publisher, fields, volume.container, volumeTextureInterfaces,
+            return queryAs(publisher, guest, volume.container, volumeTextureInterfaces,
                 readGuid(memory.guest, riid), out);
         },
         /** @param {any} volume @param {number[]} args */

@@ -74,7 +74,7 @@ const BEHAVIOUR = 0x40;
  */
 const DEVICE_STORAGE = 0x40000000;
 
-/** @param {[string, number][]} slots @param {string} name */
+/** @param {readonly [string, number, string?][]} slots @param {string} name */
 const slot = (slots, name)=>{
     const index = slots.findIndex(([entry])=>entry === name);
     assert.ok(index >= 0, `${name} is a slot`);

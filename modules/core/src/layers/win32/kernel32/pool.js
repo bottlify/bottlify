@@ -32,23 +32,14 @@
 import { createThreadpoolApi } from './threadpool-api.js';
 import { wholeAddress } from '../common/pointers.js';
 import { createDeadlines } from '../../../system/deadlines.js';
-import { imm32 } from '../../../system/x86.js';
-import { struct } from '../../../system/layout.js';
-import { assemble } from '../msvcrt/guest-code.js';
+import { ENDED, JOB_TRAP_BYTES, RAN, RUN, jobLoopCode, waitLoopCode, writeJob }
+    from '../common/job-loop.js';
 
 /** A pool this size runs more callbacks at once than a program has reason to ask for. */
 const MAX_THREADS = 32;
 
-/** What the asking trap answers when the record holds a callback to run. */
-const RUN = 0x10000;
-/** What the loop hands the trap after a callback returned, and the first time it asks. */
-const RAN = 0x20000;
-
-/**
- * The record a callback is handed through: the routine, then six arguments,
- * as many as the widest callback takes (a thread pool I/O's).
- */
-const RECORD = struct([['entry', 'ptr'], ['args', 'ptr', 6]]);
+/** The widest callback's arguments, a thread pool I/O's. */
+const ARGUMENTS = 6;
 
 /** CompletionEvent's value for "wait here until the callbacks have finished". */
 const INVALID_HANDLE_VALUE = 0xffffffff;
@@ -88,115 +79,6 @@ const CURRENT_PROCESS = 0xffffffff;
 const CURRENT_THREAD = 0xfffffffe;
 
 /**
- * How a process of each width makes the calls the two loops below are of: a loop is written
- * once, in these steps. The guest-code compiler has no such loop: it follows ESP itself, and
- * a callback takes off as many arguments as it has, in an i386 process.
- *
- * - `enter` and `leave`: the thread's first instructions and its return, `leave` with room
- *   for a callback's record (`record`) or for the thread's parameter alone, kept;
- * - `ask(trap)`: the trap called with the record, or the parameter, and EAX;
- * - `wait(trap)`: the trap called with the parameter alone;
- * - `run`: the record's routine called with its six arguments, the stack put back after it.
- *
- * i386: the record at ESP, EBX the stack a routine is called from, which it keeps, as the
- * routines differ in how many arguments they take and who removes them. x86-64: 32 bytes of
- * home space, two arguments past it, then the record; RSP a multiple of 16 at a call.
- */
-const I386 = Object.freeze({
-    record: {
-        enter: [0x83, 0xec, RECORD.sizeOf(4)], //              sub esp, 28
-        ask: (/** @type {number} */ trap)=>[
-            0x8d, 0x0c, 0x24, //                                 lea ecx, [esp]
-            0x50, 0x51, 0xb8, ...imm32(trap), 0xff, 0xd0], //    push eax; push ecx; call trap
-        leave: [0x83, 0xc4, RECORD.sizeOf(4), 0xc2, 0x04, 0x00], // add esp, 28; ret 4
-    },
-    run: [
-        0x89, 0xe3, //                                           mov ebx, esp
-        ...[24, 20, 16, 12, 8, 4].flatMap(at=>[0xff, 0x73, at]), // push [ebx+at], the last first
-        0xff, 0x13, 0x89, 0xdc], //                              call [ebx]; mov esp, ebx
-    parameter: {
-        enter: [0x8b, 0x5c, 0x24, 0x04], //                      mov ebx, [esp+4]
-        ask: (/** @type {number} */ trap)=>[
-            0x50, 0x53, 0xb8, ...imm32(trap), 0xff, 0xd0], //    push eax; push ebx; call trap
-        wait: (/** @type {number} */ trap)=>[
-            0x53, 0xb8, ...imm32(trap), 0xff, 0xd0], //          push ebx; call trap
-        leave: [0xc2, 0x04, 0x00], //                            ret 4
-    },
-});
-/** Where the record lies in the 64-bit loop's frame, past the home space and two arguments. */
-const RECORD_AT = 48;
-const X64 = Object.freeze({
-    record: {
-        enter: [0x48, 0x83, 0xec, RECORD_AT + RECORD.sizeOf(8)], // sub rsp, 104
-        ask: (/** @type {number} */ trap)=>[
-            0x48, 0x8d, 0x4c, 0x24, RECORD_AT, 0x89, 0xc2, //    lea rcx, [rsp+48]; mov edx, eax
-            0xb8, ...imm32(trap), 0xff, 0xd0], //                call trap
-        leave: [0x48, 0x83, 0xc4, RECORD_AT + RECORD.sizeOf(8), 0xc3], // add rsp, 104; ret
-    },
-    run: [
-        0x48, 0x8b, 0x4c, 0x24, RECORD_AT + 8, //                mov rcx, [rsp+56]
-        0x48, 0x8b, 0x54, 0x24, RECORD_AT + 16, //               mov rdx, [rsp+64]
-        0x4c, 0x8b, 0x44, 0x24, RECORD_AT + 24, //               mov r8, [rsp+72]
-        0x4c, 0x8b, 0x4c, 0x24, RECORD_AT + 32, //               mov r9, [rsp+80]
-        ...[0, 8].flatMap(at=>[
-            0x48, 0x8b, 0x44, 0x24, RECORD_AT + 40 + at, //      mov rax, the fifth, the sixth
-            0x48, 0x89, 0x44, 0x24, 32 + at]), //                mov [rsp+32], [rsp+40], rax
-        0xff, 0x54, 0x24, RECORD_AT], //                         call [rsp+48]
-    parameter: {
-        // The parameter in its own home, above the return address.
-        enter: [0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0x4c, 0x24, 0x30], // sub rsp, 40;
-        //                                                       mov [rsp+48], rcx
-        ask: (/** @type {number} */ trap)=>[
-            0x48, 0x8b, 0x4c, 0x24, 0x30, 0x89, 0xc2, //         mov rcx, [rsp+48]; mov edx, eax
-            0xb8, ...imm32(trap), 0xff, 0xd0], //                call trap
-        wait: (/** @type {number} */ trap)=>[
-            0x48, 0x8b, 0x4c, 0x24, 0x30, //                     mov rcx, [rsp+48]
-            0xb8, ...imm32(trap), 0xff, 0xd0], //                call trap
-        leave: [0x48, 0x83, 0xc4, 0x28, 0xc3], //                add rsp, 40; ret
-    },
-});
-
-/**
- * The loop of a pool thread, in the process's code: it asks for the next callback, telling
- * what it did (`RAN`, or what the last question answered), and runs it. The record's address
- * is the callback instance a callback is handed: it is the running callback's own, as
- * Windows' instance lives on the pool thread's stack.
- *
- * @param {number} fetch  the trap: RUN when the record is filled, 0 when the thread is done
- * @param {4 | 8} [width]
- * @returns {Uint8Array}
- */
-export function poolLoopCode(fetch, width = 4){
-    const { record, run } = width === 8 ? X64 : I386;
-    const ran = [0xb8, ...imm32(RAN)]; //                        mov eax, RAN
-    return assemble([
-        record.enter, ran,
-        'loop', record.ask(fetch),
-        [0x85, 0xc0], { jump: [0x74], to: 'exit', short: true }, // test eax, eax; jz exit
-        [0x3d, ...imm32(RUN)], { jump: [0x75], to: 'loop', short: true }, // cmp eax, RUN; jne loop
-        run, ran, { jump: [0xeb], to: 'loop', short: true }, //  jmp loop
-        'exit', record.leave,
-    ]);
-}
-
-/**
- * The loop of a registered wait's thread, whose parameter names it to both traps: the wait
- * on its objects, then what became of it, until that answers 0.
- *
- * @param {number} wait @param {number} after @param {4 | 8} [width]
- * @returns {Uint8Array}
- */
-export function waitLoopCode(wait, after, width = 4){
-    const { parameter } = width === 8 ? X64 : I386;
-    return assemble([
-        parameter.enter,
-        'loop', parameter.wait(wait), parameter.ask(after),
-        [0x85, 0xc0], { jump: [0x75], to: 'loop', short: true }, // test eax, eax; jnz loop
-        parameter.leave,
-    ]);
-}
-
-/**
  * @typedef {import('./pool-types.js').ThreadPoolHost} ThreadPoolHost
  * @typedef {import('./pool-types.js').Job} Job
  * @typedef {import('./pool-types.js').Instance} Instance
@@ -227,7 +109,6 @@ export function createThreadPool(host){
     const { guest } = host;
     const { kernel } = host;
     const width = guest.pointerSize;
-    const fields = RECORD.at(width);
 
     /** @param {string} name @param {number} max @returns {Lane} */
     const makeLane = (name, max)=>({ name, max, threads: 0, idle: [], backlog: [], starting: 0 });
@@ -259,11 +140,7 @@ export function createThreadPool(host){
     const give = (worker, job)=>{
         worker.job = job;
         const args = job.instanced ? [worker.record, ...job.args] : job.args;
-        guest.setPtr(worker.record + fields.entry, job.entry);
-        for (let at = fields.args, index = 0; at < fields.SIZE; at += width, index++)
-        {
-            guest.setPtr(worker.record + at, args[index] ?? 0);
-        }
+        writeJob(guest, worker.record, ARGUMENTS, job.entry, args);
     };
 
     /** @param {Waiter[]} waiters @param {number} outstanding */
@@ -411,7 +288,7 @@ export function createThreadPool(host){
         if (lane.retiring?.())
         {
             retire(worker);
-            return 0;
+            return ENDED;
         }
         // Idle, it waits alertably, as Windows' pool threads do: a routine
         // queued to it runs there and then (`apc.js`), and the loop asks again.
@@ -430,8 +307,9 @@ export function createThreadPool(host){
         }
         if (loop === 0)
         {
-            const trap = host.register('<thread-pool>', { argBytes: 8, handler: fetch });
-            const code = poolLoopCode(trap, width);
+            const trap = host.register('<thread-pool>', { argBytes: JOB_TRAP_BYTES,
+                handler: fetch });
+            const code = jobLoopCode(trap, ARGUMENTS, width);
             const at = (host.allocateCode ?? host.allocate)(code.length);
             if (at === 0)
             {

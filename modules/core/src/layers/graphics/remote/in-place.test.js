@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { createInPlace } from './in-place.js';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import { bytesAllocatedBy } from '../opengl/allocation.fixture.js';
 import { createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
@@ -648,7 +649,7 @@ test('a call read in place and asked whether it was handed its range makes nothi
             calls();
         }
         // Lists emptied by their length grew their storage again at each call: 1 MB here.
-        const bytes = await bytesAllocatedBy(calls, { within: 'remote/in-place.js', windows: 5 });
+        const bytes = await bytesMadeIn('remote/in-place.js', calls, { windows: 5 });
         assert.ok(bytes < 8192, `${bytes} bytes for 2000 calls`);
     });
 
@@ -670,10 +671,10 @@ test('a call given lends read in place reads a range they reach in part as the m
     {
         call();
     }
-    // A record a lend, and a copy of the range with a view of each lend laid over it: 537
-    // KB here. The window answered is the lending's (`viewOf`), made outside this file.
-    const bytes = await bytesAllocatedBy(call, { within: 'remote/in-place.js', windows: 5 });
-    assert.ok(bytes < 8192, `${bytes} bytes for 2000 calls`);
+    // The window answered is a view, about 100 bytes a call. A record a lend, and a copy of the
+    // range with a view of each lend laid over it, came to 270 more.
+    const bytes = await bytesMadeIn('remote/in-place.js', call, { windows: 5 });
+    assert.ok(bytes < 2000 * 128, `${bytes} bytes for 2000 calls`);
 });
 
 test('a draw\'s indices read in place on the played side make no view of their pages', async()=>{

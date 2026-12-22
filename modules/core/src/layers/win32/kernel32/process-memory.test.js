@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
+import { longCall } from '../common/long-call.fixture.js';
 import { VIRTUAL_MEMORY, accessibleSpan, createProcessMemory } from './process-memory.js';
 import { VIRTUAL_READ, VIRTUAL_WRITE } from './cross-process.js';
 
@@ -36,7 +37,7 @@ function processOf(protections, pointerSize = 4){
     const patched = [];
     /** @type {number[][]} */
     const handed = [];
-    const guest = guestOver(bytes);
+    const guest = guestOver(bytes, /** @type {4 | 8} */ (pointerSize));
     guest.view = ()=>assert.fail('the source must stay in the guest');
     const memory = createProcessMemory({
         pointerSize,
@@ -52,7 +53,7 @@ function processOf(protections, pointerSize = 4){
             return { state: protect === 0 ? 0x10000 : MEM_COMMIT, protect,
                 end: address - address % 0x1000 + 0x1000 };
         },
-        processTarget: handle=>(handle === SELF ? { here: true } : { error: 6 }),
+        processTarget: handle=>((handle >>> 0) === SELF ? { here: true } : { error: 6 }),
         setLastError: code=>errors.push(code),
     });
     const view = new DataView(bytes.buffer);
@@ -165,9 +166,9 @@ test('a child\'s memory is copied in the child, no more than the caller can take
             const room = /** @type {number} */ (call.args[2]);
             return Promise.resolve(call.call === VIRTUAL_READ
                 ? { result: 0, error: null, outs: [null, new Uint8Array(room).fill(3),
-                    null, new Uint8Array([room, 0, 0, 0])] }
+                    null, new Uint8Array([room, 0, 0, 0, 0, 0, 0, 0])] }
                 : { result: 0, error: null, outs: [null, null, null, null, null,
-                    new Uint8Array([0x10, 0, 0, 0])] });
+                    new Uint8Array([0x10, 0, 0, 0, 0, 0, 0, 0])] });
         },
     }));
     // Asked for no more than the caller's buffer takes before its
@@ -175,14 +176,14 @@ test('a child\'s memory is copied in the child, no more than the caller can take
     assert.equal(await memory[VIRTUAL_MEMORY].read([0x44, 0x7000, 0xff0, 0x20, 0x2100]),
         STATUS_PARTIAL_COPY);
     assert.deepEqual(asked[0], { call: VIRTUAL_READ, args: [0x7000, { out: 0x10 }, 0x10,
-        { out: 4 }] });
+        { out: 8 }] });
     assert.equal(view.getUint32(0x2100, true), 0x10);
     assert.equal(bytes[0xfff], 3);
 
     bytes.fill(4, 0x2200, 0x2210);
     assert.equal(await memory.WriteProcessMemory.handler([0x44, 0x7000, 0x2200, 0x10, 0x2100]), 1);
     assert.equal(asked[1].call, VIRTUAL_WRITE);
-    assert.deepEqual(asked[1].args.slice(2), [0x10, 0x10, 1, { out: 4 }]);
+    assert.deepEqual(asked[1].args.slice(2), [0x10, 0x10, 1, { out: 8 }]);
     assert.deepEqual([...asked[1].args[1].in], new Array(0x10).fill(4));
     assert.equal(view.getUint32(0x2100, true), 0x10);
 });
@@ -217,6 +218,18 @@ test('a 64-bit process is told its counts whole, a SIZE_T eight bytes wide', ()=
     view.setBigUint64(count, 0xccccccccccccccccn, true);
     assert.equal(native.read([SELF, 0x100, 0x1100, 2, count]), 0);
     assert.equal(view.getBigUint64(count, true), 2n);
+});
+
+test('a 64-bit count past 4 GiB is that many bytes, not its low half', async()=>{
+    // Read as 16 bytes it was answered in full, and the program took the rest for read.
+    const { memory, bytes, errors } = processOf([PAGE_READWRITE, PAGE_READWRITE], 8);
+    bytes.fill(7, 0, 0x100);
+    const [PAST, COUNT] = [2 ** 32 + 16, 0x800];
+    assert.equal(await longCall(memory.ReadProcessMemory, [SELF, 0, 0x1000, PAST, COUNT]), 0n);
+    assert.equal(errors.at(-1), ERROR_PARTIAL_COPY);
+    assert.equal(bytes[0x1020], 7, 'as far as the pages go');
+    assert.equal(await longCall(memory.WriteProcessMemory, [SELF, 0x1000, 0, PAST, COUNT]), 0n);
+    assert.equal(errors.at(-1), ERROR_PARTIAL_COPY);
 });
 
 test('a write within the process passes guest ranges, including overlaps', ()=>{

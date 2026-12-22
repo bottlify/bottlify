@@ -15,8 +15,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { garbageOf, garbageSitesOf } from './ring-garbage.fixture.js';
 
 const BENCH = fileURLToPath(new URL('../../../../../../tools/bench/d3d9-ring-draws.mjs',
     import.meta.url));
@@ -76,24 +76,16 @@ const CUT = {
 
 test('a Direct3D 9 frame leaves under a bound of garbage on each side of the graphics worker\'s'
     + ' command path', { skip: REALTIME ? false : ALONE }, ()=>{
-    const out = execFileSync(process.execPath, [BENCH, '--runs', '1', '--sites', '400',
-        ...WARM], { encoding: 'utf8' });
-    const total = /allocated a frame, sampled: engine (\d+) KB, worker (\d+) KB/.exec(out);
-    assert.ok(total, `the bench said what each side allocated:\n${out.slice(-2000)}`);
-    assert.ok(Number(total[1]) <= ENGINE_KB,
-        `the engine made ${total[1]} KB a frame, past ${ENGINE_KB}`);
-    assert.ok(Number(total[2]) <= WORKER_KB,
-        `the worker made ${total[2]} KB a frame, past ${WORKER_KB}`);
-    for (const side of /** @type {const} */ (['engine', 'worker']))
+    const total = garbageOf(BENCH, ['--runs', '1', ...WARM]);
+    assert.ok(total.engine <= ENGINE_KB,
+        `the engine made ${total.engine} KB a frame, past ${ENGINE_KB}`);
+    assert.ok(total.worker <= WORKER_KB,
+        `the worker made ${total.worker} KB a frame, past ${WORKER_KB}`);
+    for (const { side, site, kb } of garbageSitesOf(BENCH, ['--runs', '1', ...WARM]))
     {
-        const sites = [...out.matchAll(new RegExp(`^ {2}${side} +(\\d+) KB {2}(.+)$`, 'gm'))]
-            .map(match=>/** @type {[string, number]} */ ([match[2], Number(match[1])]));
-        assert.ok(sites.length > 0, `the bench listed the ${side}'s sites`);
-        for (const [site, kb] of sites)
-        {
-            const most = CUT[side].find(([pattern])=>pattern.test(site))?.[1] ?? Infinity;
-            assert.ok(kb <= most, `${side} ${site}: ${kb} KB a frame, ${most} at most`);
-        }
+        const most = CUT[/** @type {'worker' | 'engine'} */ (side)]
+            .find(([pattern])=>pattern.test(site))?.[1] ?? Infinity;
+        assert.ok(kb <= most, `${side} ${site}: ${kb} KB a frame, ${most} at most`);
     }
 });
 
@@ -111,16 +103,17 @@ const FILLED = new RegExp('(stageTransforms|inverseRotation|hybridBlocks|prepare
 /** The worker's KB a frame of them: 458 on 0dea0158d, 383 on b0d617ba6, 308 on fb3c7cf16, 125 now. */
 const CASES_KB = 145;
 
+const CASES = ['--runs', '1', '--cases', '40', '--warm', '25', '--frames', '50'];
+
 test('a frame of fixed-function and half-shaded draws fills its blocks with nothing made for'
     + ' each', { skip: REALTIME ? false : ALONE }, ()=>{
-    const out = execFileSync(process.execPath, [BENCH, '--runs', '1', '--sites', '400',
-        '--cases', '40', '--warm', '25', '--frames', '50'], { encoding: 'utf8' });
-    const sites = [...out.matchAll(/^ {2}worker +(\d+) KB {2}(.+)$/gm)];
-    assert.ok(sites.length > 0 && /^ {2}engine .* drawCases /m.test(out), 'such draws were made');
-    const total = Number(/allocated a frame, .* worker (\d+) KB/.exec(out)?.[1]);
-    assert.ok(total <= CASES_KB, `the worker made ${total} KB a frame, past ${CASES_KB}`);
-    for (const [, kb, site] of sites)
+    const total = garbageOf(BENCH, CASES);
+    assert.ok(total.worker <= CASES_KB,
+        `the worker made ${total.worker} KB a frame, past ${CASES_KB}`);
+    const sites = garbageSitesOf(BENCH, CASES);
+    assert.ok(sites.some(({ site })=>/^drawCases /.test(site)), 'such draws were made');
+    for (const { side, site, kb } of sites)
     {
-        assert.ok(!FILLED.test(site) || Number(kb) <= 2, `${site}: ${kb} KB a frame`);
+        assert.ok(side !== 'worker' || !FILLED.test(site) || kb <= 2, `${site}: ${kb} KB a frame`);
     }
 });

@@ -782,7 +782,7 @@ export function processController(deps){
              * @param {'error' | 'warn' | 'info'} level
              * @param {string} category @param {string} text
              */
-            write: (level, category, text)=>core.api('log').write(level, category, '{0}', text),
+            write: (level, category, text)=>core.api('log')[level](category, '{0}', text),
             /** @param {number} [since] @param {number} [limit] */
             drain: (since, limit)=>core.api('log').drain(since, limit),
             /** @param {number} [count] */

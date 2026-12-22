@@ -2139,7 +2139,7 @@ async function buildApp(options){
         const { write, said } = callRepeats.note(thread, key);
         if (said)
         {
-            journal.write('trace', category, said.ended
+            journal.trace(category, said.ended
                 ? '[{0}] the {1} calls before went round again: {2} calls not written'
                 : '[{0}] the last {1} calls still go round: {2} calls not written so far',
             thread, said.period, said.calls);
@@ -2153,7 +2153,7 @@ async function buildApp(options){
                     call.strings?.[at] ? JSON.stringify(String(call.strings[at]).slice(0, 160))
                         : `0x${(value >>> 0).toString(16)}`))
                 .join(', ');
-            journal.write('trace', category, '[{3}] {0}({1}) = {2}', call.name, args, call.result,
+            journal.trace(category, '[{3}] {0}({1}) = {2}', call.name, args, call.result,
                 thread);
         }
     };

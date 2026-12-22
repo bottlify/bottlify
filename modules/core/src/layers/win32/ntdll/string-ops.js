@@ -20,7 +20,7 @@ import { countedStringAccess } from './strings.js';
 import { verifyGuestRange, matchingGuestBytes } from '../../../system/port.js';
 import { guestInput } from '../kernel32/byte-input.js';
 import { textFromUtf8, utf8FromUnits } from '../kernel32/utf8.js';
-import { formatMessageText } from '../kernel32/format-message.js';
+import { formatMessageText, messageArguments } from '../kernel32/format-message.js';
 import { ANSI_PAGE, OEM_PAGE, ansiUnit, decodeOem, writeSingleByte } from '../kernel32/locale.js';
 import { x65599Step } from '../../../system/hash.js';
 import { downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
@@ -889,8 +889,7 @@ export function createStringOperations(host){
                     ignoreInserts: asked(ignoreInserts),
                     width: width >>> 0,
                     args: list === 0 ? null
-                        : { array: asked(isArray),
-                            read: slot=>guest.ptr(slots + slot * guest.pointerSize) },
+                        : messageArguments(guest, slots, asked(isArray)),
                     readString: (address, wide)=>(address === 0 ? '(null)' : wide
                         ? guest.wstr(wholeAddress(address), 0x20000)
                         : guest.cstr(wholeAddress(address), 0x10000)),

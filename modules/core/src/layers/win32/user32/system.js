@@ -54,7 +54,7 @@ import {
     putFields,
     readRect,
     userLayouts,
-    writeRect,
+    writeRect, lowLevelBytes,
     CURSORINFO, HIGHCONTRAST, structIn,
 } from './structs.js';
 import { readText, writeText } from './unicode.js';
@@ -70,7 +70,9 @@ import {
     bufferPort, guestFields, transformGuestRecords, verifyGuestRange,
 } from '../../../system/port.js';
 import { NO_ROOM, guestPut, readNamed, withFile } from '../kernel32/vfs.js';
-import { forwarded, wholeAddress, wholeAnswer, wideOf } from '../common/pointers.js';
+import {
+    forwarded, halvesOf, lowDword, numberAt, wholeAddress, wholeAnswer, wholeNumber, wideOf,
+} from '../common/pointers.js';
 import { downcaseName, downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
 
@@ -1191,7 +1193,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @type {Map<number, import('./cursors.js').CursorPicture>}
      */
     const systemCursors = new Map();
-    /** What SetMessageExtraInfo last set, for GetMessageExtraInfo. */
+    /** What SetMessageExtraInfo last set, for GetMessageExtraInfo. @type {number | bigint} */
     let messageExtraInfo = 0;
 
     /**
@@ -1354,10 +1356,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     const sendMessage = (hwnd, message, wParam, lParam, unicode = false, timeout = undefined,
         wide = undefined)=>
         (host.sendAcross
-            ? host.sendAcross(hwnd >>> 0, message >>> 0, wParam >>> 0, lParam >>> 0,
+            ? host.sendAcross(hwnd >>> 0, message >>> 0, lowDword(wParam), lowDword(lParam),
                 host.callerThread?.(), unicode,
                 { ...timeout === undefined ? {} : { timeout }, ...wide ? { wide } : {} })
-            : host.send(hwnd >>> 0, message >>> 0, wParam >>> 0, lParam >>> 0,
+            : host.send(hwnd >>> 0, message >>> 0, lowDword(wParam), lowDword(lParam),
                 host.callerThread?.(), unicode, wide));
 
     /** @param {number} codePage @param {number} start @param {number} current */
@@ -1463,8 +1465,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         return andThen(host.callProcedure(behind ? behind.address : wholeAddress(previous), {
             hwnd: hwnd >>> 0,
             message: message >>> 0,
-            wParam: wParam >>> 0,
-            lParam: lParam >>> 0,
+            wParam: lowDword(wParam),
+            lParam: lowDword(lParam),
             ...(behind ? unicode : reads) ? { unicode: true } : {},
             ...wide ? { wide } : {},
         }, host.callerThread?.(), reads), result=>wholeAnswer(result, wide));
@@ -2020,11 +2022,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     /**
      * SetClassLongPtr: answers the long it replaced.
      *
-     * @param {number} hwnd @param {number} index @param {number} low @param {number} high
+     * @param {number} hwnd @param {number} index @param {number | bigint} value
      * @param {boolean} unicode  Set through the wide call.
      * @returns {bigint}
      */
-    const setClassLongPtr = (hwnd, index, low, high, unicode)=>{
+    const setClassLongPtr = (hwnd, index, value, unicode)=>{
+        const [low, high] = halvesOf(value);
         const cls = classOfWindow(hwnd);
         if (!cls || atomRefused(index))
         {
@@ -2439,7 +2442,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * flagged LLMHF_INJECTED (`lowLevelHook`): a hook of the calling thread
      * that answers other than zero takes that piece away.
      *
-     * @param {{ dx: number, dy: number, data: number, flags: number, extra?: number }} event
+     * @param {{ dx: number, dy: number, data: number, flags: number,
+     *     extra?: number | bigint }} event
      *     The MOUSEINPUT's fields, as SendInput reads them or mouse_event takes them.
      * @returns {boolean | Promise<boolean>} whether anything was inserted.
      */
@@ -2516,8 +2520,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 return pieces.length !== 0;
             }
             // MSLLHOOKSTRUCT: pt, mouseData, flags, time, dwExtraInfo.
-            const structure = ()=>new Uint8Array(new Uint32Array([at.x, at.y, piece.data ?? 0,
-                LLMHF_INJECTED, Math.floor(host.now?.() ?? 0), extraInfo]).buffer);
+            const structure = ()=>lowLevelBytes([at.x, at.y, piece.data ?? 0,
+                LLMHF_INJECTED, Math.floor(host.now?.() ?? 0)], extraInfo);
             const shown = piece.quiet ? 0
                 : host.lowLevelHook?.(WH_MOUSE_LL, piece.message, structure) ?? 0;
             return andThen(shown, (/** @type {number} */ taken)=>{
@@ -2595,7 +2599,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * as VK_PACKET unless a virtual key was named beside it (user32:input's
      * keyboard sequences).
      *
-     * @param {{ wVk: number, wScan: number, flags: number, extra?: number }} event
+     * @param {{ wVk: number, wScan: number, flags: number,
+     *     extra?: number | bigint }} event
      *     The KEYBDINPUT's fields, as SendInput reads them or keybd_event takes them.
      * @returns {boolean | Promise<boolean>} whether anything was inserted.
      */
@@ -2618,10 +2623,10 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const altOnly = alt && !held([VK_CONTROL, VK_LCONTROL, VK_RCONTROL]);
         const message = (altOnly || vk === VK_F10 ? 0x0104 : 0x0100) + (up ? 1 : 0);
         // KBDLLHOOKSTRUCT: vkCode, scanCode, flags, time, dwExtraInfo.
-        const shown = host.lowLevelHook?.(WH_KEYBOARD_LL, message, ()=>new Uint8Array(
-            new Uint32Array([vk, scan, LLKHF_INJECTED | (up ? LLKHF_UP : 0)
+        const shown = host.lowLevelHook?.(WH_KEYBOARD_LL, message, ()=>lowLevelBytes(
+            [vk, scan, LLKHF_INJECTED | (up ? LLKHF_UP : 0)
                 | (extended ? LLKHF_EXTENDED : 0) | (altOnly ? LLKHF_ALTDOWN : 0),
-            Math.floor(host.now?.() ?? 0), extra]).buffer)) ?? 0;
+            Math.floor(host.now?.() ?? 0)], extra)) ?? 0;
         return andThen(shown, (/** @type {number} */ taken)=>{
             if ((taken | 0) !== 0)
             {
@@ -4018,7 +4023,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         EnumDisplayMonitors: {
             sig: 'BOOL EnumDisplayMonitors(HDC hdc, LPCRECT lprcClip, MONITORENUMPROC, LPARAM)',
             /** @param {number[]} args */
-            handler: ([hdc, clipRect, callback, data])=>{
+            handler: args=>{
+                const [hdc, clipRect, callback] = args;
                 if (wholeAddress(callback) === 0 || !host.call || !host.allocate)
                 {
                     return 0;
@@ -4043,7 +4049,8 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 }
                 writeRect(guest, at, box);
                 return Promise.resolve(host.call(wholeAddress(callback),
-                    [PRIMARY_MONITOR, hdc >>> 0, at, data >>> 0], host.callerThread?.()))
+                    [PRIMARY_MONITOR, hdc >>> 0, at, forwarded(args, 3, true)],
+                    host.callerThread?.()))
                     .then(()=>1, ()=>0)
                     .finally(()=>host.release?.(at));
             },
@@ -5899,7 +5906,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                             dy: guest.i32(piece + INPUT.dy),
                             data: guest.u32(piece + INPUT.mouseData),
                             flags: guest.u32(piece + INPUT.dwFlags),
-                            extra: guest.u32(piece + INPUT.mouseExtra) }),
+                            extra: numberAt(guest, piece + INPUT.mouseExtra) }),
                         ()=>next(index + 1, inserted + 1));
                     }
                     if (type === INPUT_KEYBOARD)
@@ -5907,7 +5914,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                         return andThen(injectKeyboard({ wVk: guest.u16(piece + INPUT.wVk),
                             wScan: guest.u16(piece + INPUT.wScan),
                             flags: guest.u32(piece + INPUT.keyFlags),
-                            extra: guest.u32(piece + INPUT.keyExtra) }),
+                            extra: numberAt(guest, piece + INPUT.keyExtra) }),
                         ()=>next(index + 1, inserted + 1));
                     }
                     if (type === INPUT_HARDWARE)
@@ -5929,7 +5936,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             sig: 'VOID keybd_event(BYTE bVk, BYTE bScan, DWORD dwFlags, ULONG_PTR dwExtraInfo)',
             /** @param {number[]} args */
             handler: ([vk, scan, flags, extra])=>andThen(injectKeyboard({ wVk: vk & 0xff,
-                wScan: scan & 0xff, flags: flags >>> 0, extra: extra >>> 0 }), ()=>0),
+                wScan: scan & 0xff, flags: flags >>> 0, extra }), ()=>0),
         },
 
         /** And of one INPUT_MOUSE event. */
@@ -5938,7 +5945,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 + 'ULONG_PTR dwExtraInfo)',
             /** @param {number[]} args */
             handler: ([flags, dx, dy, data, extra])=>andThen(injectMouse({ dx, dy, data,
-                flags: flags >>> 0, extra: extra >>> 0 }), ()=>0),
+                flags: flags >>> 0, extra }), ()=>0),
         },
 
         /**
@@ -6840,20 +6847,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             SetClassLongPtrA: {
                 sig: 'ULONG_PTR SetClassLongPtrA(HWND hWnd, int nIndex, LONG_PTR dwNewLong)',
                 returns: 'pointer',
-                argBytes: 16,
-                quadwords: [2],
                 /** @param {number[]} args */
-                handler: ([hwnd, index, low, high])=>setClassLongPtr(hwnd, index, low, high,
-                    false),
+                handler: ([hwnd, index, value])=>setClassLongPtr(hwnd, index, value, false),
             },
             SetClassLongPtrW: {
                 sig: 'ULONG_PTR SetClassLongPtrW(HWND hWnd, int nIndex, LONG_PTR dwNewLong)',
                 returns: 'pointer',
-                argBytes: 16,
-                quadwords: [2],
                 /** @param {number[]} args */
-                handler: ([hwnd, index, low, high])=>setClassLongPtr(hwnd, index, low, high,
-                    true),
+                handler: ([hwnd, index, value])=>setClassLongPtr(hwnd, index, value, true),
             },
         } : {},
 
@@ -7450,11 +7451,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         SetMessageExtraInfo: {
-            argBytes: 4,
+            sig: 'LPARAM SetMessageExtraInfo(LPARAM lParam)',
             /** @param {number[]} args */
             handler: ([value])=>{
                 const previous = messageExtraInfo;
-                messageExtraInfo = value >>> 0;
+                messageExtraInfo = guest.pointerSize === 8 ? wholeNumber(value)
+                    : lowDword(value);
                 return previous;
             },
         },

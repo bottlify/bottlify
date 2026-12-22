@@ -6,9 +6,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver, recordingGuest } from '../common/guest.fixture.js';
+import { guestOver } from '../common/guest.fixture.js';
 import { createSubclassFunctions } from './subclass.js';
 import { COMCTL32_ORDINALS } from './functions.js';
+import { longCall } from '../common/long-call.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const HWND = 0x10020;
@@ -290,40 +291,39 @@ test('RemoveWindowSubclass of what is not installed is FALSE; a window destroyed
     assert.equal(fns.GetWindowSubclass.handler([HWND, SUB_PROC, 2, 0]), 0);
 });
 
-test('in a 64-bit process a subclass\'s id and data go to its procedure and back whole', ()=>{
-    // DWORD_PTRs: a framework hands its own object's address as the data.
-    const { guest } = recordingGuest({ pointerSize: 8 });
-    /** @type {(number | bigint)[][]} */
-    const called = [];
-    /** @type {((args: number[]) => any) | null} */
-    let stub = null;
-    const fns = createSubclassFunctions({
-        guest, allocate: ()=>0x1000, release: ()=>{}, callerThread: ()=>null,
-        user32: name=>({ handler: ()=>(name === 'IsWindow' ? 1 : name === 'SetWindowLongW'
-            ? 0x401000 : 0) }),
-        call: (_entry, args)=>(called.push(args), 5),
-        procedure: (_name, handler)=>{
-            stub = handler;
-            return 0x7f000000;
-        },
+test('a 64-bit subclass is told apart by its whole id, and handed its data and message whole',
+    async()=>{
+        const bytes = new Uint8Array(0x3000);
+        const guest = guestOver(bytes, 8);
+        /** @type {[number, any[]][]} */
+        const called = [];
+        /** @type {((args: any[]) => any) | null} */
+        let dispatch = null;
+        const fns = createSubclassFunctions({
+            guest,
+            user32: name=>({ handler: args=>{
+                called.push([0, [name, ...args]]);
+                return name === 'IsWindow' ? 1 : 0;
+            } }),
+            call: (entry, args)=>{
+                called.push([entry, args]);
+                return 0;
+            },
+            callerThread: ()=>null,
+            procedure: (_name, handler)=>{
+                dispatch = handler;
+                return 0x7f000000;
+            },
+        });
+        const [ID, REF, L] = [0x7ff8123456789abdn, 0x7ff800000000000bn, 0x90000001n];
+        assert.equal(await longCall(fns.SetWindowSubclass, [HWND, SUB_PROC, ID, REF]), 1n);
+        assert.equal(await longCall(fns.GetWindowSubclass, [HWND, SUB_PROC, ID, OUT]), 1n);
+        assert.equal(guest.u64(OUT), REF);
+        assert.equal(await longCall(fns.GetWindowSubclass,
+            [HWND, SUB_PROC, ID & 0xffffffffn, OUT]), 0n, 'the same low dword is another id');
+        called.length = 0;
+        const message = Object.assign([HWND, WM_USER, 0x123456789, Number(L)],
+            { high: [0, 0, 1, 0] });
+        await /** @type {any} */ (dispatch)(message);
+        assert.deepEqual(called, [[SUB_PROC, [HWND, WM_USER, 0x123456789n, L, ID, REF]]]);
     });
-    const [OWNER, PROC, INTO] = [0x10010, 0x402000, 0x2000];
-    /** A 64-bit call's arguments: their dwords, the high ones beside. @param {number[]} args */
-    const wide = args=>Object.assign(args.map(arg=>arg % 2 ** 32),
-        { high: args.map(arg=>Math.floor(arg / 2 ** 32)) });
-    const [ID, DATA] = [0x2_0000_0001, 0x1_4000_0010];
-    assert.equal(fns.SetWindowSubclass.handler(wide([OWNER, PROC, ID, DATA])), 1);
-    assert.equal(/** @type {any} */ (stub)([OWNER, 0x400, 1, 2]), 5);
-    assert.deepEqual(called[0].slice(-2).map(Number), [ID, DATA]);
-    assert.equal(fns.GetWindowSubclass.handler(wide([OWNER, PROC, ID, INTO])), 1);
-    assert.equal(guest.ptr(INTO), DATA);
-    // A double, a hash: past 2^53, every bit of it.
-    const hash = 0x1234_5678_9abc_def1n;
-    const given = wide([OWNER, PROC, ID, 0]);
-    [given[3], given.high[3]] = [Number(hash & 0xffffffffn), Number(hash >> 32n)];
-    assert.equal(fns.SetWindowSubclass.handler(given), 1);
-    assert.equal(fns.GetWindowSubclass.handler(wide([OWNER, PROC, ID, INTO])), 1);
-    assert.equal(guest.u64(INTO), hash);
-    assert.equal(fns.GetWindowSubclass.handler(wide([OWNER, PROC, 1, INTO])), 0, 'another id');
-    assert.equal(guest.ptr(INTO), 0);
-});

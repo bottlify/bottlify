@@ -22,6 +22,7 @@
  * or drawn, through gdi32.
  */
 
+import { partsOf } from '../../../system/signature.js';
 import { GUID_NULL } from '../../../system/guid.js';
 import {
     FORMATETC, METAFILEPICT, STATDATA, STGMEDIUM, TYMED, DVASPECT_CONTENT,
@@ -954,37 +955,38 @@ export function createDataCaches(context){
         {
             return state.sinkPointer;
         }
-        const unsupported = (/** @type {string} */ name, /** @type {number} */ argBytes)=>
-            ({ name, argBytes, invoke: ()=>S_OK });
+        const unsupported = (/** @type {string} */ sig)=>
+            ({ sig, name: partsOf(sig).name, invoke: ()=>S_OK });
         const object = env.makeObject(CLSID_CACHE_SINK, {
             owned: true,
             interfaces: [{ id: IID_IADVISESINK, methods: [
-                { name: 'OnDataChange', argBytes: 12, invoke: async(_self, [format, medium])=>{
-                    const thread = env.callerThread();
-                    const entry = format === 0 ? undefined : entryAt(state, format);
-                    if (entry && medium !== 0)
-                    {
-                        const read = await bytesOf(entry, wholeAddress(medium), thread);
-                        if (read && (state.closed || !state.entries.includes(entry)))
+                { sig: 'VOID OnDataChange(FORMATETC *pFormatetc, STGMEDIUM *pStgmed)',
+                    name: 'OnDataChange', invoke: async(_self, [format, medium])=>{
+                        const thread = env.callerThread();
+                        const entry = format === 0 ? undefined : entryAt(state, format);
+                        if (entry && medium !== 0)
                         {
-                            read.file.dispose();
-                            return S_OK;
+                            const read = await bytesOf(entry, medium, thread);
+                            if (read && (state.closed || !state.entries.includes(entry)))
+                            {
+                                read.file.dispose();
+                                return S_OK;
+                            }
+                            if (read)
+                            {
+                                replaceData(entry, read.file);
+                                entry.extent = read.extent;
+                                entry.dirty = true;
+                                state.dirty = true;
+                                await viewChanged(state, entry.aspect, thread);
+                            }
                         }
-                        if (read)
-                        {
-                            replaceData(entry, read.file);
-                            entry.extent = read.extent;
-                            entry.dirty = true;
-                            state.dirty = true;
-                            await viewChanged(state, entry.aspect, thread);
-                        }
-                    }
-                    return S_OK;
-                } },
-                unsupported('OnViewChange', 12),
-                unsupported('OnRename', 8),
-                unsupported('OnSave', 4),
-                unsupported('OnClose', 4),
+                        return S_OK;
+                    } },
+                unsupported('VOID OnViewChange(DWORD dwAspect, LONG lindex)'),
+                unsupported('VOID OnRename(IMoniker *pmk)'),
+                unsupported('VOID OnSave(void)'),
+                unsupported('VOID OnClose(void)'),
             ] }],
         });
         state.sinkPointer = object ? env.publish(object, IID_IADVISESINK) : 0;
@@ -1046,141 +1048,150 @@ export function createDataCaches(context){
 
     /** @type {import('./objects.js').ComMethod[]} */
     const OLE_CACHE_METHODS = [
-        { name: 'Cache', argBytes: 16, invoke: async(object, [format, advf, out])=>{
-            const state = stateOf(object);
-            if (format === 0 || out === 0)
-            {
-                return E_INVALIDARG;
-            }
-            guest.set32(out, 0);
-            const { format: cf, aspect, lindex, tymed } = util.readFormat(format);
-            if (lindex !== -1)
-            {
-                return DV_E_LINDEX;
-            }
-            const accepted = acceptance(cf, aspect, tymed, staticFormat(state.clsid));
-            if (accepted.hr < 0)
-            {
+        { sig: 'HRESULT Cache(FORMATETC *pformatetc, DWORD advf, DWORD *pdwConnection)',
+            name: 'Cache', invoke: async(object, [format, advf, out])=>{
+                const state = stateOf(object);
+                if (format === 0 || out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                guest.set32(out, 0);
+                const { format: cf, aspect, lindex, tymed } = util.readFormat(format);
+                if (lindex !== -1)
+                {
+                    return DV_E_LINDEX;
+                }
+                const accepted = acceptance(cf, aspect, tymed, staticFormat(state.clsid));
+                if (accepted.hr < 0)
+                {
+                    return accepted.hr;
+                }
+                const existing = findEntry(state, accepted.format, aspect, lindex);
+                if (existing)
+                {
+                    guest.set32(out, existing.id);
+                    return CACHE_S_SAMECACHE;
+                }
+                const entry = addEntry(state, accepted.format, aspect, lindex, accepted.tymed,
+                    advf >>> 0);
+                guest.set32(out, entry.id);
+                await adviseRunning(state, entry, env.callerThread());
                 return accepted.hr;
-            }
-            const existing = findEntry(state, accepted.format, aspect, lindex);
-            if (existing)
-            {
-                guest.set32(out, existing.id);
-                return CACHE_S_SAMECACHE;
-            }
-            const entry = addEntry(state, accepted.format, aspect, lindex, accepted.tymed,
-                advf >>> 0);
-            guest.set32(out, entry.id);
-            await adviseRunning(state, entry, env.callerThread());
-            return accepted.hr;
-        } },
-        { name: 'Uncache', argBytes: 8, invoke: async(object, [connection])=>{
-            const state = stateOf(object);
-            const at = state.entries.findIndex(entry=>entry.id === (connection >>> 0));
-            if (at < 0)
-            {
-                return OLE_E_NOCONNECTION;
-            }
-            const [entry] = state.entries.splice(at, 1);
-            replaceData(entry, null);
-            await unadviseRunning(state, entry, env.callerThread());
-            state.dirty = true;
-            return S_OK;
-        } },
-        { name: 'EnumCache', argBytes: 8, invoke: (object, [out])=>{
-            if (out === 0)
-            {
-                return E_INVALIDARG;
-            }
-            // A DIB is offered as a bitmap too, under the same connection.
-            const items = stateOf(object).entries.flatMap(entry=>(entry.format === CF_DIB
-                ? [entry, { ...entry, format: CF_BITMAP, tymed: TYMED.GDI }] : [entry]));
-            return publishEnumerator(env, { clsid: CLSID_CACHE_ENUMERATOR, iid: IID_IENUMSTATDATA,
-                size: D.SIZE }, {
-                items,
-                write: (at, entry)=>{
-                    putFormat(at + D.formatetc, entry);
-                    guest.set32(at + D.advf, entry.advf);
-                    guest.setPtr(at + D.pAdvSink, 0);
-                    guest.set32(at + D.dwConnection, entry.id);
-                    return true;
-                },
-            }, wholeAddress(out));
-        } },
-        { name: 'InitCache', argBytes: 8, invoke: async(object, [data])=>{
-            const state = stateOf(object);
-            if (data === 0)
-            {
-                return E_INVALIDARG;
-            }
-            return updateFrom(state, wholeAddress(data), UPDFCACHE_NORMALCACHE | UPDFCACHE_IFBLANK,
-                env.callerThread());
-        } },
-        { name: 'SetData', argBytes: 16, invoke: async(object, [format, medium, takeIt])=>{
-            const state = stateOf(object);
-            if (format === 0 || medium === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const thread = env.callerThread();
-            const entry = entryAt(state, format);
-            if (!entry)
-            {
-                return OLE_E_BLANK;
-            }
-            const read = await bytesOf(entry, wholeAddress(medium), thread, Boolean(takeIt));
-            if (!read)
-            {
-                return DV_E_TYMED;
-            }
-            if (state.closed || !state.entries.includes(entry))
-            {
-                // A failed SetData leaves ownership with its caller.
-                if (!('adopted' in read))
+            } },
+        { sig: 'HRESULT Uncache(DWORD dwConnection)',
+            name: 'Uncache', invoke: async(object, [connection])=>{
+                const state = stateOf(object);
+                const at = state.entries.findIndex(entry=>entry.id === (connection >>> 0));
+                if (at < 0)
                 {
-                    read.file.dispose();
+                    return OLE_E_NOCONNECTION;
                 }
-                return OLE_E_BLANK;
-            }
-            replaceData(entry, read.file);
-            entry.extent = read.extent;
-            entry.dirty = true;
-            state.dirty = true;
-            if (takeIt && !('adopted' in read))
-            {
-                await env.releaseMedium(wholeAddress(medium));
-            }
-            await viewChanged(state, entry.aspect, thread);
-            return S_OK;
-        } },
-        // IOleCache2
-        { name: 'UpdateCache', argBytes: 16, invoke: async(object, [data, flags])=>{
-            const state = stateOf(object);
-            if (data === 0)
-            {
-                return E_INVALIDARG;
-            }
-            return updateFrom(state, wholeAddress(data), flags >>> 0, env.callerThread());
-        } },
-        { name: 'DiscardCache', argBytes: 8, invoke: async(object, [options])=>{
-            const state = stateOf(object);
-            const thread = env.callerThread();
-            if ((options >>> 0) === DISCARDCACHE_SAVEIFDIRTY && state.dirty && state.storage !== 0)
-            {
-                const hr = await save(state, state.storage, thread);
-                if (hr < 0)
-                {
-                    return hr;
-                }
-            }
-            for (const entry of state.entries)
-            {
-                // What the storage holds can be read again while it is held.
+                const [entry] = state.entries.splice(at, 1);
                 replaceData(entry, null);
-            }
-            return S_OK;
-        } },
+                await unadviseRunning(state, entry, env.callerThread());
+                state.dirty = true;
+                return S_OK;
+            } },
+        { sig: 'HRESULT EnumCache(IEnumSTATDATA **ppenumSTATDATA)',
+            name: 'EnumCache', invoke: (object, [out])=>{
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                // A DIB is offered as a bitmap too, under the same connection.
+                const items = stateOf(object).entries.flatMap(entry=>(entry.format === CF_DIB
+                    ? [entry, { ...entry, format: CF_BITMAP, tymed: TYMED.GDI }] : [entry]));
+                return publishEnumerator(env, { clsid: CLSID_CACHE_ENUMERATOR,
+                    iid: IID_IENUMSTATDATA,
+                    size: D.SIZE }, {
+                    items,
+                    write: (at, entry)=>{
+                        putFormat(at + D.formatetc, entry);
+                        guest.set32(at + D.advf, entry.advf);
+                        guest.setPtr(at + D.pAdvSink, 0);
+                        guest.set32(at + D.dwConnection, entry.id);
+                        return true;
+                    },
+                }, out);
+            } },
+        { sig: 'HRESULT InitCache(IDataObject *pDataObject)',
+            name: 'InitCache', invoke: async(object, [data])=>{
+                const state = stateOf(object);
+                if (data === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                return updateFrom(state, data, UPDFCACHE_NORMALCACHE | UPDFCACHE_IFBLANK,
+                    env.callerThread());
+            } },
+        { sig: 'HRESULT SetData(FORMATETC *pformatetc, STGMEDIUM *pmedium, BOOL fRelease)',
+            name: 'SetData', invoke: async(object, [format, medium, takeIt])=>{
+                const state = stateOf(object);
+                if (format === 0 || medium === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const thread = env.callerThread();
+                const entry = entryAt(state, format);
+                if (!entry)
+                {
+                    return OLE_E_BLANK;
+                }
+                const read = await bytesOf(entry, medium, thread, Boolean(takeIt));
+                if (!read)
+                {
+                    return DV_E_TYMED;
+                }
+                if (state.closed || !state.entries.includes(entry))
+                {
+                // A failed SetData leaves ownership with its caller.
+                    if (!('adopted' in read))
+                    {
+                        read.file.dispose();
+                    }
+                    return OLE_E_BLANK;
+                }
+                replaceData(entry, read.file);
+                entry.extent = read.extent;
+                entry.dirty = true;
+                state.dirty = true;
+                if (takeIt && !('adopted' in read))
+                {
+                    await env.releaseMedium(medium);
+                }
+                await viewChanged(state, entry.aspect, thread);
+                return S_OK;
+            } },
+        // IOleCache2
+        { sig: 'HRESULT UpdateCache(LPDATAOBJECT pDataObject, DWORD grfUpdf, LPVOID pReserved)',
+            name: 'UpdateCache', invoke: async(object, [data, flags])=>{
+                const state = stateOf(object);
+                if (data === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                return updateFrom(state, data, flags >>> 0, env.callerThread());
+            } },
+        { sig: 'HRESULT DiscardCache(DWORD dwDiscardOptions)',
+            name: 'DiscardCache', invoke: async(object, [options])=>{
+                const state = stateOf(object);
+                const thread = env.callerThread();
+                if ((options >>> 0) === DISCARDCACHE_SAVEIFDIRTY && state.dirty
+                    && state.storage !== 0)
+                {
+                    const hr = await save(state, state.storage, thread);
+                    if (hr < 0)
+                    {
+                        return hr;
+                    }
+                }
+                for (const entry of state.entries)
+                {
+                // What the storage holds can be read again while it is held.
+                    replaceData(entry, null);
+                }
+                return S_OK;
+            } },
     ];
 
     /**
@@ -1260,74 +1271,86 @@ export function createDataCaches(context){
 
     /** @type {import('./objects.js').ComMethod[]} */
     const CACHE_CONTROL_METHODS = [
-        { name: 'OnRun', argBytes: 8, invoke: async(object, [data])=>{
-            const state = stateOf(object);
-            if (data === 0)
-            {
-                return E_INVALIDARG;
-            }
-            if (state.running !== 0)
-            {
+        { sig: 'HRESULT OnRun(IDataObject *pDataObject)',
+            name: 'OnRun', invoke: async(object, [data])=>{
+                const state = stateOf(object);
+                if (data === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                if (state.running !== 0)
+                {
+                    return S_OK;
+                }
+                const thread = env.callerThread();
+                await env.callMethod(data, SLOT.ADD_REF, [], thread);
+                state.running = data;
+                for (const entry of state.entries)
+                {
+                    await adviseRunning(state, entry, thread);
+                }
                 return S_OK;
-            }
-            const thread = env.callerThread();
-            await env.callMethod(wholeAddress(data), SLOT.ADD_REF, [], thread);
-            state.running = wholeAddress(data);
-            for (const entry of state.entries)
-            {
-                await adviseRunning(state, entry, thread);
-            }
-            return S_OK;
-        } },
-        { name: 'OnStop', argBytes: 4, invoke: async object=>{
-            await stopRunning(stateOf(object), env.callerThread());
-            return S_OK;
-        } },
+            } },
+        { sig: 'HRESULT OnStop(void)',
+            name: 'OnStop', invoke: async object=>{
+                await stopRunning(stateOf(object), env.callerThread());
+                return S_OK;
+            } },
     ];
 
     /** @type {import('./objects.js').ComMethod[]} */
     const DATA_OBJECT_METHODS = [
-        { name: 'GetData', argBytes: 12, invoke: async(object, [format, medium])=>{
-            const state = stateOf(object);
-            if (format === 0 || medium === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const thread = env.callerThread();
-            const entry = entryAt(state, format);
-            if (!entry || !(await ensureData(state, entry, thread)))
-            {
-                return OLE_E_BLANK;
-            }
-            if (entry.format === CF_DIB && util.readFormat(format).format === CF_BITMAP)
-            {
-                const bitmap = await bitmapOf(/** @type {GuestStream} */ (entry.file), thread);
-                if (bitmap === 0)
+        { sig: 'HRESULT GetData(FORMATETC *pformatetcIn, STGMEDIUM *pmedium)',
+            name: 'GetData', invoke: async(object, [format, medium])=>{
+                const state = stateOf(object);
+                if (format === 0 || medium === 0)
                 {
-                    return E_OUTOFMEMORY;
+                    return E_INVALIDARG;
                 }
-                putMedium(medium, TYMED.GDI, bitmap);
-                return S_OK;
-            }
-            return answerMedium(entry, wholeAddress(medium), thread);
-        } },
-        { name: 'GetDataHere', argBytes: 12, invoke: ()=>E_NOTIMPL },
-        { name: 'QueryGetData', argBytes: 8, invoke: async(object, [format])=>{
-            const state = stateOf(object);
-            if (format === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const entry = entryAt(state, format);
-            return entry && await ensureData(state, entry, env.callerThread()) ? S_OK : S_FALSE;
-        } },
-        { name: 'GetCanonicalFormatEtc', argBytes: 12, invoke: ()=>E_NOTIMPL },
-        { name: 'SetData', argBytes: 16, invoke: (object, args)=>
-            OLE_CACHE_METHODS[4].invoke?.(object, args) ?? E_NOTIMPL },
-        { name: 'EnumFormatEtc', argBytes: 12, invoke: ()=>E_NOTIMPL },
-        { name: 'DAdvise', argBytes: 20, invoke: ()=>OLE_E_ADVISENOTSUPPORTED },
-        { name: 'DUnadvise', argBytes: 8, invoke: ()=>OLE_E_NOCONNECTION },
-        { name: 'EnumDAdvise', argBytes: 8, invoke: ()=>OLE_E_ADVISENOTSUPPORTED },
+                const thread = env.callerThread();
+                const entry = entryAt(state, format);
+                if (!entry || !(await ensureData(state, entry, thread)))
+                {
+                    return OLE_E_BLANK;
+                }
+                if (entry.format === CF_DIB && util.readFormat(format).format === CF_BITMAP)
+                {
+                    const bitmap = await bitmapOf(/** @type {GuestStream} */ (entry.file), thread);
+                    if (bitmap === 0)
+                    {
+                        return E_OUTOFMEMORY;
+                    }
+                    putMedium(medium, TYMED.GDI, bitmap);
+                    return S_OK;
+                }
+                return answerMedium(entry, medium, thread);
+            } },
+        { sig: 'HRESULT GetDataHere(FORMATETC *pformatetc, STGMEDIUM *pmedium)',
+            name: 'GetDataHere', invoke: ()=>E_NOTIMPL },
+        { sig: 'HRESULT QueryGetData(FORMATETC *pformatetc)',
+            name: 'QueryGetData', invoke: async(object, [format])=>{
+                const state = stateOf(object);
+                if (format === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const entry = entryAt(state, format);
+                return entry && await ensureData(state, entry, env.callerThread()) ? S_OK : S_FALSE;
+            } },
+        { sig: 'HRESULT GetCanonicalFormatEtc(FORMATETC *pformatectIn, FORMATETC *pformatetcOut)',
+            name: 'GetCanonicalFormatEtc', invoke: ()=>E_NOTIMPL },
+        { sig: 'HRESULT SetData(FORMATETC *pformatetc, STGMEDIUM *pmedium, BOOL fRelease)',
+            name: 'SetData', invoke: (object, args)=>
+                OLE_CACHE_METHODS[4].invoke?.(object, args) ?? E_NOTIMPL },
+        { sig: 'HRESULT EnumFormatEtc(DWORD dwDirection, IEnumFORMATETC **ppenumFormatEtc)',
+            name: 'EnumFormatEtc', invoke: ()=>E_NOTIMPL },
+        { sig: 'HRESULT DAdvise(FORMATETC *pformatetc, DWORD advf, IAdviseSink *pAdvSink, DWORD '
+                + '*pdwConnection)',
+        name: 'DAdvise', invoke: ()=>OLE_E_ADVISENOTSUPPORTED },
+        { sig: 'HRESULT DUnadvise(DWORD dwConnection)',
+            name: 'DUnadvise', invoke: ()=>OLE_E_NOCONNECTION },
+        { sig: 'HRESULT EnumDAdvise(IEnumSTATDATA **ppenumAdvise)',
+            name: 'EnumDAdvise', invoke: ()=>OLE_E_ADVISENOTSUPPORTED },
     ];
 
     /**
@@ -1353,8 +1376,7 @@ export function createDataCaches(context){
         }
         if (proceed !== 0 && context.callFunction)
         {
-            const goOn = await context.callFunction(wholeAddress(proceed),
-                [wholeAddress(argument)], thread);
+            const goOn = await context.callFunction(proceed, [argument], thread);
             if (goOn === 0)
             {
                 return E_ABORT;
@@ -1432,9 +1454,16 @@ export function createDataCaches(context){
 
     /** @type {import('./objects.js').ComMethod[]} */
     const VIEW_OBJECT_METHODS = [
-        { name: 'Draw', argBytes: 44, invoke: draw },
-        { name: 'GetColorSet', argBytes: 28, invoke: ()=>E_NOTIMPL },
-        { name: 'Freeze', argBytes: 20, invoke: (object, [aspect, , , out])=>{
+        { sig: 'HRESULT Draw(DWORD dwDrawAspect, LONG lindex, void *pvAspect, DVTARGETDEVICE '
+                + '*ptd, HDC hdcTargetDev, HDC hdcDraw, LPCRECTL lprcBounds, LPCRECTL '
+                + 'lprcWBounds, LPVOID pfnContinue, ULONG_PTR dwContinue)',
+        name: 'Draw', invoke: draw },
+        { sig: 'HRESULT GetColorSet(DWORD dwDrawAspect, LONG lindex, void *pvAspect, '
+                + 'DVTARGETDEVICE *ptd, HDC hicTargetDev, LOGPALETTE **ppColorSet)',
+        name: 'GetColorSet', invoke: ()=>E_NOTIMPL },
+        { sig: 'HRESULT Freeze(DWORD dwDrawAspect, LONG lindex, void *pvAspect, DWORD '
+                + '*pdwFreeze)',
+        name: 'Freeze', invoke: (object, [aspect, , , out])=>{
             const state = stateOf(object);
             if (out !== 0)
             {
@@ -1442,49 +1471,54 @@ export function createDataCaches(context){
             }
             return state.entries.some(entry=>entry.aspect === (aspect >>> 0)) ? S_OK : OLE_E_BLANK;
         } },
-        { name: 'Unfreeze', argBytes: 8, invoke: ()=>S_OK },
-        { name: 'SetAdvise', argBytes: 16, invoke: async(object, [aspects, advf, sink])=>{
-            const state = stateOf(object);
-            const thread = env.callerThread();
-            const previous = state.view.sink;
-            if (sink !== 0)
-            {
-                await env.callMethod(wholeAddress(sink), SLOT.ADD_REF, [], thread);
-            }
-            state.view = { aspects: aspects >>> 0, advf: advf >>> 0, sink: wholeAddress(sink) };
-            if (previous !== 0)
-            {
-                await release(previous, thread);
-            }
-            if (sink !== 0 && (advf & ADVF_PRIMEFIRST) !== 0)
-            {
-                await env.callMethod(wholeAddress(sink), SLOT.ON_VIEW_CHANGE, [aspects >>> 0, -1],
-                    thread);
-            }
-            return S_OK;
-        } },
-        { name: 'GetAdvise', argBytes: 16, invoke: async(object, [aspects, advf, sink])=>{
-            const state = stateOf(object);
-            if (aspects !== 0)
-            {
-                guest.set32(aspects, state.view.aspects);
-            }
-            if (advf !== 0)
-            {
-                guest.set32(advf, state.view.advf);
-            }
-            if (sink !== 0)
-            {
-                guest.setPtr(sink, state.view.sink);
-                if (state.view.sink !== 0)
+        { sig: 'HRESULT Unfreeze(DWORD dwFreeze)',
+            name: 'Unfreeze', invoke: ()=>S_OK },
+        { sig: 'HRESULT SetAdvise(DWORD aspects, DWORD advf, IAdviseSink *pAdvSink)',
+            name: 'SetAdvise', invoke: async(object, [aspects, advf, sink])=>{
+                const state = stateOf(object);
+                const thread = env.callerThread();
+                const previous = state.view.sink;
+                if (sink !== 0)
                 {
-                    await env.callMethod(state.view.sink, SLOT.ADD_REF, [], env.callerThread());
+                    await env.callMethod(sink, SLOT.ADD_REF, [], thread);
                 }
-            }
-            return S_OK;
-        } },
+                state.view = { aspects: aspects >>> 0, advf: advf >>> 0, sink: sink };
+                if (previous !== 0)
+                {
+                    await release(previous, thread);
+                }
+                if (sink !== 0 && (advf & ADVF_PRIMEFIRST) !== 0)
+                {
+                    await env.callMethod(sink, SLOT.ON_VIEW_CHANGE, [aspects >>> 0, -1],
+                        thread);
+                }
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetAdvise(DWORD *pAspects, DWORD *pAdvf, IAdviseSink **ppAdvSink)',
+            name: 'GetAdvise', invoke: async(object, [aspects, advf, sink])=>{
+                const state = stateOf(object);
+                if (aspects !== 0)
+                {
+                    guest.set32(aspects, state.view.aspects);
+                }
+                if (advf !== 0)
+                {
+                    guest.set32(advf, state.view.advf);
+                }
+                if (sink !== 0)
+                {
+                    guest.setPtr(sink, state.view.sink);
+                    if (state.view.sink !== 0)
+                    {
+                        await env.callMethod(state.view.sink, SLOT.ADD_REF, [], env.callerThread());
+                    }
+                }
+                return S_OK;
+            } },
         // IViewObject2
-        { name: 'GetExtent', argBytes: 20, invoke: async(object, [aspect, lindex, , out])=>{
+        { sig: 'HRESULT GetExtent(DWORD dwDrawAspect, LONG lindex, DVTARGETDEVICE *ptd, LPSIZEL '
+                + 'lpsizel)',
+        name: 'GetExtent', invoke: async(object, [aspect, lindex, , out])=>{
             const state = stateOf(object);
             if (out === 0)
             {
@@ -1615,72 +1649,79 @@ export function createDataCaches(context){
 
     /** @type {import('./objects.js').ComMethod[]} */
     const PERSIST_STORAGE_METHODS = [
-        { name: 'GetClassID', argBytes: 8, invoke: (object, [out])=>{
-            if (out === 0)
-            {
-                return E_POINTER;
-            }
-            guest.setGuid(out, stateOf(object).clsid);
-            return S_OK;
-        } },
-        { name: 'IsDirty', argBytes: 4, invoke: object=>(stateOf(object).dirty ? S_OK : S_FALSE) },
-        { name: 'InitNew', argBytes: 8, invoke: async(object, [storage])=>{
-            const state = stateOf(object);
-            if (storage === 0)
-            {
-                return E_POINTER;
-            }
-            await holdStorage(state, wholeAddress(storage), env.callerThread());
-            state.dirty = true;
-            return S_OK;
-        } },
-        { name: 'Load', argBytes: 8, invoke: async(object, [storage])=>{
-            const state = stateOf(object);
-            if (storage === 0)
-            {
-                return E_POINTER;
-            }
-            const thread = env.callerThread();
-            const hr = await load(state, wholeAddress(storage), thread);
-            if (hr < 0)
-            {
-                return hr;
-            }
-            await holdStorage(state, wholeAddress(storage), thread);
-            state.dirty = false;
-            return S_OK;
-        } },
-        { name: 'Save', argBytes: 12, invoke: async(object, [storage])=>{
-            const state = stateOf(object);
-            if (storage === 0)
-            {
-                return E_POINTER;
-            }
-            return save(state, wholeAddress(storage), env.callerThread());
-        } },
-        { name: 'SaveCompleted', argBytes: 8, invoke: async(object, [storage])=>{
-            const state = stateOf(object);
-            if (storage !== 0)
-            {
-                await holdStorage(state, wholeAddress(storage), env.callerThread());
-            }
-            state.dirty = false;
-            return S_OK;
-        } },
-        { name: 'HandsOffStorage', argBytes: 4, invoke: async object=>{
-            const state = stateOf(object);
-            // What was read stays; nothing more is read.
-            for (const entry of state.entries)
-            {
-                if (!entry.file)
+        { sig: 'HRESULT GetClassID(CLSID *pClassID)',
+            name: 'GetClassID', invoke: (object, [out])=>{
+                if (out === 0)
                 {
-                    await ensureData(state, entry, env.callerThread());
+                    return E_POINTER;
                 }
-                entry.stream = -1;
-            }
-            await holdStorage(state, 0, env.callerThread());
-            return S_OK;
-        } },
+                guest.setGuid(out, stateOf(object).clsid);
+                return S_OK;
+            } },
+        { sig: 'HRESULT IsDirty(void)',
+            name: 'IsDirty', invoke: object=>(stateOf(object).dirty ? S_OK : S_FALSE) },
+        { sig: 'HRESULT InitNew(IStorage *pStg)',
+            name: 'InitNew', invoke: async(object, [storage])=>{
+                const state = stateOf(object);
+                if (storage === 0)
+                {
+                    return E_POINTER;
+                }
+                await holdStorage(state, storage, env.callerThread());
+                state.dirty = true;
+                return S_OK;
+            } },
+        { sig: 'HRESULT Load(IStorage *pStg)',
+            name: 'Load', invoke: async(object, [storage])=>{
+                const state = stateOf(object);
+                if (storage === 0)
+                {
+                    return E_POINTER;
+                }
+                const thread = env.callerThread();
+                const hr = await load(state, storage, thread);
+                if (hr < 0)
+                {
+                    return hr;
+                }
+                await holdStorage(state, storage, thread);
+                state.dirty = false;
+                return S_OK;
+            } },
+        { sig: 'HRESULT Save(IStorage *pStgSave, BOOL fSameAsLoad)',
+            name: 'Save', invoke: async(object, [storage])=>{
+                const state = stateOf(object);
+                if (storage === 0)
+                {
+                    return E_POINTER;
+                }
+                return save(state, storage, env.callerThread());
+            } },
+        { sig: 'HRESULT SaveCompleted(IStorage *pStgNew)',
+            name: 'SaveCompleted', invoke: async(object, [storage])=>{
+                const state = stateOf(object);
+                if (storage !== 0)
+                {
+                    await holdStorage(state, storage, env.callerThread());
+                }
+                state.dirty = false;
+                return S_OK;
+            } },
+        { sig: 'HRESULT HandsOffStorage(void)',
+            name: 'HandsOffStorage', invoke: async object=>{
+                const state = stateOf(object);
+                // What was read stays; nothing more is read.
+                for (const entry of state.entries)
+                {
+                    if (!entry.file)
+                    {
+                        await ensureData(state, entry, env.callerThread());
+                    }
+                    entry.stream = -1;
+                }
+                await holdStorage(state, 0, env.callerThread());
+                return S_OK;
+            } },
     ];
 
     return {

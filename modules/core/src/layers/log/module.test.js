@@ -186,7 +186,7 @@ test('a disposed log accepts a write and does nothing', async()=>{
     await logModule.dispose();
 
     assert.equal(api.enabled('boot', api.Level.INFO), false);
-    assert.doesNotThrow(()=>api.write('info', 'boot', 'after dispose'));
+    assert.doesNotThrow(()=>api.info('boot', 'after dispose'));
     assert.deepEqual(api.recent(), []);
     assert.deepEqual(api.drain(0).records, []);
     assert.equal(logModule.diagnostics().status, 'created');
@@ -201,6 +201,17 @@ test('diagnostics still answers for the live instance', async()=>{
     assert.equal(diagnostics.metrics?.journal.written, 1);
 
     await logModule.dispose();
+});
+
+test('a level that is none is said, and its record not kept as if it were one', async()=>{
+    // Its name passed every comparison of a filter and was written at level 0.
+    const api = await createLogModule().create({ run: testRun, level: 'info' });
+    api.write(api.Level.WARN, 'names', 'a warning');
+    api.write(/** @type {any} */ ('warn'), 'names', 'a call answered {0}', 1);
+    assert.deepEqual(api.recent().map((/** @type {any} */ one)=>
+        [one.level, one.category, one.text]),
+    [[api.Level.WARN, 'names', 'a warning'],
+        [api.Level.ERROR, 'log', 'warn is no level of a record of names: a call answered {0}']]);
 });
 
 test('a process given the run\'s profiler measures into it: one frame record, from the machine\'s'

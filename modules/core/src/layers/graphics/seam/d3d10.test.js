@@ -72,7 +72,7 @@ import { stagingRun } from './staging.fixture.js';
 
 const E_NOTIMPL = 0x80004001;
 
-/** @param {[string, number][]} slots @param {string} name */
+/** @param {readonly [string, number, string?][]} slots @param {string} name */
 const slot = (slots, name)=>{
     const index = slots.findIndex(([entry])=>entry === name);
     assert.ok(index >= 0, `${name} is a slot`);
@@ -1185,7 +1185,7 @@ test('a reflection\'s constant buffers, variables and types are tables without I
     const reflection = h.box.memory.readU32(reflectionAt);
     const reflect = (/** @type {string} */ name, /** @type {number[]} */ args)=>
         h.box.call(reflection, slot(ID3D10SHADERREFLECTION_SLOTS, name), args);
-    /** A table whose first slot is its own first method. @param {[string, number][]} slots */
+    /** A table whose first slot is its own first method. @param {readonly [string, number, string?][]} slots */
     const on = slots=>(/** @type {number} */ pointer, /** @type {string} */ name,
         /** @type {number[]} */ args = [])=>
         h.box.call(pointer, slots.findIndex(([entry])=>entry === name), args);
@@ -1805,7 +1805,7 @@ test('what this build cannot do says so in the slot rather than in a crash', ()=
  * A method of an effect interface without IUnknown: its first slot is its
  * own first method.
  *
- * @param {[string, number][]} slots @param {string} name
+ * @param {readonly [string, number, string?][]} slots @param {string} name
  */
 const bareSlot = (slots, name)=>{
     const index = slots.findIndex(([entry])=>entry === name);
@@ -1837,7 +1837,7 @@ function effectOn(spec){
     const baseline = references();
     assert.equal(create(device), S_OK);
     const effect = h.box.memory.readU32(outAt);
-    /** @param {[string, number][]} slots */
+    /** @param {readonly [string, number, string?][]} slots */
     const on = slots=>(/** @type {number} */ pointer, /** @type {string} */ name,
         /** @type {number[]} */ args = [])=>h.box.call(pointer, bareSlot(slots, name), args);
     return {

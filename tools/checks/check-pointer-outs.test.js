@@ -31,6 +31,22 @@ test('a pointer out written as a dword is counted, in a handler and in a method'
         [['CoCreate', 3], ['GetFont', 8]]);
 });
 
+test('a signature in the spec itself is read, across its lines and past `args`', ()=>{
+    const code = [
+        '{ sig: \'HRESULT Lock(BYTE **data, \'',
+        '    + \'DWORD *max)\',',
+        '    name: \'Lock\', invoke: (object, [data, max])=>{',
+        '        putU32s(data, [object.state.data]);',
+        '        putU32s(max, [8]);',
+        '    } },',
+        'Create: { sig: \'HRESULT Create(REFIID iid, void **out)\', handler: args=>{',
+        '    const [, out] = args;',
+        '    guest.set32(wholeAddress(out), 0);',
+        '} },',
+    ].join('\n');
+    assert.deepEqual(dwordOuts(code).map(one=>[one.name, one.line]), [['Lock', 4], ['Create', 9]]);
+});
+
 test('a count, a structure\'s address and a write past the spec are left', ()=>{
     const code = [
         '/** HRESULT GetCount(UINT32 *count, RECT* bounds, FILETIME *time) */',
@@ -62,4 +78,25 @@ test('a signature said as the spec\'s text is read, and a handle or a size throu
     ].join('\n');
     assert.deepEqual(dwordOuts(`const table = {\n${code}\n};`).map(one=>[one.name, one.line]),
         [['NtMake', 5], ['NtMake', 6], ['TpAllocPool', 12]]);
+});
+
+test('a helper of the file that writes a dword is a write, one that writes a pointer is not', ()=>{
+    const code = [
+        'const answerOut = (address, value)=>{',
+        '    if (address !== 0)',
+        '    {',
+        '        guest.set32(address, value);',
+        '    }',
+        '};',
+        'const answerPtr = (address, value)=>guest.setPtr(address, value);',
+        'const table = {',
+        '    GetPath: { sig: \'HRESULT GetPath(PWSTR *path, DWORD *flags)\',',
+        '        handler: ([out, flags])=>{',
+        '        answerPtr(out, 0);',
+        '        answerOut(out, text);',
+        '        answerOut(flags, 1);',
+        '    } },',
+        '};',
+    ].join('\n');
+    assert.deepEqual(dwordOuts(code).map(one=>[one.name, one.line]), [['GetPath', 12]]);
 });

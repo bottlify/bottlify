@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { lowDword } from './address.js';
+
 /**
  * The guest memory port: the one way host code reads and writes the guest's
  * memory, built once per process width over the memory layer's accessors
@@ -126,7 +128,7 @@
  * @property {(address: number, value: number) => void} setF32
  * @property {(address: number, value: number) => void} setF64
  * @property {(address: number, value: number) => void} setPtr
- * @property {(address: number, value: number) => void} setIptr
+ * @property {(address: number, value: number | bigint) => void} setIptr
  *     `iptr`'s value written at the process's width, its sign carried into
  *     the upper dword: -1 is all ones at either width.
  * @property {(address: number, values: ArrayLike<number>) => number} set32s
@@ -368,10 +370,16 @@ export function createPort(memory, pointerSize = 4){
             : writeU32,
         setIptr: wide
             ? (address, value)=>{
+                if (typeof value === 'bigint')
+                {
+                    set64(address, Number(BigInt.asUintN(32, value)),
+                        Number(BigInt.asUintN(32, value >> 32n)));
+                    return;
+                }
                 const high = Math.floor(value / 2 ** 32);
                 set64(address, value - high * 2 ** 32, high);
             }
-            : writeU32,
+            : (address, value)=>writeU32(address, lowDword(value)),
         set32s: (address, values)=>{
             for (let at = 0; at < values.length; at++)
             {

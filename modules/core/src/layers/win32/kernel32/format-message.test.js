@@ -16,20 +16,22 @@ const STRINGS = new Map([[0x100, 'test'], [0x104, 't'], [0x108, 'eaten'], [0x10c
 
 /**
  * @param {string} source
- * @param {{ args?: number[] | null, array?: boolean, width?: number, ignore?: boolean,
- *           room?: number }} [options]
+ * @param {{ args?: (number | bigint)[] | null, array?: boolean, width?: number,
+ *           ignore?: boolean, room?: number, slot?: 4 | 8 }} [options]
+ *           slot: an argument's bytes, a 32-bit caller's unless given
  */
 const format = (source, options = {})=>formatMessageText(source, {
     wide: true,
     ignoreInserts: options.ignore ?? false,
     width: options.width ?? 0,
     args: options.args === null || options.args === undefined ? null
-        : { array: options.array ?? false, read: slot=>options.args?.[slot] ?? 0 },
+        : { array: options.array ?? false, width: options.slot ?? 4,
+            read: slot=>BigInt(options.args?.[slot] ?? 0) },
     readString: address=>STRINGS.get(address) ?? '',
     room: options.room,
 });
 
-/** @param {string} source @param {{ args?: number[] | null, array?: boolean, width?: number, ignore?: boolean }} [options] */
+/** @param {string} source @param {Parameters<typeof format>[1]} [options] */
 const text = (source, options)=>{
     const formatted = format(source, options);
     assert.equal(formatted.error, 0, source);
@@ -69,6 +71,18 @@ test('inserts: strings, characters and numbers as printf writes them', ()=>{
     assert.equal(text('%1!3s!', { args: [0x104] }), '  t');
     assert.equal(text('%1!I64u!', { args: [0xffffffff, 0xffffffff] }), '18446744073709551615');
     assert.equal(text('%1!I64d!', { args: [0xffffffff, 0xffffffff] }), '-1');
+});
+
+test('a 64-bit caller\'s arguments are quadwords: an I64 is one, a narrower one its low half', ()=>{
+    const slot = /** @type {const} */ (8);
+    assert.equal(text('%1!I64u! %2!I64x! %3!u!', { slot, args: [2n ** 64n - 1n, 2n ** 32n,
+        0xcccccccc_00000022n] }), '18446744073709551615 100000000 34');
+    assert.equal(text('%3!I64x! %1!d!', { slot, args: [0xcccccccc_ffffffffn, 2, 3n << 32n] }),
+        '300000000 -1', 'the ones skipped a slot each');
+    assert.equal(text('%1!p! %1!Ix!', { slot, args: [0x1_4000_1000n] }),
+        '0000000140001000 140001000');
+    assert.equal(text('%1!*s!', { slot, args: [0xcccccccc_00000004n, 0x104] }), '   t');
+    assert.equal(text('%1!p!', { args: [0x1000] }), '00001000');
 });
 
 test('a * from a va_list is the next argument read; an insert seen before is what it was', ()=>{

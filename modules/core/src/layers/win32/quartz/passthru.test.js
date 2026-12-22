@@ -21,7 +21,7 @@ const INPUT = 0x7000;
  * A base whose guest objects are records: an upstream output pin answering
  * IMediaSeeking, and an input pin connected to it.
  */
-function machine(){
+function machine(width = /** @type {4 | 8} */ (4)){
     const memory = new DataView(new ArrayBuffer(0x10000));
     let next = 0x8000;
     /** @type {[number, number, number[]][]} */
@@ -50,7 +50,7 @@ function machine(){
             return at;
         },
         free: ()=>{},
-        guest: guestOver(new Uint8Array(memory.buffer)),
+        guest: guestOver(new Uint8Array(memory.buffer), width),
     });
     return { base, host, calls, memory };
 }
@@ -73,6 +73,20 @@ test('seeking asked downstream is asked of the upstream pin, slot for slot', asy
     assert.deepEqual(m.calls.at(-1), [SEEKING, 3 + 7, [0x100]], 'GetDuration is its eighth method');
     assert.equal(await invoke(object, IID_IMEDIA_POSITION, 'GetTypeInfoCount', [0x200]), 0);
     assert.equal(m.memory.getUint32(0x200, true), 0, 'no type information');
+});
+
+test('a rate passed on in a 64-bit process is one argument, not its two halves', async()=>{
+    // 1.5 as the bridge hands it: its dwords, low first.
+    for (const [width, passed] of /** @type {[4 | 8, any[]][]} */ ([[4, [0, 0x3ff80000]],
+        [8, [0x3ff8000000000000n]]]))
+    {
+        const m = machine(width);
+        const object = createComObject('{00000000-0000-0000-0000-0000000000AA}', {
+            state: null, interfaces: createPassThru(m.base, m.host).seekingFaces(()=>UPSTREAM),
+        });
+        assert.equal(await invoke(object, IID_IMEDIA_SEEKING, 'SetRate', [0, 0x3ff80000]), 0x1234);
+        assert.deepEqual(m.calls.at(-1), [SEEKING, 3 + 14, passed]);
+    }
 });
 
 test('CLSID_SeekingPassThru seeks through the pin its input is connected to', async()=>{

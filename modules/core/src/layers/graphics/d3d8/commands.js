@@ -275,7 +275,7 @@ const argOf = index=>commandWord(READ.all, READ.at + index);
  * A device's command set: its table, and what the seam and the device do
  * with a run of records.
  *
- * @param {readonly [string, number][]} slots  the device interface's methods, IUnknown's
+ * @param {readonly [string, number, string?][]} slots  the device interface's methods, IUnknown's
  *     not counted
  * @param {Readonly<Record<string, CommandEntry>>} table
  */

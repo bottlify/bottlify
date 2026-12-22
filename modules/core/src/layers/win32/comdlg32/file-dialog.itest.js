@@ -117,18 +117,22 @@ for (const [bits, AT] of /** @type {[32 | 64, number][]} */ ([[32, 0x2000_0000],
             await twice(0);
             await twice(0);
         }, [1, 0, 1, words(12, 15)]);
-        // The name that is not there is refused, the box dismissed, and another typed over it.
-        dialog('GetOpenFileNameA', { flags: OFN_FILEMUSTEXIST }, async({ type, box })=>{
-            await type('none\n');
-            await box('File not found');
-            await type('old\n');
-        }, [1, 0, 1, words(8, 12)]);
+        // The name that is not there is refused, the box dismissed, and another picked. After a
+        // box the mouse is used: a key goes where the focus is as it comes, which may be nowhere.
+        dialog('GetOpenFileNameA', { flags: OFN_FILEMUSTEXIST },
+            async({ type, box, click, named })=>{
+                await type('none\n');
+                await box('File not found');
+                await click(2);
+                await named('old.ppk');
+                await type('\n');
+            }, [1, 0, 1, words(8, 12)]);
         // A file that is there is asked about; No leaves the dialog up.
         dialog('GetSaveFileNameW', { name: 'old.ppk', flags: OFN_OVERWRITEPROMPT },
-            async({ type, box })=>{
+            async({ type, box, button })=>{
                 await type('\n');
                 await box('already exists', '\t\n');
-                await type('\x1b');
+                await button('Cancel');
             }, [0, 0, 1, 0]);
         // The rows: sub, key.ppk made above, old.ppk, older.ppk.
         dialog('GetOpenFileNameW', { flags: OFN_ALLOWMULTISELECT | OFN_EXPLORER },
@@ -180,8 +184,11 @@ for (const [bits, AT] of /** @type {[32 | 64, number][]} */ ([[32, 0x2000_0000],
         };
         /** Presses on a row of the list. @param {number} row @param {number} times */
         const press = async(row, times)=>{
-            const list = await seen(each=>each.className === 'SysListView32');
-            const point = { x: list.client.left + 20, y: list.client.top + 24 + row * 18 + 9 };
+            const { client } = await seen(each=>each.className === 'SysListView32');
+            await pressAt({ x: client.left + 20, y: client.top + 24 + row * 18 + 9 }, times);
+        };
+        /** @param {{ x: number, y: number }} point @param {number} times */
+        const pressAt = async(point, times)=>{
             app.input.send({ kind: 'pointerMove', ...point, dx: 1, dy: 1 });
             for (let time = 0; time < times; time++)
             {
@@ -211,10 +218,26 @@ for (const [bits, AT] of /** @type {[32 | 64, number][]} */ ([[32, 0x2000_0000],
                     }
                 },
                 twice: (/** @type {number} */ row)=>press(row, 2),
+                button: async(/** @type {string} */ title)=>{
+                    const { rect } = await seen(each=>each.className === 'Button'
+                        && each.title === title);
+                    await pressAt({ x: rect.left + 10, y: rect.top + 10 }, 1);
+                },
+                /** Waits for the name field to say so. */
+                named: (/** @type {string} */ name)=>seen(each=>each.className === 'Edit'
+                    && each.title === name),
                 /** A message box that says so, and the keys that answer it. */
                 box: async(/** @type {string} */ says, answer = '\n')=>{
-                    await seen(each=>each.className === 'Static' && each.title.includes(says));
+                    /** @param {any} each */
+                    const saying = each=>each.className === 'Static' && each.title.includes(says);
+                    await seen(saying);
                     await type(answer);
+                    while (windows().some(saying) || !windows().find(each=>
+                        each.className === '#32770')?.enabled)
+                    {
+                        assert.ok(!over, 'the program ended first');
+                        await wait();
+                    }
                 } });
         }
         assert.equal(await running, 0);

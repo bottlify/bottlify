@@ -6,7 +6,7 @@
 
 import { write } from '../../../system/layout.js';
 import { PROGRAM_WORD } from './structs.js';
-import { forwarded, wholeAddress } from '../common/pointers.js';
+import { forwarded, lowDword, passedOn, wholeAddress } from '../common/pointers.js';
 
 /**
  * comctl32's window subclassing: SetWindowSubclass (#410),
@@ -69,6 +69,9 @@ const PROPERTY = 'CC32SubclassInfo';
  * @property {number[]} running     The order of each subclass a message is in, innermost last.
  */
 
+/** A UINT_PTR as the bridge hands it whole, a 32-bit one unsigned. @param {number | bigint} value */
+const unsigned = value=>(value < 0 ? lowDword(value) : value);
+
 /** @param {unknown} value @param {(answer: any) => any} then */
 const andThen = (value, then)=>(typeof (/** @type {any} */ (value))?.then === 'function'
     ? /** @type {Promise<unknown>} */ (value).then(then) : then(value));
@@ -108,17 +111,19 @@ export function createSubclassFunctions(host){
      * procedure when there is none.
      *
      * @param {number} hwnd @param {Subclassed} held @param {number} below
-     * @param {number[]} message  msg, wParam, lParam.
+     * @param {number[]} args  hwnd, msg, wParam, lParam.
      * @returns {number | Promise<number>}
      */
-    const runFrom = (hwnd, held, below, message)=>{
+    const runFrom = (hwnd, held, below, args)=>{
         const next = held.chain.filter(each=>each.order < below).at(-1);
         if (!next || !host.call)
         {
-            return user32('CallWindowProcW', [held.original, hwnd, ...message]);
+            return user32('CallWindowProcW', passedOn(
+                [held.original, hwnd, args[1], 0, 0], args, { 3: 2, 4: 3 }));
         }
         held.running.push(next.order);
-        return andThen(host.call(next.proc, [hwnd, ...message, next.id, next.ref],
+        return andThen(host.call(next.proc,
+            [hwnd, args[1], forwarded(args, 2), forwarded(args, 3, true), next.id, next.ref],
             host.callerThread?.()), answer=>{
             held.running.pop();
             return answer;
@@ -150,13 +155,14 @@ export function createSubclassFunctions(host){
      *
      * @param {number[]} args
      */
-    const dispatch = ([hwnd, message, wParam, lParam])=>{
+    const dispatch = args=>{
+        const [hwnd, message] = args;
         const held = windows.get(hwnd >>> 0);
         if (!held)
         {
-            return user32('DefWindowProcW', [hwnd, message, wParam, lParam]);
+            return user32('DefWindowProcW', args);
         }
-        return andThen(runFrom(hwnd >>> 0, held, Infinity, [message, wParam, lParam]), answer=>{
+        return andThen(runFrom(hwnd >>> 0, held, Infinity, args), answer=>{
             // A window being destroyed takes its subclasses with it.
             if ((message >>> 0) === WM_NCDESTROY && held.running.length === 0)
             {
@@ -178,10 +184,7 @@ export function createSubclassFunctions(host){
             sig: 'BOOL SetWindowSubclass(HWND hWnd, SUBCLASSPROC pfnSubclass, '
                 + 'UINT_PTR uIdSubclass, DWORD_PTR dwRefData)',
             /** @param {number[]} args */
-            handler: args=>{
-                const [hwnd, proc] = args;
-                // The program's own words, handed back to its procedure whole.
-                const [id, ref] = [forwarded(args, 2), forwarded(args, 3)];
+            handler: ([hwnd, proc, id, ref])=>{
                 if (wholeAddress(proc) === 0 || (hwnd >>> 0) === 0 || !user32('IsWindow', [hwnd])
                     || !host.procedure)
                 {
@@ -200,15 +203,15 @@ export function createSubclassFunctions(host){
                     property('SetPropA', hwnd, [1]);
                 }
                 const same = held.chain.find(each=>each.proc === wholeAddress(proc)
-                    && each.id === id);
+                    && each.id === unsigned(id));
                 if (same)
                 {
-                    same.ref = ref;
+                    same.ref = unsigned(ref);
                 }
                 else
                 {
-                    held.chain.push({ proc: wholeAddress(proc), id, ref,
-                        order: ++installed });
+                    held.chain.push({ proc: wholeAddress(proc), id: unsigned(id),
+                        ref: unsigned(ref), order: ++installed });
                 }
                 return 1;
             },
@@ -222,12 +225,10 @@ export function createSubclassFunctions(host){
             sig: 'BOOL GetWindowSubclass(HWND hWnd, SUBCLASSPROC pfnSubclass, '
                 + 'UINT_PTR uIdSubclass, DWORD_PTR *pdwRefData)',
             /** @param {number[]} args */
-            handler: args=>{
-                const [hwnd, proc, , out] = args;
-                const id = forwarded(args, 2);
+            handler: ([hwnd, proc, id, out])=>{
                 const found =
                     windows.get(hwnd >>> 0)?.chain.find(each=>each.proc === wholeAddress(proc)
-                    && each.id === id);
+                    && each.id === unsigned(id));
                 if (wholeAddress(out) !== 0)
                 {
                     write(guest, wholeAddress(out), PROGRAM_WORD.at(guest.pointerSize), 'value',
@@ -241,12 +242,10 @@ export function createSubclassFunctions(host){
             sig: 'BOOL RemoveWindowSubclass(HWND hWnd, SUBCLASSPROC pfnSubclass, '
                 + 'UINT_PTR uIdSubclass)',
             /** @param {number[]} args */
-            handler: args=>{
-                const [hwnd, proc] = args;
-                const id = forwarded(args, 2);
+            handler: ([hwnd, proc, id])=>{
                 const held = windows.get(hwnd >>> 0);
                 const at = held?.chain.findIndex(each=>each.proc === wholeAddress(proc)
-                    && each.id === id) ?? -1;
+                    && each.id === unsigned(id)) ?? -1;
                 if (!held || at < 0)
                 {
                     return 0;
@@ -265,14 +264,15 @@ export function createSubclassFunctions(host){
         DefSubclassProc: {
             sig: 'LRESULT DefSubclassProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
-            handler: ([hwnd, message, wParam, lParam])=>{
+            handler: args=>{
+                const [hwnd] = args;
                 const held = windows.get(hwnd >>> 0);
                 const inside = held?.running.at(-1);
                 if (!held || inside === undefined)
                 {
-                    return user32('DefWindowProcW', [hwnd, message, wParam, lParam]);
+                    return user32('DefWindowProcW', args);
                 }
-                return runFrom(hwnd >>> 0, held, inside, [message, wParam, lParam]);
+                return runFrom(hwnd >>> 0, held, inside, args);
             },
         },
     };

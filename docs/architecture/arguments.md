@@ -23,11 +23,22 @@ and layer:
   `layoutOf`, `pointersOf` and `outsOf` count from the same parse.
 - `resultKindOf` gives a result's kind, `void` among them.
 - `declarationOf` derives from a signature what the bridge reads of a call: `argBytes`,
-  `quadwords`, `floats`, `structs`, `addresses`, `sizes` and `returns` (`'pointer'` for an
-  address). `shapeOf` is a spec's: its `sig`'s declaration, a field the spec names beside it
+  `quadwords`, `floats`, `structs`, `addresses`, `sizes`, `numbers` (each other pointer-sized
+  integer, by its sign) and `returns` (`'pointer'` for an address). `shapeOf` is a spec's: its `sig`'s declaration, a field the spec names beside it
   taking that field's place - what a signature cannot say, as a variadic's count. `bridge.register`
   and the COM tables read every spec through it, so a field the signature derives is never
   written twice.
+- `slotsOf` makes an interface's table of its methods' signatures, in vtable order. A COM table
+  (`bridge/internal/vtable.js`) hands a method each address of its signature unsigned and whole,
+  past 4 GiB too, so its handler uses it as it is: a `>>> 0` there would cut it. A method declared
+  by a count of bytes has no addresses, and gets low dwords.
+
+A COM table is held to its interface's public header by the sweeps that publish it (167 tables):
+the methods in the header's order, each argument passed as it says
+(`win32/common/com-declared.fixture.js`; the facts are `com-interfaces.fixture.json`, written from
+the headers by `tools/generators/com-interfaces.mjs`). A slot with nothing behind it is listed
+there, and a method under a name its table does not have is refused when the table is made
+(`methodsBy`, `bridge/com-seam.js`).
 
 The checks read signatures through it (`tools/checks/check-wide-arguments.mjs`,
 `check-wide-addresses.mjs`, `check-pointer-outs.mjs`). A signature written as a comment over a
@@ -41,7 +52,7 @@ addresses, sizes and result, name by name, before and after.
 ## The decode
 
 A function's spec declares what its arguments are beyond a dword - `quadwords`, `floats`,
-`structs`, `addresses`, `sizes` - and
+`structs`, `addresses`, `sizes`, `numbers` - and
 `argumentPlan` ([`bridge/internal/arguments.js`](../../modules/core/src/layers/bridge/internal/arguments.js))
 turns that into one kind per x64 slot when the function is registered. At a 64-bit call,
 `readLongArguments` reads each slot by its kind: the first four in RCX, RDX (kept in R11 by the
@@ -53,9 +64,23 @@ the return address and the 32 bytes of home space. What the handler gets:
 | a dword | the slot's low dword, signed | the slot's high dword |
 | an address | whole where the high dword names one past 4 GiB, else the low dword | the high dword |
 | a size | the largest dword (-1) where the slot is past one, else the low dword | the high dword |
+| a size of a spec that says `wholeSizes` | the number whole, unsigned; a bigint past 2^53 | the high dword |
+| any other pointer-sized integer (a LONG_PTR, a WPARAM) | the number whole, by its sign; a bigint past 2^53 | the high dword |
 | a quadword (an integer or a structure of eight bytes) | its two dwords | the high dword, at its first |
 | a float, a double | its bits: one dword, two | unchanged |
 | a structure past eight bytes | the dwords of the caller's copy, read where its address is | unchanged |
+
+A size past 4 GiB is legal where nothing is copied for it: a reservation, a view, a protection, a
+range told or watched, another process's memory. Those specs say `wholeSizes` (VirtualAlloc and its
+family, MapViewOfFile, ReadProcessMemory, HeapCreate's maximum) and read the number by `sizeOf`. Every
+other - a heap's block, a string's room, a memcpy - refuses the largest dword as it would refuse
+the size.
+
+A handler that wants a dword of a pointer-sized integer says so (`lowDword`; `countOf` for a count,
+the largest dword past one; `common/pointers.js`): `>>> 0` throws on a bigint.
+`check-wide-addresses.mjs` calls every export that takes one with a value only a bigint holds. A
+message's WPARAM and LPARAM go on as two dwords with the whole beside them (`messageOf`), and a
+call one export hands to another keeps its high halves (`passedOn`).
 
 At 32 bits the stack is the layout: the arguments are read in one span (`readCall`).
 
@@ -77,7 +102,7 @@ EDX). How a 64-bit caller's RAX takes a dword answer is decided by the function'
 
 - zero-extended: `ptr` (written `'pointer'` in the specs), `u8`, `u16`, `u32` - an address the
   handler answers past 4 GiB goes in whole;
-- by its sign: no `returns` (an int's answer), `i8`, `i16`, `i32`, `handle` (INVALID_HANDLE_VALUE
+- by its sign, a number past a dword whole: no `returns` (an int's answer), `i8`, `i16`, `i32`, `handle` (INVALID_HANDLE_VALUE
   is -1 whole), `iptr` (LRESULT), `size` (its errors are `(size_t)-1` and `(size_t)-2`), `void`.
 
 Any other kind - a float, a quadword, a misspelling - is refused when the function is registered:

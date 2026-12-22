@@ -20,7 +20,7 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
-import { bytesAllocatedBy } from './allocation.fixture.js';
+import { bytesMadeIn } from './allocation-by-file.fixture.js';
 
 function context(){
     const fake = createFakeDevice({ quiet: true });
@@ -164,8 +164,8 @@ test('setting state each draw anew makes no list a call', async()=>{
             setImmediate(resolve);
         });
     }
-    const bytes = await bytesAllocatedBy(many, { within: '/graphics/opengl/', windows: 8 });
+    const bytes = await bytesMadeIn('/graphics/opengl/', many, { windows: 8 });
     const calls = 2000 * 13;
     // A list or two a call and the inverse's rows were 288; a number handed on is 18.
-    assert.ok(bytes < calls * 48, `${(bytes / calls).toFixed(1)} bytes a call`);
+    assert.ok(bytes < calls * 24, `${(bytes / calls).toFixed(1)} bytes a call`);
 });

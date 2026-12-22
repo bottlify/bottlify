@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { glRun } from './run.fixture.js';
-import { bytesAllocatedBy } from './allocation.fixture.js';
+import { bytesMadeIn } from './allocation-by-file.fixture.js';
 
 const TWO_SIDE = 0x8910;
 
@@ -53,7 +53,7 @@ test('two-sided stencil states taking turns, front and back, make no face a draw
     {
         work();
     }
-    const bytes = await bytesAllocatedBy(work, { within: 'opengl/context-scene.js' });
+    const bytes = await bytesMadeIn('opengl/context-scene.js', work, { windows: 5 });
     assert.equal(gl.glGetError(), GL.NO_ERROR);
     // A face made at every draw came to 650 KB here.
     assert.ok(bytes < 8192, `${bytes} bytes the scene made for 2000 draws`);
