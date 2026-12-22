@@ -480,7 +480,7 @@ export function createCpuModule(){
              *              leaves: number },
              *          faultHandler: ((fault: any) => boolean) | null,
              *          heldPageHandler: ((address: number) => boolean) | null,
-             *          guestClock: (() => number) | null,
+             *          guestClock: (() => number) | null, creditGuest: (() => void) | null,
              *          baseBlock: Uint8Array | null, baseView: DataView | null,
              *          stacks: [number, number][], backs: [boolean, number, number, string?][],
              *          lent: import('./engine.js').TranslatorPort[], remotes: any[],
@@ -572,6 +572,7 @@ export function createCpuModule(){
                 heldPageHandler: null,
                 // The guest's clock once the kernel gives it (`useGuestClock`).
                 guestClock: null,
+                creditGuest: null,
                 // The state block `threadBase` last read, and its view.
                 baseBlock: null,
                 baseView: null,
@@ -1287,7 +1288,7 @@ export function createCpuModule(){
                     }
                     if (state.guestClock !== null)
                     {
-                        state.host.useGuestClock(state.guestClock);
+                        state.host.useGuestClock(state.guestClock, state.creditGuest);
                     }
                     state.thunks = createThunkTable({
                         base: settings.thunkBase,
@@ -2004,20 +2005,20 @@ export function createCpuModule(){
                 frameComing: ()=>state.host?.frameComing?.() ?? null,
 
                 /**
-                 * The guest's clock, for the time-stamp counter: `rdtsc` then
-                 * counts the time QueryPerformanceCounter reads. Each move is
-                 * published for the process's other executors, whose counter is
-                 * the same one.
+                 * The guest's clock, which `rdtsc` counts from here on. Each move is
+                 * published for the process's other executors: their counter is the same.
                  *
                  * @param {() => number} readMs  milliseconds of guest time
                  * @param {(listener: () => void) => void} [whenMoved]  tells the
                  *     listener after every move of the clock
+                 * @param {() => void} [credit]  moves the clock up to the host's
                  */
-                useGuestClock(readMs, whenMoved){
+                useGuestClock(readMs, whenMoved, credit){
                     state.guestClock = readMs;
+                    state.creditGuest = credit ?? null;
                     if (typeof state.host?.useGuestClock === 'function')
                     {
-                        state.host.useGuestClock(readMs);
+                        state.host.useGuestClock(readMs, state.creditGuest);
                     }
                     whenMoved?.(()=>state.host?.publishGuestClock?.());
                 },

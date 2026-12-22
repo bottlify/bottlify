@@ -3013,6 +3013,16 @@ another's. One frame under several views would end both limits: Cellar's `share`
 with no source, and a view read only cannot lie on a cached block while the engine has no page that
 faults on a write alone. *2026-12-21.*
 
+**A305. The millisecond clocks step by one millisecond, whatever timer period a program asks for.**
+On Windows GetTickCount goes by the system's tick, "typically" 10 to 16 ms, and timeBeginPeriod
+does not make it finer; timeGetTime's precision is "five milliseconds or more" until a program asks
+for a period ([the page](https://learn.microsoft.com/en-us/windows/win32/api/timeapi/nf-timeapi-timegettime),
+[both measured](https://randomascii.wordpress.com/2013/05/09/timegettime-versus-gettickcount/)).
+Here both, GetTickCount64 and the shared page's count are whole milliseconds of the clock
+QueryPerformanceCounter reads: no program can count on a coarse one, and a game that times its
+frames by either runs smoother. Look again at a program that breaks on it, one that waits for equal
+answers in a row. *2026-12-22.*
+
 ## Graphics replies under pressure (2026-12-15)
 
 The graphics worker serves several roots. A full reply ring must leave it

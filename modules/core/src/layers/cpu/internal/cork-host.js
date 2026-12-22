@@ -2343,6 +2343,8 @@ export function createCorkHost(config){
         : openTsc(tsc, runOf('a shared time-stamp counter').identity);
     /** @type {(() => number) | null} milliseconds of guest time */
     let guestClock = null;
+    /** @type {(() => void) | null} moves the guest's clock up to the host's */
+    let creditGuest = null;
     /**
      * The guest's clock as it was last moved, and the host's then, in microseconds: the
      * host's from an origin every thread of the run has.
@@ -2380,6 +2382,12 @@ export function createCorkHost(config){
         tscLooks = 1;
         tscBudget = budget ?? 0;
         const at = now();
+        // What else says the time moves with the count a program was told: the shared page,
+        // the block, the deadlines. Not on another executor, which has no clock to credit.
+        if (guestClock !== null && creditGuest !== null && originMs + at - moved[1] / 1000 >= 1)
+        {
+            creditGuest();
+        }
         if (guestClock !== null || shared?.read(moved) === true)
         {
             const since = Math.max(0, originMs + at - moved[1] / 1000);
@@ -4855,9 +4863,11 @@ export function createCorkHost(config){
      * Runs the time-stamp counter on the guest's clock from here on.
      *
      * @param {() => number} readMs  milliseconds of guest time
+     * @param {(() => void) | null} [credit]  moves it up to the host's clock, waking nobody
      */
-    host.useGuestClock = readMs=>{
+    host.useGuestClock = (readMs, credit = null)=>{
         guestClock = readMs;
+        creditGuest = credit;
         host.publishGuestClock();
     };
     /**

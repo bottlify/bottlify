@@ -20,6 +20,7 @@ import { CORK_TSC_MHZ, createCorkHost } from './layers/cpu/internal/cork-host.js
 import { placeTsc } from './layers/cpu/internal/tsc.js';
 import { testAccount } from './layers/cpu/testing.fixture.js';
 import { createClock } from './layers/kernel/internal/time.js';
+import { tickCountCode, tickCountCode64 } from './layers/win32/kernel32/process.js';
 import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
 
 /** What a read may differ from the time told: the counts reads in a row are apart. */
@@ -146,3 +147,50 @@ test('two reads inside one turn are as far apart as the work between them took',
     assert.ok(steps.every((ms, at)=>ms > 0.1 || told[at] > CLOCK_CREDIT_CAP_MS - 1),
         `${steps} of ${tookMs} ms`);
 });
+
+for (const long of [false, true])
+{
+    test('GetTickCount goes on inside a turn, never ahead of the counter, never back, at most a '
+        + `millisecond behind: ${long ? 64 : 32} bits`, async t=>{
+        const run = await createMemory({ memory: { hot: 4 << 20 } });
+        t.after(()=>run.close());
+        const h = createCorkHost({ memoryBudget: testAccount(), run, engine,
+            memorySize: 8 << 20, trapPort: 0x1234, entryVector: 0x7000,
+            initialStack: 0x300000, bits: long ? 64 : 32, cork: { sliceMs: Infinity } });
+        // Past the 49.7 days the count wraps at.
+        h.useGuestClock(()=>2 ** 32 + 5000.5);
+        const [TICKS, OUT, LOOKS, PER_MS] = [0x12000, 0x20000, 40, CORK_TSC_MHZ * 1000];
+        h.writePhysical(TICKS, (long ? tickCountCode64 : tickCountCode)(0, PER_MS));
+        /** @type {number[]} */
+        const code = [0xbe, 0, 0, 2, 0]; //                               mov esi, OUT
+        /** rdtsc; mov [esi+to], it @param {number} to */
+        const stamp = to=>[0x0f, 0x31, 0x89, 0x46, to, 0x89, 0x56, to + 4];
+        for (let at = 0; at < LOOKS; at++)
+        {
+            code.push(0xb9, 0x40, 0x42, 0x0f, 0, 0x83, 0xe9, 0x01, 0x75, 0xfb, // 1 000 000 turns
+                ...stamp(0));
+            const by = TICKS - (0x11000 + code.length + 5);
+            code.push(0xe8, by & 0xff, by >> 8 & 0xff, by >> 16 & 0xff, by >> 24 & 0xff,
+                0x89, 0x46, 0x10, ...stamp(8), 0x83, 0xc6, 0x14); // call; mov [esi+16], eax
+        }
+        h.writePhysical(0x11000, Uint8Array.from([...code, 0xf4]));
+        h.writeReg32('eip', 0x11000);
+        h.wake?.();
+        h.runSlice(2 ** 31 - 1);
+        assert.ok(h.halted(), 'one slice');
+        const view = new DataView(h.readPhysical(OUT, LOOKS * 20).slice().buffer);
+        /** The counter's milliseconds past the wrap. @param {number} from */
+        const msAt = from=>(view.getUint32(from, true)
+            + view.getUint32(from + 4, true) * 2 ** 32) / PER_MS - 2 ** 32;
+        let last = 0;
+        for (let at = 0; at < LOOKS; at++)
+        {
+            const told = view.getUint32(at * 20 + 16, true);
+            const [before, after] = [msAt(at * 20), msAt(at * 20 + 8)];
+            assert.ok(told <= after && told > before - 1, `${told} between ${before} and ${after}`);
+            assert.ok(told >= last, `back from ${last} to ${told}`);
+            last = told;
+        }
+        assert.ok(last > view.getUint32(16, true), 'the turn was long enough to tell');
+    });
+}
