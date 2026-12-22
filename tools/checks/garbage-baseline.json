@@ -49,7 +49,7 @@
   "engine": {
    "sites": {
     "(anonymous) modules/core/src/app.js": 166,
-    "(no JS caller)": 1930,
+    "(no JS caller)": 2300,
     "Lock modules/core/src/layers/audio/dsound/seam.js": 291,
     "Unlock modules/core/src/layers/audio/dsound/seam.js": 420,
     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 285,
@@ -64,7 +64,7 @@
     "immediate cellar/src/bell.js": 190,
     "js-to-wasm:iiiiii:i bfc8c6c6": 30.9,
     "lockRange modules/core/src/layers/audio/dsound/buffers.js": 315,
-    "lookAsync cellar/src/bell.js": 2320,
+    "lookAsync cellar/src/bell.js": 3000,
     "othersRunning modules/core/src/app.js": 224,
     "overlaps modules/core/src/layers/audio/dsound/buffers.js": 106,
     "pruneReleased modules/core/src/layers/audio/dsound/seam.js": 111,
@@ -73,7 +73,7 @@
     "settleLate modules/core/src/layers/bridge/internal/dispatch.js": 52.9,
     "sleep modules/core/src/layers/kernel/module.js": 90.1,
     "sleepAsync cellar/src/link.js": 920,
-    "sleptAsync cellar/src/bell.js": 13000,
+    "sleptAsync cellar/src/bell.js": 4000,
     "store cellar/src/table.js": 109,
     "tick modules/core/src/layers/audio/dmusic/player.js": 80,
     "turn cellar/src/bell.js": 414,
