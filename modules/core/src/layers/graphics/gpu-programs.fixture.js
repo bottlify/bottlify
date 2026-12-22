@@ -155,6 +155,41 @@ async function hostWith(memory, drawable, calling){
     return /** @type {any} */ ({ requireApi: (/** @type {string} */ name)=>apis[name] });
 }
 
+/** How long short sleeps may follow one another in one turn of the event loop. */
+const ASLEEP_MS = 2000;
+
+/**
+ * Until the function answered is called, a sleep of this thread with no end fails at once,
+ * and so do short ones once they add up. The graphics worker reads on this thread: a program
+ * asleep for what the worker is to do - room in a full ring - would sleep for good, and no
+ * test's timeout could fire.
+ */
+function neverAsleep(){
+    const { wait } = Atomics;
+    let since = -1;
+    /** @param {Int32Array} words @param {number} index @param {number} value */
+    const guarded = (words, index, value, timeout = Infinity)=>{
+        if (timeout > 0 && since < 0)
+        {
+            since = performance.now();
+            setImmediate(()=>{
+                since = -1;
+            });
+        }
+        if (Atomics.load(words, index) === value && (timeout === Infinity
+            || (timeout > 0 && performance.now() - since > ASLEEP_MS)))
+        {
+            throw new Error('the program waits for the graphics worker, which reads on this'
+                + ' same thread here: let it read first (`caughtUp`)');
+        }
+        return wait(words, index, value, timeout);
+    };
+    Atomics.wait = /** @type {typeof wait} */ (guarded);
+    return ()=>{
+        Atomics.wait = wait;
+    };
+}
+
 /**
  * The graphics worker of a run over `gpu`: the run opens the device and receives frames on
  * a separate link, as in the launcher, and each process joins through its own.
@@ -163,6 +198,7 @@ async function hostWith(memory, drawable, calling){
  * @param {Awaited<ReturnType<typeof lendingOver>>} lent
  */
 async function graphicsWorker(gpu, lent){
+    const awake = neverAsleep();
     const linking = linkedGraphics(lent);
     const spaces = ['gpu-worker-0', 'gpu-worker-1'].map(name=>roomy.api.space(name));
     const served = serveGraphics({ postMessage: ()=>assert.fail('expected a counted frame') }, {
@@ -191,6 +227,7 @@ async function graphicsWorker(gpu, lent){
                 } };
         },
         async close(){
+            awake();
             served.close();
             await linking.close();
             assert.equal(served.scratch().held, 0, 'the worker returned its backend rooms');
@@ -255,6 +292,16 @@ export async function runOn(test, where, options){
             allocate: guest.allocate, free: ()=>{} },
             await hostWith(guest.memory, drawable, calling));
             return { api, guest, drawable, module, leave,
+                /**
+                 * Once the worker has read every call made on `library` so far: a question
+                 * put in its ring behind them is answered.
+                 *
+                 * @param {{ diagnostics: () => any }} library  what `api.create` answered
+                 */
+                async caughtUp(library){
+                    library.diagnostics();
+                    await api.answered();
+                },
                 /** The program's thread that makes the calls from here on. @param {number} id */
                 onThread(id){
                     calling.thread = { id };
