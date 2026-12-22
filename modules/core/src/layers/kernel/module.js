@@ -24,6 +24,12 @@ import { noteRing } from '../../system/note-ring.js';
 /** Host ms a turn among ready threads lasts (`createScheduler`'s `turnMs`). */
 const TURN_MS = 0.25;
 
+/**
+ * Host ms of the processor a starved thread is raised for: two quanta of a Windows client, two
+ * clock ticks of 15.625 ms each (`roadmap/decisions.md` A305).
+ */
+const BOOST_MS = 62.5;
+
 /** How long a flush looks on the engine's thread before it goes on through its event loop, ms. */
 const FLUSH_LOOK_MS = 20;
 
@@ -367,6 +373,7 @@ export function createKernelModule(){
                 quantum: config?.quantum ?? 100_000,
                 // A quantum asked for is kept to the instruction: a test's, a profile's.
                 turnMs: config?.quantum === undefined ? TURN_MS : undefined,
+                boostMs: config?.quantum === undefined ? BOOST_MS : undefined,
                 // Where a process of several executors runs its ready threads:
                 // spread, unless a debugging run concentrates them.
                 placement: config?.placement === 'concentrate' ? 'concentrate' : null,

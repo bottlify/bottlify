@@ -84,9 +84,11 @@ const threadFields = slotLayout({
  * the rate (`perMs`) of the last thread measured here, given to one not measured yet; when
  * the last shared turn returned;
  * since when this executor has had nothing of its own while another ran a thread it could
- * run (`RECALL_MS`), below zero for not; and when the slice running here began.
+ * run (`RECALL_MS`), below zero for not; when the slice running here began; and the processor
+ * time left of the boost a starved thread has (`raised`).
  */
-const [LAST_END, CPU_MS, PER_MS, SHARED_END, IDLE_SINCE, BEGAN, TIMES] = [0, 1, 2, 3, 4, 5, 6];
+const [LAST_END, CPU_MS, PER_MS, SHARED_END, IDLE_SINCE, BEGAN, BOOST_LEFT, TIMES] =
+    [0, 1, 2, 3, 4, 5, 6, 7];
 
 /** How many seconds back the busy time by thread is kept. */
 const BUSY_SECONDS = 10;
@@ -225,8 +227,10 @@ const HANDOFF_MS = 1000;
 const NORMAL_BASE = 8;
 const THREAD_PRIORITY_IDLE = -15;
 const THREAD_PRIORITY_TIME_CRITICAL = 15;
-/** Above anything a thread can ask for: what a starved thread is raised to for one turn. */
+/** Above anything a thread can ask for: what a starved thread is raised to for its next turn. */
 const STARVED = 16;
+/** And for the rest of its boost (`boostMs`): Windows' own, level with time-critical threads. */
+const RAISED = 15;
 /** Turns a ready thread was resumed in and found suspended at their end before its resume ends one. */
 const PASSED_SUSPENDED = 2;
 /** MAXIMUM_SUSPEND_COUNT: how many suspensions a thread can carry at once. */
@@ -341,6 +345,8 @@ function isOpen(remotes, index){
  * @param {number} [options.starvation]
  *        Guest milliseconds a ready thread may be passed over before it is
  *        raised above everything for one turn. Windows uses about four seconds.
+ * @param {number} [options.boostMs]  Host ms of the processor such a thread stays raised for,
+ *        until it waits; one at a time. Unset, the one turn.
  * @param {() => number} [options.now]  The guest's clock, for timed waits and starvation.
  * @param {(deadline: number) => number} [options.skipTo]
  *        Moves the guest's clock to a deadline when every thread is waiting on
@@ -863,10 +869,21 @@ export function createScheduler(options){
         waits.takeDue(at, expireWait);
     };
 
-    /** What a thread ranks at time `at`: starved, or its priority. @param {any} thread @param {number} at */
-    const rankAt = (thread, at)=>(at - thread.readySince >= starvation
-        ? STARVED
-        : absolutePriority(thread.priority));
+    const boostMs = options.boostMs ?? 0;
+    /** The starved thread whose boost lasts still, one at a time. @type {any} */
+    let raised = null;
+    /**
+     * What a thread ranks at time `at`: starved, raised since, or its priority.
+     * @param {any} thread @param {number} at
+     */
+    const rankAt = (thread, at)=>{
+        if (thread === raised)
+        {
+            return RAISED;
+        }
+        return (raised === null || thread.takesTurn) && at - thread.readySince >= starvation
+            ? STARVED : absolutePriority(thread.priority);
+    };
     /** Whether a thread's host call answered later still owes it the processor. */
     const continuesLate = ()=>{
         for (let i = 0; i < threads.length; i++)
@@ -891,6 +908,11 @@ export function createScheduler(options){
         // starvation bound outranks everyone for this one turn, so a busy
         // high-priority thread can never hold the machine for ever.
         let next = candidates[0];
+        // A boost ends with a wait, of whatever kind.
+        if (raised !== null && !isReady(raised))
+        {
+            raised = null;
+        }
         if (candidates.length > 1)
         {
             const at = now();
@@ -916,9 +938,9 @@ export function createScheduler(options){
                     const other = candidates[i];
                     if (other !== resumed)
                     {
-                        starved ||= at - other.readySince >= starvation;
-                        outranked ||= absolutePriority(other.priority)
-                            > absolutePriority(resumed.priority);
+                        const rank = rankAt(other, at);
+                        starved ||= rank === STARVED;
+                        outranked ||= rank > rankAt(resumed, at);
                     }
                 }
                 if (starved)
@@ -954,6 +976,11 @@ export function createScheduler(options){
                 next.boosted = true;
                 next.boosts++;
                 boosts++;
+                if (boostMs > 0 && !next.takesTurn)
+                {
+                    raised = next;
+                    times[BOOST_LEFT] = boostMs;
+                }
             }
         }
 
@@ -1176,6 +1203,7 @@ export function createScheduler(options){
         }
 
         next.boosted = false;
+        next.takesTurn = false;
         if (next.state === ThreadState.RUNNING)
         {
             next.state = ThreadState.READY;
@@ -1804,18 +1832,18 @@ export function createScheduler(options){
 
     /**
      * Whether the slice running here has had its turn's time and a ready thread would be
-     * chosen before its own; a starved thread's one turn is left whole. Windows counts a
-     * quantum in time: counted in instructions, a thread polling a mutex held the processor
-     * a hundred times longer than the mutex's owner.
+     * chosen before its own; the one turn a boost lasts without `boostMs` is left whole.
+     * Windows counts a quantum in time: counted in instructions, a thread polling a mutex
+     * held the processor a hundred times longer than the mutex's owner.
      */
     const turnOver = ()=>{
-        if (turnMs === 0 || !inSlice || current === null || current.boosted
+        if (turnMs === 0 || !inSlice || current === null || current.boosted && current !== raised
             || wall() - times[BEGAN] < turnMs)
         {
             return false;
         }
         const at = now();
-        const mine = absolutePriority(current.priority);
+        const mine = current === raised ? RAISED : absolutePriority(current.priority);
         for (let i = 0; i < threads.length; i++)
         {
             if (threads[i] !== current && isReady(threads[i]) && rankAt(threads[i], at) >= mine)
@@ -2228,6 +2256,10 @@ export function createScheduler(options){
             next.perMs = next.perMs === 0 ? instructions / held
                 : next.perMs * 0.75 + instructions / held * 0.25;
             times[PER_MS] = next.perMs;
+        }
+        if (next === raised && (times[BOOST_LEFT] -= held) <= 0)
+        {
+            raised = null;
         }
         account(next, instructions, began, from, cpu.eip(), asked);
         // A slice that ended on a host call still answering: the answer is the
@@ -2843,6 +2875,8 @@ export function createScheduler(options){
                 /** Turns it was given for having been passed over too long. */
                 boosts: 0,
                 boosted: false,
+                /** Owed one turn at once, not a boost (`resume`). */
+                takesTurn: false,
                 /** What it is waiting for, when blocked; for diagnostics. */
                 waitingOn: null,
                 /** Its timed wait's id in `waits`, held until it ends. */
@@ -3427,6 +3461,7 @@ export function createScheduler(options){
                 {
                     thread.passedSuspended = 0;
                     thread.readySince = now() - starvation;
+                    thread.takesTurn = true;
                     cpu.stop();
                 }
                 noteReady(thread);

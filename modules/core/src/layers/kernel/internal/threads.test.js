@@ -853,6 +853,64 @@ test('a thread that raises its priority mid-run is scheduled by it from the next
     assert.equal(sched.runOnce().ran, b);
 });
 
+test('a starved thread keeps its boost for boostMs of the processor, or until it waits', ()=>{
+    // One turn of a quarter of a ms every four seconds: a thread that held a lock the main
+    // thread polled with Sleep(0), a priority above it, did not finish 5 ms of work in 50 s.
+    /** @param {number} [boostMs] */
+    const machine = boostMs=>{
+        const time = { now: 0 };
+        const cpu = { ...fakeCpu(), runSlice: (/** @type {number} */ max)=>{
+            time.now += 1;
+            return max;
+        } };
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+            boostMs, starvation: 10, wall: ()=>time.now, now: ()=>time.now });
+        /** @param {string} name @param {number} priority */
+        const add = (name, priority)=>{
+            const thread = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name });
+            thread.priority = priority;
+            return thread;
+        };
+        /** @param {number} count */
+        const turns = count=>Array.from({ length: count }, ()=>sched.runOnce().ran.name).join(' ');
+        return { sched, add, turns };
+    };
+    const starved = 'busy busy busy busy busy busy busy busy busy busy';
+    /** @param {number} [boostMs] */
+    const pair = boostMs=>{
+        const made = machine(boostMs);
+        made.add('busy', 0);
+        const low = made.add('low', -1);
+        assert.equal(made.turns(10), starved);
+        return { ...made, low };
+    };
+    assert.equal(pair().turns(3), 'low busy busy', 'unset, one turn');
+    const kept = pair(3);
+    assert.equal(kept.turns(5), 'low low low busy busy', 'three ms, a turn each');
+    assert.equal(kept.low.boosts, 1, 'one boost');
+
+    const waits = pair(3);
+    assert.equal(waits.turns(1), 'low');
+    waits.sched.block(waits.low, 'an event');
+    assert.equal(waits.turns(1), 'busy');
+    waits.sched.wake(waits.low);
+    assert.equal(waits.turns(2), 'busy busy', 'its wait ended the boost');
+
+    // A time-critical thread, a program's sound, takes turns with it: it waits one, not three.
+    const critical = pair(3);
+    assert.equal(critical.turns(1), 'low');
+    critical.add('sound', 15);
+    assert.equal(critical.turns(3), 'low sound low');
+
+    // Two starved together are raised one after the other.
+    const two = machine(3);
+    two.add('busy', 0);
+    two.add('one', -1);
+    two.add('two', -2);
+    assert.equal(two.turns(10), starved);
+    assert.equal(two.turns(7), 'one one one two two two busy');
+});
+
 test('the report says what priority each thread runs at and how often it was boosted', ()=>{
     let clock = 0;
     const cpu = fakeCpu();

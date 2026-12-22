@@ -1600,7 +1600,7 @@ the guest's share, 1,877 decodes of a map load costing 1.9 s of host time total.
 **A ready thread's turn is chosen by priority the way Windows composes it for a normal-class
 process** (base 8, moved by the seven values a normal process may set, `IDLE`→1, `TIME_CRITICAL`→
 15; equal-priority threads round-robin as before), **with starvation control (four seconds of
-guest time unserved outranks everything for one turn) and no wake boost.** `SetThreadPriority` had
+guest time unserved outranks everything; for how long is A305) and no wake boost.** `SetThreadPriority` had
 been accepted and silently ignored. Measured: a title's own streaming thread raises itself to
 `TIME_CRITICAL` when its sound library comes up; with priority honoured, the burst of stale
 (re-played) audio bytes right at the menu's first draws fell from 158–168 KB to 8.5–24 KB per cold
@@ -3000,6 +3000,22 @@ index order. If the program locks the buffer and writes it again before the grap
 worker plays that draw, its points stand where the new vertices are. Index buffers keep their copy:
 a strip is looked through for WebGPU's restart value and a fan rewritten as a list from what the
 unlock sent. *2026-12-21.*
+
+**A305. A starved thread is raised for 62.5 ms of the processor, not for one turn.** A thread ready
+for four seconds of guest time and passed over outranks everything for its next turn, then stays
+level with time-critical threads until it waits or the 62.5 ms are used; one thread at a time. One
+turn is a quarter of a millisecond, so a thread that held a lock the main thread polled with
+`Sleep(0)`, a priority above it, did not finish 16 million instructions in 50 s; now it does in
+4.1 s, 147 million in 8.1 s. Microsoft's
+[Priority Boosts](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts) says
+only that priorities are raised so that no thread is starved. The rest is from course slides on
+Windows 2000 to Server 2003
+([HPI](https://osm.hpi.de/bs/2007/Slides/Unit04/4.5_AdvancedScheduling.pdf)): four seconds, a
+quantum doubled, and a client's quantum of two clock ticks, here of 15.625 ms. A present Windows
+may differ. The price: a thread that never waits, beside a lower one that computes, stops for 65 to
+70 ms every four seconds (6 stops in 26 s, one executor, two runs; none before), as it would on one
+processor there. A renderer waits in Present, and its lower thread does not starve.
+*2026-12-22.*
 
 ## Graphics replies under pressure (2026-12-15)
 
