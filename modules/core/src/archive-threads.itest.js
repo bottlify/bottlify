@@ -36,6 +36,7 @@ async function measured(name, arguments_, cores){
         commandLine: `${name}.exe |${arguments_}`,
         files: [{ path: 'C:\\Game\\archive.iwd', bytes: archive.slice() }],
         cpu: { cores },
+        windows: 'win7',
     });
     let text = '';
     app.on('output', (/** @type {any} */ said)=>{
@@ -67,11 +68,15 @@ for (const name of ['archive', 'archive64'])
 
     for (const cores of [1, 2])
     {
-        test(`${name}: lookups under the archive's lock are not cut in half by it (cores ${cores})`,
-            { timeout: 90_000 }, async()=>{
-                const said = await measured(name, 'opens 1500 20000', cores);
-                assert.equal(said.opened, 3000);
-                assert.ok(said.wrong <= 150, `${said.wrong} of 3000 read another entry's header`);
-            });
+        for (const [lock, variant] of [['critical section', 0], ['SRW lock', 2]])
+        {
+            test(`${name}: lookups are not cut in half by the ${lock} on the file (cores ${cores})`,
+                { timeout: 90_000 }, async()=>{
+                    const said = await measured(name, `opens 1500 20000 ${variant}`, cores);
+                    assert.equal(said.opened, 3000);
+                    assert.ok(said.wrong <= 150,
+                        `${said.wrong} of 3000 read another entry's header`);
+                });
+        }
     }
 }

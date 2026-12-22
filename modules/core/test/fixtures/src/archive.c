@@ -39,6 +39,8 @@ __declspec(dllimport) unsigned __stdcall GetFileSize(void *, unsigned *);
 __declspec(dllimport) int __stdcall InitializeCriticalSectionAndSpinCount(void *, unsigned);
 __declspec(dllimport) void __stdcall EnterCriticalSection(void *);
 __declspec(dllimport) void __stdcall LeaveCriticalSection(void *);
+__declspec(dllimport) void __stdcall AcquireSRWLockExclusive(void **);
+__declspec(dllimport) void __stdcall ReleaseSRWLockExclusive(void **);
 __declspec(dllimport) int __stdcall QueryPerformanceCounter(unsigned __int64 *);
 __declspec(dllimport) int __stdcall QueryPerformanceFrequency(unsigned __int64 *);
 __declspec(dllimport) char *__stdcall GetCommandLineA(void);
@@ -57,6 +59,7 @@ typedef struct { void *file; unsigned at; unsigned number; } Position;
 static Position shared;
 static volatile long taken;
 static unsigned section[12];
+static void *slim;
 static unsigned char pages[2][PAGE];
 static unsigned entries, directory;
 static unsigned spin, rounds, variant;
@@ -203,6 +206,19 @@ static void window(void)
 
 static volatile long wrong[2], alone[2];
 
+/* The lock on the archive's file taken or let go: a section, none, or an SRW lock. */
+static void lock(int take)
+{
+    if (variant == 2)
+    {
+        take ? AcquireSRWLockExclusive(&slim) : ReleaseSRWLockExclusive(&slim);
+    }
+    else if (variant != 1)
+    {
+        take ? EnterCriticalSection(section) : LeaveCriticalSection(section);
+    }
+}
+
 static unsigned __stdcall opening(void *which)
 {
     static unsigned char data[2][DATA];
@@ -220,18 +236,12 @@ static unsigned __stdcall opening(void *which)
         found = 0;
         for (field = 0; field < FIELDS; field++)
         {
-            if (variant != 1)
-            {
-                EnterCriticalSection(section);
-            }
+            lock(1);
             if (field == 0)
             {
                 found = lookup(shared.file, entry, pages[me]);
             }
-            if (variant != 1)
-            {
-                LeaveCriticalSection(section);
-            }
+            lock(0);
         }
         shared.number = found;
         mine = shared;
@@ -293,7 +303,7 @@ static unsigned argument(const char **at)
     return value;
 }
 
-/* archive.exe |window ROUNDS SPIN [1 or 2: who counts] or archive.exe |opens ROUNDS SPIN [1: no lock] */
+/* archive.exe |window ROUNDS SPIN [1 or 2: who counts] or archive.exe |opens ROUNDS SPIN [1: no lock, 2: SRW] */
 void mainCRTStartup(void)
 {
     const char *line = GetCommandLineA();

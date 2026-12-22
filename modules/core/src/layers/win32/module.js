@@ -2451,7 +2451,7 @@ export function createWin32Module(){
                 wake: (thread, result)=>kernel.wake(thread, result),
                 /** @param {any} thread @param {string} reason */
                 rewait: (thread, reason)=>kernel.rewait(thread, reason),
-                now: ()=>performance.now(),
+                now: ()=>kernel.clock.virtualTime(),
                 /** @param {any} thread */
                 park: thread=>bridge.park(thread),
                 /** @param {number} bytes */

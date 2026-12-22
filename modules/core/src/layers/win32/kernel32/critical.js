@@ -81,7 +81,7 @@ const EXCEPTION_NONCONTINUABLE = 1;
  * past this the section it is handed is its own, or a thread that leaves and
  * enters in a loop could keep it waiting for ever.
  */
-const PASSED_OVER_MS = 100;
+export const PASSED_OVER_MS = 100;
 
 /** Where a thread's id lives in its environment block. */
 const TEB_THREAD_ID = 0x24;
@@ -423,7 +423,7 @@ export function tryEnterLongCode(counters){
  * @property {(thread: any, result?: number) => boolean} wake
  * @property {(thread: any, reason: string) => boolean} rewait  Takes the wake from the wait
  *           `reason` names back from a thread that has not run since; false where it has.
- * @property {() => number} now  Milliseconds, for how long a waiter has been passed over.
+ * @property {() => number} now  The guest's clock, for how long a waiter has been passed over.
  * @property {(thread?: any) => any} park
  * @property {(bytes: number) => number} allocate
  *           Guest memory for the two counters the fast paths keep.

@@ -3007,8 +3007,10 @@ before the waiter has run takes it. Handing it over made a pattern that keeps it
 threads take turns on one processor: the thread that left finds the section taken at its next entry
 and gives its turn away there, every time. Two threads that look up files in one archive as Call of
 Duty 4 does (`archive.c`) read another entry's header in 2942 of 3000 lookups on one processor, and
-now in under 1 %. A waiter passed over for 100 ms keeps the section it is handed (the bound is
-chosen, not Windows'). An XP program that counts on the order does not get it. *2026-12-22.*
+now in under 1 %. An SRW lock is the same (2580 of 3000), handed to a writer or to readers; those
+are documented as neither fair nor first come, first served. A waiter passed over for 100 ms of the
+guest's clock keeps the lock it is handed (the bound is chosen, not Windows'). An XP program that
+counts on the order does not get it. *2026-12-22.*
 
 ## Graphics replies under pressure (2026-12-15)
 
