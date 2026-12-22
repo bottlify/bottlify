@@ -50,7 +50,9 @@ import {
 import { GAMMA_RAMP_ENTRIES } from './structs.js';
 import { DEFAULT_RENDER_STATES, createDefaultRenderStates } from './renderstates.js';
 import { createDefaultStageStates } from './stagestates.js';
-import { IDENTITY, STAGE_COUNT, createRenderer, sameLight, vertexCountOf } from './render.js';
+import { IDENTITY, STAGE_COUNT, createRenderer, vertexCountOf } from './render.js';
+import { copyLight, copyMaterial, createViewports, sameLight, sameMaterial, writeLight,
+    writeMaterial } from './state-values.js';
 import { createIndexRanges, reportDynamicReads } from './drawn.js';
 import { storageCalls } from './storages.js';
 import { applyBlock, captureBlock, emptyBlock, fillBlock } from './stateblock.js';
@@ -69,10 +71,10 @@ import {
 import { volumeCreateResult, volumeLevelCount } from '../d3d9/validity.js';
 import {
     DEVICE_STATE, DISPLAY_MODE_FORMATS, LIGHT_ENABLED, answerViewport, copyGammaRamp,
-    createPalettes, depthWordsOf, rebound,
+    createPalettes, rebound,
 } from '../d3d9/device.js';
 import { createAdditionalChain } from '../d3d9/swapchain.js';
-import { fullTarget, viewportState } from '../webgpu/internal/viewport.js';
+import { fullTarget } from '../webgpu/internal/viewport.js';
 import {
     constantsWithin, declaredShader, parseDeclaration, readableByFixedFunction, registerOf,
 } from './declaration.js';
@@ -236,15 +238,6 @@ function identityGammaRamp(){
         { length: GAMMA_RAMP_ENTRIES }, (_, index)=>index * 257);
     return { red: channel(), green: channel(), blue: channel() };
 }
-
-/** @param {Material} material @returns {Material} */
-const copyMaterial = material=>({
-    Diffuse: { ...material.Diffuse },
-    Ambient: { ...material.Ambient },
-    Specular: { ...material.Specular },
-    Emissive: { ...material.Emissive },
-    Power: material.Power,
-});
 
 /**
  * Whether a number names a transform: the view, the projection, one of the
@@ -742,6 +735,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     let transforms = new Map();
     /** @type {Material} */
     let material = defaultMaterial();
+    /** Raised whenever the material changes: it is written over, never replaced. */
+    let materialVersion = 0;
+    const viewportOf = createViewports();
 
     /** @type {Map<number, { buffer: any, stride: number }>} */
     const streams = new Map();
@@ -1260,10 +1256,11 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             return clipPlanes;
         },
         get material(){
-            return material;
+            return copyMaterial(material);
         },
         set material(value){
-            material = value;
+            writeMaterial(material, value);
+            materialVersion++;
         },
         get viewport(){
             return viewport;
@@ -1496,15 +1493,15 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         return D3D_OK;
     };
 
+    /** What a surface answers `describe` in. @type {{ desc?: any }} */
+    const described = {};
     /**
      * @param {any} surface
      * @returns {import('../d3d9/resources.js').SurfaceDesc}
      */
     const describe = surface=>{
-        /** @type {{ desc?: any }} */
-        const out = {};
-        surface.GetDesc(out);
-        return out.desc;
+        surface.GetDesc(described);
+        return described.desc;
     };
 
     /**
@@ -1559,6 +1556,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         },
         get material(){
             return material;
+        },
+        get materialVersion(){
+            return materialVersion;
         },
         get backBuffer(){
             return backBuffers[0];
@@ -2117,7 +2117,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             renderStates = defaultStates();
             stageStates = new Map();
             transforms = new Map();
-            material = defaultMaterial();
+            writeMaterial(material, defaultMaterial());
+            materialVersion++;
             lights = new Map();
             lightsVersion++;
             drawStateVersion++;
@@ -2290,7 +2291,12 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 recording.material = copyMaterial(value);
                 return D3D_OK;
             }
-            material = copyMaterial(value);
+            if (sameMaterial(material, value))
+            {
+                return D3D_OK;
+            }
+            writeMaterial(material, value);
+            materialVersion++;
             drawStateVersion++;
             return D3D_OK;
         },
@@ -2520,7 +2526,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             if (recording)
             {
                 const held = recording.lights.get(index);
-                recording.lights.set(index, { ...held, light: { ...light } });
+                recording.lights.set(index, { ...held, light: copyLight(light) });
                 return D3D_OK;
             }
             const existing = lights.get(index);
@@ -2531,12 +2537,20 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return D3D_OK;
             }
-            lights.set(index, { light: { ...light }, enabled: existing?.enabled ?? false });
+            const type = existing?.light.Type;
+            if (existing)
+            {
+                writeLight(existing.light, light);
+            }
+            else
+            {
+                lights.set(index, { light: copyLight(light), enabled: false });
+            }
             lightsVersion++;
             // A draw's preparation is shaped by a light's type, and packs its
             // values into the block for each draw by `lightsVersion`: a light
             // that moves keeps the preparation it had.
-            if (existing?.light.Type !== light.Type)
+            if (type !== light.Type)
             {
                 drawStateVersion++;
             }
@@ -2555,7 +2569,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return D3DERR_INVALIDCALL;
             }
-            out.light = { ...record.light };
+            out.light = copyLight(record.light);
             return D3D_OK;
         },
 
@@ -2781,15 +2795,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return D3DERR_INVALIDCALL;
             }
-            const next = viewportState({
-                x: value.X,
-                y: value.Y,
-                width: value.Width,
-                height: value.Height,
-                minDepth: value.MinZ,
-                maxDepth: value.MaxZ,
-            });
-            next.depthWords = depthWordsOf(value);
+            const next = viewportOf(value);
             if (recording)
             {
                 recording.viewport = next;

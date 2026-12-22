@@ -25,7 +25,8 @@ import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { IDIRECT3DDEVICE8_SLOTS } from '../seam/vtables.js';
 import { DRAW, SHADOW } from '../seam/block.js';
 import { D3DERR_INVALIDCALL, D3DFMT_INDEX, D3DFVF_RESERVED0, D3DUSAGE } from './constants.js';
-import { lightFromDwords } from '../seam/structs.js';
+import { lightFromDwords, materialOf } from '../seam/structs.js';
+import { blankLight, blankMaterial } from './state-values.js';
 import { vertexCountOf } from './render.js';
 import { sizedList } from '../internal/sized-list.js';
 
@@ -548,32 +549,74 @@ export function commandSet(slots, table){
 }
 
 /**
- * A D3DMATERIAL out of its seventeen floats: four colours, then the power.
- *
- * @param {Float32Array} f
+ * The structures a call hands its device, filled again by each: a device copies what it keeps
+ * of one before it returns, as of the program's own memory.
  */
-export function materialOf(f){
-    /** @param {number} at */
-    const colour = at=>({ r: f[at], g: f[at + 1], b: f[at + 2], a: f[at + 3] });
-    return { Diffuse: colour(0), Ambient: colour(4), Specular: colour(8), Emissive: colour(12),
-        Power: f[16] };
-}
+const MATERIAL = blankMaterial();
+const LIGHT = blankLight();
+const VIEWPORT = { X: 0, Y: 0, Width: 0, Height: 0, MinZ: 0, MaxZ: 1, MinZWord: 0, MaxZWord: 0 };
+const BOX = { left: 0, top: 0, right: 0, bottom: 0, front: 0, back: 0 };
+const blankRect = ()=>({ left: 0, top: 0, right: 0, bottom: 0 });
+const RECTS = [blankRect(), blankRect()];
 
-const bits = new DataView(new ArrayBuffer(4));
-/** A float's bits as the float. @param {number} word */
-const floatOf = word=>{
-    bits.setUint32(0, word >>> 0, true);
-    return bits.getFloat32(0, true);
+/**
+ * The rectangle four of the copy's words from `from` hold, one of the two a call may hand on.
+ *
+ * @param {CommandArgs} c @param {number} [from] @param {0 | 1} [which]
+ */
+export const rectIn = (c, from = 0, which = 0)=>{
+    const rect = RECTS[which];
+    rect.left = c.words[from];
+    rect.top = c.words[from + 1];
+    rect.right = c.words[from + 2];
+    rect.bottom = c.words[from + 3];
+    return rect;
 };
+
+/** @param {CommandArgs} c */
+const viewportIn = c=>{
+    VIEWPORT.X = c.words[0];
+    VIEWPORT.Y = c.words[1];
+    VIEWPORT.Width = c.words[2];
+    VIEWPORT.Height = c.words[3];
+    VIEWPORT.MinZ = c.floats[4];
+    VIEWPORT.MaxZ = c.floats[5];
+    VIEWPORT.MinZWord = c.words[4];
+    VIEWPORT.MaxZWord = c.words[5];
+    return VIEWPORT;
+};
+
+/** @param {CommandArgs} c */
+const boxIn = c=>{
+    BOX.left = c.words[0];
+    BOX.top = c.words[1];
+    BOX.right = c.words[2];
+    BOX.bottom = c.words[3];
+    BOX.front = c.words[4];
+    BOX.back = c.words[5];
+    return BOX;
+};
+
+/** Clear's rectangles, a list for each count of them: 64 at most (`Clear`). */
+const AREAS = /** @type {{ x1: number, y1: number, x2: number, y2: number }[][]} */ ([]);
 
 /**
  * Clear's rectangles, four integers each, as the device takes them.
  *
  * @param {Int32Array} copy @param {number} count
  */
-const rectsOf = (copy, count)=>Array.from({ length: count }, (unused, i)=>({
-    x1: copy[i * 4], y1: copy[i * 4 + 1], x2: copy[i * 4 + 2], y2: copy[i * 4 + 3],
-}));
+const rectsOf = (copy, count)=>{
+    const areas = AREAS[count] ??= Array.from({ length: count },
+        ()=>({ x1: 0, y1: 0, x2: 0, y2: 0 }));
+    for (let k = 0; k < count; k++)
+    {
+        areas[k].x1 = copy[k * 4];
+        areas[k].y1 = copy[k * 4 + 1];
+        areas[k].x2 = copy[k * 4 + 2];
+        areas[k].y2 = copy[k * 4 + 3];
+    }
+    return areas;
+};
 
 /**
  * The arguments of an indexed draw from the program's memory, and the most its two copies
@@ -640,13 +683,11 @@ export const SHARED_COMMANDS = {
     SetTextureStageState: { args: 3,
         make: (d, c)=>d.SetTextureStageState(c.arg(0), c.arg(1), c.arg(2)) },
     SetMaterial: { args: 1, pointer: 0, bytes: 68,
-        make: (d, c)=>d.SetMaterial(materialOf(c.floats)) },
+        make: (d, c)=>d.SetMaterial(materialOf(c.floats, MATERIAL)) },
     SetViewport: { args: 1, pointer: 0, bytes: 24,
-        make: (d, c)=>d.SetViewport({ X: c.words[0], Y: c.words[1], Width: c.words[2],
-            Height: c.words[3], MinZ: c.floats[4], MaxZ: c.floats[5], MinZWord: c.words[4],
-            MaxZWord: c.words[5] }) },
+        make: (d, c)=>d.SetViewport(viewportIn(c)) },
     SetLight: { args: 2, pointer: 1, bytes: 104,
-        make: (d, c)=>d.SetLight(c.arg(0), lightFromDwords(c.floats, c.words)) },
+        make: (d, c)=>d.SetLight(c.arg(0), lightFromDwords(c.floats, c.words, LIGHT)) },
     LightEnable: { args: 2, make: (d, c)=>d.LightEnable(c.arg(0), c.arg(1) !== 0) },
     SetClipPlane: { args: 2, pointer: 1, bytes: 16,
         below: { arg: 0, word: SHADOW.CLIP_PLANES },
@@ -665,7 +706,7 @@ export const SHARED_COMMANDS = {
         flagNeeds: { arg: 2, pairs: [[D3DCLEAR_ZBUFFER, DRAW.DEPTH],
             [D3DCLEAR_STENCIL, DRAW.DEPTH | DRAW.STENCIL]] },
         make: (d, c)=>d.Clear(c.arg(0), c.arg(1) === 0 ? null : rectsOf(c.ints, c.arg(0)),
-            c.arg(2), c.arg(3), floatOf(c.arg(4)), c.arg(5)) },
+            c.arg(2), c.arg(3), c.argFloats[4], c.arg(5)) },
     DrawPrimitiveUP: { args: 4, pointer: 2, kept: true, draws: true,
         vertices: { type: 0, count: 1, stride: 3, most: UP_BYTES },
         needs: DRAW.SCENE | DRAW.DECLARED, fresh: true,
@@ -704,13 +745,10 @@ export const TEXTURE_SLOTS = /** @type {[string, number][]} */ ([
 export const TEXTURE_COMMANDS = {
     'Texture.AddDirtyRect': { args: 2, self: true, objects: [0], pointer: 1, bytes: 16,
         dirty: 'rect',
-        make: (d, c)=>c.object()?.AddDirtyRect({ left: c.words[0], top: c.words[1],
-            right: c.words[2], bottom: c.words[3] }) ?? D3DERR_INVALIDCALL },
+        make: (d, c)=>c.object()?.AddDirtyRect(rectIn(c)) ?? D3DERR_INVALIDCALL },
     'VolumeTexture.AddDirtyBox': { args: 2, self: true, objects: [0], pointer: 1, bytes: 24,
         dirty: 'box',
-        make: (d, c)=>c.object()?.AddDirtyBox({ left: c.words[0], top: c.words[1],
-            right: c.words[2], bottom: c.words[3], front: c.words[4], back: c.words[5] })
-            ?? D3DERR_INVALIDCALL },
+        make: (d, c)=>c.object()?.AddDirtyBox(boxIn(c)) ?? D3DERR_INVALIDCALL },
 };
 
 /**

@@ -44,8 +44,8 @@ import { queryAs } from './guid.js';
 import { readGuid } from '../../../system/guid.js';
 import { D3DPRESENT_PARAMETERS8, D3DDISPLAYMODE, D3DVIEWPORT8, D3DCAPS8,
     D3DSURFACE_DESC8, D3DLOCKED_RECT, lockRectInto, D3DLIGHT7, RECT, POINT, createFields,
-    D3DBOX, D3DLOCKED_BOX, D3DVOLUME_DESC8, createLightReader, dwordsAt, floatsAt, putLight,
-    putMaterial, transformInto } from './structs.js';
+    D3DBOX, D3DLOCKED_BOX, D3DVOLUME_DESC8, createLightReader, dwordsAt, floatsAt, materialOf,
+    putLight, putMaterial, transformInto } from './structs.js';
 import { D3DDEVTYPE, D3DFMT, D3DFMT_INDEX, D3DRTYPE, PRIMARY_MONITOR } from '../d3d8/constants.js';
 import { andThen, createGuestSelection, createScreenState } from './d3d-common.js';
 import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
@@ -84,7 +84,7 @@ import {
     lockCode, moveCopyCode, unlockCode, lockLevelCode, unlockLevelCode,
 } from './routines/locks.js';
 import { COMPILED as IN_GUEST } from './inguest.calls.js';
-import { D3D8_COMMANDS, materialOf } from '../d3d8/commands.js';
+import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { D3DTSS } from '../d3d8/constants.js';
 import { loudRefusals } from './refusals.js';
 import { wholeAddress } from '../../../system/address.js';

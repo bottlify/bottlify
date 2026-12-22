@@ -63,10 +63,12 @@ import {
 } from './constants.js';
 import { D3DCLEAR, D3DTS } from '../d3d8/constants.js';
 import {
-    IDENTITY, STAGE_COUNT, WORD_COLOUR, createRenderer, gpuFormatOf, multiplyMatrices, sameLight,
+    IDENTITY, STAGE_COUNT, WORD_COLOUR, createRenderer, gpuFormatOf, multiplyMatrices,
     srgbViewFormats,
     vertexCountOf,
 } from '../d3d8/render.js';
+import { copyLight, copyMaterial, createViewports, depthWordsOf, sameLight, sameMaterial,
+    sameViewport, writeLight, writeMaterial } from '../d3d8/state-values.js';
 import { createDefaultStageStates } from '../d3d8/stagestates.js';
 import { createDefaultRenderStates } from './renderstates.js';
 import {
@@ -459,15 +461,6 @@ function defaultMaterial(){
     const black = ()=>({ r: 0, g: 0, b: 0, a: 0 });
     return { Diffuse: white(), Ambient: white(), Specular: black(), Emissive: black(), Power: 0 };
 }
-
-/** @param {Material} material @returns {Material} */
-const copyMaterial = material=>({
-    Diffuse: { ...material.Diffuse },
-    Ambient: { ...material.Ambient },
-    Specular: { ...material.Specular },
-    Emissive: { ...material.Emissive },
-    Power: material.Power,
-});
 
 /**
  * @typedef {Object} Rect
@@ -1059,6 +1052,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     let transforms = new Map();
     /** @type {Material} */
     let material = defaultMaterial();
+    /** Raised whenever the material changes: it is written over, never replaced. */
+    let materialVersion = 0;
+    const viewportOf = createViewports();
     /** @type {Map<number, Float32Array>} */
     let clipPlanes = new Map();
     /** @param {number} index @returns {number} the plane an index names */
@@ -1292,15 +1288,15 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         }
     };
 
+    /** What a surface answers `describe` in. @type {{ desc?: any }} */
+    const described = {};
     /**
      * @param {any} surface
      * @returns {import('./resources.js').SurfaceDesc}
      */
     const describe = surface=>{
-        /** @type {{ desc?: any }} */
-        const out = {};
-        surface.GetDesc(out);
-        return out.desc;
+        surface.GetDesc(described);
+        return described.desc;
     };
 
     /** @param {number} stage @returns {Map<number, number>} */
@@ -1827,6 +1823,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         get material(){
             return material;
         },
+        get materialVersion(){
+            return materialVersion;
+        },
         get backBuffer(){
             return backBuffers[0];
         },
@@ -1868,7 +1867,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             return copyMaterial(material);
         },
         set material(value){
-            material = copyMaterial(value);
+            writeMaterial(material, value);
+            materialVersion++;
         },
         get viewport(){
             return viewport;
@@ -2552,7 +2552,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         lightsVersion++;
         stageStates = new Map();
         transforms = new Map();
-        material = defaultMaterial();
+        writeMaterial(material, defaultMaterial());
+        materialVersion++;
         clipPlanes = new Map();
         nPatchMode = 0;
         vertexDeclaration = { declaration: null, fvf: 0 };
@@ -3081,7 +3082,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 const held = recording.lights.get(index);
                 recording.lights.set(index,
-                    { light: { ...light }, enabled: held?.enabled ?? false });
+                    { light: copyLight(light), enabled: held?.enabled ?? false });
                 return D3D_OK;
             }
             const existing = lights.get(index);
@@ -3089,12 +3090,20 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
-            lights.set(index, { light: { ...light }, enabled: existing?.enabled ?? false });
+            const type = existing?.light.Type;
+            if (existing)
+            {
+                writeLight(existing.light, light);
+            }
+            else
+            {
+                lights.set(index, { light: copyLight(light), enabled: false });
+            }
             lightsVersion++;
             // A draw's preparation is shaped by a light's type, and packs its
             // values into the block for each draw by `lightsVersion`: a light
             // that moves keeps the preparation it had.
-            if (existing?.light.Type !== light.Type)
+            if (type !== light.Type)
             {
                 drawStateVersion++;
             }
@@ -3113,7 +3122,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
-            out.light = { ...record.light };
+            out.light = copyLight(record.light);
             return D3D_OK;
         },
 
@@ -3363,13 +3372,18 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
-            return setState(
-                record=>{
-                    record.material = copyMaterial(value);
-                },
-                ()=>{
-                    material = copyMaterial(value);
-                });
+            if (recording)
+            {
+                recording.material = copyMaterial(value);
+                return D3D_OK;
+            }
+            if (sameMaterial(material, value))
+            {
+                return D3D_OK;
+            }
+            writeMaterial(material, value);
+            materialVersion++;
+            return stateChanged(false);
         },
 
         /** @param {{ material?: Material }} out */
@@ -3439,13 +3453,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
-            return setState(
-                record=>{
-                    record.scissor = { ...rect };
-                },
-                ()=>{
-                    scissor = { ...rect };
-                });
+            if (recording)
+            {
+                recording.scissor = { ...rect };
+                return D3D_OK;
+            }
+            scissor.left = rect.left;
+            scissor.top = rect.top;
+            scissor.right = rect.right;
+            scissor.bottom = rect.bottom;
+            return stateChanged(false);
         },
 
         /** @param {{ rect?: Rect }} out */
@@ -4271,32 +4288,18 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             }
             // The same rectangle again keeps the object a renderer names the
             // state by, so the state it names is still the one it has.
-            /** @type {{ viewport?: any, depthWords?: [number, number] }} */
-            const held = {};
-            answerViewport(viewport, held);
-            const words = depthWordsOf(value);
-            if (!recording && held.viewport.X === value.X && held.viewport.Y === value.Y
-                && held.viewport.Width === value.Width && held.viewport.Height === value.Height
-                && held.depthWords?.[0] === words[0] && held.depthWords?.[1] === words[1])
+            const next = viewportOf(value);
+            if (recording)
+            {
+                recording.viewport = next;
+                return D3D_OK;
+            }
+            if (sameViewport(viewport, next))
             {
                 return D3D_OK;
             }
-            const next = viewportState({
-                x: value.X,
-                y: value.Y,
-                width: value.Width,
-                height: value.Height,
-                minDepth: value.MinZ,
-                maxDepth: value.MaxZ,
-            });
-            next.depthWords = words;
-            return setState(
-                record=>{
-                    record.viewport = next;
-                },
-                ()=>{
-                    viewport = next;
-                });
+            viewport = next;
+            return stateChanged(false);
         },
 
         /** @param {{ viewport?: any, depthWords?: [number, number] }} out */
@@ -5675,19 +5678,6 @@ function fullMipCount(width, height){
         levels++;
     }
     return levels;
-}
-
-/**
- * The depth range's words as the program gave them. A float taken through a
- * number loses a signalling NaN's bits, and GetViewport answers the words the
- * program set, as the block the guest reads from holds them.
- *
- * @param {{ MinZ?: number, MaxZ?: number, MinZWord?: number, MaxZWord?: number }} value
- * @returns {[number, number]}
- */
-export function depthWordsOf(value){
-    const words = new Uint32Array(new Float32Array([value.MinZ ?? 0, value.MaxZ ?? 1]).buffer);
-    return [(value.MinZWord ?? words[0]) >>> 0, (value.MaxZWord ?? words[1]) >>> 0];
 }
 
 /**

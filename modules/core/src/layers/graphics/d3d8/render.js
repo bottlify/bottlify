@@ -1271,33 +1271,6 @@ export function packLight(block, at, light){
 }
 
 /**
- * Whether two lights hold the same values, field for field: a zero's sign and
- * not-a-number compared as `Object.is` compares them, so a light set again
- * with what it holds is told apart from one that reads back differently.
- *
- * @param {Light} a @param {Light} b
- */
-export function sameLight(a, b){
-    return a.Type === b.Type && sameColour(a.Diffuse, b.Diffuse)
-        && sameColour(a.Specular, b.Specular) && sameColour(a.Ambient, b.Ambient)
-        && sameNumber(a.Position.x, b.Position.x) && sameNumber(a.Position.y, b.Position.y)
-        && sameNumber(a.Position.z, b.Position.z) && sameNumber(a.Direction.x, b.Direction.x)
-        && sameNumber(a.Direction.y, b.Direction.y) && sameNumber(a.Direction.z, b.Direction.z)
-        && sameNumber(a.Range, b.Range) && sameNumber(a.Falloff, b.Falloff)
-        && sameNumber(a.Attenuation0, b.Attenuation0) && sameNumber(a.Attenuation1, b.Attenuation1)
-        && sameNumber(a.Attenuation2, b.Attenuation2) && sameNumber(a.Theta, b.Theta)
-        && sameNumber(a.Phi, b.Phi) && (a.Legacy === true) === (b.Legacy === true);
-}
-
-/** @param {ColourValue} a @param {ColourValue} b */
-const sameColour = (a, b)=>sameNumber(a.r, b.r) && sameNumber(a.g, b.g) && sameNumber(a.b, b.b)
-    && sameNumber(a.a, b.a);
-
-/** `Object.is`, which would box each double handed to it. @param {number} a @param {number} b */
-const sameNumber = (a, b)=>(a === b ? a !== 0 || 1 / a === 1 / b
-    : Number.isNaN(a) && Number.isNaN(b));
-
-/**
  * Four floats into a block, without an array to carry them: a draw packs
  * dozens, and a frame has hundreds of draws.
  *
@@ -1952,6 +1925,8 @@ function inverseRotation(view){
  *     SetClipPlane's planes by index, where the device clips by them: world
  *     space for the fixed-function stage, clip space for a vertex shader.
  * @property {number} [lightsVersion]   Raised whenever `lights` changes.
+ * @property {number} [materialVersion]
+ *     Raised whenever `material` changes, by a device that writes it over in place.
  * @property {number} [drawStateVersion]
  *     Raised by every state change a draw's preparation depends on, so that the
  *     preparation happens once per change rather than once per draw. The world
@@ -2092,7 +2067,7 @@ function enabledLights(model){
     listedCount = 0;
     model.lights.forEach(listEnabled);
     /** @type {Light[]} */
-    const lights = new Array(listedCount);
+    const lights = kept?.lights.length === listedCount ? kept.lights : new Array(listedCount);
     // By index, in place: a handful of lights, listed again only when one changed.
     for (let count = 0; count < listedCount; count++)
     {
@@ -4388,8 +4363,8 @@ export function createRenderer(options){
         // Each sample below is text, and a set whose values repeat never
         // fills: what was sampled last is remembered, so a draw under the
         // same ambient, lights, world or material as the one before builds
-        // nothing. Each of them is replaced, never written into, when it
-        // changes.
+        // nothing. Each of them is replaced when it changes, or counted by the
+        // device that writes over it.
         const ambient = (model.renderStates.get(D3DRS.AMBIENT) ?? 0) >>> 0;
         if (tally.ambients.size < SAMPLE_LIMIT && ambient !== lastSampled.ambient)
         {
@@ -4397,9 +4372,11 @@ export function createRenderer(options){
             tally.ambients.add(ambient.toString(16).padStart(8, '0'));
         }
         const lights = enabledLights(model);
-        if (lights !== lastSampled.lights && tally.lightValues.size < SAMPLE_LIMIT)
+        if ((lights !== lastSampled.lights || model.lightsVersion !== lastSampled.lightsVersion)
+            && tally.lightValues.size < SAMPLE_LIMIT)
         {
             lastSampled.lights = lights;
+            lastSampled.lightsVersion = model.lightsVersion;
             for (let index = 0; index < lights.length; index++)
             {
                 const light = lights[index];
@@ -4423,9 +4400,12 @@ export function createRenderer(options){
             sampleWorld(tally, world);
         }
         const material = model.material;
-        if (material !== lastSampled.material && tally.materials.size < SAMPLE_LIMIT)
+        if ((material !== lastSampled.material
+            || model.materialVersion !== lastSampled.materialVersion)
+            && tally.materials.size < SAMPLE_LIMIT)
         {
             lastSampled.material = material;
+            lastSampled.materialVersion = model.materialVersion;
             sampleMaterial(tally, material);
         }
     };
@@ -4566,8 +4546,10 @@ export function createRenderer(options){
         ambient: -1,
         /** @type {unknown} */
         lights: null,
+        lightsVersion: /** @type {number | undefined} */ (undefined),
         /** @type {unknown} */
         material: null,
+        materialVersion: /** @type {number | undefined} */ (undefined),
     };
 
     /**
@@ -8619,18 +8601,19 @@ export function createRenderer(options){
             floats.set(asFloats(normalMatrixFor(model, world, NORMAL_MATRIX)),
                 at + HYBRID_LIGHTING.NORMAL_MATRIX * 4);
             const material = model.material ?? NO_MATERIAL;
-            const colours = [material.Diffuse, material.Ambient, material.Specular,
-                material.Emissive];
-            for (const [index, colour] of colours.entries())
-            {
-                putColour(floats, at + (HYBRID_LIGHTING.MATERIAL + index) * 4, colour);
-            }
+            const colours = at + HYBRID_LIGHTING.MATERIAL * 4;
+            putColour(floats, colours, material.Diffuse);
+            putColour(floats, colours + 4, material.Ambient);
+            putColour(floats, colours + 8, material.Specular);
+            putColour(floats, colours + 12, material.Emissive);
             putD3DColor(floats, at + HYBRID_LIGHTING.AMBIENT * 4, rs('AMBIENT'));
             const eye = (model.renderStates.get(D3DRS.LOCALVIEWER) ?? 1) === 0
                 ? viewerDirection(view) : eyePosition(view);
             put4(floats, at + HYBRID_LIGHTING.EYE * 4, eye[0], eye[1], eye[2], material.Power);
-            for (const [index, light] of enabledLights(model).entries())
+            const lights = enabledLights(model);
+            for (let index = 0; index < lights.length; index++)
             {
+                const light = lights[index];
                 packLight(floats, at + (HYBRID_LIGHTING.LIGHTS
                     + index * HYBRID_LIGHTING.LIGHT_ROWS) * 4, light);
             }
@@ -9366,8 +9349,8 @@ export function createRenderer(options){
      * @property {Float32Array} uniforms        This draw's block: the one field that is per draw.
      * @property {Float32Array | null} template
      *     The block every draw of this state copies, with the two world rows still to write.
-     * @property {readonly Light[] | null} [packedLights]
-     *     The lights the template's rows hold, as `enabledLights` listed them.
+     * @property {number | null} [packedLights]
+     *     The lights the template's rows hold, by the device's count of their changes.
      * @property {{ view: any, sampler: any, placeholder?: boolean, record?: any }[]} stageBindings
      * @property {import('../webgpu/internal/pipeline.js').LightingState | null} lighting
      * @property {string} fogSetting            Built on first use; a frame's diagnostics read it.
@@ -9632,7 +9615,7 @@ export function createRenderer(options){
      * numbered by their bits, so a program that moves a light or changes its
      * material between draws names the state without a string built for it.
      * A program that flips a render state between draws changes none of them;
-     * so, for a device that replaces these objects rather than writing into
+     * so, for a device that replaces these objects, or counts what it writes into
      * them (one that offers `stateVersionBesideTextures` and `lightsVersion`),
      * the number is kept while every one of them is the same object and the
      * enabled lights are of the same types.
@@ -9748,6 +9731,7 @@ export function createRenderer(options){
     const slowSourcesHeld = model=>{
         if (model.renderTarget !== heldTarget || model.depthStencil !== heldDepth
             || model.material !== heldMaterial || model.viewport !== heldViewport
+            || model.materialVersion !== heldMaterialVersion
             || model.extraTargets !== heldExtras)
         {
             return false;
@@ -9777,6 +9761,7 @@ export function createRenderer(options){
         heldExtras = model.extraTargets;
         heldDepth = model.depthStencil;
         heldMaterial = model.material;
+        heldMaterialVersion = model.materialVersion;
         heldViewport = model.viewport;
         heldTransforms.length = 0;
         model.transforms.forEach(holdTransform);
@@ -9841,6 +9826,8 @@ export function createRenderer(options){
     let heldDepth = null;
     /** @type {unknown} */
     let heldMaterial = null;
+    /** @type {number | undefined} */
+    let heldMaterialVersion;
     /** @type {unknown} */
     let heldViewport = null;
     /** Type then matrix, for each transform beside the world ones. @type {unknown[]} */
@@ -10047,13 +10034,14 @@ export function createRenderer(options){
         if (prepared.lighting)
         {
             const lights = enabledLights(model);
-            if (lights !== prepared.packedLights)
+            // A device that counts its lights' changes writes a light over the one before.
+            if (model.lightsVersion === undefined || model.lightsVersion !== prepared.packedLights)
             {
                 for (let index = 0; index < lights.length; index++)
                 {
                     packLight(template, UNIFORM_AT.lights + index * LIGHT_FLOATS, lights[index]);
                 }
-                prepared.packedLights = lights;
+                prepared.packedLights = model.lightsVersion ?? null;
             }
         }
         const block = ensureFrame().arena.take(template.length);
@@ -10377,7 +10365,7 @@ export function createRenderer(options){
             uniforms: EMPTY_BLOCK,
             template: uniformsOf(model, lighting, undefined, mipsApplied,
                 vertexTailOf(state, layout.preTransformed)),
-            packedLights: lighting ? enabledLights(model) : null,
+            packedLights: lighting ? model.lightsVersion ?? null : null,
             stageBindings,
             lighting,
             fogSetting: '',
@@ -11331,8 +11319,10 @@ export function createRenderer(options){
             }
             const frame = ensureFrame();
             frame.pipelines.push(pipeline);
-            frame.commands.push({ kind: 'stretch', source: from, destination: into, rect,
-                destRect, linear, pipeline: frame.pipelines.length - 1 });
+            // Drawn at the frame's end: the caller's rectangles are filled again by then.
+            frame.commands.push({ kind: 'stretch', source: from, destination: into,
+                rect: { ...rect }, destRect: { ...destRect }, linear,
+                pipeline: frame.pipelines.length - 1 });
             return true;
         },
 
