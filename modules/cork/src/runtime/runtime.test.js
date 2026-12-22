@@ -3033,6 +3033,12 @@ test('a variant for another x87 top the machine keeps reaching goes before cold 
     }
     await m.runtime.translatePending();
     assert.equal(reason(), 'translated since');
+    // Left for on and on with its region there: a thread come back from its wait.
+    for (let i = 0; i < 1100; i++)
+    {
+        m.runtime.missAt(CODE, 2);
+    }
+    assert.match(reason() ?? '', /^translated, entered by the host/);
 });
 
 test('the untranslated exits are told apart by what left, and a target only ever left on'

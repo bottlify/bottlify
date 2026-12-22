@@ -186,7 +186,7 @@ export function createQueue(state){
     // is read for. Bounded like `misses`; the coldest target makes room. With
     // the count, the tops its exits were at, a bit each.
     /** @type {Map<number, { count: number, held: number, tops: number, first: number,
-     *     last: number, way?: Record<string, number> }>} */
+     *     last: number, back: boolean, way?: Record<string, number> }>} */
     const exitTargets = new Map();
     /** When the runtime was made, for the exits' times. */
     const bornAt = performance.now();

@@ -387,7 +387,10 @@ export function createDiagnostics(state){
                         return 'other-top';
                     }
                 }
-                return 'translated since';
+                // Still left for with its region there: no wait for one.
+                return rt.exitTargets.get(address)?.back === true
+                    ? 'translated, entered by the host: a thread come back, no caller waiting'
+                    : 'translated since';
             }
         }
         if (typeof read === 'function' && 'refused' in decode(byte=>read(byte), address))
