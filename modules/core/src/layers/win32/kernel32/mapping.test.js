@@ -238,9 +238,10 @@ test('a flushed view reaches its file at once, from the address flushed on, and 
     assert.equal(errors.at(-1), 87);
 });
 
-// Wine's virtual.c (test_NtMapViewOfSection, test_MapViewOfFile): an offset on no allocation
-// granule is STATUS_MAPPED_ALIGNMENT, a view past the section's end STATUS_INVALID_VIEW_SIZE,
-// which kernel32 says as ERROR_ACCESS_DENIED.
+// Microsoft's MapViewOfFile page: the offset is a multiple of the allocation granularity, and
+// every byte lies within the section. What a refusal answers is Wine's tests' to say:
+// ntdll:virtual maps at offset 1 (STATUS_MAPPED_ALIGNMENT), kernel32:virtual a view one byte
+// longer than its section (STATUS_INVALID_VIEW_SIZE), and ntdll:error has both as Win32 errors.
 test('a view starts on a granule of its file and ends within it', ()=>{
     const { fns, bytes, errors, file, fileHandle } = setup();
     file.data = new Uint8Array(0x20010);
