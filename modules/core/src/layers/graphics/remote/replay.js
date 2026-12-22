@@ -515,7 +515,7 @@ const ORIGIN = performance.timeOrigin;
  *     moved: (buffer: any) => void,
  *     claim: (address: number, length: number) => void,
  *     twin: (work: () => void) => void,
- *     adopt: (object: object) => void }}
+ *     adopt: (object: object) => void, tell: (object: object, name: string) => void }}
  *     `allocated` and `freed` are told every allocation the recorded device
  *     makes and gives back, `writing` every write it is about to make into guest
  *     memory and `wrote` every one it made, by address and length (the
@@ -2573,6 +2573,14 @@ export function createRecording(options){
         adopt(object){
             ADOPTED.add(object);
             numbers.set(object, next++);
+        },
+        tell(object, name){
+            writer.u8(OP.CALL);
+            writer.u32(/** @type {number} */ (numbers.get(object)));
+            writer.string(name);
+            writer.u8(0);
+            writer.u8(0);
+            called(WAIT.NONE, name);
         },
         drawsFrom(buffer, from, to){
             const base = buffer?.base;

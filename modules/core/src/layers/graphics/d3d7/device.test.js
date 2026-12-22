@@ -1234,6 +1234,34 @@ test('recorded: a texture drawn into and then sampled reads what was drawn', asy
     assert.equal(gpu.count('writeTexture') + gpu.count('copyBufferToTexture'), 2);
 });
 
+test('recorded: a texture the program let go of leaves the GPU, its record with it', async()=>{
+    const f = recorded();
+    const { device, gpu, root, target } = f;
+    const frame = async(/** @type {any} */ texture)=>{
+        assert.equal(device.BeginScene(), D3D_OK);
+        assert.equal(device.SetTexture(0, texture), D3D_OK);
+        assert.equal(device.DrawPrimitive(D3DPT.TRIANGLESTRIP, FVF_TL_TEX, ON_TARGET, 4), D3D_OK);
+        assert.equal(device.EndScene(), D3D_OK);
+        device.present(target.buffer);
+        await device.idle();
+    };
+    const alive = ()=>gpu.of('createTexture').map((/** @type {any} */ call)=>call.texture)
+        .filter((/** @type {any} */ one)=>one && !one.destroyed).length;
+    await frame(null);
+    const before = [alive(), device.diagnostics().textureRecords.length];
+    for (let level = 0; level < 5; level++)
+    {
+        const texture = surface(root, { caps: DDSCAPS_TEXTURE, width: 4, height: 4,
+            pixelFormat: ARGB32 });
+        await frame(texture);
+        assert.equal(device.SetTexture(0, null), D3D_OK);
+        assert.equal(texture.release(), 0);
+    }
+    await frame(null);
+    await frame(null);
+    assert.deepEqual([alive(), device.diagnostics().textureRecords.length], before);
+});
+
 test('recorded: a texture sampled first and drawn into later is one texture too', async()=>{
     const f = recorded();
     const { device, root, target } = f;

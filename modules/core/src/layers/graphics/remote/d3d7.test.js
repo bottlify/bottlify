@@ -164,6 +164,12 @@ async function framesThrough(make, ring = false, queued = null, legacy = false){
             return null;
         } : undefined,
     }, shared);
+    /** The textures the GPU was asked for and let go of. */
+    const textures = { made: 0, gone: 0 };
+    const countTextures = ()=>{
+        textures.made += gpu.of('createTexture').length;
+        textures.gone += gpu.of('destroyTexture').length;
+    };
     /** @param {any} request */
     const made = request=>{
         const result = root.createSurface(request);
@@ -339,6 +345,21 @@ async function framesThrough(make, ring = false, queued = null, legacy = false){
         {
             depth.depthFilled(null, 0x8000);
         }
+        // A texture of this frame alone, let go of within it, and another let go of as the
+        // target it is, by the call that sets the next.
+        const passing = ['texture', 'target'].map(use=>made({
+            flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT,
+            caps: DDSCAPS_TEXTURE | (use === 'target' ? DDSCAPS_3DDEVICE : 0),
+            width: 2, height: 2, pixelFormat: ARGB32 }));
+        ok(device.SetTexture(0, passing[0]));
+        ok(device.DrawPrimitive(D3DPT.TRIANGLESTRIP, FVF_TL_TEX, strip, 4));
+        ok(device.SetTexture(0, null));
+        assert.equal(passing[0].release(), 0);
+        ok(device.SetRenderTarget(passing[1]));
+        ok(device.Clear(0, null, D3DCLEAR.TARGET, 0xff008000 + frame, 0, 0));
+        assert.equal(passing[1].release(), 1, 'the device holds its target');
+        ok(device.SetRenderTarget(target));
+        assert.ok(passing[1].destroyed);
         if (ring)
         {
             ringed('EndScene', []);
@@ -356,6 +377,7 @@ async function framesThrough(make, ring = false, queued = null, legacy = false){
         }
         await device.idle();
         frames.push(JSON.stringify(plain(gpu.calls)));
+        countTextures();
         gpu.reset();
 
         if (frame === 1)
@@ -387,10 +409,15 @@ async function framesThrough(make, ring = false, queued = null, legacy = false){
         }
     }
     ok(device.SetTexture(0, null));
+    // What was let go of goes with a present after it.
+    await /** @type {() => unknown} */ (claims.get(target.buffer))();
+    await device.idle();
+    countTextures();
     assert.equal(vb.buffer.release(), 0);
     assert.equal(device.release(), 0);
     assert.deepEqual(refused, [], 'the device took every call');
-    return { frames, ram: ram.slice(target.buffer, target.buffer + 8), claims, depthRead };
+    return { frames, ram: ram.slice(target.buffer, target.buffer + 8), claims, depthRead,
+        textures };
 }
 
 /**
@@ -544,7 +571,16 @@ test('a Direct3D 7 device drawn elsewhere counts every frame it puts on the queu
     /** @type {unknown[]} */
     const direct = [];
     await framesThrough(createDirect3D7, false, direct);
-    assert.equal(queued.length, 4, 'every present: three frames, the second showing two surfaces');
+    assert.equal(queued.length, 5,
+        'every present: three frames, the second showing two surfaces, and one after');
     assert.equal(direct.length, queued.length, 'as many as the device drawn here counts');
     assert.ok(queued.every(submitted=>submitted instanceof Promise), 'each with its submission');
+});
+
+test('a texture let go of leaves the GPU, the device drawn here or in a worker', async()=>{
+    for (const make of [createDirect3D7, loopback])
+    {
+        const { textures } = await framesThrough(make);
+        assert.ok(textures.gone >= 6, `${textures.gone} gone of ${textures.made}, two a frame`);
+    }
 });

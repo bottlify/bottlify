@@ -100,6 +100,74 @@ function levelsOf(surface){
     return levels;
 }
 
+/** A stand-in, of a surface or of a level of one, as its last description says. */
+class StandIn {
+    #watchers;
+    buffer = 0;
+    width = 0;
+    height = 0;
+    pitch = 0;
+    bytesPerPixel = 0;
+    uniqueness = 0;
+    /** @type {StandIn | null} */
+    mipNext = null;
+    caps = 0;
+    /** @type {any} */
+    pixelFormat = {};
+    /** @type {object | null} */
+    palette = null;
+    mipMapCount = 1;
+    /** @type {number | null} */
+    colorKey = null;
+    /** @type {any} */
+    depth = null;
+    destroyed = false;
+
+    /**
+     * @param {ReadonlySet<{ freed?: (buffer: number, surface: object) => void }>} watchers
+     * @param {StandIn | null} mipAbove
+     */
+    constructor(watchers, mipAbove){
+        this.#watchers = watchers;
+        this.mipAbove = mipAbove;
+    }
+
+    uniquenessValue(){
+        return this.uniqueness;
+    }
+
+    // The program's references are the surface's own, on the other side: `gone` ends this one.
+    addRef(){
+        return 1;
+    }
+
+    release(){
+        return 1;
+    }
+
+    /** The surface is gone. What the recording tells it (`tell`). */
+    gone(){
+        this.destroyed = true;
+        for (const watcher of this.#watchers)
+        {
+            watcher.freed?.(this.buffer, this);
+        }
+    }
+
+    /** @param {number} which */
+    getColorKey(which){
+        return which === DDCKEY_SRCBLT && this.colorKey !== null
+            ? { hr: D3D_OK, key: { low: this.colorKey, high: this.colorKey } }
+            : { hr: DDERR_NOTFOUND, key: null };
+    }
+
+    getAttachedSurface(){
+        return this.depth
+            ? { hr: D3D_OK, surface: this.depth }
+            : { hr: DDERR_NOTFOUND, surface: null };
+    }
+}
+
 /**
  * The played side's surfaces: a stand-in for each one described, with what a
  * Direct3D 7 device asks of a surface, kept as the description last said. Its
@@ -115,40 +183,12 @@ export function createStandIns(){
         level.bytesPerPixel = described.bytesPerPixel;
         level.uniqueness = described.uniqueness;
     };
-    /** A stand-in, of a surface or of a level of one. @returns {any} */
-    const made = ()=>({
-        buffer: 0, width: 0, height: 0, pitch: 0, bytesPerPixel: 0, uniqueness: 0,
-        /** @type {any} */
-        mipNext: null,
-        /** @type {any} */
-        mipAbove: null,
-        uniquenessValue(){
-            return this.uniqueness;
-        },
-        caps: 0,
-        pixelFormat: {},
-        /** @type {object | null} */
-        palette: null,
-        mipMapCount: 1,
-        /** @type {number | null} */
-        colorKey: null,
-        /** @type {any} */
-        depth: null,
-        destroyed: false,
-        addRef: ()=>1,
-        release: ()=>1,
-        /** @param {number} which */
-        getColorKey(which){
-            return which === DDCKEY_SRCBLT && this.colorKey !== null
-                ? { hr: D3D_OK, key: { low: this.colorKey, high: this.colorKey } }
-                : { hr: DDERR_NOTFOUND, key: null };
-        },
-        getAttachedSurface(){
-            return this.depth
-                ? { hr: D3D_OK, surface: this.depth }
-                : { hr: DDERR_NOTFOUND, surface: null };
-        },
-    });
+    /**
+     * Who hears of a surface gone, as DirectDraw tells a device (`PixelWatcher`).
+     *
+     * @type {Set<{ freed?: (buffer: number, surface: object) => void }>}
+     */
+    const watchers = new Set();
     /** @param {any} surface @param {SurfaceDescription} description */
     const apply = (surface, description)=>{
         surface.width = description.width;
@@ -164,7 +204,7 @@ export function createStandIns(){
         description.levels.forEach((described, index)=>{
             if (index > 0)
             {
-                at.mipNext ??= Object.assign(made(), { mipAbove: at });
+                at.mipNext ??= new StandIn(watchers, at);
                 at = at.mipNext;
                 // As its texture's are, until it is described for itself.
                 at.caps = surface.caps;
@@ -177,7 +217,7 @@ export function createStandIns(){
         /** @param {SurfaceDescription} description */
         describe(description){
             const { within } = description;
-            let surface = within ? within.top : made();
+            let surface = within ? within.top : new StandIn(watchers, null);
             for (let above = within?.level ?? 0; above > 0; above--)
             {
                 surface = surface.mipNext;
@@ -186,6 +226,13 @@ export function createStandIns(){
             return surface;
         },
         update: apply,
+        /** @param {{ freed?: (buffer: number, surface: object) => void }} watcher */
+        watchPixels(watcher){
+            watchers.add(watcher);
+            return ()=>{
+                watchers.delete(watcher);
+            };
+        },
     };
 }
 
@@ -239,12 +286,27 @@ export function recordedDirect3D7(ddraw, services, transport){
      * What a surface was last described as, and the levels whose bytes went
      * as a texture's.
      *
-     * @type {Map<any, { key: string, format: any, sent: Map<number, string> }>}
+     * @type {WeakMap<any, { key: string, format: any, sent: Map<number, string> }>}
      */
-    const known = new Map();
+    const known = new WeakMap();
+    /**
+     * The surfaces described that are gone, the played side to be told: one may go within a
+     * recorded call, as a target let go of by the next, whose record is not whole then.
+     *
+     * @type {any[]}
+     */
+    const gone = [];
+    const tellGone = ()=>{
+        for (const surface of gone)
+        {
+            live.tell(surface, 'gone');
+        }
+        gone.length = 0;
+    };
 
-    /** Each depth buffer met, by the order it was met. @type {Map<any, number>} */
-    const depths = new Map();
+    /** Each depth buffer met, by the order it was met. @type {WeakMap<any, number>} */
+    const depths = new WeakMap();
+    let depthsMet = 0;
     /**
      * Everything a description says, as one string: a surface whose string
      * is the one last sent is described as it stands.
@@ -266,7 +328,7 @@ export function recordedDirect3D7(ddraw, services, transport){
         let number = depths.get(depth);
         if (number === undefined)
         {
-            number = depths.size;
+            number = depthsMet++;
             depths.set(depth, number);
         }
         return `${key}|d${number}`;
@@ -307,6 +369,7 @@ export function recordedDirect3D7(ddraw, services, transport){
      * @param {any} surface
      */
     const ensure = surface=>{
+        tellGone();
         const depth = (surface.caps & DDSCAPS_ZBUFFER) === 0 ? depthOf(surface) : null;
         if (depth)
         {
@@ -425,6 +488,12 @@ export function recordedDirect3D7(ddraw, services, transport){
                 ship(surface.buffer, surface.pitch * surface.height);
                 ensure(surface);
                 device.proxy.PixelsWritten(surface);
+            }
+        },
+        freed: (/** @type {number} */ _buffer, /** @type {any} */ surface)=>{
+            if (known.delete(surface))
+            {
+                gone.push(surface);
             }
         },
     }) ?? (()=>{});
@@ -591,18 +660,19 @@ export function recordedDirect3D7(ddraw, services, transport){
  *     spent: (buffer: ArrayBufferLike, give: () => void) => void }}
  */
 export function playedDirect3D7(services){
+    const surfaces = createStandIns();
     return playedInPlace(memory=>direct3D7Root({
         addRef: ()=>1,
         release: ()=>1,
         allocateStorage: memory.allocate,
         freeStorage: memory.free,
         watchDepthFills: ()=>()=>{},
-        watchPixels: ()=>()=>{},
+        watchPixels: surfaces.watchPixels,
     }, {
         ...services,
         guest: memory.guest,
         watchWrites: memory.watch,
         presenter: undefined,
-    }, createStandIns()), { write: services.writeBack, pointerSize: services.pointerSize,
+    }, surfaces), { write: services.writeBack, pointerSize: services.pointerSize,
         borrower: services.borrower, takesIn: true });
 }

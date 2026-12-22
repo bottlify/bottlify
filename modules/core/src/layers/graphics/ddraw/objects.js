@@ -461,9 +461,10 @@ export function depthFormatForDepth(bitDepth){
  *           holds; null for a surface it keeps no copy of.
  * @property {(surface: Surface) => void} written
  *           The guest bytes are newer than the watcher's copy now.
- * @property {(buffer: number) => void} [freed]
- *           The pixels at this address are given back: a copy kept by the
- *           address is of nothing now, and another surface may get it next.
+ * @property {(buffer: number, surface: Surface) => void} [freed]
+ *           The surface is gone, and the pixels at this address given back: a copy
+ *           kept by either is of nothing now, and another surface may get the
+ *           address next.
  */
 
 /** Entries per channel of a DDGAMMARAMP, and its three channels end to end. */
@@ -1385,7 +1386,7 @@ export function createDirectDraw(options = {}){
             // chain's members, and each member gives back the one it ends with.
             for (const watcher of pixelWatchers)
             {
-                watcher.freed?.(this.#buffer);
+                watcher.freed?.(this.#buffer, this);
             }
             if (this.#ownsBuffer)
             {
