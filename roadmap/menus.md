@@ -10,7 +10,7 @@ No program with a menu looks or works right without them, at either width.
 
 - **The menu objects are whole**: made, loaded, changed, asked about (`user32/objects.js`).
 - **A window made without a menu has its class's**, and a dialog its template's (`classMenu` in
-  `user32/windows.js`, decision A304). Notepad++ 8.7.1 and 7-Zip's file manager name theirs so.
+  `user32/windows.js`, decision A305). Notepad++ 8.7.1 and 7-Zip's file manager name theirs so.
 - **The bar has a layout, not a picture.** `layOutBar` gives one row of rectangles, which
   `GetMenuItemRect`, `GetMenuBarInfo` and `MenuItemFromPoint` answer from; the frame takes 19
   pixels whatever the width, where Windows wraps a bar into rows. `paintFrame` fills that room.

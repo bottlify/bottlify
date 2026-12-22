@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createInputRouter, WM } from './router.js';
 import { keyFor, dikOf } from '../win32/user32/keys.js';
-import { createInputDevice, KEY_DOWN, DIMOUSE_OFS } from './dinput/devices.js';
+import { EVENT, createInputDevice, KEY_DOWN, DIMOUSE_OFS } from './dinput/devices.js';
 
 const HWND = 0x1234;
 
@@ -716,7 +716,10 @@ test('buffered DirectInput sees the same events, in order', ()=>{
     h.send({ kind: 'pointerMove', dx: 3, dy: 0 });
     h.send({ kind: 'pointerButton', button: 'left', down: true });
 
-    const { events } = h.mouse.drain(8);
+    const events = Array.from({ length: h.mouse.queued }, (_, index)=>
+        ({ offset: h.mouse.events.read(index, EVENT.OFFSET),
+            data: h.mouse.events.read(index, EVENT.DATA),
+            time: h.mouse.events.read(index, EVENT.TIME) }));
     assert.deepEqual(events.map(entry=>[entry.offset, entry.data, entry.time]),
         [[DIMOUSE_OFS.X, 3, 7], [DIMOUSE_OFS.BUTTON0, KEY_DOWN, 7]]);
 });

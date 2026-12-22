@@ -407,10 +407,11 @@ export function createAudioModule(){
                         }
                         continue;
                     }
-                    for (const event of buffer.drainNotifications())
+                    const events = buffer.drainNotifications();
+                    for (let at = 0; at < events.length; at++)
                     {
                         notified++;
-                        signal?.(event);
+                        signal?.(events[at]);
                     }
                 }
                 // Nothing is reading the other end, so everything read out here
@@ -606,7 +607,7 @@ export function createAudioModule(){
                     fedRanges,
                     fedBytes,
                     tracksOpen: openTracks,
-                    awake: dsound.awakeBuffers().length,
+                    awake: dsound.awakeBuffers().size,
                 }),
 
                 /**

@@ -3273,8 +3273,9 @@ export function createWindowFunctions(host){
         if (menu !== 0 && !cls.menuNoted)
         {
             cls.menuNoted = true;
-            host.note?.(`the class ${cls.baseName ?? cls.name} names a menu, ${
-                JSON.stringify(key)}: its windows made with none have it`);
+            const named = typeof key === 'string' ? `"${key}"` : key;
+            host.note?.(`the class ${cls.baseName ?? cls.name} names a menu, ${named}: `
+                + 'its windows made with none have it');
         }
         return menu;
     };
@@ -8289,12 +8290,12 @@ export function createWindowFunctions(host){
         if (owner !== null && self !== null && owner !== self)
         {
             return sendAcross(hwnd, message, wParam, lParam, thread, unicode,
-                { kind: ISMEX_CALLBACK, callback: callback >>> 0, data: data >>> 0,
+                { kind: ISMEX_CALLBACK, callback, data: data >>> 0,
                     ...wide ? { wide } : {} });
         }
         return andThen(send(hwnd, message, wParam, lParam, thread, unicode, wide), result=>
             andThen((callback >>> 0) !== 0 && host.call
-                ? host.call(callback >>> 0, [record.hwnd, message >>> 0, data >>> 0, result],
+                ? host.call(callback, [record.hwnd, message >>> 0, data >>> 0, result],
                     thread)
                 : 0, ()=>1));
     };
@@ -10203,7 +10204,7 @@ export function createWindowFunctions(host){
                 return (async()=>{
                     for (const hwnd of listed)
                     {
-                        if ((await call(callback >>> 0, [hwnd, lParam], thread) | 0) === 0)
+                        if ((await call(callback, [hwnd, lParam], thread) | 0) === 0)
                         {
                             break;
                         }
@@ -10243,7 +10244,7 @@ export function createWindowFunctions(host){
                 return (async()=>{
                     for (const hwnd of listed)
                     {
-                        if ((await call(callback >>> 0, [hwnd, lParam], thread) | 0) === 0)
+                        if ((await call(callback, [hwnd, lParam], thread) | 0) === 0)
                         {
                             return 0;
                         }
@@ -10403,7 +10404,7 @@ export function createWindowFunctions(host){
                 return (async()=>{
                     for (const hwnd of listed)
                     {
-                        if ((await call(callback >>> 0, [hwnd, lParam], thread) | 0) === 0)
+                        if ((await call(callback, [hwnd, lParam], thread) | 0) === 0)
                         {
                             return 0;
                         }

@@ -2835,7 +2835,7 @@ export function createDrawingFunctions(
                 return (async()=>{
                     for (const point of points)
                     {
-                        await call(proc >>> 0, [point.x >>> 0, point.y >>> 0, data], thread);
+                        await call(proc, [point.x >>> 0, point.y >>> 0, data], thread);
                     }
                     return 1;
                 })();
@@ -4481,7 +4481,7 @@ export function createDrawingFunctions(
                         for (const fields of offered)
                         {
                             guest.set32s(buffer, fields);
-                            answer = (await call(proc >>> 0, [buffer, data], thread)) | 0;
+                            answer = (await call(proc, [buffer, data], thread)) | 0;
                             if (answer === 0)
                             {
                                 break;

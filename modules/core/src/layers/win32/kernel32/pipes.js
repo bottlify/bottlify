@@ -861,7 +861,7 @@ export function createNamedPipes(host){
                 waitedOn.delete(pipe);
             }
         }
-    });
+    }, waitedOn);
 
     /**
      * A new end, one handle onto it.

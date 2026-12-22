@@ -107,6 +107,43 @@ export function createSharedCode(memory, at, index, identity){
     // Entries written before this executor existed are not its to apply: it
     // holds no code they could have reached.
     let next = journal.written();
+    /**
+     * What a diagnostics build says of the journal: this executor's `writes`; of each
+     * `CODE_WRITE_SLOTS` of them in a row, a window, how many pages they lay on (`pages`, summed,
+     * and the `mostPages` of one) and how many the busiest took (`busiest`, summed); the
+     * records found waiting at the readings that found some, and the most at one.
+     */
+    const seen = { writes: 0, windows: 0, pages: 0, mostPages: 0, busiest: 0, readings: 0,
+        waiting: 0, mostWaiting: 0 };
+    /** This window's writes by page, open-addressed: a page plus one and its writes, two
+     * words each, never past half full. Made at the first write; a Map allocated a window. */
+    let tally = new Uint32Array(0);
+    let pagesNow = 0, busiestNow = 0;
+    /** @param {number} address */
+    const noteWrite = address=>{
+        if (tally.length === 0)
+        {
+            tally = new Uint32Array(4 * CODE_WRITE_SLOTS);
+        }
+        const key = Math.floor(address / 4096) + 1;
+        let slot = Math.imul(key, 0x9e3779b1) >>> 19;
+        while (tally[2 * slot] !== 0 && tally[2 * slot] !== key)
+        {
+            slot = slot + 1 & 2 * CODE_WRITE_SLOTS - 1;
+        }
+        pagesNow += tally[2 * slot] === 0 ? 1 : 0;
+        tally[2 * slot] = key;
+        busiestNow = Math.max(busiestNow, ++tally[2 * slot + 1]);
+        if (++seen.writes % CODE_WRITE_SLOTS === 0)
+        {
+            seen.windows++;
+            seen.pages += pagesNow;
+            seen.mostPages = Math.max(seen.mostPages, pagesNow);
+            seen.busiest += busiestNow;
+            pagesNow = busiestNow = 0;
+            tally.fill(0);
+        }
+    };
     /** The record read: its address, size and writer. */
     const record = { address: 0, size: 0, writer: 0 };
     /** @param {DataView} view */
@@ -118,6 +155,8 @@ export function createSharedCode(memory, at, index, identity){
     };
     return {
         index,
+        /** What the journal carried (`seen`), this window's pages so far beside it. */
+        journal: ()=>({ ...seen, records: CODE_WRITE_SLOTS, pagesNow }),
         /** This executor holds code on the page. @param {number} page */
         hold(page){
             Atomics.or(holders, page, bit);
@@ -195,6 +234,10 @@ export function createSharedCode(memory, at, index, identity){
          * @param {number} address @param {number} size
          */
         publish(address, size){
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+            {
+                noteWrite(address);
+            }
             const draft = journal.draft(16);
             draft.setUint32(0, address % 2 ** 32, true);
             draft.setUint32(4, Math.floor(address / 2 ** 32), true);
@@ -220,6 +263,13 @@ export function createSharedCode(memory, at, index, identity){
         take(apply){
             const written = journal.written();
             let read = 0;
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && next !== written)
+            {
+                const waiting = written - next >>> 0;
+                seen.readings++;
+                seen.waiting += waiting;
+                seen.mostWaiting = Math.max(seen.mostWaiting, waiting);
+            }
             while (next !== written)
             {
                 if (journal.read(next, readRecord) !== undefined)

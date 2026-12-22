@@ -6,7 +6,10 @@
 
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms, roomy } from '../../cache/testing.fixture.js';
+import { deviceRooms, roomy, testScratch } from '../../cache/testing.fixture.js';
+import { reportedBufferTotals } from '../buffer-totals.js';
+import { createBackend } from '../webgpu/backend.js';
+import { FVF } from '../webgpu/internal/vertexformat.js';
 
 /** Where a root served here holds its memory: a real cache of this thread's. */
 const roomyHold = roomy.api.space('worker-rooms').hold;
@@ -701,12 +704,25 @@ test('asked for its diagnostics, the played device answers, and the asker can wa
             {
                 out.device.BeginScene();
                 out.device.Clear(0, null, D3DCLEAR.TARGET, 0xff000000 + frame, 1, 0);
+                out.device.SetFVF(FVF.XYZRHW | FVF.DIFFUSE);
+                out.device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(3 * 20), 20);
                 out.device.EndScene();
                 await out.device.Present();
             }
             assert.equal(out.device.diagnostics(), null, 'the first ask has nothing to say yet');
             await sender.answered();
             assert.equal(out.device.diagnostics()?.frames, 2, 'once answered, the frames played');
+            // What its device's buffers uploaded, which this side's backend has none of.
+            const uploads = sender.gpuMemory()?.uploads;
+            const own = createBackend({ scratches: testScratch, device: gpu.device,
+                queue: gpu.queue, presentTo: ()=>{} });
+            const said = reportedBufferTotals(own, { gpuMemory: { uploads } });
+            assert.ok(Number(said.bufferWrites) > 0, JSON.stringify(said));
+            assert.ok(Number(said.bufferBytes) >= 60, JSON.stringify(said));
+            const silent = reportedBufferTotals(own, { gpuMemory: null });
+            assert.ok(Object.values(silent).every(one=>/^not said/.test(String(one))),
+                'before it said, not a zero');
+            assert.equal(reportedBufferTotals(own, null).bufferWrites, 0, 'none drawn there');
         }
         finally
         {

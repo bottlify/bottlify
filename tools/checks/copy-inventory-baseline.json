@@ -536,11 +536,11 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/input/dinput/devices.js": {
-   "block copied (.slice)": 3
+   "block into block (.set)": 2
   },
   "src/layers/input/dinput/seam.js": {
    "block into block (.set)": 6,
-   "host -> guest (writeMemory)": 8
+   "host -> guest (writeMemory)": 7
   },
   "src/layers/win32/user32/structs.js": {
    "host -> guest (writeMemory)": 1
@@ -664,7 +664,6 @@
    "guest -> host, string": 2
   },
   "src/layers/win32/kernel32/debug-events.js": {
-   "block into a JS array ([...])": 1,
    "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/kernel32/guest-heap.js": {
@@ -878,6 +877,17 @@
   "src/layers/win32/d3dx10/functions.js": {
    "host -> guest (writeMemory)": 2,
    "guest -> host, string": 7
+  },
+  "src/layers/win32/shlwapi/text.js": {
+   "guest -> host, string": 2
+  },
+  "src/layers/win32/steamclient/objects.js": {
+   "host -> guest (writeMemory)": 1
+  },
+  "src/layers/win32/steamclient/functions.js": {
+   "host -> guest (writeMemory)": 7,
+   "block into a JS array ([...])": 1,
+   "guest -> host, string": 4
   },
   "src/layers/win32/advpack/functions.js": {
    "guest -> host, string": 1
@@ -1113,9 +1123,6 @@
   },
   "src/layers/win32/msi/database.js": {
    "block into a JS array ([...])": 1
-  },
-  "src/layers/win32/shlwapi/text.js": {
-   "guest -> host, string": 2
   },
   "src/layers/win32/msi/registration.js": {
    "block into a JS array ([...])": 1
@@ -1617,7 +1624,7 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/kernel32/pool.js": {
-   "host -> guest (writeMemory)": 3
+   "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/kernel32/format-message.js": {
    "guest -> host, string": 1
@@ -1650,7 +1657,7 @@
    "guest -> host (readMemory)": 1
   },
   "src/layers/win32/kernel32/thread-calls.js": {
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/msvcrt/eh.js": {
    "guest -> host, string": 3
@@ -1885,14 +1892,6 @@
   },
   "src/layers/win32/steamclient/steam-start.js": {
    "block into a JS array ([...])": 1
-  },
-  "src/layers/win32/steamclient/objects.js": {
-   "host -> guest (writeMemory)": 1
-  },
-  "src/layers/win32/steamclient/functions.js": {
-   "host -> guest (writeMemory)": 7,
-   "block into a JS array ([...])": 1,
-   "guest -> host, string": 4
   },
   "src/layers/win32/wsock32/sockets.js": {
    "block copied (.slice)": 2,

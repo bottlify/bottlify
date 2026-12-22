@@ -364,7 +364,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 try
                 {
                     writeText(host, at, name, name.length + 1, unicode);
-                    answer = await call(callback >>> 0, [at, lParam], thread) >>> 0;
+                    answer = await call(callback, [at, lParam], thread) >>> 0;
                 }
                 finally
                 {
@@ -688,7 +688,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
                 return (async()=>{
                     for (const hwnd of listed)
                     {
-                        if ((await call(callback >>> 0, [hwnd, lParam], thread) | 0) === 0)
+                        if ((await call(callback, [hwnd, lParam], thread) | 0) === 0)
                         {
                             return 0;
                         }

@@ -268,6 +268,27 @@ test('waking a thread that is not blocked changes nothing', ()=>{
     assert.equal(sched.wake(a), false);
 });
 
+test('a wake is taken back from a thread that has not run since, and from no other wait', ()=>{
+    const { sched } = scheduler();
+    const a = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
+    sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'b' });
+    sched.block(a, 'a section');
+    assert.equal(sched.rewait(a, 'a section'), false, 'not woken');
+    sched.wake(a);
+    assert.equal(sched.rewait(a, 'an event'), false, 'woken from another wait');
+    assert.equal(sched.rewait(a, 'a section'), true);
+    assert.deepEqual(sched.diagnostics().waiting, ['a: a section']);
+    assert.equal(sched.runOnce().ran.name, 'b');
+    assert.equal(sched.runOnce().ran.name, 'b', 'it waits');
+
+    sched.wake(a);
+    while (sched.runOnce().ran.name !== 'a')
+    {
+        // Its turn comes.
+    }
+    assert.equal(sched.rewait(a, 'a section'), false, 'it has run');
+});
+
 test('an idle system is distinguishable from a busy one', ()=>{
     const { sched } = scheduler();
     const only = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000 });
@@ -878,7 +899,7 @@ test('a thread sent on with registers of its own gets them at the switch, once',
     const resumes = [];
     const cpu = { ...fakeCpu(),
         /** @param {any} context @param {any} where */
-        resumeContextAt: (context, where)=>resumes.push(where) };
+        resumeContextAt: (context, where)=>resumes.push({ ...where }) };
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
     const a = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
     sched.block(a, 'catching');
@@ -903,7 +924,7 @@ test('a parked thread resumes on the resting stack it was parked with', ()=>{
     const resumes = [];
     const cpu = { ...fakeCpu(),
         /** @param {any} context @param {any} where */
-        resumeContextAt: (context, where)=>resumes.push(where) };
+        resumeContextAt: (context, where)=>resumes.push({ ...where }) };
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
     const a = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
     sched.block(a, 'sleep');
@@ -912,7 +933,8 @@ test('a parked thread resumes on the resting stack it was parked with', ()=>{
     a.resumeStack = 0x2ffedc;
     a.waitResult = 0;
     sched.runOnce();
-    assert.deepEqual(resumes, [{ eip: 0x7e8166, esp: 0x2ffedc, returnValue: 0 }]);
+    assert.deepEqual(resumes, [{ eip: 0x7e8166, esp: 0x2ffedc, returnValue: 0,
+        registers: null }]);
 });
 
 test('a suspended thread keeps its state and gets no turn until resumed as often', ()=>{

@@ -34,7 +34,7 @@ if (isMain(import.meta.url))
     const read = files.map(file=>{
         const profile = JSON.parse(readFileSync(file, 'utf8'));
         const window = profile.bottlify ?? {};
-        return { name: String(window.name || file).replace(/^.*\//, ''), ...heapSites(profile),
+        return { name: String(window.name || file).replace(/^.*\//, ''), ...heapSites(profile, { interval: window.interval }),
             seconds: number(argv, '--seconds', window.seconds ?? 0),
             frames: number(argv, '--frames', window.frames ?? 0), garbage: window.garbage };
     }).sort((a, b)=>b.total - a.total);

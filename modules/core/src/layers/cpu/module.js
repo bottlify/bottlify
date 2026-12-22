@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { createCorkHost } from './internal/cork-host.js';
+import { createCorkHost, loadHostEngine } from './internal/cork-host.js';
 import { placeTsc } from './internal/tsc.js';
 import { mayWait, openAccount } from '@bottlify/cellar';
 import { codeNudgesMade, releasedCode } from './internal/gc-nudge.js';
@@ -481,6 +481,7 @@ export function createCpuModule(){
              *          faultHandler: ((fault: any) => boolean) | null,
              *          heldPageHandler: ((address: number) => boolean) | null,
              *          guestClock: (() => number) | null,
+             *          baseBlock: Uint8Array | null, baseView: DataView | null,
              *          stacks: [number, number][], backs: [boolean, number, number, string?][],
              *          lent: import('./engine.js').TranslatorPort[], remotes: any[],
              *          sinceFeed: number,
@@ -571,6 +572,9 @@ export function createCpuModule(){
                 heldPageHandler: null,
                 // The guest's clock once the kernel gives it (`useGuestClock`).
                 guestClock: null,
+                // The state block `threadBase` last read, and its view.
+                baseBlock: null,
+                baseView: null,
                 // The translator's figures at the last frame, for the frame's own columns.
                 corkFrame: { instructions: 0, retired: 0, translateMs: 0, leaves: 0 },
                 // The threads' stacks the kernel named, for a host made after it did.
@@ -740,6 +744,13 @@ export function createCpuModule(){
             };
             state.memorySize = settings.memorySize;
             state.store = settings.cork?.store ?? null;
+            /** The translator, on its way while the other layers are made; `boot` waits for it. */
+            const engineComing = !settings.engineUrl ? null
+                : import(settings.engineUrl).then(async engine=>{
+                    await loadHostEngine({ ...settings, engine });
+                    return engine;
+                });
+            engineComing?.catch(()=>{});
             /**
              * The run's memory as the process places what its threads share in it, for
              * its life: each place given back once its executors are gone (`dispose`).
@@ -1055,11 +1066,11 @@ export function createCpuModule(){
                         throw new Error('cpu: already booted');
                     }
                     state.lastFault = null;
-                    if (!settings.engineUrl)
+                    if (engineComing === null)
                     {
                         throw new Error('cpu: engine "cork" needs an engineUrl');
                     }
-                    const engineModule = await import(settings.engineUrl);
+                    const engineModule = await engineComing;
                     state.engine = engineModule;
                     const problem = engineContractProblem(engineModule, settings.engineUrl);
                     if (problem)
@@ -1536,6 +1547,7 @@ export function createCpuModule(){
                 /** @param {number} address */
                 placed: address=>started().placed?.(address) ?? address,
                 framesAt: ()=>started().framesAt?.() ?? -1,
+                frameCount: ()=>started().frameCount?.() ?? 0,
                 /** @param {number} at @param {number} length @param {unknown} [other] */
                 shareFrames: (at, length, other)=>
                     state.host?.frames?.()?.share(at, length, other) ?? null,
@@ -2011,6 +2023,15 @@ export function createCpuModule(){
                     whenMoved?.(()=>state.host?.publishGuestClock?.());
                 },
 
+                /**
+                 * On `clock: 'virtual'`, the milliseconds the program's instructions so
+                 * far are; null on the machine's clock.
+                 *
+                 * @returns {number | null}
+                 */
+                virtualNow: ()=>(settings.cork?.clock !== 'virtual' ? null
+                    : state.host?.virtualNow?.() ?? 0),
+
                 /** @returns {any} the running thread's full CPU state */
                 captureContext: captureCurrentContext,
                 prepareContext: ()=>state.contexts.prepare(started()),
@@ -2027,7 +2048,13 @@ export function createCpuModule(){
                     const host = started();
                     const block = /** @type {Uint8Array} */ (host.block());
                     const layout = host.blockLayout();
-                    const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
+                    if (block !== state.baseBlock)
+                    {
+                        state.baseBlock = block;
+                        state.baseView = new DataView(block.buffer, block.byteOffset,
+                            block.byteLength);
+                    }
+                    const view = /** @type {DataView} */ (state.baseView);
                     return layout.bits === 64 ? Number(view.getBigUint64(layout.gsBase, true))
                         : layout.fsBase >= 0 ? view.getUint32(layout.fsBase, true) >>> 0 : 0;
                 },

@@ -1460,6 +1460,14 @@ export function installArrayCalls(context, kernel){
     }
 
     /**
+     * The indices of a range. Apart from `drawArraysWith`: a callback there that reads its
+     * arguments has every draw make a scope for them, the ones that never get here too.
+     *
+     * @param {number} first @param {number} count
+     */
+    const numbersFrom = (first, count)=>Array.from({ length: count }, (_, i)=>first + i);
+
+    /**
      * A draw by a range of the arrays, as many times as there are instances.
      *
      * @param {string} name @param {number} mode @param {number} first @param {number} count
@@ -1490,8 +1498,7 @@ export function installArrayCalls(context, kernel){
         {
             return;
         }
-        drawIndexed(name, mode, Array.from({ length: count }, (unused, i)=>first + i), refusal,
-            instancing);
+        drawIndexed(name, mode, numbersFrom(first, count), refusal, instancing);
     }
 
     /**

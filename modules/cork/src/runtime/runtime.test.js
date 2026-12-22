@@ -5124,8 +5124,8 @@ for (const answers of ['later', 'now', 'linked'])
     });
 }
 
-test('a running region\'s record keeps its blocks\' spans flat and its summary as text: no'
-    + ' small array a block for as long as it runs', async()=>{
+test('a running region\'s record holds no list of its own but its entries, and its summary as'
+    + ' text: no small array a block for as long as it runs', async()=>{
     // Doom 3's second executor held 305 726 two-element arrays (17.8 MB) for 4 094
     // running regions: their spans, by the record and its summary.
     const m = machine({ leafCalls: false });
@@ -5138,13 +5138,12 @@ test('a running region\'s record keeps its blocks\' spans flat and its summary a
         await new Promise(resolve=>setTimeout(resolve, 0));
     }
     const record = /** @type {any} */ (m.runtime).recordOf(m.runtime.entryOf(CODE));
-    assert.ok(record.spans instanceof Uint32Array, 'spans flat');
-    assert.ok(record.spans.length >= 4 && record.spans.length % 2 === 0);
-    assert.equal(record.spans[0] <= CODE && CODE < record.spans[1], true);
+    assert.deepEqual(Object.keys(record).filter(name=>typeof record[name] === 'object'
+        && !['module', 'held'].includes(name)), ['slots']);
+    assert.ok(Number.isInteger(record.facts));
     assert.equal(record.summary, undefined, 'no summary of objects');
     assert.equal(typeof record.summaryText, 'string');
-    assert.deepEqual(JSON.parse(record.summaryText).plan.spans[0], [record.spans[0],
-        record.spans[1]]);
+    assert.equal(JSON.parse(record.summaryText).plan.spans[0][0], CODE);
 });
 
 test('closing a runtime gives back idle encoder storage on this thread', async()=>{
@@ -5313,6 +5312,54 @@ test('a hot window across separated frames runs up to the change of frame', asyn
     }
     assert.fail('every entry still leaves held with nothing retired');
 });
+
+for (const late of [false, true])
+{
+    test(`a runtime released ${late ? 'before its block map is read' : 'with no flush'} sends no`
+        + ' blocks after', async t=>{
+        const { memoryTranslationStore } = await import('./cache.js');
+        const settle = async()=>{
+            for (let i = 0; i < 20; i++)
+            {
+                await new Promise(resolve=>setImmediate(resolve));
+            }
+        };
+        t.mock.timers.enable({ apis: ['setInterval'] });
+        const kept = memoryTranslationStore();
+        let sent = 0;
+        /** @type {() => void} */
+        let read = ()=>{};
+        const held = late ? new Promise(resolve=>{
+            read = ()=>resolve(undefined);
+        }) : undefined;
+        const store = { ...kept, append: async()=>{
+            sent++;
+        }, get: async(/** @type {string} */ key)=>{
+            await (key.includes('blocks') ? held : undefined);
+            return kept.get(key);
+        } };
+        const m = machine({ store, bundleId: 'test' });
+        const publish = async(/** @type {number} */ at)=>{
+            m.write(at, COUNTDOWN);
+            m.runtime.noteHot(at);
+            await m.runtime.translatePending();
+            await settle();
+            assert.ok(m.runtime.entryOf(at) >= 0);
+        };
+        await publish(CODE);
+        if (!late)
+        {
+            t.mock.timers.tick(3000);
+            assert.equal(sent, 1, 'its blocks sent while it lives');
+        }
+        await publish(CODE + 0x100);
+        m.runtime.releaseModules?.();
+        read();
+        await settle();
+        t.mock.timers.tick(10_000);
+        assert.equal(sent, late ? 0 : 1);
+    });
+}
 
 test('repeated held exits allocate no list of regions', async()=>{
     const m = machine();

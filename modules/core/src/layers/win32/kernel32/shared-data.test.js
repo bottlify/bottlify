@@ -39,6 +39,24 @@ test('clock words are pinned on a backed page and survive its protection change'
     assert.equal(words[KUSER.NT_MAJOR_VERSION / 4], 6);
 });
 
+test('the page is written once a millisecond, however often it is brought up to date', ()=>{
+    const words = new Int32Array(new SharedArrayBuffer(KUSER.SIZE));
+    const memory = { Access: {}, RegionKind: {}, register(){}, writeBytes(){}, protect(){},
+        wordsOver: ()=>words };
+    const clock = createSharedUserData({ memory, version: { major: 6, minor: 1 } });
+    assert.ok(clock);
+    const low = KUSER.TICK_COUNT_LOW / 4;
+    const system = KUSER.SYSTEM_TIME / 4;
+    clock.refresh(123.2, 456.9);
+    words[low] = -1;
+    words[system] = -1;
+    clock.refresh(123.9, 456.1);
+    assert.deepEqual([words[low], words[system]], [-1, -1], 'nothing to say, nothing written');
+    clock.refresh(123.95, 457);
+    assert.equal(words[low], 123, 'either clock moved: the page is written whole');
+    assert.notEqual(words[system], -1);
+});
+
 test('a refused clock region never pins another owner’s words', ()=>{
     const memory = {
         Access: { READ_WRITE: 'rw' },

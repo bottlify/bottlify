@@ -25,7 +25,6 @@ import { blockCounts, mechanismCounts, reachRows, topBlocks, transferTargets }
     from './block-profile.js';
 import { profileForms } from './profile-forms.js';
 import { NanRecord } from '../emit/x87.js';
-import { spanCount, spanPairs } from './spans.js';
 
 /** @typedef {import('../../../core/src/layers/cpu/engine.js').Runtime} Runtime */
 /** @typedef {import('../../../core/src/layers/cpu/engine.js').ExitKind} ExitKind */
@@ -44,40 +43,40 @@ const FORCED_KEPT = 256;
  * The JS heap a runtime's state takes, by thing kept: weighed from 100 000
  * of each, collected heaps on V8 14.6 (Node without compressed pointers;
  * Chrome's are smaller), so what `stateBytesOf` answers is an estimate from
- * counts, not a measure. A region's record with its empty sets, maps and
- * arrays and its hash; an entry of a set; an element of an array of pairs, or
- * of a map to pairs; a number in an array or a map; a kept typed array
- * beside its bytes; an entry's key and its places; a queued or remembered
+ * counts, not a measure. A region's record with its list of entries and its
+ * hash; a number in an array; a kept typed array
+ * beside its bytes; an entry's function, past its row (`entries.js`); a queued or remembered
  * address; a one-byte string beside its characters (a summary's text).
  */
 const STATE_BYTES = Object.freeze({
-    record: 580, setEntry: 12, pair: 78, number: 14, bytesBeside: 260, entry: 30,
+    record: 290, number: 14, bytesBeside: 260, entry: 8,
     remembered: 40, text: 24,
 });
 
 /**
  * What a runtime's state holds of the JS heap, estimated by kind from what it
- * counts (`STATE_BYTES`): its regions' records, the code bytes some of them
- * keep (`sources`, counted whole), their summaries' text, the entries, the queue and
+ * counts (`STATE_BYTES`): its regions' records with those
+ * of their facts (`factBytes`) that lie in no page of the run's, the code bytes some of them
+ * keep (`sources`, counted whole), their summaries' text, the entries with those of their
+ * rows (`entryBytes`) that lie in no page of the run's, the queue and
  * the addresses it remembers, and the code pages it keeps copies of (counted
  * whole).
  *
- * @param {{ regions: Iterable<RegionRecord>, entries: number, remembered: number,
+ * @param {{ regions: Iterable<RegionRecord>, entries: number, entryBytes: number,
+ *     factBytes: number, remembered: number,
  *     pageBytes: Map<number, Uint8Array> }} kept
  * @returns {{ regions: number, sources: number, summaries: number, entries: number,
  *     queue: number, codePages: number, total: number }}
  */
-export function stateBytesOf({ regions, entries, remembered, pageBytes }){
+export function stateBytesOf(kept){
+    const { regions, entries, entryBytes, factBytes, remembered, pageBytes } = kept;
     const B = STATE_BYTES;
-    let records = 0;
+    let records = factBytes;
     let sources = 0;
     let summaries = 0;
     for (const record of regions)
     {
-        records += B.record + (record.pages.size + (record.reads?.size ?? 0)
-            + (record.formable?.size ?? 0)) * B.setEntry
-            + B.bytesBeside + record.spans.byteLength + record.extents.size * B.pair
-            + record.slots.length * B.number + record.labels.length;
+        records += B.record + record.slots.length * B.number;
         for (const source of record.sources ?? [])
         {
             sources += B.bytesBeside + source.bytes.length;
@@ -89,7 +88,7 @@ export function stateBytesOf({ regions, entries, remembered, pageBytes }){
     {
         codePages += B.bytesBeside + bytes.length;
     }
-    const counted = { regions: records, sources, summaries, entries: entries * B.entry,
+    const counted = { regions: records, sources, summaries, entries: entryBytes + entries * B.entry,
         queue: remembered * B.remembered, codePages };
     return { ...counted, total: Object.values(counted).reduce((sum, one)=>sum + one, 0) };
 }
@@ -243,6 +242,8 @@ export function createDiagnostics(state){
         windowsOwn: 0,
         // Stores into pages of code the runtime was told of (`storedInto`).
         codeStores: 0,
+        // The laps of the executors' journal, each checking every region against its bytes.
+        laps: { laps: 0, checked: 0, dropped: 0, ms: 0, longestMs: 0 },
         // The milliseconds of translating, by the part of a batch they are:
         // `translateMs` is their sum, so a frame's own figure and the split
         // always agree.
@@ -327,14 +328,15 @@ export function createDiagnostics(state){
     const forcedAt = new Map();
     // The counter word folded the way the layer folds it: exact as long as
     // reads come less than 2^32 instructions apart.
-    let counted = 0;
-    let lastWord = 0;
+    // In an array: a variable a closure moves is a number boxed at every slice.
+    const folded = new Float64Array(2);
+    const [COUNTED, LAST_WORD] = [0, 1];
     const fold = ()=>{
         const word = counterWord();
-        counted += (word - lastWord) >>> 0;
-        lastWord = word;
+        folded[COUNTED] += (word - folded[LAST_WORD]) >>> 0;
+        folded[LAST_WORD] = word;
     };
-    lastWord = counterWord();
+    folded[LAST_WORD] = counterWord();
 
     /**
      * Why the translator has no entry at an untranslated exit's target, the
@@ -530,7 +532,7 @@ export function createDiagnostics(state){
                         + `@${owner.entryTop}${owner.loose ? ' loose' : ''}`
                         + `${owner.wrapped ? ' wrapped' : ''}${owner.flat ? ' flat' : ''}`
                         + `${owner.checked ? ' checked' : ''}`
-                        + ` ${spanCount(owner.spans)} blocks`) };
+                        + ` ${rt.facts.blocks(owner.facts)} blocks`) };
             one.count++;
             forcedAt.set(at, one);
         }
@@ -540,43 +542,49 @@ export function createDiagnostics(state){
     // whole snapshot below sorts the exit targets and names each one's
     // reason across the candidate queue -- a third of a loading phase's
     // engine time when it was asked that often.
-    // One record, filled in place and read at once by its caller: asked at
-    // every slice and twice a turn, a record a time was garbage.
+    // One record, each figure worked out as it is read: the loop asks for the modules
+    // twice a turn, and the milliseconds and shares nobody read there were numbers boxed.
     /** @type {ReturnType<Runtime['counters']>} */
-    const sliceCounters = { regions: 0, modules: 0, invalidations: 0, translatedShare: 0,
-        retired: 0, timed: false, translateMs: 0, exits,
+    const sliceCounters = {
+        get regions(){ return rt.regions.size; },
+        get modules(){ return counts.modules; },
+        get invalidations(){ return counts.invalidations; },
+        get translatedShare(){
+            return folded[COUNTED] > 0 ? rt.corkRetired / folded[COUNTED] : 0;
+        },
+        get retired(){ return rt.corkRetired; },
+        // Whether the milliseconds below were measured (`timings`): 0 otherwise.
+        get timed(){
+            return import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true;
+        },
+        get translateMs(){
+            return counts.formingMs + counts.lookupMs + counts.emitMs + counts.encodeMs
+                + counts.storeMs + counts.instantiateMs + counts.publishMs;
+        },
+        exits,
         ...transferChecks ? { transferChecks: transferChecks.counts } : {} };
     /** @type {Runtime['counters']} */
     const counters = ()=>{
         fold();
-        sliceCounters.regions = rt.regions.size;
-        sliceCounters.modules = counts.modules;
-        sliceCounters.invalidations = counts.invalidations;
-        sliceCounters.translatedShare = counted > 0 ? rt.corkRetired / counted : 0;
-        sliceCounters.retired = rt.corkRetired;
-        // Whether the milliseconds below were measured (`timings`): 0 otherwise.
-        sliceCounters.timed = import.meta.BOTTLIFY_DIAGNOSTICS !== false
-            && settings.timings === true;
-        sliceCounters.translateMs = counts.formingMs + counts.lookupMs + counts.emitMs
-            + counts.encodeMs + counts.storeMs + counts.instantiateMs + counts.publishMs;
         return sliceCounters;
     };
     /** @param {import('@bottlify/cellar').Frames['kindOf']} [kindOf] */
     const diagnostics = kindOf=>{
         fold();
-        const blocks = import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling
-            ? blockCounts(view(), layout, rt.regions) : null;
+        // None once the runtime ended, its regions' facts gone.
+        const spanned = rt.facts.ended() ? null : [...rt.regions].map(({ entry, facts })=>
+            ({ entry, spans: rt.facts.spans(facts) }));
+        const profiled = import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling ? spanned : null;
+        const blocks = profiled && blockCounts(view(), layout, profiled);
         return {
-            ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && blocks
-                ? { blockCounts: blocks, topBlocks: topBlocks(blocks, rt.regions),
+            ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && blocks && profiled
+                ? { blockCounts: blocks, topBlocks: topBlocks(blocks, profiled),
                     // Each region's guest bytes, blocks and whether it was batched as a
                     // callee, so the counts above say how much of the translated code ran
                     // how often and why it was made (what a store keeps for what use).
-                    regionBytes: [...rt.regions.values()].map(record=>[record.entry,
-                        [...spanPairs(record.spans)].reduce((sum, [start, end])=>sum + end - start,
-                            0),
-                        [...spanPairs(record.spans)],
-                        rt.calleesBatched.has(record.entry)]),
+                    regionBytes: profiled.map(({ entry, spans })=>[entry,
+                        spans.reduce((sum, [start, end])=>sum + end - start, 0), spans,
+                        rt.calleesBatched.has(entry)]),
                     mechanisms: mechanismCounts(view(), layout), forms: hotForms(blocks),
                     transferTargets: transferTargets(view(), layout),
                     ...rt.seen === null ? {} : { formedReach: reachRows(rt.formedReach,
@@ -640,7 +648,8 @@ export function createDiagnostics(state){
             // past `heldModules` are modules something keeps after their regions went.
             moduleLives: rt.moduleLives() ?? 'not measured: no FinalizationRegistry',
             heldKinds: heldKinds(rt.heldModules.values()),
-            ...heldWeight(rt.heldModules.values()),
+            ...spanned ? heldWeight(rt.heldModules.values(),
+                record=>rt.facts.spans(record.facts)) : {},
             cacheBytes: settings.cacheBytes,
             evictions: counts.evictions,
             // Of them, those not entered for `coldMs` (0: none let go so), with their
@@ -689,7 +698,7 @@ export function createDiagnostics(state){
             moduleBytes: counts.moduleBytes,
             modules: counts.modules,
             batchModulesHeld: rt.batchInstances.live(),
-            translatedShare: counted > 0 ? rt.corkRetired / counted : 0,
+            translatedShare: folded[COUNTED] > 0 ? rt.corkRetired / folded[COUNTED] : 0,
             retired: rt.corkRetired,
             cacheHits: counts.cacheHits,
             cacheMisses: counts.cacheMisses,
@@ -780,11 +789,18 @@ export function createDiagnostics(state){
             ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.traceStore
                 ? { storeTrace } : {}),
             invalidations: counts.invalidations,
+            journalLaps: { ...counts.laps, ...rt.codeShared === null ? {}
+                : { journal: rt.codeShared.journal() } },
             dropped: counts.dropped,
             queued: rt.queue.size,
             barren: rt.barren.size,
+            // The entries' rows, in the run's spare pages and in arrays of their own.
+            entryBytes: entries.bytes(),
+            // What the regions were formed of (`region-facts.js`), the same way.
+            factBytes: rt.facts.bytes(),
             // The JS heap this state takes, estimated by kind from its counts.
             stateBytes: stateBytesOf({ regions: rt.regions, entries: entries.count(),
+                entryBytes: entries.bytes().own, factBytes: rt.facts.bytes().own,
                 remembered: rt.queue.size + rt.barren.size + rt.exitTargets.size
                     + (rt.misses?.size ?? 0) + (rt.heatOf?.size ?? 0),
                 pageBytes: rt.pageBytes }),
@@ -797,7 +813,7 @@ export function createDiagnostics(state){
             // Code new regions did not take in because it never ran (`unrunStops`).
             unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
-            overlap: overlapOf(rt.regions),
+            ...spanned ? { overlap: overlapOf(spanned) } : {},
             queueEvictions: counts.queueEvictions,
             // Times a page was left to the other executor, and the pages left now.
             volatilePages: counts.volatilePages,
@@ -937,8 +953,9 @@ export function heldKinds(held){
  * where functions differ in size; `heldUncounted` modules not counted are left out); and
  * their region functions (`heldFunctions`), of each of which the wasm engine keeps a record.
  * @param {Iterable<import('./state.js').Held>} held
+ * @param {(record: RegionRecord) => Iterable<[number, number]>} spansOf
  */
-export function heldWeight(held){
+export function heldWeight(held, spansOf){
     let heldGuestBytes = 0;
     let heldDeadBytes = 0;
     let heldUncounted = 0;
@@ -946,9 +963,9 @@ export function heldWeight(held){
     for (const { bytes, functions, records } of held)
     {
         heldFunctions += functions;
-        for (const { spans } of records)
+        for (const record of records)
         {
-            for (const [start, end] of spanPairs(spans))
+            for (const [start, end] of spansOf(record))
             {
                 heldGuestBytes += end - start;
             }
@@ -969,7 +986,7 @@ export function heldWeight(held){
  * How much of the live regions' code more than one of them holds: the regions, their
  * guest code's bytes counted once a region (`bytes`) and once in all (`distinctBytes`).
  *
- * @param {Iterable<{ spans: import('./spans.js').Spans }>} regions
+ * @param {Iterable<{ spans: [number, number][] }>} regions
  */
 export function overlapOf(regions){
     /** @type {Map<number, number>} by block start, its length */
@@ -979,7 +996,7 @@ export function overlapOf(regions){
     for (const { spans } of regions)
     {
         count++;
-        for (const [start, end] of spanPairs(spans))
+        for (const [start, end] of spans)
         {
             bytes += end - start;
             once.set(start, end - start);

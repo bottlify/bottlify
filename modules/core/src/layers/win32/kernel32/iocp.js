@@ -181,7 +181,7 @@ export function createIoCompletionPorts(host){
                 waiter.timedOut?.(thread);
             }
         }
-    });
+    }, ports);
 
     /** @param {number} code @param {number} [result] */
     const fail = (code, result = 0)=>{

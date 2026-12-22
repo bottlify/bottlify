@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { reportedBufferTotals } from './buffer-totals.js';
 import { createBackend } from './webgpu/backend.js';
 import { trackDevice } from './webgpu/ledger.js';
 import { deviceLoss } from './webgpu/loss.js';
@@ -292,26 +293,12 @@ export function uncoveredRegion(windows, owner, exclusive, screen){
  * the ramp is the display's rather than a process's: the next process on the
  * same canvas replaces it rather than stacking another on top.
  */
-/**
- * What every dynamic buffer of the backend uploaded, summed: writes to the
- * queue, bytes, and the renames a DISCARD asked for or a hazard forced.
- *
- * @param {any} backend
- */
-const bufferTotals = backend=>{
-    /** @type {any[]} */
-    const buffers = backend?.diagnostics?.().buffers ?? [];
-    const sum = (/** @type {string} */ key)=>buffers.reduce(
-        (total, one)=>total + (one[key] ?? 0), 0);
-    return {
-        bufferWrites: sum('writes'), bufferBytes: sum('written'),
-        bufferDiscards: sum('discards'), bufferHazards: sum('hazards'),
-        bufferLocks: sum('locks'), bufferWholeLocks: sum('wholeLocks'),
-        bufferLocked: sum('locked'), dynamicBuffers: buffers.length,
-    };
-};
-
 /** What a pool says when nothing here can measure it. */
+/** The API the graphics worker plays for each library a program draws through. */
+const API_OF = Object.freeze(/** @type {Record<string, string>} */ ({ 'DDRAW.dll': 'd3d7',
+    'D3D8.dll': 'd3d8', 'D3D9.dll': 'd3d9', 'D3D10.dll': 'd3d10', 'D3D10_1.dll': 'd3d10',
+    'D3D11.dll': 'd3d10', 'DXGI.dll': 'd3d10', 'OPENGL32.dll': 'opengl' }));
+
 const NOT_MEASURED = 'not measured';
 const SCRATCH = Symbol('graphics scratch');
 
@@ -511,11 +498,13 @@ export function createGraphicsModule(){
              * @type {{ backend: any, factories: any, created: string[], seam: any,
              *     presenter: any, presenterGiven: boolean, shown: any, disposed: boolean,
              *     gammaOwners: Set<any>, remote: any, blockCompression: any,
+             *     bring: (library: string) => Promise<void> | null,
              *     leaveLoss: (() => void) | null, texelOwners: { close: () => any }[],
              *     ledger: ReturnType<typeof trackDevice> | null }}
              */
             const state = {
                 remote: null,
+                bring: ()=>null,
                 blockCompression: null,
                 backend: null,
                 factories: null,
@@ -633,6 +622,7 @@ export function createGraphicsModule(){
                     // back in place, and says only where.
                     sharedMemory: ()=>memory.shared() ?? null,
                     framesAt: ()=>memory.framesAt(),
+                    frameCount: ()=>memory.frameCount(),
                     ramInRun: ()=>memory.ramInRun(),
                     run: config?.run,
                     memoryGrown: listener=>memory.onGrow(listener),
@@ -654,6 +644,26 @@ export function createGraphicsModule(){
                 })
                 : null;
             state.remote = remote;
+            const workerLink = remote ? (device?.link ?? config?.clientLink)?.link ?? null : null;
+            /** The APIs the worker has, or is loading, what plays them. @type {Set<string>} */
+            const inWorker = new Set();
+            /**
+             * Has the graphics worker load what plays a library's devices, before the
+             * program calls it: one that waits on the worker for an answer may wait for
+             * nothing else. Null where there is nothing to wait for.
+             *
+             * @param {string} library @returns {Promise<void> | null}
+             */
+            state.bring = library=>{
+                const api = API_OF[library];
+                if (!workerLink || !api || inWorker.has(api))
+                {
+                    return null;
+                }
+                return workerLink.call('graphics', 'bring', [api]).then(()=>{
+                    inWorker.add(api);
+                });
+            };
             /**
              * What a root's DXT blocks become, for a factory's own ask or the
              * configuration's. A root drawn in the graphics worker carries the ask
@@ -989,6 +999,9 @@ export function createGraphicsModule(){
                     /** @param {number} hdc */
                     describeDrawable: hdc=>clientDrawable(win32.gdi().describeDrawable(hdc),
                         win32.windows()),
+                    /** @param {number} window */
+                    windowLives: window=>win32.windows().some(
+                        (/** @type {{ hwnd: string }} */ each)=>Number(each.hwnd) === window),
                     // A context on a memory DC draws into the bitmap selected
                     // there (`wgl-bitmap.js`).
                     /** @param {number} hdc */
@@ -1832,6 +1845,8 @@ export function createGraphicsModule(){
                  * the loader; nothing here needs a special case.
                  */
                 libraries: guarded('libraries', ()=>state.seam.libraries),
+                /** @param {string} library  Has what draws for it loaded where it draws. */
+                bring: library=>(live() ? state.bring(library) : null),
 
                 /**
                  * The calls the command rings carried, kept from now on while
@@ -1940,7 +1955,7 @@ export function createGraphicsModule(){
                     backend: instance.backend ? instance.backend.diagnostics() : null,
                     // The dynamic buffers' uploads as numbers, which a report keeps
                     // where it drops the structure above.
-                    ...bufferTotals(instance.backend),
+                    ...reportedBufferTotals(instance.backend, worker),
                     // Counted separately from the backend's own: a surface shown
                     // through DirectDraw never enters a drawing pass, so nothing
                     // in those numbers says whether anything reached the screen.

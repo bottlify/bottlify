@@ -140,6 +140,8 @@ import { isDriven } from './drive.js';
  * @property {number} writer
  *     Where the memory layer charges what this call writes into the guest,
  *     resolved here once so the crossing stores a number and looks nothing up.
+ * @property {((e: unknown) => number | Promise<number>) | null} raisesLate  What raises a
+ *     guest fault met after its handler waited (`lateRaise`), once one has.
  * @property {number} sinkRevision  The journal revision `sinkOn` was asked at.
  * @property {boolean} sinkOn       Whether the sink wants this function's calls.
  * @property {number} calls        Calls made to it.
@@ -1350,6 +1352,19 @@ class Dispatcher {
     }
 
     /**
+     * What raises a guest fault met after a function's handler waited, as one met at once:
+     * made once a function, and not in `cross`, where a variable a closure holds costs a
+     * context at every call, whether the closure is made or not.
+     *
+     * @param {string} call @returns {(e: unknown) => number | Promise<number>}
+     */
+    lateRaise(call){
+        return e=>(isGuestRaise(e)
+            ? /** @type {NonNullable<Dispatcher['guestFault']>} */ (this.guestFault)(
+                Object.assign(e, { call })) : Promise.reject(e));
+    }
+
+    /**
      * Whether this call goes to the sink: asked of `wantsCall` once for each
      * function and again whenever the journal's revision has moved since.
      *
@@ -1617,13 +1632,10 @@ class Dispatcher {
             {
                 kinds[at] = WAITING;
                 late = true;
-                const raise = this.guestFault;
-                if (raise !== null && !entry.hook)
+                if (this.guestFault !== null && !entry.hook)
                 {
-                    // The same fault, met after the handler waited.
-                    result = /** @type {Promise<number>} */ (result).catch(
-                        (/** @type {unknown} */ e)=>(isGuestRaise(e)
-                            ? raise(Object.assign(e, { call: entry.name })) : Promise.reject(e)));
+                    result = /** @type {Promise<number>} */ (result)
+                        .catch(entry.raisesLate ??= this.lateRaise(entry.name));
                 }
             }
             else
@@ -1828,6 +1840,7 @@ class Dispatcher {
             cutSkip: null,
             cutSaid: false,
             writer: this.memory.writer(fn.name),
+            raisesLate: null,
             sinkRevision: -1,
             sinkOn: true,
             calls: 0,

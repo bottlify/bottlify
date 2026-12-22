@@ -474,6 +474,9 @@ for (const bits of [32, 64])
         const { first, map, agree, run, shared } = await setUp();
         const said = new Int32Array(new SharedArrayBuffer(8));
         const worker = new Worker(new URL('./image-owning.worker.fixture.js', import.meta.url));
+        // One that throws ends the waits below, which nothing else would.
+        const threw = new Promise((_, reject)=>worker.once('error', reject));
+        threw.catch(()=>{});
         await run.attach(worker, { extra: { views, frames: FRAMES, said: said.buffer,
             engineUrl: new URL('../../cork/src/index.js', import.meta.url).href,
             memory: first.wasmMemory(),
@@ -481,7 +484,8 @@ for (const bits of [32, 64])
                 slotAt: first.slotAt() } } });
         try
         {
-            await /** @type {any} */ (Atomics).waitAsync(said, 0, 0).value;
+            const up = /** @type {any} */ (Atomics).waitAsync(said, 0, 0).value;
+            await Promise.race([up, threw]);
             let least = 0;
             const until = performance.now() + 3000;
             for (let turn = 0; performance.now() < until; turn++)

@@ -116,7 +116,7 @@ export function createCorkRuntime(env){
     const { openTranslator, coveredOut, coveredIn, attachTranslator, detachTranslator,
         closeTranslators, keepHanded
     } = join(rt, createTranslators(rt));
-    const { flushStore, seenWith } = join(rt, createStore(rt));
+    const { flushStore, endStore, seenWith } = join(rt, createStore(rt));
     join(rt, createPublish(rt));
     join(rt, createRelink(rt));
     for (let n = 0; n < settings.translators; n++)
@@ -181,10 +181,8 @@ export function createCorkRuntime(env){
             return entry;
         },
         run(entry, budget){
-            const one = entries.at(entry);
-            const { fn, label } = one;
-            // The heat a relink weighs by.
-            one.heat++;
+            // Counted there: the heat a relink weighs by.
+            const { fn, label } = entries.enter(entry);
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profileResetAt !== null
                 && performance.now() >= profileResetAt)
             {
@@ -277,7 +275,7 @@ export function createCorkRuntime(env){
                     this.noteHot(record.entry, record.entryTop, 256);
                 }
             }
-            else if (!wide && kind === 'untranslated'
+            else if (kind === 'untranslated'
                 && (code >>> 8 === STACK_FRAME_MISS || code >>> 8 === FIXED_FRAME_MISS))
             {
                 const mask = code >>> 8 === STACK_FRAME_MISS ? 1 : 2;
@@ -290,7 +288,7 @@ export function createCorkRuntime(env){
             {
                 if (code >>> 8 === HELD && retired === 0)
                 {
-                    const split = heldOnEntry(entry, one);
+                    const split = heldOnEntry(entry);
                     if (split)
                     {
                         this.noteHot(split.entry, split.entryTop, 256);
@@ -502,7 +500,13 @@ export function createCorkRuntime(env){
         /** The milliseconds emitted on this thread, ever: work no worker took. */
         translatedHere: ()=>rt.emittedHereMs,
         detachTranslator,
-        releaseModules: rt.releaseModules,
+        /** The runtime's end: nothing of it runs after, and what it shared is given back. */
+        releaseModules(){
+            endStore();
+            rt.releaseModules();
+            entries.release();
+            rt.facts.release();
+        },
         /** The store's records named on disk (`flushStore`), then the workers ended. */
         async flush(){
             try
