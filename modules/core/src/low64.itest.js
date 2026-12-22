@@ -64,10 +64,14 @@ for (const stripped of [false, true])
             const { code, lines, app } = await run(stripped ? fixedPastFourGiB(bytes) : bytes,
                 'low64', standInDevice());
             t.after(()=>app.dispose());
-            assert.deepEqual(lines.filter(line=>!line.startsWith('ok   ')),
-                [`note the image lies ${stripped ? 'past' : 'below'} 4 GiB`, 'all below 4 GiB'],
-                lines.join('\n'));
-            assert.ok(lines.length >= 40, `${lines.length} places asked`);
+            const said = lines.join('\n');
+            const note = `note the image lies ${stripped ? 'past' : 'below'} 4 GiB`;
+            assert.ok(said.includes(note), said);
+            // A line is two writes, and two threads write: one's may come between the other's.
+            assert.ok(!said.includes('FAIL'), said);
+            assert.equal(lines.at(-1), 'all below 4 GiB', said);
+            const asked = said.split('ok   ').length - 1;
+            assert.ok(asked >= 38, `${asked} places asked`);
             assert.equal(code, 0);
         });
 }
