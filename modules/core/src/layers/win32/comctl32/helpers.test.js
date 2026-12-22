@@ -106,8 +106,8 @@ test('CreateToolbarEx makes the toolbar and tells it its sizes, bitmap and butto
     assert.equal(argBytesOf(m.fns.CreateToolbarEx), 52);
 });
 
-test('in a 64-bit process CreateToolbarEx hands TBADDBITMAP at the width, a module past 4 GiB '
-    + 'whole', ()=>{
+test('in a 64-bit process CreateToolbarEx hands TBADDBITMAP at the width, a module past 2 or 4 GiB '
+    + 'whole and comctl32\'s own as all ones', ()=>{
     /** @type {number[]} */
     const given = [];
     /** @type {any} */
@@ -117,13 +117,17 @@ test('in a 64-bit process CreateToolbarEx hands TBADDBITMAP at the width, a modu
         SendMessageA: ([, message, , lParam])=>{
             if (message === TB_ADDBITMAP)
             {
-                given.push(m.host.guest.ptr(lParam), m.host.guest.ptr(lParam + 8), lParam % 8);
+                given.push(m.host.guest.iptr(lParam), m.host.guest.ptr(lParam + 8), lParam % 8);
             }
             return 1;
         },
     }, undefined, 8);
-    m.fns.CreateToolbarEx.handler([0x100, 0, 7, 4, 0x1_4000_0000, 0x65, 0, 0, 0, 0, 0, 0, 20]);
-    assert.deepEqual(given, [0x1_4000_0000, 0x65, 0]);
+    for (const [instance, read] of [[0x1_4000_0000, 0x1_4000_0000], [0x9010_0000 | 0, 0x9010_0000],
+        [-1, -1]])
+    {
+        m.fns.CreateToolbarEx.handler([0x100, 0, 7, 4, instance, 0x65, 0, 0, 0, 0, 0, 0, 20]);
+        assert.deepEqual(given.splice(0), [read, 0x65, 0]);
+    }
 });
 
 test('CreateStatusWindow makes a status bar in the parent, with its text and id', ()=>{

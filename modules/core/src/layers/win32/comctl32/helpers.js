@@ -213,7 +213,11 @@ export function createHelperFunctions(host){
                         /** @param {number} message @param {number} wParam @param {number} lParam */
                         const send = (message, wParam, lParam)=>()=>api('user32', 'SendMessageA',
                             [hwnd, message, wParam, lParam]);
-                        put(block + name, bitmap, 'hInst', instance);
+                        // HINST_COMMCTRL is all ones, of 32 bits or 64; a module's address
+                        // is widened by zeros.
+                        const module = wholeAddress(instance);
+                        put(block + name, bitmap, 'hInst',
+                            module === 2 ** 32 - 1 || module >= 2 ** 63 ? -1 : module);
                         put(block + name, bitmap, 'nID', bitmapId);
                         const steps = [send(TB_BUTTONSTRUCTSIZE, structSize >>> 0, 0)];
                         // Each pair is used when neither side is zero, -1 a
