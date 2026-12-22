@@ -89,9 +89,10 @@ const PAGE_NO_EXECUTE = 16;
  * (`holdPages`): the translator has no use for the bit, past its own flags'.
  */
 const PAGE_HELD = 128;
-/** `Frames.windowStateAt`'s word: every frame of the space in its run has its page, or the
- * space's frames lie in one run no more. */
+/** `Frames.windowStateAt`'s word: every frame of the space in its run has its page, one may be
+ * away (its pages' flags say so), or the space's frames lie in one run no more. */
 const RUN_WHOLE = 0;
+const RUN_AWAY = 1;
 const RUN_LEFT = 2;
 
 /** The default x87 control word: double-extended precision, round to nearest. */
@@ -1077,8 +1078,10 @@ export function createCorkHost(config){
         pages: /** @type {NonNullable<typeof spacePages>} */ (spacePages),
         quiet: /** @type {NonNullable<typeof section>} */ (section).quiet,
         pageFile: config.pageFile ?? null, prefix: `frames/${framesAt / 65536}/`,
-        // The space in one run of the memory, where it can be had.
-        window: corkConfig?.flatSpace === true && !long && entryWords === 1 });
+        // The space in one run of the memory, where it can be had, a page of it with no
+        // memory under it told translated code by the flag a held page has.
+        window: corkConfig?.flatSpace === true && !long && entryWords === 1
+            ? { flags: { at: engine.pageFlagsAt(own), bit: PAGE_HELD } } : false });
     /** The space's one run (Cellar's `Frames.window`), null where it has none. */
     const spaceRun = frames?.window ?? null;
     /** The word saying how the run may be read (`runNow`), null where there is none. */
@@ -1116,6 +1119,9 @@ export function createCorkHost(config){
      */
     const isBacked = frame=>(Atomics.load(ramWords, entryWord(frame)) & ~FRAME_SEAM)
         !== (nullAt - frame * 0x10000 | FRAME_CHECK);
+    /** Whether the space's frame has a page outside its run. @param {number} frame */
+    const elsewhere = frame=>spaceRun !== null && !inRunNow(frame)
+        && (ramWords[entryWord(frame)] & FRAME_AWAY) === 0;
     /** Whether flat code finds the space's frame in its run now. @param {number} frame */
     const inRunNow = frame=>{
         const entry = ramWords[entryWord(frame)];
@@ -3469,6 +3475,10 @@ export function createCorkHost(config){
                 {
                     runtime.runWhole?.();
                 }
+                else if (word === RUN_AWAY)
+                {
+                    runtime.readsFaulted?.();
+                }
                 else if (word === RUN_LEFT)
                 {
                     runtime.runLeft?.();
@@ -4538,7 +4548,7 @@ export function createCorkHost(config){
                 // One flat code finds elsewhere has no flag of its own to be held by.
                 if (!isHeld(pageFlags, page) && ((pageFlags & PAGE_INACCESSIBLE) !== 0
                     || engineHolds(page * 4096) || (mapped && !isBacked(page >>> 4))
-                    || (spaceRun !== null && !inRunNow(page >>> 4))))
+                    || elsewhere(page >>> 4)))
                 {
                     return false;
                 }

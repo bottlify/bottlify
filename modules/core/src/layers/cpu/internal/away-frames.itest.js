@@ -259,6 +259,26 @@ const source = {
     wait: ()=>true,
 };
 
+/**
+ * The RAM all taken but for what a frame more needs, so the space's frames may go from then
+ * on (Cellar's `windowStateAt`): until then none of a run's does.
+ *
+ * @param {any} h @param {import('@bottlify/cellar').MemoryHandle} memory
+ */
+function runShort(h, memory){
+    /** @type {number[]} */
+    const taken = [];
+    for (let one = memory.pages.take(); one !== null; one = memory.pages.take())
+    {
+        taken.push(one.page);
+    }
+    h.back(FROM, FROM + FRAME);
+    taken.forEach(page=>memory.pages.give(page));
+    h.unback(FROM, FROM + FRAME);
+    const state = new Int32Array(memory.memory.buffer, h.frames().windowStateAt, 1);
+    assert.equal(Atomics.load(state, 0), 1, 'a frame of the run may be away');
+}
+
 /** @typedef {'in its file' | 'paged out' | 'trimmed' | null} Away  null: in memory */
 
 /**
@@ -266,14 +286,18 @@ const source = {
  * starts and the code translated before its first instruction; with null, interpreted.
  *
  * @param {32 | 64} bits @param {Case[]} cases @param {Away} away
+ * @param {boolean} [oneRun]  its memory in one run (`flatSpace`), the RAM once short, from
+ *     when a frame of it may be away
  */
-async function processOf(bits, cases, away){
+async function processOf(bits, cases, away, oneRun = false){
     const pageFile = pageFileOf();
+    const memory = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM,
+        ...oneRun ? { window: 2 ** 31 } : {} } });
     const h = createCorkHost({ memoryBudget: testAccount(), engine, pageFile, bits,
-        run: await createMemory({ memory: { hot: SPACE_RAM } }),
+        run: memory,
         memorySize: SPACE_RAM, space: bits === 64 ? 2 ** 34 : 2 ** 31, trapPort: 0x1234,
         entryVector: 0x7000, initialStack: STACK_TOP,
-        cork: { sliceMs: Infinity, hashSlots: 1 << 16, wasmInterpreter: false,
+        cork: { sliceMs: Infinity, flatSpace: oneRun, hashSlots: 1 << 16, wasmInterpreter: false,
             hotThreshold: away === null ? 1e9 : 1,
             helpersAlso: Object.entries(ROUTINES[bits]).map(([name, code])=>
                 ({ name, does: name, code, bits })) } });
@@ -281,6 +305,12 @@ async function processOf(bits, cases, away){
     // Written before any runs: a page of code written again and again is formed otherwise.
     cases.forEach(({ at, code })=>h.writePhysical(at, Uint8Array.from(code)));
     const frames = h.frames();
+    if (oneRun)
+    {
+        runShort(h, memory);
+        // What went for it, the code and the stack, back again.
+        h.readPhysical(CODE, STACK_TOP + FRAME - CODE);
+    }
     /** @param {string} name @param {number} at */
     const run = (name, at)=>{
         REGISTERS.forEach((reg, k)=>h.writeReg32(reg, reg === 'esp' ? STACK_TOP : k));
@@ -297,6 +327,18 @@ async function processOf(bits, cases, away){
         for (const [base, span] of [[FROM, 2 * SPAN], [TO, SPAN]])
         {
             h.unback(base, base + span);
+            if (oneRun)
+            {
+                // No file is mapped into a run: its bytes are written as it is loaded.
+                assert.ok(h.back(base, base + span));
+                for (let part = base; part < base + span; part += FRAME)
+                {
+                    const bytes = new Uint8Array(FRAME);
+                    source.fill(part / FRAME, bytes);
+                    h.writePhysical(part, bytes);
+                }
+                continue;
+            }
             assert.ok(h.source(base, base + span, source));
             // A byte written as it was: the frame the program's own, in memory.
             const touch = away === 'in its file' ? 0 : span;
@@ -341,27 +383,31 @@ async function processOf(bits, cases, away){
 
 for (const bits of /** @type {const} */ ([32, 64]))
 {
-    for (const away of /** @type {const} */ (['in its file', 'paged out', 'trimmed']))
+    for (const [away, oneRun] of /** @type {['in its file' | 'paged out' | 'trimmed', boolean][]} */ ([
+        ['in its file', false], ['paged out', false], ['trimmed', false],
+        // Nothing of a run is filled late, nor trimmed for being idle.
+        ...bits === 32 ? [['paged out', true]] : []]))
     {
-        test(`${bits}-bit code run on data ${away} leaves what it leaves on data in memory`,
-            async()=>{
-                const cases = casesOf(bits);
-                const inMemory = await processOf(bits, cases, null);
-                const elsewhere = await processOf(bits, cases, away);
-                /** @type {string[]} */
-                const wrong = [];
-                for (const one of cases)
+        test(`${bits}-bit code run on data ${away} leaves what it leaves on data in memory`
+            + `${oneRun ? ', in one run' : ''}`,
+        async()=>{
+            const cases = casesOf(bits);
+            const inMemory = await processOf(bits, cases, null);
+            const elsewhere = await processOf(bits, cases, away, oneRun);
+            /** @type {string[]} */
+            const wrong = [];
+            for (const one of cases)
+            {
+                const expected = await inMemory(one);
+                const found = await elsewhere(one);
+                const at = found.data.findIndex((byte, i)=>byte !== expected.data[i]);
+                if (at >= 0 || String(found.registers) !== String(expected.registers))
                 {
-                    const expected = await inMemory(one);
-                    const found = await elsewhere(one);
-                    const at = found.data.findIndex((byte, i)=>byte !== expected.data[i]);
-                    if (at >= 0 || String(found.registers) !== String(expected.registers))
-                    {
-                        wrong.push(`${one.name}: ${at < 0 ? `registers ${found.registers}, not ${
-                            expected.registers}` : `byte ${at.toString(16)}`}`);
-                    }
+                    wrong.push(`${one.name}: ${at < 0 ? `registers ${found.registers}, not ${
+                        expected.registers}` : `byte ${at.toString(16)}`}`);
                 }
-                assert.deepEqual(wrong, []);
-            });
+            }
+            assert.deepEqual(wrong, []);
+        });
     }
 }
