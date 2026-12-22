@@ -180,6 +180,9 @@ const ERROR_NOACCESS = 998;
  * @property {() => any} currentThread     The record per-thread state hangs on.
  * @property {() => number} now            Guest milliseconds since boot.
  * @property {() => number} systemTimeMs   Guest wall clock, milliseconds since 1970.
+ * @property {() => number} [timeNow]  `now` brought up to the host's clock, for a program that
+ *     asks; `now` itself is what the clock block is written from as the clock moves.
+ * @property {() => number} [wallNow]  `systemTimeMs` the same way.
  * @property {(name: string | null) => number} moduleHandle
  *           The base of a loaded module, or 0; null asks for the running image.
  * @property {(address: number) => number} [moduleContaining]
@@ -844,6 +847,8 @@ export function tickCountCode(block){
 export function createProcessFunctions(host){
     const { guest } = host;
     const width = pointerWidth(host.pointerSize);
+    const timeNow = host.timeNow ?? host.now;
+    const wallNow = host.wallNow ?? host.systemTimeMs;
     const performanceFrequency = host.performanceFrequency ?? Number(PERFORMANCE_FREQUENCY);
     if (!Number.isInteger(performanceFrequency) || performanceFrequency < 1
         || performanceFrequency > 0xffffffff)
@@ -1022,7 +1027,7 @@ export function createProcessFunctions(host){
      * where the routine keeps it too.
      */
     const nextCount = ()=>{
-        const clock = ticksOf(host.now());
+        const clock = ticksOf(timeNow());
         if (clockAt === 0)
         {
             lastCount = clock > lastCount ? clock : lastCount + 1n;
@@ -1564,7 +1569,7 @@ export function createProcessFunctions(host){
             // two readings gets the right answer across the wrap, code that
             // compares them does not, and that is the behaviour it was written
             // against.
-            handler: ()=>Math.floor(host.now()) >>> 0,
+            handler: ()=>Math.floor(timeNow()) >>> 0,
             ...clockGuest('ticks'),
         },
 
@@ -1576,7 +1581,7 @@ export function createProcessFunctions(host){
             GetTickCount64: {
                 sig: 'ULONGLONG GetTickCount64(VOID)',
                 handler: ()=>{
-                    const ticks = BigInt(Math.floor(host.now()));
+                    const ticks = BigInt(Math.floor(timeNow()));
                     setRegisters({ edx: Number(ticks >> 32n & 0xffffffffn) });
                     return Number(ticks & 0xffffffffn);
                 },
@@ -1587,7 +1592,7 @@ export function createProcessFunctions(host){
             sig: 'VOID GetSystemTimeAsFileTime(LPFILETIME lpSystemTimeAsFileTime)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                const units = (BigInt(Math.floor(host.systemTimeMs())) + FILETIME_EPOCH_MS)
+                const units = (BigInt(Math.floor(wallNow())) + FILETIME_EPOCH_MS)
                     * 10_000n;
                 guest.set64(wholeAddress(pointer), units);
                 return 0;
@@ -1605,7 +1610,7 @@ export function createProcessFunctions(host){
             sig: 'VOID GetSystemTimePreciseAsFileTime(LPFILETIME lpSystemTimeAsFileTime)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                guest.set64(wholeAddress(pointer), BigInt(Math.floor(host.systemTimeMs() * 10_000))
+                guest.set64(wholeAddress(pointer), BigInt(Math.floor(wallNow() * 10_000))
                     + FILETIME_EPOCH_MS * 10_000n);
                 return 0;
             },
@@ -1659,7 +1664,7 @@ export function createProcessFunctions(host){
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.set64(wholeAddress(pointer), BigInt(Math.floor(host.now() * 10_000)));
+                guest.set64(wholeAddress(pointer), BigInt(Math.floor(timeNow() * 10_000)));
                 return 1;
             },
         },
@@ -1669,7 +1674,7 @@ export function createProcessFunctions(host){
             handler: ([pointer])=>{
                 if ((pointer >>> 0) !== 0)
                 {
-                    guest.set64(wholeAddress(pointer), BigInt(Math.floor(host.now() * 10_000)));
+                    guest.set64(wholeAddress(pointer), BigInt(Math.floor(timeNow() * 10_000)));
                 }
                 return 0;
             },

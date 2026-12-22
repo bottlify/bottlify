@@ -673,6 +673,24 @@ test('a 64-bit thread\'s slots are quadwords, at 0x1480 in its block, its last e
     assert.equal(host.view.getBigUint64(blocks.first + slot * 8, true), 0n);
 });
 
+test('each clock a program asks by a call answers the time now, not as last credited', ()=>{
+    const { host, u64 } = setup();
+    const fns = createProcessFunctions({ ...host, now: ()=>1000, systemTimeMs: ()=>0,
+        timeNow: ()=>1012, wallNow: ()=>12 });
+    /** @param {string} name */
+    const written = name=>{
+        fns[name].handler([0x500]);
+        return u64(0x500);
+    };
+    assert.equal(fns.GetTickCount.handler([]), 1012);
+    assert.equal(fns.GetTickCount64.handler([]), 1012);
+    assert.equal(written('GetSystemTimeAsFileTime'), FILETIME_AT_UNIX_EPOCH + 120_000n);
+    assert.equal(written('GetSystemTimePreciseAsFileTime'), FILETIME_AT_UNIX_EPOCH + 120_000n);
+    assert.equal(written('QueryUnbiasedInterruptTime'), 10_120_000n);
+    assert.equal(written('QueryUnbiasedInterruptTimePrecise'), 10_120_000n);
+    assert.equal(written('QueryPerformanceCounter'), 1_012_000_000n);
+});
+
 test('GetTickCount64 answers the milliseconds whole, past the dword GetTickCount wraps at', ()=>{
     const { host, fns, registers } = setup();
     host.clock.uptimeMs = 0x1_2345_6789 + 0.5;
