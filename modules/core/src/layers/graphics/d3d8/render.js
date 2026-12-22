@@ -38,6 +38,8 @@
 import { GuestSpan, putBytes, sourceFields } from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { writeRange } from '../../../system/port.js';
+import { IDENTITY, multiplyMatrices } from './matrix.js';
+import { vertexCountOf } from './primitives.js';
 import { HashedStates } from './statehash.js';
 import { createDynamicVerify } from './verify-dynamic.js';
 import {
@@ -234,45 +236,6 @@ const TRUNCATION_SAMPLES = 8;
 export const STAGE_COUNT = 8;
 
 // --- pure arithmetic, exported so the byte-exact tests can hold it to account ---
-
-/** @type {readonly number[]} */
-export const IDENTITY = Object.freeze([
-    1, 0, 0, 0,
-    0, 1, 0, 0,
-    0, 0, 1, 0,
-    0, 0, 0, 1,
-]);
-
-/**
- * `a * b` for two row-major matrices, in the row-vector convention Direct3D
- * uses: a point goes through `a` first and then `b`, and the world, view and
- * projection matrices combine in that order.
- *
- * The product is uploaded in memory order and read by WGSL as column-major,
- * which hands the shader the transpose -- and a column-vector multiply by the
- * transpose is exactly a row-vector multiply by the original. No transpose is
- * ever done explicitly, and doing one would be the error.
- *
- * @param {ArrayLike<number>} a
- * @param {ArrayLike<number>} b
- * @param {Float32Array} [out]  Where the product goes; fresh when not given.
- * @returns {Float32Array}
- */
-export function multiplyMatrices(a, b, out = new Float32Array(16)){
-    for (let row = 0; row < 4; row++)
-    {
-        for (let column = 0; column < 4; column++)
-        {
-            let sum = 0;
-            for (let k = 0; k < 4; k++)
-            {
-                sum += a[row * 4 + k] * b[k * 4 + column];
-            }
-            out[row * 4 + column] = sum;
-        }
-    }
-    return out;
-}
 
 /**
  * A point as a row vector through a matrix, homogeneous coordinate included.
@@ -511,37 +474,6 @@ export function colorToFloats(dword){
         b: (dword & 0xff) / 255,
         a: (dword >>> 24) / 255,
     };
-}
-
-/**
- * How many vertices a primitive count spans, or zero for a type that is not
- * one -- which is what makes a zero count and an unknown type the same refusal.
- *
- * @param {number} type       D3DPRIMITIVETYPE
- * @param {number} primitiveCount
- * @returns {number}
- */
-export function vertexCountOf(type, primitiveCount){
-    if (!(primitiveCount > 0))
-    {
-        return 0;
-    }
-    switch (type)
-    {
-        case D3DPT.POINTLIST:
-            return primitiveCount;
-        case D3DPT.LINELIST:
-            return primitiveCount * 2;
-        case D3DPT.LINESTRIP:
-            return primitiveCount + 1;
-        case D3DPT.TRIANGLELIST:
-            return primitiveCount * 3;
-        case D3DPT.TRIANGLESTRIP:
-        case D3DPT.TRIANGLEFAN:
-            return primitiveCount + 2;
-        default:
-            return 0;
-    }
 }
 
 /**
@@ -6763,6 +6695,23 @@ export function createRenderer(options){
 
     // --- recording ---
 
+    /** When the frame whose end on the GPU is waited for was handed over, or -1 (`askBehind`). */
+    let behindSince = -1;
+    const toldBehind = ()=>{
+        const behind = clock() - behindSince;
+        behindSince = -1;
+        timing.gpuFrames++;
+        timing.gpuMs += behind;
+        timing.worstGpuMs = Math.max(timing.worstGpuMs, behind);
+    };
+    const notTold = ()=>{
+        behindSince = -1;
+    };
+    /** What each pipeline came to, by its promise. @type {WeakMap<any, PromiseSettledResult<any>>} */
+    const settledPipelines = new WeakMap();
+    /** `outcomesOf`'s answer. @type {any[]} */
+    const outcomes = [];
+
     /** Arenas of frames already replayed, for the next recording to take. @type {any[]} */
     const arenas = [];
     /** Every arena made, for their memory to go with the device. @type {any[]} */
@@ -11156,9 +11105,6 @@ export function createRenderer(options){
                 // The frame whose draws counted it (`frameStats.textures`).
                 countedIn: -1,
                 ones: sampledOnes(desc.format),
-                // A per-texture generation of its contents, so a preparation
-                // key can say which bytes it was built against without a
-                // global counter that would invalidate every other texture's.
                 ...desc,
             };
             textures.set(texture, entry);
@@ -12692,6 +12638,85 @@ export function createRenderer(options){
     }
 
     /**
+     * Settles once each of `pipelines` has, or null where all have: a frame's were built
+     * frames before, and `Promise.allSettled` made several objects of each every time.
+     *
+     * @param {any[]} pipelines  promises of them
+     * @returns {Promise<any> | null}
+     */
+    function unsettled(pipelines){
+        /** @type {Set<any> | null} */
+        let owed = null;
+        for (let index = 0; index < pipelines.length; index++)
+        {
+            if (!settledPipelines.has(pipelines[index]))
+            {
+                (owed ??= new Set()).add(pipelines[index]);
+            }
+        }
+        return owed && Promise.all([...owed].map(async pipeline=>{
+            const [outcome] = await Promise.allSettled([pipeline]);
+            settledPipelines.set(pipeline, outcome);
+        }));
+    }
+
+    /**
+     * What each of a frame's pipelines came to, in a list filled again for the next frame.
+     *
+     * @param {any[]} pipelines
+     */
+    function outcomesOf(pipelines){
+        while (outcomes.length > pipelines.length)
+        {
+            outcomes.pop();
+        }
+        for (let index = 0; index < pipelines.length; index++)
+        {
+            outcomes[index] = settledPipelines.get(pipelines[index]);
+        }
+        return outcomes;
+    }
+
+    /**
+     * Adds what a frame's occlusion passes counted once it comes back. Not waited for: the
+     * next frame replays meanwhile, and a count is settled once every frame it counted in has.
+     *
+     * @param {() => Promise<number[]>} counted
+     * @param {{ slots: any[], areas: number[], touched: Set<any> }} occlusion
+     */
+    function countLater(counted, { slots, areas, touched }){
+        counted().then(samples=>{
+            samples.forEach((value, slot)=>{
+                if (slots[slot])
+                {
+                    slots[slot].total += countedSamples(value, areas[slot] ?? 0);
+                }
+            });
+            for (const count of touched)
+            {
+                count.outstanding--;
+                if (count.ended && count.outstanding === 0)
+                {
+                    settleOcclusion(count);
+                }
+            }
+        }).catch(failure);
+    }
+
+    /**
+     * Times how far the GPU runs behind what was handed to it: an answer that needs the GPU -
+     * a count, a read back - waits that long. One frame at a time, the next once it is told.
+     */
+    function askBehind(){
+        const done = behindSince < 0 ? backend.workDone?.() : null;
+        if (done)
+        {
+            behindSince = clock();
+            done.then(toldBehind, notTold);
+        }
+    }
+
+    /**
      * @param {any} recorded
      * @param {any} surface what to present, or null for a flush
      * @param {any} [snapshot] a backend surface to read back after the replay
@@ -12703,7 +12728,7 @@ export function createRenderer(options){
      */
     async function replay(recorded, surface, snapshot = null, again = null){
         const waitFrom = clock();
-        const pipelines = await Promise.allSettled(recorded.pipelines);
+        await unsettled(recorded.pipelines);
         // A read of depths (`readDepth`) through the pipelines of its format.
         const depthRead = snapshot?.depthOf
             ? await Promise.allSettled([snapshot.built]).then(([made])=>made)
@@ -12738,7 +12763,8 @@ export function createRenderer(options){
         let shot = null;
         try
         {
-            replayInto(frame, pipelines, recorded, surface, again?.cut ?? -1);
+            replayInto(frame, outcomesOf(recorded.pipelines), recorded, surface,
+                again?.cut ?? -1);
             if (occlusion && occlusion.touched.size > 0)
             {
                 counted = frame.occlusionResults();
@@ -12836,38 +12862,12 @@ export function createRenderer(options){
             {
                 recorded.told.replayMs = Math.round(took * 100) / 100;
             }
-            // How far the GPU runs behind what was handed to it: an answer
-            // that needs the GPU -- a count, a read back -- waits that long.
-            const submitted = clock();
-            backend.workDone?.()?.then(()=>{
-                const behind = clock() - submitted;
-                timing.gpuFrames++;
-                timing.gpuMs += behind;
-                timing.worstGpuMs = Math.max(timing.worstGpuMs, behind);
-            }, ()=>{});
+            askBehind();
         }
         lastFrame = recorded.commands;
         if (counted && occlusion)
         {
-            // Not waited for: the next frame replays while these come back,
-            // and a count is settled once every frame it counted in has.
-            const { slots, areas, touched } = occlusion;
-            counted().then(samples=>{
-                samples.forEach((value, slot)=>{
-                    if (slots[slot])
-                    {
-                        slots[slot].total += countedSamples(value, areas[slot] ?? 0);
-                    }
-                });
-                for (const count of touched)
-                {
-                    count.outstanding--;
-                    if (count.ended && count.outstanding === 0)
-                    {
-                        settleOcclusion(count);
-                    }
-                }
-            }).catch(failure);
+            countLater(counted, occlusion);
         }
         const pixels = shot ? await shot() : undefined;
         if (read)

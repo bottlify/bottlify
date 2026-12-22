@@ -50,9 +50,9 @@ import { DRAW } from '../seam/block.js';
 import { D3DCLEAR, D3DLOCK, D3DFMT_INDEX, D3DTSS } from '../d3d8/constants.js';
 import { createDefaultRenderStates } from '../d3d8/renderstates.js';
 import { createDefaultStageStates } from '../d3d8/stagestates.js';
-import {
-    IDENTITY, STAGE_COUNT, createRenderer, multiplyMatrices, vertexCountOf,
-} from '../d3d8/render.js';
+import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
+import { vertexCountOf } from '../d3d8/primitives.js';
+import { STAGE_COUNT, createRenderer } from '../d3d8/render.js';
 import { fullTarget } from '../webgpu/internal/viewport.js';
 import { copyLight, copyMaterial, createViewports, writeLight, writeMaterial }
     from '../d3d8/state-values.js';
