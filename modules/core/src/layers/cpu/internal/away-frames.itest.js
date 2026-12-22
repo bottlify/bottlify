@@ -29,8 +29,8 @@ const ROUTINE_AT = 0x80;
 const STACK_TOP = CODE + 16 * FRAME + 0x8000;
 const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
 /** The data's frames: the source's and the destination's, three each. */
-const FROM = 0x40000000;
-const TO = 0x50000000;
+const FROM = 0x1000000;
+const TO = 0x2000000;
 const SPAN = 3 * FRAME;
 /** What `STOSD` writes: no byte repeated, and one repeated. */
 const MIXED = 0x12345678;

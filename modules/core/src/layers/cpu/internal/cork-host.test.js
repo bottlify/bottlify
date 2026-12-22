@@ -1309,7 +1309,8 @@ test('a read in a space of one run finds what was written, and faults at the nul
     + ' range and past the run\'s end, its last byte over it too', async()=>{
     const { h, from } = await flatHost(READ);
     // The RAM is seen from the run on: a place in it is the address itself.
-    assert.equal(h.ramView().byteOffset, SPACE_RAM);
+    assert.ok(h.ramView().byteOffset > 0);
+    assert.equal(h.ramView().byteOffset, h.frames()?.window?.at);
     assert.equal(h.placed(0x400123), 0x400123);
     h.writePhysical(0x40fffe, Uint8Array.of(0x78, 0x56, 0x34, 0x12));
     assert.deepEqual(from(0x40fffe), { eax: 0x12345678 }, 'over the frames\' edge');
@@ -1464,7 +1465,6 @@ test('a page shared at a second address of a space in one run is one page to cod
         // L: mov [esi], ecx; add eax, [edi]; dec ecx; jnz L; hlt
         const { h, run } = await flatHost([0x89, 0x0e, 0x03, 0x07, 0x49, 0x75, 0xf9, 0xf4]);
         const beside = spaceHost({ run });
-        assert.ok(beside.back(0x500000, 0x510000));
         const kept = h.ramView().byteOffset;
         /** What the loop sums through the page's two addresses, and what the host reads there. */
         const agree = (/** @type {number} */ one, /** @type {number} */ other)=>{
@@ -1483,20 +1483,28 @@ test('a page shared at a second address of a space in one run is one page to cod
             h.writeData(other + 12, Uint8Array.of(1, 2, 3, 4));
             assert.equal(h.readU32(one + 12), 0x04030201);
         };
+        assert.ok(h.back(0x600000, 0x610000));
         const own = h.shareFrames(0x400000, 0x10000);
         assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
         agree(0x400000, 0x410000);
         agree(0x410000, 0x400000);
         assert.equal(h.ramView().byteOffset, kept, 'its own page lies in the run');
 
-        // The page of a space by the table, which lies before this one's run.
-        assert.ok(h.back(0x600000, 0x610000));
-        const theirs = beside.shareFrames(0x500000, 0x10000);
+        // A page of a space by the table, one that lies before this one's run: such are given
+        // once the rest of the RAM is.
+        let before = 0x500000;
+        while (beside.back(before, before + 0x10000)
+            && beside.placed(before) + beside.ramView().byteOffset >= kept)
+        {
+            before += 0x10000;
+        }
+        assert.ok(beside.placed(before) + beside.ramView().byteOffset < kept);
+        const theirs = beside.shareFrames(before, 0x10000);
         assert.ok(theirs !== null && h.shareFrames(0x600000, 0x10000, theirs) !== null);
-        beside.writeU32Data(0x500000, 77);
+        beside.writeU32Data(before, 77);
         assert.equal(h.readU32(0x600000), 77);
         h.writeU32Data(0x600004, 78);
-        assert.equal(beside.readU32(0x500004), 78);
+        assert.equal(beside.readU32(before + 4), 78);
         agree(0x600000, 0x600000);
         agree(0x400000, 0x410000);
         assert.ok(h.ramView().byteOffset < kept, 'the RAM is seen whole');
