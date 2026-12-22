@@ -185,7 +185,7 @@ export function createStore(state){
      *     targets?: [number, number[]][],
      *     wide?: boolean, narrow?: boolean, floats?: boolean, checked?: boolean,
      *     frameFallback?: number, ownWindows?: boolean,
-     *     copies?: boolean, summaryText?: string }} one
+     *     copies?: boolean, summaryText?: string | null }} one
      * @returns {import('./cache.js').RegionShape}
      */
     const shapeOf = one=>({ hash: one.region.hash,
@@ -219,6 +219,21 @@ export function createStore(state){
         frameFallback: record.frameFallback, ownWindows: record.ownWindows,
         loose: record.loose, wrapped: record.wrapped, flat: record.flat,
         targets: record.targets, anyTop: record.anyTop, byHash: record.byHash });
+    /** Whether a running region's summary is read from its record in the store, which every
+     * executor reads in place, rather than kept beside it on the heap. */
+    const summaryStored = ()=>typeof storeHere()?.readCurrent === 'function';
+    /**
+     * A running region's summary: its own, else its record's. Null where the store has no
+     * record of the region now, or one of other bytes; a promise where it is fetched.
+     *
+     * @param {ReturnType<typeof storedOf>} one
+     * @returns {string | null | Promise<string | null>}
+     */
+    const summaryKept = one=>one.summaryText ?? storeHere()?.readCurrent?.(storeKey(one),
+        (/** @type {Uint8Array} */ bytes)=>{
+            const shape = unpackRegion(bytes, cacheVersion)?.shape;
+            return shape?.hash === one.region.hash ? shape.summaryText ?? null : null;
+        }) ?? null;
     /** @param {unknown} a @param {unknown} b @returns {boolean} */
     const same = (a, b)=>a === b || Array.isArray(a) && Array.isArray(b)
         && a.length === b.length && a.every((value, i)=>same(value, b[i]));
@@ -294,9 +309,9 @@ export function createStore(state){
     /** A region's summary as its record's shape holds it: the formed region's, or
      * the one a running region's record kept (`RegionRecord.summaryText`).
      * @param {{ region: any, entryTop: number,
-     *     summaryText?: string }} one */
+     *     summaryText?: string | null }} one  null: none to be had */
     const summed = one=>{
-        if (settings.summaries === false)
+        if (settings.summaries === false || one.summaryText === null)
         {
             return {};
         }
@@ -1438,6 +1453,8 @@ export function createStore(state){
         besideKey,
         shapeOf,
         storedOf,
+        summaryKept,
+        summaryStored,
         relinkedElsewhere,
         formAt,
         formNew,

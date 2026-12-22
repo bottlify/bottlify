@@ -276,9 +276,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {number[]} slots   entry indices
  * @property {number} table     the function's index in the table, or -1
  * @property {import('./spans.js').Spans} spans   the blocks' [start, end), flat
- * @property {string} [summaryText]  what its record in the store says of the formed region
- *     (`RegionSummary`), for the record a relink stores it under again: as text, which a
- *     running region keeps no object of
+ * @property {string} [summaryText]  what forming found (`RegionSummary`), as text, where no
+ *     store keeps it: else it is read from the region's record there (`summaryKept`)
  * @property {{ start: number, bytes: Uint8Array }[]} [sources]  every byte forming read,
  *     as it read them, kept where a store into code reached one of its pages before: a
  *     later store there drops it only when it changes one of them (`storedInto`)
