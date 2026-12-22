@@ -659,7 +659,8 @@ function runInBrowser(bundle, module, test, settings){
             fileURLToPath(new URL('tools/run/game.mjs', ROOT)), bundle,
             '--entry', `${module}_test.exe`,
             '--command-line', `"C:\\App\\${module}_test.exe" ${test}`.trimEnd(),
-            '--wait', String(settings.timeout), '--output', output,
+            // The engine starts on shared memory alone, which an isolated page has.
+            '--coi', '--wait', String(settings.timeout), '--output', output,
             ...settings.adapter === 'hardware' ? []
                 : ['--chrome-flag', '--use-webgpu-adapter=swiftshader'],
             ...settings.graphicsConfig
