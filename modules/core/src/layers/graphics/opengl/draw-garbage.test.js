@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Session } from 'node:inspector/promises';
+import { setFlagsFromString } from 'node:v8';
 import { GL } from './constants.js';
 import { TEX } from './formats.js';
 import { createGlContext } from './context.js';
@@ -17,6 +18,10 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
+
+// V8 books what an inlined function makes on its caller, where a bind's would go unseen.
+setFlagsFromString('--no-turbo-inlining');
+setFlagsFromString('--no-maglev-inlining');
 
 /**
  * A fixed-function frame as an old title draws it - a mipmapped texture on a
@@ -151,12 +156,21 @@ test('a fixed-function draw of a textured, lit, fogged triangle list leaves at m
     assert.ok(perDraw <= 11000, `${perDraw.toFixed(0)} bytes a draw:\n${top.join('\n')}`);
 });
 
+const WINDOWS = 5;
+/** A few samples; an empty object a bind reads as 35. A boxed number does not show here. */
+const MOST_A_BIND = 8;
+
 /** @param {ReturnType<typeof scene>} run @param {import('node:test').TestContext} t */
 async function checkBinds(run, t){
-    const { perBind } = await garbagePerDraw(20, 100, run);
+    // The least of a few windows: V8's own tables for code it compiles, objects of up to 40 KB,
+    // are charged to whatever ran then, in one window; what a bind makes is in every one.
+    let perBind = Infinity;
+    for (let window = 0; window < WINDOWS && perBind >= MOST_A_BIND; window++)
+    {
+        perBind = Math.min(perBind, (await garbagePerDraw(20, 100, run)).perBind);
+    }
     t.diagnostic(`${perBind.toFixed(1)} bytes per bind`);
-    // Allow a few samples, less than a context or an iterator at each draw.
-    assert.ok(perBind < 16, `${perBind.toFixed(1)} bytes per bind`);
+    assert.ok(perBind < MOST_A_BIND, `${perBind.toFixed(1)} bytes per bind`);
 }
 
 for (const sized of [false, true])
