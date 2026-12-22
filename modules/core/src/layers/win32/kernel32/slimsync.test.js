@@ -38,6 +38,11 @@ function setup(race = {}){
     const blocked = [];
     /** @type {{ thread: any, result: number | undefined }[]} */
     const woken = [];
+    /** The threads waiting now, and those woken that have run since. @type {Set<any>} */
+    const waiting = new Set();
+    /** @type {Set<any>} */
+    const ran = new Set();
+    const clock = { now: 1000 };
     /** @type {((thread: any) => void)[]} */
     const timeouts = [];
     /** @type {number[]} */
@@ -49,14 +54,31 @@ function setup(race = {}){
     let current = threads.a;
     const kernel = {
         /** @param {any} thread @param {string} reason @param {any} [timed] */
-        block: (thread, reason, timed)=>blocked.push({ thread, reason, timed }),
+        block: (thread, reason, timed)=>{
+            blocked.push({ thread, reason, timed });
+            waiting.add(thread);
+        },
         /** @param {any} thread @param {number} [result] */
-        wake: (thread, result)=>woken.push({ thread, result }),
+        wake: (thread, result)=>{
+            woken.push({ thread, result });
+            waiting.delete(thread);
+            ran.delete(thread);
+        },
+        /** @param {any} thread @param {string} reason */
+        rewait: (thread, reason)=>{
+            const back = !ran.has(thread) && !waiting.has(thread)
+                && blocked.filter(one=>one.thread === thread).at(-1)?.reason === reason;
+            if (back)
+            {
+                waiting.add(thread);
+            }
+            return back;
+        },
         /** @param {(thread: any) => void} handler */
         onTimeout: handler=>timeouts.push(handler),
-        timeNow: ()=>1000,
+        timeNow: ()=>clock.now,
         // As last credited: behind, and no deadline is counted from it.
-        clock: { virtualTime: ()=>1000 - 3 },
+        clock: { virtualTime: ()=>clock.now - 3 },
     };
     let free = 0x800;
     /** @type {{ label: string, trap: any }[]} */
@@ -100,7 +122,9 @@ function setup(race = {}){
         /** @param {any} thread */
         run: thread=>{
             current = thread;
+            ran.add(thread);
         },
+        waiting, clock,
         /** @param {number} address */
         word: address=>new DataView(bytes.buffer).getUint32(address, true),
         /** @param {string} label */
@@ -137,6 +161,63 @@ test('an SRW lock is taken, shared, and handed on to its waiters in arrival orde
     fns.ReleaseSRWLockShared.handler([LOCK]);
     assert.equal(word(LOCK), 0, 'free again');
     assert.equal(fns.TryAcquireSRWLockExclusive.handler([LOCK]), 1);
+});
+
+test('a lock handed to a writer that has not run is taken by a thread that asks for it', ()=>{
+    for (const [ask, letGo, held] of /** @type {const} */ ([
+        ['AcquireSRWLockExclusive', 'ReleaseSRWLockExclusive', 0x3],
+        ['AcquireSRWLockShared', 'ReleaseSRWLockShared', 0x13]]))
+    {
+        const { fns, threads, woken, waiting, clock, run, word } = setup();
+        fns.AcquireSRWLockExclusive.handler([LOCK]);
+        run(threads.b);
+        fns.AcquireSRWLockExclusive.handler([LOCK]);
+        run(threads.a);
+        fns.ReleaseSRWLockExclusive.handler([LOCK]);
+        assert.equal(word(LOCK), 0x1, 'handed to b');
+
+        assert.equal(fns[ask].handler([LOCK]), 0, 'no turn given away');
+        assert.equal(word(LOCK), held, 'the running thread\'s, one waiting');
+        assert.ok(waiting.has(threads.b));
+        fns[letGo].handler([LOCK]);
+        assert.deepEqual(woken.map(({ thread })=>thread), [threads.b, threads.b]);
+        assert.equal(word(LOCK), 0x1);
+
+        clock.now += 100;
+        assert.equal(fns[ask].handler([LOCK]), PARKED, 'passed over for long enough');
+        run(threads.b);
+        fns.ReleaseSRWLockExclusive.handler([LOCK]);
+        assert.deepEqual(woken.at(-1)?.thread, threads.a);
+    }
+});
+
+test('a lock handed to readers is taken back from all of them or from none', ()=>{
+    for (const one of [false, true])
+    {
+        const { fns, threads, waiting, run, word } = setup();
+        fns.AcquireSRWLockExclusive.handler([LOCK]);
+        for (const reader of [threads.b, threads.c])
+        {
+            run(reader);
+            fns.AcquireSRWLockShared.handler([LOCK]);
+        }
+        run(threads.a);
+        fns.ReleaseSRWLockExclusive.handler([LOCK]);
+        assert.equal(word(LOCK), 0x21);
+        if (one)
+        {
+            run(threads.c);
+            run(threads.a);
+        }
+        assert.equal(fns.AcquireSRWLockExclusive.handler([LOCK]), one ? PARKED : 0);
+        assert.equal(word(LOCK), one ? 0x23 : 0x3);
+        assert.deepEqual([waiting.has(threads.b), waiting.has(threads.c)], [!one, !one]);
+        if (!one)
+        {
+            fns.ReleaseSRWLockExclusive.handler([LOCK]);
+            assert.equal(word(LOCK), 0x21, 'both inside again');
+        }
+    }
 });
 
 test('releasing a lock the program set by hand clears the word', ()=>{

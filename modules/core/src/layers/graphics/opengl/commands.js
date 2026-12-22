@@ -21,7 +21,9 @@
  *
  * A record's arguments are the program's own dwords, decoded here as the
  * entry point's handler decodes them: an unsigned or signed integer, a
- * float's bits, a GLboolean's low byte, a double's two words.
+ * float's bits, a GLboolean's low byte, a double's two words. A pointer is one of
+ * them: only a 32-bit program has these routines (`commandCode`), and a 64-bit one's
+ * calls are the host's, its pointers whole.
  *
  * OpenGL 2.0's calls a frame makes most -- the program in use and its
  * uniforms, the attribute arrays, the buffer and framebuffer bindings,
@@ -47,85 +49,33 @@ import { GL } from './constants.js';
 import { indicesAsTheyLie } from './gpu-layout.js';
 import { indexKind } from './kept-ranges.js';
 
-const bits = new DataView(new ArrayBuffer(8));
-
-/** @param {number} word */
-const asFloat = word=>{
-    bits.setUint32(0, word >>> 0, true);
-    return bits.getFloat32(0, true);
-};
-/** @param {number} low @param {number} high */
-const asDouble = (low, high)=>{
-    bits.setUint32(0, low >>> 0, true);
-    bits.setUint32(4, high >>> 0, true);
-    return bits.getFloat64(0, true);
-};
 /** @param {number} word */
 const asBoolean = word=>((word & 0xff) !== 0 ? 1 : 0);
 /** A signed integer a colour parameter is given as, onto 0..1. @param {number} word */
 const normaliseInt = word=>(2 * (word | 0) + 1) / 4294967295;
 
 /**
- * How one argument is decoded: `u` an unsigned integer, `i` a signed one,
- * `f` a float, `b` a GLboolean, `d` a double (two words), `n` an unsigned
- * byte onto 0..1.
+ * How one argument is decoded: `u` an unsigned integer, `i` a signed one, `b` a GLboolean.
  *
- * @typedef {'u' | 'i' | 'f' | 'b' | 'd' | 'n'} Kind
+ * @type {Record<string, (word: number) => number>}
  */
-
-/** @param {string} kinds @returns {number} the dwords they take */
-const wordsOf = kinds=>[...kinds].reduce((sum, kind)=>sum + (kind === 'd' ? 2 : 1), 0);
-
-/**
- * The arguments of a record as `kinds` decodes them.
- *
- * @param {import('../d3d8/commands.js').CommandArgs} c @param {string} kinds
- * @returns {number[]}
- */
-const decode = (c, kinds)=>{
-    /** @type {number[]} */
-    const out = [];
-    let word = 0;
-    for (const kind of kinds)
-    {
-        const value = c.arg(word++);
-        switch (kind)
-        {
-            case 'u': out.push(value >>> 0); break;
-            case 'i': out.push(value | 0); break;
-            case 'f': out.push(asFloat(value)); break;
-            case 'b': out.push(asBoolean(value)); break;
-            case 'n': out.push((value & 0xff) / 255); break;
-            default: out.push(asDouble(value, c.arg(word++)));
-        }
-    }
-    return out;
-};
-
-/** How each one-word kind is decoded. @type {Record<string, (word: number) => number>} */
 const DECODERS = {
     u: word=>word >>> 0,
     i: word=>word | 0,
-    f: asFloat,
     b: asBoolean,
-    n: word=>(word & 0xff) / 255,
 };
 
 /**
- * A call whose arguments go to the context method of the same name, decoded.
- * Up to six one-word arguments are passed one by one: an array and a spread
- * per call cost more than most of the calls do.
+ * A call whose arguments go to the context method of the same name, decoded, one by one:
+ * an array and a spread per call cost more than most of the calls do. Integers alone: a
+ * fraction handed to a method found by its name is made on the heap (`listed`).
  *
- * @param {string} kinds @param {string} method
+ * @param {string} kinds  a letter an argument, up to six @param {string} method
  * @returns {import('../d3d8/commands.js').CommandEntry}
  */
 const same = (kinds, method)=>{
-    const args = wordsOf(kinds);
+    const args = kinds.length;
     const [a, b, c, d, e, f] = [...kinds].map(kind=>DECODERS[kind]);
-    if (args !== kinds.length || args > 6)
-    {
-        return { args, make: (context, call)=>context[method](...decode(call, kinds)) };
-    }
     /** @type {((context: any, call: import('../d3d8/commands.js').CommandArgs) => any)[]} */
     const byCount = [
         context=>context[method](),
@@ -143,21 +93,53 @@ const same = (kinds, method)=>{
 };
 
 /**
- * One of a typed family -- `glColor3f`, `glVertex2f` -- made as the four-
- * component call the family comes down to, the missing components its
- * defaults.
+ * A call of floats alone, made as the context's list form of it (`glRotatefv` of
+ * `glRotatef`), which reads them where the run holds the record's arguments.
  *
- * @param {string} kinds @param {string} method @param {readonly number[]} defaults
+ * @param {number} count @param {string} method
  * @returns {import('../d3d8/commands.js').CommandEntry}
  */
-const widened = (kinds, method, defaults)=>{
-    const [a, b, c = ()=>defaults[2], d = ()=>defaults[3]] = [...kinds].map(kind=>DECODERS[kind]);
-    return {
-        args: kinds.length,
-        make: (context, call)=>context[method](a(call.arg(0)), b(call.arg(1)), c(call.arg(2)),
-            d(call.arg(3))),
-    };
-};
+const listed = (count, method)=>({
+    args: count, make: (context, c)=>context[method](c.argFloats),
+});
+
+/**
+ * The same of doubles, two words each.
+ *
+ * @param {number} count @param {string} method
+ * @returns {import('../d3d8/commands.js').CommandEntry}
+ */
+const listedDoubles = (count, method)=>({
+    args: count * 2, make: (context, c)=>context[method](c.argDoubles),
+});
+
+/**
+ * One of a typed family - `glColor3f`, `glVertex2f` - made as the four-component list the
+ * family comes down to, the missing components its defaults.
+ *
+ * @param {number} count @param {string} method @param {readonly number[]} defaults
+ * @returns {import('../d3d8/commands.js').CommandEntry}
+ */
+const widened = (count, method, defaults)=>({
+    args: count, make: (context, c)=>context[method](completed(c.argFloats, count, defaults)),
+});
+
+/**
+ * The same of unsigned bytes, each an argument, onto 0..1.
+ *
+ * @param {number} count @param {string} method @param {readonly number[]} defaults
+ * @returns {import('../d3d8/commands.js').CommandEntry}
+ */
+const widenedBytes = (count, method, defaults)=>({
+    args: count,
+    make: (context, c)=>{
+        for (let i = 0; i < defaults.length; i++)
+        {
+            NUMBERS[i] = i < count ? (c.argInts[i] & 0xff) / 255 : defaults[i];
+        }
+        return context[method](NUMBERS);
+    },
+});
 
 /**
  * The vector form of a typed family: `count` floats copied from the pointer.
@@ -165,21 +147,23 @@ const widened = (kinds, method, defaults)=>{
  * @param {number} count @param {string} method @param {readonly number[]} defaults
  * @returns {import('../d3d8/commands.js').CommandEntry}
  */
-const vectored = (count, method, defaults)=>{
-    const vector = `${method}v`;
-    return {
-        args: 1, pointer: 0, bytes: count * 4,
-        // Through the context's vector form, the values in `VECTOR`: four floats handed to a
-        // method found by its name were four numbers boxed at every call.
-        make: (context, c)=>{
-            const floats = c.floats;
-            for (let i = 0; i < defaults.length; i++)
-            {
-                VECTOR[i] = i < count ? floats[i] : defaults[i];
-            }
-            return context[vector](VECTOR);
-        },
-    };
+const vectored = (count, method, defaults)=>({
+    args: 1, pointer: 0, bytes: count * 4,
+    make: (context, c)=>context[method](completed(c.floats, count, defaults)),
+});
+
+/**
+ * `count` of `floats` from `at`, the rest of the four `defaults`, in `NUMBERS`.
+ *
+ * @param {Float32Array} floats @param {number} count @param {readonly number[]} defaults
+ * @param {number} [at]
+ */
+const completed = (floats, count, defaults, at = 0)=>{
+    for (let i = 0; i < defaults.length; i++)
+    {
+        NUMBERS[i] = i < count ? floats[at + i] : defaults[i];
+    }
+    return NUMBERS;
 };
 
 /**
@@ -195,7 +179,7 @@ const parameter = (leading, type, method, colours)=>({
     make: (context, c)=>{
         const name = c.arg(leading - 1) >>> 0;
         const word = c.arg(leading);
-        ONE_VALUE[0] = type === 'f' ? asFloat(word)
+        ONE_VALUE[0] = type === 'f' ? c.argFloats[leading]
             : colours.has(name) ? normaliseInt(word) : word | 0;
         return leading === 1 ? context[method](name, ONE_VALUE)
             : context[method](c.arg(0) >>> 0, name, ONE_VALUE);
@@ -217,7 +201,7 @@ const ONE_VALUE = [0];
 const parameterVector = (method, fours)=>({
     args: 3, pointer: 2, choose: { arg: 1, cases: fours.map(name=>[name, 16]), otherwise: 4 },
     make: (context, c)=>context[method](c.arg(0) >>> 0, c.arg(1) >>> 0,
-        c.floats.subarray(0, fours.includes(c.arg(1) >>> 0) ? 4 : 1)),
+        c.first('floats', fours.includes(c.arg(1) >>> 0) ? 4 : 1)),
 });
 
 /**
@@ -233,9 +217,9 @@ const sizedVector = (leading, method, sizes)=>({
     choose: { arg: leading - 1, cases: [...sizes].map(([name, count])=>[name, count * 4]),
         otherwise: 4 },
     make: (context, c)=>{
-        const head = leading === 1 ? [c.arg(0) >>> 0] : [c.arg(0) >>> 0, c.arg(1) >>> 0];
-        return context[method](...head,
-            c.floats.subarray(0, sizes.get(c.arg(leading - 1) >>> 0) ?? 1));
+        const values = c.first('floats', sizes.get(c.arg(leading - 1) >>> 0) ?? 1);
+        return leading === 1 ? context[method](c.arg(0) >>> 0, values)
+            : context[method](c.arg(0) >>> 0, c.arg(1) >>> 0, values);
     },
 });
 
@@ -247,6 +231,8 @@ const COLOURED = [GL.AMBIENT, GL.DIFFUSE, GL.SPECULAR];
  * typed array made per call is an allocation outside the heap.
  */
 const VECTOR = new Float32Array(4);
+/** Four numbers a list form is given, a byte's 255th among them, which a float would round. */
+const NUMBERS = new Float64Array(4);
 const MATRIX = new Float32Array(16);
 
 /** @param {Float32Array} to @param {Float32Array} from */
@@ -269,10 +255,10 @@ const programParameterVector = method=>({
  * @param {import('../d3d8/commands.js').CommandArgs} c
  */
 const immediateVector = c=>{
-    VECTOR[0] = asFloat(c.arg(2));
-    VECTOR[1] = asFloat(c.arg(3));
-    VECTOR[2] = asFloat(c.arg(4));
-    VECTOR[3] = asFloat(c.arg(5));
+    for (let i = 0; i < 4; i++)
+    {
+        VECTOR[i] = c.argFloats[2 + i];
+    }
     return VECTOR;
 };
 
@@ -397,24 +383,28 @@ const TABLE = {
     glDepthMask: same('b', 'glDepthMask'),
     glColorMask: same('bbbb', 'glColorMask'),
     glBlendFunc: same('uu', 'glBlendFunc'),
-    glAlphaFunc: same('uf', 'glAlphaFunc'),
+    glAlphaFunc: { args: 2,
+        make: (context, c)=>{
+            ONE_VALUE[0] = c.argFloats[1];
+            return context.glAlphaFuncv(c.arg(0) >>> 0, ONE_VALUE);
+        } },
     glStencilOp: same('uuu', 'glStencilOp'),
     glStencilFunc: same('uiu', 'glStencilFunc'),
     glStencilMask: same('u', 'glStencilMask'),
     glClearStencil: same('i', 'glClearStencil'),
-    glClearColor: same('ffff', 'glClearColor'),
-    glClearDepth: same('d', 'glClearDepth'),
-    glDepthRange: same('dd', 'glDepthRange'),
+    glClearColor: listed(4, 'glClearColorv'),
+    glClearDepth: listedDoubles(1, 'glClearDepthv'),
+    glDepthRange: listedDoubles(2, 'glDepthRangev'),
     glPolygonMode: same('uu', 'glPolygonMode'),
-    glPolygonOffset: same('ff', 'glPolygonOffset'),
-    glPolygonOffsetClamp: same('fff', 'glPolygonOffsetClamp'),
+    glPolygonOffset: listed(2, 'glPolygonOffsetv'),
+    glPolygonOffsetClamp: listed(3, 'glPolygonOffsetClampv'),
     glShadeModel: same('u', 'glShadeModel'),
     glScissor: same('iiii', 'glScissor'),
     glViewport: same('iiii', 'glViewport'),
     glDrawBuffer: same('u', 'glDrawBuffer'),
     glReadBuffer: same('u', 'glReadBuffer'),
-    glLineWidth: same('f', 'glLineWidth'),
-    glPointSize: same('f', 'glPointSize'),
+    glLineWidth: listed(1, 'glLineWidthv'),
+    glPointSize: listed(1, 'glPointSizev'),
     glClear: same('u', 'glClear'),
     // --- where arrays are drawn from: the pointer is kept, not read ---
     glVertexPointer: { ...same('iuiu', 'glVertexPointer'), mirror: GL_MIRRORS.vertexPointer },
@@ -454,11 +444,11 @@ const TABLE = {
     glPopMatrix: same('', 'glPopMatrix'),
     glLoadMatrixf: matrix('glLoadMatrixf'),
     glMultMatrixf: matrix('glMultMatrixf'),
-    glTranslatef: same('fff', 'glTranslatef'),
-    glRotatef: same('ffff', 'glRotatef'),
-    glScalef: same('fff', 'glScalef'),
-    glOrtho: same('dddddd', 'glOrtho'),
-    glFrustum: same('dddddd', 'glFrustum'),
+    glTranslatef: listed(3, 'glTranslatefv'),
+    glRotatef: listed(4, 'glRotatefv'),
+    glScalef: listed(3, 'glScalefv'),
+    glOrtho: listedDoubles(6, 'glOrthov'),
+    glFrustum: listedDoubles(6, 'glFrustumv'),
     // --- program parameters ---
     glProgramEnvParameter4fvARB: programParameterVector('glProgramEnvParameter4fARB'),
     glProgramLocalParameter4fvARB: programParameterVector('glProgramLocalParameter4fARB'),
@@ -486,24 +476,28 @@ const TABLE = {
     // --- immediate mode: the values themselves, a draw at glEnd ---
     glBegin: same('u', 'glBegin'),
     glEnd: same('', 'glEnd'),
-    glVertex2f: widened('ff', 'glVertex4f', VERTEX),
-    glVertex3f: widened('fff', 'glVertex4f', VERTEX),
-    glVertex2fv: vectored(2, 'glVertex4f', VERTEX),
-    glVertex3fv: vectored(3, 'glVertex4f', VERTEX),
-    glColor3f: widened('fff', 'glColor4f', COLOUR),
-    glColor4f: widened('ffff', 'glColor4f', COLOUR),
-    glColor3ub: widened('nnn', 'glColor4f', COLOUR),
-    glColor4ub: widened('nnnn', 'glColor4f', COLOUR),
+    glVertex2f: widened(2, 'glVertex4fv', VERTEX),
+    glVertex3f: widened(3, 'glVertex4fv', VERTEX),
+    glVertex2fv: vectored(2, 'glVertex4fv', VERTEX),
+    glVertex3fv: vectored(3, 'glVertex4fv', VERTEX),
+    glColor3f: widened(3, 'glColor4fv', COLOUR),
+    glColor4f: widened(4, 'glColor4fv', COLOUR),
+    glColor3ub: widenedBytes(3, 'glColor4fv', COLOUR),
+    glColor4ub: widenedBytes(4, 'glColor4fv', COLOUR),
     glColor4ubv: { args: 1, pointer: 0, bytes: 4,
-        make: (context, c)=>context.glColor4f((c.words[0] & 0xff) / 255,
-            (c.words[0] >>> 8 & 0xff) / 255, (c.words[0] >>> 16 & 0xff) / 255,
-            (c.words[0] >>> 24) / 255) },
-    glColor3fv: vectored(3, 'glColor4f', COLOUR),
-    glColor4fv: vectored(4, 'glColor4f', COLOUR),
-    glTexCoord2f: widened('ff', 'glTexCoord4f', VERTEX),
-    glTexCoord2fv: vectored(2, 'glTexCoord4f', VERTEX),
-    glNormal3f: same('fff', 'glNormal3f'),
-    glNormal3fv: vectored(3, 'glNormal3f', [0, 0, 0]),
+        make: (context, c)=>{
+            for (let i = 0; i < 4; i++)
+            {
+                NUMBERS[i] = (c.words[0] >>> i * 8 & 0xff) / 255;
+            }
+            return context.glColor4fv(NUMBERS);
+        } },
+    glColor3fv: vectored(3, 'glColor4fv', COLOUR),
+    glColor4fv: vectored(4, 'glColor4fv', COLOUR),
+    glTexCoord2f: widened(2, 'glTexCoord4fv', VERTEX),
+    glTexCoord2fv: vectored(2, 'glTexCoord4fv', VERTEX),
+    glNormal3f: listed(3, 'glNormal3fv'),
+    glNormal3fv: vectored(3, 'glNormal3fv', [0, 0, 0]),
 };
 
 /**
@@ -513,7 +507,7 @@ const TABLE = {
 TABLE.glTexGenfv = {
     args: 3, pointer: 2, choose: { arg: 1, cases: [[GL.TEXTURE_GEN_MODE, 4]], otherwise: 16 },
     make: (context, c)=>context.glTexGenfv(c.arg(0) >>> 0, c.arg(1) >>> 0,
-        c.floats.subarray(0, (c.arg(1) >>> 0) === GL.TEXTURE_GEN_MODE ? 1 : 4)),
+        c.first('floats', (c.arg(1) >>> 0) === GL.TEXTURE_GEN_MODE ? 1 : 4)),
 };
 
 // --- OpenGL 1.3 to 2.0 under their core names, and the GLSL program's ---
@@ -529,12 +523,12 @@ Object.assign(TABLE, {
     glBlendFuncSeparate: same('uuuu', 'glBlendFuncSeparate'),
     glBlendEquation: same('u', 'glBlendEquation'),
     glBlendEquationSeparate: same('uu', 'glBlendEquationSeparate'),
-    glBlendColor: same('ffff', 'glBlendColor'),
     glStencilFuncSeparate: same('uuiu', 'glStencilFuncSeparate'),
     glStencilOpSeparate: same('uuuu', 'glStencilOpSeparate'),
     glStencilMaskSeparate: same('uu', 'glStencilMaskSeparate'),
     glUseProgram: same('u', 'glUseProgram'),
 });
+TABLE.glBlendColor = listed(4, 'glBlendColorv');
 TABLE.glBindFramebuffer = { args: 2,
     make: (context, c)=>context.bindFramebuffer(c.arg(0) >>> 0, c.arg(1) >>> 0, false) };
 TABLE.glBindFramebufferEXT = { args: 2,
@@ -553,14 +547,15 @@ for (const n of [1, 2, 3, 4])
 {
     for (const kind of /** @type {const} */ (['f', 'i']))
     {
-        const valueOf = kind === 'f' ? asFloat : (/** @type {number} */ word)=>word | 0;
+        // The values as the vector form's are given: a view of that many, filled again.
+        const values = kind === 'f' ? new Float32Array(n) : new Int32Array(n);
         TABLE[`glUniform${n}${kind}`] = {
             args: 1 + n,
             make: (context, c)=>{
-                const values = [];
+                const given = kind === 'f' ? c.argFloats : c.argInts;
                 for (let k = 0; k < n; k++)
                 {
-                    values.push(valueOf(c.arg(1 + k)));
+                    values[k] = given[1 + k];
                 }
                 return context.uniform(c.arg(0) | 0, 1, values, kind, n);
             },
@@ -606,16 +601,15 @@ TABLE.glUniformMatrix4x2fv = {
 // not given are r 0 and q 1.
 for (const count of [2, 3, 4])
 {
-    /** @param {(i: number) => number} at */
-    const coordinates = at=>[at(0), at(1), count > 2 ? at(2) : 0, count > 3 ? at(3) : 1];
+    /** @param {any} context @param {number} unit @param {Float32Array} from @param {number} at */
+    const coordinates = (context, unit, from, at)=>
+        context.glMultiTexCoord4fvARB(unit, completed(from, count, VERTEX, at));
     /** @type {import('../d3d8/commands.js').CommandEntry} */
     const given = { args: 1 + count,
-        make: (context, c)=>context.glMultiTexCoord4fARB(c.arg(0) >>> 0,
-            ...coordinates(i=>asFloat(c.arg(1 + i)))) };
+        make: (context, c)=>coordinates(context, c.arg(0) >>> 0, c.argFloats, 1) };
     /** @type {import('../d3d8/commands.js').CommandEntry} */
     const pointed = { args: 2, pointer: 1, bytes: count * 4,
-        make: (context, c)=>context.glMultiTexCoord4fARB(c.arg(0) >>> 0,
-            ...coordinates(i=>c.floats[i])) };
+        make: (context, c)=>coordinates(context, c.arg(0) >>> 0, c.floats, 0) };
     for (const suffix of ['ARB', ''])
     {
         TABLE[`glMultiTexCoord${count}f${suffix}`] = given;

@@ -280,6 +280,9 @@ function fakeHost(base = 0, pointerSize = 4){
             kernel.state.woken.push(thread);
             return true;
         },
+        // Every thread woken here has run by the next call.
+        rewait: ()=>false,
+        now: ()=>0,
         park: ()=>PARKED,
         allocate: host.allocate,
     });

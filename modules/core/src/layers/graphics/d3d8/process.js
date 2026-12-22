@@ -19,7 +19,7 @@
 import { D3D_OK, D3DERR_INVALIDCALL } from './constants.js';
 import { D3DVOP, processVertices as transformAndLight } from '../d3d7/process.js';
 import { FVF, POSITION_MASK, decodeFvf } from '../webgpu/internal/vertexformat.js';
-import { IDENTITY } from './render.js';
+import { IDENTITY } from './matrix.js';
 
 /**
  * One member of the source vertex: where it lies in which stream.

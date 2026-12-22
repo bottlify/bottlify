@@ -1548,6 +1548,7 @@ export function createCpuModule(){
                 /** @param {number} address */
                 placed: address=>started().placed?.(address) ?? address,
                 framesAt: ()=>started().framesAt?.() ?? -1,
+                frameCount: ()=>started().frameCount?.() ?? 0,
                 /** @param {number} at @param {number} length @param {unknown} [other] */
                 shareFrames: (at, length, other)=>
                     state.host?.frames?.()?.share(at, length, other) ?? null,
@@ -2030,6 +2031,15 @@ export function createCpuModule(){
                  * @param {{ words: Int32Array, at: number[] }} at
                  */
                 mirrorTicks: at=>started().mirrorTicks?.(at),
+
+                /**
+                 * On `clock: 'virtual'`, the milliseconds the program's instructions so
+                 * far are; null on the machine's clock.
+                 *
+                 * @returns {number | null}
+                 */
+                virtualNow: ()=>(settings.cork?.clock !== 'virtual' ? null
+                    : state.host?.virtualNow?.() ?? 0),
 
                 /** @returns {any} the running thread's full CPU state */
                 captureContext: captureCurrentContext,

@@ -249,8 +249,10 @@ const EMITTED = {
     219: 'b6af2a5ceb76e086',
     // Where a guest call left esp is compared with the stack's bounds the function holds.
     220: 'd1328024ab0c8ae0',
+    // An access whose frame entry has CHECK or SEAM leaves by inline tests, no call.
+    221: 'f3b3851a0b4bf910',
     // rdtsc's import takes what is left of the budget.
-    235: '8fdb99886d465510',
+    235: 'c6cb4a36a629f956',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
