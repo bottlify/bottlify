@@ -32,9 +32,13 @@ const DIPROP_BUFFERSIZE = 1;
 /** A DIOBJECTDATAFORMAT. @param {number} guidAt @param {number} offset @param {number} type */
 const object = (guidAt, offset, type)=>[...u32(guidAt), ...u32(offset), ...u32(type), ...u32(0)];
 
-/** @returns {Uint8Array} */
-export function inputProgram(){
+/**
+ * @param {{ reserve?: number }} [shape]  `buildExe`'s
+ * @returns {Uint8Array}
+ */
+export function inputProgram({ reserve = 0 } = {}){
     return buildExe({
+        reserve,
         imports: {
             'DINPUT8.dll': ['DirectInput8Create'],
             'KERNEL32.dll': ['ExitProcess', 'QueryPerformanceCounter', 'GetTickCount'],

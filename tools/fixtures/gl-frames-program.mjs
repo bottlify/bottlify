@@ -17,10 +17,7 @@
  * object, its state and eight program parameters set by many small calls, then
  * glDrawElements by indices in the program's memory. The context's command ring
  * carries all of it, so the host reads a frame's records together, where a draw
- * of client arrays has it read a few at each. `reserve` bytes of the address space
- * are taken before the context is made, which puts its ring past them, where a game
- * that loaded a level first has it: above 2^30 an address is a number a browser's V8
- * makes on the heap, and above 2^31 node's.
+ * of client arrays has it read a few at each. `reserve` is `buildExe`'s.
  * The calls an OpenGL game makes most a frame, for a node run that measures
  * what they cost (`tools/run/allocations.mjs`).
  *
@@ -64,8 +61,8 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
 {
     const f = floatBits;
     return buildExe({
+        reserve,
         imports: importsWith({
-            'KERNEL32.dll': ['VirtualAlloc'],
             'OPENGL32.dll': ['glClear', 'glLoadMatrixf', 'glColor4f', 'glBindTexture',
                 'glBegin', 'glEnd', 'glTexCoord2f', 'glVertex3f', 'glEnable',
                 'glEnableClientState', 'glVertexPointer', 'glDrawArrays', 'glGenTextures',
@@ -125,8 +122,6 @@ export function glFramesProgram({ frames = 600, draws = 100, vsync = false,
                 0xff, 0x0d, ...u32(at('frames')), //                    dec [frames]
             ];
             return [
-                // VirtualAlloc(NULL, reserve, MEM_RESERVE, PAGE_NOACCESS)
-                ...(reserve > 0 ? call(iat, 'VirtualAlloc', [0, reserve, 0x2000, 1]) : []),
                 ...setupCode(iat, at),
                 // wglSwapIntervalEXT(0): a missing function is a call to 0, a fault.
                 ...(vsync ? [] : [...call(iat, 'wglGetProcAddress', [at('swapInterval')]),
