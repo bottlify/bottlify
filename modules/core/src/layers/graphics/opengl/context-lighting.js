@@ -297,8 +297,8 @@ export function installLightingCalls(context, kernel){
                     setError(GL.INVALID_ENUM);
                     return;
                 }
-                kernel.setFour(GL.FOG_COLOR, unit(values[0]), unit(values[1]), unit(values[2]),
-                    unit(values[3]));
+                kernel.setNumbers(GL.FOG_COLOR, 4, unit(values[0]), unit(values[1]),
+                    unit(values[2]), unit(values[3]));
                 return;
             case GL.FOG_COORDINATE_SOURCE:
                 if (value !== GL.FOG_COORDINATE && value !== GL.FRAGMENT_DEPTH)
@@ -382,7 +382,7 @@ export function installLightingCalls(context, kernel){
                         setError(GL.INVALID_ENUM);
                         return;
                     }
-                    kernel.setFour(GL.LIGHT_MODEL_AMBIENT, values[0], values[1], values[2],
+                    kernel.setNumbers(GL.LIGHT_MODEL_AMBIENT, 4, values[0], values[1], values[2],
                         values[3]);
                     return;
                 case GL.LIGHT_MODEL_LOCAL_VIEWER:
@@ -515,7 +515,7 @@ export function installLightingCalls(context, kernel){
         glSecondaryColor3fEXT(red, green, blue){
             if (enter('glSecondaryColor3fEXT', red, green, blue))
             {
-                kernel.setFour(GL.CURRENT_SECONDARY_COLOR, red, green, blue, 1);
+                kernel.setNumbers(GL.CURRENT_SECONDARY_COLOR, 4, red, green, blue, 1);
             }
         },
 

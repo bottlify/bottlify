@@ -370,13 +370,19 @@ export function scaling(out, x, y, z){
  * first; a zero-length axis has no rotation to describe and yields the
  * identity rather than a matrix full of NaN.
  *
- * @param {Float64Array} out @param {number} angle  degrees, as the entry point takes them
- * @param {number} x @param {number} y @param {number} z
+ * @param {Float64Array} out
+ * @param {ArrayLike<number>} v  the angle in degrees, as the entry point takes it, then the
+ *     axis: a list, since four fractions handed over one by one are made on the heap
  * @returns {Float64Array} `out`
  */
-export function rotation(out, angle, x, y, z){
+export function rotation(out, v){
+    const angle = v[0];
+    const x = v[1];
+    const y = v[2];
+    const z = v[3];
     identity(out);
-    const length = Math.hypot(x, y, z);
+    // A root of its own: `Math.hypot` makes its answer on the heap.
+    const length = Math.sqrt(x * x + y * y + z * z);
     if (length === 0)
     {
         return out;

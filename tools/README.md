@@ -700,25 +700,25 @@ From `core d61680c6d, Node 26.15.0 on a shared 8 GB arm64 Mac, 2026-12-21`. One 
 
 ```
 remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3
-run 1: engine 4.94 ms a frame (min 4.11, max 8.89); worker 3.33 ms a frame (min 2.99)
-run 2: engine 8.48 ms a frame (min 4.18, max 11.38); worker 5.73 ms a frame (min 5.13)
-run 3: engine 8.30 ms a frame (min 7.40, max 10.97); worker 5.63 ms a frame (min 4.99)
-allocated a frame, sampled: engine 53 KB, worker 172 KB; a draw: engine 90 bytes, worker 294 bytes
-  engine   10 KB  readU32 pointers.fixture.js:123
+run 1: engine 1.69 ms a frame (min 1.48, max 3.18); worker 3.44 ms a frame (min 2.84)
+run 2: engine 2.20 ms a frame (min 1.82, max 3.03); worker 3.81 ms a frame (min 3.28)
+run 3: engine 2.02 ms a frame (min 1.75, max 2.93); worker 3.53 ms a frame (min 3.14)
+allocated a frame, sampled: engine 44 KB, worker 175 KB; a draw: engine 74 bytes, worker 299 bytes
+  engine   11 KB  readU32 pointers.fixture.js:123
   engine    7 KB  subarray :0 <- window pointers.fixture.js:128
-  engine    7 KB  set :0 <- keep drawn.js:240
-  engine    4 KB  keep drawn.js:240
   engine    3 KB  take write-stamps.js:31
   engine    3 KB  commandObjects commands.js:291
-  worker   66 KB  constantBlocks programmable.js:197
-  worker   12 KB  noteRead buffers.js:306
+  engine    3 KB  call replay.js:1835
+  engine    2 KB  unwrap replay.js:882
+  worker   68 KB  constantBlocks programmable.js:197
   worker   12 KB  splice :0 <- noteRead buffers.js:306
-  worker    3 KB  sleptAsync bell.js:876
+  worker   12 KB  noteRead buffers.js:306
   worker    3 KB  take write-stamps.js:31
   worker    3 KB  get timeOrigin performance:154
+  worker    3 KB  sleptAsync bell.js:876
 ```
 
-From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on dc3df6295 with this change, node 24.22.3 on a 4-core Linux VM, 2026-12-21`. A line a run: the median over the frames after the warm ones of the engine's time a frame (the frame's wall time less the worker's) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer, the fake GPU's work). Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller; the fake GPU's own (fake-device.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.
+From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on 59ac02d38 with the engine's time as of this change, node 24.22.3 on a 4-core Linux VM, 2026-12-22`. A line a run: the median over the frames after the warm ones of the engine's time a frame (in the device's calls, less the worker's takes made in them, and without what the bench spends writing the ring) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer, the fake GPU's work). Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller; the fake GPU's own (fake-device.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.
 
 ### How much JS heap and time does each translation stage cost per region, and how much of a kept relink still goes to forming?
 

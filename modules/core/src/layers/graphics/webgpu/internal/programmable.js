@@ -192,7 +192,7 @@ export function shapeKey(layout){
  * @param {KeptBlocks} [kept]  the stage's
  * @param {number} [serial]  the arena's (`createUniformArena`): a block
  *     outlives none of its resets, and is never another arena's
- * @returns {Float32Array[]}
+ * @returns {Float32Array[]}  with `kept`, its one list, filled again by the stage's next draw
  */
 export function constantBlocks(file, reach, take, kept, serial = -1){
     const count = Math.max(1, reach);
@@ -222,7 +222,11 @@ export function constantBlocks(file, reach, take, kept, serial = -1){
         kept.boolsMade.set(file.bools);
     }
     kept.serial = serial;
-    return [floats, kept.ints, kept.bools];
+    const blocks = kept.blocks;
+    blocks[0] = floats;
+    blocks[1] = kept.ints;
+    blocks[2] = kept.bools;
+    return blocks;
 }
 
 /**
@@ -267,6 +271,7 @@ const sameWords = (made, now)=>{
  *
  * @typedef {Object} KeptBlocks
  * @property {number} serial
+ * @property {Float32Array[]} blocks  what `constantBlocks` answers
  * @property {Float32Array | null} ints
  * @property {Int32Array} intsMade
  * @property {Float32Array | null} bools
@@ -276,7 +281,7 @@ const sameWords = (made, now)=>{
  */
 
 /** @returns {KeptBlocks} */
-export const keptBlocks = ()=>({ serial: -1, ints: null, intsMade: new Int32Array(64),
+export const keptBlocks = ()=>({ serial: -1, blocks: [], ints: null, intsMade: new Int32Array(64),
     bools: null, boolsMade: new Uint32Array(16), leadingOf: null, leading: [] });
 
 /**

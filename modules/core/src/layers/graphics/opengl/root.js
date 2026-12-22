@@ -14,6 +14,7 @@
  * the processor draws.
  */
 
+import { AliveTextures } from './alive-textures.js';
 import { createGlContext } from './context.js';
 import { createGpuRenderer } from './gpu.js';
 import { createModelRenderer } from './gpu-model.js';
@@ -86,23 +87,8 @@ export function createOpenglRoot(services){
     let processorLevels = null;
     /** @type {Set<any>} */
     const processorGroups = new Set();
-    /**
-     * Every texture alive in the share groups `of`, one set a look and no
-     * array between.
-     *
-     * @param {Set<any>} of
-     */
-    const texturesOf = of=>{
-        const alive = new Set();
-        for (const group of of)
-        {
-            for (const texture of group.textures.objects.values())
-            {
-                alive.add(texture);
-            }
-        }
-        return alive;
-    };
+    /** The textures the looks for idle levels walk, one look at a time. */
+    const alive = new AliveTextures();
     let swaps = 0;
     /**
      * Where the contexts' matrices lie, given back by a context's deletion or
@@ -222,9 +208,10 @@ export function createOpenglRoot(services){
             {
                 if (typeof gpu?.spill === 'function')
                 {
-                    gpu.spill(texturesOf(groups));
+                    gpu.spill(alive.of(groups));
                 }
-                processorLevels?.look(texturesOf(processorGroups));
+                processorLevels?.look(alive.of(processorGroups));
+                alive.end();
             }
             return shown;
         },
@@ -274,7 +261,9 @@ export function createOpenglRoot(services){
                 return figures;
             }
             // What the contexts' textures still hold beside the device's copy.
-            return { ...figures, heldTexels: gpu.heldTexels(texturesOf(groups)) };
+            const heldTexels = gpu.heldTexels(alive.of(groups));
+            alive.end();
+            return { ...figures, heldTexels };
         },
     };
 }

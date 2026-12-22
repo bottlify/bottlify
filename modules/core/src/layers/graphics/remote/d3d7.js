@@ -562,5 +562,5 @@ export function playedDirect3D7(services){
         watchWrites: memory.watch,
         presenter: undefined,
     }, createStandIns()), { write: services.writeBack, pointerSize: services.pointerSize,
-        borrower: services.borrower });
+        borrower: services.borrower, takesIn: true });
 }

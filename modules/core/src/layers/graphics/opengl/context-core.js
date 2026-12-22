@@ -90,7 +90,17 @@ export function installCoreCalls(context, kernel){
         glBlendColor(r, g, b, a){
             if (enter('glBlendColor', r, g, b, a))
             {
-                kernel.setFour(GL.BLEND_COLOR, clamp01(r), clamp01(g), clamp01(b), clamp01(a));
+                kernel.setNumbers(GL.BLEND_COLOR, 4, clamp01(r), clamp01(g), clamp01(b),
+                    clamp01(a));
+            }
+        },
+
+        /** The command ring's form (`glClearColorv`). @param {ArrayLike<number>} v */
+        glBlendColorv(v){
+            if (kernel.plain() || enter('glBlendColor', v[0], v[1], v[2], v[3]))
+            {
+                kernel.setNumbers(GL.BLEND_COLOR, 4, clamp01(v[0]), clamp01(v[1]), clamp01(v[2]),
+                    clamp01(v[3]));
             }
         },
 

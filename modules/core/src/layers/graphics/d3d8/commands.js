@@ -25,8 +25,10 @@ import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { IDIRECT3DDEVICE8_SLOTS } from '../seam/vtables.js';
 import { DRAW, SHADOW } from '../seam/block.js';
 import { D3DERR_INVALIDCALL, D3DFMT_INDEX, D3DFVF_RESERVED0, D3DUSAGE } from './constants.js';
-import { lightFromDwords } from '../seam/structs.js';
+import { lightFromDwords, materialOf } from '../seam/structs.js';
+import { blankLight, blankMaterial } from './state-values.js';
 import { vertexCountOf } from './render.js';
+import { sizedList } from '../internal/sized-list.js';
 
 /** Where a record's arguments start, in dwords. */
 const ARGS = 2;
@@ -73,6 +75,9 @@ const first = (kind, length)=>{
  *
  * @typedef {Object} CommandArgs
  * @property {(index: number) => number} arg
+ * @property {Float32Array} argFloats  the arguments' dwords as floats
+ * @property {Int32Array} argInts  and as signed integers
+ * @property {Float64Array} argDoubles  and in pairs, as doubles
  * @property {() => any} object
  * @property {Uint32Array} words
  * @property {Float32Array} floats
@@ -249,12 +254,22 @@ export function wordBase(records){
         ? records.byteOffset >>> 2 : 0;
 }
 
+/** The state blocks a run that applies none does. @type {readonly number[]} */
+const NO_TOKENS = Object.freeze([]);
 /** What a record that names no objects has of them. @type {readonly any[]} */
 const NO_OBJECTS = Object.freeze([]);
 /** What a run reads between runs: nothing. @type {Uint32Array<ArrayBufferLike>} */
 const EMPTY_WORDS = new Uint32Array(0);
 /** @type {Uint8Array<ArrayBufferLike>} */
 const EMPTY_BYTES = new Uint8Array(0);
+
+/** What `commandObjects` finds, until it knows how many: never cut, and empty between runs. */
+const FOUND = /** @type {any[]} */ ([]);
+
+/** The record `argOf` reads: one reader for every run, not one made a run. */
+const READ = { all: /** @type {CommandWords} */ (EMPTY_WORDS), at: 0 };
+/** @param {number} index */
+const argOf = index=>commandWord(READ.all, READ.at + index);
 
 /**
  * A device's command set: its table, and what the seam and the device do
@@ -279,23 +294,25 @@ export function commandSet(slots, table){
     const mostArgs = Math.max(0, ...Object.values(table).map(entry=>entry.args));
 
     /**
-     * The objects the records name, in `runCommands`'s order, into a list the
-     * caller keeps across runs. `each` sees every record on the way.
+     * The objects the records name, in `runCommands`'s order, into one of the lists the
+     * caller keeps across runs (`sizedList`). `each` sees every record on the way.
      *
      * @param {ByteSource} records
      * @param {(pointer: number) => any} objectAt
      * @param {((slot: number, arg: (index: number) => number) => void) | null} [each]
-     * @param {any[]} [into]
+     * @param {any[][]} [lists]
      * @returns {any[]}
      */
-    const commandObjects = (records, objectAt, each = null, into = [])=>{
-        const all = commandWords(records);
-        const objects = into;
+    const commandObjects = (records, objectAt, each = null, lists = [])=>{
+        const all = recordWords(records);
+        const base = wordBase(records);
+        const last = base + (records.length >>> 2);
         let count = 0;
-        let at = 0;
-        // One reader for the run, not one a record: a frame's run is hundreds.
-        const argAt = (/** @type {number} */ index)=>commandWord(all, at + ARGS + index);
-        while (at < (records.length >>> 2))
+        let at = base;
+        // `each` and `copiedObjects` read the arguments of the record they were called for,
+        // and neither walks another run.
+        READ.all = all;
+        while (at < last)
         {
             const entry = bySlot[commandWord(all, at)];
             const length = commandWord(all, at + 1) >>> 2;
@@ -303,21 +320,28 @@ export function commandSet(slots, table){
             {
                 break;
             }
-            each?.(commandWord(all, at), argAt);
+            READ.at = at + ARGS;
+            each?.(commandWord(all, at), argOf);
             const named = entry.objects ?? NO_OBJECTS;
             for (let k = 0; k < named.length; k++)
             {
-                objects[count++] = objectAt(commandWord(all, at + ARGS + named[k])) ?? null;
+                FOUND[count++] = objectAt(commandWord(all, at + ARGS + named[k])) ?? null;
             }
-            const copied = entry.copiedObjects?.(argAt) ?? 0;
+            const copied = entry.copiedObjects?.(argOf) ?? 0;
             for (let index = 0; index < copied; index++)
             {
-                objects[count++] = objectAt(commandWord(all, at + ARGS + entry.args + index))
+                FOUND[count++] = objectAt(commandWord(all, at + ARGS + entry.args + index))
                     ?? null;
             }
             at += length;
         }
-        objects.length = count;
+        READ.all = EMPTY_WORDS;
+        const objects = sizedList(lists, count);
+        for (let k = 0; k < count; k++)
+        {
+            objects[k] = FOUND[k];
+            FOUND[k] = null;
+        }
         return objects;
     };
 
@@ -327,14 +351,15 @@ export function commandSet(slots, table){
      * after the run.
      *
      * @param {ByteSource} records
-     * @returns {number[]}
+     * @returns {readonly number[]}
      */
     const tokensApplied = records=>{
-        const all = commandWords(records);
-        /** @type {number[]} */
-        const tokens = [];
-        let at = 0;
-        while (at < (records.length >>> 2))
+        const all = recordWords(records);
+        const last = wordBase(records) + (records.length >>> 2);
+        /** @type {number[] | null} */
+        let tokens = null;
+        let at = wordBase(records);
+        while (at < last)
         {
             const entry = bySlot[commandWord(all, at)];
             const length = commandWord(all, at + 1) >>> 2;
@@ -344,11 +369,11 @@ export function commandSet(slots, table){
             }
             if (entry.stale && entry.token !== undefined)
             {
-                tokens.push(commandWord(all, at + ARGS + entry.token));
+                (tokens ??= []).push(commandWord(all, at + ARGS + entry.token));
             }
             at += length;
         }
-        return tokens;
+        return tokens ?? NO_TOKENS;
     };
     /**
      * Whether a run applies a state block by its token: what it binds the run
@@ -399,7 +424,8 @@ export function commandSet(slots, table){
      * Where a run is and the reader its calls get (`CommandArgs`).
      */
     const makeRun = ()=>{
-        const argInts = new Int32Array(mostArgs);
+        const argDoubles = new Float64Array(mostArgs + 1 >>> 1);
+        const args = argDoubles.buffer;
         const run = {
             all: /** @type {CommandWords} */ (EMPTY_WORDS),
             records: /** @type {ByteSource} */ (EMPTY_BYTES),
@@ -407,10 +433,10 @@ export function commandSet(slots, table){
             at: 0,
             data: 0,
             next: 0,
-            /** A record's arguments read from guest memory in one call, and how many. */
-            argInts,
-            argWords: new Uint32Array(argInts.buffer),
-            argsRead: 0,
+            /** A record's arguments, copied before its call is made: a number read as a float
+             *  or a double where it lies is not made on the heap on the way. */
+            argInts: new Int32Array(args),
+            argWords: new Uint32Array(args),
             /** @type {CommandArgs} */
             call: /** @type {any} */ (null),
             /** What `window` answers, filled again by each call. */
@@ -418,8 +444,10 @@ export function commandSet(slots, table){
         };
         run.call = {
             bytes: 0,
-            arg: index=>(index < run.argsRead ? run.argWords[index]
-                : commandWord(run.all, run.at + ARGS + index)),
+            arg: index=>run.argWords[index],
+            argFloats: new Float32Array(args),
+            argInts: run.argInts,
+            argDoubles,
             object: ()=>run.objects[run.next++],
             words,
             floats,
@@ -454,7 +482,6 @@ export function commandSet(slots, table){
         run.records = records;
         run.objects = objects;
         run.next = 0;
-        run.argsRead = 0;
         const call = run.call;
         let made = 0;
         let at = base + (from >>> 2);
@@ -481,7 +508,6 @@ export function commandSet(slots, table){
                 {
                     all.guest.i32s(argsAt, entry.args, run.argInts);
                 }
-                run.argsRead = entry.args;
                 if (end > 0)
                 {
                     all.guest.i32s(argsAt + entry.args * 4, end, ints);
@@ -491,6 +517,10 @@ export function commandSet(slots, table){
             {
                 // Word by word: a view of the run made per record costs more
                 // than the copy.
+                for (let i = 0; i < entry.args; i++)
+                {
+                    run.argWords[i] = all[at + ARGS + i];
+                }
                 for (let i = 0; i < end; i++)
                 {
                     words[i] = all[data + i];
@@ -519,32 +549,74 @@ export function commandSet(slots, table){
 }
 
 /**
- * A D3DMATERIAL out of its seventeen floats: four colours, then the power.
- *
- * @param {Float32Array} f
+ * The structures a call hands its device, filled again by each: a device copies what it keeps
+ * of one before it returns, as of the program's own memory.
  */
-export function materialOf(f){
-    /** @param {number} at */
-    const colour = at=>({ r: f[at], g: f[at + 1], b: f[at + 2], a: f[at + 3] });
-    return { Diffuse: colour(0), Ambient: colour(4), Specular: colour(8), Emissive: colour(12),
-        Power: f[16] };
-}
+const MATERIAL = blankMaterial();
+const LIGHT = blankLight();
+const VIEWPORT = { X: 0, Y: 0, Width: 0, Height: 0, MinZ: 0, MaxZ: 1, MinZWord: 0, MaxZWord: 0 };
+const BOX = { left: 0, top: 0, right: 0, bottom: 0, front: 0, back: 0 };
+const blankRect = ()=>({ left: 0, top: 0, right: 0, bottom: 0 });
+const RECTS = [blankRect(), blankRect()];
 
-const bits = new DataView(new ArrayBuffer(4));
-/** A float's bits as the float. @param {number} word */
-const floatOf = word=>{
-    bits.setUint32(0, word >>> 0, true);
-    return bits.getFloat32(0, true);
+/**
+ * The rectangle four of the copy's words from `from` hold, one of the two a call may hand on.
+ *
+ * @param {CommandArgs} c @param {number} [from] @param {0 | 1} [which]
+ */
+export const rectIn = (c, from = 0, which = 0)=>{
+    const rect = RECTS[which];
+    rect.left = c.words[from];
+    rect.top = c.words[from + 1];
+    rect.right = c.words[from + 2];
+    rect.bottom = c.words[from + 3];
+    return rect;
 };
+
+/** @param {CommandArgs} c */
+const viewportIn = c=>{
+    VIEWPORT.X = c.words[0];
+    VIEWPORT.Y = c.words[1];
+    VIEWPORT.Width = c.words[2];
+    VIEWPORT.Height = c.words[3];
+    VIEWPORT.MinZ = c.floats[4];
+    VIEWPORT.MaxZ = c.floats[5];
+    VIEWPORT.MinZWord = c.words[4];
+    VIEWPORT.MaxZWord = c.words[5];
+    return VIEWPORT;
+};
+
+/** @param {CommandArgs} c */
+const boxIn = c=>{
+    BOX.left = c.words[0];
+    BOX.top = c.words[1];
+    BOX.right = c.words[2];
+    BOX.bottom = c.words[3];
+    BOX.front = c.words[4];
+    BOX.back = c.words[5];
+    return BOX;
+};
+
+/** Clear's rectangles, a list for each count of them: 64 at most (`Clear`). */
+const AREAS = /** @type {{ x1: number, y1: number, x2: number, y2: number }[][]} */ ([]);
 
 /**
  * Clear's rectangles, four integers each, as the device takes them.
  *
  * @param {Int32Array} copy @param {number} count
  */
-const rectsOf = (copy, count)=>Array.from({ length: count }, (unused, i)=>({
-    x1: copy[i * 4], y1: copy[i * 4 + 1], x2: copy[i * 4 + 2], y2: copy[i * 4 + 3],
-}));
+const rectsOf = (copy, count)=>{
+    const areas = AREAS[count] ??= Array.from({ length: count },
+        ()=>({ x1: 0, y1: 0, x2: 0, y2: 0 }));
+    for (let k = 0; k < count; k++)
+    {
+        areas[k].x1 = copy[k * 4];
+        areas[k].y1 = copy[k * 4 + 1];
+        areas[k].x2 = copy[k * 4 + 2];
+        areas[k].y2 = copy[k * 4 + 3];
+    }
+    return areas;
+};
 
 /**
  * The arguments of an indexed draw from the program's memory, and the most its two copies
@@ -611,13 +683,11 @@ export const SHARED_COMMANDS = {
     SetTextureStageState: { args: 3,
         make: (d, c)=>d.SetTextureStageState(c.arg(0), c.arg(1), c.arg(2)) },
     SetMaterial: { args: 1, pointer: 0, bytes: 68,
-        make: (d, c)=>d.SetMaterial(materialOf(c.floats)) },
+        make: (d, c)=>d.SetMaterial(materialOf(c.floats, MATERIAL)) },
     SetViewport: { args: 1, pointer: 0, bytes: 24,
-        make: (d, c)=>d.SetViewport({ X: c.words[0], Y: c.words[1], Width: c.words[2],
-            Height: c.words[3], MinZ: c.floats[4], MaxZ: c.floats[5], MinZWord: c.words[4],
-            MaxZWord: c.words[5] }) },
+        make: (d, c)=>d.SetViewport(viewportIn(c)) },
     SetLight: { args: 2, pointer: 1, bytes: 104,
-        make: (d, c)=>d.SetLight(c.arg(0), lightFromDwords(c.floats, c.words)) },
+        make: (d, c)=>d.SetLight(c.arg(0), lightFromDwords(c.floats, c.words, LIGHT)) },
     LightEnable: { args: 2, make: (d, c)=>d.LightEnable(c.arg(0), c.arg(1) !== 0) },
     SetClipPlane: { args: 2, pointer: 1, bytes: 16,
         below: { arg: 0, word: SHADOW.CLIP_PLANES },
@@ -636,7 +706,7 @@ export const SHARED_COMMANDS = {
         flagNeeds: { arg: 2, pairs: [[D3DCLEAR_ZBUFFER, DRAW.DEPTH],
             [D3DCLEAR_STENCIL, DRAW.DEPTH | DRAW.STENCIL]] },
         make: (d, c)=>d.Clear(c.arg(0), c.arg(1) === 0 ? null : rectsOf(c.ints, c.arg(0)),
-            c.arg(2), c.arg(3), floatOf(c.arg(4)), c.arg(5)) },
+            c.arg(2), c.arg(3), c.argFloats[4], c.arg(5)) },
     DrawPrimitiveUP: { args: 4, pointer: 2, kept: true, draws: true,
         vertices: { type: 0, count: 1, stride: 3, most: UP_BYTES },
         needs: DRAW.SCENE | DRAW.DECLARED, fresh: true,
@@ -675,13 +745,10 @@ export const TEXTURE_SLOTS = /** @type {[string, number][]} */ ([
 export const TEXTURE_COMMANDS = {
     'Texture.AddDirtyRect': { args: 2, self: true, objects: [0], pointer: 1, bytes: 16,
         dirty: 'rect',
-        make: (d, c)=>c.object()?.AddDirtyRect({ left: c.words[0], top: c.words[1],
-            right: c.words[2], bottom: c.words[3] }) ?? D3DERR_INVALIDCALL },
+        make: (d, c)=>c.object()?.AddDirtyRect(rectIn(c)) ?? D3DERR_INVALIDCALL },
     'VolumeTexture.AddDirtyBox': { args: 2, self: true, objects: [0], pointer: 1, bytes: 24,
         dirty: 'box',
-        make: (d, c)=>c.object()?.AddDirtyBox({ left: c.words[0], top: c.words[1],
-            right: c.words[2], bottom: c.words[3], front: c.words[4], back: c.words[5] })
-            ?? D3DERR_INVALIDCALL },
+        make: (d, c)=>c.object()?.AddDirtyBox(boxIn(c)) ?? D3DERR_INVALIDCALL },
 };
 
 /**

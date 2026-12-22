@@ -19,18 +19,20 @@ import { Session } from 'node:inspector/promises';
  * makes at every call it makes in every window; what tier-up makes, not in the last.
  *
  * @param {() => unknown} work  awaited where it answers a promise
- * @param {{ interval?: number, within?: string, windows?: number }} [options]  `within`:
- *     only what functions of files whose URL holds it made themselves
+ * @param {{ interval?: number, within?: string, windows?: number, enough?: number }} [options]
+ *     `within`: only what functions of files whose URL holds it made themselves; `enough`: no
+ *     more windows once one made no more than this
  * @returns {Promise<number>}
  */
-export async function bytesAllocatedBy(work, { interval = 1024, within = '', windows = 1 } = {}){
+export async function bytesAllocatedBy(work, options = {}){
+    const { interval = 1024, within = '', windows = 1, enough = 0 } = options;
     const session = new Session();
     session.connect();
     try
     {
         await session.post('HeapProfiler.enable');
         let least = Infinity;
-        for (let window = 0; window < windows && least > 0; window++)
+        for (let window = 0; window < windows && least > enough; window++)
         {
             await session.post('HeapProfiler.startSampling', { samplingInterval: interval,
                 includeObjectsCollectedByMajorGC: true,

@@ -295,61 +295,68 @@ export function createDynamicBuffer(options){
     // before. A program that wraps its ring with DISCARD, draws bytes it wrote
     // before the wrap and then reaches them again in the same frame relies on
     // that; a lock over such a range renames instead.
+    // The first `readCount` records are the ranges; the rest wait to be filled again.
     /** @type {{ start: number, end: number, frame: number }[]} */
-    let reads = [];
+    const reads = [];
+    let readCount = 0;
     /** @type {any} */
     let held = null;
     /** The buffer's one lease (`BufferLock`), filled again by each lock. */
     const lease = new Lease();
+
+    /** The record at `from` moved to `to`, those between a place back. @param {number} from @param {number} to */
+    const moveRead = (from, to)=>{
+        const moved = reads[from];
+        const step = from < to ? 1 : -1;
+        for (let at = from; at !== to; at += step)
+        {
+            reads[at] = reads[at + step];
+        }
+        reads[to] = moved;
+    };
 
     /** @param {number} start @param {number} end */
     const noteRead = (start, end)=>{
         const frame = frames.presents;
         // Draws mostly read ranges at or past the last one, so the search
         // starts from the end.
-        let at = reads.length;
+        let at = readCount;
         while (at > 0 && reads[at - 1].start > start)
         {
             at--;
         }
         if (at > 0 && reads[at - 1].end >= start)
         {
-            // Into the range before, in place: the common case allocates
-            // nothing.
-            const merged = reads[at - 1];
-            merged.end = Math.max(merged.end, end);
-            merged.frame = frame;
-            let past = at;
-            while (past < reads.length && reads[past].start <= merged.end)
-            {
-                merged.end = Math.max(merged.end, reads[past].end);
-                past++;
-            }
-            if (past > at)
-            {
-                reads.splice(at, past - at);
-            }
-            return;
+            at--;
         }
-        const merged = { start, end, frame };
-        let past = at;
-        while (past < reads.length && reads[past].start <= merged.end)
+        else if (at === readCount || reads[at].start > end)
         {
-            merged.end = Math.max(merged.end, reads[past].end);
-            past++;
+            // It touches no range: a record of its own, one let go before where there is one.
+            if (readCount === reads.length)
+            {
+                reads.push({ start: 0, end: 0, frame: 0 });
+            }
+            moveRead(readCount++, at);
+            reads[at].start = start;
+            reads[at].end = end;
         }
-        reads.splice(at, past - at, merged);
+        // Into the first range it touches, in place, the others it reaches with it.
+        const merged = reads[at];
+        merged.start = Math.min(merged.start, start);
+        merged.end = Math.max(merged.end, end);
+        merged.frame = frame;
+        while (at + 1 < readCount && reads[at + 1].start <= merged.end)
+        {
+            merged.end = Math.max(merged.end, reads[at + 1].end);
+            moveRead(at + 1, --readCount);
+        }
     };
 
     /** @param {number} start @param {number} end */
     const readUnsubmitted = (start, end)=>{
-        for (const range of reads)
+        for (let at = 0; at < readCount && reads[at].start < end; at++)
         {
-            if (range.start >= end)
-            {
-                return false;
-            }
-            if (range.end > start && range.frame >= frames.submits)
+            if (reads[at].end > start && reads[at].frame >= frames.submits)
             {
                 return true;
             }
@@ -418,7 +425,7 @@ export function createDynamicBuffer(options){
         renamedAt = frames.submits;
         // Nothing has read the replacement yet.
         readIn = -1;
-        reads = [];
+        readCount = 0;
         carryInto = null;
         if (options.keep === false)
         {
@@ -465,7 +472,7 @@ export function createDynamicBuffer(options){
             hazards++;
             rename();
         }
-        else if (reads.length > 0 && readUnsubmitted(offset, offset + length))
+        else if (readCount > 0 && readUnsubmitted(offset, offset + length))
         {
             overwrites++;
             rename();
@@ -539,7 +546,7 @@ export function createDynamicBuffer(options){
             const whole = length - length % alignment;
             if (whole && bytes instanceof GuestSpan)
             {
-                visitRecordRanges(bytes.guest.foldBytes, bytes.address + from,
+                visitRecordRanges(bytes.guest.foldRuns, bytes.address + from,
                     whole / alignment, alignment, (part, at, run, first)=>{
                         options.queue.writeBuffer(gpu, first * alignment, part, at, run);
                         writes++;
@@ -696,14 +703,16 @@ export function createDynamicBuffer(options){
             carryInto = null;
             // Kept in place: a list made again at each buffer's every frame was garbage.
             let kept = 0;
-            for (let index = 0; index < reads.length; index++)
+            for (let index = 0; index < readCount; index++)
             {
                 if (reads[index].frame >= submits)
                 {
-                    reads[kept++] = reads[index];
+                    const one = reads[index];
+                    reads[index] = reads[kept];
+                    reads[kept++] = one;
                 }
             }
-            reads.length = kept;
+            readCount = kept;
             for (let index = retired.length - 1; index >= 0; index--)
             {
                 if (retired[index].at < submits)

@@ -387,6 +387,9 @@ flowchart TB
   whole, dynamic or not, is watched the same way from then on, and its next unlock sends only the
   pages written since. A loop that streams stores into watched pages marks the pages its next
   turns may reach once, before them, and runs its stores untested.
+  The graphics thread takes in the bytes a call was lent of a buffer as it plays the call
+  (`remote/in-place.js` `brought`), and reads no others of it: the program may already have
+  written those for a later one.
 - **A DISCARD in the guest.** A `DISCARD` of a dynamic buffer while the ring still holds draws
   the host has not made would write over what those draws read. Rather than leave it to the host,
   which would make the draws first, the first such `DISCARD` of a buffer gives it another storage

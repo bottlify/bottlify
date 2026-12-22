@@ -13,6 +13,9 @@ import { createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { createWriteStamps } from './write-stamps.js';
 import { createPort, verifyGuestRange } from '../../../system/port.js';
+import { GuestSpan } from '../internal/guest-span.js';
+import { GL } from '../opengl/constants.js';
+import { indexBounds } from '../opengl/gpu-layout.js';
 
 /**
  * A RAM of `length` bytes whose first byte is guest address `base` in a run's memory,
@@ -399,6 +402,17 @@ test('seeded lends, writes, reads and calls answer as a walk over every lend and
                 assert.equal(memory.readInto(address, length, into, 2), length);
                 assert.deepEqual(into.subarray(2, 2 + length), want, `round ${round} readInto`);
                 assert.deepEqual([into[0], into[1], into[length + 2]], [0xee, 0xee, 0xee]);
+                // And handed run by run where they lie, in order and none twice.
+                const folded = new Uint8Array(length);
+                /** @type {Parameters<typeof memory.foldRuns<number>>[2]} */
+                const put = (done, offset, bytes, from = 0, run = bytes.length)=>{
+                    assert.equal(offset, done, `round ${round} foldRuns' order`);
+                    folded.set(bytes.subarray(from, from + run), offset);
+                    return done + run;
+                };
+                const seen = memory.foldRuns(address, length, put, 0);
+                assert.equal(seen, length);
+                assert.deepEqual(folded, want, `round ${round} foldRuns`);
                 // Each width a field is read at, from the same bytes.
                 const word = (/** @type {number} */ k)=>want[k] | want[k + 1] << 8;
                 const width = length >= 4 ? 4 : length >= 2 ? 2 : 1;
@@ -653,4 +667,39 @@ test('a call given lends read in place reads a range they reach in part as the m
     // KB here. The window answered is the lending's (`viewOf`), made outside this file.
     const bytes = await bytesAllocatedBy(call, { within: 'remote/in-place.js', windows: 5 });
     assert.ok(bytes < 8192, `${bytes} bytes for 2000 calls`);
+});
+
+test('a draw\'s indices read in place on the played side make no view of their pages', async()=>{
+    const { ram, memory, lender } = await inPlaceOver(0);
+    const indices = new Uint16Array(ram.buffer, ram.byteOffset + 0x1000, 0x1000);
+    indices.forEach((_, at)=>void (indices[at] = 3 + at % 100));
+    const bytes = new GuestSpan(createPort(memory), 0x1002, 0x1800);
+    const bounds = { min: 0, max: 0, format: /** @type {'uint16' | 'uint32'} */ ('uint16') };
+    const calls = ()=>{
+        for (let n = 0; n < 2000; n++)
+        {
+            // Half of them lent with the call, as a client array's are.
+            if (n & 1)
+            {
+                memory.take(lender.lend(0x1002, 0x1800), 0x1002, 0x1800);
+            }
+            indexBounds(bytes, GL.UNSIGNED_SHORT, 0xc00, 0, bounds);
+            assert.ok(bounds.min === 3 && bounds.max === 102);
+            memory.unlend();
+        }
+    };
+    for (let round = 0; round < 5; round++)
+    {
+        calls();
+    }
+    // Built-in functions' own bytes, `subarray`'s, count too: a view a page was 420 KB here.
+    const made = await bytesAllocatedBy(calls, { windows: 5 })
+        - await bytesAllocatedBy(()=>{
+            for (let n = 1; n < 2000; n += 2)
+            {
+                memory.take(lender.lend(0x1002, 0x1800), 0x1002, 0x1800);
+                memory.unlend();
+            }
+        }, { windows: 5 });
+    assert.ok(made < 65536, `${made} bytes for 2000 draws`);
 });

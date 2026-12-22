@@ -20,7 +20,7 @@ const MODEL = { ambient: [0, 0, 0, 1], localViewer: false, separateSpecular: fal
 const rounded = values=>values.map(value=>Math.round(value * 1000) / 1000 + 0);
 
 test('the normal matrix is the inverse transpose, which only a non-uniform scale shows', ()=>{
-    const rotated = rotation(m16(), 90, 0, 0, 1);
+    const rotated = rotation(m16(), [90, 0, 0, 1]);
     assert.deepEqual(rounded(normalMatrix(rotated)),
         rounded([rotated[0], rotated[1], rotated[2], rotated[4], rotated[5], rotated[6],
             rotated[8], rotated[9], rotated[10]]), 'a rotation is its own inverse transpose');

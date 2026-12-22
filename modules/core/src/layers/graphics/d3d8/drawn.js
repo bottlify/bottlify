@@ -93,17 +93,17 @@ const SCAN_RATIO = 4;
  * whole indices made for it.
  *
  * @param {{ size: number, low: number, high: number, pending: number, seen: number }} scan
- * @param {number} offset @param {Uint8Array} part
+ * @param {number} offset @param {Uint8Array} part @param {number} [from] @param {number} [length]
  */
-function scanIndices(scan, offset, part){
+function scanIndices(scan, offset, part, from = 0, length = part.length){
     const mask = scan.size - 1;
     let low = scan.low;
     let high = scan.high;
     let value = scan.pending;
-    for (let k = 0; k < part.length; k++)
+    for (let k = 0; k < length; k++)
     {
         const byte = (offset + k) & mask;
-        value |= part[k] << (8 * byte);
+        value |= part[from + k] << (8 * byte);
         if (byte === mask)
         {
             low = Math.min(low, value >>> 0);
@@ -114,7 +114,7 @@ function scanIndices(scan, offset, part){
     scan.pending = value;
     scan.low = low;
     scan.high = high;
-    scan.seen += part.length;
+    scan.seen += length;
     return scan;
 }
 
@@ -163,7 +163,7 @@ function namedRange(streams, count, indices, startIndex, indexCount, indexed){
     SCAN.high = 0;
     SCAN.pending = 0;
     SCAN.seen = 0;
-    const { low, high, seen } = indexed.guest.foldBytes(at, bytes, scanIndices, SCAN);
+    const { low, high, seen } = indexed.guest.foldRuns(at, bytes, scanIndices, SCAN);
     if (seen !== bytes)
     {
         return false;
@@ -173,6 +173,9 @@ function namedRange(streams, count, indices, startIndex, indexCount, indexed){
     NAMED.count = high - low + 1;
     return true;
 }
+
+/** Ranges of one buffer whose records are kept past a write to it, at most. */
+const RANGES_KEPT = 1024;
 
 /**
  * The lowest and highest index each range of a static index buffer names, as
@@ -205,12 +208,13 @@ export function createIndexRanges(watchWrites){
         return null;
     }
     /**
-     * Each buffer's watch, over the storage it had when watched, and its ranges
-     * by their first index's address.
+     * Each buffer's watch, over the storage it had when watched, its ranges by their
+     * first index's address, and how often it was found written (`writes`): a range read
+     * before the last is forgotten, its record kept for the next read of it.
      *
      * @type {WeakMap<object, { base: number,
-     *     watch: import('../opengl/kept-ranges.js').RangeWatch | null, ranges: Map<number,
-     *     { bytes: number, low: number, high: number }> }>}
+     *     watch: import('../opengl/kept-ranges.js').RangeWatch | null, writes: number,
+     *     ranges: Map<number, { bytes: number, low: number, high: number, writes: number }> }>}
      */
     const buffers = new WeakMap();
     return {
@@ -221,7 +225,7 @@ export function createIndexRanges(watchWrites){
                 // The watch looks at every page as it begins: the read after
                 // this miss is what it compares against.
                 kept = { base: indices.base, watch: watchWrites(indices.base, indices.length),
-                    ranges: new Map() };
+                    writes: 0, ranges: new Map() };
                 buffers.set(indices, kept);
                 return null;
             }
@@ -231,18 +235,33 @@ export function createIndexRanges(watchWrites){
             }
             if (wroteSince(kept.watch, at, bytes))
             {
-                kept.ranges.clear();
+                kept.writes++;
+                if (kept.ranges.size > RANGES_KEPT)
+                {
+                    kept.ranges.clear();
+                }
                 return null;
             }
             const range = kept.ranges.get(at);
-            return range !== undefined && range.bytes === bytes ? range : null;
+            return range !== undefined && range.bytes === bytes && range.writes === kept.writes
+                ? range : null;
         },
         keep(indices, at, bytes, low, high){
             const kept = buffers.get(indices);
-            if (kept !== undefined && kept.watch !== null && kept.base === indices.base)
+            if (kept === undefined || kept.watch === null || kept.base !== indices.base)
             {
-                kept.ranges.set(at, { bytes, low, high });
+                return;
             }
+            let range = kept.ranges.get(at);
+            if (range === undefined)
+            {
+                range = { bytes, low, high, writes: 0 };
+                kept.ranges.set(at, range);
+            }
+            range.bytes = bytes;
+            range.low = low;
+            range.high = high;
+            range.writes = kept.writes;
         },
     };
 }

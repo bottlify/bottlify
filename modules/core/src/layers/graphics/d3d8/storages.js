@@ -35,7 +35,7 @@ const STORAGES = 3;
  * @param {number[]} storages  the buffer's, its first one at its creation
  * @param {{ allocate: (bytes: number) => number,
  *     renderer?: { renameBuffer?: (buffer: any) => void } | null,
- *     left?: (address: number, length: number) => void }} use
+ *     left?: (address: number, length: number, buffer: any) => void }} use
  */
 export function storageCalls(buffer, storages, use){
     return {
@@ -68,7 +68,7 @@ export function storageCalls(buffer, storages, use){
             }
             buffer.base = address >>> 0;
             use.renderer?.renameBuffer?.(buffer);
-            use.left?.(left, buffer.length);
+            use.left?.(left, buffer.length, buffer);
             buffer.renamed?.(left);
             return 0;
         },

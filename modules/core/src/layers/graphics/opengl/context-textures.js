@@ -5101,6 +5101,21 @@ export function installTextureCalls(context, kernel){
             kernel.side.setTexCoord(unit - GL.TEXTURE0, s, t, r, q);
         },
 
+        /** The command ring's form (`glClearColorv`). @param {number} unit
+         * @param {ArrayLike<number>} v */
+        glMultiTexCoord4fvARB(unit, v){
+            if (!kernel.taken() && !enter('glMultiTexCoord4fARB', unit, v[0], v[1], v[2], v[3]))
+            {
+                return;
+            }
+            if (unit < GL.TEXTURE0 || unit >= GL.TEXTURE0 + TEXTURE_UNITS)
+            {
+                setError(GL.INVALID_ENUM);
+                return;
+            }
+            kernel.side.setTexCoord(unit - GL.TEXTURE0, v[0], v[1], v[2], v[3]);
+        },
+
         // --- GL_ARB_texture_compression ---
 
         /**
