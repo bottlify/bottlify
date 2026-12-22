@@ -1834,6 +1834,30 @@ test('every runtime of a run appends its new blocks to the store\'s map while it
     await third.runtime.flush();
 });
 
+test('on the virtual clock the map takes a run\'s blocks at its flush, none by a timer', async t=>{
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const { memoryTranslationStore } = await import('./cache.js');
+    const settle = ()=>new Promise(resolve=>setImmediate(resolve));
+    const inner = memoryTranslationStore();
+    let appends = 0;
+    const m = machine({ bundleId: 'test', clock: 'virtual', store: { ...inner,
+        append: (/** @type {string} */ key, /** @type {Uint8Array} */ bytes)=>{
+            appends++;
+            return inner.append(key, bytes);
+        } } });
+    m.write(CODE, COUNTDOWN);
+    await settle();
+    m.runtime.noteHot(CODE);
+    await m.runtime.translatePending();
+    await settle();
+    assert.ok(m.runtime.entryOf(CODE) >= 0);
+    t.mock.timers.tick(30_000);
+    await settle();
+    assert.equal(appends, 0, 'a put by a timer moves what goes from the run\'s cache');
+    await m.runtime.flush();
+    assert.equal(appends, 1);
+});
+
 test('a flush made while the map of blocks is still read leaves no interval sending after it',
     async t=>{
         const { memoryTranslationStore } = await import('./cache.js');
