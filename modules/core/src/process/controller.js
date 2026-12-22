@@ -426,14 +426,14 @@ export function processController(deps){
                         // from expiring. In full: a wait this long was asked
                         // for, and a cap here would make it end early.
                         creditClock(Infinity);
-                        const waitedMs = journal.end(wait.phase);
+                        journal.end(wait.phase);
                         // The frame's idle time by what it waited on: a call on
                         // the host by name, the process's other executors.
                         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                         {
                             journal.note(noteName(wait.phase,
                                 onHost > 0 ? bridge.lastSuspended() : '',
-                                othersRung !== null), waitedMs);
+                                othersRung !== null), journal.measured());
                         }
                     }
 
@@ -598,11 +598,11 @@ export function processController(deps){
                             until.sleep = true;
                             until.deadlineMs = nextDeadlineMs();
                             await pacing.wait(until);
-                            const waitedMs = journal.end('idle-deadline');
+                            journal.end('idle-deadline');
                             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                             {
                                 journal.note(`idle-deadline ${kernel.nextDeadlineOn?.()
-                                    ?? 'timer'}`, waitedMs);
+                                    ?? 'timer'}`, journal.measured());
                             }
                             continue;
                         }
@@ -626,8 +626,9 @@ export function processController(deps){
                             until.sleep = true;
                             until.deadlineMs = null;
                             await pacing.wait(until);
+                            journal.end('idle-host-wait');
                             journal.note(nested ? 'idle-host-wait inside a call'
-                                : 'idle-host-wait other process', journal.end('idle-host-wait'));
+                                : 'idle-host-wait other process', journal.measured());
                             continue;
                         }
                         if (coming !== null)

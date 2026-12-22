@@ -33,12 +33,18 @@ import { REPO_ROOT, isMain } from '../lib/common.mjs';
 const BASELINE = new URL('./garbage-baseline.json', import.meta.url);
 const RUN = fileURLToPath(new URL('./garbage-run.mjs', import.meta.url));
 
-/** How far past its listed bytes a site or a thread may read before it has grown. */
-const GROWN = 2;
+/**
+ * How far past its listed bytes a site or a thread may read before it has grown: a wait's
+ * site reads two to three times over as a frame waits longer. A new site is held strictly.
+ */
+const GROWN = 4;
 /** Samples in every window for a site to be a step's: fewer is chance. */
 const STEADY = 4;
-/** Samples a listed site's bytes should have given for none to say it is gone. */
-const GONE = 20;
+/**
+ * Samples a listed site's bytes should have given for none to say it is gone. Many: V8 makes
+ * a small object in one run and does without it in the next, by how it optimised.
+ */
+const GONE = 100;
 /** Bytes between two samples, at which a boxed number is told from an object. */
 export const INTERVAL = 1064;
 

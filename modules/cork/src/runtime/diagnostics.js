@@ -324,14 +324,15 @@ export function createDiagnostics(state){
     const forcedAt = new Map();
     // The counter word folded the way the layer folds it: exact as long as
     // reads come less than 2^32 instructions apart.
-    let counted = 0;
-    let lastWord = 0;
+    // In an array: a variable a closure moves is a number boxed at every slice.
+    const folded = new Float64Array(2);
+    const [COUNTED, LAST_WORD] = [0, 1];
     const fold = ()=>{
         const word = counterWord();
-        counted += (word - lastWord) >>> 0;
-        lastWord = word;
+        folded[COUNTED] += (word - folded[LAST_WORD]) >>> 0;
+        folded[LAST_WORD] = word;
     };
-    lastWord = counterWord();
+    folded[LAST_WORD] = counterWord();
 
     /**
      * Why the translator has no entry at an untranslated exit's target, the
@@ -537,25 +538,30 @@ export function createDiagnostics(state){
     // whole snapshot below sorts the exit targets and names each one's
     // reason across the candidate queue -- a third of a loading phase's
     // engine time when it was asked that often.
-    // One record, filled in place and read at once by its caller: asked at
-    // every slice and twice a turn, a record a time was garbage.
+    // One record, each figure worked out as it is read: the loop asks for the modules
+    // twice a turn, and the milliseconds and shares nobody read there were numbers boxed.
     /** @type {ReturnType<Runtime['counters']>} */
-    const sliceCounters = { regions: 0, modules: 0, invalidations: 0, translatedShare: 0,
-        retired: 0, timed: false, translateMs: 0, exits,
+    const sliceCounters = {
+        get regions(){ return rt.regions.size; },
+        get modules(){ return counts.modules; },
+        get invalidations(){ return counts.invalidations; },
+        get translatedShare(){
+            return folded[COUNTED] > 0 ? rt.corkRetired / folded[COUNTED] : 0;
+        },
+        get retired(){ return rt.corkRetired; },
+        // Whether the milliseconds below were measured (`timings`): 0 otherwise.
+        get timed(){
+            return import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true;
+        },
+        get translateMs(){
+            return counts.formingMs + counts.lookupMs + counts.emitMs + counts.encodeMs
+                + counts.storeMs + counts.instantiateMs + counts.publishMs;
+        },
+        exits,
         ...transferChecks ? { transferChecks: transferChecks.counts } : {} };
     /** @type {Runtime['counters']} */
     const counters = ()=>{
         fold();
-        sliceCounters.regions = rt.regions.size;
-        sliceCounters.modules = counts.modules;
-        sliceCounters.invalidations = counts.invalidations;
-        sliceCounters.translatedShare = counted > 0 ? rt.corkRetired / counted : 0;
-        sliceCounters.retired = rt.corkRetired;
-        // Whether the milliseconds below were measured (`timings`): 0 otherwise.
-        sliceCounters.timed = import.meta.BOTTLIFY_DIAGNOSTICS !== false
-            && settings.timings === true;
-        sliceCounters.translateMs = counts.formingMs + counts.lookupMs + counts.emitMs
-            + counts.encodeMs + counts.storeMs + counts.instantiateMs + counts.publishMs;
         return sliceCounters;
     };
     /** @param {import('@bottlify/cellar').Frames['kindOf']} [kindOf] */
@@ -681,7 +687,7 @@ export function createDiagnostics(state){
             moduleBytes: counts.moduleBytes,
             modules: counts.modules,
             batchModulesHeld: rt.batchInstances.live(),
-            translatedShare: counted > 0 ? rt.corkRetired / counted : 0,
+            translatedShare: folded[COUNTED] > 0 ? rt.corkRetired / folded[COUNTED] : 0,
             retired: rt.corkRetired,
             cacheHits: counts.cacheHits,
             cacheMisses: counts.cacheMisses,

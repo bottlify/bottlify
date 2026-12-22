@@ -79,6 +79,15 @@ const threadFields = slotLayout({
     exitCode: 'nullable', waitId: 'number', awaitingHost: 'boolean', answeredElsewhere: 'boolean',
 });
 
+/**
+ * What `times` holds: when the last slice ended; the processor time the threads took;
+ * instructions this executor retires a host ms, averaged over its last turns that ran their
+ * whole budget, the host calls inside them included; when the last shared turn returned; and
+ * since when this executor has had nothing of its own while another ran a thread it could
+ * run (`RECALL_MS`), below zero for not.
+ */
+const [LAST_END, CPU_MS, PER_MS, SHARED_END, IDLE_SINCE, TIMES] = [0, 1, 2, 3, 4, 5];
+
 /** How many seconds back the busy time by thread is kept. */
 const BUSY_SECONDS = 10;
 
@@ -368,12 +377,6 @@ export function createScheduler(options){
     const soloQuantum = options.soloQuantum ?? quantum * 10;
     const turnMs = options.turnMs ?? 0;
     const hostAnswering = options.hostAnswering ?? (()=>false);
-    /**
-     * Instructions this executor retires a host ms, from its turns that ran
-     * their whole budget -- host calls inside them included, so code that
-     * calls out a lot is slower by it -- averaged over the last few.
-     */
-    let perMs = 0;
     // The run's tables, never memory of its own: whoever builds a scheduler places them.
     const { pages, counters } = options;
     if (!pages || !counters)
@@ -456,7 +459,13 @@ export function createScheduler(options){
     const recentTurns = Array.from({ length: RECENT_TURNS },
         ()=>({ thread: '', ms: 0, end: -Infinity, outside: 0 }));
     let recentAt = 0;
-    let lastEnd = 0;
+    /**
+     * The host times the scheduler moves at every turn, in one array: a time kept in a
+     * variable a closure holds, or answered by a call, is a number boxed each time.
+     */
+    const times = new Float64Array(TIMES);
+    times[SHARED_END] = -1;
+    times[IDLE_SINCE] = -1;
     /**
      * Host ms each thread held the machine, and ms between slices, by second
      * of the last BUSY_SECONDS: how much of the machine's time each thread
@@ -1011,7 +1020,7 @@ export function createScheduler(options){
         // slices run meanwhile by thread, and the time spent outside any.
         // A gap longer than what it keeps written ahead is heard.
         if (next.shortWait
-            && next.lastRanAt !== undefined)
+            && next.lastRanAt > -Infinity)
         {
             const t = wall();
             const gap = t - next.lastRanAt;
@@ -1084,6 +1093,7 @@ export function createScheduler(options){
         turn.thread = next.name ?? '?';
         turn.ms = held;
         turn.end = began + held;
+        const lastEnd = times[LAST_END];
         turn.outside = lastEnd === 0 ? 0 : Math.max(0, began - lastEnd);
         const slot = busySlot(began);
         const name = next.name ?? '?';
@@ -1098,14 +1108,14 @@ export function createScheduler(options){
         const windowStart = (Math.floor(began / 1000) - BUSY_SECONDS + 1) * 1000;
         // Slices on several executors overlap: none of that is time between them.
         between[slot] += lastEnd === 0 ? 0 : Math.max(0, began - Math.max(lastEnd, windowStart));
-        lastEnd = Math.max(lastEnd, began + held);
-        next.lastRanAt = lastEnd;
+        times[LAST_END] = Math.max(lastEnd, began + held);
+        next.lastRanAt = times[LAST_END];
         next.instructions += instructions;
         // The processor time Windows reports (GetThreadTimes, GetProcessTimes):
         // a slice's own, so the process's adds up past the wall clock when its
         // threads run on several executors at once.
-        next.cpuMs = (next.cpuMs ?? 0) + held;
-        cpuMs += held;
+        next.cpuMs += held;
+        times[CPU_MS] += held;
         next.sincePublished += instructions;
         // Where the heaviest slice of the interval began: one page names
         // the module, and a slice weighs what it retired, so this is the
@@ -1218,7 +1228,6 @@ export function createScheduler(options){
         return false;
     };
     /** The processor time every slice of the process has taken, in milliseconds. */
-    let cpuMs = 0;
     /** Slices run on the other executors, and the most threads running at once, this one's included. */
     let executorSlices = 0;
     let mostAtOnce = 0;
@@ -1249,9 +1258,6 @@ export function createScheduler(options){
             : ms < 20 ? '20' : 'more';
         buckets[key]++;
     };
-    /** When the last shared turn returned, for the time the caller kept between turns. */
-    let sharedTurnEnd = -1;
-
     /**
      * The last threads placed on another executor, each with its calls into the
      * host a hundred thousand instructions when it went (`?`: not yet measured),
@@ -1365,8 +1371,6 @@ export function createScheduler(options){
     let answeredAt = -1;
     /** Their asks inside a slice here put off to the next back edge (`beforeTrap`). */
     let putOff = 0;
-    /** Since when this executor has had nothing of its own while another ran a thread it could run (`RECALL_MS`). */
-    let idleSince = -1;
     /**
      * Whether a ready thread was left this turn for the executor its mask
      * names to open (`waitsForExecutor`): a turn that ran nothing then is the
@@ -2160,6 +2164,7 @@ export function createScheduler(options){
         // thread, time-critical, woke behind a game thread's 100 000
         // instructions, a tick 2 to 5 ms late one time in three, and the
         // sound thread it wakes ran dry.
+        const perMs = times[PER_MS];
         const untilDeadline = clear === Infinity || perMs === 0 ? Infinity
             : Math.max(DEADLINE_SLICE, Math.floor(perMs * Math.max(0, clear)));
         const asked = Math.min(untilDeadline, solo ? soloQuantum
@@ -2186,7 +2191,8 @@ export function createScheduler(options){
         const held = wall() - began;
         if (instructions >= asked && held > 0)
         {
-            perMs = perMs === 0 ? instructions / held : perMs * 0.75 + instructions / held * 0.25;
+            times[PER_MS] = perMs === 0 ? instructions / held
+                : perMs * 0.75 + instructions / held * 0.25;
         }
         account(next, instructions, began, from, cpu.eip(), asked);
         // A slice that ended on a host call still answering: the answer is the
@@ -2427,13 +2433,13 @@ export function createScheduler(options){
         let recall = false;
         if (here === null && placedMayRunHere())
         {
-            idleSince = idleSince < 0 ? wall() : idleSince;
+            times[IDLE_SINCE] = times[IDLE_SINCE] < 0 ? wall() : times[IDLE_SINCE];
             let handsOff = false;
             for (let at = 0; at < placed.length; at++)
             {
                 handsOff ||= wall() - (placed[at].thread.wokeHereAt ?? -Infinity) < HANDOFF_MS;
             }
-            recall = wall() - idleSince >= (handsOff ? RECALL_MS : IDLE_RECALL_MS);
+            recall = wall() - times[IDLE_SINCE] >= (handsOff ? RECALL_MS : IDLE_RECALL_MS);
             if (recall)
             {
                 for (let at = 0; at < placed.length; at++)
@@ -2444,7 +2450,7 @@ export function createScheduler(options){
         }
         else
         {
-            idleSince = -1;
+            times[IDLE_SINCE] = -1;
         }
         // An executor whose thread is wanted back -- suspended, ended by
         // another, called back here, bound to the host since it was placed --
@@ -2487,9 +2493,9 @@ export function createScheduler(options){
      */
     const runShared = remotes=>{
         const turnFrom = wall();
-        if (sharedTurnEnd >= 0)
+        if (times[SHARED_END] >= 0)
         {
-            sharedTime.betweenMs += turnFrom - sharedTurnEnd;
+            sharedTime.betweenMs += turnFrom - times[SHARED_END];
         }
         sharedTime.turns++;
         playPinned(remotes);
@@ -2499,7 +2505,7 @@ export function createScheduler(options){
         }
         finally
         {
-            sharedTurnEnd = wall();
+            times[SHARED_END] = wall();
         }
     };
 
@@ -2789,6 +2795,9 @@ export function createScheduler(options){
                  * values; the absolute one is composed at each turn.
                  */
                 priority: 0,
+                /** Its processor time, and when its last slice ended; host ms. */
+                cpuMs: 0,
+                lastRanAt: -Infinity,
                 /** When it last became ready without running: what starvation is measured from. */
                 readySince: now(),
                 /** Turns it was given for having been passed over too long. */
@@ -2914,7 +2923,7 @@ export function createScheduler(options){
         walk: ()=>threads.values(),
 
         /** The processor time the process's threads have taken, in milliseconds. */
-        cpuMs: ()=>cpuMs,
+        cpuMs: ()=>times[CPU_MS],
 
         /** How many threads are ready to run with no executor running them. */
         readyCount: readyNumber,
@@ -3649,7 +3658,7 @@ export function createScheduler(options){
                 // waited for this executor's answers, its host calls' ms here,
                 // its crossings]. Ready time is counted when the thread starts.
                 threadTimes: JSON.stringify(Object.fromEntries(threads.map(thread=>[thread.name,
-                    [thread.instructions, Math.round(thread.cpuMs ?? 0),
+                    [thread.instructions, Math.round(thread.cpuMs),
                         Math.round(thread.readyMs ?? 0), Math.round(thread.waitedMs ?? 0),
                         Math.round(thread.hostTotal ?? 0), thread.crossings ?? 0]]))),
                 current: current ? current.name : null,

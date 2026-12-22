@@ -10,7 +10,7 @@ import { agreed, judge, settled, shrink } from './check-garbage.mjs';
 
 const RUN = 'runHere modules/core/src/threads.js';
 /** A thread's measure. @param {Record<string, number>} sites @param {number} [numbers] */
-const thread = (sites, numbers = 0)=>({ numbers, grain: 1, sites: new Map(Object.entries(sites)
+const thread = (sites, numbers = 0)=>({ numbers, grain: 0.1, sites: new Map(Object.entries(sites)
     .map(([site, bytes])=>[site, { bytes, line: 2034, steady: true }])) });
 
 test('a site that is not listed fails, by its line', ()=>{
@@ -22,8 +22,8 @@ test('a site that is not listed fails, by its line', ()=>{
 test('a listed site may make what it is listed with, and no more', ()=>{
     const listed = { engine: { sites: { [RUN]: 64 }, numbers: 0 } };
     assert.deepEqual(judge({ engine: thread({ [RUN]: 70 }) }, listed), []);
-    assert.deepEqual(judge({ engine: thread({ [RUN]: 200 }) }, listed),
-        [`engine: ${RUN}:2034 allocates 200 bytes a step, 64 listed`]);
+    assert.deepEqual(judge({ engine: thread({ [RUN]: 300 }) }, listed),
+        [`engine: ${RUN}:2034 allocates 300 bytes a step, 64 listed`]);
 });
 
 test('a listed site that makes nothing now fails until it is taken off the list', ()=>{
@@ -44,8 +44,8 @@ test('a listed site that makes nothing now fails until it is taken off the list'
 test('boxed numbers are held by thread', ()=>{
     const listed = { engine: { sites: {}, numbers: 40 } };
     assert.deepEqual(judge({ engine: thread({}, 50) }, listed), []);
-    assert.deepEqual(judge({ engine: thread({}, 100) }, listed),
-        ['engine: 100 bytes of boxed numbers a step, 40 listed']);
+    assert.deepEqual(judge({ engine: thread({}, 200) }, listed),
+        ['engine: 200 bytes of boxed numbers a step, 40 listed']);
 });
 
 test('a thread that was listed and not measured, or opened unlisted, fails', ()=>{
@@ -67,8 +67,8 @@ test('two runs accuse only of what both have', ()=>{
 
 test('the list only shrinks when it is written', ()=>{
     const listed = { engine: { sites: { [RUN]: 64, 'gone a.js': 80 }, numbers: 40 } };
-    assert.deepEqual(shrink({ engine: thread({ [RUN]: 20, 'new b.js': 16 }, 60) }, listed),
-        { engine: { sites: { [RUN]: 20 }, numbers: 40 } });
+    assert.deepEqual(shrink({ engine: thread({ [RUN]: 10, 'new b.js': 16 }, 60) }, listed),
+        { engine: { sites: { [RUN]: 10 }, numbers: 40 } });
     assert.deepEqual(shrink({ engine: thread({ [RUN]: 50, 'gone a.js': 80 }, 30) }, listed), listed,
         'a little less is how runs vary, not a site cut');
 });
