@@ -98,22 +98,28 @@ export function validMapFlags(flags){
 /**
  * The titlecase letters by the small letter each is the capital of: the Greek
  * letters with a prosgegrammeni, which are the simple capitals of the small
- * letters with a ypogegrammeni whose full capital is two letters.
+ * letters with a ypogegrammeni whose full capital is two letters. Made when a
+ * letter first needs one: most programs never do.
  *
- * @type {Map<string, string>}
+ * @type {Map<string, string> | null}
  */
-const TITLECASE_OF = new Map();
+let titlecaseOf = null;
+/** From the first of them in Unicode's Greek Extended block to the last. */
+const TITLECASE_FIRST = 0x1f88;
+const TITLECASE_LAST = 0x1ffc;
 function findTitlecase(){
-    for (let code = 0; code < 0x10000; code++)
+    /** @type {Map<string, string>} */
+    const found = new Map();
+    for (let code = TITLECASE_FIRST; code <= TITLECASE_LAST; code++)
     {
         const character = String.fromCharCode(code);
-        if (/\p{Lt}/u.test(character) && character.toLowerCase().length === 1)
+        if (/\p{Lt}/u.test(character))
         {
-            TITLECASE_OF.set(character.toLowerCase(), character);
+            found.set(character.toLowerCase(), character);
         }
     }
+    return found;
 }
-findTitlecase();
 
 /**
  * A character in one case, one for one: Unicode's simple case mapping, which
@@ -156,7 +162,7 @@ const caseOf = (character, upper, linguistic, turkish)=>{
     {
         return changed;
     }
-    return upper ? TITLECASE_OF.get(character) ?? character : character;
+    return upper ? (titlecaseOf ??= findTitlecase()).get(character) ?? character : character;
 };
 
 /**

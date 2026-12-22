@@ -68,3 +68,43 @@ test('flags taken alone or together as Windows takes them', ()=>{
 test('title case keeps the word open across either apostrophe', ()=>{
     assert.equal(map("DON'T DON\u2019T RE-DO", LCMAP_TITLECASE), "Don't Don\u2019t Re-Do");
 });
+
+test('the titlecase letters are looked for once a letter needs one, and where they are',
+    async()=>{
+        const { fromCharCode } = String;
+        let looked = 0;
+        String.fromCharCode = (...codes)=>{
+            looked += codes.length;
+            return fromCharCode(...codes);
+        };
+        try
+        {
+            const fresh = await import(new URL('./lcmap.js?fresh', import.meta.url).href);
+            const upper = (/** @type {string} */ text)=>
+                fresh.mapText(text, LCMAP_UPPERCASE, isSymbol, false);
+            assert.ok(looked < 200, `${looked} characters made as the module loads`);
+            assert.equal(upper('abc'), 'ABC');
+            assert.ok(looked < 200, `${looked} once plain letters are mapped`);
+            assert.equal(upper('ᾳ'), 'ᾼ');
+            assert.ok(looked < 400, `${looked} once a titlecase letter is asked for`);
+        }
+        finally
+        {
+            String.fromCharCode = fromCharCode;
+        }
+    });
+
+test('every small letter whose capital is a titlecase letter has it, of all there are', ()=>{
+    let found = 0;
+    for (let code = 0; code < 0x10000; code++)
+    {
+        const title = String.fromCharCode(code);
+        const small = title.toLowerCase();
+        if (/\p{Lt}/u.test(title) && small.length === 1 && small.toUpperCase().length > 1)
+        {
+            found++;
+            assert.equal(map(small, LCMAP_UPPERCASE), title, code.toString(16));
+        }
+    }
+    assert.equal(found, 27);
+});
