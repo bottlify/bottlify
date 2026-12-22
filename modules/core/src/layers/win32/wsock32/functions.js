@@ -2695,7 +2695,7 @@ export function createWinsockFunctions(host){
                     const result = kernel('WaitForMultipleObjectsEx')(
                         [total, events, waitAll, timeout, alertable]);
                     return result instanceof Promise ? result.then(settle) : settle(result);
-                })),
+                }), -1),
 
         /**
          * connect: TCP/IP carries no connect data and grants no quality of

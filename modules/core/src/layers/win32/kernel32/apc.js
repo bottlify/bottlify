@@ -455,6 +455,7 @@ export function createApcs(host){
 
             WaitForSingleObjectEx: {
                 sig: 'DWORD WaitForSingleObjectEx(HANDLE, DWORD dwMilliseconds, BOOL bAlertable)',
+                noRoom: -1,
                 /** @param {number[]} args */
                 handler: ([handle, milliseconds, alertable])=>waitWith(alertable !== 0,
                     ()=>host.call('WaitForSingleObject')([handle, milliseconds])),
@@ -463,6 +464,7 @@ export function createApcs(host){
             WaitForMultipleObjectsEx: {
                 sig: 'DWORD WaitForMultipleObjectsEx(DWORD nCount, const HANDLE *lpHandles, '
                     + 'BOOL bWaitAll, DWORD dwMilliseconds, BOOL bAlertable)',
+                noRoom: -1,
                 /** @param {number[]} args */
                 handler: ([count, handles, waitAll, milliseconds, alertable])=>
                     waitWith(alertable !== 0, ()=>host.call('WaitForMultipleObjects')(
@@ -477,6 +479,7 @@ export function createApcs(host){
             SignalObjectAndWait: {
                 sig: 'DWORD SignalObjectAndWait(HANDLE hObjectToSignal, HANDLE hObjectToWaitOn, '
                     + 'DWORD dwMilliseconds, BOOL bAlertable)',
+                noRoom: -1,
                 /** @param {number[]} args */
                 handler: ([signal, waitOn, milliseconds, alertable])=>{
                     const kind = kernel.handles.typeOf(signal >>> 0);
@@ -511,6 +514,7 @@ export function createApcs(host){
             MsgWaitForMultipleObjectsEx: {
                 sig: 'DWORD MsgWaitForMultipleObjectsEx(DWORD nCount, const HANDLE *pHandles, '
                     + 'DWORD dwMilliseconds, DWORD dwWakeMask, DWORD dwFlags)',
+                noRoom: -1,
                 /** @param {number[]} args */
                 handler: ([count, handles, milliseconds, mask, flags])=>
                     waitWith((flags & MWMO_ALERTABLE) !== 0,

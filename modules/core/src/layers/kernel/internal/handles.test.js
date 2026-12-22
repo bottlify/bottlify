@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { createMemory, openTable } from '@bottlify/cellar';
+import { RoomRefused, createMemory, openTable } from '@bottlify/cellar';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FIRST_HANDLE, createHandleTable } from './handles.js';
@@ -203,7 +203,7 @@ test('fragmented closes follow FIFO through growth, wrap, adoption and disposal'
         place(size){
             if (refuse)
             {
-                throw new RangeError('no room');
+                throw new RoomRefused('no room', 'none');
             }
             const at = run.place(size);
             assert.ok(!held.has(at));
@@ -226,11 +226,6 @@ test('fragmented closes follow FIFO through growth, wrap, adoption and disposal'
     table.close(handles[0]);
     assert.equal(slots.used(), 99);
     assert.equal(held.size, 1, 'no page for one closed range');
-    refuse = true;
-    assert.throws(()=>table.close(handles[2]), /no room/);
-    assert.equal(table.resolve(handles[2]), 2);
-    assert.equal(slots.used(), 99);
-    refuse = false;
     const pending = [handles[0]];
     for (let i = 2; i < handles.length; i += 2)
     {
@@ -375,18 +370,64 @@ test('refusing another slot page consumes neither a fresh nor a reused number', 
     const run = await createMemory({ memory: { hot: 8 << 20 } });
     t.after(()=>run.close());
     const table = createHandleTable({ run, limit: FIRST_HANDLE + 128 * 4 });
-    for (let i = 0; i < 128; i++)
+    const refused = ()=>{
+        throw new RoomRefused('no room', 'none');
+    };
+    for (let i = 0; i < 100; i++)
     {
         table.open('thread', i);
     }
-    const fail = t.mock.method(run, 'place', ()=>{ throw new RangeError('no room'); });
+    // The room ahead refused is no open's failure while there are rows.
+    const none = t.mock.method(run, 'place', refused);
+    for (let i = 100; i < 128; i++)
+    {
+        table.open('thread', i);
+    }
+    assert.ok(none.mock.callCount() > 1, 'asked for before it was needed, and again');
+    assert.throws(()=>table.room(), /no room/);
     assert.throws(()=>table.open('event', 'fresh'), /no room/);
-    fail.mock.restore();
+    none.mock.restore();
     const last = table.open('event', 'last');
     assert.equal(last, FIRST_HANDLE + 128 * 4);
     table.close(last);
-    t.mock.method(run, 'place', ()=>{ throw new RangeError('no room'); });
+    t.mock.method(run, 'place', refused);
     assert.throws(()=>table.open('event', 'reused'), /no room/);
     assert.equal(table.diagnostics().pendingReuse, 1);
+    table.dispose();
+});
+
+test('there is room for the next handles before they are asked for', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const table = createHandleTable({ run });
+    for (let i = 0; i < 125; i++)
+    {
+        table.open('thread', i);
+    }
+    t.mock.method(run, 'place', ()=>{
+        throw new RoomRefused('no room', 'none');
+    });
+    table.room();
+    for (let i = 0; i < 100; i++)
+    {
+        table.open('event', i);
+    }
+    table.dispose();
+});
+
+test('a close does not fail for want of memory: its number is only not used again', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const table = createHandleTable({ run, limit: FIRST_HANDLE + 3 * 4 });
+    const handles = [0, 1, 2, 3].map(i=>table.open('event', i));
+    table.close(handles[0]);
+    const none = t.mock.method(run, 'place', ()=>{
+        throw new RoomRefused('no room', 'none');
+    });
+    assert.equal(table.close(handles[2]), 2);
+    assert.equal(table.typeOf(handles[2]), null);
+    none.mock.restore();
+    assert.equal(table.open('event', 'again'), handles[0]);
+    assert.throws(()=>table.open('event', 'none'), /exhausted/);
     table.dispose();
 });

@@ -119,3 +119,12 @@ test('in a 64-bit process the external UI handler and its context are kept whole
     assert.equal(fns.MsiSetExternalUIW.handler([handler, 0x7, 2 ** 33 + 0x10]), 0);
     assert.equal(fns.MsiSetExternalUIW.handler([0, 0, 0]), handler, 'and returned whole');
 });
+
+test('no function answers an installation done where there was no memory for it', ()=>{
+    const { fns } = setup();
+    assert.equal(fns.MsiInstallProductW.noRoom, 14, 'ERROR_OUTOFMEMORY');
+    assert.equal(fns.MsiQueryProductStateA.noRoom, -1, 'INSTALLSTATE_UNKNOWN');
+    assert.equal(fns.MsiEvaluateConditionW.noRoom, 3, 'MSICONDITION_ERROR');
+    assert.equal(fns.MsiCreateRecord.noRoom, 0, 'no handle');
+    assert.equal(fns.MsiGetLanguage.noRoom, undefined);
+});

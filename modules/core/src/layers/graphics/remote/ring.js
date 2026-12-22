@@ -28,7 +28,7 @@
 
 import { GatherRefused, RingClosed, createRingMemory, openRing, ringBytes,
     ringMemoryAt } from '@bottlify/cellar';
-import { ByteRange } from '../../../system/byte-range.js';
+import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { writeRange } from '../../../system/port.js';
 import { createWriter } from './wire.js';
 import { WRITE_BYTES } from './read-back.js';
@@ -527,6 +527,10 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
  *     give: (at: number) => void, identity?: import('@bottlify/cellar').Identity }} GatherRun
  */
 
+/** How long a record waits for a place to be gathered in, and how often it is asked for. */
+const GATHER_ROOM_MS = 10_000;
+const GATHER_LOOK_MS = 10;
+
 /**
  * The reading side of a ring. `take` is handed each record's kind, buffer, place,
  * length, number and time; a record in parts whole, gathered in a place of `run`'s
@@ -549,6 +553,8 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
     /** Where a record in parts is gathered, and its bytes: none until one comes. */
     let gatherAt = -1;
     let gatherBytes = 0;
+    /** Since when there was no memory to gather the next record in; -1 while there is. */
+    let refusedAt = -1;
     /** Whether a record taken is kept past its call. */
     let held = false;
     /** What the serving loop waits on while a record is held. @type {(() => void) | null} */
@@ -623,6 +629,29 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
     };
 
     /**
+     * `peek`, and null while there is no memory to gather the record in: it lies in the ring
+     * and is read by a later look, as a root ended for it is every picture of the program's
+     * lost. Past `GATHER_ROOM_MS` the refusal is the reader's end, thrown.
+     */
+    const peekInRoom = ()=>{
+        try
+        {
+            const next = peek();
+            refusedAt = -1;
+            return next;
+        }
+        catch (e){
+            const at = performance.now();
+            if (!roomDenied(e) || (refusedAt >= 0 && at - refusedAt >= GATHER_ROOM_MS))
+            {
+                throw e;
+            }
+            refusedAt = refusedAt < 0 ? at : refusedAt;
+            return null;
+        }
+    };
+
+    /**
      * Takes the records there are, `most` at the most, until one is held:
      * how many.
      *
@@ -637,7 +666,7 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
             {
                 break;
             }
-            const next = peek();
+            const next = peekInRoom();
             if (!next)
             {
                 break;
@@ -735,6 +764,12 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
                 }
                 if (held)
                 {
+                    continue;
+                }
+                if (refusedAt >= 0)
+                {
+                    // Memory given back rings no bell of this ring's.
+                    await new Promise(resolve=>setTimeout(resolve, GATHER_LOOK_MS));
                     continue;
                 }
                 // Records written before the close are still read.

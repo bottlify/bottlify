@@ -42,6 +42,7 @@ async function setup(){
     const table = new Map();
     let nextHandle = 4;
     const handles = {
+        room: ()=>{},
         /** @param {string} type @param {any} object */
         open(type, object){
             table.set(nextHandle, { type, object });

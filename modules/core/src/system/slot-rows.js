@@ -5,6 +5,7 @@
  */
 
 import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
+import { roomDenied } from './byte-range.js';
 
 /** @typedef {import('@bottlify/cellar').Table} Table */
 /** @typedef {{ rows: SlotRows, table: Table }} Page */
@@ -41,13 +42,51 @@ export class SlotRows {
                 return page;
             }
         }
+        this.available = this.#add();
+        return this.available;
+    }
+
+    /**
+     * Has room for `least` more records before they are asked for: a record is often the
+     * last thing a call makes, and refused there it is refused half way. No room for it is
+     * nobody's failure yet, and it is asked for again the next time.
+     *
+     * @param {number} least  under a page's rows
+     */
+    ahead(least){
+        const { rows } = this.shape;
+        if (this.available && this.available.table.used() + least <= rows)
+        {
+            return;
+        }
+        let left = 0;
+        for (const page of this.pages)
+        {
+            left += rows - page.table.used();
+        }
+        if (left < least)
+        {
+            try
+            {
+                this.#add();
+            }
+            catch (e){
+                if (!roomDenied(e))
+                {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    /** @returns {Page} */
+    #add(){
         const at = this.run?.place(tableBytes(this.shape));
         try
         {
             const memory = createTableMemory({ ...this.shape, memory: this.run?.memory, at });
             const page = { rows: this, table: openTable(memory) };
             this.pages.push(page);
-            this.available = page;
             return page;
         }
         catch (e){

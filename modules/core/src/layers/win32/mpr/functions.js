@@ -185,38 +185,40 @@ export function createNetworkFunctions(host){
         WNetGetConnectionA: signed(
             'DWORD WNetGetConnectionA(LPCTSTR lpLocalName, '
                 + 'LPTSTR lpRemoteName, LPDWORD lpnLength)',
-            getConnection),
+            getConnection, 8),
         WNetGetConnectionW: signed(
             'DWORD WNetGetConnectionW(LPCTSTR lpLocalName, '
                 + 'LPTSTR lpRemoteName, LPDWORD lpnLength)',
-            getConnection),
+            getConnection, 8),
 
         /** A network user is the provider's to name, and there is none. */
         WNetGetUserA: {
             sig: 'DWORD WNetGetUserA(LPCSTR lpName, LPSTR lpUserName, LPDWORD lpnLength)',
+            noRoom: 8,
             handler: ()=>answer(ERROR_NO_NETWORK),
         },
 
         WNetOpenEnumA: signed(
             'DWORD WNetOpenEnumA(DWORD dwScope, DWORD dwType, '
                 + 'DWORD dwUsage, LPNETRESOURCE lpNetResource, LPHANDLE lphEnum)',
-            openEnum),
+            openEnum, 8),
         WNetOpenEnumW: signed(
             'DWORD WNetOpenEnumW(DWORD dwScope, DWORD dwType, '
                 + 'DWORD dwUsage, LPNETRESOURCE lpNetResource, LPHANDLE lphEnum)',
-            openEnum),
+            openEnum, 8),
         WNetEnumResourceA: signed(
             'DWORD WNetEnumResourceA(HANDLE hEnum, LPDWORD lpcCount, '
                 + 'LPVOID lpBuffer, LPDWORD lpBufferSize)',
-            enumResource),
+            enumResource, 8),
         WNetEnumResourceW: signed(
             'DWORD WNetEnumResourceW(HANDLE hEnum, LPDWORD lpcCount, '
                 + 'LPVOID lpBuffer, LPDWORD lpBufferSize)',
-            enumResource),
+            enumResource, 8),
 
         /** Closed once; a second close is a handle that is no longer one. */
         WNetCloseEnum: {
             sig: 'DWORD WNetCloseEnum(HANDLE hEnum)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([handle])=>(enumerations.delete(handle) ? NO_ERROR
                 : answer(ERROR_INVALID_HANDLE)),
@@ -225,11 +227,11 @@ export function createNetworkFunctions(host){
         WNetGetUniversalNameA: signed(
             'DWORD WNetGetUniversalNameA(LPCTSTR lpLocalPath, '
                 + 'DWORD dwInfoLevel, LPVOID lpBuffer, LPDWORD lpBufferSize)',
-            getUniversalName),
+            getUniversalName, 8),
         WNetGetUniversalNameW: signed(
             'DWORD WNetGetUniversalNameW(LPCTSTR lpLocalPath, '
                 + 'DWORD dwInfoLevel, LPVOID lpBuffer, LPDWORD lpBufferSize)',
-            getUniversalName),
+            getUniversalName, 8),
 
         /**
          * Nothing is connected, so whatever is named -- a drive letter or a
@@ -237,6 +239,7 @@ export function createNetworkFunctions(host){
          */
         WNetCancelConnectionA: {
             sig: 'DWORD WNetCancelConnectionA(LPCSTR lpName, BOOL fForce)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([name])=>answer(!name ? ERROR_INVALID_ADDRESS
                 : ERROR_NOT_CONNECTED),
@@ -247,6 +250,7 @@ export function createNetworkFunctions(host){
             sig: 'DWORD WNetUseConnectionA(HWND, LPNETRESOURCEA lpNetResource, '
                 + 'LPCSTR lpPassword, LPCSTR lpUserId, DWORD dwFlags, LPSTR lpAccessName, '
                 + 'LPDWORD lpBufferSize, LPDWORD lpResult)',
+            noRoom: 8,
             /** @param {number[]} args */
             handler: ([, resource])=>answer(!resource ? ERROR_INVALID_ADDRESS
                 : ERROR_NO_NETWORK),
@@ -270,6 +274,7 @@ export function createNetworkFunctions(host){
          */
         WNetRestoreConnectionW: {
             sig: 'DWORD WNetRestoreConnectionW(HWND hwndParent, LPCWSTR lpDevice)',
+            noRoom: 8,
             handler: ()=>answer(ERROR_NO_NETWORK),
         },
     };

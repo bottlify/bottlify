@@ -1357,6 +1357,7 @@ export function createThreadingFunctions(host){
          */
         WaitForSingleObject: {
             sig: 'DWORD WaitForSingleObject(HANDLE, DWORD dwMilliseconds)',
+            noRoom: -1,
             /** @param {PollBuilder} builder */
             guest: builder=>placedRoutine(builder, 'WaitForSingleObject',
                 (at, trap, words)=>waitOneCode(at, trap, words, wordValues(),

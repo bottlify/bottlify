@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { roomDenied } from '../../../system/byte-range.js';
 import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
 import { HANDLE_CHANGE } from '../../../system/handle-change.js';
 import { SlotRecord, SlotRows } from '../../../system/slot-rows.js';
@@ -222,6 +223,8 @@ class ClosedHandles {
 
 // Outside a DWORD, including its signed spelling.
 const UNRESTRICTED = -(2 ** 32);
+/** How many handles there is room for before a call asks for one (`SlotRows.ahead`). */
+const HANDLES_AHEAD = 8;
 
 /** Win32 values are chosen separately from their backing rows. A sparse
  * inherited number may be anywhere in the guest range. The JS index ties a
@@ -324,7 +327,16 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
             opened++;
             object?.[HANDLE_CHANGE]?.(object, 1);
             watch?.opened(handle, type, object, access);
+            rows.ahead(HANDLES_AHEAD);
             return handle;
+        },
+
+        /**
+         * Room for one more handle, or the refusal: asked by a call that changes what it
+         * could not put back - a file emptied - before it opens its handle.
+         */
+        room(){
+            rows.room();
         },
 
         /**
@@ -485,7 +497,17 @@ export function createHandleTable({ limit = 0x40000000, watch, run } = {}){
             // No later open will consume numbers closed at process exit.
             if (!ending)
             {
-                free.push(handle);
+                try
+                {
+                    free.push(handle);
+                }
+                catch (e){
+                    // A close does not fail for want of memory: the number is not used again.
+                    if (!roomDenied(e))
+                    {
+                        throw e;
+                    }
+                }
             }
             const type = typeOf(entry);
             const access = entry.access;

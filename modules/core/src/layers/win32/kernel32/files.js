@@ -691,6 +691,7 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {() => string[]} [drives]  the drive letters, for the mount manager
  * @property {(letter: string) => any} [volume]  a drive's volume, its `kind` read
  * @property {{ open: (type: string, object: any, access?: number | null) => number,
+ *              room: () => void,
  *              resolve: (handle: number, type?: string) => any,
  *              access?: (handle: number) => number | null,
  *              setFlags: (handle: number, mask: number, flags: number) => boolean,
@@ -3093,6 +3094,7 @@ export function createFileFunctions(host){
             {
                 return { error: ERROR_FILE_EXISTS };
             }
+            host.handles.room();
             const hold = holdFolder(path, rights | (deleteOnClose ? DELETE : 0), share);
             if (!hold)
             {
@@ -3150,6 +3152,8 @@ export function createFileFunctions(host){
         let node;
         try
         {
+            // Before the file is made or emptied: with no handle to give, it is as it was.
+            host.handles.room();
             node = files.open(path, { read: terms.read, write, ...mode,
                 shareRead: terms.shareRead, shareWrite: terms.shareWrite,
                 delete: terms.delete, shareDelete: terms.shareDelete });
@@ -6186,6 +6190,7 @@ export function createFileFunctions(host){
         SetFilePointer: {
             sig: 'DWORD SetFilePointer(HANDLE, LONG lDistanceToMove, PLONG lpDistanceToMoveHigh, '
                 + 'DWORD dwMoveMethod)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle, distance, highPointer, method])=>{
                 const file = object(handle, 'file');
@@ -6300,6 +6305,7 @@ export function createFileFunctions(host){
          */
         GetFileSize: {
             sig: 'DWORD GetFileSize(HANDLE, LPDWORD lpFileSizeHigh)',
+            noRoom: -1,
             /** @param {number[]} args */
             handler: ([handle, highPointer])=>{
                 const file = object(handle, 'file');
@@ -6385,8 +6391,8 @@ export function createFileFunctions(host){
         RemoveDirectoryW: signed('BOOL RemoveDirectoryW(LPCSTR)', removeDirectory.wide),
 
         /** One body, both spellings. */
-        GetFileAttributesA: signed('DWORD GetFileAttributes(LPCSTR)', getFileAttributes.ansi),
-        GetFileAttributesW: signed('DWORD GetFileAttributesW(LPCSTR)', getFileAttributes.wide),
+        GetFileAttributesA: signed('DWORD GetFileAttributes(LPCSTR)', getFileAttributes.ansi, -1),
+        GetFileAttributesW: signed('DWORD GetFileAttributesW(LPCSTR)', getFileAttributes.wide, -1),
         GetFileAttributesExA: getFileAttributesEx.ansi,
         GetFileAttributesExW: getFileAttributesEx.wide,
 

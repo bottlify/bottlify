@@ -993,19 +993,19 @@ export function createSecurityFunctions(host){
         GetExplicitEntriesFromAclA: signed(
             'DWORD GetExplicitEntriesFromAclA(PACL pacl, '
                 + 'PULONG pcCountOfExplicitEntries, PEXPLICIT_ACCESS *pListOfExplicitEntries)',
-            explicitEntries(false)),
+            explicitEntries(false), 8),
         GetExplicitEntriesFromAclW: signed(
             'DWORD GetExplicitEntriesFromAclW(PACL pacl, '
                 + 'PULONG pcCountOfExplicitEntries, PEXPLICIT_ACCESS *pListOfExplicitEntries)',
-            explicitEntries(true)),
+            explicitEntries(true), 8),
         GetEffectiveRightsFromAclA: signed(
             'DWORD GetEffectiveRightsFromAcl(PACL pacl, '
                 + 'PTRUSTEE pTrustee, PACCESS_MASK pAccessRights)',
-            effectiveRights(false)),
+            effectiveRights(false), 8),
         GetEffectiveRightsFromAclW: signed(
             'DWORD GetEffectiveRightsFromAclW(PACL pacl, '
                 + 'PTRUSTEE pTrustee, PACCESS_MASK pAccessRights)',
-            effectiveRights(true)),
+            effectiveRights(true), 8),
 
         /**
          * The bits of interest set or cleared as asked; a bit either word
@@ -1171,14 +1171,14 @@ export function createSecurityFunctions(host){
                 + 'PEXPLICIT_ACCESS pListOfAccessEntries, ULONG cCountOfAuditEntries, '
                 + 'PEXPLICIT_ACCESS pListOfAuditEntries, PSECURITY_DESCRIPTOR pOldSD, '
                 + 'PULONG pSizeNewSD, PSECURITY_DESCRIPTOR *pNewSD)',
-            buildSecurityDescriptor()),
+            buildSecurityDescriptor(), 8),
         BuildSecurityDescriptorW: signed(
             'DWORD BuildSecurityDescriptorW(PTRUSTEE pOwner, '
                 + 'PTRUSTEE pGroup, ULONG cCountOfAccessEntries, '
                 + 'PEXPLICIT_ACCESS pListOfAccessEntries, ULONG cCountOfAuditEntries, '
                 + 'PEXPLICIT_ACCESS pListOfAuditEntries, PSECURITY_DESCRIPTOR pOldSD, '
                 + 'PULONG pSizeNewSD, PSECURITY_DESCRIPTOR *pNewSD)',
-            buildSecurityDescriptor()),
+            buildSecurityDescriptor(), 8),
 
         ConvertSecurityDescriptorToStringSecurityDescriptorA: signed(
             'BOOL ConvertSecurityDescriptorToStringSecurityDescriptorA(PSECURITY_DESCRIPTOR, '
