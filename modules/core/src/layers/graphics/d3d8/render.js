@@ -9648,9 +9648,8 @@ export function createRenderer(options){
     /** The cascade cut the prepared states were made under. */
     let preparedLimit = -1;
     /**
-     * Raised whenever a texture's own bytes are marked for upload, so that a
-     * preparation holding that texture's view is built again and the upload
-     * owed to it happens before the next draw that samples it.
+     * Raised whenever a texture's own bytes are marked for upload or its level of detail is
+     * set: the next draw then looks its preparation up again, and sends what is owed first.
      */
     let contentVersion = 0;
 
@@ -10159,12 +10158,28 @@ export function createRenderer(options){
     let stateKeyLayout = null;
 
     /**
+     * Sends what the program wrote in the textures a kept preparation samples since they last
+     * went up, as building it did.
+     *
+     * @param {(any | null)[]} sampled
+     */
+    const sendOwed = sampled=>{
+        for (let stage = 0; stage < sampled.length; stage++)
+        {
+            const texture = sampled[stage];
+            if (texture && textures.get(texture)?.dirtyLevels.size > 0)
+            {
+                uploadIfDirty(texture);
+            }
+        }
+    };
+    /**
      * The whole key, as a number numbered like the state's: the state beside
      * textures, kept while `stateVersionBesideTextures` holds still -- a
      * program that binds a new texture before most draws changes nothing else
-     * between them -- then the draw's own shape and every stage's texture with
-     * the generation of its bytes, which change without the device hearing of
-     * it.
+     * between them -- then the draw's own shape and every stage's texture. Not
+     * what the texture holds: the preparation has its view, which a rewrite
+     * leaves as it is, and `sendOwed` sends the bytes.
      *
      * @param {RenderModel} model
      * @param {{ fvf: number, fixedFunctionLayout?: { id: number, streams?: number[] } | null }}
@@ -10196,7 +10211,6 @@ export function createRenderer(options){
             const texture = model.textures.get(stage);
             const held = texture ? textures.get(texture) : null;
             words[at++] = held ? held.serial : -1;
-            words[at++] = held ? held.soil : 0;
             // A managed texture's level of detail is sampled by, and set on
             // the texture where no state counter sees it.
             words[at++] = lodOf(texture);
@@ -10452,9 +10466,9 @@ export function createRenderer(options){
         if (cached !== undefined)
         {
             // The key names the values, so this is the state that was built.
-            // Its textures' generations are in the key, so nothing they hold
-            // was rewritten since. Refreshing the counters lets the next
-            // unchanged draw take the cheap path above.
+            // Refreshing the counters lets the next unchanged draw take the
+            // cheap path above.
+            sendOwed(cached.textures);
             cached.version = version;
             cached.contentVersion = contentVersion;
             cached.stride = stride;
@@ -11145,7 +11159,6 @@ export function createRenderer(options){
                 // A per-texture generation of its contents, so a preparation
                 // key can say which bytes it was built against without a
                 // global counter that would invalidate every other texture's.
-                soil: 0,
                 ...desc,
             };
             textures.set(texture, entry);
@@ -11193,7 +11206,6 @@ export function createRenderer(options){
                 }
                 entry.dirtyLevels.add(level);
                 entry.dirty = true;
-                entry.soil++;
                 contentVersion++;
             };
             const surfaceLevel = texture.GetSurfaceLevel;
@@ -11371,7 +11383,6 @@ export function createRenderer(options){
                 tracked.dirtyLevels.add((surfaceFaces.get(resource) ?? 0) * tracked.levels
                     + (surfaceLevels.get(resource) ?? 0));
                 tracked.dirty = true;
-                tracked.soil++;
                 contentVersion++;
                 return;
             }
@@ -11451,7 +11462,6 @@ export function createRenderer(options){
                 }
                 entry.dirtyRects.clear();
                 entry.dirty = true;
-                entry.soil++;
                 contentVersion++;
             }
         },

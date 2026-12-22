@@ -4339,10 +4339,9 @@ test('recorded: a device reset ends the reuse', async()=>{
 
 test('recorded: a texture rewritten between two draws is uploaded before the second', async()=>{
     // Recorded commands. The upload owed to a texture happens inside the draw
-    // that samples it, so a preparation that already holds the view of that
-    // texture has to be built again when the program rewrites its bytes --
-    // otherwise the frame samples what the texture held last time. The first
-    // draw samples it too, so the second upload is the frame's, between them.
+    // that samples it, one that finds its preparation kept too, or the frame
+    // samples what the texture held last time. The first draw samples it as
+    // well, so the second upload is the frame's, between them.
     const h = harness();
     const { device, gpu } = h;
     const texture = textureFrom(h, 1, 1, D3DFMT.X8R8G8B8, Uint8Array.from([1, 2, 3, 255]));
@@ -4360,7 +4359,8 @@ test('recorded: a texture rewritten between two draws is uploaded before the sec
     assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 2, geometry, 28), D3D_OK);
     assert.equal(device.EndScene(), D3D_OK);
     await h.present();
-    assert.deepEqual(device.diagnostics().prepared, { built: 2, reused: 0 });
+    assert.deepEqual(device.diagnostics().prepared, { built: 1, reused: 1 },
+        'the bytes are no part of a preparation');
     assert.equal(gpu.count('writeTexture'), 1, 'the old bytes went straight to the queue');
     const [copy] = gpu.of('copyBufferToTexture');
     assert.ok(copy, 'the new bytes went up as well as the old');

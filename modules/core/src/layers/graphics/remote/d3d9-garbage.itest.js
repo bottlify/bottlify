@@ -100,18 +100,24 @@ test('a Direct3D 9 frame leaves under a bound of garbage on each side of the gra
  * What a draw through one shader and one fixed stage, or none, fills its blocks with: on
  * 0dea0158d `stageTransforms` made 12 KB a frame of forty such cases and its lists 3,
  * `inverseRotation` 6 and 5, `hybridBlocks` 6 and its iterator 4, the eye 4, the points 4;
- * on b0d617ba6 `samplerFlagsOf` 32, and `play` 30.
+ * on b0d617ba6 `samplerFlagsOf` 32, and `play` 30. On fb3c7cf16 a draw through a texture
+ * written since was prepared anew, `pipelineStateOf` 22, `builtDraw` 17, `stageCascade` 15.
  */
 const FILLED = new RegExp('(stageTransforms|inverseRotation|hybridBlocks|prepareMixed|eyePosition'
     + '|viewerDirection|samplerFlagsOf|stageFlags|putPointLimits|boundBindings|multiplyMatrices) '
-    + '|^play replay');
+    + '|(builtDraw|pipelineStateOf|stageCascade|decodeFvf) |^play replay');
+
+/** The worker's KB a frame of them: 458 on 0dea0158d, 383 on b0d617ba6, 308 on fb3c7cf16, 139 now. */
+const CASES_KB = 165;
 
 test('a frame of fixed-function and half-shaded draws fills its blocks with nothing made for'
     + ' each', { skip: REALTIME ? false : ALONE }, ()=>{
     const out = execFileSync(process.execPath, [BENCH, '--runs', '1', '--sites', '400',
         '--cases', '40', '--warm', '25', '--frames', '50'], { encoding: 'utf8' });
     const sites = [...out.matchAll(/^ {2}worker +(\d+) KB {2}(.+)$/gm)];
-    assert.ok(sites.some(([, , site])=>/^uniformsOf /.test(site)), 'such draws were made');
+    assert.ok(sites.length > 0 && /^ {2}engine .* drawCases /m.test(out), 'such draws were made');
+    const total = Number(/allocated a frame, .* worker (\d+) KB/.exec(out)?.[1]);
+    assert.ok(total <= CASES_KB, `the worker made ${total} KB a frame, past ${CASES_KB}`);
     for (const [, kb, site] of sites)
     {
         assert.ok(!FILLED.test(site) || Number(kb) <= 2, `${site}: ${kb} KB a frame`);
