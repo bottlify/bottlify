@@ -363,9 +363,11 @@ export function createSyncFunctions(host){
         builder)=>{
         const { code, jump } = make(host.critical.counters());
         builder.jump(jump, builder.register({
+            // By its signature the section's address comes whole.
+            sig: 'void section(LPCRITICAL_SECTION lpCriticalSection)',
             argBytes: 4,
             /** @param {number[]} args */
-            handler: ([pointer])=>host.critical[trap](pointer >>> 0),
+            handler: ([pointer])=>host.critical[trap](wholeAddress(pointer)),
         }));
         return code;
     };
