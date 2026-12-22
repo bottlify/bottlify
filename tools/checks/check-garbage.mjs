@@ -38,6 +38,8 @@ const RUN = fileURLToPath(new URL('./garbage-run.mjs', import.meta.url));
  * site reads two to three times over as a frame waits longer. A new site is held strictly.
  */
 const GROWN = 4;
+/** And the share of its thread's listed bytes a site's growth has to be. */
+const WEIGHS = 0.02;
 /** Samples in every window for a site to be a step's: fewer is chance. */
 const STEADY = 4;
 /**
@@ -118,6 +120,7 @@ export function judge(measured, listed){
             found.push(`${thread}: a thread that is not listed`);
             continue;
         }
+        const whole = Object.values(list.sites).reduce((sum, bytes)=>sum + bytes, 0);
         for (const [site, { bytes, line, steady }] of sites)
         {
             const allowed = list.sites[site];
@@ -126,7 +129,7 @@ export function judge(measured, listed){
                 found.push(`${thread}: ${site}:${line} allocates ${shown(bytes)} bytes a step`
                     + ' and is not listed');
             }
-            else if (steady && bytes > GROWN * allowed)
+            else if (steady && bytes > GROWN * allowed && bytes - allowed > WEIGHS * whole)
             {
                 found.push(`${thread}: ${site}:${line} allocates ${shown(bytes)} bytes a step, `
                     + `${allowed} listed`);

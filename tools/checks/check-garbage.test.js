@@ -26,6 +26,16 @@ test('a listed site may make what it is listed with, and no more', ()=>{
         [`engine: ${RUN}:2034 allocates 300 bytes a step, 64 listed`]);
 });
 
+test('a small site that wobbles has not grown: it has to weigh in its thread', ()=>{
+    // A wait's site by how often the thread slept: 115 bytes for 28, in a thread of 48 KB.
+    const listed = { engine: { sites: { 'big a.js': 48000, [RUN]: 28 }, numbers: 0 } };
+    assert.deepEqual(judge({ engine: thread({ 'big a.js': 48000, [RUN]: 115 }) }, listed), []);
+    assert.equal(judge({ engine: thread({ 'big a.js': 48000, [RUN]: 1200 }) }, listed).length, 1);
+    // One that is not listed is held whatever it weighs.
+    assert.equal(judge({ engine: thread({ 'big a.js': 48000, [RUN]: 28, 'new b.js': 20 }) },
+        listed).length, 1);
+});
+
 test('a listed site that makes nothing now fails until it is taken off the list', ()=>{
     const listed = { engine: { sites: { [RUN]: 64 }, numbers: 0 } };
     assert.deepEqual(judge({ engine: thread({}) }, listed),
