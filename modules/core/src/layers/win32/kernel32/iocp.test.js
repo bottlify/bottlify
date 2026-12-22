@@ -91,7 +91,9 @@ function fakeKernel(){
             threads.push(thread);
             return thread;
         },
-        clock: { virtualTime: ()=>time },
+        timeNow: ()=>time,
+        // As last credited: behind, and no deadline is counted from it.
+        clock: { virtualTime: ()=>time - 3 },
         /** Moves guest time on and expires whatever was waiting for it. */
         /** @param {number} ms */
         advance(ms){

@@ -1400,6 +1400,7 @@ export function createWin32Module(){
             const queue = createMessageQueue({
                 onThreadEnd: kernel.onThreadEnd,
                 now: ()=>kernel.clock.virtualTime(),
+                timeNow: ()=>kernel.timeNow(),
                 keyState: config?.keyState,
                 currentThread: ()=>kernel.currentThread(),
             });
@@ -2541,6 +2542,7 @@ export function createWin32Module(){
                 /** @param {any} thread */
                 park: thread=>bridge.park(thread),
                 now: ()=>kernel.clock.virtualTime(),
+                timeNow: ()=>kernel.timeNow(),
                 clockTimer: ()=>kernel.createTimer({ name: 'multimedia timer' }),
                 /** @param {any} timer @param {number} due @param {number} period
                  *  @param {(at: number) => void} fired */
@@ -4095,7 +4097,7 @@ export function createWin32Module(){
                                     && !thread.awaitingHost && (thread.priority ?? 0) >= mine)
                                 {
                                     kernel.block(self, 'Sleep', {
-                                        deadline: kernel.clock.virtualTime() + SLEEP_ZERO_ASIDE_MS,
+                                        deadline: kernel.timeNow() + SLEEP_ZERO_ASIDE_MS,
                                         result: 0 });
                                     return true;
                                 }
@@ -4252,7 +4254,7 @@ export function createWin32Module(){
                         /** @param {number} ms @param {() => void} tick */
                         every: (ms, tick)=>{
                             const timer = kernel.createTimer({ name: 'section watch' });
-                            kernel.armTimer(timer, kernel.clock.virtualTime() + ms, ms, tick);
+                            kernel.armTimer(timer, kernel.timeNow() + ms, ms, tick);
                             return ()=>kernel.cancelTimer(timer);
                         },
                         /** @param {number} bytes @param {{ alignment?: number }} [options] */
@@ -5964,7 +5966,7 @@ export function createWin32Module(){
                     later: (/** @type {number} */ delay, /** @type {() => void} */ fire)=>{
                         desktopClock ??= kernel.createTimer({ name: 'desktop' });
                         return desktopClock !== null && kernel.armTimer(desktopClock,
-                            kernel.clock.virtualTime() + delay, 0, ()=>fire()) === true;
+                            kernel.timeNow() + delay, 0, ()=>fire()) === true;
                     },
                     dispatching,
                     // Every structure user32 reads or writes is laid out at

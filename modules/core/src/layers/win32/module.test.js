@@ -87,7 +87,7 @@ function stubHost(){
                 /** @param {number} handle */
                 typeOf: handle=>opened.get(handle)?.type ?? null,
             },
-            clock: { virtualTime: ()=>0 },
+            timeNow: ()=>0, clock: { virtualTime: ()=>0 },
             currentThread: ()=>null,
             exitThread: ()=>{},
             setEvent: ()=>{},

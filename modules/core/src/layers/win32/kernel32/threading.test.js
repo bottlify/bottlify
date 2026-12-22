@@ -253,7 +253,9 @@ function fakeKernel(handles = createHandleTable()){
             state.polls.push({ object, thread });
             return signalled(object) ? acquire(object, thread) : null;
         },
-        clock: { virtualTime: ()=>state.now, wallClock: ()=>state.now },
+        timeNow: ()=>state.now,
+        // As last credited: behind, and no deadline is counted from it.
+        clock: { virtualTime: ()=>state.now - 3, wallClock: ()=>state.now },
         /** @param {any} object @param {any} thread */
         releaseMutex(object, thread){
             state.released.push({ object, thread });

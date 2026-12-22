@@ -73,6 +73,7 @@ function machine({ clock = false } = {}){
         },
         park: ()=>PARKED,
         now: ()=>now,
+        timeNow: ()=>now,
         setEvent: handle=>signalled.push(handle),
         pulseEvent: handle=>pulsed.push(handle),
     });

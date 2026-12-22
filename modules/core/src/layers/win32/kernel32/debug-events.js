@@ -619,7 +619,7 @@ export function createDebuggerFunctions(host){
         const thread = host.currentThread();
         waiting.set(thread, { object, write, woken, win32 });
         kernel.block(thread, 'debug event', timeout === INFINITE ? undefined
-            : { deadline: kernel.clock.virtualTime() + timeout, result: expired });
+            : { deadline: kernel.timeNow() + timeout, result: expired });
         return host.park(thread);
     };
 

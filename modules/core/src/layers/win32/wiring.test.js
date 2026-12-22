@@ -116,7 +116,7 @@ function hostOver(replace = {}){
         kernel: {
             ...kernelLayerAnswers,
             handles: createHandleTable(),
-            clock: { virtualTime: ()=>0 },
+            timeNow: ()=>0, clock: { virtualTime: ()=>0 },
             currentThread: ()=>null,
             exitThread: ()=>{},
             setEvent: ()=>{},
@@ -962,7 +962,7 @@ test('WINTRUST reads the file from the volume and judges it against the configur
             filesystem,
             kernel: {
                 currentThread: ()=>thread,
-                clock: { virtualTime: ()=>0, wallClock: ()=>NOW },
+                timeNow: ()=>0, clock: { virtualTime: ()=>0, wallClock: ()=>NOW },
             },
             bridge: { callerThread: ()=>thread },
             trustedRoots: [chain.root],

@@ -240,6 +240,8 @@ function inputChange(message, wParam){
 
 /**
  * @param {Object} [options]
+ * @param {() => number} [options.timeNow]  `now` brought up to the host's clock: what a
+ *        timer's due time is counted from.
  * @param {() => number} [options.now]
  *        The guest's clock, in milliseconds. A timer is due against the clock
  *        the program itself reads, never the host's.
@@ -255,7 +257,7 @@ function inputChange(message, wParam){
  *        thread is gone the timer is too.
  */
 export function createMessageQueue(options = {}){
-    const { now = ()=>0, keyState = ()=>0, currentThread = ()=>null } = options;
+    const { now = ()=>0, timeNow = now, keyState = ()=>0, currentThread = ()=>null } = options;
     /** @type {(import('./structs.js').MessageFields & { unicode?: boolean })[]} */
     const pending = [];
     /**
@@ -1381,11 +1383,11 @@ export function createMessageQueue(options = {}){
             // Set again, it keeps its place among the timers due with it.
             if (was)
             {
-                timerDeadlines.move(timer.slot, now() + period);
+                timerDeadlines.move(timer.slot, timeNow() + period);
             }
             else
             {
-                timerDeadlines.add(now() + period, timer.slot);
+                timerDeadlines.add(timeNow() + period, timer.slot);
             }
         },
 
@@ -1458,11 +1460,11 @@ export function createMessageQueue(options = {}){
             // Asked again, it keeps its place among the messages due with it.
             if (was)
             {
-                laterDeadlines.move(entry.slot, now() + delay);
+                laterDeadlines.move(entry.slot, timeNow() + delay);
             }
             else
             {
-                laterDeadlines.add(now() + delay, entry.slot);
+                laterDeadlines.add(timeNow() + delay, entry.slot);
             }
         },
 

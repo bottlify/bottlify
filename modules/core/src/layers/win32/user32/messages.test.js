@@ -210,6 +210,16 @@ test('a timer becomes a message only once it is due', ()=>{
     });
 });
 
+test('a timer is as long as asked from when it was set, not from the last credit', ()=>{
+    const clock = { at: 0 };
+    const queue = createMessageQueue({ now: ()=>clock.at, timeNow: ()=>clock.at += 3 });
+    queue.setTimer(0x40, 1, 50, 0);
+    clock.at = 52;
+    assert.equal(queue.peek(ALL), null);
+    clock.at = 53;
+    assert.ok(queue.peek(ALL));
+});
+
 test('a due timer does not hand out the same tick for ever', ()=>{
     const { clock, queue } = timed();
     queue.setTimer(0x40, 1, 50, 0);

@@ -637,7 +637,7 @@ export function createIoCompletionPorts(host){
         kernel.block(thread, `completion port 0x${port.handle.toString(16)}`,
             wait === INFINITE
                 ? undefined
-                : { deadline: kernel.clock.virtualTime() + wait, result: expired });
+                : { deadline: kernel.timeNow() + wait, result: expired });
         return host.park();
     };
 

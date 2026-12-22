@@ -795,6 +795,20 @@ test('the cpu layer is given the guest\'s clock, for the time-stamp counter', as
     await kernelModule.dispose();
 });
 
+test('a sleep is as long as asked from the moment it began, not from the last credit', async()=>{
+    const { kernel } = await makeKernel();
+    let owed = 12;
+    kernel.refreshClockWith(()=>{
+        const credit = owed;
+        owed = 0;
+        kernel.clock.advance(credit);
+    });
+    const thread = kernel.createThread({ entry: 0x00402000, name: 'asleep' });
+    kernel.sleep(thread, 20);
+    assert.equal(kernel.nextDeadline(), 32);
+    await kernelModule.dispose();
+});
+
 test('a program that asks the time has it as it is, and a thread whose wait came due sleeps on',
     async()=>{
         const { kernel } = await makeKernel();
