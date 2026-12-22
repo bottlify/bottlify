@@ -33,7 +33,7 @@ import {
 } from './objects.js';
 import { collectDeleted } from './deleted-objects.js';
 import { transform } from './matrix.js';
-import { CONVENTIONAL_UNITS, TEXTURE_UNITS, holdsValues } from './state.js';
+import { CONVENTIONAL_UNITS, TEXTURE_UNITS } from './state.js';
 import {
     baseFormatOf, compressedBytes, conformTexels, copyTextureEnvironment, createTextureEnvironment,
     decodeS3tc, imageBytes, imageRows, unpackImage,
@@ -628,8 +628,10 @@ export function installTextureCalls(context, kernel){
         texture: /** @type {any} */ (null), unit: units[0] }));
     const activeLists = Array.from({ length: CONVENTIONAL_UNITS + 1 },
         (_, count)=>Object.freeze(activeEntries.slice(0, count)));
-    /** @type {number[][]} the current texture coordinates, per unit */
-    const texCoords = Array.from({ length: TEXTURE_UNITS }, ()=>[0, 0, 0, 1]);
+    /** The coordinates a call gives one by one, for `setTexCoord` to read. */
+    const GIVEN = new Float64Array(4);
+    /** The current texture coordinates, per unit. */
+    const texCoords = Array.from({ length: TEXTURE_UNITS }, ()=>Float64Array.of(0, 0, 0, 1));
     /**
      * The texture a call of direct state access names, standing in for the
      * one bound to its target on the active unit while the bound form's code
@@ -696,19 +698,21 @@ export function installTextureCalls(context, kernel){
         texCoordsVersion: 0,
         /**
          * A unit's current coordinates, written in place: a reader that keeps them copies.
-         * @param {number} unit @param {number} s @param {number} t @param {number} r
-         * @param {number} q
+         * @param {number} unit @param {ArrayLike<number>} v
          */
-        setTexCoord(unit, s, t, r, q){
+        setTexCoord(unit, v){
             const coords = texCoords[unit];
-            if (!holdsValues(coords, s, t, r, q))
+            let changed = false;
+            for (let k = 0; k < 4; k++)
             {
-                coords[0] = s;
-                coords[1] = t;
-                coords[2] = r;
-                coords[3] = q;
-                kernel.side.texCoordsVersion++;
+                // A zero of the other sign is another value.
+                if (coords[k] !== v[k] || (v[k] === 0 && 1 / coords[k] !== 1 / v[k]))
+                {
+                    coords[k] = v[k];
+                    changed = true;
+                }
             }
+            kernel.side.texCoordsVersion += changed ? 1 : 0;
         },
         activeUnit: ()=>active,
 
@@ -5098,7 +5102,11 @@ export function installTextureCalls(context, kernel){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            kernel.side.setTexCoord(unit - GL.TEXTURE0, s, t, r, q);
+            GIVEN[0] = s;
+            GIVEN[1] = t;
+            GIVEN[2] = r;
+            GIVEN[3] = q;
+            kernel.side.setTexCoord(unit - GL.TEXTURE0, GIVEN);
         },
 
         /** The command ring's form (`glClearColorv`). @param {number} unit
@@ -5113,7 +5121,7 @@ export function installTextureCalls(context, kernel){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            kernel.side.setTexCoord(unit - GL.TEXTURE0, v[0], v[1], v[2], v[3]);
+            kernel.side.setTexCoord(unit - GL.TEXTURE0, v);
         },
 
         // --- GL_ARB_texture_compression ---

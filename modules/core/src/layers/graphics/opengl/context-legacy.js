@@ -521,8 +521,7 @@ export function installLegacyCalls(context, kernel){
         setState(GL.CURRENT_COLOR, saved.colour);
         setState(GL.CURRENT_INDEX, saved.index);
         setState(GL.CURRENT_NORMAL, saved.normal);
-        const [s, t, r, q] = saved.texCoord;
-        kernel.side.setTexCoord(0, s, t, r, q);
+        kernel.side.setTexCoord(0, saved.texCoord);
     };
 
     /**

@@ -583,9 +583,6 @@ export function createGlContext(options = {}){
     /** @param {number} x @param {number} y @param {number} z */
     const setNormal = (x, y, z)=>setNumbers(GL.CURRENT_NORMAL, 3, x, y, z);
 
-    /** The first unit's. @param {number} s @param {number} t @param {number} r @param {number} q */
-    const setCoordinates = (s, t, r, q)=>kernel.side.setTexCoord(0, s, t, r, q);
-
     /** What a ring's run says of a record its routines could not have written. @param {string} name */
     const refusedRun = name=>{
         if (name === 'commands')
@@ -2210,14 +2207,17 @@ export function createGlContext(options = {}){
         glTexCoord4fv(v){
             if ((!compiling && !core) || enter('glTexCoord4f', v[0], v[1], v[2], v[3]))
             {
-                setCoordinates(v[0], v[1], v[2], v[3]);
+                kernel.side.setTexCoord(0, v);
             }
         },
         /** @param {ArrayLike<number>} v */
         glNormal3fv(v){
             if ((!compiling && !core) || enter('glNormal3f', v[0], v[1], v[2]))
             {
-                setNormal(v[0], v[1], v[2]);
+                const normal = numbersOf(GL.CURRENT_NORMAL, 3);
+                normal[0] = v[0];
+                normal[1] = v[1];
+                normal[2] = v[2];
             }
         },
 
@@ -2248,7 +2248,11 @@ export function createGlContext(options = {}){
         glTexCoord4f(s, t, r, q){
             if (enter('glTexCoord4f', s, t, r, q))
             {
-                setCoordinates(s, t, r, q);
+                COORDINATES[0] = s;
+                COORDINATES[1] = t;
+                COORDINATES[2] = r;
+                COORDINATES[3] = q;
+                kernel.side.setTexCoord(0, COORDINATES);
             }
         },
 
@@ -2716,8 +2720,9 @@ export function createGlContext(options = {}){
         };
     }
 
-    /** glVertex's own list of what it was given one by one. */
+    /** glVertex's and glTexCoord's own lists of what they were given one by one. */
     const POSITION = new Float64Array(4);
+    const COORDINATES = new Float64Array(4);
     /**
      * A vertex of the primitive being given, with the current attributes. Outside a
      * primitive the call has no effect and is not an error, which is what lets a program
