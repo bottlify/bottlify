@@ -291,6 +291,11 @@ export const SETTINGS = {
         doc: 'Execution counts per block, with `mechanisms` (how calls, returns and jumps'
             + ' went) and `forms` (each instruction form\'s executions and wasm bytes); a run'
             + ' with it keeps no translation store.' },
+    enteredMs: { kind: 'debug', value: 0,
+        doc: 'Milliseconds a window: once in each, which held regions were entered is read, and'
+            + ' `entered` in the diagnostics says what of the held code was last entered how many'
+            + ' windows ago, and how many entries came back after how many without one (0: not'
+            + ' read). For a process of one executor.' },
     // So a profile holds a steady state and not the load.
     blockProfileFrom: { kind: 'debug', value: 0,
         doc: 'With `blockProfile`: seconds after the runtime is made at which the counts start'

@@ -420,6 +420,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     & ReturnType<typeof import('./regions.js').createRegions>
  *     & ReturnType<typeof import('./code-writes.js').createCodeWrites>
  *     & ReturnType<typeof import('./modules.js').createModules>
+ *     & { entered: ReturnType<typeof import('./entered.js').createEntered> | null }
  *     & ReturnType<typeof import('./translators.js').createTranslators>
  *     & ReturnType<typeof import('./store.js').createStore>
  *     & ReturnType<typeof import('./publish.js').createPublish>

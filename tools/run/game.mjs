@@ -972,6 +972,21 @@ function describeCork(cork, say){
             // Run here too, so held above as well; taken by a runtime from the keeping.
             + ` (${mib(cork.sharedHeld.activeBytes ?? 0)} MB of it run here), taken`
             + ` ${cork.sharedModules ?? 0} times` : 'none'}`);
+    if (cork.entered)
+    {
+        // Of the held code, how long ago it was last entered (`enteredMs`), and what came back.
+        const { windowMs, windows, bytes, regions, dead, returned, modules } = cork.entered;
+        /** @param {Record<string, number>} of @param {(n: number) => string} as */
+        const row = (of, as)=>Object.entries(of).map(([age, n])=>`${age}: ${as(n)}`).join(', ');
+        say(`    entered, by windows of ${windowMs / 1000} s since (${windows} read): MB held`
+            + ` ${row(bytes, mib)}, no region's any more ${mib(dead)}; regions ${row(regions, String)}`);
+        say(`    entries that came back, by windows idle: ${row(returned, String)}`);
+        for (const one of modules)
+        {
+            say(`      ${mib(one.bytes)} MB, ${one.regions} regions of ${one.functions}`
+                + ` functions: ${row(one.byAge, mib)}`);
+        }
+    }
     if (cork.overlap)
     {
         // Guest code the live regions hold more than once (`translated-once.js` in cork).

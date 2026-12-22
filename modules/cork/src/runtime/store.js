@@ -1326,7 +1326,8 @@ export function createStore(state){
             const used = usedAt(layout);
             for (const [key, entry] of takenHere)
             {
-                if (view().getUint8(used + usedSlot(entry)) === 0)
+                if (view().getUint8(used + usedSlot(entry)) === 0
+                    && rt.entered?.before(entry) !== true)
                 {
                     store.forget(key);
                     counts.forgotten++;

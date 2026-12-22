@@ -223,6 +223,8 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [blockProfile]    A diagnostic: every block counts its executions.
  * @property {number} [blockProfileFrom]  With `blockProfile`: seconds after start at which the
  *           counts start over.
+ * @property {number} [enteredMs]  A diagnostic: milliseconds a window, in each of which the held
+ *     regions entered are read (`entered` in the figures).
  * @property {boolean} [timings]         A diagnostic: the host clock read around the translator's
  *     phases and the host's slices, for the milliseconds of `EngineDiagnostics` and the record of
  *     long holds. Default false -- a shipped build reads no clock for its own account, and those
