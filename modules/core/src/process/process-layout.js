@@ -18,6 +18,14 @@
 export const FIRST_PROCESS_ID = 0x1000;
 
 /**
+ * Whether a run is timed by the program's own instructions (`EngineConfig.clock`
+ * `virtual`), so that the same run is the same to the unit.
+ *
+ * @param {{ cork?: { config?: { clock?: string } } }} options
+ */
+export const isVirtual = options=>options.cork?.config?.clock === 'virtual';
+
+/**
  * Where a graphics resource's memory starts: on a multiple of sixteen bytes,
  * as Wine keeps every resource (its RESOURCE_ALIGNMENT, for which it drops a
  * GL mapping a driver hands back off the boundary). A program writes what it
