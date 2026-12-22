@@ -843,12 +843,10 @@ export function createWinmmFunctions(host){
                 writeText(buffer, room, answer.text ?? '', wide);
                 return answer.error;
             };
+            /** @param {{ error: number, text?: string } | null} ours  Null: not the video's. */
+            const settled = ours=>answered(ours ?? mciString(text));
             const ours = video?.command(mciWords(text)) ?? null;
-            if (ours === null)
-            {
-                return answered(mciString(text));
-            }
-            return 'then' in ours ? ours.then(answered) : answered(ours);
+            return ours instanceof Promise ? ours.then(settled) : settled(ours);
         },
     });
 

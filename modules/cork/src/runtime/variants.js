@@ -393,9 +393,10 @@ export function createVariants(state, onStackChecks){
     let leaving = [];
     /** @param {RegionRecord} record */
     const countHeld = record=>{
-        if (!record.ownWindows && !ownKeys.has(keyOf(record.entry, record.entryTop))
-            && spansHold(record.spans, heldAddress)
-            && (record.heldMisses = (record.heldMisses ?? 0) + 1) >= HELD_OWN)
+        // The key last: it is a number past 31 bits, an object of the heap each time.
+        if (!record.ownWindows && spansHold(record.spans, heldAddress)
+            && (record.heldMisses = (record.heldMisses ?? 0) + 1) >= HELD_OWN
+            && !ownKeys.has(keyOf(record.entry, record.entryTop)))
         {
             leaving.push(record);
         }

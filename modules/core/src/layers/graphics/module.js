@@ -312,6 +312,11 @@ const bufferTotals = backend=>{
 };
 
 /** What a pool says when nothing here can measure it. */
+/** The API the graphics worker plays for each library a program draws through. */
+const API_OF = Object.freeze(/** @type {Record<string, string>} */ ({ 'DDRAW.dll': 'd3d7',
+    'D3D8.dll': 'd3d8', 'D3D9.dll': 'd3d9', 'D3D10.dll': 'd3d10', 'D3D10_1.dll': 'd3d10',
+    'D3D11.dll': 'd3d10', 'DXGI.dll': 'd3d10', 'OPENGL32.dll': 'opengl' }));
+
 const NOT_MEASURED = 'not measured';
 const SCRATCH = Symbol('graphics scratch');
 
@@ -511,11 +516,13 @@ export function createGraphicsModule(){
              * @type {{ backend: any, factories: any, created: string[], seam: any,
              *     presenter: any, presenterGiven: boolean, shown: any, disposed: boolean,
              *     gammaOwners: Set<any>, remote: any, blockCompression: any,
+             *     bring: (library: string) => Promise<void> | null,
              *     leaveLoss: (() => void) | null, texelOwners: { close: () => any }[],
              *     ledger: ReturnType<typeof trackDevice> | null }}
              */
             const state = {
                 remote: null,
+                bring: ()=>null,
                 blockCompression: null,
                 backend: null,
                 factories: null,
@@ -654,6 +661,26 @@ export function createGraphicsModule(){
                 })
                 : null;
             state.remote = remote;
+            const workerLink = remote ? (device?.link ?? config?.clientLink)?.link ?? null : null;
+            /** The APIs the worker has, or is loading, what plays them. @type {Set<string>} */
+            const inWorker = new Set();
+            /**
+             * Has the graphics worker load what plays a library's devices, before the
+             * program calls it: one that waits on the worker for an answer may wait for
+             * nothing else. Null where there is nothing to wait for.
+             *
+             * @param {string} library @returns {Promise<void> | null}
+             */
+            state.bring = library=>{
+                const api = API_OF[library];
+                if (!workerLink || !api || inWorker.has(api))
+                {
+                    return null;
+                }
+                return workerLink.call('graphics', 'bring', [api]).then(()=>{
+                    inWorker.add(api);
+                });
+            };
             /**
              * What a root's DXT blocks become, for a factory's own ask or the
              * configuration's. A root drawn in the graphics worker carries the ask
@@ -1832,6 +1859,8 @@ export function createGraphicsModule(){
                  * the loader; nothing here needs a special case.
                  */
                 libraries: guarded('libraries', ()=>state.seam.libraries),
+                /** @param {string} library  Has what draws for it loaded where it draws. */
+                bring: library=>(live() ? state.bring(library) : null),
 
                 /**
                  * The calls the command rings carried, kept from now on while

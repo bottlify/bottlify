@@ -771,29 +771,29 @@ From `core d61680c6d, Node 26.15.0 on a shared 8 GB arm64 Mac, 2026-12-21`. One 
 
 ```
 remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3
-run 1: engine 4.94 ms a frame (min 4.11, max 8.89); worker 3.33 ms a frame (min 2.99)
-run 2: engine 8.48 ms a frame (min 4.18, max 11.38); worker 5.73 ms a frame (min 5.13)
-run 3: engine 8.30 ms a frame (min 7.40, max 10.97); worker 5.63 ms a frame (min 4.99)
-allocated a frame, sampled: engine 53 KB, worker 172 KB; a draw: engine 90 bytes, worker 294 bytes
-  engine   10 KB  readU32 pointers.fixture.js:123
+run 1: engine 1.69 ms a frame (min 1.48, max 3.18); worker 3.44 ms a frame (min 2.84)
+run 2: engine 2.20 ms a frame (min 1.82, max 3.03); worker 3.81 ms a frame (min 3.28)
+run 3: engine 2.02 ms a frame (min 1.75, max 2.93); worker 3.53 ms a frame (min 3.14)
+allocated a frame, sampled: engine 44 KB, worker 175 KB; a draw: engine 74 bytes, worker 299 bytes
+  engine   11 KB  readU32 pointers.fixture.js:123
   engine    7 KB  subarray :0 <- window pointers.fixture.js:128
-  engine    7 KB  set :0 <- keep drawn.js:240
-  engine    4 KB  keep drawn.js:240
   engine    3 KB  take write-stamps.js:31
   engine    3 KB  commandObjects commands.js:291
-  worker   66 KB  constantBlocks programmable.js:197
-  worker   12 KB  noteRead buffers.js:306
+  engine    3 KB  call replay.js:1835
+  engine    2 KB  unwrap replay.js:882
+  worker   68 KB  constantBlocks programmable.js:197
   worker   12 KB  splice :0 <- noteRead buffers.js:306
-  worker    3 KB  sleptAsync bell.js:876
+  worker   12 KB  noteRead buffers.js:306
   worker    3 KB  take write-stamps.js:31
   worker    3 KB  get timeOrigin performance:154
+  worker    3 KB  sleptAsync bell.js:876
 ```
 
-From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on dc3df6295 with this change, node 24.22.3 on a 4-core Linux VM, 2026-12-21`. A line a run: the median over the frames after the warm ones of the engine's time a frame (the frame's wall time less the worker's) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer, the fake GPU's work). Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller; the fake GPU's own (fake-device.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.
+From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on 59ac02d38 with the engine's time as of this change, node 24.22.3 on a 4-core Linux VM, 2026-12-22`. A line a run: the median over the frames after the warm ones of the engine's time a frame (in the device's calls, less the worker's takes made in them, and without what the bench spends writing the ring) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer, the fake GPU's work). Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller; the fake GPU's own (fake-device.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.
 
-### How much JS heap and time does each translation stage cost per region, and how much of a kept relink still goes to forming?
+### How much JS heap and time does each translation stage cost per region, how many bytes of buffers are made and copied per wasm byte from emitting to stored, and how much of a kept relink still goes to forming?
 
-[`bench/emit-stages.mjs`](bench/emit-stages.mjs): `node tools/bench/emit-stages.mjs [--runs 3] [--json FILE] [--check | --write]`
+[`bench/emit-stages.mjs`](bench/emit-stages.mjs): `node tools/bench/emit-stages.mjs [--runs 3] [--json FILE] [--check | --write | --buffers]`
 
 ```
 Median of 3 sweeps after warmup, JS heap budget +5%
@@ -844,7 +844,7 @@ fresh+copies           172.08          2.87          1.22        554.04         
 replay+copies            0.67          9.12          0.59          1.09          2.76          6.08          1.12
 ```
 
-From `node --max-old-space-size=512 tools/bench/emit-stages.mjs --check on c651fdc2f with per-profile warmup, Node 26.15.0, shared 8 GB arm64 Mac, 2026-12-20`. The digest walk uses six configurations per entry and adds seeded sequences only at 32 bits. Decode replays recorded regular and scratch calls on a plain reader. Unrecorded is forming as an executor does it, without instruction records (formRegion's records: false), in a sampling pass of its own: sampled in the same pass as form, the two shared sites and form read 7% high. Form includes decoding, so the two rows overlap. Host features come from the corpus. Probing the engine would compile a module during setup. Standalone prepare includes the builder, layout and prepareModule. Emit includes finish and export. Encode is toBytes. Compile constructs a WebAssembly.Module and can hit the engine cache. Instantiate constructs an Instance over existing memory, table and helper exports. It excludes publication and execution. Time is the median sweep divided by its region count. A separate V8 sampling pass uses markers in allocation order and includes collected objects. Bytes cover the JS heap only, excluding native compiler memory and external backing stores. Relink uses image jobs in batches of up to 32, first with an empty store and then with the same store. The freshForm row measures the part of fresh spent forming worker misses. Its bytes and time are included in fresh. +copies requests all function copies. Hits count reused functions and form share is the median fraction of relink time spent inside formRegion, including any misses and excluding compilation and instantiation. The us/job rows time formRegion, withFunction up to a hit or miss, prepareModule, emitRegion plus finishModule, encoding, compilation and instantiation separately. Their sum omits bookkeeping, installation and storage. Lookup includes loan validation. It only applies to relinks. A missing clock reads "not measured". Worker and executor measure receiving the shared request and fresh answer on a local MessagePort, including record decoding. They exclude sender work and scheduling. Delivery time uses five passes. --runs controls timing alone. Each allocation profile warms its workload after the preceding collection, except compilation, which averages three separate profiles to limit cache reuse. Relinks average three passes, delivery six. Compilation, instantiation and delivery sample at 128 B and the rest at 4096 B. JSON includes sweep totals in ms, per-pass byte estimates by stage and site, and wasm digests. --check gates bytes alone against emit-stages.json. See the [calibration](bench/emit-stages.md) for spread and sensitivity. Use --write to replace the budget after verifying a change.
+From `node --max-old-space-size=512 tools/bench/emit-stages.mjs --check on c651fdc2f with per-profile warmup, Node 26.15.0, shared 8 GB arm64 Mac, 2026-12-20`. The digest walk uses six configurations per entry and adds seeded sequences only at 32 bits. Decode replays recorded regular and scratch calls on a plain reader. Unrecorded is forming as an executor does it, without instruction records (formRegion's records: false), in a sampling pass of its own: sampled in the same pass as form, the two shared sites and form read 7% high. Form includes decoding, so the two rows overlap. Host features come from the corpus. Probing the engine would compile a module during setup. Standalone prepare includes the builder, layout and prepareModule. Emit includes finish and export. Encode is toBytes. Compile constructs a WebAssembly.Module and can hit the engine cache. Instantiate constructs an Instance over existing memory, table and helper exports. It excludes publication and execution. Time is the median sweep divided by its region count. A separate V8 sampling pass uses markers in allocation order and includes collected objects. Those bytes cover the JS heap only, excluding native compiler memory. The buffers behind arrays are counted exactly instead (external-bytes.mjs), per wasm byte, from emitting to stored in a run's cache: worker is a batch in a range its executor lent with its functions handed over, inline one made on the storing thread. A range of the run's memory is not a buffer made; a loop writing byte by byte is not seen. --buffers prints only these, with the lines that make and copy most, in under a minute. On Node 24.22.3 x64: 32 bits worker 0.546 made and 3.548 copied, inline 0.064 and 2.397; 64 bits worker 0.732 and 3.586, inline 0.066 and 2.424. Relink uses image jobs in batches of up to 32, first with an empty store and then with the same store. The freshForm row measures the part of fresh spent forming worker misses. Its bytes and time are included in fresh. +copies requests all function copies. Hits count reused functions and form share is the median fraction of relink time spent inside formRegion, including any misses and excluding compilation and instantiation. The us/job rows time formRegion, withFunction up to a hit or miss, prepareModule, emitRegion plus finishModule, encoding, compilation and instantiation separately. Their sum omits bookkeeping, installation and storage. Lookup includes loan validation. It only applies to relinks. A missing clock reads "not measured". Worker and executor measure receiving the shared request and fresh answer on a local MessagePort, including record decoding. They exclude sender work and scheduling. Delivery time uses five passes. --runs controls timing alone. Each allocation profile warms its workload after the preceding collection, except compilation, which averages three separate profiles to limit cache reuse. Relinks average three passes, delivery six. Compilation, instantiation and delivery sample at 128 B and the rest at 4096 B. JSON includes sweep totals in ms, per-pass byte estimates by stage and site, and wasm digests. --check gates bytes alone against emit-stages.json. See the [calibration](bench/emit-stages.md) for spread and sensitivity. Use --write to replace the budget after verifying a change.
 
 ### How many 64 KiB frames does a heap map and give back while a load's temporaries come and go, by the caller the space's frames line names, with and without the frames a heap keeps backed?
 
@@ -988,6 +988,19 @@ From `node tools/checks/unused-code.mjs on this repository, 2026-11-26, before t
 
 From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-26 (copies cut to three a cluster)`. Each cluster is one body, its names renamed to the order they appear in and its literals kept, found in more than one file: the first line is the lines one shared function would save (a copy's lines times the copies past the first), then where each copy is and what it is called. A copy inside a larger listed copy is left to it. Two copies kept apart on purpose say so where they are (mix.js and worklet.js: the build checks that the worklet's copy is the mixer's); the rest are candidates for one mechanism. Alike but not equal is not seen.
 
+### Which test files end with no finalizer running in their process any more?
+
+[`checks/finalizers.preload.mjs`](checks/finalizers.preload.mjs): `FINALIZERS_SAID=said.txt node --import ../cork/src/testing/workspace.preload.js --import ../../tools/checks/finalizers.preload.mjs --test <files>`
+
+```
+starts src/layers/filesystem/internal/page-file.old.test.js
+none src/layers/filesystem/internal/page-file.old.test.js
+starts src/layers/filesystem/internal/page-file.test.js
+runs src/layers/filesystem/internal/page-file.test.js
+```
+
+From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840, Node 24.22.3, 2026-12-22`. Two lines a file, as it starts and as it ends. `none`: a registry with a dead target was dropped in it, and any finalizer's test after that tests nothing or fails; end what holds the registry instead of dropping it. A file with only `starts` exited by itself and was not measured.
+
 ## Everything else
 
 ### `run/`
@@ -1016,6 +1029,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 
 - [`checks/check-budget-writes.mjs`](checks/check-budget-writes.mjs) - The emitter writes a region's budget only as a count (`npm run check:boundaries`)
 - [`checks/check-cache-fallbacks.mjs`](checks/check-cache-fallbacks.mjs) - No site keeps a store of its own beside the run's cache for no cache or no room, and no layer stands in for a missing one (`node tools/checks/check-cache-fallbacks.mjs`)
+- [`checks/check-library-needs.mjs`](checks/check-library-needs.mjs) - Every library of the engine's another one calls at once is brought with it (`node tools/checks/check-library-needs.mjs`)
 - [`checks/check-required-calls.mjs`](checks/check-required-calls.mjs) - No layer calls a method of a layer it requires as if it might be missing (`node tools/checks/check-required-calls.mjs`)
 - [`checks/check-emit-options.mjs`](checks/check-emit-options.mjs) - Every emit option reaches the cache key (`npm run check:boundaries`)
 - [`checks/check-guest-pointers.mjs`](checks/check-guest-pointers.mjs) - A handler faults on a bad guest pointer only as Windows does, and makes no host buffer of a wrong length first (`npm run check:boundaries`)
@@ -1105,6 +1119,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 - [`lib/device-lag.mjs`](lib/device-lag.mjs) - How far the device is behind the engine, for game.mjs
 - [`lib/run-report.mjs`](lib/run-report.mjs) - Which process a game report is of, the run's cache as its keeper stood, where the translator's kept functions came from and how many of its modules are alive, for game.mjs
 - [`lib/frame-window.mjs`](lib/frame-window.mjs) - The frames a watched window holds, for frames.mjs
+- [`lib/png.mjs`](lib/png.mjs) - Pixels as a PNG - a frame opaque as the page shows it, a texture with its alpha - for game.mjs, install-watch.mjs and the live snapshot
 - [`lib/timeout-report.mjs`](lib/timeout-report.mjs) - What a run that did not answer leaves, for game.mjs and drive
 - [`lib/thread-window.mjs`](lib/thread-window.mjs) - A --series window by thread and executor, for game.mjs
 
@@ -1120,6 +1135,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 - [`fixtures/d3d8-frames-program.mjs`](fixtures/d3d8-frames-program.mjs) - A Direct3D 8 program shaped like a game's frame: a dynamic vertex buffer filled, transforms, states, textures and draws from a buffer and from memory, then a present (`node tools/fixtures/d3d8-frames-program.mjs OUT.exe [FRAMES] [DRAWS]`)
 - [`fixtures/gl-frames-program.mjs`](fixtures/gl-frames-program.mjs) - An OpenGL 1.x program shaped like a game's frame: a matrix, a colour, a texture, an immediate-mode triangle and a client-array draw a draw, then SwapBuffers (`node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [vsync]`)
 - [`fixtures/gl-arb-program.mjs`](fixtures/gl-arb-program.mjs) - An OpenGL program shaped like the start of Doom 3: a context, one ARB vertex program loaded by glProgramStringARB from the guest's memory, then a clear and a swap every frame without end (`node tools/fixtures/gl-arb-program.mjs OUT.exe`)
+- [`fixtures/file-programs.mjs`](fixtures/file-programs.mjs) - Programs over files and their views at either width, written as a list of calls, reads and writes, each leaving a journal of what it saw; a bundle that counts the bytes read of it
 - [`fixtures/threads-program.mjs`](fixtures/threads-program.mjs) - A program of worker threads calling the host while the main thread waits on them a millisecond at a time: a process waiting on and answering its other executors (`node tools/fixtures/threads-program.mjs OUT.exe [ROUNDS] [THREADS]`)
 - [`fixtures/big-library.mjs`](fixtures/big-library.mjs) - A library of so many megabytes mapped and nothing on disk, as a big DLL's data is
 - [`fixtures/gl-program.mjs`](fixtures/gl-program.mjs) - The pieces of an OpenGL test program

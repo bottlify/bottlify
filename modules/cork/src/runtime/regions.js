@@ -47,23 +47,24 @@ export function createRegions(state){
     /**
      * An inner entry can inherit a window its caller never uses. Give it its
      * own region. A region's own entry may need a split at a frame seam.
-     * @param {number} index  the entry run @param {import('./entries.js').Entry} one
+     * @param {number} index  the entry run
      */
-    const heldOnEntry = (index, one)=>{
+    const heldOnEntry = index=>{
         const record = recordOf.get(index);
-        if (record === undefined || view().getUint32(layout.eip, true) !== one.eip)
+        const eip = view().getUint32(layout.eip, true);
+        if (record === undefined || eip !== entries.eipOf(index))
         {
             return;
         }
-        if (record.entry === one.eip)
+        if (record.entry === eip)
         {
             return rt.heldWindow(record);
         }
-        heldStarts.add(one.eip * 16 + one.top);
+        heldStarts.add(eip * 16 + entries.topOf(index));
         entries.remove(index);
         recordOf.delete(index);
         record.slots = record.slots.filter(slot=>slot !== index);
-        entries.noteStart(one.eip);
+        entries.noteStart(eip);
         counts.heldEntries++;
     };
     /** By the start of a block inside a structured region's loop that has no entry, the

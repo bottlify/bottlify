@@ -17,6 +17,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testPageFile } from '../../process/page-file.fixture.js';
+import { createBrought } from './brought.fixture.js';
 import { win32Module } from './module.js';
 import { filesystemModule } from '../filesystem/module.js';
 import { createMemoryModule } from '../memory/module.js';
@@ -24,6 +25,7 @@ import { certificates, NOW, signedCabinet } from './wintrust/fixtures.test.js';
 import { roomy } from '../cache/testing.fixture.js';
 import { createHandleTable, FIRST_HANDLE } from '../kernel/internal/handles.js';
 import { createProcessTable } from '../kernel/internal/processes.js';
+import { deviceRig } from './d3dx9/device.fixture.js';
 import { memoryLayerAnswers } from './memory.fixture.js';
 import { kernelLayerAnswers } from './kernel.fixture.js';
 import { logHost, testLog } from '../log/testing.fixture.js';
@@ -158,7 +160,7 @@ function hostOver(replace = {}){
 /** @param {Record<string, any>} [replace] */
 async function build(replace){
     const { bytes, view, host } = hostOver(replace);
-    const api = /** @type {any} */ (await win32Module.create(/** @type {any} */ ({
+    const api = /** @type {any} */ (await createBrought(/** @type {any} */ ({
         arena: ARENA,
         modules: {
             find: ()=>null,
@@ -990,45 +992,64 @@ test('WINTRUST reads the file from the volume and judges it against the configur
         await filesystemModule.dispose();
     });
 
-test('GDI+ saving over an image on a full disk fails and leaves it, and saves once there is room',
-    async()=>{
-        const filesystem = await filesystemModule.create({ pageFile: await testPageFile(
-            { budget: 3 << 20, segmentBytes: 1 << 20, disk: false }) }, await logHost());
-        const { bytes, view, libraries } = await build({ filesystem });
-        const gdiplus = libraries['gdiplus.dll'];
-        const PATH = 'C:\\shot.bmp';
-        const old = Uint8Array.of(1, 2, 3);
-        /** @param {string} path @param {Uint8Array} data */
-        const put = (path, data)=>{
-            const file = filesystem.open(path, { read: true, write: true,
-                disposition: filesystem.Disposition.OPEN_ALWAYS });
-            try
-            {
-                filesystem.write(file, data);
-            }
-            finally
-            {
-                filesystem.close(file);
-            }
-        };
-        const saved = ()=>{
-            const file = filesystem.open(PATH, { read: true });
+/**
+ * A volume with a file at `path` and not the room of another byte, and what
+ * gives the room back.
+ *
+ * @param {string} path @param {Uint8Array} old
+ */
+async function fullVolume(path, old){
+    const filesystem = await filesystemModule.create({ pageFile: await testPageFile(
+        { budget: 3 << 20, segmentBytes: 1 << 20, disk: false }) }, await logHost());
+    /** @param {string} name @param {Uint8Array} data */
+    const put = (name, data)=>{
+        const file = filesystem.open(name, { read: true, write: true,
+            disposition: filesystem.Disposition.OPEN_ALWAYS });
+        try
+        {
+            filesystem.write(file, data);
+        }
+        finally
+        {
+            filesystem.close(file);
+        }
+    };
+    put(path, old);
+    let fillers = 0;
+    for (let size = 1 << 20; size > 0;)
+    {
+        try
+        {
+            put(`C:\\fill${fillers++}`, new Uint8Array(size));
+        }
+        catch {
+            size >>>= 1;
+        }
+    }
+    return {
+        filesystem,
+        saved: ()=>{
+            const file = filesystem.open(path, { read: true });
             const data = filesystem.read(file, 1 << 20);
             filesystem.close(file);
             return data;
-        };
-        put(PATH, old);
-        let fillers = 0;
-        for (let size = 1 << 20; size > 0;)
-        {
-            try
+        },
+        empty: ()=>{
+            while (fillers > 0)
             {
-                put(`C:\\fill${fillers++}`, new Uint8Array(size));
+                filesystem.deleteFile(`C:\\fill${--fillers}`);
             }
-            catch {
-                size >>>= 1;
-            }
-        }
+        },
+    };
+}
+
+test('GDI+ saving over an image on a full disk fails and leaves it, and saves once there is room',
+    async()=>{
+        const PATH = 'C:\\shot.bmp';
+        const old = Uint8Array.of(1, 2, 3);
+        const { filesystem, saved, empty } = await fullVolume(PATH, old);
+        const { bytes, view, libraries } = await build({ filesystem });
+        const gdiplus = libraries['gdiplus.dll'];
         const WIDTH = 64;
         assert.equal(gdiplus.GdipCreateBitmapFromScan0.handler(
             [WIDTH, WIDTH, WIDTH * 4, 0x26200a, 0x4000, 0x200]), 0);
@@ -1039,12 +1060,39 @@ test('GDI+ saving over an image on a full disk fails and leaves it, and saves on
             [view.getUint32(0x200, true), 0x400, 0x300, 0]);
         assert.notEqual(save(), 0);
         assert.deepEqual(saved(), old);
-        while (fillers > 0)
-        {
-            filesystem.deleteFile(`C:\\fill${--fillers}`);
-        }
+        empty();
         assert.equal(save(), 0);
         assert.ok(saved().length > WIDTH * WIDTH * 4);
+        await win32Module.dispose();
+        await filesystemModule.dispose();
+    });
+
+test('D3DX saving over a texture on a full disk fails and leaves it, and saves once there is room',
+    async()=>{
+        const PATH = 'C:\\shot.dds';
+        const old = Uint8Array.of(1, 2, 3);
+        const { filesystem, saved, empty } = await fullVolume(PATH, old);
+        /** @type {ReturnType<typeof deviceRig> | undefined} */
+        let rig;
+        const { bytes, libraries } = await build({ filesystem, bridge: {
+            /** @param {{ entry: number, args: number[] }} call */
+            callGuest: call=>/** @type {NonNullable<typeof rig>} */ (rig).host.callGuest(call),
+        } });
+        rig = deviceRig({ memory: bytes });
+        const WIDTH = 64;
+        const texture = rig.texture(WIDTH, WIDTH, 1, 0, 21, 1);
+        const name = rig.heap.allocate(32);
+        bytes.set([...PATH, '\0'].map(c=>c.charCodeAt(0)), name);
+        const E_FAIL = 0x80004005;
+        const IFF_DDS = 4;
+        const { D3DXSaveTextureToFileA } = libraries['d3dx9_43.dll'];
+        const save = async()=>await D3DXSaveTextureToFileA.handler([name, IFF_DDS, texture, 0])
+            >>> 0;
+        assert.equal(await save(), E_FAIL);
+        assert.deepEqual(saved(), old);
+        empty();
+        assert.equal(await save(), 0);
+        assert.equal(saved().length, 128 + WIDTH * WIDTH * 4);
         await win32Module.dispose();
         await filesystemModule.dispose();
     });

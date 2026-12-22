@@ -556,10 +556,11 @@ test('a source file is copied up a piece at a time, never read whole', ()=>{
     const source = createMemoryStore({ 'Data': null, 'Data\\Archive.pak': whole });
     /** @type {number[]} */
     const asked = [];
-    const read = source.read;
-    source.read = (path, offset, length)=>{
+    const readInto = /** @type {NonNullable<typeof source.readInto>} */ (source.readInto);
+    source.read = ()=>assert.fail('a piece taken out to an array of its own');
+    source.readInto = (path, offset, length, put)=>{
         asked.push(length);
-        return read(path, offset, length);
+        return readInto(path, offset, length, put);
     };
     const writable = createMemoryStore();
     const tree = createOverlay({ source, writable });
@@ -570,6 +571,35 @@ test('a source file is copied up a piece at a time, never read whole', ()=>{
     const expected = whole.slice();
     expected[PIECE_SIZE + 5] = 255;
     assert.deepEqual(writable.read('Data\\Archive.pak', 0, whole.length), expected);
+});
+
+test('a copy up a miss stopped inside a piece leaves nothing of it, and goes on from there', ()=>{
+    const whole = new Uint8Array(PIECE_SIZE + 77).fill(7);
+    const source = createMemoryStore({ 'Archive.pak': whole });
+    const readInto = /** @type {NonNullable<typeof source.readInto>} */ (source.readInto);
+    /** @type {number[]} */
+    const asked = [];
+    let here = false;
+    source.readInto = (path, offset, length, put)=>{
+        asked.push(offset);
+        if (offset === 0 || here)
+        {
+            return readInto(path, offset, length, put);
+        }
+        put(whole.subarray(0, 9), 0);
+        throw Object.assign(new Error('absent'), { code: 'BLOCK_MISS' });
+    };
+    const writable = createMemoryStore();
+    const tree = createOverlay({ source, writable });
+    const at = ['Archive.pak'];
+
+    assert.throws(()=>tree.write(at, 3, Uint8Array.of(1)), { code: 'BLOCK_MISS' });
+    assert.equal(writable.stat('Archive.pak')?.size, PIECE_SIZE);
+    here = true;
+    tree.write(at, 3, Uint8Array.of(1));
+    assert.deepEqual(asked, [0, PIECE_SIZE, PIECE_SIZE], 'the first piece asked for once');
+    whole[3] = 1;
+    assert.deepEqual(tree.read(at, 0, whole.length + 1), whole);
 });
 
 test('a file\'s number is its own: kept across renames, shared by its names, never reused', ()=>{

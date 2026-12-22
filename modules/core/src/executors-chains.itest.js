@@ -24,6 +24,7 @@ import { createApp } from './app.js';
 import { EXECUTORS_OPENED_KEY } from './layers/cpu/module.js';
 import { EXECUTORS_WAIT_MS } from './layers/kernel/internal/threads.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import * as recordFrames from '../../cork/src/runtime/record-frame.js';
 
 /** @param {number} value @returns {number[]} */
 const u32 = value=>[
@@ -306,7 +307,8 @@ test('a process in a worker of its own opens the executors its threads want, as 
 
 test('a run keeps in its store how many executors its threads ran on at once, falling as well as'
     + ' rising, and the next run of the bundle opens as many at its start', async t=>{
-    const store = await createDirectoryTranslationStore(createMemoryDirectory(), 'opened');
+    const store = await createDirectoryTranslationStore(createMemoryDirectory(), 'opened',
+        recordFrames);
     t.after(()=>store.close());
     // Two threads computing, each pinned to a processor of its own past the
     // first: neither runs anywhere but on its own executor, so the run cannot

@@ -47,27 +47,29 @@ const FORCED_KEPT = 256;
  * counts, not a measure. A region's record with its empty sets, maps and
  * arrays and its hash; an entry of a set; an element of an array of pairs, or
  * of a map to pairs; a number in an array or a map; a kept typed array
- * beside its bytes; an entry's key and its places; a queued or remembered
+ * beside its bytes; an entry's function, past its row (`entries.js`); a queued or remembered
  * address; a one-byte string beside its characters (a summary's text).
  */
 const STATE_BYTES = Object.freeze({
-    record: 580, setEntry: 12, pair: 78, number: 14, bytesBeside: 260, entry: 30,
+    record: 580, setEntry: 12, pair: 78, number: 14, bytesBeside: 260, entry: 8,
     remembered: 40, text: 24,
 });
 
 /**
  * What a runtime's state holds of the JS heap, estimated by kind from what it
  * counts (`STATE_BYTES`): its regions' records, the code bytes some of them
- * keep (`sources`, counted whole), their summaries' text, the entries, the queue and
+ * keep (`sources`, counted whole), their summaries' text, the entries with those of their
+ * rows (`entryBytes`) that lie in no page of the run's, the queue and
  * the addresses it remembers, and the code pages it keeps copies of (counted
  * whole).
  *
- * @param {{ regions: Iterable<RegionRecord>, entries: number, remembered: number,
+ * @param {{ regions: Iterable<RegionRecord>, entries: number, entryBytes: number,
+ *     remembered: number,
  *     pageBytes: Map<number, Uint8Array> }} kept
  * @returns {{ regions: number, sources: number, summaries: number, entries: number,
  *     queue: number, codePages: number, total: number }}
  */
-export function stateBytesOf({ regions, entries, remembered, pageBytes }){
+export function stateBytesOf({ regions, entries, entryBytes, remembered, pageBytes }){
     const B = STATE_BYTES;
     let records = 0;
     let sources = 0;
@@ -89,7 +91,7 @@ export function stateBytesOf({ regions, entries, remembered, pageBytes }){
     {
         codePages += B.bytesBeside + bytes.length;
     }
-    const counted = { regions: records, sources, summaries, entries: entries * B.entry,
+    const counted = { regions: records, sources, summaries, entries: entryBytes + entries * B.entry,
         queue: remembered * B.remembered, codePages };
     return { ...counted, total: Object.values(counted).reduce((sum, one)=>sum + one, 0) };
 }
@@ -243,6 +245,8 @@ export function createDiagnostics(state){
         windowsOwn: 0,
         // Stores into pages of code the runtime was told of (`storedInto`).
         codeStores: 0,
+        // The laps of the executors' journal, each checking every region against its bytes.
+        laps: { laps: 0, checked: 0, dropped: 0, unread: 0 },
         // The milliseconds of translating, by the part of a batch they are:
         // `translateMs` is their sum, so a frame's own figure and the split
         // always agree.
@@ -253,6 +257,9 @@ export function createDiagnostics(state){
         // emitted again (`keptHow`).
         /** @type {Record<string, number>} */ keptBatch: {},
         /** @type {Record<string, number>} */ keptRelink: {},
+        // The relinks held back for functions not in memory, on the disk or gone: the chunks,
+        // their functions away at first and still away when each went, and how long it was held.
+        keptWaits: { chunks: 0, away: 0, notBack: 0, ms: 0, longestMs: 0 },
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
@@ -610,6 +617,11 @@ export function createDiagnostics(state){
             // went (`keptAs`, `keptHow`), and the puts the run's cache refused for room.
             keptBatch: { ...counts.keptBatch },
             keptRelink: { ...counts.keptRelink },
+            keptWaits: { ...counts.keptWaits },
+            // Where batches' bytes were made (`batch-rooms.js`).
+            batchRooms: rt.batchRooms.figures(),
+            // Whether the modules stored were read again (`module-tally.js`), under `timings`.
+            storedModules: rt.moduleTally?.figures(),
             keptNotStored: rt.keptCounts.notStored,
             merges: counts.merges,
             // The regions those merges built again, of `relinked`.
@@ -778,11 +790,16 @@ export function createDiagnostics(state){
             ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.traceStore
                 ? { storeTrace } : {}),
             invalidations: counts.invalidations,
+            // `dropped` by a lap, `unread` of them as their record could not be read at once.
+            journalLaps: { ...counts.laps },
             dropped: counts.dropped,
             queued: rt.queue.size,
             barren: rt.barren.size,
+            // The entries' rows, in the run's spare pages and in arrays of their own.
+            entryBytes: entries.bytes(),
             // The JS heap this state takes, estimated by kind from its counts.
             stateBytes: stateBytesOf({ regions: rt.regions, entries: entries.count(),
+                entryBytes: entries.bytes().own,
                 remembered: rt.queue.size + rt.barren.size + rt.exitTargets.size
                     + (rt.misses?.size ?? 0) + (rt.heatOf?.size ?? 0),
                 pageBytes: rt.pageBytes }),
@@ -880,7 +897,10 @@ export function createDiagnostics(state){
                     + ' function again'
                 : { hits: rt.emitCache.hits + rt.keptCounts.workerHits,
                     inlineHits: rt.emitCache.hits, handed: rt.keptCounts.handed,
-                    notStored: rt.keptCounts.notStored },
+                    notStored: rt.keptCounts.notStored,
+                    // How often each was read again, under `timings`.
+                    ...rt.emitCache.tally
+                        ? { bodies: rt.emitCache.tally.figures(rt.regions) } : {} },
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
         };
     };

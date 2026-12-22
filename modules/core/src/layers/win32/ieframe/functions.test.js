@@ -10,7 +10,7 @@ import { createComRegistry } from '../ole32/objects.js';
 import { formatGuid, parseGuid } from '../../../system/guid.js';
 import { createIeframe } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
-import { WM_BROWSER_NAVIGATED } from './browser.js';
+import { WM_BROWSER_NAVIGATED, browserClasses } from './classes.js';
 import {
     CLSID_WEB_BROWSER, CLSID_WEB_BROWSER_V1, DIID_DWEB_BROWSER_EVENTS,
     DIID_DWEB_BROWSER_EVENTS2, IID_IDISPATCH, IID_IOLE_COMMAND_TARGET, IID_IOLE_CONTROL_SITE,
@@ -312,7 +312,7 @@ function setup(options = {}){
         return at;
     };
     /** The window procedure of a class. @param {string} name */
-    const procedure = name=>ieframe.controls({ defWindowProc: ()=>0 })
+    const procedure = name=>browserClasses({ defWindowProc: ()=>0 }, ieframe.navigated)
         .find(definition=>definition.name === name)?.procedure;
 
     /** Every message the control posted, delivered to its window. */
@@ -630,7 +630,7 @@ test('SetQueryNetSessionCount counts up and down and never below none', ()=>{
 
 test('the classes are the three IE makes, their message finishes navigations', async()=>{
     const t = setup();
-    const definitions = t.ieframe.controls({ defWindowProc: ()=>42 });
+    const definitions = browserClasses({ defWindowProc: ()=>42 }, t.ieframe.navigated);
     assert.deepEqual(definitions.map(d=>d.name), ['Shell Embedding', 'Shell DocObject View',
         'Internet Explorer_Server']);
     assert.ok(definitions.every(d=>d.background === 6), 'the white of an empty page');

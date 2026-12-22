@@ -268,15 +268,15 @@ export function writeAnswer(words, batch, handed){
         text.push(handed[i].name);
         bodies[i] = handed[i].bytes;
     }
-    const { module, packed, digest, emitMs, encodeMs } = batch;
-    return { module, packed, digest, emitMs, encodeMs, count, text, tail: row.tail, bodies,
+    const { module, packed, framed, digest, emitMs, encodeMs } = batch;
+    return { module, packed, framed, digest, emitMs, encodeMs, count, text, tail: row.tail, bodies,
         end: row.at };
 }
 
 /** @param {Float64Array | null} words @param {ReturnType<typeof writeAnswer>} record
  * @returns {{batch: Batch, kept: Handed[]}} */
-export function readAnswer(words, { count, end, text, tail, bodies, module, packed, digest, emitMs,
-    encodeMs })
+export function readAnswer(words, { count, end, text, tail, bodies, module, packed, framed, digest,
+    emitMs, encodeMs })
 {
     const row = new RecordWords(words, tail);
     /** @type {Batch['results']} */
@@ -300,7 +300,8 @@ export function readAnswer(words, { count, end, text, tail, bodies, module, pack
                 ...row.at < limit ? { privateLabels: row.readPairs() } : {} } };
     }
     const kept = bodies.map((bytes, i)=>({ name: text[text.length - bodies.length + i], bytes }));
-    return { batch: { results, keptAs, keptHow, module, packed, digest, emitMs, encodeMs }, kept };
+    return { batch: { results, keptAs, keptHow, module, packed, framed, digest,
+        emitMs, encodeMs }, kept };
 }
 
 /**
@@ -308,19 +309,13 @@ export function readAnswer(words, { count, end, text, tail, bodies, module, pack
  * module's buffer (`packRegion` in place), and a buffer named twice makes
  * `postMessage` throw - the answer never went.
  *
- * @param {{ module: Uint8Array, packed?: Uint8Array }} batch
+ * @param {{ module: Uint8Array, packed?: Uint8Array, framed?: Uint8Array }} batch
  * @param {{ bytes: Uint8Array }[]} handed
  * @returns {ArrayBuffer[]}
  */
 export function transferOf(batch, handed){
-    const buffers = new Set([batch.module.buffer]);
-    if (batch.packed)
-    {
-        buffers.add(batch.packed.buffer);
-    }
-    for (const { bytes } of handed)
-    {
-        buffers.add(bytes.buffer);
-    }
+    const { module, packed = module, framed = module } = batch;
+    const buffers = new Set([module.buffer, packed.buffer, framed.buffer,
+        ...handed.map(({ bytes })=>bytes.buffer)]);
     return [...buffers].filter(buffer=>buffer instanceof ArrayBuffer);
 }

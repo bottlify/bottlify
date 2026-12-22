@@ -302,6 +302,9 @@ test('a lapped journal drops the regions whose bytes changed and keeps the rest'
     assert.equal(b.entryOf(written), -1, 'the region whose byte changed goes');
     assert.ok(b.entryOf(kept) >= 0, 'the region whose bytes are as formed stays');
     assert.equal(b.diagnostics().invalidations, 1);
+    assert.deepEqual(/** @type {any} */ (b.diagnostics()).journalLaps,
+        { laps: 1, checked: 2, dropped: 1, unread: 0 });
+    assert.equal(/** @type {any} */ (a.diagnostics()).journalLaps.laps, 0, 'its own writes');
 });
 
 test('a range crossing the far end also invalidates the last page of the low block', async()=>{

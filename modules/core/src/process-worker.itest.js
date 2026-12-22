@@ -762,6 +762,7 @@ test('a report asked while the game of an exited launcher runs answers the game'
             imagePath: 'C:\\launcher.exe',
             concurrency: 2,
             watchBuffers: true,
+            watchFileReads: true,
             storage: { load: async()=>({ files: [{ path: gamePath, bytes: game }] }) },
         });
         t.after(()=>app.dispose());
@@ -779,6 +780,10 @@ test('a report asked while the game of an exited launcher runs answers the game'
         const report = await app.report();
         assert.ok(Array.isArray(report.diagnostics), 'the report came');
         assert.equal(report.buffers?.status, 'ready', 'with the buffers of the run');
+        const volume = report.diagnostics.find((/** @type {any} */ table)=>
+            table.name === 'filesystem');
+        assert.ok(Array.isArray(volume?.metrics.readArrays?.callers),
+            'the game\'s volume counts the arrays it is read by');
         assert.equal(await running, 9);
     });
 

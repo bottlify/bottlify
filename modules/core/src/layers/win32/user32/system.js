@@ -63,7 +63,10 @@ import { DISPLAY_DEVICE_NAME, VIDEO_ADAPTER_NAME } from '../devices.js';
 import { createRefusals } from '../common/refusal.js';
 import { afterWait } from './after-wait.js';
 import { WHOLE } from '../common/guest.js';
-import { bufferPort, guestFields, transformGuestRecords, verifyGuestRange } from '../../../system/port.js';
+import {
+    bufferPort, guestFields, transformGuestRecords, verifyGuestRange,
+} from '../../../system/port.js';
+import { NO_ROOM, guestPut, readNamed, withFile } from '../kernel32/vfs.js';
 import { forwarded, wholeAddress, wholeAnswer, wideOf } from '../common/pointers.js';
 import { downcaseName, downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
@@ -71,6 +74,7 @@ import { signed } from '../../../system/signature.js';
 /** GetSystemMetrics indices this build has a real answer for. */
 /** How many argument slots a `va_list` is read for, since it carries no count. */
 const VA_LIST_SLOTS = 64;
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 
 /** The list box message GetListBoxInfo is. */
@@ -2169,32 +2173,50 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * @param {string} path
      * @returns {number | Promise<number>}
      */
-    const loadBitmapFile = path=>readWhole(path, bytes=>{
+    const loadBitmapFile = path=>{
+        const { files, allocate, release, bitmapFromDib } = host;
         const FILE_HEADER = 14;
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        if (bytes.length <= FILE_HEADER + 12 || view.getUint16(0, true) !== 0x4d42
-            || !host.allocate || !host.bitmapFromDib || !loadableDib(view, FILE_HEADER))
-        {
-            return 0;
-        }
-        const dib = bytes.subarray(FILE_HEADER);
-        const at = host.allocate(dib.length);
-        if (at === 0)
-        {
-            return 0;
-        }
-        try
-        {
-            guest.setBytes(at, dib);
-            const offBits = view.getUint32(10, true);
-            return host.bitmapFromDib(at, offBits > FILE_HEADER
-                ? at + offBits - FILE_HEADER : packedBits(at));
-        }
-        finally
-        {
-            host.release?.(at);
-        }
-    });
+        // The file straight to the block the bitmap is made from, two bytes
+        // in: its DIB, behind the file header, is then on a dword.
+        const PAD = 2;
+        return (files && readNamed(files, path, (node, size)=>{
+            const holdsDib = size > FILE_HEADER + 12;
+            const block = holdsDib && allocate && bitmapFromDib ? allocate(PAD + size) : 0;
+            const file = block + PAD;
+            /** @param {number} count */
+            const make = count=>{
+                host.setLastError?.(0);
+                const dib = file + FILE_HEADER;
+                if (count < size || guest.u16(file) !== 0x4d42
+                    || !loadableDib(dib, size - FILE_HEADER))
+                {
+                    return 0;
+                }
+                const offBits = guest.u32(file + 10);
+                return /** @type {NonNullable<typeof bitmapFromDib>} */ (bitmapFromDib)(dib,
+                    offBits > FILE_HEADER ? file + offBits : packedBits(dib));
+            };
+            if (block === 0)
+            {
+                host.setLastError?.(holdsDib ? ERROR_NOT_ENOUGH_MEMORY : 0);
+                return 0;
+            }
+            /** @type {number | Promise<number> | undefined} */
+            let made;
+            try
+            {
+                made = whenRead(files.readInto(node, 0, size, guestPut(guest, file)), make);
+            }
+            finally
+            {
+                if (!(made instanceof Promise))
+                {
+                    release?.(block);
+                }
+            }
+            return made instanceof Promise ? made.finally(()=>release?.(block)) : made;
+        })) || 0;
+    };
 
     /**
      * Whether the DIB a .bmp file holds is one LoadImage takes: its header
@@ -2204,47 +2226,50 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      * newer than this one, and the colour table it would place lies wherever
      * that size says (Wine's cursoricon test, broken biSize).
      *
-     * @param {DataView} view @param {number} at  Where the DIB starts in the file.
+     * @param {number} at  Where the DIB lies in guest memory. @param {number} length
      */
-    const loadableDib = (view, at)=>{
-        const size = view.getUint32(at, true);
-        if (![12, 40, 108, 124].includes(size) || at + size > view.byteLength)
+    const loadableDib = (at, length)=>{
+        const size = guest.u32(at);
+        if (![12, 40, 108, 124].includes(size) || size > length)
         {
             return false;
         }
-        const width = size === 12 ? view.getUint16(at + 4, true) : view.getInt32(at + 4, true);
-        const height = size === 12 ? view.getUint16(at + 6, true) : view.getInt32(at + 8, true);
+        const width = size === 12 ? guest.u16(at + 4) : guest.u32(at + 4) | 0;
+        const height = size === 12 ? guest.u16(at + 6) : guest.u32(at + 8) | 0;
         return width > 0 && width <= 0xffff && height !== 0 && Math.abs(height) <= 0xffff;
     };
 
     /**
-     * A file's bytes, handed to `make`; 0 for a name that is no file. The
-     * answer waits when the volume's blocks are not resident yet.
+     * `make`'s answer on a file's bytes, read where the volume holds them or
+     * in the process's memory; 0 for a name that is no file. The file opened
+     * and read leaves the last error clear, whether or not it holds an image
+     * of the kind asked for (Wine's cursoricon test_LoadImageFile).
      *
      * @param {string} path @param {(bytes: Uint8Array) => number} make
      * @returns {number | Promise<number>}
      */
-    const readWhole = (path, make)=>{
-        const files = host.files;
-        const stat = path === '' ? null : files?.stat(path);
-        const node = files && stat?.exists && !stat.isDirectory
-            ? files.open(path, { read: true }) : null;
-        if (!files || !stat || !node)
-        {
-            return 0;
-        }
-        /** @param {Uint8Array} bytes */
-        const done = bytes=>{
-            files.close(node);
-            // The file opened and read leaves the last error clear, whether or
-            // not it holds an image of the kind asked for (Wine's
-            // cursoricon test_LoadImageFile).
-            host.setLastError?.(0);
-            return make(bytes);
+    const readImage = (path, make)=>{
+        const memory = { guest, heap: { allocate: host.allocate ?? (()=>0),
+            free: host.release ?? (()=>{}) } };
+        /** @param {number | typeof NO_ROOM | null} made */
+        const answer = made=>{
+            if (made !== null)
+            {
+                host.setLastError?.(made === NO_ROOM ? ERROR_NOT_ENOUGH_MEMORY : 0);
+            }
+            return made === NO_ROOM ? 0 : made ?? 0;
         };
-        const read = files.read(node, 0, stat.size);
-        return read instanceof Uint8Array ? done(read) : read.then(done);
+        return whenRead(host.files ? withFile(host.files, memory, path, make) : null, answer);
     };
+
+    /**
+     * `then` on a value, at once where it is here.
+     *
+     * @template T, U
+     * @param {T | Promise<T>} value @param {(value: T) => U | Promise<U>} then
+     * @returns {U | Promise<U>}
+     */
+    const whenRead = (value, then)=>(value instanceof Promise ? value.then(then) : then(value));
 
     /**
      * An icon out of an .ico file, as LoadImage loads one with LR_LOADFROMFILE:
@@ -2253,7 +2278,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      *
      * @param {string} path @param {number} size
      */
-    const loadIconFile = (path, size)=>readWhole(path, bytes=>{
+    const loadIconFile = (path, size)=>readImage(path, bytes=>{
         const picture = iconFilePicture(bytes, (size | 0) > 0 ? size | 0 : metric(SM_CXICON));
         return picture
             ? host.handles.open('icon', { hotSpot: picture.hotSpot, width: picture.width,
@@ -2286,15 +2311,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         {
             return 0;
         }
-        /**
-         * @template T, U
-         * @param {T | Promise<T>} value @param {(value: T) => U | Promise<U>} then
-         * @returns {U | Promise<U>}
-         */
-        const after = (value, then)=>(value instanceof Promise ? value.then(then) : then(value));
         if ((icons >>> 0) === 0)
         {
-            return after(readFileIcons(volume, path, -1), found=>found.count);
+            return whenRead(readFileIcons(volume, path, -1), found=>found.count);
         }
         const sides = [[cx & 0xffff, cy & 0xffff], [cx >>> 16, cy >>> 16]]
             .filter(([across])=>across > 0);
@@ -2310,7 +2329,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             const [across, down] = sides[made % sides.length]
                 ?? [metric(SM_CXICON), metric(SM_CYICON)];
             const at = (index | 0) + Math.floor(made / sides.length);
-            return after(readFileIcons(volume, path, at, across), found=>{
+            return whenRead(readFileIcons(volume, path, at, across), found=>{
                 if (!found.picture?.bgra)
                 {
                     return made;
@@ -2340,7 +2359,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      *
      * @param {string} path
      */
-    const loadCursorFile = path=>readWhole(path, bytes=>{
+    const loadCursorFile = path=>readImage(path, bytes=>{
         const picture = cursorFilePicture(bytes, metric(SM_CXCURSOR));
         return picture
             ? host.handles.open('cursor', { hotSpot: picture.hotSpot, width: picture.width,

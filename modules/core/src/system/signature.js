@@ -230,7 +230,15 @@ export const POINTER_RESULTS = new Set(['PVOID', 'PSTR', 'PWSTR', 'PCSTR', 'PCWS
     'PCCERT_CONTEXT', 'PCCRL_CONTEXT', 'PCCTL_CONTEXT', 'PIDLIST_ABSOLUTE', 'PIDLIST_RELATIVE',
     'PITEMID_CHILD', '_invalid_parameter_handler', '_purecall_handler', '_PNH',
     'PTOP_LEVEL_EXCEPTION_FILTER',
+    '_onexit_t', '_se_translator_function', '_tls_callback_type', 'terminate_function',
+    'unexpected_function',
     'PRUNTIME_FUNCTION', 'PEXCEPTION_ROUTINE', 'PVECTORED_EXCEPTION_HANDLER', 'va_list']);
+
+/**
+ * The types of a routine of the program's by how Windows' headers name them: WNDPROC, an
+ * ...ENUMPROCA, LOCALE_ENUMPROCEX, WAITORTIMERCALLBACK, ACMDRIVERENUMCB.
+ */
+const ROUTINE = /(?:PROC(?:[AW]|EX|EXEX)?|CALLBACK(?:FUNC)?|(?:ENUM|FETCH)CB)$/;
 
 /** Words a signature's return type may carry that are not its type. */
 const NOT_TYPE = new RegExp(String.raw`\b(WINAPI|CALLBACK|APIENTRY|__stdcall|__cdecl|CDECL|`
@@ -355,9 +363,8 @@ function pointerWords(params, addresses, sizes){
         if (sizes ? (named === 'size_t' || named === 'SIZE_T') && !type.includes('*')
             : type.includes('*') || type.includes('[')
             || (returnsPointer(named) && !(addresses && SIZES.has(named)))
-            // A routine of the program's (WNDPROC, TIMERPROC, an ...ENUMPROCA) is an
-            // address to call, whole or not at all.
-            || (addresses && /PROC[AW]?$/.test(named)))
+            // An address to call, whole or not at all.
+            || (addresses && ROUTINE.test(named)))
         {
             found.push(word);
         }
@@ -485,7 +492,7 @@ export function kindOf(written){
     {
         return known;
     }
-    if (returnsPointer(type) || /PROC[AW]?$/.test(type))
+    if (returnsPointer(type) || ROUTINE.test(type))
     {
         return 'ptr';
     }

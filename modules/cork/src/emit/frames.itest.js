@@ -277,7 +277,7 @@ function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap, at = 
     { env: { memory } }).exports;
     const compiled = new WebAssembly.Instance(new WebAssembly.Module(builder.toBytes()),
         { env: { memory, ...helpers, ...mathImports(), rdtsc: ()=>0, trap: trap ?? (()=>0) } });
-    const label = unit.labels.get(at);
+    const label = new Map(unit.labels).get(at);
     assert.notEqual(label, undefined);
     return ()=>enterRegion(/** @type {Function} */ (compiled.exports.region),
         /** @type {number} */ (label), 10, view, layout);
@@ -1106,7 +1106,7 @@ function sumRegion(bits, order, start, count, stride){
     const compiled = new WebAssembly.Instance(new WebAssembly.Module(builder.toBytes()),
         { env: { memory, ...helpers, ...mathImports(), rdtsc: ()=>0, trap: ()=>0 } });
     const exit = enterRegion(/** @type {Function} */ (compiled.exports.region),
-        /** @type {number} */ (unit.labels.get(pc)), 50_000_000, view, layout);
+        /** @type {number} */ (new Map(unit.labels).get(pc)), 50_000_000, view, layout);
     return { exit: exit & 0xff, eax: view.getUint32(layout.regs, true),
         esi: view.getUint32(layout.regs + 6 * (bits / 8), true) };
 }

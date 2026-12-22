@@ -130,6 +130,9 @@
  *     thread of the run makes, with its owner
  *     and size, as the `buffers` table (`system/buffers.js`): for a run under
  *     observation; off by default, and then nothing is recorded.
+ * @property {boolean} [watchFileReads]  Count the arrays the volume's `read` answers, by the
+ *     code that asked (`filesystem` diagnostics, `readArrays`); off by default, and then
+ *     nothing stands in front of a read.
  * @property {() => boolean} [pageHidden]
  *     Whether nobody is looking at this run. A hidden page's timers are clamped
  *     by the browser, which stops the machine rather than slowing it, so the
@@ -221,7 +224,7 @@
  *     every library and DirectX 9.0c; any other name is refused.
  * @property {{ network?: any, trustedRoots?: (Uint8Array | string)[],
  *     handleWords?: boolean,
- *     steam?: import('./layers/win32/steamclient/functions.js').SteamAccount }} [win32]
+ *     steam?: import('./layers/win32/steamclient/client.js').SteamAccount }} [win32]
  *     `network` is the transport under Winsock, in the shape the win32 layer's
  *     `wsock32/transport.js` names: what a relay client hands back, or an
  *     embedder's own. Absent, Winsock runs over the loopback adapter and
@@ -547,6 +550,7 @@
  *
  * @typedef {AppOptions & {
  *     buildingProcess?: { active: boolean },
+ *     libraryPlaces?: any,
  *     events?: any,
  *     seed?: { path: string, bytes?: Uint8Array, delete?: boolean }[],
  *     spawned?: (request: any) => void,

@@ -16,8 +16,8 @@ const mib = bytes=>(bytes / (1024 * 1024)).toFixed(1);
 /**
  * The functions the translator kept in the run's cache, in one line: of a batch's regions
  * how many were kept, taken, or not kept and why; of a relink's or merge's how many were
- * taken, or emitted again and why; and the puts the cache refused for room (cork's
- * `keptBatch`, `keptRelink`, `keptNotStored`).
+ * taken, or emitted again and why; and the puts the cache refused for room, and how long
+ * relinks were held (cork's `keptBatch`, `keptRelink`, `keptNotStored`, `keptWaits`).
  *
  * @param {any} cork  a runtime's diagnostics
  * @returns {string}
@@ -33,8 +33,88 @@ export function describeKept(cork){
         return all === 0 ? 'none' : `${all}: ${Object.entries(counted)
             .sort((a, b)=>b[1] - a[1]).map(([why, n])=>`${why} ${n}`).join(', ')}`;
     };
+    const waits = cork.keptWaits;
     return `kept functions: batches ${parts(cork.keptBatch)}; relinks ${parts(cork.keptRelink)}`
-        + `; puts refused for room ${cork.keptNotStored ?? 'not measured'}`;
+        + `; puts refused for room ${cork.keptNotStored ?? 'not measured'}`
+        + `; relinks held for functions on the disk ${waits ? `${waits.chunks} chunks, `
+            + `${waits.ms.toFixed(0)} ms, longest ${waits.longestMs.toFixed(0)} ms, `
+            + `${waits.notBack} of ${waits.away} functions not back` : 'not measured'}`
+        + bodiesOf(cork.kept?.bodies);
+}
+
+/** The kept functions by how often each was read again (cork's `kept.bodies`), for a run
+ * under `timings`. @param {any} bodies */
+function bodiesOf(bodies){
+    if (bodies === undefined)
+    {
+        return '; read again: not measured';
+    }
+    /** @param {{ bodies: number, bytes: number }} one */
+    const said = one=>`${one.bodies} (${mib(one.bytes)} MiB)`;
+    const { waiting, adopted, emittedAnew, gone } = bodies.unread;
+    const { elsewhere } = bodies;
+    return `; written ${said(bodies.written)}: never read ${said(bodies.neverRead)} - not`
+        + ` relinked yet ${said(waiting)}, relinked elsewhere ${said(adopted)}, emitted anew`
+        + ` ${said(emittedAnew)}, no region's ${said(gone)} -, once`
+        + ` ${said(bodies.readOnce)}, more ${said(bodies.readMore)}, of regions relinked`
+        + ` ${said(bodies.relinked)}; another runtime's ${elsewhere.bodies}, read`
+        + ` ${elsewhere.reads} times, ${elsewhere.byBatches} of them by batches,`
+        + ` ${elsewhere.afterWriter} after its writer's relink, ${elsewhere.afterOther} after`
+        + ' another\'s';
+}
+
+/**
+ * Where the translator's batches were made, in one line (cork's `batchRooms`): in ranges of
+ * the run's free pages, or in arrays of their own.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeBatchRooms(cork){
+    const rooms = cork?.batchRooms;
+    return rooms === undefined ? 'batch rooms: not measured'
+        : `batch rooms: ${rooms.batches} batches lent, ${rooms.none} of them nothing;`
+            + ` ${rooms.ranges} ranges, ${mib(rooms.bytes)} MiB; ${mib(rooms.ownBytes)} MiB in`
+            + ` arrays of their own; takes ${rooms.takeMs.toFixed(1)} ms, longest`
+            + ` ${rooms.longestMs.toFixed(2)} ms`;
+}
+
+/**
+ * How often the executors' journal of code writes lapped a runtime, in one line (cork's
+ * `journalLaps`): each lap checks every region against its bytes.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeLaps(cork){
+    const one = cork?.journalLaps;
+    return one === undefined ? 'journal laps: not measured'
+        : `journal laps: ${one.laps}; ${one.checked} regions checked, ${one.dropped} dropped,`
+            + ` ${one.unread} of them only as their record was not at hand`;
+}
+
+/**
+ * Whether the modules a runtime stored were read again, in one line (cork's `storedModules`,
+ * for a run under `timings`).
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeStoredModules(cork){
+    const stored = cork?.storedModules;
+    if (stored === undefined)
+    {
+        return 'stored modules: not measured';
+    }
+    /** @param {{ modules: number, bytes: number }} one */
+    const said = one=>`${one.modules} (${mib(one.bytes)} MiB)`;
+    const { replaced } = stored;
+    return `stored modules: put ${said(stored.put)}; read first here, put in this run`
+        + ` ${said(stored.read)}, in an earlier one ${said(stored.readFromEarlierRun)};`
+        + ` replaced by a relink ${said(replaced)}, no one having read`
+        + ` ${said(stored.replacedUnread)}, after`
+        + ` ${(stored.replacedMs / 1000 / Math.max(1, replaced.modules)).toFixed(1)} s on average,`
+        + ` ${(stored.replacedLongestMs / 1000).toFixed(1)} s at most`;
 }
 
 /**

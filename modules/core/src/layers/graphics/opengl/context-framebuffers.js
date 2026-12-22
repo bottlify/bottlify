@@ -36,8 +36,10 @@
 
 import { GL } from './constants.js';
 import {
-    LAYERED_TARGETS, Level, RENDERBUFFER_FORMATS, attachedLevelKey, attachmentImage, levelKey,
+    LAYERED_TARGETS, Level, RENDERBUFFER_FORMATS, attachedLevelKey, attachedObject,
+    attachmentImage, levelKey,
 } from './objects.js';
+import { collectDeleted } from './deleted-objects.js';
 import { TEX, componentTypeOf } from './formats.js';
 import { rgbaOf } from './texture-levels.js';
 import { compressedBytes } from './texture.js';
@@ -331,8 +333,14 @@ export function installFramebufferCalls(context, kernel){
     const attach = (fbo, point, what)=>{
         const points = point === GL.DEPTH_STENCIL_ATTACHMENT
             ? [GL.DEPTH_ATTACHMENT, GL.STENCIL_ATTACHMENT] : [point];
+        const before = new Set();
         for (const at of points)
         {
+            const held = fbo.attachments.get(at);
+            if (held)
+            {
+                before.add(attachedObject(held));
+            }
             if (what)
             {
                 fbo.attachments.set(at, what);
@@ -343,6 +351,7 @@ export function installFramebufferCalls(context, kernel){
             }
         }
         fbo.version++;
+        before.forEach(object=>collectDeleted(kernel, object));
         publish();
     };
 
@@ -683,6 +692,8 @@ export function installFramebufferCalls(context, kernel){
                     readFbo = null;
                 }
                 framebuffers().delete(name);
+                new Set([...fbo?.attachments.values() ?? []].map(attachedObject))
+                    .forEach(object=>collectDeleted(kernel, object));
             }
             publish();
         },
@@ -1148,6 +1159,10 @@ export function installFramebufferCalls(context, kernel){
                 if (name !== 0)
                 {
                     renderbuffers().remove(name);
+                }
+                if (renderbuffer)
+                {
+                    collectDeleted(kernel, renderbuffer);
                 }
             }
             publish();

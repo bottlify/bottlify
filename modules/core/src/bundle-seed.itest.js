@@ -25,6 +25,7 @@ import {
 import { createDirectoryTranslationStore } from './process/directory-translation-store.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { fromRead } from './bundle-fetch.fixture.js';
+import * as recordFrames from '../../cork/src/runtime/record-frame.js';
 
 /**
  * A layer's report from the app's own graph: every graph has module objects of
@@ -102,7 +103,8 @@ async function bundleOf(translations){
 }
 
 /** A fresh store in memory, as the origin's file system would hold one. */
-const freshStore = ()=>createDirectoryTranslationStore(createMemoryDirectory(), BUNDLE_ID);
+const freshStore = ()=>createDirectoryTranslationStore(createMemoryDirectory(), BUNDLE_ID,
+    recordFrames);
 
 /**
  * @param {any} store
@@ -152,7 +154,7 @@ test('a bundle\'s seed gives the first run on a fresh store the regions a run el
 
         // Here: a store that never saw the program.
         const machine = createMemoryDirectory();
-        const here = await createDirectoryTranslationStore(machine, BUNDLE_ID);
+        const here = await createDirectoryTranslationStore(machine, BUNDLE_ID, recordFrames);
         const second = await run(here, carrying);
         assert.equal(second.code, first.code, 'the program ends as it did');
         // Which starts turn hot depends on where the run's slices end, so the
@@ -176,8 +178,9 @@ test('a bundle\'s seed gives the first run on a fresh store the regions a run el
         // One keeper holds a store at a time: the second run's store is closed
         // before the third opens one on the same machine.
         await here.close();
-        const third = await run(await createDirectoryTranslationStore(machine, BUNDLE_ID),
-            carrying);
+        const third = await run(await createDirectoryTranslationStore(machine, BUNDLE_ID,
+            recordFrames),
+        carrying);
         assert.equal(third.code, first.code);
         assert.ok(third.cork.cacheHits >= 1);
         assert.ok(!reaches(carrying.ranges.slice(before)), 'the second did not');

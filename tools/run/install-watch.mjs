@@ -115,14 +115,13 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { open } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { deflateSync } from 'node:zlib';
 import { fileFetcher, openBundle } from '../lib/btl.mjs';
 import { relayFromArgv, rootsFromArgv } from '../lib/relay-option.mjs';
 import { diskDirectory } from '../lib/disk-directory.mjs';
 import { cpuProfiler } from '../lib/thread-profile.mjs';
+import { toPng } from '../lib/png.mjs';
 import { isButtonClass, label } from './wizard-buttons.mjs';
 import { createApp } from '../../modules/core/src/app.js';
-import { crc32 } from '../../modules/core/src/system/hash.js';
 import { createMemoryDirectory }
     from '../../modules/core/src/layers/cpu/internal/translation-store.js';
 import { createDirectoryTranslationStore }
@@ -131,6 +130,7 @@ import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/
 import { archiveDisc, collectFrom, collectLayer, discOptions, placementOf, prefixOptions,
     readZip } from '../../modules/installer/src/index.js';
 import { bundleDir, hostFiles, number as numberOf, option, options } from '../lib/common.mjs';
+import * as recordFrames from '../../modules/cork/src/runtime/record-frame.js';
 
 const argv = process.argv.slice(2);
 /** @param {string} flag @param {number} fallback */
@@ -449,7 +449,8 @@ const runOptions = {
         // the store's own format, as the origin's file system keeps them for a
         // page, so ngen's next worker finds what the last translated.
         ...argv.includes('--store') && argv[argv.indexOf('--store') + 1] === 'memory'
-            ? { store: await createDirectoryTranslationStore(createMemoryDirectory(), 'run') }
+            ? { store: await createDirectoryTranslationStore(createMemoryDirectory(), 'run',
+                recordFrames) }
             : {},
     } },
     // `--graphics JSON`: the graphics layer's settings beside these, `guestCode` among them.
@@ -556,44 +557,6 @@ const describeWindows = windows=>{
         add(top, 0);
     }
     return lines;
-};
-
-/**
- * A 32-bit DIB's pixels -- blue, green, red, unused -- as an opaque PNG.
- *
- * @param {{ width: number, height: number, pitch: number, bytes: Uint8Array }} surface
- */
-const png = ({ width, height, pitch, bytes })=>{
-    const stride = width * 4 + 1;
-    const raw = Buffer.alloc(stride * height);
-    for (let y = 0; y < height; y++)
-    {
-        for (let x = 0; x < width; x++)
-        {
-            const from = y * pitch + x * 4;
-            const to = y * stride + 1 + x * 4;
-            raw[to] = bytes[from + 2];
-            raw[to + 1] = bytes[from + 1];
-            raw[to + 2] = bytes[from];
-            raw[to + 3] = 0xff;
-        }
-    }
-    /** @param {string} type @param {Buffer} body */
-    const chunk = (type, body)=>{
-        const head = Buffer.alloc(8);
-        head.writeUInt32BE(body.length, 0);
-        head.write(type, 4, 'latin1');
-        const crc = Buffer.alloc(4);
-        crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), body])), 0);
-        return Buffer.concat([head, body, crc]);
-    };
-    const header = Buffer.alloc(13);
-    header.writeUInt32BE(width, 0);
-    header.writeUInt32BE(height, 4);
-    header[8] = 8;
-    header[9] = 6;
-    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-        chunk('IHDR', header), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 };
 
 if (shotsAt)
@@ -944,7 +907,8 @@ setInterval(async()=>{
         if (shotsAt && desktop)
         {
             const name = join(shotsAt, `${seconds().padStart(6, '0')}.png`);
-            writeFileSync(name, png(desktop));
+            writeFileSync(name, toPng(desktop.width, desktop.height, desktop.bytes,
+                { order: 'bgra', alpha: false, pitch: desktop.pitch }));
             console.log(seconds(), 'SHOT', name);
         }
     }

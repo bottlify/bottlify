@@ -8,10 +8,14 @@
  * Which locals of a finished wasm function may still be read, at places its emitter marked:
  * the module decoded, and a backward flow over every way its control takes (blocks, loops
  * to a fixed point, `br_table`, both arms of an `if`; a call comes back to the next
- * instruction). An instruction it does not know is an error, never skipped.
+ * instruction). What that flow finds read is walked to from its mark (`readOnAWay`): it
+ * takes a dispatch to go to any case, where a jump put its label there just before. An
+ * instruction it does not know is an error, never skipped.
  */
 
-/** @typedef {{ op: number, value?: number, targets?: number[] }} Op */
+/** @typedef {{ op: number, value?: number, targets?: number[] }} Op
+ *     value: a branch's depth, a call's function, a local or global, a constant, an access's
+ *     offset */
 
 /** @param {Uint8Array} wasm @returns {{ locals: number, ops: Op[] }[]} */
 export function decodeFunctions(wasm){
@@ -51,7 +55,7 @@ export function decodeFunctions(wasm){
         {
             unsigned();
         }
-        unsigned();
+        return unsigned();
     };
     /** @returns {Op} */
     const next = ()=>{
@@ -81,7 +85,7 @@ export function decodeFunctions(wasm){
         }
         else if (op >= 0x28 && op <= 0x3e)
         {
-            memarg();
+            return { op, value: memarg() };
         }
         else if (op === 0x43 || op === 0x44)
         {
@@ -181,11 +185,109 @@ export function decodeFunctions(wasm){
 }
 
 /**
+ * Whether some way on from `from` reads `local` before it writes it, a `br_table` going by
+ * its case where the local it goes by holds a constant all along that way.
+ *
+ * @param {Op[]} ops @param {Int32Array} elseOf @param {Int32Array} startOf  as
+ *     `readAfterMarks` has them
+ * @param {number} from @param {number} local
+ */
+function readOnAWay(ops, elseOf, startOf, from, local){
+    const table = ops.findIndex(({ op })=>op === 0x0e);
+    const by = table > 0 && ops[table - 1].op === 0x20 ? ops[table - 1].value : -1;
+    const endOf = new Map();
+    startOf.forEach((start, end)=>{
+        if (start >= 0)
+        {
+            endOf.set(start, end);
+        }
+    });
+    /** By place, the controls open there, innermost last. @type {number[][]} */
+    const open = [];
+    /** @type {number[]} */
+    let now = [];
+    for (let i = 0; i < ops.length; i++)
+    {
+        now = startOf[i] >= 0 ? now.slice(0, -1) : now;
+        open.push(now);
+        now = ops[i].op >= 0x02 && ops[i].op <= 0x04 ? [...now, i] : now;
+    }
+    /** Places to go on from, each with the constant in `by` or -1, and those been to. */
+    const work = [[from, -1]];
+    const been = new Set();
+    const go = (/** @type {number} */ at, /** @type {number} */ held)=>{
+        const key = at * 65536 + held + 1;
+        if (at < ops.length && !been.has(key))
+        {
+            been.add(key);
+            work.push([at, held]);
+        }
+    };
+    /** Where a branch at `i` of `depth` goes: past the function where no control is so deep. */
+    const past = (/** @type {number} */ i, /** @type {number} */ depth)=>{
+        const start = open[i][open[i].length - 1 - depth];
+        return start === undefined ? ops.length
+            : ops[start].op === 0x03 ? start + 1 : endOf.get(start) + 1;
+    };
+    while (work.length > 0)
+    {
+        const [i, held] = /** @type {number[]} */ (work.pop());
+        const { op, value = 0, targets = [] } = ops[i];
+        if (op === 0x20 && value === local)
+        {
+            return true;
+        }
+        const writes = op === 0x21 || op === 0x22;
+        if (writes && value === local || op === 0x00 || op === 0x0f || op === 0x12 || op === 0x13)
+        {
+            continue;
+        }
+        if (writes && value === by)
+        {
+            let source = i - 1;
+            while (ops[source].op === 0x22)
+            {
+                source--;
+            }
+            const constant = ops[source].op === 0x41
+                ? /** @type {number} */ (ops[source].value) : -1;
+            go(i + 1, constant >= 0 && constant < 65535 ? constant : -1);
+        }
+        else if (op === 0x0e)
+        {
+            const goesBy = ops[i - 1].op === 0x20 && ops[i - 1].value === by && held >= 0;
+            (goesBy ? [targets[Math.min(held, targets.length - 1)]] : targets)
+                .forEach(depth=>go(past(i, depth), held));
+        }
+        else if (op === 0x05)
+        {
+            go(endOf.get(open[i][open[i].length - 1]) + 1, held);
+        }
+        else
+        {
+            if (op === 0x0c || op === 0x0d)
+            {
+                go(past(i, value), held);
+            }
+            else if (op === 0x04)
+            {
+                go((elseOf[i] >= 0 ? elseOf[i] : endOf.get(i)) + 1, held);
+            }
+            if (op !== 0x0c)
+            {
+                go(i + 1, held);
+            }
+        }
+    }
+    return false;
+}
+
+/**
  * The marks (`i32.const mark; drop; i32.const local; drop`) of one function, and those
  * whose local some way on from there reads before writing it.
  *
  * @param {{ locals: number, ops: Op[] }} code @param {number} mark
- * @returns {{ marks: number, read: { at: number, local: number }[] }}
+ * @returns {{ marks: number[], read: { at: number, local: number }[] }}  each mark's local
  */
 export function readAfterMarks({ locals, ops }, mark){
     /** By a control's start its `else` or -1; by an `end` its control's start. */
@@ -214,7 +316,7 @@ export function readAfterMarks({ locals, ops }, mark){
     });
     if (marks.size === 0)
     {
-        return { marks: 0, read: [] };
+        return { marks: [], read: [] };
     }
     const words = locals + 31 >>> 5;
     const empty = new Uint32Array(words);
@@ -304,7 +406,8 @@ export function readAfterMarks({ locals, ops }, mark){
             }
         }
     }
-    return { marks: marks.size, read };
+    return { marks: [...marks.values()],
+        read: read.filter(({ at, local })=>readOnAWay(ops, elseOf, startOf, at + 4, local)) };
 }
 
 /**
@@ -313,6 +416,6 @@ export function readAfterMarks({ locals, ops }, mark){
  */
 export function readAfterMarksIn(wasm, mark){
     const each = decodeFunctions(wasm).map(code=>readAfterMarks(code, mark));
-    return { marks: each.reduce((sum, one)=>sum + one.marks, 0),
+    return { marks: each.flatMap(one=>one.marks),
         read: each.flatMap(one=>one.read) };
 }

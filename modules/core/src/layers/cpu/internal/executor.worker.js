@@ -19,7 +19,7 @@
  */
 
 import { joinedSpace } from '../../cache/module.js';
-import { createCorkHost } from './cork-host.js';
+import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
@@ -175,11 +175,12 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
 {
     const link = side.open(here.parent);
     opened = link;
+    const engine = await import(engineUrl);
+    await loadHostEngine({ ...config, engine, run: here }, interpreter ?? null);
     storeRelay = storeClient({ ask: (method, args)=>link.ask('store', method, args),
         call: (method, args)=>link.call('store', method, args),
-        tell: (method, args)=>link.tell('store', method, args) });
+        tell: (method, args)=>link.tell('store', method, args) }, engine.recordFrames);
     storeRelay.join(cache, records);
-    const engine = await import(engineUrl);
     // The run's cache the translator keeps its functions in, read here in place.
     const kept = storeRelay?.kept() ?? null;
     // Its takes of the run's account ask the process across the link, which
@@ -206,7 +207,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         // cache; a cold body is brought back by the process, which reaches the keeper.
         cacheSpace: cache ? (/** @type {string} */ name)=>joinedSpace(cache, name).space : null,
         warmBody: (/** @type {string} */ space, /** @type {string} */ key)=>
-            across('warm', [space, key]) === true,
+            across('warm', [space, key]),
         // The process fetches what it is asked back: this thread waits for it by name.
         waitForBodies: true,
         cork: { ...config.cork,

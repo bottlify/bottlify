@@ -41,8 +41,8 @@ export { createWriteTrace, writeTraceBytes } from './runtime/write-trace.js';
 export { interpret, blockState } from './interp.js';
 export { interpret64, blockState64 } from './interp64.js';
 export {
-    createWasmInterpreter, WasmExit, WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS,
-    WASM_INTERPRETER_STATICS_AT, HOT_SLOTS,
+    createWasmInterpreter, loadInterpreter, WasmExit, WASM_INTERPRETER_AREA,
+    WASM_INTERPRETER_STATICS, WASM_INTERPRETER_STATICS_AT, HOT_SLOTS,
 } from './interp-wasm.js';
 export { eflagsOf, setEflags } from './emit/flags.js';
 export { SHARED_CODE_BYTES } from './runtime/shared-code.js';
@@ -55,6 +55,8 @@ export { slotOf } from './runtime/entries.js';
 export { replaySlice, translatorWorkerUrl };
 export { createMachine } from './machine.js';
 export { regionModule } from './region-module.js';
+/** How a translation's record is kept: compressed, laid and read back. */
+export * as recordFrames from './runtime/record-frame.js';
 
 /**
  * Builds a runtime over the memory and layout the core hands in.

@@ -552,6 +552,8 @@ export function createUniformPool(options){
                 }
             };
             return {
+                /** The bytes reserved in it. */
+                bytes: 0,
                 /**
                  * @param {number} count
                  * @param {UniformSlot | null} [into]  filled and answered, a record its
@@ -559,6 +561,7 @@ export function createUniformPool(options){
                  */
                 reserve(count, into = null){
                     const at = reserve(count * 4);
+                    this.bytes += Math.max(count * 4, UNIFORM_ALIGNMENT);
                     pin(page);
                     page.floats.fill(0, at >>> 2, (at >>> 2) + count);
                     if (!into)

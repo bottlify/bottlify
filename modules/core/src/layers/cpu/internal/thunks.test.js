@@ -153,39 +153,38 @@ test('a stub\'s bytes are given by its address, except where they cannot run els
     assert.equal(table.stubAt(base + 100 * STUB_SIZE), null, 'nor is a slot not yet taken');
 });
 
-test('a table following another\'s layout gives each name the slot it took there', ()=>{
+test('a library\'s stubs take its own slots, whatever was registered before them', ()=>{
     const base = 0x100000;
-    const first = createThunkTable({ base, port: PORT });
-    for (const name of ['<shared>', 'A!one', 'A!two', 'B!one', 'B!one'])
-    {
-        first.register(name, 0);
-    }
-    const layout = first.laidOut();
-    assert.equal(layout.end, 6);
+    const made = ()=>createThunkTable({ base, port: PORT, librarySlots: 8 });
+    const first = made();
+    assert.equal(first.register('<early>', 0).id, 9, 'past the libraries\' slots');
+    const a = first.within(0, 3, ()=>['A!one', 'A!two'].map(name=>
+        first.register(name, 0).id));
+    const b = first.within(3, 5, ()=>first.register('B!one', 0).id);
+    assert.deepEqual([a, b], [[1, 2], 4]);
+    assert.equal(first.register('<late>', 0).id, 10);
 
-    const second = createThunkTable({ base, port: PORT });
-    const early = second.register('<before>', 0);
-    second.follow(layout);
-    // B first, then the shared one: each where the first table put it.
-    assert.equal(second.register('B!one', 0).id, 4);
-    assert.equal(second.register('B!one', 0).id, 5);
-    assert.equal(early.id, 1);
-    assert.equal(second.register('<shared>', 0).id, 6,
-        'its slot was taken here first: past the layout');
-    assert.equal(second.register('A!two', 0).id, 3);
-    assert.equal(second.register('B!one', 0).id, 7, 'a third take goes past the layout');
-    assert.equal(second.stubAt(base + 2 * STUB_SIZE), null,
-        'a slot nothing took here holds no stub');
-    assert.equal(second.image().length, 8 * STUB_SIZE);
+    const second = made();
+    assert.equal(second.within(3, 5, ()=>second.register('B!one', 0).id), 4, 'B first');
+    assert.equal(second.within(0, 3, ()=>second.register('A!one', 0).id), 1);
+    assert.equal(second.stubAt(base + 2 * STUB_SIZE), null, 'a slot not taken holds no stub');
+});
+
+test('a library with more stubs than its slots is refused, naming the stub', ()=>{
+    const table = createThunkTable({ base: 0x100000, port: PORT, librarySlots: 4 });
+    assert.throws(()=>table.within(0, 1, ()=>{
+        table.register('A!one', 0);
+        table.register('A!two', 0);
+    }), /A!two/);
+    assert.equal(table.register('<after>', 0).id, 5, 'the slots are given back to nobody');
 });
 
 test('table output fills the original guest frames, holes and split slots included', ()=>{
     for (const long of [false, true])
     {
         const base = 0x200000;
-        const table = createThunkTable({ base, port: PORT, long });
-        table.follow({ names: new Map([['last', [4096]]]), end: 4097 });
-        table.register('last', 4);
+        const table = createThunkTable({ base, port: PORT, long, librarySlots: 4096 });
+        table.within(4095, 4096, ()=>table.register('last', 4));
         table.register('later', 0);
         const length = 4098 * STUB_SIZE;
         for (const step of [65536, 65531, 7])

@@ -44,7 +44,7 @@ import { KUSER, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
 import { windowsFor, windowsVersion } from './layers/win32/kernel32/versions.js';
 import { graphicsChoice } from './layers/graphics/choice.js';
 
-import { announceSteamClient } from './layers/win32/steamclient/functions.js';
+import { announceSteamClient } from './layers/win32/steamclient/client.js';
 import { synthesiseProcessInit, synthesiseStartRefused } from './layers/loader/internal/init.js';
 import {
     createSharingMemory, openSharedSharing,
@@ -76,7 +76,8 @@ import { createTranslatorPool } from './host/pool/pool.js';
 import { createInputRoute } from './layers/input/route.js';
 import { mobileOrSafari, tailCallsFault, withoutFaultingTailCalls } from './tail-calls.js';
 import { createModuleTable, pathKey } from './process/module-table.js';
-import { createSystemModules, shapeOf } from './process/system-modules.js';
+import { createSystemModules } from './process/system-modules.js';
+import { libraryPlaces } from './process/library-layout.js';
 import { bindSidecar } from './process/sidecar.js';
 import { joinedScratches, openRunCache } from './process/run-cache.js';
 import { createRunAccount } from './layers/cache/account.js';
@@ -89,7 +90,8 @@ import { classServers } from './process/servers.js';
 import { IDLE_LOOK_MS } from './process/run-waits.js';
 import { ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE } from './process/process-layout.js';
 import {
-    buildSystemHost, corkArtifacts, inputRecipient, journalEvents,
+    buildSystemHost, corkArtifacts, engineVersion, inputRecipient, journalEvents,
+    recordFramesOf,
 } from './process/system-host.js';
 import { furnishVolume, openSession } from './process/session.js';
 import { mountBundle } from './process/bundle-mount.js';
@@ -938,7 +940,7 @@ export async function bytesAt(url){
  * @param {any} filesystem
  * @param {any} blocks       The bundle fetcher, or null when there is no bundle.
  * @param {string} imagePath The running program, whose directory is searched first.
- * @param {(name: string, wanted: any[]) => boolean} [ours]  Whether the engine
+ * @param {(name: string, wanted: any[]) => boolean | Promise<boolean>} [ours]  Whether the engine
  *     answers the name -- told what the importer takes from it, which a table
  *     lacking some of it does not answer.
  * @param {{ currentDirectory?: string, path?: string[] }} [where]  The process's
@@ -949,7 +951,7 @@ export async function bytesAt(url){
 export function shippedLibraryReader(filesystem, blocks, imagePath, ours = ()=>false, where = {}){
     return async(/** @type {string} */ name, /** @type {any[]} */ wanted = [])=>{
         for (const candidate of libraryCandidates(name, imagePath, where.currentDirectory,
-            { ours: ours(name, wanted), path: where.path }))
+            { ours: await ours(name, wanted), path: where.path }))
         {
             // Read by offset where it lies, never whole into a host array.
             const file = (await openImageFile(filesystem, blocks, candidate))?.bytes ?? null;
@@ -962,38 +964,6 @@ export function shippedLibraryReader(filesystem, blocks, imagePath, ours = ()=>f
     };
 }
 
-/**
- * What a process's engine libraries are, as far as is known before any of
- * them is made (`win32/lazy-libraries.js`): every library's name, the faces'
- * tables whole, the numbers they are imported by, the Windows the machine is
- * and the window they are laid out in. Two processes with the same lay their
- * modules out the same (`process/system-modules.js`), and a module made
- * otherwise than its layout says is refused where it is placed (`shapeOf`):
- * a hash, not the text.
- *
- * @param {string[]} libraries
- * @param {Record<string, Record<string, any>>} faces
- * @param {Record<string, Record<number, string>>} ordinals
- * @param {{ long: boolean, start: number, end: number, windows: string }} window
- */
-export function tablesFingerprint(libraries, faces, ordinals, window){
-    let hash = FNV_OFFSET;
-    /** @param {string} text */
-    const mix = text=>{
-        hash = fnv1aString(text, hash);
-    };
-    mix(`${window.long}|${window.start}|${window.end}|${window.windows}`);
-    for (const name of libraries)
-    {
-        mix(`|library:${name}:${JSON.stringify(ordinals[name] ?? {})}`);
-    }
-    for (const [name, table] of Object.entries(faces))
-    {
-        mix(`|face:${name}:${JSON.stringify(ordinals[name] ?? {})}:${shapeOf(table)}`);
-    }
-    return hash.toString(16);
-}
-
 /** What an LdrRegisterDllNotification callback is told: a library loaded, or unloaded. */
 /** What int3 raises (winnt.h's EXCEPTION_BREAKPOINT, STATUS_BREAKPOINT). */
 const EXCEPTION_BREAKPOINT = 0x80000003;
@@ -1001,7 +971,7 @@ const EXCEPTION_BREAKPOINT = 0x80000003;
 /**
  * The system libraries in every process, whatever it imports.
  */
-const ALWAYS_LOADED = ['ntdll', 'kernel32'];
+export const ALWAYS_LOADED = ['ntdll', 'kernel32'];
 
 /**
  * What loading one system library brings in with it: the libraries it
@@ -1120,7 +1090,7 @@ export async function mapShippedLibraries(options){
     const shipped = shippedLibraryReader(filesystem, blocks, imagePath,
         (name, wanted)=>isSystem(name) && (options.covers?.(name, wanted) ?? true),
         { currentDirectory: options.currentDirectory, path: options.path });
-    const { order, missing, absent } = await planDependencies({
+    const { order, missing, absent, system } = await planDependencies({
         entry: executable,
         entryName: imagePath.slice(
             Math.max(imagePath.lastIndexOf('\\'), imagePath.lastIndexOf('/')) + 1),
@@ -1144,6 +1114,7 @@ export async function mapShippedLibraries(options){
         },
     });
 
+    options.onSystem?.(system);
     if (missing.length > 0)
     {
         // Not fatal: a program that never calls into one of these runs, and one
@@ -1575,16 +1546,21 @@ async function buildApp(options){
         next: 0,
         end: 0,
         said: false,
-        /** Declares the span at `base` without backing its unused frames. @param {number} base */
-        open(base){
-            this.next = base;
+        /**
+         * Declares the span at `base`, its unused frames without backing: the
+         * libraries' own parts first (`within`), what else is taken after them.
+         *
+         * @param {number} base @param {number} libraries  bytes
+         */
+        open(base, libraries){
+            this.next = base + libraries;
             this.end = base + ENGINE_CODE_BYTES;
             memory.register({ name: 'engine code', base, size: ENGINE_CODE_BYTES,
                 kind: memory.RegionKind.THUNK_CODE, access: memory.Access.READ_WRITE_EXECUTE,
                 asTaken: true });
         },
         /** A module's own part of the span while it is placed (`within`): [next, end). */
-        slice: /** @type {{ next: number, end: number } | null} */ (null),
+        slice: /** @type {{ next: number, end: number, name: string } | null} */ (null),
         /** Counts the parts placing began (`within`): the code arena's page per part. */
         part: 0,
         /**
@@ -1593,15 +1569,20 @@ async function buildApp(options){
          * read before it is written: a frame is given zeroed.
          *
          * @param {number} bytes
+         * @param {boolean} [apart]  Not of the part being placed: past every one.
          */
-        take(bytes){
-            return this.from(Math.ceil(bytes / 16) * 16);
+        take(bytes, apart = false){
+            return this.from(Math.ceil(bytes / 16) * 16, apart ? null : this.slice);
         },
-        /** @param {number} size */
-        from(size){
-            const slice = this.slice;
-            if (slice && slice.next + size <= slice.end)
+        /** @param {number} size @param {{ next: number, end: number, name: string } | null} slice */
+        from(size, slice){
+            if (slice)
             {
+                if (slice.next + size > slice.end)
+                {
+                    throw new Error(`engine code: ${slice.name} needs more than its part`
+                        + ' of the span (process/library-layout.js)');
+                }
                 const at = slice.next;
                 slice.next += size;
                 return at;
@@ -1626,22 +1607,25 @@ async function buildApp(options){
             return at;
         },
         /**
-         * Runs `place` with what it takes from the span taken from [from, to) -
-         * the part a module took where the machine's layout was laid out - in
-         * the same order, so a routine lies at the address it has in every
-         * process; what does not fit goes on past every module's part.
+         * Runs `place` with what it takes from the span taken from a library's
+         * own part, [from, to): its routines lie there in every process. `place`
+         * is given what answers how much it has taken, in bytes.
          *
-         * @template T @param {number} from @param {number} to @param {() => T} place @returns {T}
+         * @template T @param {number} from @param {number} to
+         * @param {(taken: () => number) => T} place
+         * @param {string} name  Whose part it is.
+         * @returns {T}
          */
-        within(from, to, place){
+        within(from, to, place, name){
             const was = this.slice;
             const wasPart = this.part;
-            this.slice = to > from ? { next: from, end: to } : null;
+            const slice = { next: from, end: to, name };
+            this.slice = slice;
             this.part = ++this.parts;
             memory.back?.(from, to, 'engine');
             try
             {
-                return place();
+                return place(()=>slice.next - from);
             }
             finally
             {
@@ -1909,7 +1893,7 @@ async function buildApp(options){
         /** @param {number} callback @param {number} context */
         register: (callback, context)=>{
             const cookie = nextNotificationCookie++;
-            notifications.set(cookie, { callback: callback >>> 0, context: context >>> 0 });
+            notifications.set(cookie, { callback, context });
             return cookie;
         },
         /** @param {number} cookie */
@@ -2139,7 +2123,8 @@ async function buildApp(options){
     const storeSpec = options.cork?.config?.store === undefined ? 'local'
         : options.cork.config.store;
     const translationStore = await resolveTranslationStore(storeSpec,
-        options.bundle?.id ?? options.id ?? 'bundle', /** @type {any} */ (options.cache)?.home);
+        options.bundle?.id ?? options.id ?? 'bundle', /** @type {any} */ (options.cache)?.home,
+        ()=>recordFramesOf(options.cork), detail=>reportDivergence('cork', detail, 'loss'));
     // Closed with this machine only when opened for it: a store handed in is
     // the run's, shared with the machines of the processes still running.
     const ownsTranslationStore = storeSpec === 'local';
@@ -2205,8 +2190,11 @@ async function buildApp(options){
         });
     };
 
+    /** Where each of the engine's libraries lies (`process/library-layout.js`). */
+    const places = options.libraryPlaces ?? libraryPlaces(processBits);
     await loadGuestCode(processBits);
     const core = await assembleModules(await layerConfig({
+        librarySlots: places.stubs,
         HEAP_BASE, HEAP_SIZE, STACK_POOL_BASE, STACK_POOL_SIZE, areaOfCall,
         callerImage, dataFiles, deviceCursor, display, dllNotifications,
         engineCode, events, exitsAtFrameStart, fetchBundleBlocks, findModule, foreground, framed,
@@ -2235,6 +2223,7 @@ async function buildApp(options){
         memory: ()=>memory,
         moduleUnderContext: ()=>moduleUnderContext,
         resolveImport: ()=>resolveImport,
+        sharedPart: ()=>systemModules.sharedPart,
         systemLibraries: ()=>systemLibraries,
         threadBlocks: ()=>threadBlocks,
         win32: ()=>win32,
@@ -2320,7 +2309,8 @@ async function buildApp(options){
     mountedBlocks = !options.system?.bundle;
     blocks = options.system?.bundle
         ?? await mountBundle({ options, events, translationStore,
-            home: /** @type {any} */ (options.cache).home });
+            home: /** @type {any} */ (options.cache).home,
+            framesOf: ()=>recordFramesOf(options.cork) });
     if (options.system && blocks)
     {
         options.system.bundle = blocks;
@@ -2422,26 +2412,24 @@ async function buildApp(options){
     // Every system module has its span and its addresses before the program's
     // first instruction: an address taken early has to be the address that
     // works later (§13.3). Its bytes are written when something first loads it.
-    const ordinalsOf = {
-        ...(win32.ordinals ? win32.ordinals() : {}),
-        ...(audio.ordinals?.() ?? {}),
-        ...(input.ordinals?.() ?? {}),
-        ...(core.api('media').ordinals?.() ?? {}),
-    };
+    /**
+     * Tables by library name merged name by name as each layer keeps them:
+     * win32's are made, and their numbers read, when first asked for, and a
+     * spread would ask for them all.
+     *
+     * @param {Record<string, any>[]} tables
+     */
+    const merged = tables=>tables.reduce((all, table)=>
+        Object.defineProperties(all, Object.getOwnPropertyDescriptors(table)), {});
+    const ordinalsOf = merged([win32.ordinals?.() ?? {}, audio.ordinals?.() ?? {},
+        input.ordinals?.() ?? {}, core.api('media').ordinals?.() ?? {}]);
     // The drawing APIs are libraries like any other as far as a program is
     // concerned: it imports Direct3DCreate8 exactly as it imports CreateFileA,
     // and nothing about how they are reached should differ.
-    // Merged name by name as each layer keeps it: win32's are made when first
-    // read, and a spread would make them all.
     /** @type {Record<string, Record<string, any>>} */
-    const allLibraries = {};
-    Object.defineProperties(allLibraries, Object.getOwnPropertyDescriptors(win32.libraries()));
-    for (const tables of [graphics.libraries?.() ?? {},
+    const allLibraries = merged([win32.libraries(), graphics.libraries?.() ?? {},
         audio.libraries?.() ?? {}, input.libraries?.() ?? {},
-        core.api('media').libraries?.() ?? {}])
-    {
-        Object.defineProperties(allLibraries, Object.getOwnPropertyDescriptors(tables));
-    }
+        core.api('media').libraries?.() ?? {}]);
     /**
      * The names answered from this engine's table even beside a file the
      * program brought: the KnownDLLs, and the redistributable runtimes the
@@ -2556,39 +2544,25 @@ async function buildApp(options){
      * @type {Record<string, Record<string, any>>}
      */
     const faceTables = /** @type {any} */ (win32).faces?.() ?? {};
-    engineCode.open(MODULE_BASE);
+    engineCode.open(MODULE_BASE, places.pages * 0x1000);
     /** @type {any} */ (win32).runtimeHeap?.();
     const systemModules = createSystemModules({
         loader, bridge, cpu, long, ordinalsOf, librarySpace, placeLibrary,
         atomicCode: (address, length)=>core.api('kernel').atomicCode(address, length),
-        start: MODULE_BASE + ENGINE_CODE_BYTES, end: LIBRARIES_END, align: LIBRARY_ALIGN,
+        start: MODULE_BASE + ENGINE_CODE_BYTES,
         clientFiles: options.win32?.steam?.clientFiles,
         reportDivergence: (api, detail)=>reportDivergence(api, detail),
         release: record=>releaseLibrary(record),
-        // A module's bytes go into the process's memory when something first
-        // imports or loads it: its span and its addresses are fixed now, in
-        // the same order for every process, so an address taken before it is
-        // loaded is the one that works after, and a translation of code that
-        // calls it is the same in every process.
-        later: true,
-        // The same tables lay out the same: a layout an earlier process of
-        // this runtime made is taken, and a module built only where placed.
-        placing: place=>/** @type {any} */ (win32).placing?.(place) ?? place(),
-        // Where a module's routines lie: each module's part of the engine's
-        // span as laid out.
-        engine: {
-            at: ()=>engineCode.next,
-            skipTo: to=>{
-                const from = engineCode.next;
-                engineCode.next = Math.max(from, to);
-                memory.back?.(from, engineCode.next, 'engine');
-            },
-            within: (from, to, place)=>engineCode.within(from, to, place),
+        // Its own code, and what plays its devices in the graphics worker.
+        bring: name=>{
+            const coming = [win32.bring?.(name), graphics.bring?.(name)].filter(Boolean);
+            return coming.length === 0 ? null : Promise.all(coming).then(()=>{});
         },
-        traps: cpu.trapLayout,
-        fingerprint: tablesFingerprint(Object.keys(allLibraries), faceTables, ordinalsOf,
-            { long, start: MODULE_BASE, end: LIBRARIES_END,
-                windows: JSON.stringify(options.windows ?? null) }),
+        placing: place=>/** @type {any} */ (win32).placing?.(place) ?? place(),
+        engine: { from: MODULE_BASE, within: (from, to, place, name)=>
+            engineCode.within(from, to, place, name) },
+        trapsWithin: cpu.trapsWithin,
+        places,
     });
     const { leftOutAt64 } = systemModules;
     builtLibraries = allLibraries;
@@ -2609,11 +2583,11 @@ async function buildApp(options){
     for (const [name, table] of Object.entries(faceTables))
     {
         // Beside system32's library of the same name, so its region is its own.
-        const record = systemModules.build(name, table, `${name} (assembly)`);
+        const record = systemModules.build(name, ()=>table, `${name} (assembly)`);
         modules.add(record, null);
         faces.set(moduleKeyOf(name), record);
     }
-    systemModules.done();
+    await options.libraryPlaces?.measure?.([...modules.all()], memory);
     /**
      * The face a load of `name` binds: where a context redirects the name to
      * an assembly of the engine's (no file of its own, `source` null), that
@@ -2658,6 +2632,8 @@ async function buildApp(options){
         isKnownDll, answersPath, activation, filesystem, faceFor, loader, dataFiles, standsAt,
         threadBlocks: ()=>threadBlocks,
         blocks: ()=>blocks,
+        bringImports: (/** @type {any} */ mapped)=>Promise.all(loader.importedBy(mapped)
+            .map((/** @type {string} */ name)=>modules.bring(moduleUnderContext(name)))),
     });
     const {
         resolveImport, missingImport, loadLibraryAtRuntime, exportOf, loadErrors, broughtCopies,
@@ -2737,7 +2713,12 @@ async function buildApp(options){
      * @type {string[]}
      */
     let refusedLibraries = [];
+    /** Those the engine answers. @type {string[]} */
+    let ownLibraries = [];
     const shipped = await mapShippedLibraries({
+        onSystem: (/** @type {string[]} */ names)=>{
+            ownLibraries = names;
+        },
         onAbsent: (/** @type {string[]} */ names)=>{
             refusedLibraries = names;
         },
@@ -2752,8 +2733,9 @@ async function buildApp(options){
         // some -- a C++ runtime's wide strings -- gives way to the copy an
         // installation put in the Windows directory, which is where Windows
         // would have found it.
-        covers: (/** @type {string} */ name, /** @type {any[]} */ wanted)=>{
+        covers: async(/** @type {string} */ name, /** @type {any[]} */ wanted)=>{
             const table = findModule(name);
+            await modules.bring(table);
             return table !== null && wanted.every(entry=>(entry.name !== null
                 ? table.addressOf(entry.name) : table.addressOfOrdinal(entry.ordinal)) !== null);
         },
@@ -2776,6 +2758,8 @@ async function buildApp(options){
     libraryLoader.nextLibraryBase = shipped.reduce(
         (highest, library)=>Math.max(highest, library.base + library.size), systemModules.end());
 
+    // Binding cannot wait: the code of every library bound to is here before it.
+    await Promise.all(ownLibraries.map(name=>modules.bring(moduleUnderContext(name))));
     const { headers: ownImage, ...image } = loader.load(options.executable, {
         resolveImport, missing: missingImport,
         bits: processBits,
@@ -3773,6 +3757,20 @@ export async function createApp(options){
 }
 
 /**
+ * Asks for the files a process of this thread waits for one after another as it is
+ * built: over a network each is a wait of its own unless they are on their way together.
+ * What does not come is said by whoever waits for it.
+ *
+ * @param {AppOptions} options
+ */
+function askAhead(options){
+    const kind = options.executable ? imageKind(options.executable) : null;
+    const guest = kind?.kind === 'pe' && kind.bits ? loadGuestCode(kind.bits) : null;
+    guest?.catch(()=>{});
+    engineVersion(options.cork).catch(()=>{});
+}
+
+/**
  * @param {AppOptions} options
  * @param {(close: () => any) => void} onFailure
  * @returns {Promise<any>}
@@ -3789,6 +3787,10 @@ async function startApp(options, onFailure){
     // fails later somewhere that says nothing about why.
     windowsVersion(options.windows);
     refuseNoSpace(options);
+    if (options.system || (options.concurrency ?? 1) <= 1)
+    {
+        askAhead(options);
+    }
     // Settled once, here, so every process the run makes is built in it.
     options = withConcurrency(withCpuSetup(options));
     options = { ...options, processId: options.processId ?? runProcessId() };
@@ -4132,7 +4134,8 @@ async function startApp(options, onFailure){
         : options.cork.config.store;
     // Its records are bodies of the run's cache, kept for later runs in its store.
     const openedStore = await resolveTranslationStore(runStoreSpec,
-        options.bundle?.id ?? options.id ?? 'bundle', runCache);
+        options.bundle?.id ?? options.id ?? 'bundle', runCache,
+        ()=>recordFramesOf(options.cork), detail=>events.emit('loss', { api: 'cork', detail }));
     // Processes in workers of their own: the batch modules they compile are
     // kept alive here, beside the store they are stored in, for the next ones
     // to find compiled (`withHeldModules`), where the engine hands code by

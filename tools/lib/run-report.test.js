@@ -6,9 +6,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeBuffers, describeFrames, describeKept, describeLinks, describeModuleLives,
-    describeProcesses, describeRunCache, describeStoreModules, describeWriteWatch,
-    liveWriteWatch, parseWriteWatches } from './run-report.mjs';
+import { describeBatchRooms, describeBuffers, describeFrames, describeKept, describeLinks,
+    describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
+    describeLaps, describeStoredModules, describeWriteWatch, liveWriteWatch,
+    parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
 
@@ -130,13 +131,44 @@ test('the kept functions line counts a batch\'s and a relink\'s regions by what 
     ()=>{
         assert.equal(describeKept({}), 'kept functions: not measured');
         const counted = { keptBatch: { kept: 7, 'not kept: adds more to the module': 1 },
-            keptRelink: { 'emitted: gone from the run\'s cache': 2, taken: 5 }, keptNotStored: 2 };
+            keptRelink: { 'emitted: gone from the run\'s cache': 2, taken: 5 }, keptNotStored: 2,
+            keptWaits: { chunks: 3, away: 40, notBack: 2, ms: 310.4, longestMs: 250.2 } };
         assert.equal(describeKept(counted), 'kept functions: batches 8: kept 7, not kept: adds'
             + ' more to the module 1; relinks 7: taken 5, emitted: gone from the run\'s cache 2;'
-            + ' puts refused for room 2');
+            + ' puts refused for room 2; relinks held for functions on the disk 3 chunks, 310 ms,'
+            + ' longest 250 ms, 2 of 40 functions not back; read again: not measured');
         assert.equal(describeKept({ keptBatch: {}, keptRelink: {}, keptNotStored: 0 }),
-            'kept functions: batches none; relinks none; puts refused for room 0');
+            'kept functions: batches none; relinks none; puts refused for room 0;'
+            + ' relinks held for functions on the disk not measured; read again: not measured');
     });
+
+test('the kept functions line says how often each was read again, and the batch rooms line where'
+    + ' batches were made', ()=>{
+    const [none, one, two] = [0, 1, 2].map(n=>({ bodies: n, bytes: n << 20 }));
+    const said = describeKept({ keptBatch: {}, keptRelink: {}, kept: { bodies: { written: two,
+        neverRead: one, readOnce: one, readMore: none, relinked: one,
+        unread: { waiting: one, adopted: none, emittedAnew: none, gone: none },
+        elsewhere: { bodies: 3, reads: 4, byBatches: 3, afterWriter: 2, afterOther: 1 } } } });
+    assert.ok(said.endsWith('; written 2 (2.0 MiB): never read 1 (1.0 MiB) - not relinked'
+        + ' yet 1 (1.0 MiB), relinked elsewhere 0 (0.0 MiB), emitted anew 0 (0.0 MiB), no region\'s'
+        + ' 0 (0.0 MiB) -, once 1 (1.0 MiB),'
+        + ' more 0 (0.0 MiB), of regions relinked 1 (1.0 MiB); another runtime\'s 3, read 4 times,'
+        + ' 3 of them by batches, 2 after its writer\'s relink, 1 after another\'s'),
+    said);
+    assert.equal(describeStoredModules({}), 'stored modules: not measured');
+    const [nil, some] = [0, 1].map(n=>({ modules: n, bytes: n << 20 }));
+    assert.equal(describeStoredModules({ storedModules: { put: some, read: nil,
+        readFromEarlierRun: nil, replaced: some, replacedUnread: some, replacedMs: 2500,
+        replacedLongestMs: 2500 } }), 'stored modules: put 1 (1.0 MiB); read first here, put in'
+        + ' this run 0 (0.0 MiB), in an earlier one 0 (0.0 MiB); replaced by a relink 1 (1.0 MiB),'
+        + ' no one having read 1 (1.0 MiB), after 2.5 s on average, 2.5 s at most');
+    assert.equal(describeBatchRooms({}), 'batch rooms: not measured');
+    assert.equal(describeBatchRooms({ batchRooms: { batches: 5, none: 1, ranges: 9,
+        bytes: 3 << 20, ownBytes: 1 << 19, takeMs: 1.25, longestMs: 0.5 } }),
+    'batch rooms: 5 batches lent, 1 of'
+        + ' them nothing; 9 ranges, 3.0 MiB; 0.5 MiB in arrays of their own; takes 1.3 ms, longest'
+        + ' 0.50 ms');
+});
 
 test('the module lives line says what is alive past what is held, and an engine that cannot', ()=>{
     assert.equal(describeModuleLives({ heldModules: 16, moduleLives: { instances: 47,
@@ -203,4 +235,11 @@ test('a timeout uses the last frame report and says when it could not read one',
     {
         assert.deepEqual(liveWriteWatch(live), ['write watch: not measured']);
     }
+});
+
+test('the journal\'s laps are one line, and not measured where a runtime does not say', ()=>{
+    assert.equal(describeLaps({}), 'journal laps: not measured');
+    assert.equal(describeLaps({ journalLaps: { laps: 2, checked: 90, dropped: 7, unread: 5 } }),
+        'journal laps: 2; 90 regions checked, 7 dropped, 5 of them only as their record was'
+        + ' not at hand');
 });

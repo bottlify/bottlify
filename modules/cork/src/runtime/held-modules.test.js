@@ -101,12 +101,14 @@ async function untilWorkerLoaded(m){
  * Runs from `at` to its halt, as the engine's slices do: each exit entered
  * again where it left, an address with no entry translated first -- or
  * brought back from the store -- and the translator given its turn between
- * slices, where a module may be let go. What is held is read at each.
+ * slices, where a module may be let go.
  *
  * @param {ReturnType<typeof machine>} m @param {number} at
- * @param {{ budget?: number, held?: number[] }} [options]  held: each slice's `heldBytes`
+ * @param {{ budget?: number, turns?: boolean, held?: number[] }} [options]  turns: the
+ *     translator has one after each slice; held: each slice's `heldBytes` after it, whose
+ *     reading walks the machine's frame table and is milliseconds a slice
  */
-async function runToHalt(m, at, { budget = 1_000_000, held } = {}){
+async function runToHalt(m, at, { budget = 1_000_000, held, turns = held !== undefined } = {}){
     let eip = at;
     for (let slices = 0; slices < 1_000_000; slices++)
     {
@@ -122,11 +124,11 @@ async function runToHalt(m, at, { budget = 1_000_000, held } = {}){
         }
         assert.ok(exit.kind === 'untranslated' || exit.kind === 'budget', exit.kind);
         eip = m.eip();
-        if (held !== undefined)
+        if (turns)
         {
             await m.runtime.translatePending();
-            held.push(diagnostics(m).heldBytes);
         }
+        held?.push(diagnostics(m).heldBytes);
     }
     assert.fail('the program halted');
 }
@@ -585,10 +587,10 @@ async function loadThenLoop(config, frames, budget = 200, idleMs = 0){
             await until(m, ()=>m.runtime.entryOf(at) >= 0);
         }
         m.setReg(4, 0x80000);
-        await runToHalt(m, DRIVER, { held: [], budget: 200 });
+        await runToHalt(m, DRIVER, { turns: true, budget: 200 });
         const frame = async()=>{
             m.setReg(4, 0x80000);
-            await runToHalt(m, LOOP, { held: [], budget });
+            await runToHalt(m, LOOP, { turns: true, budget });
             clock += 10;
             // The translator's turn a frame's end gives it.
             await m.runtime.translatePending();

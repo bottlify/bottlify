@@ -152,26 +152,6 @@ export function synthesiseModule(options){
 }
 
 /**
- * Reserve only the span and lookups. Check the same fixups the writer
- * will apply, then keep the layout for that one write.
- *
- * @param {Parameters<typeof synthesiseModule>[0]} options
- */
-export function describeModule(options){
-    const layout = layoutOf(options);
-    for (const entry of options.exports)
-    {
-        if (entry.pointers?.length || entry.jumps?.length)
-        {
-            const address = /** @type {number} */ (layout.summary.addressOf(entry.name));
-            const rva = address - options.base - (entry.data ? entry.entry ?? 0 : 0);
-            fixups(entry, rva, options.base, options.long ?? false, layout);
-        }
-    }
-    return { ...layout.summary, build: ()=>materialise(options, layout) };
-}
-
-/**
  * Check the destination within the image even before a DataView exists.
  *
  * @param {number} at @param {number} width @param {number} size
@@ -186,7 +166,7 @@ function checkField(at, width, size){
 /**
  * @param {SynthExport} entry @param {number} rva @param {number} base
  * @param {boolean} long @param {ReturnType<typeof layoutOf>} layout
- * @param {DataView} [view]  absent when only reserving the module
+ * @param {DataView} view
  */
 function fixups(entry, rva, base, long, layout, view){
     if (entry.code && entry.jumps)
@@ -194,7 +174,7 @@ function fixups(entry, rva, base, long, layout, view){
         for (const { at, target } of entry.jumps)
         {
             checkField(rva + at, 4, layout.summary.size);
-            view?.setUint32(rva + at, (target - (base + rva + at + 4)) >>> 0, true);
+            view.setUint32(rva + at, (target - (base + rva + at + 4)) >>> 0, true);
         }
     }
     if (!entry.pointers || !(entry.data || entry.code))
@@ -213,7 +193,7 @@ function fixups(entry, rva, base, long, layout, view){
         {
             checkField(rva + at, 8, layout.summary.size);
             const value = BigInt(address);
-            view?.setBigUint64(rva + at, value, true);
+            view.setBigUint64(rva + at, value, true);
         }
         else
         {
@@ -224,7 +204,7 @@ function fixups(entry, rva, base, long, layout, view){
                     + `disp32, which does not reach 0x${address.toString(16)}`);
             }
             checkField(rva + at, 4, layout.summary.size);
-            view?.setUint32(rva + at, address >>> 0, true);
+            view.setUint32(rva + at, address >>> 0, true);
         }
     }
 }

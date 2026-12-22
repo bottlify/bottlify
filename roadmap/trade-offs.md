@@ -13,9 +13,16 @@ most five lines below its table of conditions the line cannot carry.
 
 | Date | Idea | Gain | Cost | Status | Settled by / revisit when |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-22 | a running region's summary read from its record in the store, not held beside it as text | micro corpus, Node 24.22.3: 825 characters a region at 32 bits, 1277 at 64, so 15.7 and 24.4 MiB of heap at 20 000 regions | the same run: 16 and 28 us to read one back, against 6 and 10 to parse the text held; paid once a region at a relink, and for every region where an executor missed a lap of the code-write journal (0.3 to 0.6 s at 20 000, or their translations again where the records are on the disk) | taken | a run that shows such laps: count them first |
 | 2026-12-21 | no relink at all (`relinkAfter` 0), so no region is emitted twice | `tools/translator/live-modules.mjs` 32-bit, one executor: functions made 13 340 -> 7 723 (-42 %), peak alive before a collection 6 544 -> 4 362 (-33 %); Doom 3 512 MB, Electron, 110 s: allocated 3 767 -> 3 055 MiB (-19 %) | Doom 3 the same run: fps over the last 15 s 23.0 -> 6.3, guest instructions 55.6 -> 48.7 G; Safari 26.6.2: game reached at ~165 s against ~95 s, footprint after load 2 866 MB, not below the 2 7xx-2 9xx MB with relinks | declined: calls between small batch modules cost every frame what the relink removes once | a relink that reuses a batch's compiled code instead of emitting it again |
 | 2026-12-21 | a single read's page flags looked at in any frame with a bit (`takeFrameEntry`), not only one with CHECK: twelve bytes less an access, `frameHit` deciding as before | lua+game in a space, 32 / 64-bit: wasm -0.6 / -0.6 %, optimised code -0.8 / -0.8 %, baseline -0.6 / -0.5 % (node 24.22.3 x64) | `run-count.mjs` 32-bit, 300 warm: vcall 1.029, vm and switch 1.000: a frame with SEAM alone loads the flags for nothing | open | frames laid out so that few have SEAM |
 
 Doom 3 runs: dev bd4c47c4a, `--route --worker --graphics-worker --coi --memory 512`, compressed
 textures, one run an arm, quiet Apple M1, 8 GB; Safari footprint of the WebContent process
 every 15 s for 180 s.
+
+## Loading
+
+| Date | Idea | Gain | Cost | Status | Settled by / revisit when |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-22 | the graphics worker loads only the drawing API a program uses (`remote/apis.js`) | shipped build, headless Chromium on SwiftShader, 5 runs, median: the worker's heap 7.31 -> 3.26 MB in a Direct3D 9 program, 8.24 -> 7.33 in an OpenGL one; the first frame over HTTP/2 at 50 ms 2500 -> 2351 ms and 2124 -> 2094, inside the spread | OpenGL's first frame over HTTP/1.1 at 50 ms 2629 [2595-2964] -> 2947 [2783-3249] ms: more files, six at a time (Direct3D 9: 3107 -> 3120) | taken | the pieces OpenGL shares with Direct3D 8 and 10 in modules of their own, so the bundle is cut into fewer files |

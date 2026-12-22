@@ -34,7 +34,7 @@ const encoder = new TextEncoder();
  * Bumped whenever the emitter changes what it emits for the same bytes, or
  * the record's format changes: a record of another version is a miss.
  */
-export const CACHE_VERSION = 216;
+export const CACHE_VERSION = 220;
 
 /** Only checked functions need the private labels and the live MMX top. */
 export const TRANSFER_CHECKS_VARIANT = 'V2';
@@ -174,6 +174,22 @@ export function summaryOfShape(shape){
 /** The room a module leaves before its bytes for its record's header (`toBytes(RECORD_ROOM)`). */
 export const RECORD_ROOM = 128;
 
+/** Where a record's texts are encoded, to be copied once into the record. */
+let texts = new Uint8Array(1 << 12);
+
+/** `text` encoded into `texts` from `at` on, answering where it ends.
+ * @param {string} text @param {number} at */
+function encodeAt(text, at){
+    // A UTF-16 unit is three bytes at most.
+    if (texts.length < at + 3 * text.length)
+    {
+        const grown = new Uint8Array(2 * (at + 3 * text.length));
+        grown.set(texts.subarray(0, at));
+        texts = grown;
+    }
+    return at + encoder.encodeInto(text, texts.subarray(at)).written;
+}
+
 /**
  * A region's record: a header, then its module. `inPlace`: the module was made with
  * room before it in its buffer (`toBytes(RECORD_ROOM)`), which the header takes - the
@@ -186,8 +202,8 @@ export function packRegion(region, version = CACHE_VERSION, inPlace = false){
     const { summary, summaryText, ...shape } = region.shape ?? {};
     // The summary apart, after the header: a lookup reads it as text, unparsed.
     const summed = summaryText ?? (summary === undefined ? undefined : textOfSummary(summary));
-    const summaryBytes = summed === undefined ? new Uint8Array(0) : encoder.encode(summed);
-    const header = encoder.encode(JSON.stringify({
+    const summaryBytes = summed === undefined ? 0 : encodeAt(summed, 0);
+    const encoded = encodeAt(JSON.stringify({
         labels: region.labels, cut: region.cut, entryTop: region.entryTop,
         instructions: region.instructions,
         ...(region.privateLabels ? { privateLabels: region.privateLabels } : {}),
@@ -196,20 +212,21 @@ export function packRegion(region, version = CACHE_VERSION, inPlace = false){
         ...(region.linked ? { linked: true } : {}),
         ...(region.closed?.length ? { closed: region.closed } : {}),
         ...(region.shape === undefined ? {} : { shape }),
-        ...(summaryBytes.length === 0 ? {} : { summaryBytes: summaryBytes.length }),
-    }));
-    const head = 12 + header.length + summaryBytes.length;
+        ...(summaryBytes === 0 ? {} : { summaryBytes }),
+    }), summaryBytes);
+    const headerBytes = encoded - summaryBytes;
+    const head = 12 + encoded;
     const { module } = region;
-    const laid = inPlace && module.byteOffset >= head;
+    const laid = inPlace && head <= Math.min(RECORD_ROOM, module.byteOffset);
     const out = laid
         ? new Uint8Array(module.buffer, module.byteOffset - head, head + module.length)
         : new Uint8Array(head + module.length);
     const view = new DataView(out.buffer, out.byteOffset, head);
     view.setUint32(0, MAGIC, true);
     view.setUint32(4, version, true);
-    view.setUint32(8, header.length, true);
-    out.set(header, 12);
-    out.set(summaryBytes, 12 + header.length);
+    view.setUint32(8, headerBytes, true);
+    out.set(texts.subarray(summaryBytes, encoded), 12);
+    out.set(texts.subarray(0, summaryBytes), 12 + headerBytes);
     if (!laid)
     {
         out.set(module, head);

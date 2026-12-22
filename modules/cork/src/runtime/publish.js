@@ -242,7 +242,8 @@ export function createPublish(state){
             entry: region.entry, pages: region.pages, reads: region.reads,
             formable: region.formable, slots: [], table: -1,
             spans: flatSpans(summary?.plan.spans ?? spansOf(region)), extents,
-            ...(summary === null ? {} : { summaryText: textOfSummary(summary) }),
+            ...(summary === null || rt.summaryStored() ? {}
+                : { summaryText: textOfSummary(summary) }),
             entryTop: one.entryTop, hash: region.hash, labels: JSON.stringify(built.labels),
             linked: built.linked === true, wide: one.wide === true, loose: one.loose === true,
             wrapped: one.wrapped === true, flat: one.flat === true,
@@ -304,10 +305,10 @@ export function createPublish(state){
             const empty = empties?.get(start) ?? 0;
             noteWay(start, 'published');
             let slot = entries.add(start, fn, label, top, record.table, empty);
-            const held = entries.at(slot);
             const holder = recordOf.get(slot);
-            if (held.fn !== fn && holder !== undefined && held.top === top
-                && held.label >= 2 * (holder.blocks ?? Infinity) && label < 2 * built.labels.length)
+            if (entries.fnOf(slot) !== fn && holder !== undefined && entries.topOf(slot) === top
+                && entries.labelOf(slot) >= 2 * (holder.blocks ?? Infinity)
+                && label < 2 * built.labels.length)
             {
                 entries.remove(slot);
                 recordOf.delete(slot);
@@ -319,7 +320,7 @@ export function createPublish(state){
             // record's: an entry two records list is taken away by the first
             // dropped (`evict`) and named still by the other.
             const owner = recordOf.get(slot);
-            if (entries.at(slot).fn === fn && (owner === undefined || !regions.has(owner)))
+            if (entries.fnOf(slot) === fn && (owner === undefined || !regions.has(owner)))
             {
                 record.slots.push(slot);
                 recordOf.set(slot, record);
@@ -675,9 +676,15 @@ export function createPublish(state){
         if (store !== null)
         {
             const one = storedOf(record);
-            const put = store.put(storeKey(one), packRegion({ ...region,
-                module: new Uint8Array(0), moduleKey: key, linked: true, shape: shapeOf(one) },
-            cacheVersion), key === undefined ? undefined : { needs: key }).catch(()=>{});
+            /** @param {string | null} summaryText */
+            const again = summaryText=>store.put(storeKey(one), packRegion({ ...region,
+                module: new Uint8Array(0), moduleKey: key, linked: true,
+                shape: shapeOf({ ...one, summaryText }) },
+            cacheVersion), key === undefined ? undefined : { needs: key });
+            // Read before the record is put over.
+            const summary = rt.summaryKept(one);
+            const put = (summary instanceof Promise ? summary.then(again) : again(summary))
+                .catch(()=>{});
             if (codeShared !== null)
             {
                 relinkPuts.push(put);

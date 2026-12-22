@@ -49,7 +49,8 @@ const SHOWN_STATES = new Map([
 
 /**
  * @typedef {Object} MciVideoHost
- * @property {() => import('../quartz/graph.js').Film | null} film
+ * @property {() => import('../quartz/graph.js').Film | null
+ *     | Promise<import('../quartz/graph.js').Film | null>} film
  *           A new film, or null in a build with no decoder.
  * @property {(key: number) => boolean} keyDown
  *           Whether a virtual key is held now: the break key that ends a wait.
@@ -100,7 +101,7 @@ export function createMciVideo(host){
      * the file is an AVI. Null for anything else, which the caller answers.
      *
      * @param {string} element @param {string[]} rest
-     * @returns {number | Promise<number> | null}
+     * @returns {number | Promise<number | null> | null}
      */
     const open = (element, rest)=>{
         const named = after(rest, 'type');
@@ -115,41 +116,45 @@ export function createMciVideo(host){
         {
             return null;
         }
-        const film = host.film();
-        if (!film)
-        {
-            return null;
-        }
-        const alias = after(rest, 'alias') ?? file;
-        if (devices.has(alias.toLowerCase()))
-        {
-            return MCIERR_DUPLICATE_ALIAS;
-        }
-        const parentWord = after(rest, 'parent');
-        const parent = parentWord === undefined ? 0 : integer(parentWord);
-        if (parent === null)
-        {
-            return MCIERR_BAD_INTEGER;
-        }
-        if (has(rest, 'notify'))
-        {
-            host.divergence?.('MCI', 'notify is not posted by the video device: '
-                + 'a program waiting for MM_MCINOTIFY polls status instead');
-        }
-        return film.open(file).then(opened=>{
-            if (!opened)
+        /** @param {import('../quartz/graph.js').Film | null} film */
+        const opening = film=>{
+            if (!film)
             {
-                film.close();
-                return MCIERR_FILE_NOT_FOUND;
+                return null;
             }
-            const { width, height } = film.size();
-            // The window MCI makes for a film is the parent's child at its
-            // corner, the film's size, hidden until the film plays.
-            film.place({ owner: parent >>> 0, left: 0, top: 0, width, height, visible: false });
-            devices.set(alias.toLowerCase(),
-                { id: nextId++, alias, film, parent: parent >>> 0, breakKey: 0 });
-            return 0;
-        });
+            const alias = after(rest, 'alias') ?? file;
+            if (devices.has(alias.toLowerCase()))
+            {
+                return MCIERR_DUPLICATE_ALIAS;
+            }
+            const parentWord = after(rest, 'parent');
+            const parent = parentWord === undefined ? 0 : integer(parentWord);
+            if (parent === null)
+            {
+                return MCIERR_BAD_INTEGER;
+            }
+            if (has(rest, 'notify'))
+            {
+                host.divergence?.('MCI', 'notify is not posted by the video device: '
+                    + 'a program waiting for MM_MCINOTIFY polls status instead');
+            }
+            return film.open(file).then(opened=>{
+                if (!opened)
+                {
+                    film.close();
+                    return MCIERR_FILE_NOT_FOUND;
+                }
+                const { width, height } = film.size();
+                // The window MCI makes for a film is the parent's child at its
+                // corner, the film's size, hidden until the film plays.
+                film.place({ owner: parent >>> 0, left: 0, top: 0, width, height, visible: false });
+                devices.set(alias.toLowerCase(),
+                    { id: nextId++, alias, film, parent: parent >>> 0, breakKey: 0 });
+                return 0;
+            });
+        };
+        const film = host.film();
+        return film instanceof Promise ? film.then(opening) : opening(film);
     };
 
     /**
@@ -315,7 +320,7 @@ export function createMciVideo(host){
          *
          * @param {string[]} words  the command's words, quotes taken off
          * @returns {{ error: number, text?: string }
-         *     | Promise<{ error: number, text?: string }> | null}
+         *     | Promise<{ error: number, text?: string } | null> | null}
          */
         command(words){
             const verb = words[0]?.toLowerCase();
@@ -327,10 +332,10 @@ export function createMciVideo(host){
             const rest = words.slice(2);
             if (verb === 'open')
             {
+                /** @param {number | null} error */
+                const settled = error=>(error === null ? null : { error });
                 const answer = open(name, rest);
-                return answer === null ? null
-                    : typeof answer === 'number' ? { error: answer }
-                        : answer.then(error=>({ error }));
+                return answer instanceof Promise ? answer.then(settled) : settled(answer);
             }
             if (verb === 'close' && name.toLowerCase() === 'all')
             {

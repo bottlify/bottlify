@@ -594,29 +594,30 @@
    "question": "What does a Direct3D 9 frame cost the engine's thread, which records its command ring, and the graphics worker, which plays it, in bytes allocated a frame and a draw and in time, and does the played frame ask the GPU what a device of its own asks?",
    "command": "node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12] [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>] [--digest [--dump <dir>]] [--profile <file>]",
    "tests": [],
-   "sample": "remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3\nrun 1: engine 4.94 ms a frame (min 4.11, max 8.89); worker 3.33 ms a frame (min 2.99)\nrun 2: engine 8.48 ms a frame (min 4.18, max 11.38); worker 5.73 ms a frame (min 5.13)\nrun 3: engine 8.30 ms a frame (min 7.40, max 10.97); worker 5.63 ms a frame (min 4.99)\nallocated a frame, sampled: engine 53 KB, worker 172 KB; a draw: engine 90 bytes, worker 294 bytes\n  engine   10 KB  readU32 pointers.fixture.js:123\n  engine    7 KB  subarray :0 <- window pointers.fixture.js:128\n  engine    7 KB  set :0 <- keep drawn.js:240\n  engine    4 KB  keep drawn.js:240\n  engine    3 KB  take write-stamps.js:31\n  engine    3 KB  commandObjects commands.js:291\n  worker   66 KB  constantBlocks programmable.js:197\n  worker   12 KB  noteRead buffers.js:306\n  worker   12 KB  splice :0 <- noteRead buffers.js:306\n  worker    3 KB  sleptAsync bell.js:876\n  worker    3 KB  take write-stamps.js:31\n  worker    3 KB  get timeOrigin performance:154",
-   "source": "node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on dc3df6295 with this change, node 24.22.3 on a 4-core Linux VM, 2026-12-21",
-   "read": "A line a run: the median over the frames after the warm ones of the engine's time a frame (the frame's wall time less the worker's) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer, the fake GPU's work). Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller; the fake GPU's own (fake-device.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.",
+   "sample": "remote, 600 draws a frame, 64 a ring run, 60 frames (median of the last 48), seed 1; node 24.22.3\nrun 1: engine 1.69 ms a frame (min 1.48, max 3.18); worker 3.44 ms a frame (min 2.84)\nrun 2: engine 2.20 ms a frame (min 1.82, max 3.03); worker 3.81 ms a frame (min 3.28)\nrun 3: engine 2.02 ms a frame (min 1.75, max 2.93); worker 3.53 ms a frame (min 3.14)\nallocated a frame, sampled: engine 44 KB, worker 175 KB; a draw: engine 74 bytes, worker 299 bytes\n  engine   11 KB  readU32 pointers.fixture.js:123\n  engine    7 KB  subarray :0 <- window pointers.fixture.js:128\n  engine    3 KB  take write-stamps.js:31\n  engine    3 KB  commandObjects commands.js:291\n  engine    3 KB  call replay.js:1835\n  engine    2 KB  unwrap replay.js:882\n  worker   68 KB  constantBlocks programmable.js:197\n  worker   12 KB  splice :0 <- noteRead buffers.js:306\n  worker   12 KB  noteRead buffers.js:306\n  worker    3 KB  take write-stamps.js:31\n  worker    3 KB  get timeOrigin performance:154\n  worker    3 KB  sleptAsync bell.js:876",
+   "source": "node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on 59ac02d38 with the engine's time as of this change, node 24.22.3 on a 4-core Linux VM, 2026-12-22",
+   "read": "A line a run: the median over the frames after the warm ones of the engine's time a frame (in the device's calls, less the worker's takes made in them, and without what the bench spends writing the ring) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer, the fake GPU's work). Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller; the fake GPU's own (fake-device.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.",
    "kind": "instrument"
   },
   {
    "path": "tools/bench/emit-stages.mjs",
    "category": "bench",
    "browser": false,
-   "question": "How much JS heap and time does each translation stage cost per region, and how much of a kept relink still goes to forming?",
-   "command": "node tools/bench/emit-stages.mjs [--runs 3] [--json FILE] [--check | --write]",
+   "question": "How much JS heap and time does each translation stage cost per region, how many bytes of buffers are made and copied per wasm byte from emitting to stored, and how much of a kept relink still goes to forming?",
+   "command": "node tools/bench/emit-stages.mjs [--runs 3] [--json FILE] [--check | --write | --buffers]",
    "tests": [
     "tools/bench/emit-stages.test.js"
    ],
    "parts": [
     "tools/bench/emit-probes.mjs",
+    "tools/bench/external-bytes.mjs",
     "tools/bench/emit-stages.json",
     "tools/bench/emit-stages.md"
    ],
    "kind": "instrument",
    "sample": "Median of 3 sweeps after warmup, JS heap budget +5%\nbits stage         regions   us/region    B/region   hits   form share\n32   decode           6486       53.29     23650.4\n32   unrecorded       6486      129.53     14516.3\n32   form             6486      121.52     40540.0\n32   prepare          6486       13.46     10488.7\n32   emit             6486      360.88    117435.8\n32   encode           6486        6.71       384.0\n32   compile          6486       62.66       290.1\n32   instantiate      6486       11.14      3185.8\n32   freshForm         681      146.29     10568.3\n32   fresh             681      788.78    198966.9      0   18.5%\n32   replay            681       28.09      9416.9    674   5.1%\n32   fresh+copies      681      855.02    210906.5      0   16.5%\n32   replay+copies     681       25.44     10430.8    674   5.5%\n32   shared            681      862.02    189065.7\n32   answer            681        0.46        96.4\n32   worker            681        0.18       353.9\n32   executor          681        1.07      3729.8\nus/job                   form        lookup       prepare          emit        encode       compile   instantiate\nfresh                  146.29          3.28          1.03        573.58          3.13         23.94          2.25\nreplay                   1.37         10.88          0.52          6.18          2.15          5.61          1.21\nfresh+copies           142.33          3.13          0.95        649.47          3.55         21.55          2.28\nreplay+copies            1.40          8.03          0.48          7.07          2.80          6.87          1.12\n64   decode           3258      105.48     35306.8\n64   unrecorded       3258      252.05     23558.2\n64   form             3258      253.36     62029.5\n64   prepare          3258       17.43     10327.2\n64   emit             3258      481.36    154598.2\n64   encode           3258        8.82       415.4\n64   compile          3258       77.83       284.5\n64   instantiate      3258       13.56      3198.1\n64   freshForm         543      180.60     11614.1\n64   fresh             543      767.01    182474.1      0   23.5%\n64   replay            543       23.18      8847.7    540   2.9%\n64   fresh+copies      543      790.76    194783.2      0   21.8%\n64   replay+copies     543       20.58      9708.1    540   3.0%\n64   shared            543      953.66    170301.9\n64   answer            543        0.70       160.5\n64   worker            543        0.36       377.0\n64   executor          543        1.36      3897.6\nus/job                   form        lookup       prepare          emit        encode       compile   instantiate\nfresh                  180.60          3.07          1.31        513.68          3.33         23.97          2.43\nreplay                   0.67         13.33          0.58          1.11          2.31          4.97          1.16\nfresh+copies           172.08          2.87          1.22        554.04          3.82         19.21          2.25\nreplay+copies            0.67          9.12          0.59          1.09          2.76          6.08          1.12",
    "source": "node --max-old-space-size=512 tools/bench/emit-stages.mjs --check on c651fdc2f with per-profile warmup, Node 26.15.0, shared 8 GB arm64 Mac, 2026-12-20",
-   "read": "The digest walk uses six configurations per entry and adds seeded sequences only at 32 bits. Decode replays recorded regular and scratch calls on a plain reader. Unrecorded is forming as an executor does it, without instruction records (formRegion's records: false), in a sampling pass of its own: sampled in the same pass as form, the two shared sites and form read 7% high. Form includes decoding, so the two rows overlap. Host features come from the corpus. Probing the engine would compile a module during setup. Standalone prepare includes the builder, layout and prepareModule. Emit includes finish and export. Encode is toBytes. Compile constructs a WebAssembly.Module and can hit the engine cache. Instantiate constructs an Instance over existing memory, table and helper exports. It excludes publication and execution. Time is the median sweep divided by its region count. A separate V8 sampling pass uses markers in allocation order and includes collected objects. Bytes cover the JS heap only, excluding native compiler memory and external backing stores. Relink uses image jobs in batches of up to 32, first with an empty store and then with the same store. The freshForm row measures the part of fresh spent forming worker misses. Its bytes and time are included in fresh. +copies requests all function copies. Hits count reused functions and form share is the median fraction of relink time spent inside formRegion, including any misses and excluding compilation and instantiation. The us/job rows time formRegion, withFunction up to a hit or miss, prepareModule, emitRegion plus finishModule, encoding, compilation and instantiation separately. Their sum omits bookkeeping, installation and storage. Lookup includes loan validation. It only applies to relinks. A missing clock reads \"not measured\". Worker and executor measure receiving the shared request and fresh answer on a local MessagePort, including record decoding. They exclude sender work and scheduling. Delivery time uses five passes. --runs controls timing alone. Each allocation profile warms its workload after the preceding collection, except compilation, which averages three separate profiles to limit cache reuse. Relinks average three passes, delivery six. Compilation, instantiation and delivery sample at 128 B and the rest at 4096 B. JSON includes sweep totals in ms, per-pass byte estimates by stage and site, and wasm digests. --check gates bytes alone against emit-stages.json. See the [calibration](bench/emit-stages.md) for spread and sensitivity. Use --write to replace the budget after verifying a change."
+   "read": "The digest walk uses six configurations per entry and adds seeded sequences only at 32 bits. Decode replays recorded regular and scratch calls on a plain reader. Unrecorded is forming as an executor does it, without instruction records (formRegion's records: false), in a sampling pass of its own: sampled in the same pass as form, the two shared sites and form read 7% high. Form includes decoding, so the two rows overlap. Host features come from the corpus. Probing the engine would compile a module during setup. Standalone prepare includes the builder, layout and prepareModule. Emit includes finish and export. Encode is toBytes. Compile constructs a WebAssembly.Module and can hit the engine cache. Instantiate constructs an Instance over existing memory, table and helper exports. It excludes publication and execution. Time is the median sweep divided by its region count. A separate V8 sampling pass uses markers in allocation order and includes collected objects. Those bytes cover the JS heap only, excluding native compiler memory. The buffers behind arrays are counted exactly instead (external-bytes.mjs), per wasm byte, from emitting to stored in a run's cache: worker is a batch in a range its executor lent with its functions handed over, inline one made on the storing thread. A range of the run's memory is not a buffer made; a loop writing byte by byte is not seen. --buffers prints only these, with the lines that make and copy most, in under a minute. On Node 24.22.3 x64: 32 bits worker 0.546 made and 3.548 copied, inline 0.064 and 2.397; 64 bits worker 0.732 and 3.586, inline 0.066 and 2.424. Relink uses image jobs in batches of up to 32, first with an empty store and then with the same store. The freshForm row measures the part of fresh spent forming worker misses. Its bytes and time are included in fresh. +copies requests all function copies. Hits count reused functions and form share is the median fraction of relink time spent inside formRegion, including any misses and excluding compilation and instantiation. The us/job rows time formRegion, withFunction up to a hit or miss, prepareModule, emitRegion plus finishModule, encoding, compilation and instantiation separately. Their sum omits bookkeeping, installation and storage. Lookup includes loan validation. It only applies to relinks. A missing clock reads \"not measured\". Worker and executor measure receiving the shared request and fresh answer on a local MessagePort, including record decoding. They exclude sender work and scheduling. Delivery time uses five passes. --runs controls timing alone. Each allocation profile warms its workload after the preceding collection, except compilation, which averages three separate profiles to limit cache reuse. Relinks average three passes, delivery six. Compilation, instantiation and delivery sample at 128 B and the rest at 4096 B. JSON includes sweep totals in ms, per-pass byte estimates by stage and site, and wasm digests. --check gates bytes alone against emit-stages.json. See the [calibration](bench/emit-stages.md) for spread and sensitivity. Use --write to replace the budget after verifying a change."
   },
   {
    "path": "tools/bench/heap-frames.mjs",
@@ -675,7 +676,9 @@
    "browser": false,
    "question": "Pack, verify, list, size, prune or extract a bottle, or unpack a zip of any size",
    "command": "node tools/bundles/make-btl.mjs pack|verify|list|translations|extract|tree|prune|zip ...",
-   "tests": [],
+   "tests": [
+    "tools/bundles/make-btl.test.js"
+   ],
    "parts": [
     "tools/bundles/zip-extract.mjs"
    ],
@@ -871,6 +874,17 @@
    "question": "No site keeps a store of its own beside the run's cache for no cache or no room, and no layer stands in for a missing one",
    "command": "node tools/checks/check-cache-fallbacks.mjs",
    "tests": []
+  },
+  {
+   "path": "tools/checks/check-library-needs.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Every library of the engine's another one calls at once is brought with it",
+   "command": "node tools/checks/check-library-needs.mjs",
+   "tests": [
+    "tools/checks/check-library-needs.test.js"
+   ]
   },
   {
    "path": "tools/checks/check-required-calls.mjs",
@@ -1323,6 +1337,20 @@
    ]
   },
   {
+   "path": "tools/checks/finalizers.preload.mjs",
+   "category": "checks",
+   "kind": "instrument",
+   "browser": false,
+   "question": "Which test files end with no finalizer running in their process any more?",
+   "command": "FINALIZERS_SAID=said.txt node --import ../cork/src/testing/workspace.preload.js --import ../../tools/checks/finalizers.preload.mjs --test <files>",
+   "tests": [
+    "tools/checks/finalizers.preload.test.js"
+   ],
+   "sample": "starts src/layers/filesystem/internal/page-file.old.test.js\nnone src/layers/filesystem/internal/page-file.old.test.js\nstarts src/layers/filesystem/internal/page-file.test.js\nruns src/layers/filesystem/internal/page-file.test.js",
+   "source": "page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840, Node 24.22.3, 2026-12-22",
+   "read": "Two lines a file, as it starts and as it ends. `none`: a registry with a dead target was dropped in it, and any finalizer's test after that tests nothing or fails; end what holds the registry instead of dropping it. A file with only `starts` exited by itself and was not measured."
+   },
+   {
    "path": "tools/checks/check-garbage.mjs",
    "category": "checks",
    "kind": "check",
@@ -1752,6 +1780,17 @@
    ]
   },
   {
+   "path": "tools/lib/png.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Pixels as a PNG - a frame opaque as the page shows it, a texture with its alpha - for game.mjs, install-watch.mjs and the live snapshot",
+   "command": "",
+   "tests": [
+    "tools/lib/png.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/timeout-report.mjs",
    "category": "lib",
    "kind": "library",
@@ -1864,6 +1903,18 @@
    "browser": false,
    "question": "An OpenGL program shaped like the start of Doom 3: a context, one ARB vertex program loaded by glProgramStringARB from the guest's memory, then a clear and a swap every frame without end",
    "command": "node tools/fixtures/gl-arb-program.mjs OUT.exe",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/file-programs.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Programs over files and their views at either width, written as a list of calls, reads and writes, each leaving a journal of what it saw; a bundle that counts the bytes read of it",
+   "command": "",
+   "parts": [
+    "tools/fixtures/random-views.mjs"
+   ],
    "tests": []
   },
   {
