@@ -88,9 +88,9 @@ reads, which do not test their page, are not made to test from then on.
   with copies is kept as its two functions, which call each other by their index in the module
   and are renumbered where they land ([`wasm/calls.js`](../../modules/cork/src/wasm/calls.js)
   finds those indices): emitted again at every relink, they were 86 % of the garbage a relink
-  of the stand's images left. They stay
-  however long idle and, when the cache's room is wanted under its one budget, go cold to the
-  run's disk (`disk: 'run'`, this run's only) rather than away: a relink asks a chunk's functions
+  of the stand's images left. Idle, or
+  when the cache's room is wanted under its one budget, they go cold to the run's disk
+  (`disk: 'run'`, this run's only); a run without a disk lets them go and emits them again. A relink asks a chunk's functions
   back and waits for them before it hands the chunk over (`waitsBack` in
   [`runtime/relink.js`](../../modules/cork/src/runtime/relink.js)), while each look finds fewer
   away and not 250 ms past the last that came back - a game's keeper is on the run's thread

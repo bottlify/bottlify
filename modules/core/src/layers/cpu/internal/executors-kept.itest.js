@@ -19,6 +19,8 @@ import { createCorkHost } from './cork-host.js';
 import { createBell, createRemoteExecutor } from './executor.js';
 import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE } from './store-relay.js';
 import { testCache } from '../../cache/testing.fixture.js';
+import { opfsDisk } from '../../filesystem/internal/opfs-disk.js';
+import { fakeOpfs } from '../../filesystem/internal/opfs.fixture.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testAccount, testAccountCalls, testRun } from '../testing.fixture.js';
 
@@ -94,7 +96,8 @@ test('two executors write functions into the same cache and relink from it,'
     + ' each program leaving what it leaves alone', async()=>{
     const made = programs();
     const expected = [await alone(made, 0), await alone(made, 1)];
-    const cache = await testCache({ coldAfterMs: 1000 });
+    // Idle at every look: each function goes to the disk, and a relink reads it from there.
+    const cache = await testCache({ coldAfterMs: 1000, disk: opfsDisk(fakeOpfs().root) });
     const kept = { space: cache.space(KEPT_SPACE, KEPT_OPTIONS), prefix: `${KEPT_SPACE}/`,
         join: cache.join };
     const process = createCorkHost({ ...CONFIG, engine, cork: { ...CORK, kept } });
@@ -126,6 +129,8 @@ test('two executors write functions into the same cache and relink from it,'
         let own = false;
         let other = false;
         const started = Date.now();
+        let turns = 0;
+        let mostCold = 0;
         while (!(own && other) && Date.now() - started < 600_000)
         {
             if (!own)
@@ -147,9 +152,17 @@ test('two executors write functions into the same cache and relink from it,'
                     }
                 }
             }
+            if (++turns % 8 === 0)
+            {
+                cache.idle(5000);
+                const { bytes, hotBytes } = /** @type {any} */ (cache.keeper)
+                    .under(`${KEPT_SPACE}/`);
+                mostCold = Math.max(mostCold, bytes - hotBytes);
+            }
             await settle();
         }
         assert.ok(own && other, 'both ran to the end');
+        assert.ok(mostCold > 0, 'functions were on the disk');
         const view = new DataView(remote.block().buffer, remote.block().byteOffset);
         const layout = process.blockLayout();
         const states = [
@@ -170,6 +183,12 @@ test('two executors write functions into the same cache and relink from it,'
         // Functions only the worker emitted, in the shared layout, came to the
         // run's cache through the process: more are there than the process kept.
         assert.ok(figures[0].relinked > 0 && figures[1].relinked > 0, 'both relinked');
+        for (const { keptRelink, keptWaits } of figures)
+        {
+            // One put out again before the translator read it is emitted, as one gone is.
+            assert.ok(keptWaits.away > 0 && keptWaits.notBack === 0, JSON.stringify(keptWaits));
+            assert.ok(keptRelink.taken > 0, JSON.stringify(keptRelink));
+        }
     }
     finally
     {

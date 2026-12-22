@@ -498,16 +498,19 @@ test('a relink of regions a translation worker emitted takes every function it k
 
 // A keeper across a link (a game's: the run's thread holds it) brings a body back later,
 // on its own thread: a relink waits for it, not one look.
-/** Where the keeper is, and how late it brings a body back (-1: at once). @type {[string, number][]} */
-const KEEPERS = [['here', -1], ['across a link', 30]];
-for (const [where, later] of KEEPERS)
+/** Where the keeper is, how late it brings a body back (-1: at once), and why the functions left.
+ * @type {[string, number, 'room' | 'idle'][]} */
+const KEEPERS = [['here', -1, 'room'], ['across a link', 30, 'room'], ['here', -1, 'idle'],
+    ['across a link', 30, 'idle']];
+for (const [where, later, why] of KEEPERS)
 {
-    test(`a relink takes the functions the run's cache put out to its disk for room, not emits them`
-        + ` again (keeper ${where})`, async()=>{
+    test(`a relink takes the functions the run's cache put out to its disk, not emits them again`
+        + ` (keeper ${where}, ${why === 'room' ? 'short of room' : 'idle'})`, async()=>{
         // The run's cache as a game's: a disk, a budget the bottle bounds, the functions kept
         // as the cpu layer keeps them (`KEPT_OPTIONS`).
+        let time = 0;
         const keeper = await openKeeper({ budget: 2 << 20, segmentBytes: 1 << 20,
-            disk: opfsDisk(fakeOpfs().root) });
+            coldAfterMs: 1000, now: ()=>time, disk: opfsDisk(fakeOpfs().root) });
         await keeper.ready();
         const reader = createReader({ shared: keeper.shared, keeper: { ownThread: true,
             reserve: keeper.reserve, raise: name=>keeper.raise(name),
@@ -539,9 +542,17 @@ for (const [where, later] of KEEPERS)
                 m.runtime.noteHot(at, 0, 2);
                 await translateUntil(m, ()=>m.runtime.entryOf(at) >= 0);
             }
+            if (why === 'idle')
+            {
+                time += 5000;
+                keeper.sweep();
+                const { bodies, hotBytes } = keeper.under(`${KEPT_SPACE}/`);
+                assert.ok(bodies >= starts.length, `${bodies} functions kept`);
+                assert.equal(hotBytes, 0, 'none in memory');
+            }
             // Other bodies of the run take the room: the functions leave it.
             const other = cacheSpace(reader, 'other');
-            for (let n = 0; n < 16; n++)
+            for (let n = 0; n < (why === 'room' ? 16 : 0); n++)
             {
                 assert.ok(other.put(`b${n}`, new Uint8Array(256 << 10).fill(n)));
             }
