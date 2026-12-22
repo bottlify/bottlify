@@ -3,6 +3,7 @@
 - [One machine](one-machine-buffer.md) - plan: the bottle is the RAM, a page file beyond it, as Windows has; Cellar the pager.
 - [The MMU](mmu.md) - plan: a page table maps 64 KiB frames of the address space to the RAM; cork, the interpreter and the host through it, in five steps.
 - [One set of frames for a file](file-frames.md) - plan: every view of a file, in any process, over the same pages.
+- [File dialogs a person can answer](file-dialogs.md) - plan: open, save and pick a folder over one dialog on the bottle's volume.
 - [Menus a person can use](menus.md) - plan: a window's menu bar drawn, popup menus shown and tracked, by one layout, one painter and one loop.
 - **[`cork-plan.md`](cork-plan.md):** cork's speed taken back, then direct calls, function regions and tiers (a plan).
 - **[`x64.md`](x64.md):** 64-bit programs.

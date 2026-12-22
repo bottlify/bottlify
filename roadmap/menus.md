@@ -38,8 +38,8 @@ No program with a menu looks or works right without them, at either width.
    `WM_MENUSELECT`, `WM_UNINITMENUPOPUP`, `WM_EXITMENULOOP`, then `WM_COMMAND`, `WM_SYSCOMMAND` or
    `WM_MENUCOMMAND`. A `WH_MSGFILTER` hook hears each input message. A press outside, a lost
    capture and `EndMenu` end it. Test: the sequences of Wine's menu tests, by message.
-6. **Three ways in, all to that loop**: a press on `HTMENU` (`SC_MOUSEMENU`); F10, Alt let go and Alt
-   with a letter (`SC_KEYMENU`, `WM_MENUCHAR` for a letter no item has); `TrackPopupMenu`, whose
+6. **Three ways in, all to that loop**: a press on `HTMENU` (`SC_MOUSEMENU`); F10, Alt let go and
+   Alt with a letter (`SC_KEYMENU`, `WM_MENUCHAR` for a letter no item has); `TrackPopupMenu`, whose
    alignment, `TPM_RETURNCMD` and `TPM_NONOTIFY` are its own.
 7. **What hangs on it**: the system menu by Alt+Space and by the caption, and the buttons of a
    maximized MDI child in its frame's bar.
@@ -47,16 +47,18 @@ No program with a menu looks or works right without them, at either width.
 ## Order
 
 1 alone first, small and useful by itself: a program's own menu calls stop failing. Then 2 and 3
-together: a bar that is seen. Then 4 and 5 with the mouse, then the keys, then `TrackPopupMenu`, then 7.
+together: a bar that is seen. Then 4 and 5 with the mouse, then the keys, then `TrackPopupMenu`,
+then 7. Against file dialogs it is weighed in [their plan](file-dialogs.md).
 Each step lands with its test at both widths, and is looked at in Notepad++ and 7-Zip.
 
 ## To watch
 
 - **A window with a class menu gets a smaller client area** once 1 lands, as on Windows. A game
-  that names one and was drawn 19 pixels taller will change; the bundles are looked at for it.
-- **Alt alone enters the loop** on Windows and holds a windowed game that does not refuse
-  `SC_KEYMENU`. That is the contract, but a person at a browser presses Alt for the browser too.
-  To decide before the keys land, as an entry in `decisions.md`.
+  that names one and was drawn 19 pixels taller will change; the journal says once a class that a
+  menu was loaded for it.
+- **Alt opens the menu**, as on Windows, of a window that has one and leaves `WM_SYSKEYDOWN` and
+  `SC_KEYMENU` to `DefWindowProc`. What Alt does in a window without a menu, and in one with no
+  frame, as a full-screen game's, is an entry in `decisions.md` before the keys land.
 - **An unattended run has nobody to choose.** There a menu stays dismissed at once, as now, and says
   so; else a test program that opens one waits for ever.
 - `user32/windows.js` and `objects.js` are large already: the layout, the painter and the loop go
