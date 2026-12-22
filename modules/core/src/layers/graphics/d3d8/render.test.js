@@ -33,7 +33,7 @@ import { deviceRooms, testHold, testScratch } from '../../cache/testing.fixture.
 import {
     D3DBLEND, D3DCLEAR, D3DCMP, D3DFMT, D3DFMT_INDEX, D3DFOG, D3DLIGHTTYPE, D3DLOCK, D3DMCS,
     D3DPOOL, D3DPT, D3DRS, D3DSWAPEFFECT, D3DTA, D3DTADDRESS, D3DTEXF, D3DTOP, D3DTS, D3DTSS,
-    D3D_OK, D3DERR_INVALIDCALL,
+    D3DUSAGE, D3D_OK, D3DERR_INVALIDCALL,
 } from './constants.js';
 import { createDirect3D8 } from './device.js';
 import {
@@ -5541,4 +5541,39 @@ test('an aligned fan expands from guest memory without individual index reads', 
         D3DFMT_INDEX.INDEX16, vertices, 16), D3D_OK);
     assert.equal(device.EndScene(), D3D_OK);
     assert.equal(reads, 1);
+});
+
+test('a report says what the textures take of the program\'s memory, by pool and by whether the'
+    + ' program can lock them', ()=>{
+    const { device } = harness();
+    /** @param {number} usage @param {number} pool @param {number} [levels] */
+    const texture = (usage, pool, levels = 1)=>{
+        /** @type {any} */
+        const out = {};
+        assert.equal(device.CreateTexture(64, 64, levels, usage, D3DFMT.A8R8G8B8, pool, out),
+            D3D_OK);
+        return out.texture;
+    };
+    const plain = texture(0, D3DPOOL.DEFAULT, 2);
+    const again = texture(0, D3DPOOL.DEFAULT);
+    texture(D3DUSAGE.DYNAMIC, D3DPOOL.DEFAULT);
+    texture(D3DUSAGE.RENDERTARGET, D3DPOOL.DEFAULT);
+    texture(0, D3DPOOL.MANAGED);
+    texture(0, D3DPOOL.SYSTEMMEM);
+    /** @type {any} */
+    const cube = {};
+    assert.equal(device.CreateCubeTexture(16, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, cube),
+        D3D_OK);
+    again.release();
+    const top = 64 * 64 * 4;
+    assert.deepEqual(device.diagnostics().textureStorage, {
+        'default, never locked': { count: 1, bytes: top + top / 4 },
+        'default, dynamic': { count: 1, bytes: top },
+        'default, drawn into': { count: 1, bytes: top },
+        managed: { count: 2, bytes: top + 6 * 16 * 16 * 4 },
+        system: { count: 1, bytes: top },
+    });
+    plain.release();
+    assert.deepEqual(device.diagnostics().textureStorage['default, never locked'],
+        { count: 0, bytes: 0 });
 });

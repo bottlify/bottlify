@@ -3480,6 +3480,8 @@ const CLEAR_STRIDE = 20;
  *     The backend has no sampler of its own yet, so one is borrowed from
  *     whoever assembled the device. A textured draw without it is refused
  *     loudly rather than drawn white.
+ * @property {() => Record<string, { count: number, bytes: number }>} [textureStorage]
+ *     What the device's textures take of the program's memory, by pool, for a report.
  * @property {boolean} [dumpDraws]
  *     Record where every draw of the last frame landed and what state it ran
  *     under. Off by default: it transforms every vertex of every draw a second
@@ -12535,6 +12537,7 @@ export function createRenderer(options){
                 frames: counters.frames,
                 draws: counters.draws,
                 clears: counters.clears,
+                textureStorage: options.textureStorage?.() ?? null,
                 shapes: { ...counters.shapes, strides: { ...counters.shapes.strides },
                     locks: { ...counters.shapes.locks },
                     lockedDraws: lockedCounts('draws'),

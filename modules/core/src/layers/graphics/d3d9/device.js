@@ -1192,6 +1192,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             guest: /** @type {import('../../../system/port.js').Port} */ (services.guest),
             watchWrites: services.watchWrites,
             tookIn: services.tookIn,
+            textureStorage: ()=>videoMemory.textures(),
             createSampler: services.createSampler ?? null,
             dumpDraws: services.dumpDraws,
             dumpEvery: services.dumpEvery,
@@ -1358,6 +1359,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         pooled.add(entry);
         return made;
     };
+
+    /** A texture's, its bytes counted by pool. @param {number} pool @param {number} usage @param {number} bytes */
+    const textureCount = (pool, usage, bytes)=>explicitCount(pool,
+        videoMemory.takeTexture(pool, usage, bytes), bytes);
 
     /** A resource the device owns: its first reference is one on the device. */
     const implicitCount = ()=>createReferenceCount({ implicit: true, owner: count });
@@ -2424,7 +2429,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const makeTexture = spec=>{
         const texture = createTexture({
             ...spec,
-            count: explicitCount(spec.pool, undefined,
+            count: textureCount(spec.pool, spec.usage,
                 chainBytes(spec.format, spec.width, spec.height, 1, spec.levels)
                 * (spec.cube ? 6 : 1)),
             allocate: spec.allocate ?? storageFor(spec.usage),
@@ -4504,7 +4509,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const chain = levels || volumeLevelCount(width, height, depth);
             const texture = createVolumeTexture({
                 width, height, depth, levels: chain, format, pool, usage,
-                count: explicitCount(pool, undefined,
+                count: textureCount(pool, usage,
                     chainBytes(format, width, height, depth, chain)), allocate, free,
             });
             renderer?.trackTexture?.(texture,

@@ -879,6 +879,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             guest: /** @type {import('../../../system/port.js').Port} */ (services.guest),
             watchWrites: services.watchWrites,
             tookIn: services.tookIn,
+            textureStorage: ()=>videoMemory.textures(),
             createSampler: services.createSampler ?? null,
             dumpDraws: services.dumpDraws === true,
             dumpEvery: services.dumpEvery,
@@ -1055,6 +1056,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             },
         });
     };
+    /** A texture's, its bytes counted by pool. @param {number} pool @param {number} usage @param {number} bytes */
+    const textureCount = (pool, usage, bytes)=>explicitCount(pool,
+        videoMemory.takeTexture(pool, usage, bytes), bytes);
 
     /**
      * A surface made on its own, not a level of anything: its storage goes
@@ -3057,7 +3061,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 format,
                 pool,
                 usage,
-                count: explicitCount(pool, undefined, chainBytes(format, width, height, 1, chain)),
+                count: textureCount(pool, usage, chainBytes(format, width, height, 1, chain)),
                 allocate: storageFor(usage),
                 free,
                 // Video memory checks a lock's rectangle (Wine's d3d8
@@ -3094,7 +3098,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             const chain = levels || volumeLevelCount(width, height, depth);
             const texture = createVolumeTexture({
                 width, height, depth, levels: chain, format, pool, usage,
-                count: explicitCount(pool, undefined,
+                count: textureCount(pool, usage,
                     chainBytes(format, width, height, depth, chain)), allocate, free,
             });
             renderer?.trackTexture(texture, { width, height, depth, format, levels: chain, usage });
@@ -3128,7 +3132,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 format,
                 pool,
                 usage,
-                count: explicitCount(pool, undefined,
+                count: textureCount(pool, usage,
                     chainBytes(format, edgeLength, edgeLength, 1, chain) * 6),
                 allocate: storageFor(usage),
                 free,

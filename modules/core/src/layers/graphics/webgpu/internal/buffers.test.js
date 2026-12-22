@@ -211,6 +211,28 @@ test('a spare a rename left goes back to the GPU once the buffer has not renamed
     assert.equal(ring.held.spares, 1);
 });
 
+test('what a frame writes into the copies buffers keep is counted, and the writes that changed'
+    + ' nothing a draw not submitted reads; a buffer with no copy counts none', ()=>{
+    const gpu = createFakeDevice();
+    const copied = { frame: 0, sameOver: 0, sameOverBytes: 0 };
+    const made = (/** @type {any} */ options)=>createDynamicBuffer({ device: gpu.device,
+        queue: gpu.queue, size: 256, usage: 0, copied, ...options });
+    const dynamic = made({ label: 'vertices', room: testScratch('dynamic') });
+    fill(dynamic, 0, 64, LockFlags.NONE, 0x22);
+    assert.deepEqual(copied, { frame: 64, sameOver: 0, sameOverBytes: 0 });
+    dynamic.markRead(0, 32);
+    dynamic.rewrite(16, new Uint8Array(32).fill(0x22));
+    assert.deepEqual(copied, { frame: 96, sameOver: 1, sameOverBytes: 32 });
+    dynamic.rewrite(40, new Uint8Array(8).fill(0x22));
+    assert.equal(copied.sameOver, 1, 'read by no draw');
+    dynamic.rewrite(0, new Uint8Array(8).fill(0x33));
+    assert.deepEqual(copied, { frame: 112, sameOver: 1, sameOverBytes: 32 }, 'a change renames');
+    assert.equal(dynamic.renames, 1);
+    const store = new Uint8Array(256);
+    fill(made({ label: 'its own store', source: ()=>store }), 0, 64, LockFlags.NONE, 0x22);
+    assert.equal(copied.frame, 112);
+});
+
 test('a buffer in flight this frame is not recycled into itself', ()=>{
     const { dynamic } = buffer(4096);
 

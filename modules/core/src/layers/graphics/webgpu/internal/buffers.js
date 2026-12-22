@@ -206,6 +206,10 @@ let nextDynamicId = 1;
  *     shadow is kept, a lock's `data` is a view on it, and what an unlock names
  *     goes to the queue at once - the caller may change its copy after, and
  *     the queue keeps the bytes as they were at the unlock.
+ * @param {{ frame: number, sameOver: number, sameOverBytes: number }} [options.copied]
+ *     what a backend counts over its buffers that keep a copy: the bytes written into the
+ *     copies this frame, and the writes, with their bytes, over what a draw not submitted
+ *     reads that changed none of it
  * @param {{ presents: number, submits: number, aside: number }} [options.frames]  The frames
  *     presented and submitted, counted once for every buffer of a backend; without
  *     it the buffer counts its own `markPresent` and `endFrame` calls.
@@ -257,6 +261,7 @@ export function createDynamicBuffer(options){
     /** @type {any} */
     let self = null;
     const touch = ()=>options.touched?.(self);
+    const copied = options.room ? options.copied : undefined;
     let generation = 0;
     let renames = 0;
     // The submits counted at the last rename, and the spares given back.
@@ -630,6 +635,10 @@ export function createDynamicBuffer(options){
             if (end > start)
             {
                 marked += end - start;
+                if (copied)
+                {
+                    copied.frame += end - start;
+                }
                 dirtyStart = dirtyStart < 0 ? start : Math.min(dirtyStart, start);
                 dirtyEnd = Math.max(dirtyEnd, end);
             }
@@ -660,8 +669,17 @@ export function createDynamicBuffer(options){
                 overwrites++;
                 rename();
             }
+            else if (copied && readUnsubmitted(offset, offset + bytes.length))
+            {
+                copied.sameOver++;
+                copied.sameOverBytes += bytes.length;
+            }
             shadowed().set(bytes, offset);
             marked += bytes.length;
+            if (copied)
+            {
+                copied.frame += bytes.length;
+            }
             dirtyStart = dirtyStart < 0 ? offset : Math.min(dirtyStart, offset);
             dirtyEnd = Math.max(dirtyEnd, offset + bytes.length);
             touch();
