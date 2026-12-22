@@ -36,3 +36,27 @@ plan. 2026-12-22. Nothing here was timed.
   frame, as a full-screen game's, is an entry in `decisions.md` before the keys land.
 - **An unattended run has nobody to choose.** There a menu is dismissed at once, and says
   so; else a test program that opens one waits for ever.
+
+## What Wine's tests say of the next step
+
+`node tools/run/wine-tests.mjs user32:menu user32:msg` (build 8233e7e4, 2026-12-22). `user32:menu`
+stops in `test_menu_input`, which presses Alt and F10 and waits: its table `menu_tests` is the list
+of what opens and closes a menu. What it and the sequences of `msg.c` (`WmAltPressRelease`,
+`WmVkF10Seq`, `wm_popup_menu_1` to `_3`, `wm_single_menu_item`) ask, and is not done:
+
+- `DefWindowProc` remembers Alt or F10 going down, forgets it at another key, and when it comes up
+  sends `WM_SYSCOMMAND` with `SC_KEYMENU`; `WM_SYSCHAR` sends it with the letter. Shift and F10 is
+  `WM_CONTEXTMENU`.
+- A letter that no item of the bar has asks `WM_MENUCHAR` and ends the menu. A letter of a disabled
+  item ends it too, a click on one does not. `MF_DISABLED` alone is not looked at yet, only
+  `MF_GRAYED`.
+- The item chosen has `MF_HILITE`, and `GetMenuBarInfo` says that the bar is followed, which item
+  has the focus, and the window of its popup.
+- The capture goes before the popups close and `WM_CAPTURECHANGED` is sent, where ours is posted. An
+  empty popup hears `WM_UNINITMENUPOPUP` after `WM_EXITMENULOOP`.
+- A bar whose menu was rebuilt with the same items has no layout until it is asked for: ours finds
+  the old one by its inputs (`objects.js`, `sameInputs`).
+
+`user32:msg` ends early: `GetScrollRange` of `SB_CTL` sends no `SBM_GETRANGE`, and the test reads a
+record that is not there (`msg.c:5074`). Behind it are the sequences above. It also says that a
+timer looked at with `PM_NOREMOVE` stays in the queue in its place (`msg.c`, "PeekMessage3").

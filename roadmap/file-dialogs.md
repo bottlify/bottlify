@@ -44,3 +44,18 @@ folder browser still answers "cancelled" at once.
   and all, where Windows writes short ones.
 - `ChooseColor`, `ChooseFont` and `PrintDlg` are cancelled the same way, and their structures are
   known at 32 bits only. Not in this plan; the first two could stand on the same ground later.
+
+## What Wine's tests say of the next steps
+
+`node tools/run/wine-tests.mjs comdlg32:filedlg comdlg32:itemdlg` (build 8233e7e4, 2026-12-22).
+Both stop at a dialog that waits for a person:
+
+- `filedlg` closes each dialog from its own hook, on `CDN_INITDONE` or `CDN_FOLDERCHANGE`: step 4.
+- `itemdlg` answers `OnOverwrite` with `FDEOR_ACCEPT`. We do not call it and show our question. It
+  comes before `OnFileOk`, with the response at `FDEOR_DEFAULT`.
+- `GetFileName` after the dialog is the name typed, not the one with its extension.
+- `SetDefaultExtension` is added to a name that has another extension ("a.wt1" gives "a.wt1.wte")
+  and to one that ends in a dot ("a." gives "a..wte"), when there are no types.
+- A name with a wildcard, set before `Show`, is the filter, and gives the extension.
+- `OnTypeChange` comes once as a dialog with types is shown.
+- `IFileDialogCustomize` differs in what it refuses: the checks of `itemdlg.c` from line 1727 on.
