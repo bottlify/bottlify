@@ -6656,7 +6656,7 @@ export function createWin32Module(){
                     files: volume,
                     vtables: comVtables,
                     hive,
-                    /** @param {number} entry @param {number[]} args @param {unknown} [thread] */
+                    /** @param {number} entry @param {(number | bigint)[]} args @param {unknown} [thread] */
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     callerThread: ()=>bridge.callerThread(),
                     // A picture is drawn and made with GDI and user32's calls.

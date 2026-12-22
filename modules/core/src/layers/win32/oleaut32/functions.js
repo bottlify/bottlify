@@ -249,7 +249,8 @@ const VARCMP_NULL = 3;
  * @property {{ publish: (object: any, interfaceId: string) => number }} [vtables]
  *           Puts an ITypeLib or ITypeInfo into guest memory.
  * @property {AutomationHive} [hive]  Where a library is registered.
- * @property {(entry: number, args: number[], thread?: unknown) => Promise<number>} [call]
+ * @property {(entry: number, args: (number | bigint)[], thread?: unknown)
+ *     => Promise<number>} [call]
  *           A stdcall into guest code, which is what ITypeInfo::Invoke is, and
  *           an interface's AddRef and Release are.
  * @property {() => unknown} [callerThread]  The thread whose call this is.
