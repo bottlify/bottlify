@@ -76,6 +76,11 @@ const REGISTERS64 = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi', 'r8
 const TSC_LOOK_EVERY = 8;
 const TSC_LOOK_WORK = 2000;
 
+/**
+ * The longest range of a file filled as it is mapped into a space's one run: some hundredths of
+ * a second, where a longer one costs the space the one compare a read there takes.
+ */
+const FILLED_AT_ONCE = 16 << 20;
 /** The translator's page flag that closes a page (`PageFlag.INACCESSIBLE`). */
 const PAGE_INACCESSIBLE = 1;
 /** The longest piece `readInto` copies a byte at a time rather than through a view of it. */
@@ -1245,6 +1250,16 @@ export function createCorkHost(config){
         return /** @type {NonNullable<typeof section>} */ (section).outside(ask);
     };
     /**
+     * What Cellar answers a call that waits for the threads inside a section, asked outside
+     * this one's where only the call is in it: where it changes how a space's run is read
+     * this thread knows, as the call ends its turn (`followRun`).
+     *
+     * @template T
+     * @param {() => T} ask
+     * @returns {T}
+     */
+    const askOutside = ask=>(trapDepth === 1 && section?.single() ? section.outside(ask) : ask());
+    /**
      * Whether the guest access that faulted last found its frame not back yet and waits
      * for it outside its slice (`faultIn`), not here.
      */
@@ -1608,33 +1623,41 @@ export function createCorkHost(config){
      * Backs the space's frames of [from, to), none backed yet, with `source` (Cellar's
      * `source`). A clean frame is the source's, let go of and filled again, and charged to
      * none; those the program may write are its own, and charged, from now. `clean` at
-     * `cleanAt` counts the clean ones. False where there is no room, one is backed already or
-     * the space lies in one run.
+     * `cleanAt` counts the clean ones. False where there is no room or one is backed already.
+     *
+     * In a space's one run they are filled now, as code there sees no first access: but for a
+     * long range (`FILLED_AT_ONCE`) that is no image (`whole`), or one that cannot be read now,
+     * which has the space's reads test their pages from then on.
      *
      * @param {number} from @param {number} to @param {RangeSource} source
-     * @param {Int32Array} [clean] @param {number} [cleanAt]
+     * @param {{ clean?: Int32Array, cleanAt?: number, whole?: boolean }} [options]
      */
-    const sourceRange = (from, to, source, clean = new Int32Array(1), cleanAt = 0)=>{
+    const sourceRange = (from, to, source, options = {})=>{
+        const { clean = new Int32Array(1), cleanAt = 0, whole = false } = options;
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         const first = frameOf(from);
         const end = Math.ceil(to / 0x10000);
-        if (spaceRun !== null)
-        {
-            // Code flat over the run sees no first access: the caller writes the bytes there now.
-            return false;
-        }
         const written = [...source.owned ?? []];
         const charge = written.length * 0x10000;
         if (end <= first || !chargeRam(charge))
         {
             return end <= first;
         }
-        const back = ()=>opened.source(first * 0x10000, (end - first) * 0x10000, source);
-        /** @type {ReturnType<typeof roomFor>} */
-        let answer = back();
-        if (answer === 'later')
+        const bytes = (end - first) * 0x10000;
+        const ask = (/** @type {boolean} */ late)=>opened.source(first * 0x10000, bytes, source,
+            { late });
+        /** @param {boolean} late */
+        const back = late=>{
+            const answer = late ? askOutside(()=>ask(true)) : ask(false);
+            return answer === 'later' ? roomFor(1, ()=>ask(late)) : answer;
+        };
+        const later = spaceRun !== null && !whole && bytes > FILLED_AT_ONCE;
+        let answer = back(later);
+        if (answer !== 'ok' && spaceRun !== null && !later)
         {
-            answer = roomFor(1, back);
+            // None of it left half filled.
+            opened.unmap(first * 0x10000, bytes);
+            answer = back(true);
         }
         const owned = answer !== 'ok' ? 0 : written.reduce((sum, frame)=>
             sum + opened.own(frame * 0x10000, 0x10000), 0);
@@ -1700,8 +1723,9 @@ export function createCorkHost(config){
      * full or its description too long for one, or the frames could not be backed.
      *
      * @param {number} from @param {number} to @param {MappedFile} image
+     * @param {boolean} [whole]  an image the program runs (`sourceRange`)
      */
-    const mapFile = (from, to, image)=>{
+    const mapFile = (from, to, image, whole = false)=>{
         const words = images;
         if (words === null || bodies === null)
         {
@@ -1716,7 +1740,8 @@ export function createCorkHost(config){
         const at = slotWord(slot);
         const { uncharged } = /** @type {NonNullable<typeof frames>} */ (frames).figures();
         if (slot === IMAGE_SLOTS || writeMapped(words, at + 1, CLEAN_WORD - 1, image) < 0
-            || !sourceRange(from, to, fileSource(image), words, at + CLEAN_WORD))
+            || !sourceRange(from, to, fileSource(image),
+                { clean: words, cleanAt: at + CLEAN_WORD, whole }))
         {
             return false;
         }
@@ -4846,8 +4871,9 @@ export function createCorkHost(config){
          * it cannot, and nothing is backed.
          *
          * @param {number} from @param {number} to @param {MappedFile} image
+         * @param {boolean} [whole]
          */
-        mapFile: (from, to, image)=>mapped && mapFile(from, to, image),
+        mapFile: (from, to, image, whole)=>mapped && mapFile(from, to, image, whole),
         /**
          * Makes a source's frames touching [from, to) their program's own (`owning`): a
          * page of an image made writable (VirtualProtect) is the program's private copy.
@@ -4909,14 +4935,11 @@ export function createCorkHost(config){
                 refused?.('flat');
                 return null;
             }
-            return trapDepth === 1 && section?.single()
-                ? section.outside(()=>frames.takeResident(at, length, account, refused))
-                : frames.takeResident(at, length, account, refused);
+            return askOutside(()=>frames.takeResident(at, length, account, refused));
         },
         /**
-         * Cellar's `share`, asked outside the section where only the call that asks is in it:
-         * it waits until every thread inside one knows that a page may lie past its place in
-         * the run, and this one does - the call ends its turn (`followRun`).
+         * Cellar's `share`: it waits until every thread inside a section knows that a page may
+         * lie past its place in the run (`askOutside`).
          *
          * @param {number} at @param {number} length @param {any} [other]
          */
@@ -4925,9 +4948,7 @@ export function createCorkHost(config){
             {
                 return null;
             }
-            const bound = trapDepth === 1 && section?.single()
-                ? section.outside(()=>frames.share(at, length, other))
-                : frames.share(at, length, other);
+            const bound = askOutside(()=>frames.share(at, length, other));
             // A page before the run is seen now: no access is between its place and its bytes.
             const end = bound === null ? at : at + length;
             for (let from = at; from < end; from += 0x10000)

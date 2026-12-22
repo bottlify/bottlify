@@ -401,7 +401,8 @@ export function createMemoryModule(){
                     const sourced = framed && region.image !== undefined
                         && region.base % FRAME === 0
                         && !state.regions.occupied(end, Math.ceil(end / FRAME) * FRAME - end)
-                        && /** @type {any} */ (cpu).mapFile(region.base, end, region.image) === true;
+                        && /** @type {any} */ (cpu).mapFile(region.base, end, region.image,
+                            true) === true;
                     if (framed && !sourced
                         && /** @type {any} */ (cpu).back(region.base, end, region.kind) === false)
                     {

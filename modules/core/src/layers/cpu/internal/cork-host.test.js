@@ -1321,6 +1321,25 @@ test('a read in a space of one run finds what was written, and faults at the nul
     }
 });
 
+test('a short file is read as it is mapped into a space\'s run, a long one as it is touched',
+    async()=>{
+        const { h, from } = await flatHost(READ);
+        const short = testSource();
+        assert.ok(h.source(0x500000, 0x520000, short));
+        assert.deepEqual([...short.fills.keys()], [0x50, 0x51]);
+        const read = h.readU32(0x510000);
+        assert.deepEqual(from(0x510000), { eax: read });
+        assert.equal(h.corkDiagnostics().readSwitches, 0);
+        const long = testSource();
+        assert.ok(h.source(0x1000000, 0x2100000, long));
+        assert.equal(long.fills.size, 0, '17 MiB: none read yet');
+        const { eax } = from(0x1040000);
+        assert.deepEqual([...long.fills.keys()], [0x104]);
+        assert.equal(eax, h.readU32(0x1040000));
+        assert.equal(h.corkDiagnostics().readSwitches, 1, 'its reads test their pages');
+        assert.deepEqual(from(0x510000), { eax: read });
+    });
+
 test('a page the program closes in a space of one run faults its reads from then on', async()=>{
     const { h, from } = await flatHost(READ);
     h.writeU32Data(0x410000, 7);

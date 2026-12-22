@@ -1616,8 +1616,10 @@ export function createCpuModule(){
                  *
                  * @param {number} from @param {number} to
                  * @param {import('./internal/cork-host.js').MappedFile} image
+                 * @param {boolean} [whole]  an image the program runs
                  */
-                mapFile: (from, to, image)=>state.host?.mapFile?.(from, to, image) === true,
+                mapFile: (from, to, image, whole)=>
+                    state.host?.mapFile?.(from, to, image, whole) === true,
                 /**
                  * A source's frames touching [from, to) made the program's own
                  * (`CorkHost.own`).
