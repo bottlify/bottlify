@@ -13,9 +13,9 @@
  * - one thread's answers over the engine's libraries and two of the program's
  *   own, each importing others of the engine's, and the order the program's
  *   DllMains are called in, are the same word for word;
- * - of two threads at once over the engine's, each finds what it holds loaded,
- *   at one base, and its exports at one address, whatever the other loads and
- *   frees meanwhile.
+ * - of two threads at once, each finds what it holds loaded, at one base, and
+ *   its exports at one address, whatever the other loads and frees meanwhile;
+ *   a DllMain is told of an attach and of a detach by turns.
  */
 
 import { test } from 'node:test';
@@ -24,19 +24,25 @@ import { createApp } from './app.js';
 import { libraryPlaces } from './process/library-layout.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
-/** The libraries loaded, each with an export it has; the last two are the program's. */
+/** The libraries loaded, each with an export it has; the last three are the program's. */
 const LIBRARIES = [
     ['gdiplus.dll', 'GdiplusStartup'], ['WININET.dll', 'InternetOpenA'],
     ['d3dx9_30.dll', 'D3DXMatrixMultiply'], ['SETUPAPI.dll', 'SetupOpenInfFileA'],
     ['MSVCR80.dll', 'strlen'], ['first.dll', 'Nothing'], ['second.dll', 'Nothing'],
+    ['outer.dll', 'Nothing'],
 ];
 /** The engine's come first. */
 const ENGINE_LIBRARIES = 5;
 /** What the program's own import, so a load of one brings code before it is bound. */
 const OWN_IMPORTS = { 'first.dll': { 'WINTRUST.dll': ['WinVerifyTrust'] },
-    'second.dll': { 'mspatcha.dll': ['ApplyPatchToFileA'], 'WININET.dll': ['InternetOpenA'] } };
+    'second.dll': { 'mspatcha.dll': ['ApplyPatchToFileA'], 'WININET.dll': ['InternetOpenA'] },
+    // Its DllMain loads the next one as it is attached and frees it as it is detached.
+    'outer.dll': { 'KERNEL32.dll': ['LoadLibraryA', 'FreeLibrary'] }, 'inner.dll': {} };
+/** Loads that fail, each with the last error its thread then reads. */
+const FAILING = { broken: { name: 'broken.dll', error: 193 },
+    missing: { name: 'missing.dll', error: 126 } };
 const OPERATIONS = 24;
-const DLL_LOG = 64;
+const DLL_LOG = 128;
 /** Where the program writes what it saw. */
 const SEEN = 'C:\\seen.bin';
 const GENERIC_WRITE = 0x40000000;
@@ -60,22 +66,29 @@ function random(seed){
     };
 }
 
-/** @typedef {{ kind: 'load' | 'handle' | 'address' | 'free', library: number }} Operation */
+/**
+ * @typedef {{ kind: 'load' | 'handle' | 'address' | 'free' | 'broken' | 'missing',
+ *     library: number }} Operation
+ */
 
 /**
  * One thread's sequence: it frees only what it holds, and all of it at the end.
  *
  * @param {(below: number) => number} next
- * @param {number} [libraries]  How many of `LIBRARIES` it uses.
  * @returns {Operation[]}
  */
-function sequence(next, libraries = LIBRARIES.length){
+function sequence(next){
     const held = LIBRARIES.map(()=>0);
     /** @type {Operation[]} */
     const all = [];
     for (let i = 0; i < OPERATIONS; i++)
     {
-        const library = next(libraries);
+        const library = next(LIBRARIES.length);
+        if (next(6) === 0)
+        {
+            all.push({ kind: next(2) === 0 ? 'broken' : 'missing', library });
+            continue;
+        }
         const kind = held[library] === 0 ? next(3) === 0 ? 'handle' : 'load'
             : /** @type {const} */ (['load', 'handle', 'address', 'free', 'free'])[next(5)];
         held[library] += kind === 'load' ? 1 : kind === 'free' ? -1 : 0;
@@ -88,6 +101,47 @@ function sequence(next, libraries = LIBRARIES.length){
         }
     });
     return all;
+}
+
+/**
+ * outer.dll's own part of its DllMain, before the log: inner.dll loaded on
+ * attach and freed on detach, the loader lock its thread's already.
+ *
+ * @param {32 | 64} bits
+ * @param {{ iat: (name: string) => number, at: (name: string) => number,
+ *     code: (offset: number) => number }} places
+ */
+function loadsInner(bits, { iat, at, code }){
+    if (bits === 32)
+    {
+        const load = [0x68, ...u32(at('inner')), 0xff, 0x15, ...u32(iat('LoadLibraryA')),
+            0xa3, ...u32(at('handle'))];
+        const free = [0xff, 0x35, ...u32(at('handle')), 0xff, 0x15, ...u32(iat('FreeLibrary'))];
+        return [0x83, 0x7c, 0x24, 0x08, 0x01, 0x75, load.length, ...load, // reason == 1
+            0x83, 0x7c, 0x24, 0x08, 0x00, 0x75, free.length, ...free]; //    reason == 0
+    }
+    /** @type {number[]} */
+    const bytes = [0x89, 0x54, 0x24, 0x10, 0x48, 0x83, 0xec, 0x28]; // keep edx; sub rsp, 40
+    /** @param {number[]} op @param {number} to */
+    const rip = (op, to)=>void bytes.push(...op, ...u32(to - (code(bytes.length) + op.length + 4)));
+    /** @param {number} reason @param {() => void} body */
+    const when = (reason, body)=>{
+        bytes.push(0x83, 0x7c, 0x24, 0x38, reason, 0x75, 0); // cmp dword [rsp+56], reason; jnz
+        const from = bytes.length;
+        body();
+        bytes[from - 1] = bytes.length - from;
+    };
+    when(1, ()=>{
+        rip([0x48, 0x8d, 0x0d], at('inner'));
+        rip([0xff, 0x15], iat('LoadLibraryA'));
+        rip([0x48, 0x89, 0x05], at('handle'));
+    });
+    when(0, ()=>{
+        rip([0x48, 0x8b, 0x0d], at('handle'));
+        rip([0xff, 0x15], iat('FreeLibrary'));
+    });
+    bytes.push(0x48, 0x83, 0xc4, 0x28, 0x8b, 0x54, 0x24, 0x10);
+    return bytes;
 }
 
 /**
@@ -127,11 +181,14 @@ function program(bits, threads){
     const executable = buildExe({
         bits, codeSize,
         imports: { 'KERNEL32.dll': ['LoadLibraryA', 'GetModuleHandleA', 'GetProcAddress',
-            'FreeLibrary', 'CreateThread', 'WaitForSingleObject', 'CreateFileA', 'WriteFile',
+            'FreeLibrary', 'GetLastError', 'CreateThread', 'WaitForSingleObject', 'CreateFileA',
+            'WriteFile',
             'ExitProcess'] },
         data: {
             ...Object.fromEntries(LIBRARIES.flatMap(([name, exported], i)=>[
                 [`name${i}`, cString(name)], [`export${i}`, cString(exported)]])),
+            broken: cString(FAILING.broken.name),
+            missing: cString(FAILING.missing.name),
             ...Object.fromEntries(threads.flatMap((all, i)=>[
                 [`answers${i}`, new Array(all.length * pointer).fill(0)],
                 [`bases${i}`, new Array(LIBRARIES.length * pointer).fill(0)],
@@ -194,6 +251,12 @@ function program(bits, threads){
                 all.forEach(({ kind, library }, i)=>{
                     const answer = at(`answers${thread}`) + i * pointer;
                     const base = at(`bases${thread}`) + library * pointer;
+                    if (kind === 'broken' || kind === 'missing')
+                    {
+                        call('LoadLibraryA', [at(kind)]);
+                        call('GetLastError', [], answer);
+                        return;
+                    }
                     if (kind === 'load')
                     {
                         call('LoadLibraryA', [at(`name${library}`)], answer);
@@ -231,10 +294,13 @@ function program(bits, threads){
             return bytes;
         },
     });
-    const files = Object.entries(OWN_IMPORTS).map(([name, imports], i)=>({
-        path: `C:\\App\\${name}`, bytes: buildExe({ bits, dll: true, imports, codeSize: 0x60,
+    const files = [...Object.entries(OWN_IMPORTS).map(([name, imports], i)=>({
+        path: `C:\\App\\${name}`, bytes: buildExe({ bits, dll: true, imports, codeSize: 0xc0,
+            data: { inner: cString('inner.dll'), handle: new Array(8).fill(0) },
             imageBase: 0x20000000 + i * 0x1000000,
-            code: ()=>dllMain(bits, i + 1, where.count, where.log) }) }));
+            code: places=>[...name === 'outer.dll' ? loadsInner(bits, places) : [],
+                ...dllMain(bits, i + 1, where.count, where.log)] }) })),
+    { path: `C:\\App\\${FAILING.broken.name}`, bytes: new Uint8Array(0x400).fill(0x5a) }];
     return { executable, files };
 }
 
@@ -280,6 +346,20 @@ async function run(bits, threads, { here, executors = 1 }){
     }
 }
 
+/**
+ * Each failing load left its own error, whatever another thread loads.
+ *
+ * @param {Operation[][]} threads @param {number[][]} answers @param {number} seed
+ */
+const checkErrors = (threads, answers, seed)=>threads.forEach((all, thread)=>
+    all.forEach(({ kind }, i)=>{
+        if (kind === 'broken' || kind === 'missing')
+        {
+            assert.equal(answers[thread][i], FAILING[kind].error,
+                `seed ${seed}, thread ${thread}, the ${kind} library (${i})`);
+        }
+    }));
+
 for (const bits of /** @type {const} */ ([32, 64]))
 {
     test(`${bits}-bit: one thread's answers are the same with a library's code here or brought`,
@@ -293,6 +373,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 assert.ok(brought.answers[0].some(answer=>answer > 1), 'something was loaded');
                 assert.ok(threads[0].every(({ kind }, i)=>
                     kind !== 'load' || brought.answers[0][i] !== 0), 'every load was answered');
+                checkErrors(threads, brought.answers, seed);
             }
         });
 
@@ -303,13 +384,19 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 for (let seed = 1; seed <= 4; seed++)
                 {
                     const next = random(0x510e527f ^ seed * 0x1000193);
-                    const threads = [0, 1].map(()=>sequence(next, ENGINE_LIBRARIES));
-                    const { answers } = await run(bits, threads, { here: false, executors });
+                    const threads = [0, 1].map(()=>sequence(next));
+                    const { answers, told } = await run(bits, threads, { here: false, executors });
+                    checkErrors(threads, answers, seed);
                     /** @type {Map<string, number>} */
                     const known = new Map();
                     threads.forEach((all, thread)=>{
                         const held = LIBRARIES.map(()=>0);
                         all.forEach(({ kind, library }, i)=>{
+                            if (kind === 'broken' || kind === 'missing'
+                                || (kind === 'address' && library >= ENGINE_LIBRARIES))
+                            {
+                                return;
+                            }
                             const answer = answers[thread][i];
                             const what = `seed ${seed}, thread ${thread}, ${kind} of `
                                 + `${LIBRARIES[library][0]} (${i})`;
@@ -327,10 +414,21 @@ for (const bits of /** @type {const} */ ([32, 64]))
                             }
                             const key = `${kind === 'address'} ${library}`;
                             assert.notEqual(answer, 0, what);
-                            assert.equal(answer, known.get(key) ?? answer, what);
-                            known.set(key, answer);
+                            // The program's own may come back at another base once let go.
+                            if (library < ENGINE_LIBRARIES)
+                            {
+                                assert.equal(answer, known.get(key) ?? answer, what);
+                                known.set(key, answer);
+                            }
                         });
                     });
+                    for (const id of [1, 2, 3, 4])
+                    {
+                        const own = told.filter(([each])=>each === id).map(([, reason])=>reason);
+                        assert.ok(own.length % 2 === 0 && own.every((reason, i)=>
+                            reason === (i % 2 === 0 ? 1 : 0)),
+                        `seed ${seed}: DllMain ${id} was told ${own}`);
+                    }
                 }
             });
     }
