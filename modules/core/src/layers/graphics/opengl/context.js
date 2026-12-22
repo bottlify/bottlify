@@ -505,6 +505,37 @@ export function createGlContext(options = {}){
         values[3] = d;
     };
 
+    /** The lists of floats `setNumbers` made, which it alone writes again in place. */
+    const ownNumbers = new WeakSet();
+
+    /**
+     * `setValue` and `setFour` of floats: a typed list holds them where a list of any values
+     * holds each fraction as a number made on the heap at every write.
+     *
+     * @param {number} query @param {number} length @param {number} a @param {number} [b]
+     * @param {number} [c] @param {number} [d]
+     */
+    const setNumbers = (query, length, a, b = 0, c = 0, d = 0)=>{
+        const entry = record(query);
+        let values = /** @type {any} */ (entry.values);
+        if (!ownNumbers.has(values))
+        {
+            values = new Float64Array(length);
+            ownNumbers.add(values);
+            entry.values = values;
+        }
+        values[0] = a;
+        if (length > 1)
+        {
+            values[1] = b;
+        }
+        if (length > 2)
+        {
+            values[2] = c;
+            values[3] = d;
+        }
+    };
+
     /**
      * The current colour: a list of its own where it changed, since a reader keeps the
      * one it was handed (`currentAttributes`); the same colour keeps the list it has.
@@ -515,6 +546,26 @@ export function createGlContext(options = {}){
         if (!holdsValues(record(GL.CURRENT_COLOR).values, red, green, blue, alpha))
         {
             setState(GL.CURRENT_COLOR, [red, green, blue, alpha]);
+        }
+    };
+
+    /** The current normal, as `setColour`. @param {number} x @param {number} y @param {number} z */
+    const setNormal = (x, y, z)=>{
+        if (!holdsValues(record(GL.CURRENT_NORMAL).values, x, y, z))
+        {
+            setState(GL.CURRENT_NORMAL, [x, y, z]);
+        }
+    };
+
+    /**
+     * The first unit's current coordinates, as `setColour`.
+     *
+     * @param {number} s @param {number} t @param {number} r @param {number} q
+     */
+    const setCoordinates = (s, t, r, q)=>{
+        if (!holdsValues(kernel.side.texCoords[0], s, t, r, q))
+        {
+            kernel.side.texCoords[0] = [s, t, r, q];
         }
     };
 
@@ -639,6 +690,12 @@ export function createGlContext(options = {}){
         args.length = count;
         return enterList(name, args);
     };
+
+    /**
+     * Whether a call runs as it is, with nothing to ask `enter`: a list form asks this first,
+     * since a fraction handed on as an argument is a number made on the heap.
+     */
+    const plain = ()=>!compiling && !core && !primitive;
 
     /** glClear's request, the clear's scissor box and what the device is asked: filled again. */
     const CLEAR_REQUEST = /** @type {Parameters<typeof clearWith>[0]} */ ({ mask: 0,
@@ -1176,7 +1233,22 @@ export function createGlContext(options = {}){
         glClearColor(red, green, blue, alpha){
             if (enter('glClearColor', red, green, blue, alpha))
             {
-                setState(GL.COLOR_CLEAR_VALUE, [red, green, blue, alpha].map(clamp01));
+                setNumbers(GL.COLOR_CLEAR_VALUE, 4, clamp01(red), clamp01(green), clamp01(blue),
+                    clamp01(alpha));
+            }
+        },
+
+        /**
+         * The list form of a call of floats, which the command ring makes (`commands.js`
+         * listed), as every `v` of a call without one in OpenGL is.
+         *
+         * @param {ArrayLike<number>} v
+         */
+        glClearColorv(v){
+            if (plain() || enter('glClearColor', v[0], v[1], v[2], v[3]))
+            {
+                setNumbers(GL.COLOR_CLEAR_VALUE, 4, clamp01(v[0]), clamp01(v[1]), clamp01(v[2]),
+                    clamp01(v[3]));
             }
         },
 
@@ -1184,7 +1256,15 @@ export function createGlContext(options = {}){
         glClearDepth(depth){
             if (enter('glClearDepth', depth))
             {
-                setValue(GL.DEPTH_CLEAR_VALUE, clamp01(depth));
+                setNumbers(GL.DEPTH_CLEAR_VALUE, 1, clamp01(depth));
+            }
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glClearDepthv(v){
+            if (plain() || enter('glClearDepth', v[0]))
+            {
+                setNumbers(GL.DEPTH_CLEAR_VALUE, 1, clamp01(v[0]));
             }
         },
 
@@ -1295,7 +1375,16 @@ export function createGlContext(options = {}){
         glDepthRange(near, far){
             if (enter('glDepthRange', near, far))
             {
-                setState(GL.DEPTH_RANGE, [clamp01(near), clamp01(far)]);
+                setNumbers(GL.DEPTH_RANGE, 2, clamp01(near), clamp01(far));
+                kernel.side.allViewports?.(GL.DEPTH_RANGE);
+            }
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glDepthRangev(v){
+            if (plain() || enter('glDepthRange', v[0], v[1]))
+            {
+                setNumbers(GL.DEPTH_RANGE, 2, clamp01(v[0]), clamp01(v[1]));
                 kernel.side.allViewports?.(GL.DEPTH_RANGE);
             }
         },
@@ -1341,6 +1430,17 @@ export function createGlContext(options = {}){
             setEnum('glLogicOp', GL.LOGIC_OP_MODE, opcode, LOGIC_OPS);
         },
 
+        /** @param {number} func @param {ArrayLike<number>} v */
+        glAlphaFuncv(func, v){
+            if (plain() && COMPARE_FUNCTIONS.has(func))
+            {
+                setValue(GL.ALPHA_TEST_FUNC, func);
+                setNumbers(GL.ALPHA_TEST_REF, 1, clamp01(v[0]));
+                return;
+            }
+            context.glAlphaFunc(func, v[0]);
+        },
+
         /** @param {number} func @param {number} ref */
         glAlphaFunc(func, ref){
             if (!enter('glAlphaFunc', func, ref))
@@ -1353,7 +1453,7 @@ export function createGlContext(options = {}){
                 return;
             }
             setValue(GL.ALPHA_TEST_FUNC, func);
-            setValue(GL.ALPHA_TEST_REF, clamp01(ref));
+            setNumbers(GL.ALPHA_TEST_REF, 1, clamp01(ref));
         },
 
         /** @param {number} func @param {number} ref @param {number} mask */
@@ -1437,8 +1537,27 @@ export function createGlContext(options = {}){
         glPolygonOffset(factor, units){
             if (enter('glPolygonOffset', factor, units))
             {
-                setValue(GL.POLYGON_OFFSET_FACTOR, factor);
-                setValue(GL.POLYGON_OFFSET_UNITS, units);
+                setNumbers(GL.POLYGON_OFFSET_FACTOR, 1, factor);
+                setNumbers(GL.POLYGON_OFFSET_UNITS, 1, units);
+            }
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glPolygonOffsetv(v){
+            if (plain() || enter('glPolygonOffset', v[0], v[1]))
+            {
+                setNumbers(GL.POLYGON_OFFSET_FACTOR, 1, v[0]);
+                setNumbers(GL.POLYGON_OFFSET_UNITS, 1, v[1]);
+            }
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glPolygonOffsetClampv(v){
+            if (plain() || enter('glPolygonOffsetClamp', v[0], v[1], v[2]))
+            {
+                setNumbers(GL.POLYGON_OFFSET_FACTOR, 1, v[0]);
+                setNumbers(GL.POLYGON_OFFSET_UNITS, 1, v[1]);
+                setNumbers(GL.POLYGON_OFFSET_CLAMP, 1, v[2]);
             }
         },
 
@@ -1451,9 +1570,9 @@ export function createGlContext(options = {}){
         glPolygonOffsetClamp(factor, units, clamp){
             if (enter('glPolygonOffsetClamp', factor, units, clamp))
             {
-                setValue(GL.POLYGON_OFFSET_FACTOR, factor);
-                setValue(GL.POLYGON_OFFSET_UNITS, units);
-                setValue(GL.POLYGON_OFFSET_CLAMP, clamp);
+                setNumbers(GL.POLYGON_OFFSET_FACTOR, 1, factor);
+                setNumbers(GL.POLYGON_OFFSET_UNITS, 1, units);
+                setNumbers(GL.POLYGON_OFFSET_CLAMP, 1, clamp);
             }
         },
 
@@ -1485,6 +1604,16 @@ export function createGlContext(options = {}){
         /** @param {number} size */
         glPointSize(size){
             setPositive('glPointSize', GL.POINT_SIZE, size);
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glLineWidthv(v){
+            setPositiveIn('glLineWidth', GL.LINE_WIDTH, v);
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glPointSizev(v){
+            setPositiveIn('glPointSize', GL.POINT_SIZE, v);
         },
 
         /** @param {number} factor @param {number} pattern */
@@ -1668,6 +1797,14 @@ export function createGlContext(options = {}){
             }
         },
 
+        /** @param {ArrayLike<number>} v */
+        glTranslatefv(v){
+            if (plain() || enter('glTranslatef', v[0], v[1], v[2]))
+            {
+                multiplyIn(translation(matricesOf().operand, v[0], v[1], v[2]));
+            }
+        },
+
         /**
          * @param {number} angle
          * @param {number} x
@@ -1677,7 +1814,15 @@ export function createGlContext(options = {}){
         glRotatef(angle, x, y, z){
             if (enter('glRotatef', angle, x, y, z))
             {
-                multiplyIn(rotation(matricesOf().operand, angle, x, y, z));
+                multiplyIn(rotation(matricesOf().operand, [angle, x, y, z]));
+            }
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glRotatefv(v){
+            if (plain() || enter('glRotatef', v[0], v[1], v[2], v[3]))
+            {
+                multiplyIn(rotation(matricesOf().operand, v));
             }
         },
 
@@ -1686,6 +1831,14 @@ export function createGlContext(options = {}){
             if (enter('glScalef', x, y, z))
             {
                 multiplyIn(scaling(matricesOf().operand, x, y, z));
+            }
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glScalefv(v){
+            if (plain() || enter('glScalef', v[0], v[1], v[2]))
+            {
+                multiplyIn(scaling(matricesOf().operand, v[0], v[1], v[2]));
             }
         },
 
@@ -1705,6 +1858,15 @@ export function createGlContext(options = {}){
             }
         },
 
+        /** @param {ArrayLike<number>} v */
+        glOrthov(v){
+            if (plain() || enter('glOrtho', v[0], v[1], v[2], v[3], v[4], v[5]))
+            {
+                const operand = matricesOf().operand;
+                multiplyMade(ortho(operand, v[0], v[1], v[2], v[3], v[4], v[5]), operand);
+            }
+        },
+
         /**
          * @param {number} left
          * @param {number} right
@@ -1718,6 +1880,15 @@ export function createGlContext(options = {}){
             {
                 const operand = matricesOf().operand;
                 multiplyMade(frustum(operand, left, right, bottom, top, near, far), operand);
+            }
+        },
+
+        /** @param {ArrayLike<number>} v */
+        glFrustumv(v){
+            if (plain() || enter('glFrustum', v[0], v[1], v[2], v[3], v[4], v[5]))
+            {
+                const operand = matricesOf().operand;
+                multiplyMade(frustum(operand, v[0], v[1], v[2], v[3], v[4], v[5]), operand);
             }
         },
 
@@ -1978,34 +2149,40 @@ export function createGlContext(options = {}){
             }
         },
 
-        /**
-         * The vector forms the command ring makes, its values in a list it fills again:
-         * handed on by the context's own name, they are not boxed at each call as a
-         * method found by its name is.
-         * @param {ArrayLike<number>} v
-         */
+        /** The list forms the command ring makes (`glClearColorv`). @param {ArrayLike<number>} v */
         glVertex4fv(v){
-            context.glVertex4f(v[0], v[1], v[2], v[3]);
+            if ((!compiling && !core) || enter('glVertex4f', v[0], v[1], v[2], v[3]))
+            {
+                primitive?.vertices.push(immediateVertex(v[0], v[1], v[2], v[3]));
+            }
         },
         /** @param {ArrayLike<number>} v */
         glColor4fv(v){
-            context.glColor4f(v[0], v[1], v[2], v[3]);
+            if ((!compiling && !core) || enter('glColor4f', v[0], v[1], v[2], v[3]))
+            {
+                setColour(v[0], v[1], v[2], v[3]);
+            }
         },
         /** @param {ArrayLike<number>} v */
         glTexCoord4fv(v){
-            context.glTexCoord4f(v[0], v[1], v[2], v[3]);
+            if ((!compiling && !core) || enter('glTexCoord4f', v[0], v[1], v[2], v[3]))
+            {
+                setCoordinates(v[0], v[1], v[2], v[3]);
+            }
         },
         /** @param {ArrayLike<number>} v */
         glNormal3fv(v){
-            context.glNormal3f(v[0], v[1], v[2]);
+            if ((!compiling && !core) || enter('glNormal3f', v[0], v[1], v[2]))
+            {
+                setNormal(v[0], v[1], v[2]);
+            }
         },
 
         /** @param {number} x @param {number} y @param {number} z */
         glNormal3f(x, y, z){
-            if (enter('glNormal3f', x, y, z)
-                && !holdsValues(record(GL.CURRENT_NORMAL).values, x, y, z))
+            if (enter('glNormal3f', x, y, z))
             {
-                setState(GL.CURRENT_NORMAL, [x, y, z]);
+                setNormal(x, y, z);
             }
         },
 
@@ -2026,10 +2203,9 @@ export function createGlContext(options = {}){
          * @param {number} q
          */
         glTexCoord4f(s, t, r, q){
-            if (enter('glTexCoord4f', s, t, r, q)
-                && !holdsValues(kernel.side.texCoords[0], s, t, r, q))
+            if (enter('glTexCoord4f', s, t, r, q))
             {
-                kernel.side.texCoords[0] = [s, t, r, q];
+                setCoordinates(s, t, r, q);
             }
         },
 
@@ -2336,7 +2512,21 @@ export function createGlContext(options = {}){
             setError(GL.INVALID_VALUE);
             return;
         }
-        setValue(query, value);
+        setNumbers(query, 1, value);
+    }
+
+    /**
+     * `setPositive` of a list form's one float (`glClearColorv`).
+     *
+     * @param {string} name @param {number} query @param {ArrayLike<number>} v
+     */
+    function setPositiveIn(name, query, v){
+        if (plain() && v[0] > 0)
+        {
+            setNumbers(query, 1, v[0]);
+            return;
+        }
+        setPositive(name, query, v[0]);
     }
 
     /**

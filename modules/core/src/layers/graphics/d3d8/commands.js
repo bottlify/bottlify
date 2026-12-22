@@ -73,6 +73,9 @@ const first = (kind, length)=>{
  *
  * @typedef {Object} CommandArgs
  * @property {(index: number) => number} arg
+ * @property {Float32Array} argFloats  the arguments' dwords as floats
+ * @property {Int32Array} argInts  and as signed integers
+ * @property {Float64Array} argDoubles  and in pairs, as doubles
  * @property {() => any} object
  * @property {Uint32Array} words
  * @property {Float32Array} floats
@@ -399,7 +402,8 @@ export function commandSet(slots, table){
      * Where a run is and the reader its calls get (`CommandArgs`).
      */
     const makeRun = ()=>{
-        const argInts = new Int32Array(mostArgs);
+        const argDoubles = new Float64Array(mostArgs + 1 >>> 1);
+        const args = argDoubles.buffer;
         const run = {
             all: /** @type {CommandWords} */ (EMPTY_WORDS),
             records: /** @type {ByteSource} */ (EMPTY_BYTES),
@@ -407,10 +411,10 @@ export function commandSet(slots, table){
             at: 0,
             data: 0,
             next: 0,
-            /** A record's arguments read from guest memory in one call, and how many. */
-            argInts,
-            argWords: new Uint32Array(argInts.buffer),
-            argsRead: 0,
+            /** A record's arguments, copied before its call is made: a number read as a float
+             *  or a double where it lies is not made on the heap on the way. */
+            argInts: new Int32Array(args),
+            argWords: new Uint32Array(args),
             /** @type {CommandArgs} */
             call: /** @type {any} */ (null),
             /** What `window` answers, filled again by each call. */
@@ -418,8 +422,10 @@ export function commandSet(slots, table){
         };
         run.call = {
             bytes: 0,
-            arg: index=>(index < run.argsRead ? run.argWords[index]
-                : commandWord(run.all, run.at + ARGS + index)),
+            arg: index=>run.argWords[index],
+            argFloats: new Float32Array(args),
+            argInts: run.argInts,
+            argDoubles,
             object: ()=>run.objects[run.next++],
             words,
             floats,
@@ -454,7 +460,6 @@ export function commandSet(slots, table){
         run.records = records;
         run.objects = objects;
         run.next = 0;
-        run.argsRead = 0;
         const call = run.call;
         let made = 0;
         let at = base + (from >>> 2);
@@ -481,7 +486,6 @@ export function commandSet(slots, table){
                 {
                     all.guest.i32s(argsAt, entry.args, run.argInts);
                 }
-                run.argsRead = entry.args;
                 if (end > 0)
                 {
                     all.guest.i32s(argsAt + entry.args * 4, end, ints);
@@ -491,6 +495,10 @@ export function commandSet(slots, table){
             {
                 // Word by word: a view of the run made per record costs more
                 // than the copy.
+                for (let i = 0; i < entry.args; i++)
+                {
+                    run.argWords[i] = all[at + ARGS + i];
+                }
                 for (let i = 0; i < end; i++)
                 {
                     words[i] = all[data + i];
