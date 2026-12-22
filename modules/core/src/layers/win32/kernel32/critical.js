@@ -43,7 +43,7 @@ import { imm32 } from '../../../system/x86.js';
  *
  * A hand-off is not first come, first served, as it is not on Windows since
  * Server 2003 SP1: until the thread handed the section has run, a running
- * thread that enters takes it back (`roadmap/decisions.md` A303).
+ * thread that enters takes it back (`roadmap/decisions.md` A304).
  *
  * What the host keeps per section is only what a wait needs: who is queued,
  * and how many wakes arrived before their waiter did. That second number is
