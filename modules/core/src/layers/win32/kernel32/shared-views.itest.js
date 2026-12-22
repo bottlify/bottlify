@@ -220,7 +220,8 @@ for (const flatSpace of [false, true])
         }) });
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 50000 }) >>> 0, turns * (turns + 1) % 2 ** 32);
-        const { cork } = app.diagnostics().find(layer=>layer.name === 'cpu').metrics;
+        const { cork } = /** @type {any} */ (app.diagnostics()).find(
+            (/** @type {any} */ layer)=>layer.name === 'cpu').metrics;
         assert.equal(cork.framesMapped, !flatSpace, 'the form it runs in');
     });
 }

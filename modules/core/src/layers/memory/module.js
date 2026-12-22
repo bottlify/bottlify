@@ -347,7 +347,10 @@ export function createMemoryModule(){
             /** @type {any} */ (cpu).onGrow(()=>{
                 ramWords = undefined;
                 ramQuads = undefined;
-                state.reader.data = null;
+                if (state.reader !== null)
+                {
+                    state.reader.data = null;
+                }
             });
 
             current = state;
