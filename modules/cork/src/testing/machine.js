@@ -269,7 +269,7 @@ export function createTestMachine(given = {}){
                  * @param {number} eip @param {number} [budget]
                  */
                 run(eip, budget = 1_000_000){
-                    const label = translation.labels.get(eip);
+                    const label = new Map(translation.labels).get(eip);
                     if (label === undefined)
                     {
                         throw new Error(`no block starts at 0x${eip.toString(16)}`);
