@@ -34,6 +34,7 @@ import { encodeAnsi } from '../kernel32/locale.js';
 import { createTabWalk } from './tabwalk.js';
 import { directoryItems } from './dlgdir.js';
 import { createButtonV6 } from './button-v6.js';
+import { after } from '../common/after.js';
 import { sendDrawItem, sendMeasureItem } from './owner-draw.js';
 import { translated } from './unicode.js';
 import { readRect, writeRect } from './structs.js';
@@ -761,19 +762,6 @@ export const imagePlace = (record, rect, shape)=>{
  *           ideal size. Absent, a button's list has no size.
  *           The volume LB_DIR and CB_DIR list. Absent, they list nothing.
  */
-
-/**
- * Continues with an answer that may still be on its way: a message that
- * reached guest code is answered with a promise, one that did not with a
- * value, and the caller need not care which.
- *
- * @template T
- * @param {T | Promise<T>} value @param {(answer: T) => any} then
- * @returns {any}
- */
-export const after = (value, then)=>(typeof (/** @type {any} */ (value))?.then === 'function'
-    ? /** @type {Promise<T>} */ (value).then(then)
-    : then(/** @type {T} */ (value)));
 
 /** @param {Rect} rect @param {number} by */
 const shrink = (rect, by)=>({

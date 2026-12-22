@@ -35,10 +35,10 @@
  */
 
 import { messageAddress } from '../common/pointers.js';
+import { after } from '../common/after.js';
 import {
     WM_CREATE, WM_PAINT, WM_SETFONT, WM_COMMAND,
     COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_BTNTEXT,
-    after,
 } from '../user32/controls.js';
 import { NMHDR, notifyWindow, sendNotify } from './notify.js';
 import { readText, writeText } from './strings.js';

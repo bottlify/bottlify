@@ -20,7 +20,7 @@ import { writeRecords } from '../../../system/records.js';
  * with fOwn gives back its handle when the last reference goes.
  */
 
-import { after } from '../user32/controls.js';
+import { after } from '../common/after.js';
 import { ICONINFO } from '../user32/structs.js';
 import { BITMAP_LAYOUT } from '../gdi32/structs.js';
 import { decodeJpeg } from '../../media/internal/jpeg.js';

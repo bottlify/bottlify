@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { after } from '../user32/controls.js';
+import { after } from '../common/after.js';
 import { struct, write } from '../../../system/layout.js';
 
 /**

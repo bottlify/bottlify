@@ -32,7 +32,7 @@
  */
 
 import { encodeAnsi } from '../kernel32/locale.js';
-import { after } from '../user32/controls.js';
+import { after } from '../common/after.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { userLayouts } from '../user32/structs.js';

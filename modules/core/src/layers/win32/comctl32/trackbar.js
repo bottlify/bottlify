@@ -27,11 +27,12 @@
  * test_position and test_tic_settings).
  */
 
+import { after } from '../common/after.js';
 import {
     WM_PAINT, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_KEYUP,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_HSCROLL, WM_VSCROLL,
     WM_CTLCOLORSTATIC, COLOR_3DFACE, COLOR_3DSHADOW, COLOR_3DHILIGHT, COLOR_HIGHLIGHT,
-    COLOR_BTNTEXT, after,
+    COLOR_BTNTEXT,
 } from '../user32/controls.js';
 import { notifyWindow } from './notify.js';
 import { fieldsIn } from './structs.js';

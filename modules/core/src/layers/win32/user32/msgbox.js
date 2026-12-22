@@ -22,7 +22,7 @@
  */
 
 import { readText } from './unicode.js';
-import { after } from './controls.js';
+import { after } from '../common/after.js';
 import { isFatalBox } from './fatal.js';
 import { wholeAddress } from '../common/pointers.js';
 

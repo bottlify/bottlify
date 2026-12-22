@@ -26,7 +26,8 @@
  */
 
 import { messageAddress } from '../common/pointers.js';
-import { WM_CREATE, WM_PAINT, COLOR_3DFACE, after } from '../user32/controls.js';
+import { after } from '../common/after.js';
+import { WM_CREATE, WM_PAINT, COLOR_3DFACE } from '../user32/controls.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { NMHDR, notifyWindow, sendNotify } from './notify.js';
 import { readText } from './strings.js';

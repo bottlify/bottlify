@@ -28,9 +28,10 @@
  * into one shows all of it.
  */
 
+import { after } from '../common/after.js';
 import {
     WM_CREATE, WM_PAINT, WM_ERASEBKGND,
-    COLOR_3DFACE, COLOR_HIGHLIGHT, after,
+    COLOR_3DFACE, COLOR_HIGHLIGHT,
 } from '../user32/controls.js';
 import { mulDiv } from '../kernel32/system.js';
 import { PBRANGE, fieldsIn } from './structs.js';

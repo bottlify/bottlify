@@ -26,10 +26,11 @@
  */
 
 import { sendDrawItem } from '../user32/owner-draw.js';
+import { after } from '../common/after.js';
 import {
     WM_CREATE, WM_PAINT, WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH,
     COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_BTNTEXT,
-    after, pointOf,
+    pointOf,
 } from '../user32/controls.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { readText as readString } from './strings.js';

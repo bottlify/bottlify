@@ -51,10 +51,11 @@ import { WS_CAPTION, WS_VISIBLE, frameOf } from './frame.js';
 import { createTabWalk } from './tabwalk.js';
 import { readText, writeText } from './unicode.js';
 import { WHOLE } from '../common/guest.js';
+import { after } from '../common/after.js';
 import {
     DLGC_BUTTON, DLGC_DEFPUSHBUTTON, DLGC_HASSETSEL, DLGC_WANTALLKEYS,
     DLGC_WANTTAB, DLGWINDOWEXTRA, dialogLongs, IDCANCEL, IDOK, WM_GETDLGCODE, WM_SETFONT,
-    WM_SETTEXT, after,
+    WM_SETTEXT,
 } from './controls.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 

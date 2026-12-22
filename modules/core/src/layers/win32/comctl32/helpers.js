@@ -18,7 +18,7 @@ import { guestFields } from '../../../system/port.js';
 import { TBADDBITMAP, TB_ADDBITMAP, TB_ADDBUTTONSA, TB_BUTTONSTRUCTSIZE, TB_SETBITMAPSIZE,
     TOOLBAR_CLASS } from './toolbar.js';
 import { createRefusals } from '../common/refusal.js';
-import { after } from '../user32/controls.js';
+import { after } from '../common/after.js';
 import { STATUSBAR_CLASS } from './statusbar.js';
 import { fieldsIn } from './structs.js';
 import { BITMAP_LAYOUT } from '../gdi32/structs.js';

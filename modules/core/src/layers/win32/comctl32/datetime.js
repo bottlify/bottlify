@@ -29,10 +29,10 @@
  */
 
 import { messageAddress } from '../common/pointers.js';
+import { after } from '../common/after.js';
 import {
     WM_PAINT, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_CHAR, WM_LBUTTONDOWN, WM_CREATE,
     WM_SETFONT, WM_GETFONT, WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETFOCUS, WM_KILLFOCUS,
-    after,
 } from '../user32/controls.js';
 import { CHECK_MARK } from '../user32/paint.js';
 import { NMHDR, notifyWindow, sendNotify } from './notify.js';

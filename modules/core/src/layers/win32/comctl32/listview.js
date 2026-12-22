@@ -31,8 +31,9 @@
  * first request for one says so.
  */
 
+import { after } from '../common/after.js';
 import { WM_CREATE, WM_PAINT, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_KEYDOWN, WM_GETDLGCODE,
-    WM_SETFOCUS, WM_KILLFOCUS, DLGC_WANTARROWS, DLGC_WANTCHARS, after, pointOf }
+    WM_SETFOCUS, WM_KILLFOCUS, DLGC_WANTARROWS, DLGC_WANTCHARS, pointOf }
     from '../user32/controls.js';
 import {
     CCM_GETUNICODEFORMAT, CCM_SETUNICODEFORMAT, NF_REQUERY, NFR_ANSI, NFR_UNICODE, NMHDR,

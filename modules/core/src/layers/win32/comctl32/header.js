@@ -20,7 +20,8 @@
  */
 
 import { sendDrawItem } from '../user32/owner-draw.js';
-import { WM_CREATE, WM_PAINT, WM_ERASEBKGND, COLOR_3DFACE, COLOR_BTNTEXT, after }
+import { after } from '../common/after.js';
+import { WM_CREATE, WM_PAINT, WM_ERASEBKGND, COLOR_3DFACE, COLOR_BTNTEXT }
     from '../user32/controls.js';
 import {
     CCM_GETUNICODEFORMAT, CCM_SETUNICODEFORMAT, notifiesWide, notifyWindow, sendNotify,

@@ -10,7 +10,7 @@
  */
 
 import { RECT, read, struct, write } from '../../../system/layout.js';
-import { after } from './controls.js';
+import { after } from '../common/after.js';
 
 const WM_DRAWITEM = 0x002b;
 const WM_MEASUREITEM = 0x002c;
@@ -22,6 +22,19 @@ export const MEASUREITEMSTRUCT = struct([['CtlType', 'u32'], ['CtlID', 'u32'], [
     ['itemWidth', 'u32'], ['itemHeight', 'u32'], ['itemData', 'iptr']]);
 
 /**
+ * What sending an item needs of the window manager.
+ *
+ * @typedef {Object} DrawingHost
+ * @property {import('../../../system/port.js').Port} guest
+ * @property {(size: number) => number} [allocate]
+ * @property {(address: number) => void} [release]
+ * @property {(hwnd: number, message: number, wParam: number, lParam: number,
+ *     thread?: unknown) => number | Promise<number>} send
+ */
+
+/** @typedef {{ left: number, top: number, right: number, bottom: number }} Box */
+
+/**
  * @typedef {Object} DrawnItem
  * @property {number} type  ODT_*, 0 for a status bar's part.
  * @property {number} [item] @property {number} [action] @property {number} [state]
@@ -31,9 +44,9 @@ export const MEASUREITEMSTRUCT = struct([['CtlType', 'u32'], ['CtlID', 'u32'], [
 /**
  * Hands an item to `to` to be drawn; nothing with nobody to draw it or no memory.
  *
- * @param {import('./controls.js').ControlHost} host @param {number} to
+ * @param {DrawingHost} host @param {number} to
  * @param {{ hwnd: number, id: number }} record  The control.
- * @param {number} hdc @param {import('./controls.js').Rect} rect @param {DrawnItem} what
+ * @param {number} hdc @param {Box} rect @param {DrawnItem} what
  * @param {unknown} [thread]
  * @returns {number | Promise<number>}
  */
@@ -74,7 +87,7 @@ export function readDrawItem(guest, at){
  * Asks `to` how tall an item is, starting at the height the control would give it, which stands
  * with nobody to ask or no memory.
  *
- * @param {import('./controls.js').ControlHost} host @param {number} to
+ * @param {DrawingHost} host @param {number} to
  * @param {{ id: number }} record @param {number} type  ODT_*.
  * @param {number} item @param {number} height @param {unknown} [thread]
  * @returns {number | Promise<number>}

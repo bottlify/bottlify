@@ -22,12 +22,13 @@
  * TCM_SETIMAGELIST names, is drawn at its left, its label beside it.
  */
 
+import { after } from '../common/after.js';
 import {
     WM_CREATE, WM_PAINT, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_KEYDOWN,
     WM_GETDLGCODE, WM_SETFOCUS, WM_KILLFOCUS, DLGC_WANTARROWS, DLGC_WANTCHARS,
     COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_3DDKSHADOW, COLOR_BTNTEXT,
     COLOR_GRAYTEXT,
-    after, pointOf,
+    pointOf,
 } from '../user32/controls.js';
 import {
     EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_FOCUS, EVENT_OBJECT_SELECTION,

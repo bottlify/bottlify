@@ -45,10 +45,11 @@
 
 import { messageAddress } from '../common/pointers.js';
 import { guestFields } from '../../../system/port.js';
+import { after } from '../common/after.js';
 import {
     WM_PAINT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_COMMAND,
     COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_BTNTEXT, COLOR_GRAYTEXT,
-    pointOf, after,
+    pointOf,
 } from '../user32/controls.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { notifyWindow } from './notify.js';

@@ -28,6 +28,7 @@
  * guest memory for the length of the message and nowhere longer.
  */
 
+import { after } from '../common/after.js';
 import {
     WM_PAINT, WM_ERASEBKGND, WM_KEYDOWN, WM_CHAR, WM_SETFOCUS, WM_KILLFOCUS,
     WM_LBUTTONDOWN, WM_LBUTTONDBLCLK, WM_VSCROLL,
@@ -35,7 +36,7 @@ import {
     COLOR_GRAYTEXT, COLOR_BTNTEXT, COLOR_3DFACE,
     SB_LINEUP, SB_LINEDOWN, SB_PAGEUP, SB_PAGEDOWN, SB_TOP, SB_BOTTOM,
     SB_THUMBPOSITION, SB_THUMBTRACK,
-    after, pointOf,
+    pointOf,
 } from '../user32/controls.js';
 import {
     CCM_GETUNICODEFORMAT, CCM_SETUNICODEFORMAT, NF_REQUERY, NFR_ANSI, NFR_UNICODE, NMHDR,

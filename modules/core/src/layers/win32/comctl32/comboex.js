@@ -34,7 +34,8 @@
  */
 
 import { measureAtLeast, readDrawItem } from '../user32/owner-draw.js';
-import { WM_CREATE, WM_SETFOCUS, WM_KILLFOCUS, WM_SETFONT, WM_KEYDOWN, WM_GETTEXT, after }
+import { after } from '../common/after.js';
+import { WM_CREATE, WM_SETFOCUS, WM_KILLFOCUS, WM_SETFONT, WM_KEYDOWN, WM_GETTEXT }
     from '../user32/controls.js';
 import { NMHDR, notifyWindow, sendNotify } from './notify.js';
 import { encodeAnsi } from '../kernel32/locale.js';

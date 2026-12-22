@@ -36,9 +36,10 @@
  */
 
 import { messageAddress } from '../common/pointers.js';
+import { after } from '../common/after.js';
 import {
     WM_PAINT, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_CREATE, WM_SETFONT, WM_GETFONT, after,
+    WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_CREATE, WM_SETFONT, WM_GETFONT,
 } from '../user32/controls.js';
 import { NMHDR, notifyWindow, sendNotify } from './notify.js';
 import { renderDate } from '../kernel32/datetime-format.js';

@@ -42,10 +42,11 @@
  * Holding an arrow down steps once: the auto-repeat on a timer is not done.
  */
 
+import { after } from '../common/after.js';
 import {
     WM_CREATE, WM_PAINT, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_CAPTURECHANGED, WM_HSCROLL, WM_VSCROLL, COLOR_3DFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT,
-    after, pointOf,
+    pointOf,
 } from '../user32/controls.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { notifyWindow, sendNotify } from './notify.js';
