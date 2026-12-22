@@ -122,25 +122,44 @@ From `node tools/run/graphics-worker.mjs --frames 600 --draws 300 --queries 1 on
 [`run/allocations.mjs`](run/allocations.mjs): `node tools/run/allocations.mjs [--program d3d8,d3d9,gl,gl-vsync,threads] [--frames 20,80] [--draws 50] [--interval 512] [--top 15] [--runs 1] [--root DIR] [--json]`
 
 ```
-node v26.13.1; frames 30 and 120, 50 draws a frame, sampled every 512 bytes; the difference of the two runs
+node v24.24.0; frames 300 and 1200, 50 draws a frame, sampled every 512 bytes; the difference of the two runs
 
-d3d8: 301218 bytes a frame (median of 318689, 301218, 276134), 846 a call (356 calls, 1 host calls a frame)
-     26204  blockFor modules/core/src/layers/graphics/d3d8/render.js:9572
-     24325  (anonymous) modules/core/src/layers/graphics/webgpu/internal/fake-device.js:588
-     20539  pipelineKey modules/core/src/layers/graphics/webgpu/internal/pipeline.js:320
+threads: 2 calls, 2 host calls a frame
+  engine: 581 bytes a frame (median of -1038, 3802, 581), 291 a call
+       400  (anonymous) modules/core/src/layers/cpu/module.js:1293
+       234  answerExecutors modules/core/src/layers/kernel/internal/threads.js:1895
+       158  now modules/core/src/layers/cpu/internal/cork-host.js:2126 [now, wrappedFn]
+       111  tell modules/core/src/layers/kernel/internal/time.js:50 [next]
+        89  account modules/core/src/layers/kernel/internal/threads.js:1028 [max, sort]
+        87  cross modules/core/src/layers/bridge/internal/dispatch.js:1378 [Map]
+        59  safe.set modules/core/src/layers/log/internal/metrics.js:310
+        50  run modules/core/src/process/controller.js:106
+  executors: 440 bytes a frame (median of -1597, 1015, 440), 220 a call
+       173  (anonymous) modules/core/src/layers/cpu/internal/executor.worker.js:310 [now, wrappedFn]
+        92  serve modules/core/src/layers/cpu/internal/executor.worker.js:173 [now, wrappedFn]
+        89  sleepFrom ../cellar/src/link.js:3932 [now, wrappedFn]
+        56  (no JS caller) [(EXTERNAL), pushAsyncContext, (V8 API)]
+        48  storedInto modules/cork/src/runtime/code-writes.js:306
+        31  js-to-wasm:iiiiii:i 722b6e6a:1
+        26  now modules/core/src/layers/cpu/internal/cork-host.js:2126 [now, wrappedFn]
+        15  vector modules/cork/src/wasm/encoder.js:163 [next, values]
 
-gl: 788040 bytes a frame (median of 770643, 860560, 788040), 1309 a call (602 calls, 51 host calls a frame)
-    139348  scene modules/core/src/layers/graphics/opengl/context-scene.js:170
-     97787  record modules/core/src/layers/graphics/opengl/gpu.js:3253
-     58265  glVertex4f modules/core/src/layers/graphics/opengl/context.js:1735
+node v24.24.0; frames 30 and 120, 50 draws a frame, sampled every 512 bytes; the difference of the two runs
 
-threads: 3027 bytes a frame (median of 3147, 3008, 3027), 1514 a call (2 calls, 2 host calls a frame)
-       288  filter in runOnce modules/core/src/layers/kernel/internal/threads.js:2721
-       219  now node:internal/perf/performance:137
-       201  next in slotsOf modules/cork/src/region.js:1831
+d3d8: 356 calls, 1 host calls a frame
+  engine: 140708 bytes a frame, 395 a call
+     23722  entryOf modules/core/src/layers/cpu/internal/cork-host.js:1012
+      6568  moveLayer modules/core/src/layers/graphics/webgpu/internal/fake-device.js:500 [subarray, set]
+      5852  get data modules/core/src/layers/graphics/webgpu/internal/buffers.js:176 [subarray]
+
+gl: 602 calls, 51 host calls a frame
+  engine: 261013 bytes a frame, 434 a call
+     52014  glVertex4f modules/core/src/layers/graphics/opengl/context.js:1913 [push]
+     49190  entryOf modules/core/src/layers/cpu/internal/cork-host.js:1012
+     45613  moveLayer modules/core/src/layers/graphics/webgpu/internal/fake-device.js:500 [subarray, set]
 ```
 
-From `node tools/run/allocations.mjs --program d3d8,gl,threads --frames 30,120 --runs 3 --top 3, node 26.13.1 on Windows 11, 2026-11-30, after K11 (the same instrument on 341042c60 read d3d8 476442 and gl 1354319 bytes a frame)`. Bytes a frame are the difference of a run of 120 frames and one of 30 over the 90 frames between, so the start, the translation and the device's creation cancel out; the median of the runs, each beside it, since two runs differ by a tenth. A call is that over the program's API calls a frame (most reach the host as a ring's batch, so host calls are fewer). The rows are the median run's sites, the most a frame first: a native function (push, subarray, an iterator's next) is charged to the script function that called it. fake-device.js is the stand-in GPU's, not the engine's, and node's performance.now allocates where a browser's does not. For threads a frame is a round: each worker's 4096 turns and host call, the main thread polling meanwhile; its idle turns, and with them its figure, vary with the machine's timing. Sampled every 512 bytes: a site under a few kilobytes a frame is noise.
+From `node tools/run/allocations.mjs --program threads --frames 300,1200 --runs 3 --top 8; the same with --program d3d8,gl --frames 30,120 --top 3, on 9ba1be320 with Cellar f0dc0b3, node 24.24.0 on a 4-core Linux VM, 2026-12-22`. Bytes a frame are the difference of a run of many frames and one of few over the frames between, so the start and the translation cancel out; what making the machine allocated is left out by a reading taken before it runs. Each thread apart: the engine's, which the program's own thread runs on, and the executors' together. With --runs, the median of the pairs, each beside it, since two differ by a tenth, and that pair's sites, the most a frame first: a built-in (push, subarray, an iterator's next) is charged to the script function that called it and named in brackets. A call is the figure over the program's API calls a frame (most reach the host as a ring's batch, so host calls are fewer). fake-device.js is the stand-in GPU's, not the engine's. For threads a frame is a round: each worker's 4096 turns and host call, the main thread polling meanwhile; its idle turns, and with them its figure, vary with the machine's timing, and the executors' few bytes a round lie within that. Sampled every 512 bytes: a site under a few samples is noise.
 
 ### What does handing a batch to an idle worker cost in the browser: a post with its buffer transferred, or bytes in shared memory and Atomics.notify to an Atomics.waitAsync?
 
@@ -278,6 +297,38 @@ held {watch,from,length}: 17618 (0.40 MB shallow), by what keeps them:
 ```
 
 From `node tools/read/heap-held.mjs <engine-255s> --top 5 --tree 3.5 --diff <engine-190s> --held '^\{watch,from,length\}$' on two snapshots of the Doom 3 demo's engine worker in its level (bundle 3f84befac918afe335547b36, game.mjs --route --worker --graphics-worker --coi --memory 512 --heap-snapshot 190,255, dev 6c57f934d, Chrome headless on an 8 GB Mac, 2026-12-18)`. "by kind" is shallow bytes by class or a plain object's first keys (V8's own code by its kind, `code:BytecodeArray`); "native" is array buffers and wasm memory, not the JS heap, so the JS heap is the total less it. "top-level owners" adds up, by kind, what the roots alone hold and all it keeps; "owners" is the dominator tree from the roots down to owners retaining the threshold, each by the edge that first holds it (a context's variable, an object's property): here the GL model's textures, the GL ranges' write watches (`watched`), cork's entry hash. "grown" is by kind against the earlier snapshot: what keeps growing in play. Each "held" block is one kind the pattern names, by the chain of edges that keeps it (the nearest owner first).
+
+### Which JS functions made a run's garbage, worker by worker, in bytes a second and a frame, a built-in's bytes given to the function that called it?
+
+[`read/heap-sites.mjs`](read/heap-sites.mjs): `node tools/read/heap-sites.mjs <profile...> [--seconds S] [--frames N] [--top 25] [--json]`
+
+```
+worker.js: 1198586400 bytes, 119846655 a second, 132017 a frame; 36535 samples
+ share     a frame  samples  site
+ 21.3%       28092     7775  glVertex4f sandbox/src/layers/graphics/opengl/context.js:1913 < make sandbox/src/layers/graphics/opengl/commands.js:157
+ 13.8%       18165     5032  commandWord sandbox/src/layers/graphics/d3d8/commands.js:201 < markRing sandbox/src/layers/graphics/opengl/commands.js:655
+ 10.9%       14439     3996  storedInto cork/src/runtime/code-writes.js:306 < writeU32Data sandbox/src/layers/cpu/internal/cork-host.js:3936
+  8.8%       11587     3209  call sandbox/src/layers/graphics/remote/replay.js:1832 < ringRun sandbox/src/layers/graphics/opengl/commands.js:759
+  6.2%        8160     2259  glTexCoord4f sandbox/src/layers/graphics/opengl/context.js:2028 < make sandbox/src/layers/graphics/opengl/commands.js:157
+
+fake-graphics.worker.js?pipelineMs=0&features=: 809340292 bytes, 80925937 a second, 89144 a frame; 24678 samples
+ share     a frame  samples  site
+ 31.6%       28211     7808  glVertex4f sandbox/src/layers/graphics/opengl/context.js:1913 < make sandbox/src/layers/graphics/opengl/commands.js:157
+ 12.2%       10893     3016  drawPacked sandbox/src/layers/graphics/opengl/gpu.js:5972 [subarray] < (anonymous) sandbox/src/layers/graphics/opengl/commands.js:131
+ 10.3%        9156     2536  activeTextures sandbox/src/layers/graphics/opengl/context-textures.js:770 < scene sandbox/src/layers/graphics/opengl/context-scene.js:486
+  9.3%        8261     2287  glTexCoord4f sandbox/src/layers/graphics/opengl/context.js:2028 < make sandbox/src/layers/graphics/opengl/commands.js:157
+  4.1%        3691     1022  beginRenderPass sandbox/src/layers/graphics/webgpu/internal/fake-device.js:644 [Set, filter, map] < beginPass sandbox/src/layers/graphics/webgpu/backend.js:1027
+
+translator.worker.js: 327744 bytes, 32771 a second, 36 a frame; 10 samples
+ share     a frame  samples  site
+100.0%          36       10  (no JS caller) [__bottlifyAnchor__]
+
+executor e1: 98328 bytes, 9832 a second, 11 a frame; 3 samples
+ share     a frame  samples  site
+100.0%          11        3  (no JS caller) [__bottlifyAnchor__]
+```
+
+From `game.mjs --worker --graphics-worker --coi --fake-gpu --memory 128 --executors 2 --cpu-profile 10 --cpu-profile-from 10 --heap-profile on a bottle of tools/fixtures/gl-frames-program.mjs (50 draws a frame, 908 frames a second), its four -heap-N.heapprofile, on 9ba1be320 with Cellar f0dc0b3, headless Chrome for Testing 159 on a 4-core Linux VM, 2026-12-22`. A block a worker, the most first: its bytes over the window, a second and a frame, and how many samples they are estimated from. Then its functions by share: bytes a frame (a second without frames, in all without either), samples - a site of one or two is noise - the function and the line it begins at, the built-ins that made its bytes in brackets, and the caller that asked for most after `<`. V8 keeps no statement's line, and charges what it inlined to the function it was inlined into. game.mjs writes the window and the frames into the profile; another's profile needs --seconds and --frames, or the figure reads not measured. A profile without a sample is an error. `(no JS caller)` is the VM's own; here game.mjs's own closing mark (__bottlifyAnchor__) is all the idle workers made. --heap-profile old leaves out what died young, and the block says so.
 
 ### What is a browser process's footprint made of - every byte by owner (the guest's wasm memory, wasm and JS code, V8 heaps, malloc and Blink's partitions live and overhead, the system's), what of it was garbage, each of the page's isolates in play and collected, and by allocator, page tag and span of address space?
 
@@ -1023,6 +1074,8 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/copy-guard.mjs`](lib/copy-guard.mjs) - In a node test run (node --import), which core functions copy the bytes of memories marked as the program's, or write host bytes into them - for copy-guard.mjs
 - [`lib/emit-corpus.mjs`](lib/emit-corpus.mjs) - The image walk, seeded sequences and host options shared by the emit digest and translation benchmark
 - [`lib/common.mjs`](lib/common.mjs) - isMain, options, a median, where bundles lie (BOTTLIFY_BUNDLES)
+- [`lib/heap-sites.mjs`](lib/heap-sites.mjs) - V8's sampling heap profile summed by the JS function that allocated, a built-in's bytes its caller's, over a window or between two readings, as rows and as a report's lines
+- [`lib/node-heaps.mjs`](lib/node-heaps.mjs) - V8's sampling heap profiler on this thread and every worker of a node run, read while they run
 - [`lib/side-allocations.mjs`](lib/side-allocations.mjs) - which side of a command path allocated a sampled byte, the engine's or the graphics worker's, when both run in one thread: marks in the samples' order, the fake GPU's left out
 - [`lib/closed-clock.mjs`](lib/closed-clock.mjs) - the machine's time taken out of a counted run: the clock and the timers moved by what the program does
 - [`lib/thread-profile.mjs`](lib/thread-profile.mjs) - a V8 CPU profile of the Node thread a tool runs the engine on, over a window of the run (install-watch and launch-probe --cpu-profile FILE:FROM:FOR)

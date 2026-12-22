@@ -60,7 +60,8 @@ import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
-import { describeProfile, heapSnapshot, profileWorkers, summarise, summariseAllocations }
+import { heapSites, siteLines } from '../lib/heap-sites.mjs';
+import { describeProfile, heapSnapshot, profileWorkers, summarise }
     from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
@@ -2215,14 +2216,11 @@ function describe(result, context, calls, symbols){
         }
         if (one.allocations)
         {
-            const { total, sites } = one.allocations;
-            const mib = (/** @type {number} */ bytes)=>(bytes / 1024 / 1024).toFixed(1);
-            say(`  allocated in the window, sampled: ${mib(total)} MiB`
-                + `, ${mib(total / (one.windowMs / 1000))} MiB/s`);
-            for (const row of sites)
+            say('  allocated in the window, sampled:');
+            for (const line of siteLines(one.allocations,
+                { seconds: one.windowMs / 1000, frames: one.frames }))
             {
-                say(`    ${(row.share * 100).toFixed(1).padStart(5)}%`
-                    + `  ${mib(row.bytes).padStart(7)} MiB  ${row.site}`);
+                say(`    ${line}`);
             }
         }
     }
@@ -2598,7 +2596,8 @@ export async function game(options){
         }, at * 1000));
         const deviceWatched = await device.install({ attach: profiler === null });
         let profilingFrom = Date.now();
-        /** @type {{ url: string, profile: any, allocations: any, windowMs: number, from: number }[] | null} */
+        /** @type {{ url: string, name: string, profile: any, allocations: any,
+         *     windowMs: number, from: number }[] | null} */
         let cpuProfiles = null;
         /** @type {{ at: number, workers: any[] }[]} */
         const heapSeries = [];
@@ -2635,8 +2634,16 @@ export async function game(options){
                 profiler.restart().catch(()=>{});
             }, options.cpuProfileFrom * 1000);
         }
-        /** @param {string} stampFor */
-        const saveProfiles = stampFor=>{
+        // The frames the program presented inside a profile's window, so its milliseconds
+        // and bytes divide into a frame's.
+        const framesIn = (/** @type {{ from: number, windowMs: number }} */ one,
+            /** @type {number[]} */ presents)=>
+            presents.filter(at=>at >= one.from && at < one.from + one.windowMs).length;
+        /**
+         * @param {string} stampFor
+         * @param {number[]} [presents]  the presents' times, where the run lived to say them
+         */
+        const saveProfiles = (stampFor, presents)=>{
             for (const [index, one] of (cpuProfiles ?? []).entries())
             {
                 writeFileSync(join(REPORTS_DIR, `game-${stampFor}-cpu-${index}.cpuprofile`),
@@ -2644,7 +2651,10 @@ export async function game(options){
                 if (one.allocations)
                 {
                     writeFileSync(join(REPORTS_DIR, `game-${stampFor}-heap-${index}.heapprofile`),
-                        JSON.stringify(one.allocations));
+                        JSON.stringify({ ...one.allocations, bottlify: { name: one.name,
+                            url: one.url, seconds: one.windowMs / 1000,
+                            frames: presents ? framesIn(one, presents) : null,
+                            garbage: options.heapProfile } }));
                 }
             }
             if (heapSeries.length > 0)
@@ -3117,7 +3127,7 @@ the run as it stands: ${path}`;
             clearTimeout(profileTimer);
         }
         await stopProfiling().catch(()=>{});
-        saveProfiles(stamp);
+        saveProfiles(stamp, result.presentTimes ?? []);
         // Every present's wall-clock time, for comparing two runs over the same
         // frames rather than the same seconds (tools/run/frame-span.mjs).
         writeFileSync(join(REPORTS_DIR, `game-${stamp}-presents.json`),
@@ -3135,11 +3145,8 @@ the run as it stands: ${path}`;
         result.cpuProfiles = (cpuProfiles ?? []).map(one=>({
             url: one.url, windowMs: one.windowMs,
             summary: summarise(one.profile, one.windowMs, 40, result.memoryLayout ?? []),
-            allocations: one.allocations ? summariseAllocations(one.allocations) : null,
-            // The frames the program presented inside the window, so a profile's
-            // milliseconds divide into a frame's.
-            frames: (result.presentTimes ?? []).filter((/** @type {number} */ at)=>at >= one.from
-                && at < one.from + one.windowMs).length,
+            allocations: one.allocations ? heapSites(one.allocations) : null,
+            frames: framesIn(one, result.presentTimes ?? []),
         }));
         // The whole page: a picture taller than the window is cut off otherwise.
         const shot = await cdp.send('Page.captureScreenshot',
