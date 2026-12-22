@@ -31,7 +31,7 @@ import { liesIn } from '../../../system/buffer-now.js';
 import { CLOCK_CREDIT_CAP_MS, countForward, MACHINE_MS, UPTIME_MS } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
-    framesBytes, mapFrame,
+    framesBytes, isUnmapped, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
     bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
@@ -1280,11 +1280,17 @@ export function createCorkHost(config){
     /**
      * Whether a frame of the space is backed, by one look at its entry: put out by another
      * thread between two, a backed one was the null frame's with nothing kept elsewhere.
+     * A mapped entry with CHECK says why beside it, except an 8-byte one while its place
+     * changes: where the low half is the null frame's, asked again under the frames' lock.
      *
      * @param {number} frame
      */
     const isBacked = frame=>(Atomics.load(ramWords, entryWord(frame)) & ~FRAME_SEAM)
-        !== (nullAt - frame * 0x10000 | FRAME_CHECK);
+        !== (nullAt - frame * 0x10000 | FRAME_CHECK)
+        || entryWords === 2 && frames !== null && !unmappedNow(frame);
+    /** @param {number} frame */
+    const unmappedNow = frame=>/** @type {NonNullable<typeof frames>} */ (frames).locked(
+        ()=>isUnmapped(frameTable(), frame, nullAt));
     /** Whether flat code asks a frame's page flags whether it finds it in the run: below 4 GiB.
      * Past there it leaves by the address, and the flag says a hold alone (`holdPages`).
      * @param {number} frame */
