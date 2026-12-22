@@ -27,7 +27,9 @@ import { COMPUTER_NAME } from '../kernel32/drives.js';
 import { USER_NAME } from '../advapi32/tokens.js';
 import { CPUID, PROCESSOR, PROCESSOR_IDENTIFIER } from '../kernel32/processor.js';
 import { SOUND_ADAPTER_NAME, VIDEO_ADAPTER_NAME, VIDEO_DEVICE_ID } from '../devices.js';
-import { wholeAddress } from '../common/pointers.js';
+import { safeArrayLayout } from '../common/safearray.js';
+import { VARIANT } from '../common/variant.js';
+import { partsOf } from '../../../system/signature.js';
 
 export const CLSID_WBEM_LOCATOR = '{4590F811-1D3A-11D0-891F-00AA004B2E24}';
 export const IID_IWBEM_LOCATOR = '{DC12A687-737F-11CF-884D-00AA004B2E24}';
@@ -396,33 +398,96 @@ export function machineClasses(
     };
 }
 
-/**
- * Slots after IUnknown's three, `[name, argBytes]` with `this` counted.
- *
- * @type {Record<string, [string, number][]>}
- */
-const SLOTS = {
-    services: [
-        ['OpenNamespace', 24], ['CancelAsyncCall', 8], ['QueryObjectSink', 12],
-        ['GetObject', 24], ['GetObjectAsync', 20], ['PutClass', 20], ['PutClassAsync', 20],
-        ['DeleteClass', 20], ['DeleteClassAsync', 20], ['CreateClassEnum', 20],
-        ['CreateClassEnumAsync', 20], ['PutInstance', 20], ['PutInstanceAsync', 20],
-        ['DeleteInstance', 20], ['DeleteInstanceAsync', 20], ['CreateInstanceEnum', 20],
-        ['CreateInstanceEnumAsync', 20], ['ExecQuery', 24], ['ExecQueryAsync', 24],
-        ['ExecNotificationQuery', 24], ['ExecNotificationQueryAsync', 24],
-        ['ExecMethod', 32], ['ExecMethodAsync', 28],
-    ],
-    enumerator: [['Reset', 4], ['Next', 20], ['NextAsync', 12], ['Clone', 8], ['Skip', 12]],
-    object: [
-        ['GetQualifierSet', 8], ['Get', 24], ['Put', 20], ['Delete', 8], ['GetNames', 20],
-        ['BeginEnumeration', 8], ['Next', 24], ['EndEnumeration', 4],
-        ['GetPropertyQualifierSet', 12], ['Clone', 8], ['GetObjectText', 12],
-        ['SpawnDerivedClass', 12], ['SpawnInstance', 12], ['CompareTo', 12],
-        ['GetPropertyOrigin', 12], ['InheritsFrom', 8], ['GetMethod', 20], ['PutMethod', 20],
-        ['DeleteMethod', 8], ['BeginMethodEnumeration', 8], ['NextMethod', 20],
-        ['EndMethodEnumeration', 4], ['GetMethodQualifierSet', 12], ['GetMethodOrigin', 12],
-    ],
-};
+/** The interfaces' methods after IUnknown's three, as wbemcli.h declares them. */
+const SERVICES = Object.freeze([
+    'HRESULT OpenNamespace(const BSTR strNamespace, long lFlags, IWbemContext *pCtx, '
+        + 'IWbemServices **ppWorkingNamespace, IWbemCallResult **ppResult)',
+    'HRESULT CancelAsyncCall(IWbemObjectSink *pSink)',
+    'HRESULT QueryObjectSink(long lFlags, IWbemObjectSink **ppResponseHandler)',
+    'HRESULT GetObject(const BSTR strObjectPath, long lFlags, IWbemContext *pCtx, '
+        + 'IWbemClassObject **ppObject, IWbemCallResult **ppCallResult)',
+    'HRESULT GetObjectAsync(const BSTR strObjectPath, long lFlags, IWbemContext *pCtx, '
+        + 'IWbemObjectSink *pResponseHandler)',
+    'HRESULT PutClass(IWbemClassObject *pObject, long lFlags, IWbemContext *pCtx, '
+        + 'IWbemCallResult **ppCallResult)',
+    'HRESULT PutClassAsync(IWbemClassObject *pObject, long lFlags, IWbemContext *pCtx, '
+        + 'IWbemObjectSink *pResponseHandler)',
+    'HRESULT DeleteClass(const BSTR strClass, long lFlags, IWbemContext *pCtx, '
+        + 'IWbemCallResult **ppCallResult)',
+    'HRESULT DeleteClassAsync(const BSTR strClass, long lFlags, IWbemContext *pCtx, '
+        + 'IWbemObjectSink *pResponseHandler)',
+    'HRESULT CreateClassEnum(const BSTR strSuperclass, long lFlags, IWbemContext *pCtx, '
+        + 'IEnumWbemClassObject **ppEnum)',
+    'HRESULT CreateClassEnumAsync(const BSTR strSuperclass, long lFlags, IWbemContext *pCtx, '
+        + 'IWbemObjectSink *pResponseHandler)',
+    'HRESULT PutInstance(IWbemClassObject *pInst, long lFlags, IWbemContext *pCtx, '
+        + 'IWbemCallResult **ppCallResult)',
+    'HRESULT PutInstanceAsync(IWbemClassObject *pInst, long lFlags, IWbemContext *pCtx, '
+        + 'IWbemObjectSink *pResponseHandler)',
+    'HRESULT DeleteInstance(const BSTR strObjectPath, long lFlags, IWbemContext *pCtx, '
+        + 'IWbemCallResult **ppCallResult)',
+    'HRESULT DeleteInstanceAsync(const BSTR strObjectPath, long lFlags, IWbemContext *pCtx, '
+        + 'IWbemObjectSink *pResponseHandler)',
+    'HRESULT CreateInstanceEnum(const BSTR strFilter, long lFlags, IWbemContext *pCtx, '
+        + 'IEnumWbemClassObject **ppEnum)',
+    'HRESULT CreateInstanceEnumAsync(const BSTR strFilter, long lFlags, IWbemContext *pCtx, '
+        + 'IWbemObjectSink *pResponseHandler)',
+    'HRESULT ExecQuery(const BSTR strQueryLanguage, const BSTR strQuery, long lFlags, '
+        + 'IWbemContext *pCtx, IEnumWbemClassObject **ppEnum)',
+    'HRESULT ExecQueryAsync(const BSTR strQueryLanguage, const BSTR strQuery, long lFlags, '
+        + 'IWbemContext *pCtx, IWbemObjectSink *pResponseHandler)',
+    'HRESULT ExecNotificationQuery(const BSTR strQueryLanguage, const BSTR strQuery, '
+        + 'long lFlags, IWbemContext *pCtx, IEnumWbemClassObject **ppEnum)',
+    'HRESULT ExecNotificationQueryAsync(const BSTR strQueryLanguage, const BSTR strQuery, '
+        + 'long lFlags, IWbemContext *pCtx, IWbemObjectSink *pResponseHandler)',
+    'HRESULT ExecMethod(const BSTR strObjectPath, const BSTR strMethodName, long lFlags, '
+        + 'IWbemContext *pCtx, IWbemClassObject *pInParams, IWbemClassObject **ppOutParams, '
+        + 'IWbemCallResult **ppCallResult)',
+    'HRESULT ExecMethodAsync(const BSTR strObjectPath, const BSTR strMethodName, long lFlags, '
+        + 'IWbemContext *pCtx, IWbemClassObject *pInParams, IWbemObjectSink *pResponseHandler)',
+]);
+const ENUMERATOR = Object.freeze([
+    'HRESULT Reset(void)',
+    'HRESULT Next(long lTimeout, ULONG uCount, IWbemClassObject **apObjects, ULONG *puReturned)',
+    'HRESULT NextAsync(ULONG uCount, IWbemObjectSink *pSink)',
+    'HRESULT Clone(IEnumWbemClassObject **ppEnum)',
+    'HRESULT Skip(long lTimeout, ULONG nCount)',
+]);
+const CLASS_OBJECT = Object.freeze([
+    'HRESULT GetQualifierSet(IWbemQualifierSet **ppQualSet)',
+    'HRESULT Get(LPCWSTR wszName, long lFlags, VARIANT *pVal, CIMTYPE *pType, long *plFlavor)',
+    'HRESULT Put(LPCWSTR wszName, long lFlags, VARIANT *pVal, CIMTYPE Type)',
+    'HRESULT Delete(LPCWSTR wszName)',
+    'HRESULT GetNames(LPCWSTR wszQualifierName, long lFlags, VARIANT *pQualifierVal, '
+        + 'SAFEARRAY **pNames)',
+    'HRESULT BeginEnumeration(long lEnumFlags)',
+    'HRESULT Next(long lFlags, BSTR *strName, VARIANT *pVal, CIMTYPE *pType, long *plFlavor)',
+    'HRESULT EndEnumeration(void)',
+    'HRESULT GetPropertyQualifierSet(LPCWSTR wszProperty, IWbemQualifierSet **ppQualSet)',
+    'HRESULT Clone(IWbemClassObject **ppCopy)',
+    'HRESULT GetObjectText(long lFlags, BSTR *pstrObjectText)',
+    'HRESULT SpawnDerivedClass(long lFlags, IWbemClassObject **ppNewClass)',
+    'HRESULT SpawnInstance(long lFlags, IWbemClassObject **ppNewInstance)',
+    'HRESULT CompareTo(long lFlags, IWbemClassObject *pCompareTo)',
+    'HRESULT GetPropertyOrigin(LPCWSTR wszName, BSTR *pstrClassName)',
+    'HRESULT InheritsFrom(LPCWSTR strAncestor)',
+    'HRESULT GetMethod(LPCWSTR wszName, long lFlags, IWbemClassObject **ppInSignature, '
+        + 'IWbemClassObject **ppOutSignature)',
+    'HRESULT PutMethod(LPCWSTR wszName, long lFlags, IWbemClassObject *pInSignature, '
+        + 'IWbemClassObject *pOutSignature)',
+    'HRESULT DeleteMethod(LPCWSTR wszName)',
+    'HRESULT BeginMethodEnumeration(long lEnumFlags)',
+    'HRESULT NextMethod(long lFlags, BSTR *pstrName, IWbemClassObject **ppInSignature, '
+        + 'IWbemClassObject **ppOutSignature)',
+    'HRESULT EndMethodEnumeration(void)',
+    'HRESULT GetMethodQualifierSet(LPCWSTR wszMethod, IWbemQualifierSet **ppQualSet)',
+    'HRESULT GetMethodOrigin(LPCWSTR wszMethodName, BSTR *pstrClassName)',
+]);
+const LOCATOR = Object.freeze([
+    'HRESULT ConnectServer(const BSTR strNetworkResource, const BSTR strUser, '
+        + 'const BSTR strPassword, const BSTR strLocale, long lSecurityFlags, '
+        + 'const BSTR strAuthority, IWbemContext *pCtx, IWbemServices **ppNamespace)',
+]);
 
 /**
  * @typedef {Object} WbemHost
@@ -447,6 +512,8 @@ const SLOTS = {
  */
 export function registerWbemClasses(host){
     const { guest } = host;
+    const PV = VARIANT.at(guest.pointerSize);
+    const SAFEARRAY = safeArrayLayout(guest.pointerSize);
     const CLASSES = machineClasses({ physicalMemory: host.physicalMemory,
         processors: host.processors, processorMhz: host.processorMhz, windows: host.windows });
     const diverge = (/** @type {string} */ api, /** @type {string} */ detail)=>
@@ -481,14 +548,14 @@ export function registerWbemClasses(host){
      *
      * @param {string} id
      * @param {string} label
-     * @param {[string, number][]} slots
+     * @param {readonly string[]} signatures
      * @param {Record<string, (args: number[]) => number>} handlers
      * @returns {import('./objects.js').ComInterfaceDescriptor}
      */
-    const describe = (id, label, slots, handlers)=>({
+    const describe = (id, label, signatures, handlers)=>({
         id,
-        methods: slots.map(([name, argBytes])=>({
-            name, argBytes,
+        methods: signatures.map(sig=>({ sig, name: partsOf(sig).name })).map(({ sig, name })=>({
+            sig, name,
             invoke: (/** @type {any} */ object, /** @type {number[]} */ args)=>{
                 const handler = handlers[name];
                 if (handler)
@@ -530,27 +597,23 @@ export function registerWbemClasses(host){
      * @param {number[]} values @returns {number}
      */
     const allocateArray = values=>{
-        const block = host.heap.allocate(DESCRIPTOR_PREFIX + 24);
+        const size = DESCRIPTOR_PREFIX + SAFEARRAY.BOUNDS + 8;
+        const block = host.heap.allocate(size);
         const data = host.heap.allocate(Math.max(1, values.length * 4));
         if (block === 0 || data === 0)
         {
             return 0;
         }
         const descriptor = block + DESCRIPTOR_PREFIX;
-        const header = new Uint8Array(DESCRIPTOR_PREFIX + 24);
-        const view = new DataView(header.buffer);
-        view.setUint32(DESCRIPTOR_PREFIX - 4, VT_I4, true);
-        view.setUint16(DESCRIPTOR_PREFIX, 1, true); // one dimension
-        view.setUint16(DESCRIPTOR_PREFIX + 2, FADF_HAVEVARTYPE, true);
-        view.setUint32(DESCRIPTOR_PREFIX + 4, 4, true); // four bytes an element
-        view.setUint32(DESCRIPTOR_PREFIX + 12, data, true);
+        guest.fill(block, 0, size);
+        guest.set32(descriptor - 4, VT_I4);
+        guest.set16(descriptor, 1); // one dimension
+        guest.set16(descriptor + SAFEARRAY.FEATURES, FADF_HAVEVARTYPE);
+        guest.set32(descriptor + SAFEARRAY.ELEMENT_BYTES, 4);
+        guest.setPtr(descriptor + SAFEARRAY.DATA, data);
         // Its count, from a lower bound of 0.
-        view.setUint32(DESCRIPTOR_PREFIX + 16, values.length, true);
-        guest.setBytes(block, header);
-        const elements = new Uint8Array(values.length * 4);
-        values.forEach((value, index)=>new DataView(elements.buffer)
-            .setUint32(index * 4, value >>> 0, true));
-        guest.setBytes(data, elements);
+        guest.set32(descriptor + SAFEARRAY.BOUNDS, values.length);
+        guest.set32s(data, values);
         return descriptor;
     };
 
@@ -567,9 +630,9 @@ export function registerWbemClasses(host){
      * @param {number} out
      */
     const publishInstance = (className, properties, out)=>publish(CLSID_WBEM_LOCATOR, {
-        interfaces: [describe(IID_IWBEM_CLASS_OBJECT, 'IWbemClassObject', SLOTS.object, {
+        interfaces: [describe(IID_IWBEM_CLASS_OBJECT, 'IWbemClassObject', CLASS_OBJECT, {
             Get: ([name, , value, type, flavor])=>{
-                const key = oleText(wholeAddress(name));
+                const key = oleText(name);
                 const property = properties[key.toLowerCase()];
                 if (!property && !WBEM_SCHEMAS[className]?.has(key.toLowerCase()))
                 {
@@ -578,27 +641,25 @@ export function registerWbemClasses(host){
                 if (!property)
                 {
                     diverge('IWbemClassObject::Get', `no value kept for ${key}; it reads as NULL`);
-                    if ((value >>> 0) !== 0)
+                    if (value !== 0)
                     {
-                        const variant = new Uint8Array(16);
-                        new DataView(variant.buffer).setUint16(0, VT_NULL, true);
-                        guest.setBytes(value, variant);
+                        guest.fill(value, 0, PV.SIZE);
+                        guest.set16(value, VT_NULL);
                     }
-                    if ((type >>> 0) !== 0)
+                    if (type !== 0)
                     {
                         guest.set32(type, CIM_STRING);
                     }
-                    if ((flavor >>> 0) !== 0)
+                    if (flavor !== 0)
                     {
                         guest.set32(flavor, 0);
                     }
                     return S_OK;
                 }
                 const [cimType, content] = property;
-                if ((value >>> 0) !== 0)
+                if (value !== 0)
                 {
-                    const variant = new Uint8Array(16);
-                    const view = new DataView(variant.buffer);
+                    const at = value + PV.value;
                     if (typeof content === 'string')
                     {
                         const bstr = allocateBstr(content);
@@ -606,13 +667,15 @@ export function registerWbemClasses(host){
                         {
                             return E_OUTOFMEMORY;
                         }
-                        view.setUint16(0, VT_BSTR, true);
-                        view.setUint32(8, bstr, true);
+                        guest.fill(value, 0, PV.SIZE);
+                        guest.set16(value, VT_BSTR);
+                        guest.setPtr(at, bstr);
                     }
                     else if (typeof content === 'boolean')
                     {
-                        view.setUint16(0, VT_BOOL, true);
-                        view.setUint16(8, content ? 0xffff : 0, true);
+                        guest.fill(value, 0, PV.SIZE);
+                        guest.set16(value, VT_BOOL);
+                        guest.set16(at, content ? 0xffff : 0);
                     }
                     else if (Array.isArray(content))
                     {
@@ -621,22 +684,23 @@ export function registerWbemClasses(host){
                         {
                             return E_OUTOFMEMORY;
                         }
-                        view.setUint16(0, VT_ARRAY | VT_I4, true);
-                        view.setUint32(8, array, true);
+                        guest.fill(value, 0, PV.SIZE);
+                        guest.set16(value, VT_ARRAY | VT_I4);
+                        guest.setPtr(at, array);
                     }
                     else
                     {
                         // WMI hands a uint32 over as VT_I4.
-                        view.setUint16(0, VT_I4, true);
-                        view.setUint32(8, content >>> 0, true);
+                        guest.fill(value, 0, PV.SIZE);
+                        guest.set16(value, VT_I4);
+                        guest.set32(at, content);
                     }
-                    guest.setBytes(value, variant);
                 }
-                if ((type >>> 0) !== 0)
+                if (type !== 0)
                 {
                     guest.set32(type, cimType);
                 }
-                if ((flavor >>> 0) !== 0)
+                if (flavor !== 0)
                 {
                     guest.set32(flavor, 0);
                 }
@@ -657,13 +721,13 @@ export function registerWbemClasses(host){
         let index = 0;
         return publish(CLSID_WBEM_LOCATOR, {
             interfaces: [describe(IID_IENUM_WBEM_CLASS_OBJECT, 'IEnumWbemClassObject',
-                SLOTS.enumerator, {
+                ENUMERATOR, {
                     Reset: ()=>{
                         index = 0;
                         return S_OK;
                     },
                     Next: ([, count, objects, returned])=>{
-                        if ((objects >>> 0) === 0 || (returned >>> 0) === 0)
+                        if (objects === 0 || returned === 0)
                         {
                             return WBEM_E_INVALID_PARAMETER;
                         }
@@ -671,7 +735,7 @@ export function registerWbemClasses(host){
                         while (fetched < (count >>> 0) && index < instances.length)
                         {
                             const hr = publishInstance(className, instances[index],
-                                (objects >>> 0) + fetched * 4);
+                                objects + fetched * guest.pointerSize);
                             if (hr !== S_OK)
                             {
                                 break;
@@ -707,16 +771,16 @@ export function registerWbemClasses(host){
         return instances;
     };
 
-    const services = describe(IID_IWBEM_SERVICES, 'IWbemServices', SLOTS.services, {
+    const services = describe(IID_IWBEM_SERVICES, 'IWbemServices', SERVICES, {
         CreateInstanceEnum: ([filter, , , out])=>{
             if (out === 0)
             {
                 return WBEM_E_INVALID_PARAMETER;
             }
             guest.setPtr(out, 0);
-            const name = oleText(wholeAddress(filter));
+            const name = oleText(filter);
             return publishEnumerator(name.toLowerCase(),
-                instancesOf(name, 'IWbemServices::CreateInstanceEnum'), wholeAddress(out));
+                instancesOf(name, 'IWbemServices::CreateInstanceEnum'), out);
         },
         ExecQuery: ([language, query, , , out])=>{
             if (out === 0)
@@ -724,11 +788,11 @@ export function registerWbemClasses(host){
                 return WBEM_E_INVALID_PARAMETER;
             }
             guest.setPtr(out, 0);
-            if (oleText(wholeAddress(language)).toUpperCase() !== 'WQL')
+            if (oleText(language).toUpperCase() !== 'WQL')
             {
                 return WBEM_E_INVALID_QUERY_TYPE;
             }
-            const text = oleText(wholeAddress(query));
+            const text = oleText(query);
             const from = /\bfrom\s+(\w+)/i.exec(text);
             if (!from)
             {
@@ -740,18 +804,18 @@ export function registerWbemClasses(host){
                 diverge('IWbemServices::ExecQuery', `the condition in "${text}" is ignored`);
             }
             return publishEnumerator(from[1].toLowerCase(),
-                instancesOf(from[1], 'IWbemServices::ExecQuery'), wholeAddress(out));
+                instancesOf(from[1], 'IWbemServices::ExecQuery'), out);
         },
     });
 
-    const locator = describe(IID_IWBEM_LOCATOR, 'IWbemLocator', [['ConnectServer', 36]], {
+    const locator = describe(IID_IWBEM_LOCATOR, 'IWbemLocator', LOCATOR, {
         ConnectServer: ([resource, , , , , , , out])=>{
             if (out === 0)
             {
                 return WBEM_E_INVALID_PARAMETER;
             }
             guest.setPtr(out, 0);
-            const namespace = oleText(wholeAddress(resource));
+            const namespace = oleText(resource);
             // `\\.\root\cimv2`, `root\cimv2` or `//./root/cimv2`: the local
             // default namespace is the only one kept.
             if (!/(^|[\\/])root[\\/]cimv2$/i.test(namespace))
@@ -760,7 +824,7 @@ export function registerWbemClasses(host){
                 return WBEM_E_INVALID_NAMESPACE;
             }
             return publish(CLSID_WBEM_LOCATOR, { interfaces: [services] },
-                IID_IWBEM_SERVICES, wholeAddress(out));
+                IID_IWBEM_SERVICES, out);
         },
     });
 
