@@ -112,12 +112,12 @@ const writableHeld = writables=>{
  * behaves identically until it is closed.
  */
 
-/** The filesystem layer's module for one graph; see `defaultModules`. */
+/** The filesystem layer's module for one graph; see `bringLayers`. */
 export function createFilesystemModule(){
     /**
      * The instance this module object made last, for `diagnostics()` and
      * `dispose()`. Every graph is given module objects of its own
-     * (`defaultModules`), so a child's graph built beside its parent's has
+     * (`bringLayers`), so a child's graph built beside its parent's has
      * its own and neither one's going reaches the other's.
      *
      * The module contract puts both on the module rather than on the api, so

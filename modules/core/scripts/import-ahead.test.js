@@ -20,7 +20,8 @@ import { chunksBehind, importsAhead, withChunks } from './import-ahead.mjs';
 const source = (/** @type {string} */ path)=>
     fileURLToPath(new URL(`../src/${path}`, import.meta.url));
 const { metafile, outputFiles } = await build({
-    entryPoints: { app: source('app.js'), graphics: source('host/graphics.worker.js') },
+    entryPoints: { process: source('host/process.worker.js'),
+        engine: source('host/engine.worker.js'), graphics: source('host/graphics.worker.js') },
     plugins: [importsAhead()], bundle: true, splitting: true, format: 'esm', write: false,
     metafile: true, outdir: 'out', chunkNames: '[name]-[hash]', logLevel: 'silent',
     external: ['node:*'],
@@ -45,13 +46,16 @@ function fetched(start){
 }
 
 for (const [thread, entry, least, inSeveral] of /** @type {const} */ ([
-    ['a process', 'app.js', 90, 50], ['the graphics worker', 'graphics.js', 3, 6]]))
+    ['a process\'s worker', 'process.js', 90, 50], ['the engine\'s worker', 'engine.js', 1, 2],
+    ['the graphics worker', 'graphics.js', 3, 6]]))
 {
     test(`in ${thread} a lazy import names every chunk it would find, and none it has`, ()=>{
         const here = fetched([entry]);
         const modules = [...behind].filter(([output])=>
             here.has(/** @type {string} */ (output.split('/').at(-1))))
-            .flatMap(([, own])=>[...own]);
+            .flatMap(([, own])=>[...own])
+            // A process's worker has the machine's layers and says so (`haveMachine`).
+            .filter(([module])=>entry !== 'process.js' || module !== 'layers/machine.js');
         assert.ok(modules.length >= least, `${modules.length} modules`);
         let several = 0;
         for (const [module, files] of modules)

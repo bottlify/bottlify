@@ -58,12 +58,12 @@ const DSSCL_WRITEPRIMARY = 4;
  * therefore the honest thing for it to look like from inside this one.
  */
 
-/** The audio layer's module for one graph; see `defaultModules`. */
+/** The audio layer's module for one graph; see `bringLayers`. */
 export function createAudioModule(){
     /**
      * The instance this module object made last, for `diagnostics()` and
      * `dispose()`. Every graph is given module objects of its own
-     * (`defaultModules`), so a child's graph built beside its parent's has
+     * (`bringLayers`), so a child's graph built beside its parent's has
      * its own and neither one's going reaches the other's.
      *
      * @type {any}

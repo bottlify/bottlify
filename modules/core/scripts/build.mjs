@@ -229,6 +229,7 @@ const { metafile } = await build({
     entryPoints: [
         join(SRC, 'index.js'),
         join(SRC, 'host', 'engine.worker.js'),
+        join(SRC, 'host', 'program.engine.worker.js'),
         join(SRC, 'host', 'log.worker.js'),
         join(SRC, 'host', 'graphics.worker.js'),
         join(SRC, 'host', 'process.worker.js'),
@@ -288,6 +289,7 @@ for (const name of LEGAL)
     await copyFile(join(REPO, name), join(ROOT, name));
 }
 await writeChecksums();
-console.log('dist: core.js + engine.worker.js + log.worker.js + graphics.worker.js'
+console.log('dist: core.js + engine.worker.js + program.engine.worker.js'
+    + ' + log.worker.js + graphics.worker.js'
     + ' + process.worker.js + executor.worker.js + cork/ + '
     + `${vendored} vendor artifacts + checksums.json`);

@@ -9,7 +9,7 @@ import { createThreadingFunctions, listProcesses } from './kernel32/threading.js
 import { createFiberFunctions } from './kernel32/fibers.js';
 import { createFiberLocalStorage } from './kernel32/fls.js';
 import { createNamedObjects, createRemoteNamedObjects } from './kernel32/named-objects.js';
-import { createRegistryService } from './advapi32/registry-service.js';
+import { createRunRegistry, directxOf } from './run-registry.js';
 import { createDebugFunctions } from './kernel32/debug.js';
 import { DEBUG_EVENT, attachEvents, createDebuggerFunctions } from './kernel32/debug-events.js';
 import {
@@ -94,8 +94,8 @@ import { SERVICE_BY_NAME, SERVICE_SECURITY, createServiceFunctions } from './adv
 import { userLayouts, writeWindowClass } from './user32/structs.js';
 import { createCryptoFunctions } from './advapi32/crypto.js';
 import {
-    DIRECTX_RELEASES, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-    MACHINE_ENVIRONMENT, REG_BINARY, REG_EXPAND_SZ, REG_SZ, createHive, shellFolderDirectories,
+    HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+    MACHINE_ENVIRONMENT, REG_BINARY, REG_EXPAND_SZ, REG_SZ, shellFolderDirectories,
     shellFolders,
 } from './advapi32/registry.js';
 import { createGdiFunctions } from './gdi32/functions.js';
@@ -387,54 +387,15 @@ const IMAGEHLP_EXPORTS = new Set([
     'SearchTreeForFile',
 ]);
 
-/**
- * The DirectX a bottle's graphics choice names, by major version; undefined
- * for the default 9.0c, which a setup may still overwrite.
- *
- * @param {unknown} choice
- */
-function directxOf(choice){
-    if (choice === undefined)
-    {
-        return undefined;
-    }
-    const release = DIRECTX_RELEASES[/** @type {'7' | '8' | '9'} */ (String(choice))];
-    if (!release)
-    {
-        throw new Error(`unknown DirectX ${JSON.stringify(choice)}: `
-            + `the choices are ${Object.keys(DIRECTX_RELEASES).join(', ')}`);
-    }
-    return release;
-}
-
 /** The guest milliseconds a Sleep(0) that gives its turn away sits out. */
 const SLEEP_ZERO_ASIDE_MS = 1;
 
-/**
- * The registry a run starts from, as its first process makes it: the keys of
- * the Windows and the DirectX the machine is, and the processor at the speed
- * the engine's counter runs, under the name it is given. For a run whose
- * processes all stand in workers of their own, which the system makes before
- * any of them.
- *
- * @param {{ windows?: string, directx?: unknown, processorMhz?: number,
- *     processorName?: string, processors?: number, machine?: string, bits?: number }} [config]
- *     `processors`: how many the machine has -- the executors a process of
- *     the run is given, a CentralProcessor key for each; absent, one.
- */
-export function createRunRegistry(config){
-    return createRegistryService(createHive({ processorMhz: config?.processorMhz,
-        processorName: config?.processorName, processors: config?.processors,
-        windows: windowsVersion(config?.windows), directx: directxOf(config?.directx),
-        machine64: config?.machine === 'amd64' || config?.bits === 64 }));
-}
-
-/** The win32 layer's module for one graph; see `defaultModules`. */
+/** The win32 layer's module for one graph; see `bringLayers`. */
 export function createWin32Module(){
     /**
      * The instance this module object made last, for `diagnostics()` and
      * `dispose()`. Every graph is given module objects of its own
-     * (`defaultModules`), so a child's graph built beside its parent's has
+     * (`bringLayers`), so a child's graph built beside its parent's has
      * its own and neither one's going reaches the other's.
      *
      * The module contract puts both on the module rather than on the api, so

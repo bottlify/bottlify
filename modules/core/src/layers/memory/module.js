@@ -74,12 +74,12 @@ const within = (view, address, bytes)=>wholeAddress(address) + bytes <= view.byt
 const pointerBytes = new Uint8Array(8);
 const pointerScratch = new DataView(pointerBytes.buffer);
 
-/** The memory layer's module for one graph; see `defaultModules`. */
+/** The memory layer's module for one graph; see `bringLayers`. */
 export function createMemoryModule(){
     /**
      * The instance this module object made last, for `diagnostics()` and
      * `dispose()`. Every graph is given module objects of its own
-     * (`defaultModules`), so a child's graph built beside its parent's has
+     * (`bringLayers`), so a child's graph built beside its parent's has
      * its own and neither one's going reaches the other's.
      *
      * The module contract puts both on the module rather than on the api, so

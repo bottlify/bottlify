@@ -12,12 +12,11 @@
 
 import { readCapturedProgram } from './image-resources.js';
 import { assembleModules } from '../core.js';
-import { defaultModules } from '../layers/index.js';
-import { createRunRegistry } from '../layers/win32/module.js';
+import { LAYER_NAMES } from '../layers/index.js';
+import { createRunRegistry } from '../layers/win32/run-registry.js';
 import { GRAPHICS_CHOICES } from '../layers/graphics/choice.js';
-import { CORK_TSC_MHZ } from '../layers/cpu/internal/cork-host.js';
 import { SETTINGS, processorName } from '../settings.js';
-import { processorsFor } from '../layers/cpu/module.js';
+import { CORK_TSC_MHZ, processorsFor } from '../layers/cpu/machine.js';
 import { createWindowDirectory } from '../layers/win32/user32/directory.js';
 import { windowCells } from '../layers/win32/user32/manager.js';
 import { tellOpen } from '../system/link-tell.js';
@@ -296,7 +295,7 @@ export async function buildSystemHost(deps){
     const { options, events, system, translationStore, reader, now, across, libraries,
         home } = deps;
     const core = await assembleModules({
-        ...Object.fromEntries(defaultModules().map(module=>[module.name, false])),
+        ...Object.fromEntries(LAYER_NAMES.map(name=>[name, false])),
         log: { categories: { ...CALLS_OFF, ...options.log?.categories },
             capacity: options.log?.capacity, bytes: options.log?.bytes, now, run: options.run },
         filesystem: { volume: system.volume },

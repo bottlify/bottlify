@@ -7,7 +7,8 @@
 import { roomDenied } from './system/byte-range.js';
 import { makeScopedHost } from './system/host.js';
 import { ModuleRegistry } from './system/registry.js';
-import { defaultModules } from './layers/index.js';
+import { LAYER_NAMES, bringLayers } from './layers/index.js';
+import { normalizeConfig } from './system/config.js';
 
 /**
  * Assembles the engine's module graph from a configuration.
@@ -20,11 +21,14 @@ import { defaultModules } from './layers/index.js';
  * @param {Record<string, unknown>} [config] Map `module name -> boolean | object`.
  *        See system/config.js.
  * @param {import("./system/contract.js").BottlifyModule[]} [modules] The layers to plan from;
- *        the build's own unless a test brings stubs.
+ *        the build's own unless a test brings stubs. Of those, one switched off is not
+ *        brought.
  * @returns {Promise<import("./system/contract.js").CoreInstance>}
  */
-export async function assembleModules(config = {}, modules = defaultModules()){
-    const registry = new ModuleRegistry(modules);
+export async function assembleModules(config = {}, modules = undefined){
+    const registry = modules ? new ModuleRegistry(modules)
+        : new ModuleRegistry(await bringLayers([...normalizeConfig(config, LAYER_NAMES)]
+            .filter(([, { enabled }])=>enabled).map(([name])=>name)), LAYER_NAMES);
     const plan = registry.resolve(config);
 
     /** @type {Map<string, import("./system/contract.js").ModuleApi>} */

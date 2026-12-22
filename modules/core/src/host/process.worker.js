@@ -23,6 +23,9 @@
  * journal, diagnostics and layouts return on the link.
  */
 
+// Its machine's layers with it: this worker builds one at once.
+import { haveMachine } from '../layers/index.js';
+import * as machine from '../layers/machine.js';
 import { fileBytes } from '../layers/loader/internal/pe.js';
 import { programInPlaceOf } from '../layers/win32/programs/table.js';
 import { programFile } from '../process/libraries.js';
@@ -47,6 +50,8 @@ import { cacheSpace, ownedSpace } from '../layers/cache/module.js';
 import { listedFrom, watchBuffers } from '../system/buffers.js';
 import { errorText, toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';
+
+haveMachine(machine);
 
 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
 {

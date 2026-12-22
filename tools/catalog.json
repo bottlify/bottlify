@@ -840,6 +840,20 @@
    "tests": []
   },
   {
+   "path": "tools/checks/check-engine-thread.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "The engine's own thread loads no module of a layer it did not",
+   "command": "node tools/checks/check-engine-thread.mjs",
+   "tests": [
+    "tools/checks/check-engine-thread.test.js"
+   ],
+   "parts": [
+    "tools/checks/engine-thread-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-library-needs.mjs",
    "category": "checks",
    "kind": "check",

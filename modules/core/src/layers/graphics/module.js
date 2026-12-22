@@ -311,12 +311,12 @@ const bufferTotals = backend=>{
     };
 };
 
-/** What a pool says when nothing here can measure it. */
 /** The API the graphics worker plays for each library a program draws through. */
 const API_OF = Object.freeze(/** @type {Record<string, string>} */ ({ 'DDRAW.dll': 'd3d7',
     'D3D8.dll': 'd3d8', 'D3D9.dll': 'd3d9', 'D3D10.dll': 'd3d10', 'D3D10_1.dll': 'd3d10',
     'D3D11.dll': 'd3d10', 'DXGI.dll': 'd3d10', 'OPENGL32.dll': 'opengl' }));
 
+/** What a pool says when nothing here can measure it. */
 const NOT_MEASURED = 'not measured';
 const SCRATCH = Symbol('graphics scratch');
 
@@ -417,7 +417,7 @@ function lossOf(gpu){
 const roomsOf = cache=>({ scratch: name=>cache.scratch(name),
     hold: (name, length)=>cache.hold(name, length) });
 
-/** The graphics layer's module for one graph; see `defaultModules`. */
+/** The graphics layer's module for one graph; see `bringLayers`. */
 /**
  * The drawable OpenGL sees for a device context: a window's is its client
  * area, whichever of its DCs names it, as one from GetWindowDC spans the frame
@@ -451,7 +451,7 @@ export function createGraphicsModule(){
     /**
      * The instance this module object made last, for `diagnostics()` and
      * `dispose()`. Every graph is given module objects of its own
-     * (`defaultModules`), so a child's graph built beside its parent's has
+     * (`bringLayers`), so a child's graph built beside its parent's has
      * its own and neither one's going reaches the other's.
      *
      * The module contract puts both on the module rather than on the api, so
