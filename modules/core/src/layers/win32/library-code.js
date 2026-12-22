@@ -13,14 +13,14 @@
  */
 
 /**
- * What a library is made of: `code`, its import; `needs`,
- * the libraries its functions call at once, brought with it; `ordinals`, the
- * numbers its exports are imported by; `classes`, the COM classes its making
- * registers, by which a program may ask for it without loading it.
+ * What a library is made of: `code`, its import; `needs`, the libraries its functions
+ * call at once, brought with it; `ordinals`, the numbers its exports are imported by;
+ * `classes`, the COM classes its making registers, by which a program may ask for it
+ * without loading it; `since`, the first Windows with those, by major version.
  *
  * @typedef {{ code?: () => Promise<any>, needs?: readonly string[],
  *     ordinals?: (code: any) => Record<number, string>,
- *     classes?: readonly string[] }} LibraryCode
+ *     classes?: readonly string[], since?: number }} LibraryCode
  */
 
 /**
@@ -391,6 +391,7 @@ const OWN_CODE = {
     },
     'MMDevAPI.dll': {
         code: ()=>import('./ole32/mmdevapi.js'),
+        since: 6,
         classes: ['{BCDE0395-E52F-467C-8E3D-C4579291692E}'],
     },
     'jscript.dll': {

@@ -877,7 +877,7 @@ export function createWin32Module(){
             // Told apart from the classes of the libraries a making makes on its way.
             /** @type {Set<string>} */
             const servedInside = new Set();
-            const lazyLibraries = createLazyLibraries({ code: LIBRARY_CODE,
+            const lazyLibraries = createLazyLibraries({ code: LIBRARY_CODE, windows: windows.major,
                 brought: ()=>loadGuestCode(pointerSize === 8 ? 64 : 32),
                 around: (name, make)=>{
                     const before = new Set(com.registered());
@@ -3062,7 +3062,7 @@ export function createWin32Module(){
             lazyLibraries.serve('MMDevAPI.dll', ({ registerMmDevApiClasses })=>{
                 mmDevApi = registerMmDevApiClasses({
                     registry: com, vtables: comVtables, heap, guest,
-                    pointerSize, windows, divergence: config?.divergence,
+                    pointerSize, divergence: config?.divergence,
                     // A stream plays into the mixer waveOut writes to, against the
                     // guest's clock where nothing listens, and an event-driven one is
                     // woken by the multimedia timers.

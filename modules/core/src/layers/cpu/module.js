@@ -740,6 +740,13 @@ export function createCpuModule(){
             };
             state.memorySize = settings.memorySize;
             state.store = settings.cork?.store ?? null;
+            /** The translator, on its way while the other layers are made; `boot` waits for it. */
+            const engineComing = !settings.engineUrl ? null
+                : import(settings.engineUrl).then(async engine=>{
+                    await loadHostEngine({ ...settings, engine });
+                    return engine;
+                });
+            engineComing?.catch(()=>{});
             /**
              * The run's memory as the process places what its threads share in it, for
              * its life: each place given back once its executors are gone (`dispose`).
@@ -1055,11 +1062,11 @@ export function createCpuModule(){
                         throw new Error('cpu: already booted');
                     }
                     state.lastFault = null;
-                    if (!settings.engineUrl)
+                    if (engineComing === null)
                     {
                         throw new Error('cpu: engine "cork" needs an engineUrl');
                     }
-                    const engineModule = await import(settings.engineUrl);
+                    const engineModule = await engineComing;
                     state.engine = engineModule;
                     const problem = engineContractProblem(engineModule, settings.engineUrl);
                     if (problem)
@@ -1141,7 +1148,6 @@ export function createCpuModule(){
                             === true;
                         return here() || (cache.bringNow(space, key) ? here() : null);
                     };
-                    await loadHostEngine({ ...hostConfig, engine: engineModule });
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
                         ...(trace ? { writer: ()=>trace.writer() } : {}),
                         startup: settings.startup,

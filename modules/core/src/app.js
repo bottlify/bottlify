@@ -90,7 +90,7 @@ import { classServers } from './process/servers.js';
 import { IDLE_LOOK_MS } from './process/run-waits.js';
 import { ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE } from './process/process-layout.js';
 import {
-    buildSystemHost, corkArtifacts, inputRecipient, journalEvents,
+    buildSystemHost, corkArtifacts, engineVersion, inputRecipient, journalEvents,
 } from './process/system-host.js';
 import { furnishVolume, openSession } from './process/session.js';
 import { mountBundle } from './process/bundle-mount.js';
@@ -3749,6 +3749,20 @@ export async function createApp(options){
 }
 
 /**
+ * Asks for the files a process of this thread waits for one after another as it is
+ * built: over a network each is a wait of its own unless they are on their way together.
+ * What does not come is said by whoever waits for it.
+ *
+ * @param {AppOptions} options
+ */
+function askAhead(options){
+    const kind = options.executable ? imageKind(options.executable) : null;
+    const guest = kind?.kind === 'pe' && kind.bits ? loadGuestCode(kind.bits) : null;
+    guest?.catch(()=>{});
+    engineVersion(options.cork).catch(()=>{});
+}
+
+/**
  * @param {AppOptions} options
  * @param {(close: () => any) => void} onFailure
  * @returns {Promise<any>}
@@ -3765,6 +3779,10 @@ async function startApp(options, onFailure){
     // fails later somewhere that says nothing about why.
     windowsVersion(options.windows);
     refuseNoSpace(options);
+    if (options.system || (options.concurrency ?? 1) <= 1)
+    {
+        askAhead(options);
+    }
     // Settled once, here, so every process the run makes is built in it.
     options = withConcurrency(withCpuSetup(options));
     options = { ...options, processId: options.processId ?? runProcessId() };
