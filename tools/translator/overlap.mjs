@@ -18,7 +18,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { unpackSeed } from '../../modules/core/src/layers/cpu/internal/translation-store.js';
-import { unframe } from '../../modules/core/src/layers/cpu/internal/record-frame.js';
+import { unframe } from '../../modules/cork/src/runtime/record-frame.js';
 import { unpackRegion } from '../../modules/cork/src/runtime/cache.js';
 
 const [file] = process.argv.slice(2);

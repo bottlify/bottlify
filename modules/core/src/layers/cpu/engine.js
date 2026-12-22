@@ -31,14 +31,16 @@ export const ENGINE_CONTRACT = 1;
 /**
  * Why an engine module cannot run here, or null when it can.
  *
- * @param {{ contract?: unknown }} engineModule
+ * @param {{ contract?: unknown, recordFrames?: Partial<RecordFrames> }} engineModule
  * @param {string} url  Where it was loaded from, for the message.
  * @returns {string | null}
  */
 export function engineContractProblem(engineModule, url){
     if (engineModule.contract === ENGINE_CONTRACT)
     {
-        return null;
+        return typeof engineModule.recordFrames?.framing === 'function' ? null
+            : `cpu: the engine at ${url} has no recordFrames, which the translation store keeps`
+                + ' its records by: install the @bottlify/cork version core depends on';
     }
     const theirs = String(engineModule.contract ?? 'none');
     return `cpu: the engine at ${url} implements contract ${theirs}, this core needs`
@@ -467,6 +469,20 @@ export function engineContractProblem(engineModule, url){
  *     tier's start is paid once a process (`wasmInterpreterAfter`)
  */
 
+/** A record as a store keeps it: `write` lays its `length` bytes, the record borrowed till then.
+ * @typedef {{ length: number, write: (into: Uint8Array) => void }} Framed */
+
+/**
+ * How the engine's records are kept: as they are, or compressed. `compressedLength` answers
+ * -1 for a body `unframe` reads whole, which answers null where it is no record.
+ *
+ * @typedef {{ framing: (bytes: Uint8Array) => Framed,
+ *     unframe: (body: Uint8Array, room?: Uint8Array) => Uint8Array | null,
+ *     unframeLater: (body: Uint8Array) => Promise<Uint8Array | null>,
+ *     compressedLength: (body: Uint8Array) => number,
+ *     inflateInto: (body: Uint8Array, into: Uint8Array) => void }} RecordFrames
+ */
+
 /**
  * Where translations are kept between runs.
  *
@@ -494,17 +510,19 @@ export function engineContractProblem(engineModule, url){
  *     refused as it is made); optional elsewhere.
  * @property {(key: string, length: number) => ({ view: Uint8Array,
  *     done: (written: boolean) => boolean } | null | false)} [roomFor]  Room in the run's cache
- *     for a record of `length` framed bytes (`record-frame.js`) that another thread writes in
+ *     for a record of `length` framed bytes (`RecordFrames`) that another thread writes in
  *     place: `done(true)` keeps it, answering whether it was, `done(false)` lets it go. Null
  *     where the cache has none, false where another writer's room for the key is out (one at
  *     a time). Optional: an executor's put then crosses its link as bytes.
- * @property {(key: string, bytes: Uint8Array, options?: { needs?: string }) => Promise<void>} put
+ * @property {(key: string, bytes: Uint8Array, options?: { needs?: string,
+ *     framed?: Uint8Array }) => Promise<void>} put
  *     The bytes are the store's from the call on: a directory store hands a record that is the
  *     whole of its buffer to the worker that writes it, and the caller's view of it is then
  *     empty. `needs` names the record this one's code is in (a region's batch module): a
  *     store that lets records go by their last use keeps the two together only as far as a
  *     region read reads its module too, and a region whose module went is a miss
- *     (`missNoModule`).
+ *     (`missNoModule`). `framed` is the same record framed already (`RecordFrames`), by the
+ *     translation worker that made it: a store that keeps records framed takes it as it is.
  * @property {boolean} [lent]  Whether `put` only borrows its bytes: it has read them once its
  *     promise settles, so a batch module is put from the run's memory where it was made, and
  *     its range given back then. A store without it is handed an array of its own. Optional.

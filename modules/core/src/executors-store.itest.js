@@ -17,6 +17,7 @@ import { createApp } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { createMemoryDirectory } from './layers/cpu/internal/translation-store.js';
 import { createDirectoryTranslationStore } from './process/directory-translation-store.js';
+import * as recordFrames from '../../cork/src/runtime/record-frame.js';
 
 /** @param {number} value */
 const u32 = value=>[
@@ -126,7 +127,8 @@ async function run(store){
 
 test('a second run\'s other executors read the stored batch modules in the run\'s cache, '
     + 'not sent a copy of them', { timeout: 600_000 }, async t=>{
-    const store = await createDirectoryTranslationStore(createMemoryDirectory(), 'executors-store');
+    const store = await createDirectoryTranslationStore(createMemoryDirectory(), 'executors-store',
+        recordFrames);
     const first = await run(store);
     assert.equal(first.code, 7);
     const second = await run(store);

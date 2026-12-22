@@ -131,6 +131,7 @@ import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/
 import { archiveDisc, collectFrom, collectLayer, discOptions, placementOf, prefixOptions,
     readZip } from '../../modules/installer/src/index.js';
 import { bundleDir, hostFiles, number as numberOf, option, options } from '../lib/common.mjs';
+import * as recordFrames from '../../modules/cork/src/runtime/record-frame.js';
 
 const argv = process.argv.slice(2);
 /** @param {string} flag @param {number} fallback */
@@ -449,7 +450,8 @@ const runOptions = {
         // the store's own format, as the origin's file system keeps them for a
         // page, so ngen's next worker finds what the last translated.
         ...argv.includes('--store') && argv[argv.indexOf('--store') + 1] === 'memory'
-            ? { store: await createDirectoryTranslationStore(createMemoryDirectory(), 'run') }
+            ? { store: await createDirectoryTranslationStore(createMemoryDirectory(), 'run',
+                recordFrames) }
             : {},
     } },
     // `--graphics JSON`: the graphics layer's settings beside these, `guestCode` among them.

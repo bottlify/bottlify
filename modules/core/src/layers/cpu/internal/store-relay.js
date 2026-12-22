@@ -15,10 +15,9 @@
  * can instead lay an immutable module in STORE_SPACE for the executors.
  */
 
-import { reportingWrites, writeInput } from './store-writes.js';
-import { framing } from './record-frame.js';
+import { neededBy, reportingWrites, writeInput } from './store-writes.js';
 import { cacheSpace, joinedReader, joinedSpace } from '../../cache/module.js';
-import { fileNameOf, plainWriter } from './translation-store.js';
+import { asFramed, fileNameOf, plainWriter } from './translation-store.js';
 
 /**
  * The names of the run's cache the process puts those records under, read by
@@ -257,8 +256,9 @@ export function answerStoreAsks({ store, space, kept, failed }){
  * @param {{ call: (method: string, args: any[]) => Promise<any>,
  *     ask: (method: string, args: any[]) => number,
  *     tell: (method: string, args: any[]) => void }} link
+ * @param {import('../engine.js').RecordFrames} frames
  */
-export function storeClient({ ask: request, call, tell }){
+export function storeClient({ ask: request, call, tell }, frames){
     /** @type {ReturnType<typeof joinedSpace> | null} */
     let cache = null;
     /**
@@ -266,7 +266,7 @@ export function storeClient({ ask: request, call, tell }){
      * process's store keeps its records: only its key and place cross the link. Null
      * before the executor is joined to that cache.
      *
-     * @type {((key: string, bytes: Uint8Array) => Promise<void>) | null}
+     * @type {((key: string, bytes: Uint8Array, framed?: Uint8Array) => Promise<void>) | null}
      */
     let record = null;
     /**
@@ -365,11 +365,11 @@ export function storeClient({ ask: request, call, tell }){
         put(key, bytes, options){
             if (record !== null)
             {
-                return record(key, bytes);
+                return record(key, bytes, options?.framed);
             }
             // A view of the run's memory would cross as its place, which the caller gives
             // back before the process reads it.
-            write('put', [key, writeInput(store, 'put', bytes), options]);
+            write('put', [key, writeInput(store, 'put', bytes), neededBy(options)]);
             return Promise.resolve();
         },
         append(key, bytes){
@@ -398,8 +398,8 @@ export function storeClient({ ask: request, call, tell }){
             const reader = joinedReader(joined);
             const scratch = cacheSpace(reader, STORE_SPACE);
             const { memory } = joined.shared;
-            record = async(key, bytes)=>{
-                const frame = await framing(bytes);
+            record = async(key, bytes, framed)=>{
+                const frame = framed ? asFramed(framed) : frames.framing(bytes);
                 // A link closed meanwhile writes nothing: the run is ending.
                 const at = await call('room', [key, frame.length]).catch(()=>-1);
                 writeRoom(memory, at, frame.length, frame.write, 'recorded', key);

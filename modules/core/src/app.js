@@ -89,7 +89,7 @@ import { classServers } from './process/servers.js';
 import { IDLE_LOOK_MS } from './process/run-waits.js';
 import { ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE } from './process/process-layout.js';
 import {
-    buildSystemHost, corkArtifacts, inputRecipient, journalEvents,
+    buildSystemHost, corkArtifacts, inputRecipient, journalEvents, recordFramesOf,
 } from './process/system-host.js';
 import { furnishVolume, openSession } from './process/session.js';
 import { mountBundle } from './process/bundle-mount.js';
@@ -2139,7 +2139,7 @@ async function buildApp(options){
         : options.cork.config.store;
     const translationStore = await resolveTranslationStore(storeSpec,
         options.bundle?.id ?? options.id ?? 'bundle', /** @type {any} */ (options.cache)?.home,
-        detail=>reportDivergence('cork', detail, 'loss'));
+        ()=>recordFramesOf(options.cork), detail=>reportDivergence('cork', detail, 'loss'));
     // Closed with this machine only when opened for it: a store handed in is
     // the run's, shared with the machines of the processes still running.
     const ownsTranslationStore = storeSpec === 'local';
@@ -4133,7 +4133,7 @@ async function startApp(options, onFailure){
     // Its records are bodies of the run's cache, kept for later runs in its store.
     const openedStore = await resolveTranslationStore(runStoreSpec,
         options.bundle?.id ?? options.id ?? 'bundle', runCache,
-        detail=>events.emit('loss', { api: 'cork', detail }));
+        ()=>recordFramesOf(options.cork), detail=>events.emit('loss', { api: 'cork', detail }));
     // Processes in workers of their own: the batch modules they compile are
     // kept alive here, beside the store they are stored in, for the next ones
     // to find compiled (`withHeldModules`), where the engine hands code by

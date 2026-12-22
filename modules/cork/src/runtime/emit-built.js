@@ -68,7 +68,7 @@ import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
  * @property {number} emitMs
  * @property {number} encodeMs
  * @property {string} [digest]  `moduleDigest` of `module`, taken by a translation worker
- * @property {Uint8Array} [packed]  and the store's record of `module` (`packRegion`)
+ * @property {Uint8Array} [packed]  its record (`packRegion`) @property {Uint8Array} [framed] kept
  */
 
 /**

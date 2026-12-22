@@ -104,9 +104,6 @@
   "src/layers/cpu/internal/store-writes.js": {
    "block copied (.slice)": 1
   },
-  "src/layers/cpu/internal/record-frame.js": {
-   "block into block (.set)": 6
-  },
   "src/layers/cache/store.js": {
    "guest -> host, string": 1
   },

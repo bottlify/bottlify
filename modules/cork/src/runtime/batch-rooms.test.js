@@ -23,6 +23,8 @@ import { CACHE_VERSION, moduleDigest, packRegion, unpackRegion } from './cache.j
 import { emitBatch } from './emit-built.js';
 import { keptEmitCache, putAll, readingSpace } from './kept.js';
 import { ownLayout } from './layout.js';
+import * as recordFrames from './record-frame.js';
+
 
 /** The events' turn, and the settled promises before it. */
 const turn = ()=>new Promise(resolve=>setImmediate(resolve));
@@ -136,7 +138,8 @@ for (const [bits, apart] of /** @type {[32 | 64, boolean][]} */ ([[32, false], [
                     const record = packRegion({ module: batch.module, labels: [], cut: [],
                         entryTop: 0, instructions: 0 }, CACHE_VERSION, true);
                     assert.equal(record.buffer, batch.module.buffer, 'packed in place');
-                    const store = stores[name] ??= createCacheTranslationStore(cache, name, said);
+                    const store = stores[name] ??= createCacheTranslationStore(cache, name,
+                        recordFrames, said);
                     rooms.readUntil(batch.module, store.put('module', record));
                     rooms.readUntil(batch.module, turn().then(turn).then(()=>{
                         late.push(hashOf(record));
@@ -327,11 +330,18 @@ for (const lent of [true, false])
         const store = {
             ...lent ? { lent } : {},
             get: async()=>null,
-            /** @param {string} key @param {Uint8Array} bytes */
-            put: (key, bytes)=>{
+            /** @param {string} key @param {Uint8Array} bytes @param {{ framed?: Uint8Array }} [options] */
+            put: (key, bytes, options)=>{
+                const framed = options?.framed;
+                assert.equal(framed !== undefined, lent && key.includes('/module/'));
                 shared += key.includes('/module/') && !(bytes.buffer instanceof ArrayBuffer) ? 1 : 0;
                 const done = new Promise(resolve=>setTimeout(resolve, lent ? 30 : 0)).then(()=>{
                     records.set(key, lent ? new Uint8Array(bytes) : bytes);
+                    if (framed)
+                    {
+                        assert.deepEqual(hashOf(framed), hashOf(recordFrames.frame(bytes)),
+                            'as the store frames it');
+                    }
                 });
                 puts.push(done);
                 return done;
