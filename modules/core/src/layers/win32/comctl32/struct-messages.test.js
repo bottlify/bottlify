@@ -15,6 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fieldsOf } from '../../../system/layout.js';
 import { wideControl } from './wide.fixture.js';
+import { COMBOBOXEX_STRUCTURES, createComboBoxExProcedure } from './comboex.js';
 import { HEADER_STRUCTURES, createHeaderProcedure } from './header.js';
 import { LISTVIEW_STRUCTURES, createListViewProcedure } from './listview.js';
 import { REBAR_STRUCTURES, createRebarProcedure } from './rebar.js';
@@ -33,6 +34,7 @@ import { TREEVIEW_STRUCTURES, createTreeViewProcedure } from './treeview.js';
  * @type {[string, Map<number, import('../../../system/layout.js').Layout>, any, number[]?][]}
  */
 const CONTROLS = [
+    ['ComboBoxEx32', COMBOBOXEX_STRUCTURES, createComboBoxExProcedure],
     ['ReBarWindow32', REBAR_STRUCTURES, createRebarProcedure],
     ['msctls_statusbar32', STATUSBAR_STRUCTURES, createStatusBarProcedure],
     ['SysHeader32', HEADER_STRUCTURES, createHeaderProcedure],

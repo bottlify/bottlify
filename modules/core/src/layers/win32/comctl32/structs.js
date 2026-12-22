@@ -130,6 +130,11 @@ export const COLORSCHEME = struct([['dwSize', 'u32'], ['clrBtnHighlight', 'u32']
 export const NMREBARCHEVRON = struct([['hdr', NMHDR], ['uBand', 'u32'], ['wID', 'u32'],
     ['lParam', 'iptr'], ['rc', RECT], ['lParamNM', 'iptr']]);
 
+export const COMBOBOXEXITEM = struct([['mask', 'u32'], ['iItem', 'iptr'], ['pszText', 'iptr'],
+    ['cchTextMax', 'i32'], ['iImage', 'i32'], ['iSelectedImage', 'i32'], ['iOverlay', 'i32'],
+    ['iIndent', 'i32'], ['lParam', 'iptr']]);
+export const NMCOMBOBOXEX = struct([['hdr', NMHDR], ['ceItem', COMBOBOXEXITEM]]);
+
 export const NMUPDOWN = struct([['hdr', NMHDR], ['iPos', 'i32'], ['iDelta', 'i32']]);
 export const PBRANGE = struct([['iLow', 'i32'], ['iHigh', 'i32']]);
 export const INITCOMMONCONTROLSEX = struct([['dwSize', 'u32'], ['dwICC', 'u32']]);
