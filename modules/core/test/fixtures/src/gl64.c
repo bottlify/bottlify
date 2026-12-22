@@ -9,9 +9,13 @@
  * passed in XMM registers and past them in single stack slots -- read back
  * through the getters to show they arrived as they were sent -- a pointer a
  * query writes whole, an extension's entry point, and a frame: a clear and a
- * triangle, swapped. Each check prints a line; the exit code counts the
- * checks that failed.
+ * triangle, swapped, and one drawn from arrays and indices in memory reserved
+ * past 4 GiB, as a Unity player reserves its heap. There too lie a matrix it
+ * loads, a texture it uploads and where it reads the texture back. Each check
+ * prints a line; the exit code counts the checks that failed.
  */
+
+#include "far-memory.h"
 
 typedef unsigned long DWORD;
 typedef unsigned int UINT;
@@ -93,6 +97,16 @@ __declspec(dllimport) void __stdcall glEnd(void);
 __declspec(dllimport) void __stdcall glColor3f(GLfloat, GLfloat, GLfloat);
 __declspec(dllimport) void __stdcall glVertex2f(GLfloat, GLfloat);
 __declspec(dllimport) void __stdcall glFlush(void);
+__declspec(dllimport) void __stdcall glEnableClientState(GLenum);
+__declspec(dllimport) void __stdcall glDisableClientState(GLenum);
+__declspec(dllimport) void __stdcall glColorPointer(GLint, GLenum, GLsizei, const void *);
+__declspec(dllimport) void __stdcall glDrawElements(GLenum, GLsizei, GLenum, const void *);
+__declspec(dllimport) void __stdcall glLoadMatrixf(const GLfloat *);
+__declspec(dllimport) void __stdcall glGenTextures(GLsizei, UINT *);
+__declspec(dllimport) void __stdcall glBindTexture(GLenum, UINT);
+__declspec(dllimport) void __stdcall glTexImage2D(GLenum, GLint, GLint, GLsizei, GLsizei, GLint,
+    GLenum, GLenum, const void *);
+__declspec(dllimport) void __stdcall glGetTexImage(GLenum, GLint, GLenum, GLenum, void *);
 __declspec(dllimport) GLenum __stdcall glGetError(void);
 
 #define WS_OVERLAPPEDWINDOW 0x00cf0000
@@ -112,6 +126,16 @@ __declspec(dllimport) GLenum __stdcall glGetError(void);
 #define GL_FLOAT 0x1406
 #define GL_VERTEX_ARRAY_POINTER 0x808E
 #define GL_TEXTURE1_ARB 0x84C1
+#define GL_VERTEX_ARRAY 0x8074
+#define GL_COLOR_ARRAY 0x8076
+#define GL_UNSIGNED_SHORT 0x1403
+#define GL_UNSIGNED_BYTE 0x1401
+#define GL_TEXTURE_2D 0x0DE1
+#define GL_RGBA 0x1908
+#define GL_SYNC_GPU_COMMANDS_COMPLETE 0x9117
+#define GL_ALREADY_SIGNALED 0x911A
+#define GL_CONDITION_SATISFIED 0x911C
+#define GL_SYNC_FLUSH_COMMANDS_BIT 1
 
 /* What an out parameter holds before the call: a high half a 32-bit write leaves. */
 #define STALE ((void *)0xdeadbeef00000000ull)
@@ -143,6 +167,34 @@ static LRESULT window_procedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
 }
 
 static const GLfloat corners[6] = { 0.0f, 0.5f, 0.5f, -0.5f, -0.5f, -0.5f };
+static const GLfloat array_corners[8] = { 9.0f, 9.0f, 0.0f, 0.625f, 0.625f, -0.625f, -0.625f,
+    -0.625f };
+static const GLfloat array_colours[16] = { 0, 0, 0, 0, 0.125f, 0.375f, 0.875f, 1, 0.125f, 0.375f,
+    0.875f, 1, 0.125f, 0.375f, 0.875f, 1 };
+static const WORD array_indices[3] = { 1, 2, 3 };
+static const GLfloat shifted[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.5f, 0.25f, 0, 1 };
+static const BYTE texels[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+
+/* What the calls are given, past 4 GiB. */
+typedef struct
+{
+    GLfloat corners[8];
+    GLfloat colours[16];
+    GLfloat shifted[16];
+    GLdouble loaded[16];
+    BYTE texels[16];
+    BYTE back[16];
+    WORD indices[3];
+    UINT texture;
+} FAR_MEMORY;
+
+static void copy(void *to, const void *from, int bytes)
+{
+    for (int i = 0; i < bytes; i++)
+    {
+        ((volatile BYTE *)to)[i] = ((const BYTE *)from)[i];
+    }
+}
 
 int mainCRTStartup(void)
 {
@@ -220,6 +272,50 @@ int mainCRTStartup(void)
         activeTexture(0x84C0);
     }
 
+    FAR_MEMORY *far = far_memory(sizeof(FAR_MEMORY));
+    check("memory past 4 GiB", far != 0);
+    if (!far)
+    {
+        ExitProcess(100);
+    }
+    copy(far->corners, array_corners, sizeof array_corners);
+    copy(far->colours, array_colours, sizeof array_colours);
+    copy(far->indices, array_indices, sizeof array_indices);
+    copy(far->shifted, shifted, sizeof shifted);
+    copy(far->texels, texels, sizeof texels);
+
+    glLoadMatrixf(far->shifted);
+    glGetDoublev(GL_MODELVIEW_MATRIX, far->loaded);
+    check("glLoadMatrixf reads memory past 4 GiB and glGetDoublev writes it",
+        far->loaded[12] == 0.5 && far->loaded[13] == 0.25 && far->loaded[15] == 1.0);
+    glLoadIdentity();
+
+    glGenTextures(1, &far->texture);
+    glBindTexture(GL_TEXTURE_2D, far->texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, far->texels);
+    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, far->back);
+    int same = far->texture != 0;
+    for (int i = 0; i < 16; i++)
+    {
+        same = same && far->back[i] == texels[i];
+    }
+    check("a texture uploaded from past 4 GiB and read back there", same);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    void *(__stdcall *fenceSync)(GLenum, GLbitfield) =
+        (void *(__stdcall *)(GLenum, GLbitfield))wglGetProcAddress("glFenceSync");
+    GLenum (__stdcall *clientWaitSync)(void *, GLbitfield, unsigned long long) =
+        (GLenum (__stdcall *)(void *, GLbitfield, unsigned long long))
+        wglGetProcAddress("glClientWaitSync");
+    int waited = 0;
+    if (fenceSync && clientWaitSync)
+    {
+        void *fence = fenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        GLenum answer = clientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+        waited = answer == GL_ALREADY_SIGNALED || answer == GL_CONDITION_SATISFIED;
+    }
+    check("glClientWaitSync's 64-bit timeout, in one register", waited);
+
     glViewport(0, 0, 160, 120);
     glClear(GL_COLOR_BUFFER_BIT);
     glBegin(GL_TRIANGLES);
@@ -228,8 +324,18 @@ int mainCRTStartup(void)
     glVertex2f(0.5f, -0.5f);
     glVertex2f(-0.5f, -0.5f);
     glEnd();
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glVertexPointer(2, GL_FLOAT, 0, far->corners);
+    glColorPointer(4, GL_FLOAT, 0, far->colours);
+    pointer = STALE;
+    glGetPointerv(GL_VERTEX_ARRAY_POINTER, &pointer);
+    check("glGetPointerv of an array past 4 GiB", pointer == (void *)far->corners);
+    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, far->indices);
+    glDisableClientState(GL_COLOR_ARRAY);
+    glDisableClientState(GL_VERTEX_ARRAY);
     glFlush();
-    check("a frame: a clear and a triangle, with no error", glGetError() == 0);
+    check("a frame: a clear and two triangles, with no error", glGetError() == 0);
     check("SwapBuffers", SwapBuffers(dc));
 
     check("wglMakeCurrent(none) and wglDeleteContext",

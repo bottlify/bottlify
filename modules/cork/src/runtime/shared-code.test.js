@@ -109,6 +109,29 @@ test('a reader the ring lapped is told everything went', ()=>{
     assert.deepEqual(seen, [[0x5000, 4]], 'and goes on from there');
 });
 
+test('the journal says how many pages a window of its writes lay on, and how far a reader fell'
+    + ' behind', ()=>{
+    const m = memory();
+    const [a, b] = [0, 1].map(index=>executor(m, index));
+    // Three in four on one page, the rest on eight others; then half a window more.
+    for (let i = 0; i < CODE_WRITE_SLOTS * 1.5; i++)
+    {
+        a.publish(i % 4 !== 0 ? 0x5000 + i % 4096 : 0x10000 + (i / 4 % 8) * 4096, 1);
+        if (i === 99 || i === 1099)
+        {
+            b.take(()=>{});
+        }
+    }
+    b.take(()=>{});
+    b.take(()=>{});
+    assert.deepEqual(a.journal(), { writes: 1.5 * CODE_WRITE_SLOTS, windows: 1, pages: 9,
+        mostPages: 9, busiest: 0.75 * CODE_WRITE_SLOTS, readings: 0, waiting: 0, mostWaiting: 0,
+        records: CODE_WRITE_SLOTS, pagesNow: 9 });
+    const { readings, waiting, mostWaiting } = b.journal();
+    assert.deepEqual([readings, waiting, mostWaiting], [3, 1.5 * CODE_WRITE_SLOTS,
+        1.5 * CODE_WRITE_SLOTS - 1100], 'a look that finds none is no reading');
+});
+
 test('stack pages one executor is told of, and switches one flips, every executor reads', ()=>{
     const m = memory();
     const [a, b] = [0, 1].map(index=>executor(m, index));
@@ -163,7 +186,7 @@ test('an executor\'s second runtime over the record opens it: nothing another ex
 });
 
 function sharedRuntimes(layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16 }),
-    blockProfile = false)
+    blockProfile = false, more = {})
 {
     const profile = blockProfile ? Tables.BLOCK_PROFILE_SIZE : 0;
     const at = pagesFor(layout, tablesSize(layout) + profile) * PAGE;
@@ -174,7 +197,8 @@ function sharedRuntimes(layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 1
     const [a, b] = [0, 1].map(index=>createCorkRuntime({
         memory: ram, layout,
         read: address=>bytes[readableFrameOffset(view, layout, address, 1) ?? -1] ?? 0,
-        config: { blockProfile, sharedCode: { at, index, identity: run.identities.join() } },
+        config: { ...more, blockProfile,
+            sharedCode: { at, index, identity: run.identities.join() } },
         imports: { trap: ()=>0, rdtsc: ()=>0 },
     }));
     return { a, b, bytes, ram, layout, at };
@@ -302,10 +326,57 @@ test('a lapped journal drops the regions whose bytes changed and keeps the rest'
     assert.equal(b.entryOf(written), -1, 'the region whose byte changed goes');
     assert.ok(b.entryOf(kept) >= 0, 'the region whose bytes are as formed stays');
     assert.equal(b.diagnostics().invalidations, 1);
-    assert.deepEqual(/** @type {any} */ (b.diagnostics()).journalLaps,
-        { laps: 1, checked: 2, dropped: 1, unread: 0 });
+    const { ms, longestMs, journal, ...laps } = /** @type {any} */ (b.diagnostics()).journalLaps;
+    assert.deepEqual(laps, { laps: 1, checked: 2, dropped: 1 });
+    assert.ok(ms > 0 && ms === longestMs, 'its one lap timed');
+    assert.deepEqual([journal.readings, journal.mostWaiting], [1, CODE_WRITE_SLOTS + 1]);
     assert.equal(/** @type {any} */ (a.diagnostics()).journalLaps.laps, 0, 'its own writes');
 });
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a lap with every region's record on the disk drops the changed ones alone, ${bits}-bit`,
+        async()=>{
+            const { memoryTranslationStore } = await import('./cache.js');
+            const turn = ()=>new Promise(resolve=>setTimeout(resolve, 1));
+            let read = 0;
+            // Every record is answered a turn later, as one gone to the disk is.
+            const store = { ...memoryTranslationStore(), readCurrent: async()=>{
+                read++;
+                await turn();
+                return null;
+            } };
+            const { a, b, bytes } = sharedRuntimes(ownLayout({ ramSize: 4 << 20,
+                hashSlots: 1 << 16, bits }), false, { store, bundleId: 'test' });
+            const starts = Array.from({ length: 30 }, (_, i)=>0x100000 + i * 0x1000);
+            for (const [i, at] of starts.entries())
+            {
+                // mov eax, i; jnz over the hlt; hlt; hlt
+                bytes.set([0xb8, i, 0, 0, 0, 0x75, 0x01, 0xf4, 0xf4], at);
+                b.noteHot(at);
+                b.noteHot(at);
+            }
+            while (starts.some(at=>b.entryOf(at) < 0))
+            {
+                await b.translatePending();
+                await turn();
+            }
+            const rewritten = starts.filter((_, i)=>i % 7 === 3);
+            rewritten.forEach(at=>{
+                bytes[at + 1] ^= 0x80;
+            });
+            read = 0;
+            for (let i = 0; i <= CODE_WRITE_SLOTS; i++)
+            {
+                a.codeWritten(starts[0], 1);
+            }
+            b.takeCodeWrites();
+            assert.deepEqual(starts.filter(at=>b.entryOf(at) < 0), rewritten);
+            assert.equal(read, 0, 'the store was not asked');
+            const { laps, checked, dropped } = /** @type {any} */ (b.diagnostics()).journalLaps;
+            assert.deepEqual([laps, checked, dropped], [1, 30, rewritten.length]);
+        });
+}
 
 test('a range crossing the far end also invalidates the last page of the low block', async()=>{
     const end = 2 ** 32;

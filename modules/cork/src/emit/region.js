@@ -322,7 +322,7 @@ const EXIT_KINDS = 8;
 // run down from i32 to v128.
 const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from: 13,
     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
-    fixedBits: 20, frameMiss: 21, frameCode: 22, pageLow: 23, pageHigh: 24, openPage: 25,
+    fixedBits: 20, frameMiss: 21, frameWhy: 22, pageLow: 23, pageHigh: 24, openPage: 25,
     pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30 };
 
 /** The mark of the region's end, before its epilogue (`markBlock`). */
@@ -548,7 +548,6 @@ const NO_BLOCKS = [];
  * @property {number} codeHit         the helper telling whether a byte lies in translated code
  * @property {number} spanHit         whether a store to a span of bytes reaches translated code
  * @property {number} windowHit       an access group's window test (`emitGroupChecks`)
- * @property {number} frameHit        an access's frame entry with CHECK or SEAM (`takeFrameEntry`)
  * @property {number} rdtsc            the host's time-stamp counter, imported by every region
  * @property {number} f80ToF64         the extended-precision readers
  * @property {number} f64ToF80

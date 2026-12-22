@@ -18,6 +18,30 @@
  * with a floor and a ceiling (§12.6).
  */
 
+/** When a run on the virtual clock starts, the same for every one: 2026-01-01, UTC. */
+const VIRTUAL_EPOCH = 1767225600000;
+
+/**
+ * The clock the guest's is credited from. The machine's; or, on `clock: 'virtual'`,
+ * the program's own instructions as time and the waits nothing else could run in
+ * (`leap`), so that a run on one executor is the same whenever and wherever it is
+ * made.
+ *
+ * @param {() => number | null} virtualNow  The cpu layer's; null on the machine's clock.
+ */
+export function createHostClock(virtualNow){
+    const virtual = virtualNow() !== null;
+    let leapt = VIRTUAL_EPOCH;
+    return {
+        virtual,
+        now: virtual ? ()=>/** @type {number} */ (virtualNow()) + leapt : ()=>Date.now(),
+        /** Passes a wait on the virtual clock. @param {number} ms */
+        leap(ms){
+            leapt += ms;
+        },
+    };
+}
+
 /**
  * @param {Object} [options]
  * @param {() => number} [options.now]      Host clock, in milliseconds.

@@ -22,6 +22,7 @@ import { widthOf } from '../emit/width.js';
 import { SHARED_MAX_PAGES, SHARED_MAX_PAGES_64 } from '../wasm/shared-import.js';
 import { RUNTIME_HELPERS, routineHelper } from '../helpers.js';
 import { createEntries } from './entries.js';
+import { createRegionFacts } from './region-facts.js';
 import { codeBlockPages, createPageTable, readableFrameOffset } from './pages.js';
 import { createSharedCode } from './shared-code.js';
 import { Tables, basesOf, closeFramesPastRam, placedLayout, tablesSize } from './layout.js';
@@ -174,6 +175,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     const entries = createEntries({ run: settings.run,
         ...table ? { memory, hashBase: layout.tables + Tables.HASH,
             shift: layout.hashShift ?? 16, zeroed: settings.tablesZeroed === true } : {} });
+    const facts = createRegionFacts(settings.run);
     /** @type {DataView | null} */
     let cachedView = null;
     // One view, taken again only when the memory grew (which detaches the
@@ -236,8 +238,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     return { memory, layout, sharedLayout, config, imports, features, nowMs, ramOf, codeBase,
         read, readBytes, settings, cacheVersion, clock, formOptions, formHere, leaveOut, found,
         emitLayout, rangeParam, baseGlobals, sharedMemory, codeShared, pages, codePages,
-        table, resumable, entries, view, guestBytes, counterWord, profiling, transfersCounted,
-        sharesStore };
+        table, resumable, entries, facts, view, guestBytes, counterWord, profiling,
+        transfersCounted, sharesStore };
 }
 
 /**
@@ -270,23 +272,17 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
 /**
  * @typedef {Object} RegionRecord
  * @property {number} entry
- * @property {Set<number>} pages
- * @property {Set<number>} [reads]   every page forming read: what a worker forms it from
- * @property {Set<number>} [formable]   every page forming was told it may form code on
+ * @property {number} facts   where its blocks, labels and pages lie (`region-facts.js`),
+ *     `NO_FACTS` once it is taken out
  * @property {number[]} slots   entry indices
  * @property {number} table     the function's index in the table, or -1
- * @property {import('./spans.js').Spans} spans   the blocks' [start, end), flat
  * @property {string} [summaryText]  what forming found (`RegionSummary`), as text, where no
  *     store keeps it: else it is read from the region's record there (`summaryKept`)
  * @property {{ start: number, bytes: Uint8Array }[]} [sources]  every byte forming read,
  *     as it read them, kept where a store into code reached one of its pages before: a
  *     later store there drops it only when it changes one of them (`storedInto`)
- * @property {Map<number, [number, number]>} extents  by page, the code granules its
- *     blocks cover there, [from, to)
  * @property {number} entryTop  the x87 top it was formed for
  * @property {string} hash      of its bytes, which a relink forms it from again
- * @property {string} labels    its block starts and labels, which a relinked function
- *     must keep for the entries to stand
  * @property {boolean} [linked]  its function is in a relinked module already
  * @property {string} [kept]  where its function is in the run's cache, or why not, as its
  *     last emitting said (`BuiltBatch.keptAs`): a relink names why it emits it again
@@ -300,8 +296,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {boolean} [flat]  compiled with guest memory addressed flat, no frame's entry read
  * @property {boolean} [checked]  an x87 region whose entries test nothing of the stack's shape
  * @property {boolean} [copies]  its blocks inside its loops are entered through copies
- *     (`emitRegion`); without, they have no entry (`closed`)
- * @property {number[]} [closed]  the starts of those blocks with no entry
+ *     (`emitRegion`); without, they have no entry (`facts.closed`)
  * @property {number} [blocks]  how many blocks it has: a label from twice as many is a copy's
  * @property {Placed} [module]  the placed module its table index is in (`placeModule`)
  * @property {Held} [held]  the module its function is in (`cacheBytes`)

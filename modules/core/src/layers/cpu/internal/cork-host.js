@@ -4521,6 +4521,8 @@ export function createCorkHost(config){
         placed: at=>placed(hostAt(at)),
         /** Where the frame table lies in the memory's buffer, in bytes; -1 where there is none. */
         framesAt: ()=>(mmuWord < 0 ? -1 : mmuWord * 4),
+        /** How many frames it has: a 64-bit space's reach past 4 GiB. */
+        frameCount: ()=>(mmuWord < 0 ? 0 : spaceFrames),
         /** Whether the RAM lies in the run's memory (a space), not in a memory of its own. */
         ramInRun: ()=>spaced,
         /**
@@ -4853,6 +4855,9 @@ export function createCorkHost(config){
             read: ()=>null,
         },
     };
+
+    /** The host's clock on `clock: 'virtual'`: the milliseconds the instructions retired are. */
+    host.virtualNow = virtualClock ? now : null;
 
     /**
      * Runs the time-stamp counter on the guest's clock from here on.

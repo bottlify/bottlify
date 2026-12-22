@@ -269,6 +269,27 @@ test('waking a thread that is not blocked changes nothing', ()=>{
     assert.equal(sched.wake(a), false);
 });
 
+test('a wake is taken back from a thread that has not run since, and from no other wait', ()=>{
+    const { sched } = scheduler();
+    const a = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
+    sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'b' });
+    sched.block(a, 'a section');
+    assert.equal(sched.rewait(a, 'a section'), false, 'not woken');
+    sched.wake(a);
+    assert.equal(sched.rewait(a, 'an event'), false, 'woken from another wait');
+    assert.equal(sched.rewait(a, 'a section'), true);
+    assert.deepEqual(sched.diagnostics().waiting, ['a: a section']);
+    assert.equal(sched.runOnce().ran.name, 'b');
+    assert.equal(sched.runOnce().ran.name, 'b', 'it waits');
+
+    sched.wake(a);
+    while (sched.runOnce().ran.name !== 'a')
+    {
+        // Its turn comes.
+    }
+    assert.equal(sched.rewait(a, 'a section'), false, 'it has run');
+});
+
 test('an idle system is distinguishable from a busy one', ()=>{
     const { sched } = scheduler();
     const only = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000 });

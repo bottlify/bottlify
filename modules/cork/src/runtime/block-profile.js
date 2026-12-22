@@ -13,10 +13,9 @@
 
 import { MECHANISM_NAMES, Tables, blockProfileAt, mechanismAt, transferTargetAt }
     from './layout.js';
-import { spanPairs } from './spans.js';
 
 /**
- * @typedef {{ entry: number, spans: import('./spans.js').Spans }} ProfiledRegion
+ * @typedef {{ entry: number, spans: [number, number][] }} ProfiledRegion
  *     what a region record tells the profile: its entry and its blocks' spans
  */
 
@@ -36,7 +35,7 @@ export function blockCounts(data, layout, regions){
     const regionOf = new Map();
     for (const record of regions)
     {
-        for (const [start] of spanPairs(record.spans))
+        for (const [start] of record.spans)
         {
             if (!regionOf.has(start))
             {
@@ -105,7 +104,7 @@ export function topBlocks(blocks, regions){
         let size = 0;
         for (const record of regions)
         {
-            const span = [...spanPairs(record.spans)].find(([start])=>start === address);
+            const span = record.spans.find(([start])=>start === address);
             if (span)
             {
                 entry = record.entry;

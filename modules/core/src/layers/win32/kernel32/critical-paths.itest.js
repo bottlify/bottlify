@@ -216,6 +216,8 @@ function throughTraps(steps, size){
         ...memory, pointerSize: size, currentThread: ()=>thread,
         block: ()=>assert.fail('a sequence never waits'),
         wake: ()=>assert.fail('a sequence never wakes'),
+        rewait: ()=>assert.fail('a sequence never wakes'),
+        now: ()=>0,
         park: ()=>assert.fail('a sequence never parks'),
     });
     /** @type {Record<string, any>} */

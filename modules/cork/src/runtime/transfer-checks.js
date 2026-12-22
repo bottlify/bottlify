@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { NO_FACTS } from './region-facts.js';
 import { hashOfPlan, hashPlan } from '../region.js';
 import { ANY_TOP, TransferPath, slotOf } from './entries.js';
 import { Tables, hashSlotsOf } from './layout.js';
@@ -70,10 +71,17 @@ export function createTransferChecks(state){
 
     /** @param {RegionRecord} record */
     const pagesOf = record=>{
+        if (record.facts === NO_FACTS)
+        {
+            return { written: null, changed: null, moved: null, gone: true };
+        }
         const before = published.get(record);
         const changed = before ? hashOfPlan(read, before.plan) !== record.hash : null;
-        const moved = before ? rt.stamp(record.pages) !== before.stamp : null;
-        for (const [page, [lo, hi]] of record.extents)
+        const moved = before ? rt.stamp(rt.facts.pages(record.facts)) !== before.stamp : null;
+        /** @type {[number, number, number][]} */
+        const pieces = [];
+        rt.facts.granules(record.facts, (...piece)=>pieces.push(piece));
+        for (const [page, lo, hi] of pieces)
         {
             const flags = codePages.get(page);
             const [from, to] = codePages.codeRange(page);
@@ -207,7 +215,7 @@ export function createTransferChecks(state){
          * @param {import('./summary.js').RegionSummary | null} summary
          * @param {Pick<import('./cache.js').CachedRegion, 'labels' | 'privateLabels'>} built */
         publish(record, region, summary, built){
-            published.set(record, { stamp: rt.stamp(record.pages),
+            published.set(record, { stamp: rt.stamp(rt.facts.pages(record.facts)),
                 plan: summary?.plan ?? hashPlan(region), labels: new Map(built.labels),
                 privateLabels: built.privateLabels && new Map(built.privateLabels) });
         },

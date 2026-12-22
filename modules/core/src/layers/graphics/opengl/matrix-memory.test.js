@@ -47,7 +47,7 @@ test('an operation on matrices writes where it is told and makes nothing', async
         {
             M.identity(product);
             M.multiply(current, M.translation(operand, n, 2, 3), product);
-            M.multiply(product, M.rotation(operand, n, 0, 0, 1), product);
+            M.multiply(product, M.rotation(operand, [n, 0, 0, 1]), product);
             M.multiply(product, M.scaling(operand, 2, 2, 2), product);
             M.ortho(operand, 0, 640, 480, 0, -1, 1);
             M.frustum(operand, -1, 1, -1, 1, 1, 100);

@@ -291,7 +291,12 @@ reads, which do not test their page, are not made to test from then on.
   translation is done on the engine thread, where nothing else waits on time (the share of the
   thread a worker's batches may take is the machine's, and there is no worker). What is
   translated, and so every count of a run, is then the program's alone, and the time a run took
-  tells how fast the machine was.
+  tells how fast the machine was. In a whole run the program's own clocks, its threads' turns and
+  its waits go by it too, and a fetch takes 5 ms of the guest's time: on one executor and one
+  process the run is the same to the instruction, a race between its threads included
+  ([`repeatable-run.itest.js`](../../modules/core/src/repeatable-run.itest.js)), and another
+  `quantum` is another run that repeats. A run cache so full that reads wait for room in it, what
+  the program draws at random and what an earlier run kept are the machine's still.
 - **Several executors of a process.** How many a run gets, when they open, what the program is
   told of its processors and what an affinity mask means are in
   [`core/configuration.md`](../core/configuration.md#cpu) (`cpu.cores`, `cpu.eager`).

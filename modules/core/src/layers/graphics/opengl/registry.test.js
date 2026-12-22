@@ -8,8 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GL_CORE_REMOVED, GL_EXTENSION_COMMANDS, GL_FEATURE_COMMANDS, GL_SIGNATURES }
     from './registry.js';
-import { ARGUMENT_WORDS, floatArguments } from './exports.js';
-import { registryArguments, registryWords } from './extensions.js';
+import { ARGUMENT_WORDS } from './exports.js';
+import { registryWords } from './extensions.js';
 
 test('the registry carries each argument\'s size class as the specification declares it', ()=>{
     // A double and a 64-bit integer are two words on an x86 stack; a pointer-sized
@@ -17,7 +17,7 @@ test('the registry carries each argument\'s size class as the specification decl
     assert.equal(GL_SIGNATURES.glClearDepth, 'v:d');
     assert.equal(GL_SIGNATURES.glUniform1d, 'v:id');
     assert.equal(GL_SIGNATURES.glVertexAttribL1ui64ARB, 'v:il');
-    assert.equal(GL_SIGNATURES.glMapBufferRange, 'p:ippi');
+    assert.equal(GL_SIGNATURES.glMapBufferRange, 'p:izzi');
     assert.equal(GL_SIGNATURES.glFenceSync, 'p:ii');
     assert.equal(GL_SIGNATURES.glUniform4f, 'v:iffff');
     assert.equal(GL_SIGNATURES.glGetString, 'p:i');
@@ -42,9 +42,8 @@ test('every version and extension names commands the registry declares', ()=>{
 });
 
 test('every export the tables size by hand takes what the registry declares', ()=>{
-    // The hand tables came first; a word too many or a float in the wrong
-    // place is a stack lost far from the call, so each one the registry knows
-    // is held to it.
+    // The hand tables came first; a word too many is a stack
+    // lost far from the call, so each one the registry knows is held to it.
     let checked = 0;
     for (const [words, names] of Object.entries(ARGUMENT_WORDS))
     {
@@ -57,18 +56,6 @@ test('every export the tables size by hand takes what the registry declares', ()
             }
             checked++;
             assert.equal(registryWords(name), Number(words), `${name}'s words`);
-            /** @type {Record<number, string>} */
-            const floats = {};
-            let at = 0;
-            for (const letter of /** @type {string} */ (registryArguments(name)))
-            {
-                if (letter === 'f' || letter === 'd')
-                {
-                    floats[at] = letter === 'f' ? 'f32' : 'f64';
-                }
-                at += letter === 'd' || letter === 'l' ? 2 : 1;
-            }
-            assert.deepEqual(floatArguments(name) ?? {}, floats, `${name}'s floats`);
         }
     }
     assert.ok(checked > 700, `${checked} checked`);

@@ -192,10 +192,10 @@ export function scopeOf(backend){
         buffers.add(made);
         return made;
     };
-    /** @param {any} buffer @param {any} [owner] */
-    scope.releaseDynamicBuffer = (buffer, owner = scope)=>{
+    /** @param {any} buffer */
+    scope.releaseDynamicBuffer = buffer=>{
         buffers.delete(buffer);
-        backend.releaseDynamicBuffer(buffer, owner);
+        backend.releaseDynamicBuffer(buffer);
     };
     /** @param {any} kind @param {any} [how] @param {any} [owner]  whose frames ask of it */
     scope.createCache = (kind, how, owner = scope)=>{
