@@ -2549,7 +2549,11 @@ async function buildApp(options){
         clientFiles: options.win32?.steam?.clientFiles,
         reportDivergence: (api, detail)=>reportDivergence(api, detail),
         release: record=>releaseLibrary(record),
-        bring: name=>win32.bring?.(name) ?? null,
+        // Its own code, and what plays its devices in the graphics worker.
+        bring: name=>{
+            const coming = [win32.bring?.(name), graphics.bring?.(name)].filter(Boolean);
+            return coming.length === 0 ? null : Promise.all(coming).then(()=>{});
+        },
         placing: place=>/** @type {any} */ (win32).placing?.(place) ?? place(),
         engine: { from: MODULE_BASE, within: (from, to, place, name)=>
             engineCode.within(from, to, place, name) },

@@ -19,3 +19,9 @@ most five lines below its table of conditions the line cannot carry.
 Doom 3 runs: dev bd4c47c4a, `--route --worker --graphics-worker --coi --memory 512`, compressed
 textures, one run an arm, quiet Apple M1, 8 GB; Safari footprint of the WebContent process
 every 15 s for 180 s.
+
+## Loading
+
+| Date | Idea | Gain | Cost | Status | Settled by / revisit when |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-22 | the graphics worker loads only the drawing API a program uses (`remote/apis.js`) | shipped build, headless Chromium on SwiftShader, 5 runs, median: the worker's heap 7.31 -> 3.26 MB in a Direct3D 9 program, 8.24 -> 7.33 in an OpenGL one; the first frame over HTTP/2 at 50 ms 2500 -> 2351 ms and 2124 -> 2094, inside the spread | OpenGL's first frame over HTTP/1.1 at 50 ms 2629 [2595-2964] -> 2947 [2783-3249] ms: more files, six at a time (Direct3D 9: 3107 -> 3120) | taken | the pieces OpenGL shares with Direct3D 8 and 10 in modules of their own, so the bundle is cut into fewer files |
