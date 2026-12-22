@@ -3028,8 +3028,12 @@ Windows 2000 to Server 2003
 quantum doubled, and a client's quantum of two clock ticks, here of 15.625 ms. A present Windows
 may differ. The price: a thread that never waits, beside a lower one that computes, stops for 65 to
 70 ms every four seconds (6 stops in 26 s, one executor, two runs; none before), as it would on one
-processor there. A renderer waits in Present, and its lower thread does not starve.
-*2026-12-22.*
+processor there. A renderer waits in Present, and its lower thread does not starve. Among equals a
+turn is a quarter of a millisecond of time, whatever it calls: on one executor a renderer beside a
+computing thread of its priority gets half the processor, as on one processor of Windows, where
+turns counted in instructions left that thread some 4 % (a frame of 8000 host calls 8.4 -> 17.4 ms,
+the thread done in 8.0 s and not in 14; medians of five runs). On two executors or three neither
+changes: 11.3 and 11.4 ms. *2026-12-22.*
 
 ## Graphics replies under pressure (2026-12-15)
 
