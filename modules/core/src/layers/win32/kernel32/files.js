@@ -42,6 +42,7 @@ import { mountPointsOf, onVolume } from './drives.js';
 import { MOUNT_MANAGER, mountManagerControl } from './mountmgr.js';
 import { isMailslotName } from './mailslots.js';
 import { isPipeName } from './pipes.js';
+import { readObjectAttributes, readObjectName } from './object-attributes.js';
 import { isNameInExpression, win32Expression } from './name-expression.js';
 import { fullPathName } from '../ntdll/paths.js';
 import { STATUS, toDosError } from '../ntdll/status.js';
@@ -3357,32 +3358,11 @@ export function createFileFunctions(host){
      * @returns {{ path: string, status?: undefined } | { status: number, path?: undefined }}
      */
     const nativeName = attributes=>{
-        const given = givenName(attributes);
-        return given === null ? { status: STATUS_OBJECT_NAME_INVALID }
-            : resolveNative(given.root, given.name);
-    };
-
-    /**
-     * The root directory handle and the name an OBJECT_ATTRIBUTES gives, as
-     * written; null for no name at all.
-     *
-     * @param {number} attributes
-     * @returns {{ root: number, name: string } | null}
-     */
-    const givenName = attributes=>{
-        // RootDirectory and ObjectName follow Length, each a pointer wide and
-        // Length padded to one; a UNICODE_STRING's Buffer lies a pointer in.
-        const word = layout.word;
-        const root = guest.u32(attributes + word);
-        const string = guest.ptr(attributes + 2 * word);
-        if (string === 0)
-        {
-            return null;
-        }
-        const length = guest.u16(string);
-        const buffer = guest.ptr(string + word);
-        const name = buffer === 0 ? '' : guest.text(buffer, true, length, true);
-        return { root, name };
+        const given = readObjectAttributes(guest, attributes);
+        return given === null ? { status: STATUS_INVALID_PARAMETER }
+            : given.invalid !== 0 ? { status: given.invalid }
+                : given.name === null ? { status: STATUS_OBJECT_NAME_INVALID }
+                    : resolveNative(given.root, given.name);
     };
 
     /**
@@ -3530,7 +3510,13 @@ export function createFileFunctions(host){
         }
         // What the pipe device answers - itself, a pipe's name, a server's
         // own instance - opens there, with the rights asked and no more.
-        const given = givenName(attributes >>> 0);
+        const read = readObjectAttributes(guest, attributes);
+        if (read !== null && read.invalid !== 0)
+        {
+            return read.invalid;
+        }
+        const given = read !== null && read.name !== null
+            ? { root: read.root, name: read.name } : null;
         const client = given && host.pipes
             ? host.pipes.nativeOpen(given, access >>> 0, options >>> 0, disposition >>> 0) : null;
         if (client)
@@ -3568,7 +3554,7 @@ export function createFileFunctions(host){
             return STATUS_SUCCESS;
         }
         const named = ((options >>> 0) & FILE_OPEN_BY_FILE_ID) !== 0 && given
-            ? byFileId(given) : nativeName(attributes >>> 0);
+            ? byFileId(given) : nativeName(attributes);
         if ('status' in named)
         {
             return named.status;
@@ -5240,9 +5226,12 @@ export function createFileFunctions(host){
             let pattern = directory.listing?.pattern ?? '*';
             if (mask !== 0)
             {
-                const units = guest.u16(mask);
-                const buffer = guest.ptr(mask + layout.word);
-                pattern = buffer === 0 ? '' : guest.text(buffer, true, units, true);
+                const named = readObjectName(guest, mask);
+                if (typeof named === 'number')
+                {
+                    return { status: named, reported: false };
+                }
+                pattern = named;
             }
             // The mask is a native expression, matched as the system matches
             // it (`name-expression.js`), and every folder but a drive's root

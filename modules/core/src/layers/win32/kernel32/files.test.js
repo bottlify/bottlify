@@ -2640,6 +2640,25 @@ test('NtCreateFile names what is missing, and takes only object names', ()=>{
         'and its handle closes as any other');
 });
 
+test('the native file calls refuse a malformed OBJECT_ATTRIBUTES as every native call does', ()=>{
+    const { fns, memory, files } = setup();
+    files.put('C:\\GAME\\ONE.DAT', 'x');
+    const natives = /** @type {any} */ (fns.CreateFileW).natives;
+    /** @param {number} at */
+    const calls = at=>[
+        natives.NtCreateFile.handler([NT_HANDLE, GENERIC_READ, at, NT_STATUS, 0, 0, 7, FILE_OPEN,
+            0, 0, 0]) >>> 0,
+        natives.NtQueryAttributesFile.handler([at, OUT_TEXT]) >>> 0];
+    const at = objectAttributes(memory, '\\??\\C:\\GAME\\ONE.DAT');
+    assert.deepEqual(calls(at), [0, 0]);
+    memory.guest.set32(at, 20);
+    assert.deepEqual(calls(at), [0xc000000d, 0xc000000d], 'a Length not the structure\'s');
+    memory.guest.set32(at, 24);
+    const string = memory.guest.u32(at + 8);
+    memory.guest.set16(string, memory.guest.u16(string) - 1);
+    assert.deepEqual(calls(at), [0xc0000033, 0xc0000033], 'half a character');
+});
+
 test('NtCreateFile checks its options before the name, and a name before the volume', ()=>{
     const { fns, memory, files } = setup();
     const native = /** @type {any} */ (fns.CreateFileW).natives.NtCreateFile;
