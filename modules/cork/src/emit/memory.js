@@ -3607,26 +3607,30 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
             if (!stream.store && stream.tested !== true && readsWrapped(e.context)
                 && width <= ramAlways(e.layout))
             {
-                // A stream that only reads, where reads go untested: its reach
-                // inside RAM is all the unchecked copy needs, a read there being
-                // the one its address wrapped into RAM makes -- one compare, where
-                // the pages' flags were three loads. A growing layout's RAM is
-                // what its wrap word says now: the mask less the width, plus two.
-                b.localGet(Local.addr);
-                if (e.layout.wrap !== undefined)
-                {
-                    wrapMask(b, e.layout);
-                    b.i32const(width - 2).op(I32.sub);
-                }
-                else
-                {
-                    b.i32const(e.layout.ramSize - width + 1 | 0);
-                }
-                b.op(I32.geU).op(I32.or);
+                // A stream that only reads, where reads go untested: its reach in one
+                // run of frames with no page closed is all the unchecked copy needs. With
+                // no frame table, inside RAM, a read there being the one its address
+                // wrapped into RAM makes -- one compare, where the pages' flags were
+                // three loads. A growing layout's RAM is what its wrap word says now: the
+                // mask less the width, plus two.
                 if (e.frames !== null)
                 {
                     streamFrame(e, stream, width, 'leave');
                     b.op(I32.or);
+                }
+                if (e.frames === null || e.layout.wrap !== undefined)
+                {
+                    b.localGet(Local.addr);
+                    if (e.layout.wrap !== undefined)
+                    {
+                        wrapMask(b, e.layout);
+                        b.i32const(width - 2).op(I32.sub);
+                    }
+                    else
+                    {
+                        b.i32const(e.layout.ramSize - width + 1 | 0);
+                    }
+                    b.op(I32.geU).op(I32.or);
                 }
                 continue;
             }
@@ -3969,13 +3973,111 @@ export function belowFourGiB(e, emit){
 export function placedAddress(e){
     if (e.frames !== null)
     {
-        e.b.lookUpFrame(e.frames, 0);
+        // The delta its check armed, where one did (`Body.framed`).
+        e.b.framed(undefined, false, 0);
     }
     if (e.layout.ramBase !== 0)
     {
         e.b.i32const(e.layout.ramBase).op(I32.add);
     }
 }
+
+/** What in an entry says its frame's bytes are not where it points. */
+const AWAY = FRAME_OUT | FRAME_TRIMMED;
+
+/**
+ * Takes the frame of the i32 guest address in `pointer` for accesses made with no check of
+ * their own (`inFrame`), and pushes whether it is away: not filled yet, paged out or
+ * trimmed, which the page flags do not say. The entry is loaded once, for the test and for
+ * the delta: loaded again, another thread may have put the frame out since, and what is
+ * written goes to the null frame and is lost.
+ *
+ * @param {E} e @param {number} pointer
+ */
+export function takeFrame(e, pointer){
+    const { b } = e;
+    if (e.frames === null)
+    {
+        b.i32const(0);
+        return;
+    }
+    const entry = e.frameDelta(pointer);
+    b.localGet(pointer).frameSlot();
+    loadEntry(e).localTee(entry);
+    entryLow(e).i32const(AWAY).op(I32.and);
+    maskEntry(e, entry);
+}
+
+/**
+ * `takeFrame` for the `bytes` (a local, not 0) from `pointer` on: pushes too whether a frame
+ * they go on into is away or does not lie next in the RAM.
+ *
+ * @param {E} e @param {number} pointer @param {number} bytes
+ */
+export function takeFrames(e, pointer, bytes){
+    const { b } = e;
+    takeFrame(e, pointer);
+    if (e.frames === null)
+    {
+        return;
+    }
+    const wide = e.layout.entryBytes === 8;
+    const away = e.lazyLocal(ValType.i32, 'runAway');
+    const at = e.lazyLocal(ValType.i32, 'runAt');
+    const last = e.lazyLocal(ValType.i32, 'runEnd');
+    b.localSet(away);
+    b.localGet(pointer).i32const(16).op(I32.shrU).localSet(at);
+    b.localGet(pointer).localGet(bytes).op(I32.add).i32const(1).op(I32.sub)
+        .i32const(16).op(I32.shrU).localSet(last);
+    b.block(EMPTY);
+    b.loop(EMPTY);
+    b.localGet(at).localGet(last).op(I32.geU).brIf(1);
+    b.localGet(at).i32const(1).op(I32.add).localTee(at).i32const(wide ? 3 : 2).op(I32.shl);
+    loadEntry(e).localGet(e.frameDelta(pointer)).op(wide ? I64.xor : I32.xor);
+    if (wide)
+    {
+        b.i64const(DELTA_MASK | BigInt(AWAY)).op(I64.and).i64const(0n).op(I64.ne);
+    }
+    else
+    {
+        b.i32const(~FRAME_ENTRY_BITS | AWAY).op(I32.and);
+    }
+    b.localGet(away).op(I32.or).localTee(away).op(I32.eqz).brIf(0);
+    b.end();
+    b.end();
+    b.localGet(away);
+}
+
+/**
+ * Emits accesses whose addresses lie in the frame `takeFrame` took for `pointer`.
+ *
+ * @template T @param {E} e @param {number} pointer @param {() => T} emit
+ * @returns {T}
+ */
+export function inFrame(e, pointer, emit){
+    if (e.frames === null)
+    {
+        return emit();
+    }
+    e.frames.armed = e.frameDelta(pointer);
+    try
+    {
+        return emit();
+    }
+    finally
+    {
+        e.frames.armed = -1;
+    }
+}
+
+/**
+ * The end of the addresses the code may fix a read at: every 32-bit one where the frame
+ * table and the page flags answer for each, the RAM's end where the memory is the RAM.
+ *
+ * @param {E} e
+ */
+export const fixedEnd = e=>(e.frames !== null && e.layout.wrap === undefined ? 2 ** 32
+    : e.layout.ramSize);
 
 /** Pushes no place, for a helper handed none: 0, a memory64's i64. @param {E} e */
 export function noPlace(e){
@@ -3991,7 +4093,8 @@ export function noPlace(e){
 
 /**
  * A local holding the memory's address of the guest address in `pointer`
- * (`placedAddress`), for a run of accesses on its page.
+ * (`placedAddress`) in the frame taken for it (`takeFrame`), for a run of accesses on its
+ * page.
  *
  * @param {E} e @param {number} pointer @param {'to' | 'from'} use
  */
@@ -3999,7 +4102,7 @@ export function placedPointer(e, pointer, use){
     // A memory64's place is an i64 (`Body.memory64`).
     const local = e.lazyLocal(e.layout.address === 'i64' ? ValType.i64 : ValType.i32, use);
     e.b.localGet(pointer);
-    placedAddress(e);
+    inFrame(e, pointer, ()=>placedAddress(e));
     e.b.localSet(local);
     return local;
 }

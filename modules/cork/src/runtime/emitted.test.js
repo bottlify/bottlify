@@ -243,6 +243,8 @@ const EMITTED = {
     215: '15fbcd2528646ad3',
     216: '249fed6548748b71',
     217: '249fed6548748b71',
+    // A bulk run takes its frame's entry once: away it goes an element at a time.
+    219: 'd137206111395684',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
