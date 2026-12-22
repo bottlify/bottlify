@@ -1093,6 +1093,15 @@ export function createBridgeModule(){
                 lastSuspended: ()=>live() ? state.callbacks.lastSuspended() : '',
 
                 /**
+                 * Whether the call `thread` waits on may answer in microtasks, as one that
+                 * runs guest code does; `answersOutside` says that it did not.
+                 * @param {any} thread
+                 */
+                mayAnswerSoon: thread=>live() && state.callbacks.mayAnswerSoon(thread),
+                /** @param {any} thread */
+                answersOutside: thread=>state.callbacks.answersOutside(thread),
+
+                /**
                  * Settles when the next suspended call answers: what a driver loop
                  * with nothing else to do waits on, so it wakes when the machine
                  * can move rather than on a schedule of its own. Resolves at once

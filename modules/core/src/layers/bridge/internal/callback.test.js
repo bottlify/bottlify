@@ -437,6 +437,35 @@ test('a call that builds its callback before it suspends keeps it', ()=>{
     assert.equal(made.returned(main), true, 'whose frame is still there to return to');
 });
 
+test('a call answered from outside is not looked for in microtasks again, until it runs guest code',
+    ()=>{
+        const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000,
+            stackTop: 0x300000 });
+        const { made } = callbacks([main]);
+        made.reserve();
+        const present = ()=>made.suspended(main, { name: 'Present', restingStack: 0x2ff800,
+            hostReturn: 0x401000 });
+        present();
+        assert.equal(made.mayAnswerSoon(main), true, 'nothing is known of it yet');
+        made.answersOutside(main);
+        made.finish(main, 0);
+        present();
+        assert.equal(made.mayAnswerSoon(main), false);
+        made.finish(main, 0);
+        made.suspended(main, { name: 'CreateWindowExA', restingStack: 0x2ff800,
+            hostReturn: 0x401000 });
+        assert.equal(made.mayAnswerSoon(main), true, 'another call is its own');
+        made.finish(main, 0);
+
+        // A Present that sends a window message runs the window's procedure.
+        present();
+        made.call({ thread: main, entry: 0x403000, args: [1], stackAtRest: 0x2ff100 });
+        made.returned(main);
+        made.finish(main, 0);
+        present();
+        assert.equal(made.mayAnswerSoon(main), true);
+    });
+
 test('a call running the guest it called back waits on nothing from the host', ()=>{
     // A server's message window dispatching a COM method: two calls out, the
     // guest at work under both, and nothing for a run loop to wait for.

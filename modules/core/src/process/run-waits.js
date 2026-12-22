@@ -14,8 +14,8 @@
 /**
  * Microtasks a turn waits for a host call's answer before the next thread is
  * picked: a call that runs guest code chains a few promises before it builds
- * the frame. The limit is not measured yet: `hostTurns` counts the ticks taken and the
- * waits that ran out.
+ * the frame, 44 at most in the integration tests (`_CxxThrowException`). One that
+ * takes them all is not waited for so again (`answersOutside`).
  */
 export const HOST_ANSWER_TICKS = 64;
 

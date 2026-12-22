@@ -152,6 +152,21 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     };
 
     /**
+     * The host calls, by name, whose answer came from outside this thread when they were last
+     * waited for - a frame the graphics worker holds, a file read - and not by running guest
+     * code: their answer cannot come in microtasks, and looked for there it cost 64 a frame.
+     * One that does run guest code is taken off as it does.
+     *
+     * @type {Set<string>}
+     */
+    const outside = new Set();
+    /** The call `thread` is in, by name. @param {any} thread */
+    const innermost = thread=>{
+        const suspended = hostCalls(thread);
+        return suspended.length > 0 ? suspended[suspended.length - 1].name : '';
+    };
+
+    /**
      * Where a thread's stack is while it is stopped: the lower of where its
      * innermost callback frame began and where its innermost suspended host
      * call left the stack.
@@ -431,6 +446,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         frames.push({ frameBase, extent, settle, epoch, now, entry, by,
             since: Date.now() });
         // Off to run guest code, whatever it was doing before.
+        outside.delete(innermost(thread));
         awaitHost(thread, false);
         return start;
     }
@@ -891,6 +907,14 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
 
         /** The host call that suspended last, or '' when none has. */
         lastSuspended: ()=>lastSuspended,
+
+        /** Whether the call `thread` waits on may answer in microtasks. @param {any} thread */
+        mayAnswerSoon: thread=>!outside.has(innermost(thread)),
+
+        /** It did not: its answer comes from outside this thread. @param {any} thread */
+        answersOutside(thread){
+            outside.add(innermost(thread));
+        },
 
 
         /**
