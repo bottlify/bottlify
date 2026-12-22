@@ -161,6 +161,26 @@ gl: 602 calls, 51 host calls a frame
 
 From `node tools/run/allocations.mjs --program threads --frames 300,1200 --runs 3 --top 8; the same with --program d3d8,gl --frames 30,120 --top 3, on 9ba1be320 with Cellar f0dc0b3, node 24.24.0 on a 4-core Linux VM, 2026-12-22`. Bytes a frame are the difference of a run of many frames and one of few over the frames between, so the start and the translation cancel out; what making the machine allocated is left out by a reading taken before it runs. Each thread apart: the engine's, which the program's own thread runs on, and the executors' together. With --runs, the median of the pairs, each beside it, since two differ by a tenth, and that pair's sites, the most a frame first: a built-in (push, subarray, an iterator's next) is charged to the script function that called it and named in brackets. A call is the figure over the program's API calls a frame (most reach the host as a ring's batch, so host calls are fewer). fake-device.js is the stand-in GPU's, not the engine's. For threads a frame is a round: each worker's 4096 turns and host call, the main thread polling meanwhile; its idle turns, and with them its figure, vary with the machine's timing, and the executors' few bytes a round lie within that. Sampled every 1064 bytes: a site under a few samples is noise.
 
+### How much memory does a run's garbage make JavaScriptCore, Safari's engine, hold, and how much of it is live?
+
+[`run/jsc-heap.mjs`](run/jsc-heap.mjs): `node tools/run/jsc-heap.mjs --bun PATH [--program input,threads,sound] [--root DIR] [--runs 1] [--settle 4] [--seconds 5]`
+
+```
+Bun 1.5.0, the engine of <6a8810e>
+input: 322218 calls a second; JS heap: 54 MB live, 322 MB held (most of 14 readings); rss 540 MB; extraMemorySize 875 MB, which we do not understand yet
+input: 347201 calls a second; JS heap: 55 MB live, 254 MB held (most of 15 readings); rss 514 MB; extraMemorySize 863 MB, which we do not understand yet
+threads: 24256 calls a second; JS heap: 55 MB live, 115 MB held (most of 18 readings); rss 417 MB; extraMemorySize 2028 MB, which we do not understand yet
+threads: 30710 calls a second; JS heap: 55 MB live, 115 MB held (most of 19 readings); rss 427 MB; extraMemorySize 2028 MB, which we do not understand yet
+
+Bun 1.5.0, the engine of <e34a3ba>
+input: 787314 calls a second; JS heap: 55 MB live, 111 MB held (most of 18 readings); rss 301 MB; extraMemorySize 827 MB, which we do not understand yet
+input: 694946 calls a second; JS heap: 55 MB live, 112 MB held (most of 17 readings); rss 300 MB; extraMemorySize 827 MB, which we do not understand yet
+threads: 21257 calls a second; JS heap: 55 MB live, 113 MB held (most of 19 readings); rss 395 MB; extraMemorySize 1874 MB, which we do not understand yet
+threads: 21431 calls a second; JS heap: 55 MB live, 113 MB held (most of 19 readings); rss 400 MB; extraMemorySize 1874 MB, which we do not understand yet
+```
+
+From `node tools/run/jsc-heap.mjs --bun <bun 1.5.0 from npm> --program input,threads --runs 2, with --root a checkout of 6a8810e, then on e34a3ba, a 4-core Linux VM with the test suites running beside, 2026-12-22 (the checkouts' paths shortened)`. A line a run, of the main thread's heap. Live is the heap's size and held its capacity, both less extraMemorySize, each at its most over the readings: held far above live is garbage JavaScriptCore keeps blocks for. extraMemorySize is what it counts outside its heap; it reads several times the rss, so what it means here is not understood and it is no figure of memory. The input program reads its devices in a loop with no frame between, hundreds of thousands of calls a second, far past any game: it shows that garbage alone makes the heap hold several times its live size, not what a game holds. Workers' heaps are not read. Bun is no dependency of this repository; without --bun, or with one that does not run, the tool says not measured and fails.
+
 ### What does handing a batch to an idle worker cost in the browser: a post with its buffer transferred, or bytes in shared memory and Atomics.notify to an Atomics.waitAsync?
 
 [`run/wake-latency.mjs`](run/wake-latency.mjs): `node tools/run/wake-latency.mjs [--n 400] [--rounds 6]`
@@ -1062,6 +1082,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 - [`lib/copy-guard.mjs`](lib/copy-guard.mjs) - In a node test run (node --import), which core functions copy the bytes of memories marked as the program's, or write host bytes into them - for copy-guard.mjs
 - [`lib/emit-corpus.mjs`](lib/emit-corpus.mjs) - The image walk, seeded sequences and host options shared by the emit digest and translation benchmark
 - [`lib/common.mjs`](lib/common.mjs) - isMain, options, a median, where bundles lie (BOTTLIFY_BUNDLES)
+- [`lib/endless-programs.mjs`](lib/endless-programs.mjs) - Programs that run one path of the engine and never end, for a measure of a settled run
 - [`lib/heap-sites.mjs`](lib/heap-sites.mjs) - V8's sampling heap profile summed by the JS function that allocated, a built-in's bytes its caller's, over a window or between two readings, as rows and as a report's lines
 - [`lib/node-heaps.mjs`](lib/node-heaps.mjs) - V8's sampling heap profiler on this thread and every worker of a node run, read while they run
 - [`lib/side-allocations.mjs`](lib/side-allocations.mjs) - which side of a command path allocated a sampled byte, the engine's or the graphics worker's, when both run in one thread: marks in the samples' order, the fake GPU's left out

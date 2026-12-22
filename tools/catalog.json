@@ -126,6 +126,23 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/run/jsc-heap.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "How much memory does a run's garbage make JavaScriptCore, Safari's engine, hold, and how much of it is live?",
+   "command": "node tools/run/jsc-heap.mjs --bun PATH [--program input,threads,sound] [--root DIR] [--runs 1] [--settle 4] [--seconds 5]",
+   "tests": [
+    "tools/run/jsc-heap.test.js"
+   ],
+   "parts": [
+    "tools/run/jsc-heap-run.mjs"
+   ],
+   "sample": "Bun 1.5.0, the engine of <6a8810e>\ninput: 322218 calls a second; JS heap: 54 MB live, 322 MB held (most of 14 readings); rss 540 MB; extraMemorySize 875 MB, which we do not understand yet\ninput: 347201 calls a second; JS heap: 55 MB live, 254 MB held (most of 15 readings); rss 514 MB; extraMemorySize 863 MB, which we do not understand yet\nthreads: 24256 calls a second; JS heap: 55 MB live, 115 MB held (most of 18 readings); rss 417 MB; extraMemorySize 2028 MB, which we do not understand yet\nthreads: 30710 calls a second; JS heap: 55 MB live, 115 MB held (most of 19 readings); rss 427 MB; extraMemorySize 2028 MB, which we do not understand yet\n\nBun 1.5.0, the engine of <e34a3ba>\ninput: 787314 calls a second; JS heap: 55 MB live, 111 MB held (most of 18 readings); rss 301 MB; extraMemorySize 827 MB, which we do not understand yet\ninput: 694946 calls a second; JS heap: 55 MB live, 112 MB held (most of 17 readings); rss 300 MB; extraMemorySize 827 MB, which we do not understand yet\nthreads: 21257 calls a second; JS heap: 55 MB live, 113 MB held (most of 19 readings); rss 395 MB; extraMemorySize 1874 MB, which we do not understand yet\nthreads: 21431 calls a second; JS heap: 55 MB live, 113 MB held (most of 19 readings); rss 400 MB; extraMemorySize 1874 MB, which we do not understand yet",
+   "source": "node tools/run/jsc-heap.mjs --bun <bun 1.5.0 from npm> --program input,threads --runs 2, with --root a checkout of 6a8810e, then on e34a3ba, a 4-core Linux VM with the test suites running beside, 2026-12-22 (the checkouts' paths shortened)",
+   "read": "A line a run, of the main thread's heap. Live is the heap's size and held its capacity, both less extraMemorySize, each at its most over the readings: held far above live is garbage JavaScriptCore keeps blocks for. extraMemorySize is what it counts outside its heap; it reads several times the rss, so what it means here is not understood and it is no figure of memory. The input program reads its devices in a loop with no frame between, hundreds of thousands of calls a second, far past any game: it shows that garbage alone makes the heap hold several times its live size, not what a game holds. Workers' heaps are not read. Bun is no dependency of this repository; without --bun, or with one that does not run, the tool says not measured and fails."
+  },
+  {
    "path": "tools/run/wake-latency.mjs",
    "category": "run",
    "browser": true,
@@ -1490,6 +1507,15 @@
    "kind": "library",
    "browser": false,
    "question": "isMain, options, a median, where bundles lie (BOTTLIFY_BUNDLES)",
+   "command": "",
+   "tests": []
+  },
+  {
+   "path": "tools/lib/endless-programs.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Programs that run one path of the engine and never end, for a measure of a settled run",
    "command": "",
    "tests": []
   },

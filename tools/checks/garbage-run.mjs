@@ -21,12 +21,8 @@ import { openEngineEnd, placePageLink } from '../../modules/core/src/host/page-l
 import { WORKER_YIELD_MS } from '../../modules/core/src/host/serve.js';
 import { createFakeDevice }
     from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.js';
-import { d3d8FramesProgram } from '../fixtures/d3d8-frames-program.mjs';
-import { framesProgram } from '../fixtures/d3d9-frames-program.mjs';
-import { glFramesProgram } from '../fixtures/gl-frames-program.mjs';
-import { INPUT_CALLS, inputProgram } from '../fixtures/input-program.mjs';
-import { threadsProgram } from '../fixtures/threads-program.mjs';
-import { directSoundTone } from '../fixtures/tone-program.mjs';
+import { INPUT_CALLS } from '../fixtures/input-program.mjs';
+import { ENDLESS } from '../lib/endless-programs.mjs';
 import { heapSites } from '../lib/heap-sites.mjs';
 import { MAIN, sampleHeaps } from '../lib/node-heaps.mjs';
 import { INTERVAL } from './check-garbage.mjs';
@@ -37,10 +33,6 @@ const SETTLE_MS = 3500;
 const WINDOWS = 3;
 const WINDOW_MS = 600;
 
-/** Frames of a program that ends none. */
-const ENDLESS = 0x7fffffff;
-const DRAWS = 50;
-
 /** A layer's figures. @param {any} app @param {string} name */
 const metricsOf = (app, name)=>app.diagnostics().find(
     (/** @type {any} */ layer)=>layer.name === name)?.metrics;
@@ -49,25 +41,12 @@ const turns = (/** @type {any} */ app)=>metricsOf(app, 'kernel').turns;
 const frames = (/** @type {any} */ app)=>metricsOf(app, 'graphics').worker.received.presented;
 
 /**
- * Each path: its program, what a step of it is, and whether it has executors and a
- * translation worker, or a graphics worker.
- * @type {Record<string, { program: () => Uint8Array, steps: (app: any) => number,
- *     cores?: number, graphics?: boolean }>}
+ * What a step of each program is: a call into the host, a round of input, a turn that ran
+ * something, a frame shown.
+ * @type {Record<string, (app: any) => number>}
  */
-const SCENARIOS = {
-    // Two threads on executors, each step a call into the host answered on the engine's.
-    threads: { program: ()=>threadsProgram({ rounds: ENDLESS }), steps: hostCalls, cores: 3 },
-    // A round of a game's input: both devices read, both clocks.
-    input: { program: inputProgram, steps: app=>hostCalls(app) / INPUT_CALLS },
-    // A buffer kept full as it plays, the program asleep between: a step is a turn.
-    sound: { program: ()=>directSoundTone({ endless: true }), steps: turns },
-    gl: { program: ()=>glFramesProgram({ frames: ENDLESS, draws: DRAWS }), steps: frames,
-        graphics: true },
-    d3d8: { program: ()=>d3d8FramesProgram({ frames: ENDLESS, draws: DRAWS }), steps: frames,
-        graphics: true },
-    d3d9: { program: ()=>framesProgram({ frames: ENDLESS, draws: DRAWS, queries: 0,
-        immediate: true }), steps: frames, graphics: true },
-};
+const STEPS = { threads: hostCalls, input: app=>hostCalls(app) / INPUT_CALLS, sound: turns,
+    gl: frames, d3d8: frames, d3d9: frames };
 
 /** A thread by what it does. @param {string} name */
 const kindOf = name=>(name === MAIN ? 'engine' : name.startsWith('executor') ? 'executor'
@@ -75,10 +54,10 @@ const kindOf = name=>(name === MAIN ? 'engine' : name.startsWith('executor') ? '
         : name.startsWith('translator') ? 'translator' : name);
 
 const [name, what] = process.argv.slice(2);
-const scenario = SCENARIOS[name];
+const scenario = ENDLESS[name];
 if (!scenario || !['objects', 'numbers'].includes(what))
 {
-    throw new Error(`garbage-run.mjs ${Object.keys(SCENARIOS).join('|')} objects|numbers`);
+    throw new Error(`garbage-run.mjs ${Object.keys(STEPS).join('|')} objects|numbers`);
 }
 const heaps = await sampleHeaps({ interval: INTERVAL });
 const gpu = createFakeDevice({ workDone: true, quiet: true });
@@ -115,14 +94,14 @@ for (let window = 0; window < WINDOWS; window++)
 {
     // Counted outside the window: a layer's figures ask the workers for theirs, which make
     // them. The step's rate over the longer time is the window's.
-    const from = { steps: scenario.steps(app), at: performance.now() };
+    const from = { steps: STEPS[name](app), at: performance.now() };
     await sleep(50);
     await heaps.begin();
     const began = performance.now();
     await sleep(WINDOW_MS);
     const ms = performance.now() - began;
     const profiles = await heaps.end();
-    const steps = (scenario.steps(app) - from.steps) * ms / (performance.now() - from.at);
+    const steps = (STEPS[name](app) - from.steps) * ms / (performance.now() - from.at);
     if (ended !== '' || !(steps > 0))
     {
         throw new Error(`not measured: ${ended || `${steps} steps in ${ms} ms`}`);
