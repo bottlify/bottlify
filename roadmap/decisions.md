@@ -3026,7 +3026,7 @@ are documented as neither fair nor first come, first served. A waiter passed ove
 guest's clock keeps the lock it is handed (the bound is chosen, not Windows'). An XP program that
 counts on the order does not get it. *2026-12-22.*
 
-**A305. The millisecond clocks step by one millisecond, whatever timer period a program asks for.**
+**A312. The millisecond clocks step by one millisecond, whatever timer period a program asks for.**
 On Windows GetTickCount goes by the system's tick, "typically" 10 to 16 ms, and timeBeginPeriod
 does not make it finer; timeGetTime's precision is "five milliseconds or more" until a program asks
 for a period ([the page](https://learn.microsoft.com/en-us/windows/win32/api/timeapi/nf-timeapi-timegettime),
