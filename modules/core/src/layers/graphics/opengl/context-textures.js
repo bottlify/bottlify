@@ -32,6 +32,7 @@ import {
     markDirty as markLevelDirty, replaceBytes, rgbaCache,
 } from './objects.js';
 import { collectDeleted } from './deleted-objects.js';
+import { transform } from './matrix.js';
 import { CONVENTIONAL_UNITS, TEXTURE_UNITS, holdsValues } from './state.js';
 import {
     baseFormatOf, compressedBytes, conformTexels, copyTextureEnvironment, createTextureEnvironment,
@@ -315,6 +316,9 @@ const environmentBase = sized=>(sized.base === GL.RED || sized.base === TEX.RG
  * @typedef {Uint8Array | { packed: Uint8Array } | null} GetTexImageAnswer
  */
 
+/** @type {ReadonlySet<number>} */
+const GEN_MODES = new Set([GL.OBJECT_LINEAR, GL.EYE_LINEAR, GL.SPHERE_MAP, GL.REFLECTION_MAP,
+    GL.NORMAL_MAP]);
 const GEN_COORDS = Object.freeze({
     [GL.TEXTURE_GEN_S]: 0, [GL.TEXTURE_GEN_T]: 1, [GL.TEXTURE_GEN_R]: 2, [GL.TEXTURE_GEN_Q]: 3,
 });
@@ -594,7 +598,7 @@ function createUnit(defaults){
  * @param {import('./kernel.js').ContextKernel} kernel
  */
 export function installTextureCalls(context, kernel){
-    const { enter, enterList, setError, record, setValue, diverge, lose } = kernel;
+    const { enter, enterList, setError, record, scalar, setValue, diverge, lose } = kernel;
 
     /**
      * A level's bytes given or changed: marked for the device copy, and the
@@ -2551,15 +2555,10 @@ export function installTextureCalls(context, kernel){
                     return;
                 }
                 {
-                    // Replaced whole where it changed, as readers keep the list they were handed.
-                    const r = unitInterval(values[0]);
-                    const g = unitInterval(values[1]);
-                    const b = unitInterval(values[2]);
-                    const a = unitInterval(values[3]);
-                    const was = env.colour;
-                    if (was[0] !== r || was[1] !== g || was[2] !== b || was[3] !== a)
+                    const { colour } = env;
+                    for (let k = 0; k < 4; k++)
                     {
-                        env.colour = [r, g, b, a];
+                        colour[k] = unitInterval(values[k]);
                     }
                     return;
                 }
@@ -2681,9 +2680,7 @@ export function installTextureCalls(context, kernel){
         const unit = units[active];
         if (parameter === GL.TEXTURE_GEN_MODE)
         {
-            const modes = [GL.OBJECT_LINEAR, GL.EYE_LINEAR, GL.SPHERE_MAP, GL.REFLECTION_MAP,
-                GL.NORMAL_MAP];
-            if (!modes.some(mode=>mode === values[0])
+            if (!GEN_MODES.has(values[0])
                 || values[0] === GL.SPHERE_MAP && k > 1
                 || (values[0] === GL.REFLECTION_MAP || values[0] === GL.NORMAL_MAP) && k > 2)
             {
@@ -2700,17 +2697,18 @@ export function installTextureCalls(context, kernel){
         }
         if (parameter === GL.OBJECT_PLANE)
         {
-            unit.objectPlanes[k] = [values[0], values[1], values[2], values[3]];
+            const plane = unit.objectPlanes[k];
+            for (let at = 0; at < 4; at++)
+            {
+                plane[at] = values[at];
+            }
             return;
         }
         if (parameter === GL.EYE_PLANE)
         {
             // Fixed in eye space by the modelview current now, like a light.
-            const inverse = inverseTransposeOf(kernel.matrices.modelview.current);
-            const plane = [values[0], values[1], values[2], values[3]];
-            unit.eyePlanes[k] = [0, 1, 2, 3].map(row=>plane[0] * inverse[row]
-                + plane[1] * inverse[4 + row] + plane[2] * inverse[8 + row]
-                + plane[3] * inverse[12 + row]);
+            transform(inverseTransposeOf(kernel.matrices.modelview.current), values,
+                unit.eyePlanes[k]);
             return;
         }
         setError(GL.INVALID_ENUM);
@@ -4653,12 +4651,12 @@ export function installTextureCalls(context, kernel){
 
         /** @param {number} target @param {number} parameter @param {number} value */
         glTexParameteri(target, parameter, value){
-            texParameter('glTexParameteri', target, parameter, [value]);
+            texParameter('glTexParameterfv', target, parameter, scalar(value));
         },
 
         /** @param {number} target @param {number} parameter @param {number} value */
         glTexParameterf(target, parameter, value){
-            texParameter('glTexParameterf', target, parameter, [value]);
+            texParameter('glTexParameterfv', target, parameter, scalar(value));
         },
 
         /** @param {number} target @param {number} parameter @param {number[]} values */
@@ -5022,12 +5020,12 @@ export function installTextureCalls(context, kernel){
 
         /** @param {number} target @param {number} parameter @param {number} value */
         glTexEnvi(target, parameter, value){
-            texEnv('glTexEnvi', target, parameter, [value]);
+            texEnv('glTexEnvfv', target, parameter, scalar(value));
         },
 
         /** @param {number} target @param {number} parameter @param {number} value */
         glTexEnvf(target, parameter, value){
-            texEnv('glTexEnvf', target, parameter, [value]);
+            texEnv('glTexEnvfv', target, parameter, scalar(value));
         },
 
         /** @param {number} target @param {number} parameter @param {number[]} values */
@@ -5047,7 +5045,7 @@ export function installTextureCalls(context, kernel){
 
         /** @param {number} coord @param {number} parameter @param {number} value */
         glTexGeni(coord, parameter, value){
-            texGen('glTexGeni', coord, parameter, [value]);
+            texGen('glTexGenfv', coord, parameter, scalar(value));
         },
 
         /** @param {number} coord @param {number} parameter @param {number[]} values */
@@ -5302,37 +5300,50 @@ export function installTextureCalls(context, kernel){
     }
 }
 
+/** What `inverseTransposeOf` works in: four rows of the matrix and the identity beside it. */
+const INVERTING = new Float64Array(32);
+const INVERTED = new Float64Array(16);
 /**
  * The inverse transpose of a 4x4 matrix, for carrying a plane into eye
  * space. Gauss-Jordan on a small matrix; singular ones give the identity.
  *
  * @param {ArrayLike<number>} m  column major
- * @returns {number[]} column major
+ * @returns {ArrayLike<number>} column major, in the one matrix the next call fills again
  */
 export function inverseTransposeOf(m){
-    const a = Array.from({ length: 4 }, (unused, row)=>[
-        m[row], m[4 + row], m[8 + row], m[12 + row],
-        row === 0 ? 1 : 0, row === 1 ? 1 : 0, row === 2 ? 1 : 0, row === 3 ? 1 : 0,
-    ]);
+    const a = INVERTING;
+    for (let row = 0; row < 4; row++)
+    {
+        for (let k = 0; k < 4; k++)
+        {
+            a[row * 8 + k] = m[k * 4 + row];
+            a[row * 8 + 4 + k] = row === k ? 1 : 0;
+        }
+    }
     for (let column = 0; column < 4; column++)
     {
         let pivot = column;
         for (let row = column + 1; row < 4; row++)
         {
-            if (Math.abs(a[row][column]) > Math.abs(a[pivot][column]))
+            if (Math.abs(a[row * 8 + column]) > Math.abs(a[pivot * 8 + column]))
             {
                 pivot = row;
             }
         }
-        if (a[pivot][column] === 0)
+        const scale = a[pivot * 8 + column];
+        if (scale === 0)
         {
-            return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+            for (let k = 0; k < 16; k++)
+            {
+                INVERTED[k] = k % 5 === 0 ? 1 : 0;
+            }
+            return INVERTED;
         }
-        [a[column], a[pivot]] = [a[pivot], a[column]];
-        const scale = a[column][column];
         for (let k = 0; k < 8; k++)
         {
-            a[column][k] /= scale;
+            const at = a[pivot * 8 + k];
+            a[pivot * 8 + k] = a[column * 8 + k];
+            a[column * 8 + k] = at / scale;
         }
         for (let row = 0; row < 4; row++)
         {
@@ -5340,22 +5351,21 @@ export function inverseTransposeOf(m){
             {
                 continue;
             }
-            const factor = a[row][column];
+            const factor = a[row * 8 + column];
             for (let k = 0; k < 8; k++)
             {
-                a[row][k] -= factor * a[column][k];
+                a[row * 8 + k] -= factor * a[column * 8 + k];
             }
         }
     }
     // The inverse's row r, column c is a[r][4 + c]; its transpose in column
     // major order puts that at index r * 4 + c.
-    const out = [];
     for (let r = 0; r < 4; r++)
     {
         for (let c = 0; c < 4; c++)
         {
-            out.push(a[r][4 + c]);
+            INVERTED[r * 4 + c] = a[r * 8 + 4 + c];
         }
     }
-    return out;
+    return INVERTED;
 }

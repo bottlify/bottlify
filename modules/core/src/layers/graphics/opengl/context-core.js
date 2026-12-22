@@ -90,7 +90,7 @@ export function installCoreCalls(context, kernel){
         glBlendColor(r, g, b, a){
             if (enter('glBlendColor', r, g, b, a))
             {
-                setState(GL.BLEND_COLOR, [r, g, b, a].map(clamp01));
+                kernel.setFour(GL.BLEND_COLOR, clamp01(r), clamp01(g), clamp01(b), clamp01(a));
             }
         },
 
@@ -124,7 +124,8 @@ export function installCoreCalls(context, kernel){
             {
                 return;
             }
-            if (![srcRgb, dstRgb, srcAlpha, dstAlpha].every(f=>BLEND_FACTORS.has(f))
+            if (!BLEND_FACTORS.has(srcRgb) || !BLEND_FACTORS.has(dstRgb)
+                || !BLEND_FACTORS.has(srcAlpha) || !BLEND_FACTORS.has(dstAlpha)
                 || dstRgb === GL.SRC_ALPHA_SATURATE || dstAlpha === GL.SRC_ALPHA_SATURATE)
             {
                 setError(GL.INVALID_ENUM);

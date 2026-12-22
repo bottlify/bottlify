@@ -517,6 +517,15 @@ export function createGlContext(options = {}){
         values[3] = d;
     };
 
+    /** The one value of a call that takes it alone, in the list the next such call fills
+     * again. A display list copies it, and keeps the call as its vector form, which is
+     * replayed with a list. @param {number} value */
+    const scalar = value=>{
+        SCALAR[0] = value;
+        return SCALAR;
+    };
+    const SCALAR = ownList(1);
+
     /** The same of three. @param {number} query @param {number} a @param {number} b @param {number} c */
     const setThree = (query, a, b, c)=>{
         const entry = record(query);
@@ -746,6 +755,7 @@ export function createGlContext(options = {}){
         setState,
         setValue,
         setFour,
+        scalar,
         diverge,
         lose,
         shareGroup: ()=>shareGroup,

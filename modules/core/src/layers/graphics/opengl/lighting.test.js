@@ -39,7 +39,7 @@ test('the normal matrix is the inverse transpose, which only a non-uniform scale
     // The 4x4 form carries a plane the same way.
     const inverse = inverseTransposeOf(multiply(translation(m16(), 1, 0, 0),
         scaling(m16(), 2, 1, 1), m16()));
-    assert.deepEqual(rounded(inverse), rounded([
+    assert.deepEqual(rounded(Array.from(inverse)), rounded([
         0.5, 0, 0, -0.5, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
     ]));
 });

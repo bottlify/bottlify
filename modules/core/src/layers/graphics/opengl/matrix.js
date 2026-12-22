@@ -253,19 +253,15 @@ export function multiply(a, b, out){
  * A column vector through a column-major matrix: `m * v`.
  *
  * @param {ArrayLike<number>} m
- * @param {readonly number[]} v  four components
+ * @param {ArrayLike<number>} v  four components
+ * @param {number[]} [out]  filled and answered, a list of its own without it
  * @returns {number[]} four components
  */
-export function transform(m, v){
-    const out = [0, 0, 0, 0];
+export function transform(m, v, out = [0, 0, 0, 0]){
+    const [x, y, z, w] = [v[0], v[1], v[2], v[3]];
     for (let row = 0; row < 4; row++)
     {
-        let sum = 0;
-        for (let k = 0; k < 4; k++)
-        {
-            sum += m[k * 4 + row] * v[k];
-        }
-        out[row] = sum;
+        out[row] = m[row] * x + m[4 + row] * y + m[8 + row] * z + m[12 + row] * w;
     }
     return out;
 }
