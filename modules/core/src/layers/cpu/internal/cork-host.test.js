@@ -1218,6 +1218,55 @@ for (const spaced of [false, true])
     });
 }
 
+for (const spaced of [false, true])
+{
+    test('a region whose stores wait for a held page keeps its windows, '
+        + `${spaced ? 'in a space' : 'in a RAM'}`, async()=>{
+        const h = spaced ? spaceHost({ run: await spaceRun() }) : host();
+        const data = spaced ? 0x40000000 : 0x100000;
+        const code = spaced ? 0x20000 : 0x30000;
+        if (spaced)
+        {
+            assert.equal(h.back(data, data + 0x10000), true);
+            assert.equal(h.back(0x20000, 0x30000), true, 'the code frame');
+        }
+        // S: xor ecx, ecx; L: mov eax, [esi+ecx*4]; mov [ebx+ecx*4], eax; test edi, edi; je N;
+        // mov [ebp], eax; mov [ebp+4], eax; mov [ebp+8], eax; N: inc ecx; cmp ecx, 1024;
+        // jne L; inc edx; jmp S - the three stores one window, tested where they start.
+        h.writePhysical(code, Uint8Array.of(0x31, 0xc9, 0x8b, 0x04, 0x8e, 0x89, 0x04, 0x8b,
+            0x85, 0xff, 0x74, 0x09, 0x89, 0x45, 0, 0x89, 0x45, 4, 0x89, 0x45, 8, 0x41,
+            0x81, 0xf9, 0, 4, 0, 0, 0x75, 0xe4, 0x42, 0xeb, 0xdf));
+        const page = data + 0x6000;
+        const registers = { esi: data, ebx: data + 0x4000, ebp: page, edi: 1, edx: 0, eip: code };
+        for (const [name, value] of Object.entries(registers))
+        {
+            h.writeReg32(/** @type {'esi'} */ (name), value);
+        }
+        let waited = 0;
+        h.onHeldPage(()=>{
+            waited++;
+            h.holdPages(page, 0x1000, false);
+            return true;
+        });
+        for (let i = 0; i < 200 && h.corkDiagnostics().regions === 0; i++)
+        {
+            h.runSlice(100_000);
+            await new Promise(resolve=>setTimeout(resolve, 5));
+        }
+        assert.notEqual(h.corkDiagnostics().regions, 0, 'the loop is translated');
+        for (let i = 0; i < 200; i++)
+        {
+            assert.equal(h.holdPages(page, 0x1000, true), true);
+            h.runSlice(20_000);
+        }
+        assert.equal(h.fault(), null);
+        assert.equal(waited, 200);
+        const { exits, untranslatedBy, windowsOwn } = h.corkDiagnostics();
+        assert.ok(untranslatedBy.held >= 64, `left held ${untranslatedBy.held} times`);
+        assert.equal(windowsOwn, 0, JSON.stringify(exits));
+    });
+}
+
 // An allocation backed over a frame given back and the held frame beside it (a heap's
 // block freed and placed again, a texture lent from the next frame): the held frame is
 // neither moved nor opened.

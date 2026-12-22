@@ -3353,6 +3353,7 @@ export function createCorkHost(config){
                 // Windows raises, with the address its handler commits.
                 if (typeof fault.address === 'number')
                 {
+                    runtime.closedReached?.();
                     // A page held for another thread's read is the program's
                     // still: once the hold is over the access is made again.
                     if (reopened(fault.address < 0 ? fault.address >>> 0 : fault.address))
@@ -5108,6 +5109,10 @@ function twoBlockRuntime(image, low){
         readsFaulted: ()=>{
             image.readsFaulted?.();
             low.readsFaulted?.();
+        },
+        closedReached: ()=>{
+            image.closedReached?.();
+            low.closedReached?.();
         },
         /** @param {number} base @param {number} size */
         noteStack: (base, size)=>{
