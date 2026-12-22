@@ -23,9 +23,9 @@ const BENCH = fileURLToPath(new URL('../../../../../../tools/bench/d3d9-ring-dra
 
 /**
  * The engine's bytes a frame of 600 draws, at most, its write watch on: 346 to 347 KB on
- * d61680c, 56 to 57 now.
+ * d61680c, 56 to 57 on fe2499441, 34 to 35 now.
  */
-const ENGINE_KB = 70;
+const ENGINE_KB = 45;
 
 /**
  * The frames before the bench measures are thirty: until then an arena more comes into use
@@ -33,8 +33,11 @@ const ENGINE_KB = 70;
  */
 const WARM = ['--warm', '30', '--frames', '78'];
 
-/** The worker's: 1494 to 1496 KB on d61680c, 740 to 783 on dc3df6295, 170 to 175 now. */
-const WORKER_KB = 210;
+/**
+ * The worker's: 1494 to 1496 KB on d61680c, 740 to 783 on dc3df6295, 170 to 175 on fe2499441,
+ * 94 to 96 now.
+ */
+const WORKER_KB = 115;
 
 const REALTIME = process.env.BOTTLIFY_REALTIME === '1';
 const ALONE = 'runs alone, where nothing else takes the processor: npm run test:realtime';
@@ -57,14 +60,15 @@ const ALONE = 'runs alone, where nothing else takes the processor: npm run test:
 const CUT = {
     engine: [[/^make commands\.js/, 3], [/drawnStreams /, 3], [/commandObjects /, 4],
         [/unwrap replay\.js/, 3], [/shipPending /, 3], [/namedRange /, 3],
-        [/keep drawn\.js/, 3], [/scanIndices /, 3]],
+        [/keep drawn\.js/, 3], [/scanIndices /, 3], [/lendWhole /, 3]],
     worker: [[/samplerEntriesOf /, 3], [/samplerBindingsOf /, 3], [/overTaken /, 3],
         [/takenView /, 3], [/copyOf in-place/, 3], [/writtenSpans /, 8], [/value wire\.js/, 3],
         [/^make commands\.js/, 3], [/^blockFor /, 3], [/countLighting /, 3], [/formatsOf /, 3],
         [/extraSurfacesOf /, 3], [/prepareProgram /, 3], [/bufferFor /, 3],
         [/drawIndexedPrimitive /, 3], [/<- take render\.js/, 3], [/prepareDraw /, 3],
         [/shaderVertexBlocks /, 3], [/record render\.js/, 3], [/replayInto /, 4],
-        [/next :0 <- replay /, 3], [/pipelineKey /, 3], [/keepBounded /, 3]],
+        [/next :0 <- replay /, 3], [/pipelineKey /, 3], [/keepBounded /, 3],
+        [/constantBlocks /, 3], [/noteRead /, 3]],
 };
 
 test('a Direct3D 9 frame leaves under a bound of garbage on each side of the graphics worker\'s'

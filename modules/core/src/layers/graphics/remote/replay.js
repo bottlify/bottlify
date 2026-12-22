@@ -27,6 +27,7 @@ import { GuestSpan } from '../internal/guest-span.js';
 import { OP, SECTION, SERVICE_REF, WAIT, createReader, createSite, eachLend } from './wire.js';
 import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
 import { createDrawCheck } from './draw-check.js';
+import { NumberList } from '../internal/number-list.js';
 import { sizedList } from '../internal/sized-list.js';
 import { createInPlace } from './in-place.js';
 import { createLocker } from './fence.js';
@@ -535,7 +536,7 @@ export function createRecording(options){
      * Lend by address. Only the optional draw checker needs to materialize
      * the bytes of a range that may span discontiguous pages.
      *
-     * @param {number} address @param {number} length @param {number[]} into
+     * @param {number} address @param {number} length @param {NumberList} into
      * @param {string} kind @param {boolean} [ahead]
      */
     const lendRange = (address, length, into, kind, ahead = false)=>{
@@ -543,18 +544,20 @@ export function createRecording(options){
         if (bytes < length)
         {
             refused();
-            into.push(address, length, READ_IN_PLACE);
+            into.push(address);
+            into.push(length);
+            into.push(READ_IN_PLACE);
         }
         checking()?.sent(address, length);
         return bytes;
     };
 
-    /** @param {number[]} ranges @param {number[]} into @param {string} kind */
+    /** @param {NumberList} ranges @param {NumberList} into @param {string} kind */
     const lendHeld = (ranges, into, kind)=>{
         let bytes = 0;
         for (let at = 0; at < ranges.length; at += 2)
         {
-            bytes += lendRange(ranges[at], ranges[at + 1], into, kind);
+            bytes += lendRange(ranges.at(at), ranges.at(at + 1), into, kind);
         }
         if (bytes > 0)
         {
@@ -562,7 +565,7 @@ export function createRecording(options){
         }
     };
 
-    /** @param {number} address @param {number} length @param {number[]} into @param {string} kind */
+    /** @param {number} address @param {number} length @param {NumberList} into @param {string} kind */
     const lendBefore = (address, length, into, kind)=>{
         const bytes = lendRange(address, length, into, kind, true);
         if (bytes > 0)
@@ -605,7 +608,7 @@ export function createRecording(options){
      */
     const lentAhead = (address, length, kind)=>{
         const lent = aheadLent;
-        lent.length = 0;
+        lent.clear();
         if (!lendBefore(address, length, lent, kind))
         {
             // No record is open here: what was lent goes, the played side catches up,
@@ -613,7 +616,7 @@ export function createRecording(options){
             // Refused still (past the stash, pages that cannot be held), the next
             // call fences.
             writeLent(lent);
-            lent.length = 0;
+            lent.clear();
             fenceDue = false;
             transport.fence();
             if (!lendBefore(address, length, lent, kind))
@@ -628,24 +631,20 @@ export function createRecording(options){
     /**
      * The lends made outside a call and inside one, each its address, length and slot,
      * kept from call to call: a call makes no array of them.
-     *
-     * @type {number[]}
      */
-    const aheadLent = [];
-    /** @type {number[]} */
-    const shippedLent = [];
-    /** @type {number[]} */
-    const callLent = [];
+    const aheadLent = new NumberList();
+    const shippedLent = new NumberList();
+    const callLent = new NumberList();
     /**
      * Lends made outside any call, as a record of their own.
      *
-     * @param {number[]} lent  address, length and slot each
+     * @param {NumberList} lent  address, length and slot each
      */
     const writeLent = lent=>{
         let count = 0;
         for (let at = 2; at < lent.length; at += 3)
         {
-            count += lent[at] === READ_IN_PLACE ? 0 : 1;
+            count += lent.at(at) === READ_IN_PLACE ? 0 : 1;
         }
         if (count === 0)
         {
@@ -655,11 +654,11 @@ export function createRecording(options){
         writer.u32(count);
         for (let at = 0; at < lent.length; at += 3)
         {
-            if (lent[at + 2] !== READ_IN_PLACE)
+            if (lent.at(at + 2) !== READ_IN_PLACE)
             {
-                writer.address(lent[at]);
-                writer.u32(lent[at + 1]);
-                writer.whole(lent[at + 2]);
+                writer.address(lent.at(at));
+                writer.u32(lent.at(at + 1));
+                writer.whole(lent.at(at + 2));
             }
         }
         transport.recorded();
@@ -742,16 +741,11 @@ export function createRecording(options){
     const blocks = { starts: /** @type {number[]} */ ([]), ends: /** @type {number[]} */ ([]) };
     // Nested device calls belong to the outer record. Keep its addresses
     // and its address/length pairs across calls, never views into guest memory.
-    /** @type {number[]} */
-    const allocs = [];
-    /** @type {number[]} */
-    const writes = [];
-    /** @type {number[]} */
-    const reads = [];
-    /** @type {number[]} */
-    const drawn = [];
-    /** @type {number[]} */
-    const handed = [];
+    const allocs = new NumberList();
+    const writes = new NumberList();
+    const reads = new NumberList();
+    const drawn = new NumberList();
+    const handed = new NumberList();
     /** How deep in calls the program is: a call the device makes back through the caller is part of its own. */
     let depth = 0;
     /**
@@ -834,14 +828,14 @@ export function createRecording(options){
      *
      * @param {Sent} sent
      * @param {number} from @param {number} to  in the buffer
-     * @param {number[]} into
+     * @param {NumberList} into
      */
     const changedIn = (sent, from, to, into)=>{
         const count = writtenSpans(/** @type {any} */ (sent), sent.base, sent.length, from, to);
         for (let index = 0; index < count; index += 2)
         {
-            into.push(sent.base + WRITTEN_SPANS[index],
-                WRITTEN_SPANS[index + 1] - WRITTEN_SPANS[index]);
+            into.push(sent.base + WRITTEN_SPANS[index]);
+            into.push(WRITTEN_SPANS[index + 1] - WRITTEN_SPANS[index]);
         }
     };
 
@@ -1272,7 +1266,7 @@ export function createRecording(options){
         const draws = run || name.startsWith('Draw');
         const bound = draws ? target.boundTextures : null;
         const all = draws && (!bound || (run && appliesBlock(target, args)));
-        shippedLent.length = 0;
+        shippedLent.clear();
         selecting = except;
         try
         {
@@ -1482,7 +1476,8 @@ export function createRecording(options){
                     continue;
                 }
             }
-            handed.push(range.address, extent);
+            handed.push(range.address);
+            handed.push(extent);
         }
     };
 
@@ -1970,7 +1965,7 @@ export function createRecording(options){
                 }
                 applied = unwrapInto(applied, args, index);
             }
-            handed.length = 0;
+            handed.clear();
             if (unlocking)
             {
                 // What a lock taken to read let the program see is the device's
@@ -2008,10 +2003,10 @@ export function createRecording(options){
                 }
                 unlocked.length = 0;
             }
-            allocs.length = 0;
-            writes.length = 0;
-            reads.length = 0;
-            drawn.length = 0;
+            allocs.clear();
+            writes.clear();
+            reads.clear();
+            drawn.clear();
             depth++;
             let result;
             let failed = true;
@@ -2024,7 +2019,7 @@ export function createRecording(options){
             {
                 depth--;
                 const lent = callLent;
-                lent.length = 0;
+                lent.clear();
                 if (reads.length)
                 {
                     lendHeld(reads, lent, readsAs?.(name) ?? 'other');
@@ -2053,7 +2048,7 @@ export function createRecording(options){
                     writer.u32(allocs.length);
                     for (let index = 0; index < allocs.length; index++)
                     {
-                        writer.address(allocs[index]);
+                        writer.address(allocs.at(index));
                     }
                 }
                 if (replies)
@@ -2069,9 +2064,9 @@ export function createRecording(options){
                     writer.u32(lent.length / 3);
                     for (let at = 0; at < lent.length; at += 3)
                     {
-                        writer.address(lent[at]);
-                        writer.u32(lent[at + 1]);
-                        writer.whole(lent[at + 2]);
+                        writer.address(lent.at(at));
+                        writer.u32(lent.at(at + 1));
+                        writer.whole(lent.at(at + 2));
                     }
                 }
                 // Which calls the batches are made of, for a report; a batch
@@ -2543,7 +2538,8 @@ export function createRecording(options){
             if (depth > 0)
             {
                 // Shipped when the call ends, before anything else runs: the bytes where they lie.
-                writes.push(address, length);
+                writes.push(address);
+                writes.push(length);
                 return;
             }
             lentAhead(address, length, 'writes');
@@ -2574,7 +2570,8 @@ export function createRecording(options){
                     sentOf.set(storageOf(buffer), { base, length: buffer.length, watch,
                         dirty: pageMarksOf(base, buffer.length) });
                 }
-                drawn.push(address, length);
+                drawn.push(address);
+                drawn.push(length);
                 const now = checking();
                 now?.sent(address, length);
                 now?.drew(base + from, to - from, { buffer: buffer.length, from, to,
@@ -2598,7 +2595,7 @@ export function createRecording(options){
                 // them when it makes the draw.
                 for (let index = before; index < drawn.length; index += 2)
                 {
-                    now.sent(drawn[index], drawn[index + 1]);
+                    now.sent(drawn.at(index), drawn.at(index + 1));
                 }
                 now.drew(base + from, to - from, { buffer: buffer.length, from, to,
                     watched: true, dirty: sent.dirty.size });
@@ -2618,13 +2615,15 @@ export function createRecording(options){
                 // extends it, so the whole is lent as one rather than each piece
                 // being too small to lend and sent instead.
                 const last = reads.length - 2;
-                if (last >= 0 && address >= reads[last]
-                    && address <= reads[last] + reads[last + 1] + 0x1000)
+                if (last >= 0 && address >= reads.at(last)
+                    && address <= reads.at(last) + reads.at(last + 1) + 0x1000)
                 {
-                    reads[last + 1] = Math.max(reads[last + 1], address + length - reads[last]);
+                    reads.set(last + 1, Math.max(reads.at(last + 1),
+                        address + length - reads.at(last)));
                     return;
                 }
-                reads.push(address, length);
+                reads.push(address);
+                reads.push(length);
                 return;
             }
             lentAhead(address, length, readsAs ? 'outside' : 'reads');
