@@ -1336,6 +1336,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-buffer-words.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "No buffer's length is cut to 32 bits, where a memory of 4 GiB has none",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-buffer-words.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-wide-arguments.mjs",
    "category": "checks",
    "kind": "check",
