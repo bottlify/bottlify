@@ -57,7 +57,7 @@ const IMPORTS = {
             'CreateWaitableTimerA@12', 'SetWaitableTimer@24', 'GetCurrentThreadId@0',
             'GetCurrentThread@0', 'GetSystemInfo@4', 'IsProcessorFeaturePresent@4', 'GetVersion@0',
             'VirtualAlloc@16', 'VirtualFree@12', 'VirtualQuery@12', 'GetLastError@0',
-            'SetLastError@4',
+            'SetLastError@4', 'LoadLibraryA@4',
             'CreateProcessA@40', 'GetExitCodeProcess@8', 'CloseHandle@4', 'CreateFileA@28',
             'ReadFile@20', 'GetCommandLineA@0', 'WaitForMultipleObjects@16',
             'GetModuleHandleA@4', 'GetCurrentProcessId@0', 'InitializeCriticalSection@4',
@@ -148,6 +148,7 @@ const IMPORTS = {
             'glTexImage2D@36', 'glGetTexImage@20',
         ],
     },
+    'DDRAW.dll': { undecorated: ['DirectDrawCreateEx@16'] },
     'D3D9.dll': {
         undecorated: ['Direct3DCreate9@4'],
     },
@@ -234,6 +235,9 @@ const PROGRAMS = [
     { name: 'd3d9_64', source: 'd3d9_64.c', cxx: false, x64: true },
     { name: 'd3d11_64', source: 'd3d11_64.c', cxx: false, x64: true },
     { name: 'gl64', source: 'gl64.c', cxx: false, x64: true },
+    // DirectDraw at both widths, from one source.
+    { name: 'ddraw', source: 'ddraw.c', cxx: false },
+    { name: 'ddraw64', source: 'ddraw.c', cxx: false, x64: true },
     { name: 'addr64', source: 'addr64.c', cxx: false, x64: true },
     // The out-of-process servers again at 64 bits, from the same sources.
     { name: 'com64', source: 'com.c', cxx: false, x64: true },

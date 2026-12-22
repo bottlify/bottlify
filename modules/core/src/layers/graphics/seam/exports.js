@@ -45,6 +45,7 @@ import { createFocusWindows } from './focus.js';
 import { DEVICE_STATE } from '../d3d9/device.js';
 import { wholeAddress } from '../../../system/address.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { LIBRARIES_32 } from '../../../system/libraries-32.js';
 
 const DD_OK = 0;
 /** @typedef {import('../opengl/pixelformat.js').PixelFormatInput} PixelFormatInput */
@@ -945,7 +946,7 @@ export function createGraphicsLibraries(
     const libraries = {};
     for (const [name, make] of Object.entries(makers))
     {
-        if (has(name))
+        if (has(name) && !(pointerSize === 8 && LIBRARIES_32.has(name.toLowerCase())))
         {
             const made = built(name, make);
             Object.defineProperty(libraries, name, { enumerable: true, configurable: true,
