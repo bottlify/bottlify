@@ -2433,30 +2433,12 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     };
 
     /**
-     * Sets one value, into the recording block if one is open and into the
-     * device otherwise.
+     * What a setter does once it has set a state outside a recording. A setter writes its state
+     * inline, into the recording block where one is open: handed the two ways as functions,
+     * this made two closures a call.
      *
-     * @param {(record: import('./stateblock.js').StateBlockRecord) => void} record
-     * @param {() => void} apply
-     * @param {boolean} [binding]  the value is a binding: a texture, a buffer at
-     *     its stream's stride, a shader or the declaration
-     */
-    const setState = (record, apply, binding = false)=>{
-        if (recording)
-        {
-            record(recording);
-            return D3D_OK;
-        }
-        apply();
-        return stateChanged(binding);
-    };
-    /**
-     * What `setState` does once a state outside a recording is set: the
-     * setters a program calls between most draws (render, stage and sampler
-     * states, textures) set theirs inline and call this, with no two closures
-     * made for each call.
-     *
-     * @param {boolean} binding  whether a binding changed, which moves its own version too
+     * @param {boolean} binding  whether a binding changed, which moves its own version too: a
+     *     texture, a buffer at its stream's stride, a shader or the declaration
      */
     const stateChanged = binding=>{
         drawStateVersion++;
@@ -3140,18 +3122,18 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
-            return setState(
-                record=>{
-                    const held = record.lights.get(index);
-                    record.lights.set(index,
-                        { light: held?.light ?? null, enabled: enable === true });
-                },
-                ()=>{
-                    const record = lights.get(index) ?? { light: defaultLight(), enabled: false };
-                    record.enabled = enable === true;
-                    lights.set(index, record);
-                    lightsVersion++;
-                });
+            if (recording)
+            {
+                const held = recording.lights.get(index);
+                recording.lights.set(index,
+                    { light: held?.light ?? null, enabled: enable === true });
+                return D3D_OK;
+            }
+            const record = lights.get(index) ?? { light: defaultLight(), enabled: false };
+            record.enabled = enable === true;
+            lights.set(index, record);
+            lightsVersion++;
+            return stateChanged(false);
         },
 
         /**
@@ -3408,9 +3390,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3DERR_INVALIDCALL;
             }
             const at = clipPlaneAt(index);
-            return setState(
-                record=>record.clipPlanes.set(at, Float32Array.from(plane)),
-                ()=>clipPlanes.set(at, Float32Array.from(plane)));
+            if (recording)
+            {
+                recording.clipPlanes.set(at, Float32Array.from(plane));
+                return D3D_OK;
+            }
+            clipPlanes.set(at, Float32Array.from(plane));
+            return stateChanged(false);
         },
 
         /**
@@ -3500,13 +3486,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {number} segments
          */
         SetNPatchMode(segments){
-            return setState(
-                record=>{
-                    record.nPatchMode = segments;
-                },
-                ()=>{
-                    nPatchMode = segments;
-                });
+            if (recording)
+            {
+                recording.nPatchMode = segments;
+                return D3D_OK;
+            }
+            nPatchMode = segments;
+            return stateChanged(false);
         },
 
         /** @returns {number} */
@@ -3634,13 +3620,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             const next = { declaration, fvf };
-            return setState(
-                record=>{
-                    record.vertexDeclaration = next;
-                },
-                ()=>{
-                    vertexDeclaration = next;
-                }, true);
+            if (recording)
+            {
+                recording.vertexDeclaration = next;
+                return D3D_OK;
+            }
+            vertexDeclaration = next;
+            return stateChanged(true);
         },
 
         /**
@@ -3683,13 +3669,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 return D3D_OK;
             }
             const next = { declaration: declaration ?? null, fvf: declaration?.fvf ?? 0 };
-            return setState(
-                record=>{
-                    record.vertexDeclaration = next;
-                },
-                ()=>{
-                    vertexDeclaration = next;
-                }, true);
+            if (recording)
+            {
+                recording.vertexDeclaration = next;
+                return D3D_OK;
+            }
+            vertexDeclaration = next;
+            return stateChanged(true);
         },
 
         /** @param {{ declaration?: any }} out */
@@ -3722,13 +3708,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
-            return setState(
-                record=>{
-                    record.vertexShader = shader ?? null;
-                },
-                ()=>{
-                    vertexShader = shader ?? null;
-                }, true);
+            if (recording)
+            {
+                recording.vertexShader = shader ?? null;
+                return D3D_OK;
+            }
+            vertexShader = shader ?? null;
+            return stateChanged(true);
         },
 
         /** @param {{ shader?: any }} out */
@@ -3755,13 +3741,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3D_OK;
             }
-            return setState(
-                record=>{
-                    record.pixelShader = shader ?? null;
-                },
-                ()=>{
-                    pixelShader = shader ?? null;
-                }, true);
+            if (recording)
+            {
+                recording.pixelShader = shader ?? null;
+                return D3D_OK;
+            }
+            pixelShader = shader ?? null;
+            return stateChanged(true);
         },
 
         /** @param {{ shader?: any }} out */
@@ -4204,9 +4190,13 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             {
                 return D3DERR_INVALIDCALL;
             }
-            return setState(
-                record=>record.streamFrequencies.set(index, frequency >>> 0),
-                ()=>streamFrequencies.set(index, frequency >>> 0));
+            if (recording)
+            {
+                recording.streamFrequencies.set(index, frequency >>> 0);
+                return D3D_OK;
+            }
+            streamFrequencies.set(index, frequency >>> 0);
+            return stateChanged(false);
         },
 
         /**
