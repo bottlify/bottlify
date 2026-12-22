@@ -283,6 +283,8 @@ export function createRelink(state){
     let backFewest = Infinity;
     let backAt = 0;
     let backLooks = 0;
+    /** When the chunk under way was first held back; NaN where it is not. */
+    let heldAt = NaN;
     /**
      * Whether the next chunk waits for its functions to come back from the run's disk: while
      * they come, each look finding fewer away - the keeper brings them back on its own thread,
@@ -302,7 +304,21 @@ export function createRelink(state){
         if (away === 0 || now - backAt > KEPT_BACK_MS || ++backLooks > KEPT_BACK_LOOKS)
         {
             backFewest = Infinity;
+            if (!Number.isNaN(heldAt))
+            {
+                const held = now - heldAt, waits = counts.keptWaits;
+                waits.ms += held;
+                waits.longestMs = Math.max(waits.longestMs, held);
+                waits.notBack += away;
+                heldAt = NaN;
+            }
             return false;
+        }
+        if (Number.isNaN(heldAt))
+        {
+            heldAt = now;
+            counts.keptWaits.chunks++;
+            counts.keptWaits.away += away;
         }
         return true;
     };
@@ -441,9 +457,7 @@ export function createRelink(state){
             let fresh = record.crossed ?? 0;
             for (const slot of record.slots)
             {
-                const entry = entries.at(slot);
-                fresh += entry.heat;
-                entry.heat = 0;
+                fresh += entries.takeHeat(slot);
             }
             record.crossed = 0;
             record.heat = sweep ? fresh : (record.heat ?? 0) + fresh;

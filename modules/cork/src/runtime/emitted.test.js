@@ -241,6 +241,14 @@ const EMITTED = {
     // mod 32 there, as no instruction); the digest's code has none.
     214: '39b17a88817147a4',
     215: '15fbcd2528646ad3',
+    216: '249fed6548748b71',
+    217: '249fed6548748b71',
+    // A window that ends before a flagged next page no longer calls its helper.
+    218: '367100458d61440c',
+    // A bulk run takes its frame's entry once: away it goes an element at a time.
+    219: 'b6af2a5ceb76e086',
+    // Where a guest call left esp is compared with the stack's bounds the function holds.
+    220: 'd1328024ab0c8ae0',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

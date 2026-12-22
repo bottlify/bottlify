@@ -181,8 +181,19 @@ event, an error. Neither stops the program.
   synchronous handle on the origin's file system (a run on the page's own thread, a browser
   without one, WebKit before 16.4): an installer that unpacks gigabytes needs them in the tab.
   Elsewhere 64 MiB of it stays in memory and the rest goes to the run's page file.
-- A file mapping is a copy: a view reads the file when it is made and writes it back when it is
-  closed, so two views of one file do not see each other's writes.
+- A view of 64 KiB or more of a bundle's file takes memory only for what the program touches,
+  where a missing block can be had without parking: a bundle on this device, or a process in a
+  worker. A smaller view, a file the program wrote and a bundle from a server read on the engine's
+  own thread are read whole as they are mapped.
+  Only the 64 KiB frames it may write, or wrote, count against the program's memory, so a file
+  larger than the memory can be mapped whole.
+- Views and handles of one file agree: a read through a handle sees every view's stores, and a
+  write through one is in every view at once. What a view stores another view shows from the next
+  turn of its process on, not within one. A process in a worker of its own shows what another
+  process stores only in the views it maps after the other's were flushed or unmapped.
+- A page of a mapped file whose bytes cannot be read, once the bundle's tries are over, is
+  EXCEPTION_IN_PAGE_ERROR (STATUS_IO_DEVICE_ERROR under it) to the program and to a host call
+  that reads it.
 
 ## Images (WIC)
 

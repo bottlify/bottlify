@@ -28,6 +28,21 @@ test('bytes that are no value throw, never read on past them', ()=>{
     assert.deepEqual(valueAt(bytes, 0), [1, 2, 3]);
 });
 
+test('a value written over an earlier one\'s bytes is its own alone, and one too long has a new'
+    + ' buffer', ()=>{
+    const long = valueBytes({ a: [1, 2, 3], b: 'text' });
+    const short = valueBytes({ a: [4] }, long);
+    assert.equal(short.buffer, long.buffer);
+    assert.deepEqual([...short], [...valueBytes({ a: [4] })]);
+    // The buffer's room is what counts, not the last value's length.
+    const again = valueBytes({ a: [1, 2, 3], b: 'text' }, short);
+    assert.equal(again.buffer, long.buffer);
+    assert.deepEqual(valueAt(again, 0), { a: [1, 2, 3], b: 'text' });
+    const longer = valueBytes({ a: [1, 2, 3], b: 'a longer text' }, again);
+    assert.notEqual(longer.buffer, long.buffer);
+    assert.deepEqual(valueAt(longer, 0), { a: [1, 2, 3], b: 'a longer text' });
+});
+
 test('numeric lists match in place through the last target and wide base', ()=>{
     const targets = [[123, [1, 2]], [456, []]];
     const bases = [[5, 0x140001000], [6, 2 ** 52]];

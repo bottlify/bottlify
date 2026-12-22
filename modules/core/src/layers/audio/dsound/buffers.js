@@ -34,6 +34,9 @@
  *   audio into a pointer it was told was long enough.
  */
 
+/** What a look that found nothing answers: one list for all. @type {readonly any[]} */
+const NOTHING = Object.freeze([]);
+
 /** How far ahead of the play cursor the write cursor sits, in milliseconds. */
 const WRITE_LEAD_MS = 30;
 
@@ -535,6 +538,28 @@ export function createSoundBuffer({
         streamEnd = (lock.offset + lock.length) % bytes;
     };
 
+    /**
+     * The events of the positions between two looks, in the order playback met them, a stop's
+     * last. Its closures are here, not in `drainNotifications`, which a pump calls for every
+     * buffer that sounds and which mostly has nothing to say.
+     *
+     * @param {number} from @param {number} play @param {boolean} wrapped
+     * @param {boolean} stopped
+     */
+    const eventsPassed = (from, play, wrapped, stopped)=>{
+        const passed = (/** @type {number} */ offset)=>offset !== DSBPN_OFFSETSTOP
+            && (wrapped ? offset >= from || offset < play : offset >= from && offset < play);
+        /** @param {{ offset: number }} entry */
+        const travelled = entry=>((entry.offset >>> 0) - from + bytes) % bytes;
+        return notifications
+            .filter(entry=>passed(entry.offset >>> 0))
+            .sort((a, b)=>travelled(a) - travelled(b))
+            .concat(stopped
+                ? notifications.filter(entry=>(entry.offset >>> 0) === DSBPN_OFFSETSTOP)
+                : [])
+            .map(entry=>entry.event);
+    };
+
     return {
         /** @type {{ owners: number } | null} Set only when sharing the guest allocation. */
         sharedSamples: null,
@@ -774,7 +799,7 @@ export function createSoundBuffer({
          * exclusive. So the position playback starts at is the first one it
          * passes, and a one-shot's last frame is passed as it ends.
          *
-         * @returns {number[]}
+         * @returns {readonly number[]}
          */
         drainNotifications(){
             const play = playCursor();
@@ -789,21 +814,8 @@ export function createSoundBuffer({
             ranOut = false;
             const stopped = stopOwed;
             stopOwed = false;
-            if (notifications.length === 0)
-            {
-                return [];
-            }
-            const passed = (/** @type {number} */ offset)=>offset !== DSBPN_OFFSETSTOP
-                && (wrapped ? offset >= from || offset < play : offset >= from && offset < play);
-            /** @param {{ offset: number }} entry */
-            const travelled = entry=>((entry.offset >>> 0) - from + bytes) % bytes;
-            return notifications
-                .filter(entry=>passed(entry.offset >>> 0))
-                .sort((a, b)=>travelled(a) - travelled(b))
-                .concat(stopped
-                    ? notifications.filter(entry=>(entry.offset >>> 0) === DSBPN_OFFSETSTOP)
-                    : [])
-                .map(entry=>entry.event);
+            return notifications.length === 0 ? NOTHING
+                : eventsPassed(from, play, wrapped, stopped);
         },
 
         /**
@@ -839,7 +851,7 @@ export function createSoundBuffer({
          * This is the whole of what makes a buffer audible. A caller mixes
          * these; a build with nobody asking is the silent one this used to be.
          *
-         * @returns {{ from: number, bytes: number }[]}
+         * @returns {readonly { from: number, bytes: number }[]}
          */
         drainPlayed(){
             if (device)
@@ -848,7 +860,7 @@ export function createSoundBuffer({
                 // what the program wrote, which is how a late refill -- heard as
                 // a repeat of the last lap -- is counted on this path too.
                 takeWritten(played(0));
-                return [];
+                return NOTHING;
             }
             const ranges = played();
             takeWritten(ranges);

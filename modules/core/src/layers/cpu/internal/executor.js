@@ -230,7 +230,7 @@ export function createBell(run){
  *     account: { room: ((bytes: number) => boolean) | null,
  *         refused: (refusal: any) => void,
  *         pageFile?: import('@bottlify/cellar').PageFile | null,
- *         warm?: (space: string, key: string) => boolean,
+ *         warm?: (space: string, key: string) => boolean | string | Promise<void>,
  *         lost: (detail: string) => void },
  *     storeFailed: (detail: string) => void }} options
  *     host: the process's cork host, made for `config.executors`; run: the run's memory as
@@ -488,8 +488,15 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 account.pageFile?.drop(name);
             },
             // A cold body an image of the process is read from, brought back here.
-            warm: (/** @type {string} */ space, /** @type {string} */ key)=>
-                account.warm?.(space, key) === true,
+            warm(/** @type {string} */ space, /** @type {string} */ key){
+                const warmed = account.warm?.(space, key) ?? false;
+                // Fetched again: answered once it is here or refused, which is looked at then.
+                return typeof warmed === 'object'
+                    ? warmed.then(()=>{
+                        const now = account.warm?.(space, key) ?? false;
+                        return typeof now === 'object' ? false : now;
+                    }) : warmed;
+            },
             lost: (/** @type {string} */ detail)=>{
                 account.lost(detail);
             },

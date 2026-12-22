@@ -106,7 +106,8 @@ reads, which do not test their page, are not made to test from then on.
   A runtime's diagnostics count, of a batch's regions, those kept, taken or not kept and why
   (`keptBatch`), and of a relink's, those taken and why each other was emitted again
   (`keptRelink`: never emitted in this run, not kept, context or job differs, on the run's
-  disk and not back in time, gone from the run's cache); a game report prints both. An entry holds the region's shape and what the
+  disk and not back in time, gone from the run's cache), and how long relinks were held for functions coming back from the
+  disk (`keptWaits`); a game report prints them. An entry holds the region's shape and what the
   emitter answered as tagged values with zigzag LEB128 integers
   ([`runtime/values.js`](../../modules/cork/src/runtime/values.js)), read back without a text to
   parse, each text decoded once (a hit makes 6.0 KB of garbage where JSON made 7.5): exact for a 64-bit program's addresses past 4 GiB, and on the stand's images 17.3 KB

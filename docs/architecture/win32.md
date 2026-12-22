@@ -5,22 +5,35 @@ how many bytes of arguments to take off the stack, and its calling convention (s
 stated). For example, `AddAtomA: { argBytes: 4, handler: ([p]) => add(p) }` in
 [`core/src/layers/win32/kernel32/atoms.js`](../../modules/core/src/layers/win32/kernel32/atoms.js).
 
-When a process starts, the loader lays out real PE32 images of `kernel32.dll`, `d3d9.dll` and the rest
-from these tables (PE32+, AMD64, in a 64-bit process): each module's span and every export's address
-are fixed then, in the same order in every process, and its bytes are written into the program's
-memory when something first loads it or is first handed one of its addresses; a module whose code
-holds another's addresses (GLU32's calls into OPENGL32) writes that one with its own
-([`process/system-modules.js`](../../modules/core/src/process/system-modules.js), decision A280).
-The first process of a runtime lays the modules out and keeps the layout; a later one with the
-same tables takes it and builds a module's exports only when it places it. What a module's
-routines take for themselves - their code and data - comes from the engine's span before the
-modules (`engineCode` in [`app.js`](../../modules/core/src/app.js)), each module from its own part
-of it, and the stubs they fall back to take the slots their names took in the first process, so
-a routine lies at the same address in every process and its translations are shared (A281).
-The tables are made when first read ([`lazy-libraries.js`](../../modules/core/src/layers/win32/lazy-libraries.js)):
-a process that imports kernel32 alone makes those its start needs (kernel32, ntdll and the msvcrt
-ntdll is made of, advapi32). A library whose factory registers a COM class is made when a class
-is first not found (`CLASS_SERVERS`), as Windows loads a class's server only then.
+The loader makes real PE32 images of `kernel32.dll`, `d3d9.dll` and the rest from these tables
+(PE32+, AMD64, in a 64-bit process). Each has a place of its own before it is made: its span in
+the modules' window, its part of the engine's span for the code and data its routines take
+(`engineCode` in [`app.js`](../../modules/core/src/app.js)), and its slots of the stub table
+([`library-layout.js`](../../modules/core/src/process/library-layout.js), sized by `library-sizes.js`,
+which the build writes from making every library on every Windows version). So a library, its
+routines and its stubs lie at the same addresses in every process, whatever else it loads and in
+which order, and a translation made in one is taken in another (A281). A library that needs more
+than its place is an error naming it.
+
+At the start only the spans are held. A library is made, and its bytes written, when something
+first loads it or is first handed one of its addresses
+([`process/system-modules.js`](../../modules/core/src/process/system-modules.js), decision A280),
+and its code is loaded then too: [`library-code.js`](../../modules/core/src/layers/win32/library-code.js)
+names the modules each is written in, the libraries its functions call at once (`needs`, held to
+the code by `tools/checks/check-library-needs.mjs`), its import numbers and the COM classes it
+serves. Whoever may wait brings them (`bring` in
+[`module-table.js`](../../modules/core/src/process/module-table.js)): the start, for every library the
+program and its own DLLs import, the delay-loaded ones too; `LoadLibrary`, whose thread waits as it
+does for a file; and `CoCreateInstance`, for the server of a class nobody registered yet. The x86
+or x86-64 a library's routines are compiled to comes in the same wait. In the built package a
+library is several files; the build lists them all, and an import asks for them at once
+([`ahead.js`](../../modules/core/src/ahead.js)), one wait for the network rather than
+one after another. A class this machine's Windows does not have (`since`) is not asked for.
+Whatever cannot wait finds
+the code there, or an error that names the library; code that does not come fails the load with
+ERROR_MOD_NOT_FOUND and is said as a loss. Six libraries are always here: kernel32, ntdll, msvcrt,
+advapi32, user32 and gdi32 - every process loads the first two, and each of the six calls the
+others in the middle of a call.
 To the program they are ordinary DLLs, with headers, an export table and code. So the address
 `GetProcAddress` returns is the one the import was bound to.
 

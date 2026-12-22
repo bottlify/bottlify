@@ -23,8 +23,10 @@ import { writeMade } from '../../../system/port.js';
  * @param {import('./lending.js').Borrower} options.borrower  the lending's reading side
  * @param {(address: number, bytes: Uint8Array) => void} options.forward  what the device
  *     writes outside a call: the program waits on it (pixels read back)
+ * @param {boolean} [options.takesIn]  the device takes in what a call brings its buffers as it
+ *     plays it (`brought`): the watch then says only what a call brought and it did not take
  */
-export function createInPlace({ borrower, forward }){
+export function createInPlace({ borrower, forward, takesIn = false }){
     const { lends, placed, stamps } = borrower;
     // Kept from call to call and emptied, as `over` keeps its: a call makes nothing here.
     /**
@@ -32,10 +34,10 @@ export function createInPlace({ borrower, forward }){
      * where each one's bytes lie once a read began it (`NOT_BEGUN` before; an offset of
      * the lending's memory, the stash, or `IN_PLACE`).
      *
-     * Records kept from call to call, the first `takenCount` the call's: a record made
-     * a lend was a call's garbage.
+     * Records kept from call to call, the first `takenCount` the call's; `in`, whether
+     * the device took its bytes in (`brought`).
      *
-     * @type {{ lend: number, address: number, length: number, where: number }[]}
+     * @type {{ lend: number, address: number, length: number, where: number, in: boolean }[]}
      */
     const taken = [];
     let takenCount = 0;
@@ -44,6 +46,8 @@ export function createInPlace({ borrower, forward }){
     /** Ranges the call being played reads in place, not lent: a start and an end each. @type {number[]} */
     const unlent = [];
     let unlentCount = 0;
+    /** Which of them the device took in, by the place of their start. @type {boolean[]} */
+    const unlentIn = [];
     /** What reaches the range `lentWhole` looks at: a start and an end each. @type {number[]} */
     const reach = [];
     let reachCount = 0;
@@ -168,6 +172,41 @@ export function createInPlace({ borrower, forward }){
                 at += take;
             }
         }
+    };
+
+    /**
+     * What the call being played brought of `[base, base + length)` and `brought` has not
+     * answered yet, a start and an end each from `base`: read while its lends hold, these are
+     * the program's bytes at the call, where the memory beside them may be what it wrote since.
+     *
+     * @param {number} base @param {number} length @param {number[]} out
+     * @returns {number}  how many numbers it wrote into `out`
+     */
+    const brought = (base, length, out)=>{
+        const from = wholeAddress(base);
+        const to = from + length;
+        let count = 0;
+        for (let t = 0; t < takenCount; t++)
+        {
+            const one = taken[t];
+            const end = one.address + one.length;
+            if (!one.in && one.address < to && end > from)
+            {
+                out[count++] = Math.max(one.address, from) - from;
+                out[count++] = Math.min(end, to) - from;
+                one.in = one.address >= from && end <= to;
+            }
+        }
+        for (let u = 0; u < unlentCount; u += 2)
+        {
+            if (!unlentIn[u] && unlent[u] < to && unlent[u + 1] > from)
+            {
+                out[count++] = Math.max(unlent[u], from) - from;
+                out[count++] = Math.min(unlent[u + 1], to) - from;
+                unlentIn[u] = unlent[u] >= from && unlent[u + 1] <= to;
+            }
+        }
+        return count;
     };
 
     /** Whether a lend the call was given reaches `[address, address + length)`. @param {number} address @param {number} length */
@@ -365,13 +404,18 @@ export function createInPlace({ borrower, forward }){
             // Read by its number (`whereOf`), not told to the borrower's index of lends,
             // which finds a lend by where its range lies.
             const at = wholeAddress(address);
-            markLend(lend, at, length);
-            const one = taken[takenCount] ??= { lend: 0, address: 0, length: 0, where: 0 };
+            if (!takesIn)
+            {
+                markLend(lend, at, length);
+            }
+            const one = taken[takenCount] ??= { lend: 0, address: 0, length: 0, where: 0,
+                in: false };
             takenCount++;
             one.lend = lend;
             one.address = at;
             one.length = length;
             one.where = NOT_BEGUN;
+            one.in = false;
         },
         /**
          * A lend made ahead of the call that reads it, whichever that is: read where
@@ -405,7 +449,11 @@ export function createInPlace({ borrower, forward }){
          */
         inPlace(address, length){
             const at = wholeAddress(address);
-            stamps.mark(at, length);
+            if (!takesIn)
+            {
+                stamps.mark(at, length);
+            }
+            unlentIn[unlentCount] = false;
             unlent[unlentCount++] = at;
             unlent[unlentCount++] = at + length;
         },
@@ -459,9 +507,20 @@ export function createInPlace({ borrower, forward }){
          */
         unlend(){
             lends.finish();
+            for (let u = 0; u < unlentCount; u += 2)
+            {
+                if (takesIn && !unlentIn[u])
+                {
+                    stamps.mark(unlent[u], unlent[u + 1] - unlent[u]);
+                }
+            }
             for (let t = 0; t < takenCount; t++)
             {
                 const one = taken[t];
+                if (takesIn && !one.in)
+                {
+                    stamps.mark(one.address, one.length);
+                }
                 if (one.where === NOT_BEGUN)
                 {
                     lends.release(one.lend);
@@ -506,7 +565,13 @@ export function createInPlace({ borrower, forward }){
         /** @param {number} address @param {number} value @param {number} length */
         fillBytes: (address, value, length)=>writeMade(ownWrite, wholeAddress(address), length,
             chunk=>void chunk.fill(value)),
-        watch: stamps.watch,
+        /**
+         * @param {number} address @param {number} length
+         * @returns {ReturnType<typeof stamps.watch> & { brought?: typeof brought }}
+         */
+        watch: (address, length)=>(takesIn
+            ? Object.assign(stamps.watch(address, length), { brought })
+            : stamps.watch(address, length)),
     };
 }
 

@@ -15,6 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../../../app.js';
+import { JOURNAL, programOf, wordsOf } from '../../../../../../tools/fixtures/file-programs.mjs';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 
 /** @param {number} value @returns {number[]} */
@@ -174,4 +175,16 @@ test('offset views share their complete common frame and compare only the tail',
     assert.ok(shared.compared > 0 && shared.compared < frame);
     assert.equal(shared.reservedBytes, 0);
     assert.equal(shared.direct, 0);
+});
+
+test('two views of one section agree in a process in a worker of its own', async t=>{
+    const app = await createApp({ concurrency: 2, executable: programOf(32, [
+        { call: 'CreateFileMappingA', with: [-1, 0, 4, 0, 0x20000, 0], into: 's' },
+        { call: 'MapViewOfFile', with: [{ of: 's' }, 2, 0, 0, 0], into: 'v' },
+        { call: 'MapViewOfFile', with: [{ of: 's' }, 2, 0, 0, 0], into: 'w' },
+        { poke: 'v', at: 0x10010, value: 77 }, { call: 'Sleep', with: [1] },
+        { peek: 'w', at: 0x10010 }]) });
+    t.after(()=>app.dispose());
+    assert.equal(await app.run({ timeoutMs: 20000 }), 0);
+    assert.deepEqual(wordsOf(await app.files.read(JOURNAL)), [77]);
 });

@@ -457,7 +457,8 @@ test('a disposed kernel answers harmlessly rather than throwing', async()=>{
     assert.deepEqual(kernel.threads(), []);
     assert.equal(kernel.threadCount(), 0);
     assert.equal(kernel.processes.count(), 0);
-    assert.deepEqual(kernel.runOnce(), { ran: null, instructions: 0, switched: false });
+    assert.deepEqual(kernel.runOnce(), { ran: null, instructions: 0, switched: false,
+        elsewhere: false, rung: undefined });
     assert.deepEqual(kernel.diagnosticsSnapshot(), {});
     assert.deepEqual(kernel.pages(), {});
     assert.deepEqual(kernel.syncObjects(), []);
@@ -628,8 +629,9 @@ test('a parked thread resumes on the stack it was told, however far the stub got
     kernel.wake(thread, 0);
     kernel.runOnce();
 
-    assert.deepEqual(resumed, [{ eip: RETURN, esp: TRAP_ESP + 12, returnValue: 0 }],
-        'the thread comes back at its return address with the stack at rest');
+    assert.deepEqual(resumed, [{ eip: RETURN, esp: TRAP_ESP + 12, returnValue: 0,
+        registers: null }],
+    'the thread comes back at its return address with the stack at rest');
 });
 
 test('a wake of a thread that is not waiting answers false and leaves its answer alone', async()=>{

@@ -22,12 +22,14 @@ import { SKIP_THREAD_ATTACH, TEB, blockLayouts } from './kernel32/teb.js';
 import { createModuleFunctions } from './kernel32/modules.js';
 import { CLOSE_HANDLE, createFileFunctions, withSystemLibraries } from './kernel32/files.js';
 import { createRichEditControls } from './riched/richedit.js';
-import { createRichedLibraries } from './riched/libraries.js';
-import { createLazyLibraries, CLASS_SERVERS } from './lazy-libraries.js';
+import { loadGuestCode } from '../../system/guest-code.js';
+import { createLazyLibraries } from './lazy-libraries.js';
+import { D3DX10_VERSIONS, D3DX11_VERSIONS, D3DX9_VERSIONS, LIBRARY_CODE } from './library-code.js';
 import { WAIT_WITH_INPUT, createSyncFunctions } from './kernel32/sync.js';
 import { createCodeArena } from './kernel32/code-arena.js';
 import { createGuestHeap } from './kernel32/guest-heap.js';
 import { createCriticalSections } from './kernel32/critical.js';
+import { CRITICAL_SECTION } from './kernel32/lock-code.js';
 import { createLocaleFunctions, decodeAnsi, encodeAnsi } from './kernel32/locale.js';
 import { createGuest } from './common/guest.js';
 import { guestEntry } from './msvcrt/guest-code.js';
@@ -47,10 +49,6 @@ import { wow64View } from './kernel32/wow64-files.js';
 import { wow64Hive } from './advapi32/wow64-registry.js';
 import { createActivationContexts } from './kernel32/actctx.js';
 import { PROCESSOR, createProcessors } from './kernel32/processor.js';
-import { createPdhFunctions, createPowrprofFunctions } from './power/functions.js';
-import { createBcryptFunctions, createBcryptPrimitivesFunctions } from './bcrypt/functions.js';
-import { createGdiplusFunctions } from './gdiplus/functions.js';
-import { createNcryptFunctions, createSecur32Functions } from './secur32/functions.js';
 import {
     createSpawner, createSpawnFunctions, hasChildProcess, writeThroughProtection,
 } from './kernel32/spawn.js';
@@ -58,7 +56,7 @@ import { createAtomFunctions } from './kernel32/atoms.js';
 import { createSeh } from './kernel32/seh.js';
 import { createUnwinder } from './kernel32/unwind.js';
 import { createSeh64, raxOf } from './kernel32/seh64.js';
-import { GUEST_EXCEPTION } from './common/raise.js';
+import { GUEST_EXCEPTION, accessRefused } from './common/raise.js';
 import { createEntryPointCaller, createGuardedCaller } from './kernel32/dllentry.js';
 import { createThreadCalls, DLL_THREAD_DETACH } from './kernel32/thread-calls.js';
 import { createCrtSeh } from './msvcrt/seh.js';
@@ -102,114 +100,41 @@ import {
     shellFolders,
 } from './advapi32/registry.js';
 import { createGdiFunctions } from './gdi32/functions.js';
-import { HOSTNAME, createWinsockFunctions } from './wsock32/functions.js';
-import { createLibcefFunctions } from './libcef/functions.js';
 import { createSteamStart } from './steamclient/steam-start.js';
-import { STEAM_PATH, announceSteamClient, createSteamclientFunctions, steamClientDll,
-    steamFilesOf, steamLaunchEnvironment } from './steamclient/functions.js';
+import { STEAM_PATH, announceSteamClient, steamClientDll, steamLaunchEnvironment }
+    from './steamclient/client.js';
 import { createSocketRegistry } from './wsock32/sockets.js';
 import { createLoopbackAdapter } from './wsock32/loopback.js';
 import { createWinmmFunctions, WINMM_ORDINALS } from './winmm/functions.js';
-import { createMmioFunctions } from './winmm/mmio.js';
 import { createWaveNotifier } from './winmm/notify.js';
 import { createNoticeThread } from './winmm/thread.js';
 import { createTimerService } from './winmm/timers.js';
 import { COMCTL32_ORDINALS, commonControlsFaces } from './comctl32/functions.js';
 import { createCommonControls } from './comctl32/controls.js';
 import { createImageLists } from './comctl32/imagelist.js';
-import { SHELL32_ORDINALS, createShellFunctions } from './shell32/functions.js';
 import { registerShellLinkClasses } from './shell32/shelllink.js';
 import { registerDragDropHelperClass } from './shell32/dragdrop.js';
 import { registerTaskbarListClass } from './shell32/taskbar.js';
 import { registerFileDialogClasses } from './comdlg32/itemdialog.js';
 import { registerInternetShortcutClass } from './shell32/internet-shortcut.js';
-import { registerWbemClasses } from './ole32/wbem.js';
 import { registerMsxmlClasses } from './msxml/dom.js';
-import { registerDxDiagClasses } from './ole32/dxdiag.js';
-import { registerMmDevApiClasses } from './ole32/mmdevapi.js';
-import { createWindowscodecs, gdiPixels } from './windowscodecs/functions.js';
-import { registerJScriptClass } from './jscript/active-script.js';
-import { registerVBScriptClass } from './vbscript/active-script.js';
-import { createRpcFunctions } from './rpcrt4/functions.js';
-import { createVersionFunctions } from './version/functions.js';
-import { createLzFunctions } from './lz32/functions.js';
-import { createMspatchaFunctions } from './mspatcha/functions.js';
-import { createCommonDialogFunctions } from './comdlg32/functions.js';
-import { createImmFunctions } from './imm32/functions.js';
-import { createShlwapiFunctions } from './shlwapi/functions.js';
-import { createIphlpapiFunctions } from './iphlpapi/functions.js';
-import { createCrypt32Functions } from './crypt32/functions.js';
-import { createAdvpackFunctions } from './advpack/functions.js';
-import { SFC_ORDINALS, createSfcFunctions } from './sfc/functions.js';
-import { OLEDLG_ORDINALS, createOledlgFunctions } from './oledlg/functions.js';
-import { createFaultrepFunctions } from './faultrep/functions.js';
-import { MSCOREE_ORDINALS, createMscoreeFunctions } from './mscoree/functions.js';
-import { createHttpapiFunctions } from './httpapi/functions.js';
-import { createLoadperfFunctions } from './loadperf/functions.js';
-import { createUrlmonFunctions } from './urlmon/functions.js';
-import { createUrlMonikers } from './urlmon/monikers.js';
-import { createSecurityManager } from './urlmon/security.js';
-import { createIeframe } from './ieframe/functions.js';
-import { createHidFunctions } from './hid/functions.js';
-import { ODBC32_ORDINALS, createOdbcFunctions } from './odbc32/functions.js';
-import { createOleaccFunctions } from './oleacc/functions.js';
-import { createSyssetupFunctions } from './syssetup/functions.js';
-import { createDbghelpFunctions } from './dbghelp/functions.js';
-import { createCfgmgrFunctions } from './cfgmgr32/functions.js';
-import { createDhcpFunctions, createWinhttpFunctions } from './winhttp/functions.js';
-import { createCombaseFunctions } from './combase/functions.js';
-import { createDwmapiFunctions, createSessionInformationFunctions,
-    createShcoreFunctions, DWMAPI_ORDINALS } from './display/functions.js';
-import { createDwriteFunctions } from './dwrite/functions.js';
-import { createImageCertificateFunctions } from './dbghelp/image-certificates.js';
-import { createMsvfwFunctions } from './msvfw32/functions.js';
-import { createMsdmoFunctions, listDmos } from './msdmo/functions.js';
-import { createAvifilFunctions } from './avifil32/functions.js';
-import { DPLAYX_ORDINALS, createDplayFunctions, registerDplayClasses } from './dplayx/functions.js';
-import { createIostreamFunctions } from './msvcirt/functions.js';
+import { browserClasses } from './ieframe/classes.js';
 import { formatToString } from './msvcrt/format.js';
-import { createDsetupFunctions } from './dsetup/functions.js';
-import { createDpnhpastFunctions } from './dpnhpast/functions.js';
-import { createSetupapiFunctions } from './setupapi/functions.js';
-import { SERVE_CUSTOM_ACTIONS, createMsiFunctions } from './msi/functions.js';
 import { createProgramFunctions } from './programs/functions.js';
+import { SERVE_CUSTOM_ACTIONS } from './msi/serve.js';
 import { PROGRAMS_LIBRARY, systemProgramAt, systemProgramImage } from './programs/table.js';
 import { createEventLogFunctions } from './advapi32/eventlog.js';
-import { createCabinetFunctions } from './cabinet/functions.js';
-import { MSI_ORDINALS } from './msi/ordinals.js';
-import { CABINET_ORDINALS } from './cabinet/ordinals.js';
-import { SHLWAPI_ORDINALS } from './shlwapi/forwards.js';
-import { UNKNOWN_ORDINALS, createUnknownFunctions } from './shlwapi/unknown.js';
 import { COMPUTER_NAME } from './kernel32/drives.js';
 import { USER_NAME } from './advapi32/functions.js';
-import { createWintrustFunctions } from './wintrust/functions.js';
-import { defaultTrustedRoots } from './wintrust/roots.js';
-import { createD3dxFunctions, d3dxVersionFunctions } from './d3dx9/functions.js';
-import { createD3dx10Functions } from './d3dx10/functions.js';
-import { createD3dx11Functions } from './d3dx11/functions.js';
-import { createSpoolerFunctions } from './winspool/functions.js';
-import { createNetworkFunctions } from './mpr/functions.js';
-import { createNetbiosFunctions, createSensFunctions, createSessionNotificationFunctions,
-    createTelephonyFunctions } from './offline/functions.js';
-import { createAcmFunctions } from './msacm32/functions.js';
-import { createWorkstationFunctions } from './netapi32/workstation.js';
-import { createThemeFunctions } from './uxtheme/functions.js';
-import { createWininetFunctions } from './wininet/functions.js';
-import { COM_DIAGNOSTICS, createOleFunctions, createTaskAllocator } from './ole32/functions.js';
 import { createClassTable } from './ole32/remote.js';
-import { createAutomationFunctions, OLEAUT32_ORDINALS, OLEPRO32_ORDINALS }
-    from './oleaut32/functions.js';
 import { createNtdllFunctions } from './ntdll/functions.js';
 import { longFloatResults } from './msvcrt/float.js';
-import { createComObject, createComRegistry } from './ole32/objects.js';
-import { registerQuartzClasses } from './quartz/graph.js';
-import { createFilterStore } from './devenum/devenum.js';
+import { COM_DIAGNOSTICS, createComRegistry } from './ole32/objects.js';
+import { createTaskAllocator } from './ole32/allocator.js';
+import { powerInformation } from './power/information.js';
 import { processBytes } from '../../system/byte-range.js';
 import { checkedSpan } from '../../system/byte-source.js';
 import { parseGuid } from '../../system/guid.js';
-import { createMfplatFunctions } from './mfplat/functions.js';
-import { createUiaFunctions } from './uiautomationcore/functions.js';
-import { createDxva2Functions } from './dxva2/functions.js';
 import { PRIMARY_MONITOR } from './user32/system.js';
 import { createDpiFunctions, createDpiState } from './user32/dpi.js';
 import { refreshOf } from './user32/display.js';
@@ -232,9 +157,6 @@ function messageEntryText(guest, entry){
     const wide = (guest.u16(entry + 2) & MESSAGE_RESOURCE_UNICODE) !== 0;
     return guest.text(entry + 4, wide, Math.max(0, guest.u16(entry) - 4));
 }
-import { CLSID_MF_READ_WRITE_CLASS_FACTORY, createMfReadWriteFunctions }
-    from './mfreadwrite/functions.js';
-import { createPropsysFunctions } from './propsys/functions.js';
 import { SHARED_RESOURCE_HANDLE } from './ntdll/query.js';
 import { paramsOf, recordAnswer, wholeAddress } from './common/pointers.js';
 import { createEventSignals } from './event-signals.js';
@@ -375,37 +297,10 @@ const REFUSED_OPENS_KEPT = 32;
 const SHARED_PAGE_GUARD = 0x20000;
 
 /**
- * Every version of the D3DX 9 helper library, d3dx9_24 to d3dx9_43, bound to
- * one table: the versions' mathematics is the same, and a program imports the
- * one its SDK named. Only the version each answers to is its own.
- *
- * @param {Record<string, any>} table
- */
-const d3dxLibraries = table=>Object.fromEntries(Array.from({ length: 20 },
-    (_, i)=>[`d3dx9_${24 + i}.dll`, { ...table, ...d3dxVersionFunctions(24 + i) }]));
-
-/**
  * What D3DX 10 exports of D3DX 9's: the mathematics, the same functions under
  * the same names (Wine's d3dx10_43.spec).
  */
 const D3DX10_SHARED = /^D3DX(Vec|Matrix|Quaternion|Plane|Color|Float|SH|FresnelTerm|IntersectTri|BoxBoundProbe|SphereBoundProbe|ComputeBounding|CreateMatrixStack|CpuOptimizations)/;
-
-/** The versions of the D3DX 11 helper library: the June 2010 SDK's and the one before. */
-const D3DX11_VERSIONS = [42, 43];
-
-/**
- * Every version of the D3DX 10 helper library, d3dx10_33 to d3dx10_43: D3DX
- * 9's mathematics and the library's own loaders, each answering to its version.
- *
- * @param {Record<string, any>} d3dx9  D3DX 9's table
- * @param {import('./d3dx10/functions.js').D3dx10Host} host
- */
-const d3dx10Libraries = (d3dx9, host)=>{
-    const shared = Object.fromEntries(Object.entries(d3dx9)
-        .filter(([name])=>D3DX10_SHARED.test(name)));
-    return Object.fromEntries(Array.from({ length: 11 }, (_, i)=>[`d3dx10_${33 + i}.dll`,
-        { ...shared, ...createD3dx10Functions(host, 33 + i) }]));
-};
 
 /**
  * The libraries Windows keeps under
@@ -978,28 +873,56 @@ export function createWin32Module(){
             };
 
             // The libraries, each made when first asked for (`lazy-libraries.js`).
-            // One whose factory registers a COM class it is not known to
-            // register is a server nobody finds until it is made: refused.
-            // Counted apart from the libraries a making makes on its way.
-            let madeInside = 0;
-            const lazyLibraries = createLazyLibraries({
+            // One whose factory registers a COM class its code does not name is
+            // a server nobody finds until it is made: refused.
+            // Told apart from the classes of the libraries a making makes on its way.
+            /** @type {Set<string>} */
+            const servedInside = new Set();
+            const lazyLibraries = createLazyLibraries({ code: LIBRARY_CODE, windows: windows.major,
+                brought: ()=>loadGuestCode(pointerSize === 8 ? 64 : 32),
                 around: (name, make)=>{
-                    const before = com.count();
-                    const insideBefore = madeInside;
+                    const before = new Set(com.registered());
                     const made = make();
-                    const all = com.count() - before;
-                    const own = all - (madeInside - insideBefore);
-                    madeInside = insideBefore + all;
-                    if (own !== 0 && !CLASS_SERVERS.includes(name))
+                    const own = com.registered().filter(clsid=>
+                        !before.has(clsid) && !servedInside.has(clsid));
+                    own.forEach(clsid=>servedInside.add(clsid));
+                    const { classes = [] } = LIBRARY_CODE[name] ?? {};
+                    if (own.length !== classes.length || own.some(clsid=>!classes.includes(clsid)))
                     {
-                        throw new Error(`win32: ${name} registers COM classes as it is made;`
-                            + ' it belongs in CLASS_SERVERS');
+                        throw new Error(`win32: ${name} registers the COM classes ${own.join(', ')
+                            || 'none'} as it is made, and library-code.js names ${
+                            classes.join(', ') || 'none'}`);
                     }
                     return made;
                 },
             });
             /** @type {Record<string, Record<string, any>>} */
             const libraries = lazyLibraries.table;
+            /**
+             * The libraries' import numbers, each read from its library's code
+             * once that is here.
+             *
+             * @param {Record<string, any>} held  Those every process has.
+             */
+            const withOwnOrdinals = held=>Object.defineProperties(held, Object.fromEntries(
+                Object.keys(LIBRARY_CODE).filter(name=>LIBRARY_CODE[name].ordinals)
+                    .map(name=>[name, { enumerable: true,
+                        get: ()=>lazyLibraries.ordinals(name) }])));
+            /**
+             * A library named by whoever calls, one of those listed: the list
+             * is what check-library-needs.mjs holds to the caller's needs.
+             *
+             * @param {...string} names
+             * @returns {(name: string) => Record<string, any>}
+             */
+            const reached = (...names)=>name=>{
+                if (!names.includes(name))
+                {
+                    throw new Error(`win32: ${name} is reached where only ${names} are named`);
+                }
+                return libraries[name];
+            };
+            const { arrived } = lazyLibraries;
             const SAFEARRAY = safeArrayLayout(pointerSize);
             /**
              * Make a VT_UI1 vector, copying directly between guest ranges for
@@ -1024,20 +947,17 @@ export function createWin32Module(){
                 }
                 return array;
             };
-            /** @param {Record<string, () => Record<string, any>>} makers */
+            /**
+             * @template {string} M
+             * @param {{ [N in M]: (code: import('./library-code.js').CodeOf<N>)
+             *     => Record<string, any> }} makers
+             */
             const defineAll = makers=>{
-                for (const [name, make] of Object.entries(makers))
+                for (const [name, make] of /** @type {[string, any][]} */ (Object.entries(makers)))
                 {
                     lazyLibraries.define(name, make);
                 }
             };
-            /**
-             * Libraries a factory has made together, as makers.
-             *
-             * @param {Record<string, Record<string, any>>} made
-             */
-            const lazily = made=>Object.fromEntries(Object.entries(made)
-                .map(([name, library])=>[name, ()=>library]));
             /** @type {ReturnType<typeof createDebuggerFunctions> | null} */
             let debuggerSide = null;
             /**
@@ -1948,164 +1868,171 @@ export function createWin32Module(){
             // and what shows a frame belong to layers this one may not reach, so
             // both arrive as thunks and `tick` goes back out to whoever drives the
             // machine.
-            const quartz = registerQuartzClasses(com, {
-                guest,
-                /** @param {import('./user32/messages.js').PostedMessage} message */
-                post: message=>queue.post(message),
-                video: config?.video,
-                divergence: config?.divergence,
-                // The event IMediaEvent::GetEventHandle hands out; a stale
-                // handle is the program's mistake, as for the ports' events.
-                events: {
-                    create: ()=>kernel.handles.open('event',
-                        kernel.createEvent({ handleOwned: true, manualReset: true })),
-                    /** @param {number} handle */
-                    set: handle=>{
-                        eventSignals.set(handle);
-                    },
-                    /** @param {number} handle */
-                    reset: handle=>{
-                        eventSignals.reset(handle);
-                    },
-                    /** @param {number} handle */
-                    close: handle=>{
-                        try { kernel.handles.close(handle); }
-                        catch (e){ void e; }
-                    },
-                },
-                // The filter mappers' registrations and the device enumerator
-                // over them; a moniker binds through CoCreateInstance and hands
-                // its names out as oleaut32's BSTRs.
-                devices: {
-                    store: createFilterStore(),
-                    objectAt: pointer=>bridge.interfaceObject(pointer),
+            /** The filter graphs, made when a program first asks for one. @type {any} */
+            let quartz = null;
+            lazyLibraries.serve('quartz.dll', ({
+                createFilterStore, listDmos, registerQuartzClasses,
+            })=>{
+                quartz = registerQuartzClasses(com, {
                     guest,
-                    allocate: bytes=>heap.allocate(bytes),
-                    publish: (object, iid)=>bridge.publishInterface(object, iid),
-                    allocateString: text=>lent(utf16z(text),
-                        at=>libraries['OLEAUT32.dll'].SysAllocString.handler([at])),
-                    allocateBytes: bytes=>byteVector(bytes, bytes.length),
-                    createInstance: (clsid, iid,
-                        out)=>lent(/** @type {Uint8Array} */ (parseGuid(clsid)), at=>
-                        libraries['ole32.dll'].CoCreateInstance.handler([at, 0, 1, iid, out])),
-                    // A DMO enumerates as the DMO wrapper filter registers it: at
-                    // MERIT_NORMAL + 0x800, its pins its registered types.
-                    dmos: ()=>listDmos(dmoRegistry).map(dmo=>({
-                        category: dmo.category, instance: dmo.clsid, clsid: dmo.clsid,
-                        name: dmo.name, merit: 0x00600800, properties: new Map(),
-                        display: `@device:dmo:${dmo.clsid}${dmo.category}`,
-                        pins: [
-                            { name: 'in0', output: false, renderer: false, zero: false,
-                                many: false, types: dmo.inputs.map(type=>/** @type {[string,
-                                    string]} */ (
-                                        [type.type, type.subtype])) },
-                            { name: 'out0', output: true, renderer: false, zero: false,
-                                many: false, types: dmo.outputs.map(type=>/** @type {[string,
-                                    string]} */ (
-                                        [type.type, type.subtype])) },
-                        ],
-                    })),
-                },
-                // CLSID_SystemClock: the machine's millisecond clock, and an
-                // advise as a kernel timer the scheduler honours.
-                clock: {
-                    now: ()=>kernel.clock.virtualTime(),
-                    at: (due, period, fired)=>{
-                        const timer = kernel.createTimer({ manualReset: true,
-                            name: 'quartz clock' });
-                        kernel.armTimer(timer, due, period, ()=>fired());
-                        return { cancel: ()=>kernel.cancelTimer(timer) };
-                    },
-                    /** @param {number} handle */
-                    setEvent: handle=>{
-                        eventSignals.set(handle);
-                    },
-                    /** @param {number} handle */
-                    releaseSemaphore: handle=>{
-                        try
-                        {
-                            kernel.releaseSemaphore(kernel.handles.resolve(handle, 'semaphore'), 1);
-                        }
-                        catch (e){
-                            void e;
-                        }
-                    },
-                    guest,
-                },
-                // A renderer the program wrote is fed from a thread of its own,
-                // as quartz feeds one from its streaming thread; made on the
-                // first sample, so a program with no such filter has none.
-                // quartz's own filters: File Source reads the volume's files.
-                filters: {
-                    guest,
-                    // A filter's streaming - samples pushed downstream, the end of
-                    // a stream - is made from the graph's streaming thread.
-                    notices: {
-                        deliver: (entry, args, done, tag)=>
-                            streamNotices.deliver(entry, args, done, tag),
-                    },
-                    // The AVI Decompressor's codecs are msvfw32's installable
-                    // compressors, through the same entries a program calls.
-                    icm: {
-                        locate: (type, handler, input, output, mode)=>libraries['MSVFW32.dll']
-                            .ICLocate.handler([type, handler, input, output, mode]),
-                        send: (hic, message, first, second)=>libraries['MSVFW32.dll']
-                            .ICSendMessage.handler([hic, message, first, second]),
-                        close: hic=>libraries['MSVFW32.dll'].ICClose.handler([hic]),
-                        decompress: (hic, flags, format, data, output, bits)=>
-                            libraries['MSVFW32.dll'].ICDecompress
-                                .handler([hic, flags, format, data, output, bits]),
-                    },
-                    acm: { call: (name, args)=>libraries['MSACM32.dll'][name].handler(args) },
-                    allocate: bytes=>heap.allocate(bytes),
-                    free: address=>heap.free(address),
-                    callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    currentThread: ()=>kernel.currentThread(),
-                    publish: (object, iid)=>bridge.publishInterface(object, iid),
-                    createInstance: async(clsid, iid)=>{
-                        const at = heap.allocate(32 + guest.pointerSize);
-                        guest.setGuid(at, clsid);
-                        guest.setGuid(at + 16, iid);
-                        guest.setPtr(at + 32, 0);
-                        const made = await libraries['ole32.dll'].CoCreateInstance
-                            .handler([at, 0, 1, at + 16, at + 32]);
-                        const pointer = (made | 0) < 0 ? 0 : guest.ptr(at + 32);
-                        heap.free(at);
-                        return pointer;
-                    },
-                    files: {
-                        open: async path=>{
-                            const entry = volume.stat(path);
-                            const node = entry && !entry.isDirectory
-                                ? volume.open(path, { read: true }) : null;
-                            if (!entry || !node)
-                            {
-                                return null;
-                            }
-                            return {
-                                size: entry.size,
-                                read: async(offset, length)=>volume.read(node, offset, length),
-                                readInto: (offset, length, put)=>
-                                    volume.readInto(node, offset, length, put),
-                                close: ()=>volume.close(node),
-                            };
+                    /** @param {import('./user32/messages.js').PostedMessage} message */
+                    post: message=>queue.post(message),
+                    video: config?.video,
+                    divergence: config?.divergence,
+                    // The event IMediaEvent::GetEventHandle hands out; a stale
+                    // handle is the program's mistake, as for the ports' events.
+                    events: {
+                        create: ()=>kernel.handles.open('event',
+                            kernel.createEvent({ handleOwned: true, manualReset: true })),
+                        /** @param {number} handle */
+                        set: handle=>{
+                            eventSignals.set(handle);
+                        },
+                        /** @param {number} handle */
+                        reset: handle=>{
+                            eventSignals.reset(handle);
+                        },
+                        /** @param {number} handle */
+                        close: handle=>{
+                            try { kernel.handles.close(handle); }
+                            catch (e){ void e; }
                         },
                     },
-                },
-                stream: {
-                    guest,
-                    allocate: bytes=>heap.allocate(bytes),
-                    free: address=>heap.free(address),
-                    callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    currentThread: ()=>kernel.currentThread(),
-                    publish: (object, iid)=>bridge.publishInterface(object, iid),
-                    objectAt: pointer=>bridge.interfaceObject(pointer),
-                    notices: {
-                        deliver: (entry, args, done, tag)=>
-                            streamNotices.deliver(entry, args, done, tag),
-                        drop: tag=>streamNotices.drop(tag),
+                    // The filter mappers' registrations and the device enumerator
+                    // over them; a moniker binds through CoCreateInstance and hands
+                    // its names out as oleaut32's BSTRs.
+                    devices: {
+                        store: createFilterStore(),
+                        objectAt: pointer=>bridge.interfaceObject(pointer),
+                        guest,
+                        allocate: bytes=>heap.allocate(bytes),
+                        publish: (object, iid)=>bridge.publishInterface(object, iid),
+                        allocateString: text=>lent(utf16z(text),
+                            at=>libraries['OLEAUT32.dll'].SysAllocString.handler([at])),
+                        allocateBytes: bytes=>byteVector(bytes, bytes.length),
+                        createInstance: (clsid, iid,
+                            out)=>lent(/** @type {Uint8Array} */ (parseGuid(clsid)), at=>
+                            libraries['ole32.dll'].CoCreateInstance.handler([at, 0, 1, iid, out])),
+                        // A DMO enumerates as the DMO wrapper filter registers it: at
+                        // MERIT_NORMAL + 0x800, its pins its registered types.
+                        dmos: ()=>listDmos(dmoRegistry).map(dmo=>({
+                            category: dmo.category, instance: dmo.clsid, clsid: dmo.clsid,
+                            name: dmo.name, merit: 0x00600800, properties: new Map(),
+                            display: `@device:dmo:${dmo.clsid}${dmo.category}`,
+                            pins: [
+                                { name: 'in0', output: false, renderer: false, zero: false,
+                                    many: false, types: dmo.inputs.map(type=>/** @type {[string,
+                                        string]} */ (
+                                            [type.type, type.subtype])) },
+                                { name: 'out0', output: true, renderer: false, zero: false,
+                                    many: false, types: dmo.outputs.map(type=>/** @type {[string,
+                                        string]} */ (
+                                            [type.type, type.subtype])) },
+                            ],
+                        })),
                     },
-                },
+                    // CLSID_SystemClock: the machine's millisecond clock, and an
+                    // advise as a kernel timer the scheduler honours.
+                    clock: {
+                        now: ()=>kernel.clock.virtualTime(),
+                        at: (due, period, fired)=>{
+                            const timer = kernel.createTimer({ manualReset: true,
+                                name: 'quartz clock' });
+                            kernel.armTimer(timer, due, period, ()=>fired());
+                            return { cancel: ()=>kernel.cancelTimer(timer) };
+                        },
+                        /** @param {number} handle */
+                        setEvent: handle=>{
+                            eventSignals.set(handle);
+                        },
+                        /** @param {number} handle */
+                        releaseSemaphore: handle=>{
+                            try
+                            {
+                                kernel.releaseSemaphore(
+                                    kernel.handles.resolve(handle, 'semaphore'), 1);
+                            }
+                            catch (e){
+                                void e;
+                            }
+                        },
+                        guest,
+                    },
+                    // A renderer the program wrote is fed from a thread of its own,
+                    // as quartz feeds one from its streaming thread; made on the
+                    // first sample, so a program with no such filter has none.
+                    // quartz's own filters: File Source reads the volume's files.
+                    filters: {
+                        guest,
+                        // A filter's streaming - samples pushed downstream, the end of
+                        // a stream - is made from the graph's streaming thread.
+                        notices: {
+                            deliver: (entry, args, done, tag)=>
+                                streamNotices.deliver(entry, args, done, tag),
+                        },
+                        // The AVI Decompressor's codecs are msvfw32's installable
+                        // compressors, through the same entries a program calls.
+                        icm: {
+                            locate: (type, handler, input, output, mode)=>libraries['MSVFW32.dll']
+                                .ICLocate.handler([type, handler, input, output, mode]),
+                            send: (hic, message, first, second)=>libraries['MSVFW32.dll']
+                                .ICSendMessage.handler([hic, message, first, second]),
+                            close: hic=>libraries['MSVFW32.dll'].ICClose.handler([hic]),
+                            decompress: (hic, flags, format, data, output, bits)=>
+                                libraries['MSVFW32.dll'].ICDecompress
+                                    .handler([hic, flags, format, data, output, bits]),
+                        },
+                        acm: { call: (name, args)=>libraries['MSACM32.dll'][name].handler(args) },
+                        allocate: bytes=>heap.allocate(bytes),
+                        free: address=>heap.free(address),
+                        callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                        currentThread: ()=>kernel.currentThread(),
+                        publish: (object, iid)=>bridge.publishInterface(object, iid),
+                        createInstance: async(clsid, iid)=>{
+                            const at = heap.allocate(32 + guest.pointerSize);
+                            guest.setGuid(at, clsid);
+                            guest.setGuid(at + 16, iid);
+                            guest.setPtr(at + 32, 0);
+                            const made = await libraries['ole32.dll'].CoCreateInstance
+                                .handler([at, 0, 1, at + 16, at + 32]);
+                            const pointer = (made | 0) < 0 ? 0 : guest.ptr(at + 32);
+                            heap.free(at);
+                            return pointer;
+                        },
+                        files: {
+                            open: async path=>{
+                                const entry = volume.stat(path);
+                                const node = entry && !entry.isDirectory
+                                    ? volume.open(path, { read: true }) : null;
+                                if (!entry || !node)
+                                {
+                                    return null;
+                                }
+                                return {
+                                    size: entry.size,
+                                    read: async(offset, length)=>volume.read(node, offset, length),
+                                    readInto: (offset, length, put)=>
+                                        volume.readInto(node, offset, length, put),
+                                    close: ()=>volume.close(node),
+                                };
+                            },
+                        },
+                    },
+                    stream: {
+                        guest,
+                        allocate: bytes=>heap.allocate(bytes),
+                        free: address=>heap.free(address),
+                        callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                        currentThread: ()=>kernel.currentThread(),
+                        publish: (object, iid)=>bridge.publishInterface(object, iid),
+                        objectAt: pointer=>bridge.interfaceObject(pointer),
+                        notices: {
+                            deliver: (entry, args, done, tag)=>
+                                streamNotices.deliver(entry, args, done, tag),
+                            drop: tag=>streamNotices.drop(tag),
+                        },
+                    },
+                });
             });
 
             // One allocator over the whole arena. Everything the guest is handed
@@ -2204,7 +2131,7 @@ export function createWin32Module(){
                 // the engine's span gives instead.
                 /** @param {number} bytes @param {any} [options] */
                 allocate: (bytes, options)=>(placingDepth > 0
-                    ? config?.engineCode?.(bytes) ?? null : null)
+                    ? config?.engineCode?.(bytes, options?.apart === true) ?? null : null)
                     ?? heapAllocator.allocate(bytes, typeof options?.owner === 'function'
                         ? { ...options, owner: options.owner() } : options),
                 /** @param {number} address */
@@ -2399,7 +2326,10 @@ export function createWin32Module(){
             const signalEvent = handle=>{
                 eventSignals.set(handle);
             };
-            const winsock = createWinsockFunctions({
+            /** The sockets' functions, one table under three libraries. @type {any} */
+            let winsock = null;
+            /** @param {typeof import('./wsock32/functions.js')} code */
+            const winsockOf = code=>(winsock ??= code.createWinsockFunctions({
                 guest,
                 // The WSA events are kernel32's events, and TransmitFile reads
                 // its file through ReadFile: kernel32's own exports, looked up
@@ -2437,7 +2367,7 @@ export function createWin32Module(){
                 /** @param {import('./user32/messages.js').PostedMessage} message */
                 post: message=>queue.post(message),
                 signalEvent,
-            });
+            }));
 
             // The host's half of a critical section: the queue behind a contended
             // one and the hand-off that wakes it. The rest is guest code.
@@ -2651,7 +2581,7 @@ export function createWin32Module(){
                 free: address=>heap.free(address),
                 // A film MCI opens is played as a filter graph plays one: the
                 // same decoder, clock, window and presenter.
-                film: ()=>quartz.film(),
+                film: ()=>arrived('quartz.dll', ()=>quartz.film()),
                 // The key a film's `break ... on` names, held now or pressed
                 // since the last look, read as MCI reads it: GetAsyncKeyState,
                 // whose low bit a tap between two looks leaves set.
@@ -2761,8 +2691,15 @@ export function createWin32Module(){
             // A host call's refused guest access is the program's exception,
             // as Windows raises it in the DLL, not the end of the run; so is
             // an exception a handler raises (`common/raise.js`).
-            bridge.onGuestFault((/** @type {any} */ raised)=>(raised.code === GUEST_EXCEPTION
-                ? seh.raiseException(raised) : seh.raiseAccess(raised)));
+            bridge.onGuestFault((/** @type {any} */ raised)=>{
+                if (seh64 !== null)
+                {
+                    return seh64.raise(raised.code === GUEST_EXCEPTION
+                        ? { ...raised, code: raised.status } : accessRefused(raised));
+                }
+                return raised.code === GUEST_EXCEPTION
+                    ? seh.raiseException(raised) : seh.raiseAccess(raised);
+            });
 
             // The same, table-based, for a 64-bit process: no chain at FS:[0],
             // the handlers found through the images' unwind tables instead
@@ -2796,6 +2733,7 @@ export function createWin32Module(){
                     guest,
                     unwinder,
                     longState: ()=>cpuRegisters.long(),
+                    vectored: seh.vectored,
                     /** @param {any} call */
                     callFunclet: ({ entry, rcx = 0, rdx = 0, r8 = 0, r9 = 0, stack, thread })=>
                         raxOf(bridge.callGuest({ entry, args: [rcx, rdx, r8, r9], thread,
@@ -3043,10 +2981,12 @@ export function createWin32Module(){
 
             // WMI's locator, which a program asks about its video memory and its
             // machine.
-            registerWbemClasses({
-                registry: com, vtables: comVtables, heap, guest,
-                physicalMemory, processors: processors.count(), windows: reported,
-                divergence: config?.divergence, processorMhz: config?.processorMhz,
+            lazyLibraries.serve('wbemprox.dll', ({ registerWbemClasses })=>{
+                registerWbemClasses({
+                    registry: com, vtables: comVtables, heap, guest,
+                    physicalMemory, processors: processors.count(), windows: reported,
+                    divergence: config?.divergence, processorMhz: config?.processorMhz,
+                });
             });
 
             // MSXML's DOMDocument, which a setup engine reads its configuration
@@ -3066,7 +3006,8 @@ export function createWin32Module(){
             });
 
             /** What the imaging component reads and calls: COM, memory, files, GDI. */
-            const windowscodecsHost = ()=>{
+            /** @param {typeof import('./windowscodecs/functions.js').gdiPixels} gdiPixels */
+            const windowscodecsHost = gdiPixels=>{
                 /** @type {import('./windowscodecs/kit.js').CodecsHost} */
                 const codecsHost = {
                     registry: com, vtables: comVtables, heap, guest,
@@ -3097,10 +3038,12 @@ export function createWin32Module(){
 
             // DxDiag's provider, which an installer asks which DirectX this is
             // and a configuration tool how much video memory there is.
-            registerDxDiagClasses({
-                registry: com, vtables: comVtables, heap, guest,
-                windows, directx, screen: config?.screen, physicalMemory,
-                divergence: config?.divergence,
+            lazyLibraries.serve('dxdiagn.dll', ({ registerDxDiagClasses })=>{
+                registerDxDiagClasses({
+                    registry: com, vtables: comVtables, heap, guest,
+                    windows, directx, screen: config?.screen, physicalMemory,
+                    divergence: config?.divergence,
+                });
             });
 
             // The audio endpoints a program walks to find the device it plays to.
@@ -3128,31 +3071,34 @@ export function createWin32Module(){
                 }
             };
 
-            mmDevApi = registerMmDevApiClasses({
-                registry: com, vtables: comVtables, heap, guest,
-                pointerSize, windows, divergence: config?.divergence,
-                // A stream plays into the mixer waveOut writes to, against the
-                // guest's clock where nothing listens, and an event-driven one is
-                // woken by the multimedia timers.
-                now: ()=>kernel.clock.virtualTime(), output: config?.output,
-                openOutput: config?.openOutput, timers: mmTimers,
-                // A session is named after the program, as the object manager names it.
-                program: ()=>nativePathOf(modules.imagePath()) ?? modules.imagePath(),
-                processId: ()=>processId,
-                // An endpoint activated as DirectSound or DirectShow's renderer is
-                // made through CoCreateInstance, loading its library, and
-                // initialized through its own vtable.
-                createInstance: (clsid, iid,
-                    out)=>lent(/** @type {Uint8Array} */ (parseGuid(clsid)),
-                    at=>libraries['ole32.dll'].CoCreateInstance.handler([at, 0, 1, iid, out])),
-                callMethod: (object, slot, args)=>{
-                    /** @param {number} at */
-                    const pointerAt = at=>memory.readU32(at) + (pointerSize === 8
-                        ? memory.readU32(at + 4) * 2 ** 32 : 0);
-                    const entry = pointerAt(pointerAt(object) + slot * pointerSize);
-                    return bridge.callGuest({ entry, args: [object, ...args],
-                        thread: bridge.callerThread() });
-                },
+            lazyLibraries.serve('MMDevAPI.dll', ({ registerMmDevApiClasses })=>{
+                mmDevApi = registerMmDevApiClasses({
+                    registry: com, vtables: comVtables, heap, guest,
+                    pointerSize, divergence: config?.divergence,
+                    // A stream plays into the mixer waveOut writes to, against the
+                    // guest's clock where nothing listens, and an event-driven one is
+                    // woken by the multimedia timers.
+                    now: ()=>kernel.clock.virtualTime(), output: config?.output,
+                    openOutput: config?.openOutput, timers: mmTimers,
+                    // A session is named after the program, as the object manager names it.
+                    program: ()=>nativePathOf(modules.imagePath()) ?? modules.imagePath(),
+                    processId: ()=>processId,
+                    // An endpoint activated as DirectSound or DirectShow's renderer is
+                    // made through CoCreateInstance, loading its library, and
+                    // initialized through its own vtable.
+                    createInstance: (clsid, iid,
+                        out)=>lent(/** @type {Uint8Array} */ (parseGuid(clsid)),
+                        at=>arrived('ole32.dll', ole32=>
+                            ole32.CoCreateInstance.handler([at, 0, 1, iid, out]))),
+                    callMethod: (object, slot, args)=>{
+                        /** @param {number} at */
+                        const pointerAt = at=>memory.readU32(at) + (pointerSize === 8
+                            ? memory.readU32(at + 4) * 2 ** 32 : 0);
+                        const entry = pointerAt(pointerAt(object) + slot * pointerSize);
+                        return bridge.callGuest({ entry, args: [object, ...args],
+                            thread: bridge.callerThread() });
+                    },
+                });
             });
 
             // DirectPlay's session and lobby objects, which a program makes
@@ -3164,17 +3110,20 @@ export function createWin32Module(){
                 callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                 callerThread: ()=>bridge.callerThread(),
             };
-            registerDplayClasses(com, dplayHost);
 
             // Internet Explorer's WebBrowser control, which WPF's and Windows
             // Forms' WebBrowser embed (ieframe/): made, sited, activated and
             // navigated, with no HTML engine to draw the page.
-            const ieframe = createIeframe({
+            /** The controls made, once a program asked for one. @type {any} */
+            let ieframe = null;
+            /** @param {typeof import('./ieframe/functions.js').createIeframe} create */
+            const madeIeframe = create=>(ieframe = create({
                 registry: com, vtables: comVtables, heap, guest,
                 callGuest: call=>bridge.callGuest(call),
                 callerThread: ()=>kernel.currentThread(),
                 system: (library, name, args, thread)=>{
-                    const entry = libraries[library]?.[name];
+                    const named = reached('USER32.dll', 'OLEAUT32.dll');
+                    const entry = named(library)?.[name];
                     if (!entry)
                     {
                         return null;
@@ -3183,7 +3132,7 @@ export function createWin32Module(){
                         : entry.handler(args);
                 },
                 divergence: config?.divergence,
-            });
+            }));
 
             // Media Foundation: its objects, and its reader's class factory,
             // which a program reaches through COM as well as through exports.
@@ -3258,7 +3207,8 @@ export function createWin32Module(){
                     void libraries['KERNEL32.dll'].CloseHandle.handler([handle]);
                 },
             });
-            const mediaFoundation = createMfplatFunctions({
+            /** @param {typeof import('./mfplat/functions.js').createMfplatFunctions} create */
+            const mediaFoundation = create=>create({
                 guest, heap, vtables: comVtables, setRegisters,
                 now: ()=>kernel.clock.virtualTime(),
                 // A byte stream's file is kernel32's, opened and read through
@@ -3290,7 +3240,8 @@ export function createWin32Module(){
                     clear: at=>libraries['ole32.dll'].PropVariantClear.handler([at]),
                 },
             });
-            const mfReadWrite = createMfReadWriteFunctions({
+            /** @param {typeof import('./mfreadwrite/functions.js').createMfReadWriteFunctions} create */
+            const mfReadWrite = create=>create({
                 guest, divergence: config?.divergence,
                 // By the program's own rules for a path: its directory, its drive.
                 exists: async path=>{
@@ -3307,12 +3258,11 @@ export function createWin32Module(){
                     }
                 },
             });
-            com.registerClass(CLSID_MF_READ_WRITE_CLASS_FACTORY, mfReadWrite.factory);
 
             // JScript and VBScript, the Active Scripting engines a host -- an
             // installer's script, a page, a configuration tool -- asks COM for,
             // both on one host of the scripting interfaces.
-            /** @type {Parameters<typeof registerJScriptClass>[0]} */
+            /** @type {Parameters<typeof import('./jscript/active-script.js').registerJScriptClass>[0]} */
             const scriptHost = {
                 registry: com,
                 publish: (object, iid)=>bridge.publishInterface(object, iid),
@@ -3332,7 +3282,7 @@ export function createWin32Module(){
                  * @param {unknown} [thread]
                  */
                 system: (library, name, args, thread)=>{
-                    const entry = libraries[library]?.[name];
+                    const entry = reached('ole32.dll')(library)?.[name];
                     if (!entry)
                     {
                         return null;
@@ -3344,8 +3294,10 @@ export function createWin32Module(){
                 now: ()=>kernel.clock.wallClock(),
                 divergence: config?.divergence,
             };
-            registerJScriptClass(scriptHost);
-            registerVBScriptClass(scriptHost);
+            lazyLibraries.serve('jscript.dll', ({ registerJScriptClass })=>
+                registerJScriptClass(scriptHost));
+            lazyLibraries.serve('vbscript.dll', ({ registerVBScriptClass })=>
+                registerVBScriptClass(scriptHost));
 
             // One way of starting a program, behind three spellings of asking for
             // one: kernel32's CreateProcess and WinExec, and the shell's launch. A
@@ -3859,6 +3811,79 @@ export function createWin32Module(){
             // file calls and setupapi's alike. Every layer's, not only this
             // one's: DDRAW.dll stands there as much as KERNEL32.dll does, and
             // VERSION already answers for both.
+            /** @type {import('./d3dx9/functions.js').D3dxHost
+             *     & import('./d3dx10/functions.js').D3dx10Host} */
+            const d3dxHost = { guest,
+                divergence: config?.divergence, vtables: comVtables, heap,
+                shaderCompiled: config?.shaderCompiled,
+                // Compiles done, for every process of the run to answer again.
+                compiles: host.requireApi('cache').space('d3dx-compiles'),
+                // Images decoded, read in place at the next create of the same file.
+                images: host.requireApi('cache').space('d3dx-images'),
+                // The font engine GDI draws with, for D3DX's font.
+                fontMetrics: (/** @type {any} */ font)=>
+                    config?.graphics?.fontMetrics?.(font) ?? null,
+                glyph: (/** @type {number} */ code, /** @type {any} */ font,
+                    /** @type {(glyph: any, arg: any) => any} */ read,
+                    /** @type {any} */ arg)=>
+                    config?.graphics?.glyph?.(code, font, read, arg) ?? null,
+                callGuest: call=>bridge.callGuest(call),
+                drive: steps=>bridge.drive(steps),
+                currentThread: ()=>kernel.currentThread(),
+                serviceThread,
+                // The FromFile and FromResource functions read the same
+                // volume and modules the program does; SaveToFile writes it.
+                withHeldFile: (path, use)=>withHeldFile(volume, { heap, guest }, path,
+                    use),
+                readIntoHeap: path=>readIntoHeap(volume, { heap, guest }, path),
+                withFile: withVolumeFile,
+                writeFile: (path, bytes)=>saveFile(volume, path, bytes) === true,
+                resource: (module, name, type)=>{
+                    const entry = modules.findResource?.(module, type, name) ?? null;
+                    const base = modules.moduleBase?.(module) ?? 0;
+                    return entry ? { address: base + entry.rva, size: entry.size } : null;
+                },
+            };
+            /** @type {Promise<number> | null} */
+            let d3dCompile = null;
+            /**
+             * D3DX 10's compiles go to D3DCompile, as the library's own
+             * go to d3dcompiler_43: found the way a program finds it,
+             * once, on the thread that first asks.
+             */
+            const compiler = ()=>(d3dCompile ??= (async()=>{
+                const kernel32 = libraries['KERNEL32.dll'];
+                const name = heap.allocate(32);
+                const routine = heap.allocate(16);
+                guest.writeAnsi(name, 'd3dcompiler_43.dll');
+                guest.writeAnsi(routine, 'D3DCompile');
+                try
+                {
+                    const module = (await kernel32.LoadLibraryA.handler([name])) >>> 0;
+                    return module === 0 ? 0
+                        : (await kernel32.GetProcAddress.handler([module, routine])) >>> 0;
+                }
+                finally
+                {
+                    heap.free(name);
+                    heap.free(routine);
+                }
+            })());
+            /** D3DX 9's functions, one table under every version. @type {any} */
+            let d3dx9 = null;
+            /** @param {any} code */
+            const d3dx9Of = code=>(d3dx9 ??= code.createD3dxFunctions(d3dxHost));
+            /** @type {Record<string, (code: any) => Record<string, any>>} */
+            const d3dxMakers = Object.fromEntries([
+                ...D3DX9_VERSIONS.map(version=>[`d3dx9_${version}.dll`, (/** @type {any} */ code)=>
+                    ({ ...d3dx9Of(code), ...code.d3dxVersionFunctions(version) })]),
+                ...D3DX10_VERSIONS.map(version=>[`d3dx10_${version}.dll`, (/** @type {any} */ code)=>
+                    ({ ...Object.fromEntries(Object.entries(d3dx9Of(code))
+                        .filter(([name])=>D3DX10_SHARED.test(name))),
+                    ...code.createD3dx10Functions({ ...d3dxHost, compiler }, version) })]),
+                ...D3DX11_VERSIONS.map(version=>[`d3dx11_${version}.dll`, (/** @type {any} */ code)=>
+                    code.createD3dx11Functions({ ...d3dxHost, compiler }, version)]),
+            ]);
             defineAll({
                 'KERNEL32.dll': ()=>({
                     ...createConsoleFunctions({
@@ -4235,9 +4260,15 @@ export function createWin32Module(){
                         /** @param {number} bytes @param {{ alignment?: number }} [options] */
                         allocate: (bytes, options)=>allocator.allocate(bytes,
                             { ...options, owner: viewOwner }),
-                        /** @param {number} address @param {number} bytes */
-                        allocateAt: (address, bytes)=>allocator.allocateAt(address, bytes,
-                            { owner: viewOwner }),
+                        /**
+                         * @param {number} address @param {number} bytes
+                         * @param {{ reserving?: boolean }} [options]
+                         */
+                        allocateAt: (address, bytes, options)=>allocator.allocateAt(address, bytes,
+                            { ...options, owner: viewOwner }),
+                        mapFile: memory.mapFile,
+                        back: memory.back,
+                        own: memory.own,
                         /**
                          * Zeroes a view's span, but for a block of arena never
                          * handed out, which reads zero already.
@@ -4280,6 +4311,9 @@ export function createWin32Module(){
                             close: node=>volume.close(node),
                             /** @param {any} node @param {any} kind */
                             section: (node, kind)=>volume.section(node, kind),
+                            /** @param {any} node */
+                            placeOf: node=>volume.placeOf(node),
+                            whenHere: action=>volume.whenHere(action),
                         },
                         currentThread: ()=>kernel.currentThread(),
                         setLastErrorFor: setErrorOn,
@@ -4485,8 +4519,9 @@ export function createWin32Module(){
                          */
                         load: (name, flags, search)=>(search ? modules.load?.(name, flags, search)
                             : modules.load?.(name, flags)) ?? 0,
-                        /** @param {string} name */
-                        loadError: name=>modules.loadError?.(name) ?? null,
+                        /** @param {string} name @param {any} thread */
+                        loadError: (name, thread)=>modules.loadError?.(name, thread) ?? null,
+                        setLastErrorOn: setErrorOn,
                         /** @param {number} handle */
                         dataFile: handle=>modules.dataFile?.(handle) ?? null,
                         // Asked when called: the table is assembled by then.
@@ -4616,13 +4651,18 @@ export function createWin32Module(){
                         // allocated with `malloc`, and Windows lets it. The
                         // runtime's blocks are a heap of its own, as msvcrt's
                         // are, made the first time it is asked for one.
-                        allocate: bytes=>allocator.allocate(bytes, { owner: crtHeap }),
+                        // What it publishes as it is placed - the environment, the
+                        // command line - is the program's size and every C runtime's,
+                        // so no library's part of the engine's span holds it.
+                        allocate: bytes=>allocator.allocate(bytes,
+                            { owner: crtHeap, apart: true }),
                         free: address=>allocator.free(address),
                         block: address=>allocator.block(address),
                         resize: (address, bytes)=>allocator.resize(address, bytes),
                         guestHeap,
                         heapHandle: ()=>crtHeap(),
                         allocateCode: bytes=>heap.allocateCode(bytes),
+                        sharedPart: config?.sharedPart,
                         systemTimeMs: ()=>kernel.clock.wallClock(),
                         now: ()=>kernel.clock.virtualTime(),
                         // The same command line GetCommandLineA reports, because a
@@ -4679,8 +4719,16 @@ export function createWin32Module(){
                         // Every runtime placed shows the descriptors in its
                         // `__pioinfo`, laid out as its export says.
                         ioinfo: ()=>CRT_IMAGES.flatMap(name=>{
-                            const at = modules.find(name)?.addressOf?.('__pioinfo') ?? 0;
-                            const layout = libraries[name]?.__pioinfo?.layout;
+                            const image = modules.find(name);
+                            // One nothing loaded is not made to be told.
+                            if (!image || image.placed === false)
+                            {
+                                return [];
+                            }
+                            const at = image.addressOf?.('__pioinfo') ?? 0;
+                            const layout = reached('msvcrt.dll', 'ucrtbase.dll', 'MSVCR80.dll',
+                                'MSVCR90.dll', 'MSVCR71.dll', 'CRTDLL.dll')(name)
+                                ?.__pioinfo?.layout;
                             return at !== 0 && layout ? [{ at, layout }] : [];
                         }),
                         // The runtime's copy of the environment starts as the
@@ -4747,24 +4795,24 @@ export function createWin32Module(){
                 // opened through one of these names is the same socket seen through
                 // another, and they share one error domain.
                 // With the extensions it forwards to mswsock.
-                'WSOCK32.dll': ()=>({ ...winsock.sockets,
+                'WSOCK32.dll': code=>({ ...winsockOf(code).sockets,
                     AcceptEx: signed(
                         'BOOL AcceptEx(SOCKET sListenSocket, '
                             + 'SOCKET sAcceptSocket, PVOID lpOutputBuffer, '
                             + 'DWORD dwReceiveDataLength, DWORD dwLocalAddressLength, '
                             + 'DWORD dwRemoteAddressLength, LPDWORD lpdwBytesReceived, '
                             + 'LPOVERLAPPED lpOverlapped)',
-                        winsock.extensions.AcceptEx),
+                        winsockOf(code).extensions.AcceptEx),
                     GetAcceptExSockaddrs: signed(
                         'void GetAcceptExSockaddrs(PVOID lpOutputBuffer, '
                             + 'DWORD dwReceiveDataLength, DWORD dwLocalAddressLength, '
                             + 'DWORD dwRemoteAddressLength, LPSOCKADDR *LocalSockaddr, '
                             + 'LPINT LocalSockaddrLength, LPSOCKADDR *RemoteSockaddr, '
                             + 'LPINT RemoteSockaddrLength)',
-                        winsock.extensions.GetAcceptExSockaddrs) }),
+                        winsockOf(code).extensions.GetAcceptExSockaddrs) }),
 
                 // The adapters behind the sockets: one, on the network they reach.
-                'IPHLPAPI.dll': ()=>createIphlpapiFunctions({
+                'IPHLPAPI.dll': ({ HOSTNAME, createIphlpapiFunctions })=>createIphlpapiFunctions({
                     guest, localAddress: ()=>sockets.localAddress(),
                     // MIB tables the caller frees with FreeMibTable.
                     allocate: bytes=>wholeAddress(libraries['KERNEL32.dll'].LocalAlloc
@@ -4779,17 +4827,17 @@ export function createWin32Module(){
                         kernel.createEvent({ handleOwned: true, manualReset: true, name })),
                 }),
                 // TransmitFile is wsock32's and mswsock's, never ws2_32's.
-                'WS2_32.dll': ()=>Object.fromEntries(Object.entries(winsock.sockets)
+                'WS2_32.dll': code=>Object.fromEntries(Object.entries(winsockOf(code).sockets)
                     .filter(([name])=>name !== 'TransmitFile')),
-                'MSWSOCK.dll': ()=>({ ...winsock.extensions,
+                'MSWSOCK.dll': code=>({ ...winsockOf(code).extensions,
                     TransmitFile: signed(
                         'BOOL TransmitFile(SOCKET hSocket, HANDLE hFile, '
                             + 'DWORD nNumberOfBytesToWrite, DWORD nNumberOfBytesPerSend, '
                             + 'LPOVERLAPPED lpOverlapped, '
                             + 'LPTRANSMIT_FILE_BUFFERS lpTransmitBuffers, DWORD dwReserved)',
-                        winsock.sockets.TransmitFile) }),
+                        winsockOf(code).sockets.TransmitFile) }),
 
-                'WINMM.dll': ()=>({
+                'WINMM.dll': ({ createMmioFunctions })=>({
                     ...winmm.table,
                     // The files a program reads its sounds from are the volume's.
                     ...createMmioFunctions({
@@ -4829,13 +4877,13 @@ export function createWin32Module(){
                 // (`faces` below).
                 'COMCTL32.dll': ()=>commonControls.system,
 
-                'SHELL32.dll': ()=>createShellFunctions({
+                'SHELL32.dll': ({ createShellFunctions })=>createShellFunctions({
                     guest,
                     /** @param {number} address */
                     free: address=>heap.free(address),
                     // Read when called: the table is still being built here.
                     /** @param {string} name */
-                    library: name=>libraries[name],
+                    library: reached('KERNEL32.dll', 'USER32.dll', 'ADVAPI32.dll', 'ole32.dll'),
                     // SHBindToObject calls a folder of the program's own.
                     drive: steps=>bridge.drive(steps),
                     // CLSID_ShellDesktop is the desktop folder's class.
@@ -4874,7 +4922,7 @@ export function createWin32Module(){
                     publish: comVtables.publish,
                 }),
 
-                'VERSION.dll': ()=>createVersionFunctions({
+                'VERSION.dll': ({ createVersionFunctions })=>createVersionFunctions({
                     guest,
                     setLastError: setError,
                     setLastErrorFor: setErrorOn,
@@ -4896,11 +4944,12 @@ export function createWin32Module(){
                     directx: directx?.version,
                 }),
 
-                'LZ32.dll': ()=>createLzFunctions({ guest, files: volume, heap }),
+                'LZ32.dll': ({ createLzFunctions })=>
+                    createLzFunctions({ guest, files: volume, heap }),
 
                 // The Patch API's applying half: the delta patches a Windows
                 // Installer patch's PatchFiles action and setups apply.
-                'MSPATCHA.dll': ()=>createMspatchaFunctions({
+                'MSPATCHA.dll': ({ createMspatchaFunctions })=>createMspatchaFunctions({
                     guest,
                     setLastError: setError,
                     setLastErrorFor: setErrorOn,
@@ -4929,7 +4978,7 @@ export function createWin32Module(){
                     divergence: config?.divergence,
                 }),
 
-                'COMDLG32.dll': ()=>createCommonDialogFunctions({
+                'COMDLG32.dll': ({ createCommonDialogFunctions })=>createCommonDialogFunctions({
                     guest,
                     // Whether a dialog's owner is a window, asked when it is
                     // called: user32's table is built after this one.
@@ -4938,7 +4987,7 @@ export function createWin32Module(){
                     divergence: config?.divergence,
                 }),
 
-                'IMM32.dll': ()=>createImmFunctions({
+                'IMM32.dll': ({ createImmFunctions })=>createImmFunctions({
                     guest, setLastError: setError,
                     // ImmIsUIMessage hands an IME message to the window named,
                     // through user32's SendMessageA, looked up when called.
@@ -4951,78 +5000,81 @@ export function createWin32Module(){
                             .handler([hwnd, message, wParam, lParam]),
                 }),
 
-                'SHLWAPI.dll': ()=>({ ...createShlwapiFunctions({
-                    guest,
-                    // The COM helpers call methods of the program's own objects.
-                    drive: steps=>bridge.drive(steps),
-                    // SHCreateStreamOnFile's streams are objects of shlwapi's own.
-                    publish: (object, iid)=>bridge.publishInterface(object, iid),
-                    setLastError: setError,
-                    files: volume,
-                    /** @param {string} path */
-                    fullPath: path=>filesystem.resolve(path).path,
-                    // Read when called: the table is still being built here.
-                    advapi32: ()=>libraries['ADVAPI32.dll'],
-                    /** @param {number} bytes */
-                    allocate: bytes=>heap.allocate(bytes),
-                    /** @param {number} address */
-                    free: address=>heap.free(address),
-                    // The exports that are another library's function, as it is
-                    // when they are called: the table is still being built here.
-                    /** @param {string} name */
-                    library: name=>libraries[name],
-                    /**
+                'SHLWAPI.dll': ({ createShlwapiFunctions, createUnknownFunctions })=>
+                    ({ ...createShlwapiFunctions({
+                        guest,
+                        // The COM helpers call methods of the program's own objects.
+                        drive: steps=>bridge.drive(steps),
+                        // SHCreateStreamOnFile's streams are objects of shlwapi's own.
+                        publish: (object, iid)=>bridge.publishInterface(object, iid),
+                        setLastError: setError,
+                        files: volume,
+                        /** @param {string} path */
+                        fullPath: path=>filesystem.resolve(path).path,
+                        // Read when called: the table is still being built here.
+                        advapi32: ()=>libraries['ADVAPI32.dll'],
+                        /** @param {number} bytes */
+                        allocate: bytes=>heap.allocate(bytes),
+                        /** @param {number} address */
+                        free: address=>heap.free(address),
+                        // The exports that are another library's function, as it is
+                        // when they are called: the table is still being built here.
+                        /** @param {string} name */
+                        library: reached('KERNEL32.dll', 'USER32.dll', 'GDI32.dll', 'ADVAPI32.dll',
+                            'ole32.dll', 'OLEAUT32.dll'),
+                        arrived,
+                        /**
                      * Through GetTextExtentPoint32W, on the screen's context
                      * for a null one, as the program's own call would measure.
                      *
                      * @param {number} hdc @param {string} text
                      */
-                    textWidth: (hdc, text)=>{
-                        const user = libraries['USER32.dll'];
-                        const dc = hdc !== 0 ? hdc : user.GetDC.handler([0]);
-                        const bytes = new Uint8Array(text.length * 2 + 8);
-                        for (let at = 0; at < text.length; at++)
-                        {
-                            bytes[at * 2] = text.charCodeAt(at) & 0xff;
-                            bytes[at * 2 + 1] = text.charCodeAt(at) >>> 8;
-                        }
-                        const block = heap.allocate(bytes.length);
-                        try
-                        {
-                            guest.setBytes(block, bytes);
-                            const size = block + text.length * 2;
-                            libraries['GDI32.dll'].GetTextExtentPoint32W.handler(
-                                [dc, block, text.length, size]);
-                            return guest.i32(size);
-                        }
-                        finally
-                        {
-                            heap.free(block);
-                            if (hdc === 0)
+                        textWidth: (hdc, text)=>{
+                            const user = libraries['USER32.dll'];
+                            const dc = hdc !== 0 ? hdc : user.GetDC.handler([0]);
+                            const bytes = new Uint8Array(text.length * 2 + 8);
+                            for (let at = 0; at < text.length; at++)
                             {
-                                user.ReleaseDC.handler([0, dc]);
+                                bytes[at * 2] = text.charCodeAt(at) & 0xff;
+                                bytes[at * 2 + 1] = text.charCodeAt(at) >>> 8;
                             }
-                        }
-                    },
-                    divergence: config?.divergence,
-                }),
-                // The helpers over the program's own objects call their methods.
-                ...createUnknownFunctions({
-                    guest,
-                    /** @param {number} bytes */
-                    allocate: bytes=>heap.allocate(bytes),
-                    /** @param {number} address */
-                    free: address=>heap.free(address),
-                    call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
-                    callerThread: ()=>bridge.callerThread(),
-                    // SHCreateThreadRef's object is the engine's own.
-                    publish: (object, iid)=>bridge.publishInterface(object, iid),
-                    // SHCreateThread's thread is kernel32's CreateThread's.
-                    library: name=>libraries[name],
-                    divergence: config?.divergence,
-                }) }),
+                            const block = heap.allocate(bytes.length);
+                            try
+                            {
+                                guest.setBytes(block, bytes);
+                                const size = block + text.length * 2;
+                                libraries['GDI32.dll'].GetTextExtentPoint32W.handler(
+                                    [dc, block, text.length, size]);
+                                return guest.i32(size);
+                            }
+                            finally
+                            {
+                                heap.free(block);
+                                if (hdc === 0)
+                                {
+                                    user.ReleaseDC.handler([0, dc]);
+                                }
+                            }
+                        },
+                        divergence: config?.divergence,
+                    }),
+                    // The helpers over the program's own objects call their methods.
+                    ...createUnknownFunctions({
+                        guest,
+                        /** @param {number} bytes */
+                        allocate: bytes=>heap.allocate(bytes),
+                        /** @param {number} address */
+                        free: address=>heap.free(address),
+                        call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                        callerThread: ()=>bridge.callerThread(),
+                        // SHCreateThreadRef's object is the engine's own.
+                        publish: (object, iid)=>bridge.publishInterface(object, iid),
+                        // SHCreateThread's thread is kernel32's CreateThread's.
+                        library: reached('KERNEL32.dll'),
+                        divergence: config?.divergence,
+                    }) }),
 
-                'ADVPACK.dll': ()=>createAdvpackFunctions({
+                'ADVPACK.dll': ({ createAdvpackFunctions })=>createAdvpackFunctions({
                     isAdministrator: ()=>isTokenMember(ADMINISTRATORS_SID),
                     hive,
                     folders,
@@ -5065,40 +5117,41 @@ export function createWin32Module(){
 
                 // The debug help library with no symbol files: what a crash
                 // reporter walks the faulting stack with.
-                'DBGHELP.dll': ()=>createDbghelpFunctions({
+                'DBGHELP.dll': ({ createDbghelpFunctions })=>createDbghelpFunctions({
                     guest, files: volume, setRegisters,
                     modules: ()=>modules.list?.() ?? [],
                     setLastError: setError,
                 }),
 
-                'CRYPT32.dll': ()=>createCrypt32Functions({ guest, setLastError: setError,
+                'CRYPT32.dll': ({ createCrypt32Functions, defaultTrustedRoots })=>
+                    createCrypt32Functions({ guest, setLastError: setError,
                     // LPTR: fixed and zeroed, as the caller's LocalFree expects.
-                    localAlloc: bytes=>wholeAddress(libraries['KERNEL32.dll'].LocalAlloc
-                        .handler([0x40, bytes])),
-                    localFree: address=>void libraries['KERNEL32.dll'].LocalFree
-                        .handler([address]),
-                    now: ()=>kernel.clock.wallClock(),
-                    // The system store ROOT is the machine's trusted roots, the
-                    // ones WinVerifyTrust judges a signature by.
-                    // CryptQueryObject's files.
-                    files: volume,
-                    trustedRoots: ()=>(config?.trustedRoots ?? defaultTrustedRoots()).map((
+                        localAlloc: bytes=>wholeAddress(libraries['KERNEL32.dll'].LocalAlloc
+                            .handler([0x40, bytes])),
+                        localFree: address=>void libraries['KERNEL32.dll'].LocalFree
+                            .handler([address]),
+                        now: ()=>kernel.clock.wallClock(),
+                        // The system store ROOT is the machine's trusted roots, the
+                        // ones WinVerifyTrust judges a signature by.
+                        // CryptQueryObject's files.
+                        files: volume,
+                        trustedRoots: ()=>(config?.trustedRoots ?? defaultTrustedRoots()).map((
                         /** @type {Uint8Array | string} */ root)=>
-                        (typeof root === 'string'
-                            ? fromBase64(root) : root)),
-                    divergence: config?.divergence,
-                }),
+                            (typeof root === 'string'
+                                ? fromBase64(root) : root)),
+                        divergence: config?.divergence,
+                    }),
 
-                'POWRPROF.dll': ()=>createPowrprofFunctions({ guest,
+                'POWRPROF.dll': ({ createPowrprofFunctions })=>createPowrprofFunctions({ guest,
                     setLastError: setError,
                     processors: processors.count(), mhz: config?.processorMhz ?? PROCESSOR.mhz,
                     localAlloc: bytes=>wholeAddress(libraries['KERNEL32.dll'].LocalAlloc
                         .handler([0x40, bytes])) }),
-                'pdh.dll': ()=>createPdhFunctions({ guest }),
+                'pdh.dll': ({ createPdhFunctions })=>createPdhFunctions({ guest }),
                 // CNG's generator, where a program built for Vista on takes its seeds.
-                'bcrypt.dll': ()=>createBcryptFunctions({ guest }),
+                'bcrypt.dll': ({ createBcryptFunctions })=>createBcryptFunctions({ guest }),
                 // GDI+'s bitmaps over guest memory; its codecs and drawing say they are not here.
-                'gdiplus.dll': ()=>createGdiplusFunctions({ guest,
+                'gdiplus.dll': ({ createGdiplusFunctions })=>createGdiplusFunctions({ guest,
                     allocate: bytes=>allocator.allocate(bytes),
                     free: address=>allocator.free(wholeAddress(address)),
                     withFile: withVolumeFile,
@@ -5129,15 +5182,16 @@ export function createWin32Module(){
                 // and then finds by GetModuleHandle: it must be a module.
                 // The Windows Runtime's start and strings, and no class of it:
                 // what a desktop program falls back from (the winrt API sets).
-                'combase.dll': ()=>createCombaseFunctions({ guest,
+                'combase.dll': ({ createCombaseFunctions })=>createCombaseFunctions({ guest,
                     allocate: bytes=>heap.allocate(bytes), free: address=>heap.free(address),
                     divergence: config?.divergence }),
-                'bcryptprimitives.dll': ()=>createBcryptPrimitivesFunctions({ guest }),
+                'bcryptprimitives.dll': ({ createBcryptPrimitivesFunctions })=>
+                    createBcryptPrimitivesFunctions({ guest }),
                 // No security package and no key storage provider: what a library
                 // that offers the system's TLS or a proxy sign-in falls back from.
-                'Secur32.dll': ()=>createSecur32Functions({ guest,
+                'Secur32.dll': ({ createSecur32Functions })=>createSecur32Functions({ guest,
                     setLastError: setError }),
-                'ncrypt.dll': ()=>createNcryptFunctions({ guest,
+                'ncrypt.dll': ({ createNcryptFunctions })=>createNcryptFunctions({ guest,
                     setLastError: setError }),
 
                 // Libraries every Windows has and nothing here calls into: a
@@ -5153,16 +5207,22 @@ export function createWin32Module(){
                 'cryptnet.dll': ()=>({}),
                 'msasn1.dll': ()=>({}),
 
-                'SFC.dll': ()=>createSfcFunctions({ guest, files: volume }),
+                'SFC.dll': ({ createSfcFunctions })=>createSfcFunctions({ guest, files: volume }),
                 // The OLE dialogs MFC's library imports by number, embedding or not.
-                'OLEDLG.dll': ()=>createOledlgFunctions({ guest,
+                'OLEDLG.dll': ({ createOledlgFunctions })=>createOledlgFunctions({ guest,
                     user32: ()=>libraries['USER32.dll'], lent, divergence: config?.divergence }),
-                'faultrep.dll': ()=>createFaultrepFunctions({ reported: ()=>{
-                    faultReported = true;
-                } }),
+                'faultrep.dll': ({ createFaultrepFunctions })=>
+                    createFaultrepFunctions({ reported: ()=>{
+                        faultReported = true;
+                    } }),
                 // What Internet Explorer calls itself, for a module that
                 // embeds a browser or fetches with the system's identity.
-                'urlmon.dll': ()=>({
+                'urlmon.dll': ({
+                    createUrlmonFunctions,
+                    createUrlMonikers,
+                    createSecurityManager,
+                    createComObject,
+                })=>({
                     ...createUrlmonFunctions({ windows: windows.name,
                         divergence: config?.divergence,
                         guest,
@@ -5181,7 +5241,8 @@ export function createWin32Module(){
                         call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                         callerThread: ()=>bridge.callerThread(),
                         system: (library, name, args, thread)=>{
-                            const entry = libraries[library]?.[name];
+                            const named = reached('KERNEL32.dll', 'SHLWAPI.dll', 'ole32.dll');
+                            const entry = named(library)?.[name];
                             if (!entry)
                             {
                                 return null;
@@ -5203,26 +5264,27 @@ export function createWin32Module(){
                         vtables: comVtables, makeObject: createComObject,
                         divergence: config?.divergence }),
                 }),
-                'HID.DLL': ()=>createHidFunctions({ guest, setLastError: setError }),
+                'HID.DLL': ({ createHidFunctions })=>
+                    createHidFunctions({ guest, setLastError: setError }),
 
                 // The ODBC Driver Manager, with no driver and no data source set up.
-                'ODBC32.dll': ()=>createOdbcFunctions({ guest }),
+                'ODBC32.dll': ({ createOdbcFunctions })=>createOdbcFunctions({ guest }),
 
                 // XP's registry of OS components, which DirectX's setup
                 // registers its exception package with.
-                'SYSSETUP.dll': ()=>createSyssetupFunctions({ guest,
+                'SYSSETUP.dll': ({ createSyssetupFunctions })=>createSyssetupFunctions({ guest,
                     setLastError: setError }),
 
                 // What MFC links of Active Accessibility, which nothing here asks for.
-                'OLEACC.dll': ()=>createOleaccFunctions({ guest,
+                'OLEACC.dll': ({ createOleaccFunctions })=>createOleaccFunctions({ guest,
                     divergence: config?.divergence }),
 
                 // The device tree: its root alone, with no bus resources.
-                'CFGMGR32.dll': ()=>createCfgmgrFunctions({ guest }),
+                'CFGMGR32.dll': ({ createCfgmgrFunctions })=>createCfgmgrFunctions({ guest }),
 
                 // Video for Windows: the compressor manager with the codecs
                 // Windows installs, DrawDib, and no MCI video device.
-                'MSVFW32.dll': ()=>createMsvfwFunctions({
+                'MSVFW32.dll': ({ createMsvfwFunctions })=>createMsvfwFunctions({
                     guest,
                     // The registry's list of codec drivers, its values strings.
                     drivers: {
@@ -5289,11 +5351,11 @@ export function createWin32Module(){
                 }),
 
                 // The AVIFile library with no file handlers registered.
-                'AVIFIL32.dll': ()=>createAvifilFunctions({ guest }),
+                'AVIFIL32.dll': ({ createAvifilFunctions })=>createAvifilFunctions({ guest }),
 
                 // The DMOs' registry, kept under the classes root where Windows
                 // keeps it, and the media type helpers in task memory.
-                'msdmo.dll': ()=>createMsdmoFunctions({
+                'msdmo.dll': ({ createMsdmoFunctions })=>createMsdmoFunctions({
                     guest,
                     allocate: bytes=>heap.allocate(bytes),
                     free: address=>heap.free(address),
@@ -5303,17 +5365,22 @@ export function createWin32Module(){
 
                 // DirectPlay with no service provider, and a lobby that did
                 // not launch the program.
-                'DPLAYX.dll': ()=>createDplayFunctions({ ...dplayHost, vtables: comVtables }),
+                'DPLAYX.dll': ({ createDplayFunctions, registerDplayClasses })=>{
+                    registerDplayClasses(com, dplayHost);
+                    return createDplayFunctions({ ...dplayHost, vtables: comVtables });
+                },
 
                 // The rich edit classes are always registered; these are the
                 // libraries a program loads before it makes one.
-                ...lazily(createRichedLibraries({ guest })),
+                'RICHED32.DLL': ()=>({}),
+                'RICHED20.DLL': ({ createRichedLibraries })=>
+                    createRichedLibraries({ guest })['RICHED20.DLL'],
 
                 // The old iostream library: its objects live in the program's
                 // memory and its methods run over the C runtime's heap, locks
                 // and descriptors, calling the program's own overrides through
                 // their vtables.
-                'MSVCIRT.dll': ()=>createIostreamFunctions({
+                'MSVCIRT.dll': ({ createIostreamFunctions })=>createIostreamFunctions({
                     guest,
                     addressOf: name=>modules.find('msvcirt.dll')?.addressOf?.(name) ?? 0,
                     allocate: bytes=>wholeAddress(libraries['msvcrt.dll'].malloc.handler([bytes])),
@@ -5346,20 +5413,21 @@ export function createWin32Module(){
 
                 // The DirectX setup library a game's autorun asks for the
                 // installed runtime's version before it decides to install one.
-                'DSETUP.dll': ()=>createDsetupFunctions({ guest, directx: directx?.version,
-                    divergence: config?.divergence, setLastError: setError,
-                    brought: ()=>modules.broughtLibrary?.('DSETUP.dll') ?? null,
-                    withFile: withVolumeFile }),
+                'DSETUP.dll': ({ createDsetupFunctions })=>
+                    createDsetupFunctions({ guest, directx: directx?.version,
+                        divergence: config?.divergence, setLastError: setError,
+                        brought: ()=>modules.broughtLibrary?.('DSETUP.dll') ?? null,
+                        withFile: withVolumeFile }),
 
                 // DirectX 8.1's DirectPlay NAT helper: a version check finds
                 // DirectX 8.1 by this library being there beside d3d8.dll.
-                'DPNHPAST.dll': ()=>createDpnhpastFunctions({ guest,
+                'DPNHPAST.dll': ({ createDpnhpastFunctions })=>createDpnhpastFunctions({ guest,
                     divergence: config?.divergence }),
 
                 // An installer's INF files, cabinets and file queues, over the
                 // volume every file call uses; a queue's notifications go to the
                 // program's own callback on the thread that asked.
-                'SETUPAPI.dll': ()=>createSetupapiFunctions({
+                'SETUPAPI.dll': ({ createSetupapiFunctions })=>createSetupapiFunctions({
                     guest,
                     setLastError: setError,
                     setLastErrorFor: setErrorOn,
@@ -5461,7 +5529,7 @@ export function createWin32Module(){
 
                 // The File Decompression Interface a setup unpacks its own
                 // cabinets with, over the program's callbacks.
-                'CABINET.dll': ()=>createCabinetFunctions({
+                'CABINET.dll': ({ createCabinetFunctions })=>createCabinetFunctions({
                     guest,
                     /** @param {number} bytes */
                     allocate: bytes=>heap.allocate(bytes),
@@ -5475,7 +5543,7 @@ export function createWin32Module(){
 
                 // The Windows Installer: packages read where they lie and
                 // installed from their own tables, in this process.
-                'MSI.dll': ()=>createMsiFunctions({
+                'MSI.dll': ({ createMsiFunctions })=>createMsiFunctions({
                     guest,
                     /** @param {number} bytes */
                     allocate: bytes=>heap.allocate(bytes),
@@ -5616,7 +5684,7 @@ export function createWin32Module(){
                 // Authenticode: whether a signed file is intact and its publisher
                 // chains to a root this machine trusts -- `trustedRoots`, read when
                 // a program asks, or Microsoft's root when it is not configured.
-                'WINTRUST.dll': ()=>createWintrustFunctions({
+                'WINTRUST.dll': ({ createWintrustFunctions })=>createWintrustFunctions({
                     guest,
                     setLastErrorFor: setErrorOn,
                     callerThread: ()=>bridge.callerThread(),
@@ -5642,79 +5710,21 @@ export function createWin32Module(){
                 // The maths half of the Direct3D helper: pure vector and matrix
                 // functions, here for their stack width as much as their answers,
                 // since d3dx9 exports them undecorated though they are stdcall.
-                ...lazily((()=>{
-                    /** @type {import('./d3dx9/functions.js').D3dxHost
-                     *     & import('./d3dx10/functions.js').D3dx10Host} */
-                    const d3dxHost = { guest,
-                        divergence: config?.divergence, vtables: comVtables, heap,
-                        shaderCompiled: config?.shaderCompiled,
-                        // Compiles done, for every process of the run to answer again.
-                        compiles: host.requireApi('cache').space('d3dx-compiles'),
-                        // Images decoded, read in place at the next create of the same file.
-                        images: host.requireApi('cache').space('d3dx-images'),
-                        // The font engine GDI draws with, for D3DX's font.
-                        fontMetrics: (/** @type {any} */ font)=>
-                            config?.graphics?.fontMetrics?.(font) ?? null,
-                        glyph: (/** @type {number} */ code, /** @type {any} */ font,
-                            /** @type {(glyph: any, arg: any) => any} */ read,
-                            /** @type {any} */ arg)=>
-                            config?.graphics?.glyph?.(code, font, read, arg) ?? null,
-                        callGuest: call=>bridge.callGuest(call),
-                        drive: steps=>bridge.drive(steps),
-                        currentThread: ()=>kernel.currentThread(),
-                        serviceThread,
-                        // The FromFile and FromResource functions read the same
-                        // volume and modules the program does; SaveToFile writes it.
-                        withHeldFile: (path, use)=>withHeldFile(volume, { heap, guest }, path,
-                            use),
-                        readIntoHeap: path=>readIntoHeap(volume, { heap, guest }, path),
-                        withFile: withVolumeFile,
-                        writeFile: (path, bytes)=>saveFile(volume, path, bytes) === true,
-                        resource: (module, name, type)=>{
-                            const entry = modules.findResource?.(module, type, name) ?? null;
-                            const base = modules.moduleBase?.(module) ?? 0;
-                            return entry ? { address: base + entry.rva, size: entry.size } : null;
-                        },
-                    };
-                    const d3dx9 = createD3dxFunctions(d3dxHost);
-                    /** @type {Promise<number> | null} */
-                    let d3dCompile = null;
-                    /**
-                     * D3DX 10's compiles go to D3DCompile, as the library's own
-                     * go to d3dcompiler_43: found the way a program finds it,
-                     * once, on the thread that first asks.
-                     */
-                    const compiler = ()=>(d3dCompile ??= (async()=>{
-                        const kernel32 = libraries['KERNEL32.dll'];
-                        const name = heap.allocate(32);
-                        const routine = heap.allocate(16);
-                        guest.writeAnsi(name, 'd3dcompiler_43.dll');
-                        guest.writeAnsi(routine, 'D3DCompile');
-                        try
-                        {
-                            const module = (await kernel32.LoadLibraryA.handler([name])) >>> 0;
-                            return module === 0 ? 0
-                                : (await kernel32.GetProcAddress.handler([module, routine])) >>> 0;
-                        }
-                        finally
-                        {
-                            heap.free(name);
-                            heap.free(routine);
-                        }
-                    })());
-                    return { ...d3dxLibraries(d3dx9),
-                        ...d3dx10Libraries(d3dx9, { ...d3dxHost, compiler }),
-                        ...Object.fromEntries(D3DX11_VERSIONS.map(version=>[
-                            `d3dx11_${version}.dll`,
-                            createD3dx11Functions({ ...d3dxHost, compiler }, version)])) };
-                })()),
+                ...d3dxMakers,
 
                 // Media Foundation's objects, its source reader refused, and the
                 // property system's PROPVARIANT helpers: what wine-mono's FAudio
                 // and FNA link.
-                'mfplat.dll': ()=>mediaFoundation.table,
-                'mfreadwrite.dll': ()=>mfReadWrite.table,
-                'propsys.dll': ()=>createPropsysFunctions({
+                'mfplat.dll': ({ createMfplatFunctions })=>
+                    mediaFoundation(createMfplatFunctions).table,
+                'mfreadwrite.dll': ({
+                    CLSID_MF_READ_WRITE_CLASS_FACTORY, createMfReadWriteFunctions,
+                })=>{
+                    const made = mfReadWrite(createMfReadWriteFunctions);
+                    com.registerClass(CLSID_MF_READ_WRITE_CLASS_FACTORY, made.factory);
+                    return made.table;
+                },
+                'propsys.dll': ({ createPropsysFunctions })=>createPropsysFunctions({
                     guest, heap,
                     bstr: text=>{
                         const at = heap.allocate((text.length + 1) * 2);
@@ -5749,33 +5759,40 @@ export function createWin32Module(){
                     },
                 }),
 
-                'WINSPOOL.DRV': ()=>createSpoolerFunctions({ setLastError: setError, guest }),
+                'WINSPOOL.DRV': ({ createSpoolerFunctions })=>
+                    createSpoolerFunctions({ setLastError: setError, guest }),
 
-                'MPR.dll': ()=>createNetworkFunctions({ setLastError: setError, guest }),
+                'MPR.dll': ({ createNetworkFunctions })=>
+                    createNetworkFunctions({ setLastError: setError, guest }),
 
                 // Network adapters, modems and connectivity a game asks about
                 // for its online modes: none of them on this machine.
-                'NETAPI32.dll': ()=>({ ...createNetbiosFunctions({ guest }),
+                'NETAPI32.dll': ({ createNetbiosFunctions, createWorkstationFunctions })=>
+                    ({ ...createNetbiosFunctions({ guest }),
                     // The workstation's name, workgroup and the system's own version.
-                    ...createWorkstationFunctions({ guest,
-                        allocate: bytes=>heap.allocate(bytes), release: address=>heap.free(address),
-                        computerName: COMPUTER_NAME, version: windows }) }),
-                'TAPI32.dll': ()=>createTelephonyFunctions({ guest }),
+                        ...createWorkstationFunctions({ guest,
+                            allocate: bytes=>heap.allocate(bytes),
+                            release: address=>heap.free(address),
+                            computerName: COMPUTER_NAME, version: windows }) }),
+                'TAPI32.dll': ({ createTelephonyFunctions })=>createTelephonyFunctions({ guest }),
                 // The HTTP Server API's configuration: a setup's URL reservations.
-                'HTTPAPI.dll': ()=>createHttpapiFunctions({ guest,
+                'HTTPAPI.dll': ({ createHttpapiFunctions })=>createHttpapiFunctions({ guest,
                     hive, divergence: config?.divergence }),
                 // Performance counter names a setup installs for its service.
-                'loadperf.dll': ()=>createLoadperfFunctions({ guest,
+                'loadperf.dll': ({ createLoadperfFunctions })=>createLoadperfFunctions({ guest,
                     divergence: config?.divergence }),
-                'WTSAPI32.dll': ()=>({ ...createSessionNotificationFunctions(),
+                'WTSAPI32.dll': ({
+                    createSessionInformationFunctions,
+                    createSessionNotificationFunctions,
+                })=>({ ...createSessionNotificationFunctions(),
                     ...createSessionInformationFunctions({ ...displayHost,
                         // The one user's token: the process's own, which every process has.
                         userToken: out=>libraries['ADVAPI32.dll'].OpenProcessToken
                             .handler([0xffffffff, TOKEN_ALL_ACCESS, out]) !== 0 }) }),
                 // A monitor's DPI and the process's awareness, and the window
                 // manager's attributes: one 96-DPI display, composition on.
-                'SHCORE.dll': ()=>createShcoreFunctions(displayHost),
-                'dwmapi.dll': ()=>createDwmapiFunctions(displayHost),
+                'SHCORE.dll': ({ createShcoreFunctions })=>createShcoreFunctions(displayHost),
+                'dwmapi.dll': ({ createDwmapiFunctions })=>createDwmapiFunctions(displayHost),
                 // The multimedia class scheduler (Vista on): a thread asks to be
                 // scheduled as audio or playback. The engine schedules its
                 // threads by itself, so a registration is taken and holds
@@ -5801,7 +5818,7 @@ export function createWin32Module(){
                 ]),
                 // DirectWrite's fonts are gdi32's faces, measured and drawn by
                 // the same engine GDI's text is.
-                'DWrite.dll': ()=>createDwriteFunctions({ guest, heap,
+                'DWrite.dll': ({ createDwriteFunctions })=>createDwriteFunctions({ guest, heap,
                     vtables: comVtables, objectAt: pointer=>bridge.interfaceObject(pointer),
                     callGuest: call=>bridge.callGuest(call),
                     currentThread: ()=>kernel.currentThread(),
@@ -5820,38 +5837,41 @@ export function createWin32Module(){
                     },
                     gdi: (name, args)=>libraries['GDI32.dll'][name].handler(args) >>> 0 }),
                 // The monitor configuration API: one physical monitor, no DDC/CI.
-                'dxva2.dll': ()=>createDxva2Functions({ guest,
+                'dxva2.dll': ({ createDxva2Functions })=>createDxva2Functions({ guest,
                     setLastError: setError, isMonitor: monitor=>monitor === PRIMARY_MONITOR }),
                 // UI Automation's core, which WPF's automation peers register
                 // their identifiers with and raise events to (uiautomationcore/).
-                'UIAutomationCore.dll': ()=>createUiaFunctions({ guest,
+                'UIAutomationCore.dll': ({ createUiaFunctions })=>createUiaFunctions({ guest,
                     vtables: comVtables,
                     isWindow: hwnd=>libraries['USER32.dll'].IsWindow.handler([hwnd]) === 1,
                     divergence: config?.divergence }),
                 // The Windows Imaging Component, which .NET's WPF decodes and
                 // converts every bitmap through (windowscodecs/).
-                'windowscodecs.dll': ()=>createWindowscodecs(windowscodecsHost()),
+                'windowscodecs.dll': ({ createWindowscodecs, gdiPixels })=>
+                    createWindowscodecs(windowscodecsHost(gdiPixels)),
                 // The WebBrowser control's library, and shdocvw.dll, where it
                 // lived before Internet Explorer 7 and a program still loads it.
-                'ieframe.dll': ()=>ieframe.functions,
-                'shdocvw.dll': ()=>ieframe.functions,
+                'ieframe.dll': ({ createIeframe })=>madeIeframe(createIeframe).functions,
+                'shdocvw.dll': ()=>libraries['ieframe.dll'],
                 // The Steam client's side of a game's Steamworks calls, for the
                 // account the launcher signed in with (steamclient/): the
                 // library of the process's width, as the client installs both.
-                [steamClientDll(pointerSize)]: ()=>createSteamclientFunctions({ guest,
-                    account: config?.steam ?? null,
-                    allocate: displayHost.allocate,
-                    register: (name, fn)=>bridge.register(name, fn),
-                    answerHigh: high=>bridge.answerHigh(high),
-                    environment: name=>Object.entries(/** @type {any} */ (
-                        libraries['KERNEL32.dll'])?.[ENVIRONMENT_NOW]?.() ?? {})
-                        .find(([variable])=>variable.toUpperCase() === name.toUpperCase())?.[1]
+                [steamClientDll(pointerSize)]: (/** @type {import('./library-code.js')
+                    .CodeOf<'steamclient.dll'>} */ { createSteamclientFunctions, steamFilesOf })=>
+                    createSteamclientFunctions({ guest,
+                        account: config?.steam ?? null,
+                        allocate: displayHost.allocate,
+                        register: (name, fn)=>bridge.register(name, fn),
+                        answerHigh: high=>bridge.answerHigh(high),
+                        environment: name=>Object.entries(/** @type {any} */ (
+                            libraries['KERNEL32.dll'])?.[ENVIRONMENT_NOW]?.() ?? {})
+                            .find(([variable])=>variable.toUpperCase() === name.toUpperCase())?.[1]
                         ?? null,
-                    files: steamFilesOf(filesystem, volume),
-                    divergence: config?.divergence, log: text=>trace(`steamclient: ${text}`) }),
+                        files: steamFilesOf(filesystem, volume),
+                        divergence: config?.divergence, log: text=>trace(`steamclient: ${text}`) }),
                 // Chromium's embedding API, answered by the host's own browser
                 // rather than by the framework a program ships (libcef/).
-                'libcef.dll': ()=>createLibcefFunctions({ guest,
+                'libcef.dll': ({ createLibcefFunctions })=>createLibcefFunctions({ guest,
                     allocate: displayHost.allocate,
                     free: displayHost.free,
                     register: (name, fn)=>bridge.register(name, fn),
@@ -5870,10 +5890,10 @@ export function createWin32Module(){
                         .ExpandEnvironmentStringsW.handler([source, target, size]),
                     setLastError: setError,
                 }),
-                'SensApi.dll': ()=>createSensFunctions({ guest,
+                'SensApi.dll': ({ createSensFunctions })=>createSensFunctions({ guest,
                     setLastError: setError }),
 
-                'UXTHEME.dll': ()=>createThemeFunctions({
+                'UXTHEME.dll': ({ createThemeFunctions })=>createThemeFunctions({
                     setLastError: setError, guest,
                     // A null theme means the system's own value, which user32
                     // answers; read when called, as the tables are still being
@@ -5887,7 +5907,7 @@ export function createWin32Module(){
 
                 // The codec manager, with the drivers Windows installs: a sound
                 // engine that keeps its effects ADPCM finds its decoder here.
-                'MSACM32.dll': ()=>createAcmFunctions({
+                'MSACM32.dll': ({ createAcmFunctions })=>createAcmFunctions({
                     guest,
                     /** @param {number} entry @param {number[]} args @param {any} [thread] */
                     callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
@@ -5904,11 +5924,11 @@ export function createWin32Module(){
                 // still be able to load.
                 // The proxy settings a browser reads, and a client that sends
                 // nothing: WinINet's transport is the embedder's, WinHTTP has none.
-                'WINHTTP.dll': ()=>createWinhttpFunctions({ guest,
+                'WINHTTP.dll': ({ createWinhttpFunctions })=>createWinhttpFunctions({ guest,
                     setLastError: setError, divergence: config?.divergence }),
-                'dhcpcsvc.dll': ()=>createDhcpFunctions({ guest }),
+                'dhcpcsvc.dll': ({ createDhcpFunctions })=>createDhcpFunctions({ guest }),
 
-                'WININET.dll': ()=>createWininetFunctions({
+                'WININET.dll': ({ createWininetFunctions })=>createWininetFunctions({
                     guest, setLastError: setError,
                     request: config?.http ?? null,
                     // The guest's wall clock, which a cookie's expiry is read
@@ -6219,7 +6239,8 @@ export function createWin32Module(){
                                 },
                             }),
                             ...createRichEditControls(controlHost, toolkit),
-                            ...ieframe.controls(controlHost)])
+                            ...browserClasses(controlHost,
+                                (hwnd, thread)=>ieframe.navigated(hwnd, thread))])
                         {
                             register(definition);
                         }
@@ -6269,7 +6290,8 @@ export function createWin32Module(){
                         // The performance-data keys stamp their block with the
                         // clocks the program reads itself, and name this machine.
                         /** @param {string} library @param {string} name @param {number[]} args */
-                        system: (library, name, args)=>libraries[library]?.[name]?.handler(args),
+                        system: (library, name, args)=>reached('KERNEL32.dll')(library)
+                            ?.[name]?.handler(args),
                         computerName: COMPUTER_NAME,
                         // RegGetValue answers a REG_EXPAND_SZ expanded, against
                         // the process's environment as it is when asked.
@@ -6348,7 +6370,8 @@ export function createWin32Module(){
                         // A performance query's header is stamped with the
                         // clocks the program reads itself.
                         /** @param {string} library @param {string} name @param {number[]} args */
-                        system: (library, name, args)=>libraries[library]?.[name]?.handler(args),
+                        system: (library, name, args)=>reached('KERNEL32.dll')(library)
+                            ?.[name]?.handler(args),
                         fileExists: path=>volume.stat(path)?.exists === true,
                         computerName: COMPUTER_NAME,
                         // The service the manager started this process for: COM's LocalService.
@@ -6431,7 +6454,7 @@ export function createWin32Module(){
 
                 'GDI32.dll': ()=>gdi.table,
 
-                'ole32.dll': ()=>createOleFunctions({
+                'ole32.dll': ({ createOleFunctions, createComObject })=>createOleFunctions({
                     guest,
                     now: ()=>kernel.clock.wallClock(),
                     // Another library's export, as it is when called -- the
@@ -6440,7 +6463,8 @@ export function createWin32Module(){
                     // table is still being built here.
                     /** @param {string} library @param {string} name @param {number[]} args @param {any} [thread] */
                     system: (library, name, args, thread)=>{
-                        const entry = libraries[library]?.[name];
+                        const named = reached('KERNEL32.dll', 'USER32.dll', 'GDI32.dll');
+                        const entry = named(library)?.[name];
                         if (!entry)
                         {
                             return null;
@@ -6592,7 +6616,7 @@ export function createWin32Module(){
                     },
                 }),
 
-                'RPCRT4.dll': ()=>createRpcFunctions({
+                'RPCRT4.dll': ({ createRpcFunctions })=>createRpcFunctions({
                     guest,
                     divergence: config?.divergence,
                     /** @param {number} bytes */
@@ -6635,7 +6659,7 @@ export function createWin32Module(){
                     },
                 }),
 
-                'OLEAUT32.dll': ()=>createAutomationFunctions({
+                'OLEAUT32.dll': ({ createAutomationFunctions })=>createAutomationFunctions({
                     errorSlots,
                     guest,
                     heap,
@@ -6698,7 +6722,7 @@ export function createWin32Module(){
             // each a routine of one library of its own (`programs/table.js`).
             lazyLibraries.define(PROGRAMS_LIBRARY, ()=>createProgramFunctions({
                 /** @param {string} library */
-                exports: library=>libraries[library],
+                exports: library=>arrived(library, each=>each),
                 callerThread: ()=>bridge.callerThread(),
                 answering: (thread, fn)=>bridge.answering(thread, fn),
                 callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
@@ -6717,9 +6741,7 @@ export function createWin32Module(){
                     {
                         return 1;
                     }
-                    const msi = /** @type {ReturnType<typeof createMsiFunctions>} */ (
-                        libraries['MSI.dll']);
-                    return msi[SERVE_CUSTOM_ACTIONS](at, thread);
+                    return arrived('MSI.dll', msi=>msi[SERVE_CUSTOM_ACTIONS](at, thread));
                 },
                 divergence: config?.divergence,
             }));
@@ -6851,22 +6873,23 @@ export function createWin32Module(){
                         heap.free(at);
                     }
                 };
-                libraries['mscoree.dll'] = { ...createMscoreeFunctions({
-                    guest,
-                    allocate: bytes=>heap.allocate(bytes),
-                    allocateCode: bytes=>heap.allocateCode(bytes),
-                    installRoot,
-                    windowsDirectory: ()=>'C:\\WINDOWS',
-                    exists: path=>volume.stat(path)?.exists === true,
-                    loadLibrary: path=>withAnsi(path, at=>kernel32.LoadLibraryA.handler([at])),
-                    procAddress: (module, name)=>(typeof name === 'number'
-                        ? kernel32.GetProcAddress.handler([module, name])
-                        : withAnsi(name, at=>kernel32.GetProcAddress.handler([module, at]))),
-                    exitProcess: code=>kernel32.ExitProcess.handler([code]),
-                    divergence: config?.divergence,
-                }),
-                // Its export 142, which has no name, is kernel32's.
-                GetVersionExW: kernel32.GetVersionExW };
+                lazyLibraries.define('mscoree.dll', ({ createMscoreeFunctions })=>({
+                    ...createMscoreeFunctions({
+                        guest,
+                        allocate: bytes=>heap.allocate(bytes),
+                        allocateCode: bytes=>heap.allocateCode(bytes),
+                        installRoot,
+                        windowsDirectory: ()=>'C:\\WINDOWS',
+                        exists: path=>volume.stat(path)?.exists === true,
+                        loadLibrary: path=>withAnsi(path, at=>kernel32.LoadLibraryA.handler([at])),
+                        procAddress: (module, name)=>(typeof name === 'number'
+                            ? kernel32.GetProcAddress.handler([module, name])
+                            : withAnsi(name, at=>kernel32.GetProcAddress.handler([module, at]))),
+                        exitProcess: code=>kernel32.ExitProcess.handler([code]),
+                        divergence: config?.divergence,
+                    }),
+                    // Its export 142, which has no name, is kernel32's.
+                    GetVersionExW: kernel32.GetVersionExW }));
             };
             lazyLibraries.define('SHFOLDER.dll', ()=>({
                 SHGetFolderPathA: libraries['SHELL32.dll'].SHGetFolderPathA,
@@ -6885,7 +6908,7 @@ export function createWin32Module(){
             // olepro32.dll is oleaut32's pictures, fonts, colours and property
             // frames under another name, every export forwarded there: an MFC
             // application imports them from it by number.
-            lazyLibraries.define('OLEPRO32.dll', ()=>Object.fromEntries(
+            lazyLibraries.define('OLEPRO32.dll', ({ OLEPRO32_ORDINALS })=>Object.fromEntries(
                 Object.values(OLEPRO32_ORDINALS)
                     .map(name=>[name, libraries['OLEAUT32.dll'][name]])));
 
@@ -6938,7 +6961,7 @@ export function createWin32Module(){
             // Visual C++ 2005's, likewise, with the names that runtime added.
             // imagehlp, the older library dbghelp grew out of: the same
             // functions under the names it had then.
-            lazyLibraries.define('IMAGEHLP.dll', ()=>({
+            lazyLibraries.define('IMAGEHLP.dll', ({ createImageCertificateFunctions })=>({
                 ...Object.fromEntries(Object.entries(libraries['DBGHELP.dll'])
                     .filter(([name])=>IMAGEHLP_EXPORTS.has(name))),
                 // A PE file's certificate table, through the file a handle names.
@@ -7132,40 +7155,17 @@ export function createWin32Module(){
 
             // powrprof's CallNtPowerInformation is the system call under its
             // own name: one entry, the same levels and statuses.
-            if (libraries['POWRPROF.dll']?.CallNtPowerInformation)
-            {
-                libraries['ntdll.dll'].NtPowerInformation =
-                    libraries['POWRPROF.dll'].CallNtPowerInformation;
-            }
-
-            // The libraries whose factories register COM classes, made when a
-            // class is first not found rather than at the start: a program
-            // may ask for one by its CLSID without loading the library
-            // (`CLASS_SERVERS`, checked by lazy-libraries.itest.js).
-            com.whenMissing(()=>{
-                for (const name of CLASS_SERVERS)
-                {
-                    void libraries[name];
-                }
+            lazyLibraries.patch('ntdll.dll', ntdll=>{
+                ntdll.NtPowerInformation = powerInformation({ guest,
+                    processors: processors.count(), mhz: config?.processorMhz ?? PROCESSOR.mhz });
             });
 
-            /**
-             * A function by its name, whichever library exports it: the last
-             * library that has it, as a merge of them all would answer.
-             *
-             * @param {string} name
-             */
-            const anyExport = name=>{
-                for (const library of Object.keys(libraries).reverse())
-                {
-                    const exports = libraries[library];
-                    if (exports && Object.hasOwn(exports, name))
-                    {
-                        return exports[name];
-                    }
-                }
-                return null;
-            };
+            // A class's server is made when the class is first not found: a program
+            // may ask for one by its CLSID without loading the library.
+            // One whose code does not come is a class not registered, said.
+            com.whenMissing(clsid=>lazyLibraries.bringClass(clsid)?.catch(error=>
+                config?.divergence?.('COM', `the server of ${clsid} did not come: ${error.message}`,
+                    'loss')) ?? null);
 
             const api = {
                 /**
@@ -7173,6 +7173,13 @@ export function createWin32Module(){
                  * layer beside this one (sound, input) to read and write the same.
                  */
                 guest,
+                /** Has a library's code brought; null where it is here (`lazy-libraries.js`). */
+                bring: lazyLibraries.bring,
+                /** How many exports each library has, null for one not made yet. */
+                exportCounts: ()=>Object.fromEntries(Object.keys(libraries).map(name=>{
+                    const made = lazyLibraries.peek(name);
+                    return [name, made ? Object.keys(made).length : null];
+                })),
                 /** @returns {Record<string, Record<string, any>>} library name -> its exports */
                 libraries: ()=>{
                     standShim();
@@ -7288,7 +7295,7 @@ export function createWin32Module(){
                  *
                  * @returns {string[]}
                  */
-                redistributables: ()=>[...Object.keys(d3dxLibraries({})),
+                redistributables: ()=>[...D3DX9_VERSIONS.map(version=>`d3dx9_${version}.dll`),
                     ...Array.from({ length: 11 }, (_, i)=>`d3dx10_${33 + i}.dll`),
                     ...D3DX11_VERSIONS.map(version=>`d3dx11_${version}.dll`)],
 
@@ -7317,6 +7324,18 @@ export function createWin32Module(){
                  * @returns {Promise<number>}
                  */
                 callEntryPoint: image=>callEntryPoint(image),
+
+                /**
+                 * Whether another thread is inside the loader lock.
+                 *
+                 * @param {any} thread
+                 */
+                loaderLockTaken: thread=>{
+                    const lock = loaderLock();
+                    const owner = lock === null ? 0 : guest.u32(lock.address
+                        + CRITICAL_SECTION.at(pointerSize).OwningThread);
+                    return owner !== 0 && owner !== thread?.id >>> 0;
+                },
 
                 /**
                  * Runs `work` with the loader lock held by `thread`, as Windows' loader
@@ -7416,37 +7435,12 @@ export function createWin32Module(){
                  *
                  * @returns {Record<string, Record<number, string>>}
                  */
-                ordinals: ()=>({
-                    'WSOCK32.dll': winsock.ordinals.wsock32,
-                    'WS2_32.dll': winsock.ordinals.ws2_32,
-                    // Automation is imported this way and no other: a program links
-                    // it through numbers, with no name in the import table at all.
-                    'OLEAUT32.dll': OLEAUT32_ORDINALS,
-                    'OLEPRO32.dll': OLEPRO32_ORDINALS,
+                ordinals: ()=>withOwnOrdinals({
                     // The one common-controls entry point the header exports by
                     // number: a framework's start-up calls it and nothing else.
                     'COMCTL32.dll': COMCTL32_ORDINALS,
                     'WINMM.dll': WINMM_ORDINALS,
-                    'SFC.dll': SFC_ORDINALS,
-                    'OLEDLG.dll': OLEDLG_ORDINALS,
-                    'ODBC32.dll': ODBC32_ORDINALS,
-                    'MSI.dll': MSI_ORDINALS,
-                    'CABINET.dll': CABINET_ORDINALS,
-                    // A program of the 9x era imports shlwapi's wide-character
-                    // wrappers by number alone.
-                    'SHLWAPI.dll': { ...SHLWAPI_ORDINALS, ...UNKNOWN_ORDINALS },
-                    'SHELL32.dll': SHELL32_ORDINALS,
-                    'DPLAYX.dll': DPLAYX_ORDINALS,
-                    'dwmapi.dll': DWMAPI_ORDINALS,
-                    // The CLR asks mscoree for GetVersionExW by number alone.
-                    'mscoree.dll': MSCOREE_ORDINALS,
                 }),
-
-                /**
-                 * @param {string} name
-                 * @returns {{ argBytes?: number, sig?: string, handler: Function } | null}
-                 */
-                resolve: name=>anyExport(name),
 
                 /**
                  * Where the guest's messages come from. The input layer posts here,
@@ -7495,7 +7489,7 @@ export function createWin32Module(){
                  * @param {import('./quartz/clip.js').FilmAudio} [play]
                  */
                 videoTick: (nowMs, soundOwedMs, play)=>
-                    quartz.tick(nowMs, soundOwedMs ?? null, play),
+                    quartz?.tick(nowMs, soundOwedMs ?? null, play),
 
                 /** The registry, whose contents outlive the process (§9). */
                 registry: ()=>runHive,
@@ -7538,8 +7532,8 @@ export function createWin32Module(){
                  * @param {number} iid @param {number} out
                  * @returns {number | Promise<number>}
                  */
-                createInstance: (clsid, outer, context, iid, out)=>libraries['ole32.dll']
-                    .CoCreateInstance.handler([clsid, outer, context, iid, out]),
+                createInstance: (clsid, outer, context, iid, out)=>arrived('ole32.dll', ole32=>
+                    ole32.CoCreateInstance.handler([clsid, outer, context, iid, out])),
 
                 /**
                  * Installs a driver in the Audio Compression Manager: a codec another
@@ -7652,7 +7646,7 @@ export function createWin32Module(){
                 /** The run's constant tables this process made, read from the cache and kept. */
                 runTables: ()=>tables.figures(),
                 /** Calls across processes this one sends, runs and has waiting. */
-                comChannel: ()=>(/** @type {any} */ (libraries['ole32.dll'])?.[COM_DIAGNOSTICS]?.() ?? null),
+                comChannel: ()=>lazyLibraries.peek('ole32.dll')?.[COM_DIAGNOSTICS]?.() ?? null,
 
                 /**
                  * What the program's message loop is pumping, and what it is
@@ -7917,22 +7911,20 @@ export function createWin32Module(){
 
         /** @returns {import('../../system/contract.js').ModuleDiagnostics} */
         diagnostics(){
-            /** @type {Record<string, Record<string, any>>} */
-            const held = current ? current.libraries() : {};
-            const counts = Object.fromEntries(
-                Object.entries(held).map(([name, table])=>[name, Object.keys(table).length]));
+            // Each library's exports, null for one not made: counting would make it.
+            const counts = current?.exportCounts() ?? {};
             return {
                 name: 'win32',
                 version: '0.2.0',
-                status: Object.keys(held).length > 0 ? 'ready' : 'created',
+                status: current ? 'ready' : 'created',
                 metrics: {
                     libraries: counts,
                     // An assembly's own version of a library is an image of its
                     // own beside system32's of the same name, so a count of the
                     // images is the libraries and these.
                     faces: current ? Object.keys(current.faces()) : [],
-                    implemented: Object.values(held)
-                        .reduce((total, table)=>total + Object.keys(table).length, 0),
+                    implemented: Object.values(counts)
+                        .reduce((/** @type {number} */ total, count)=>total + (count ?? 0), 0),
                     ioCompletionWaits: current ? current.ioCompletionWaits() : [],
                     waveDevices: current ? current.waveDevices() : [],
                     waveThread: current ? current.waveThread() : null,

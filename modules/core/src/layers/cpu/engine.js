@@ -31,14 +31,16 @@ export const ENGINE_CONTRACT = 1;
 /**
  * Why an engine module cannot run here, or null when it can.
  *
- * @param {{ contract?: unknown }} engineModule
+ * @param {{ contract?: unknown, recordFrames?: Partial<RecordFrames> }} engineModule
  * @param {string} url  Where it was loaded from, for the message.
  * @returns {string | null}
  */
 export function engineContractProblem(engineModule, url){
     if (engineModule.contract === ENGINE_CONTRACT)
     {
-        return null;
+        return typeof engineModule.recordFrames?.inflateRaw === 'function' ? null
+            : `cpu: the engine at ${url} has no recordFrames, which the translation store keeps`
+                + ' its records by: install the @bottlify/cork version core depends on';
     }
     const theirs = String(engineModule.contract ?? 'none');
     return `cpu: the engine at ${url} implements contract ${theirs}, this core needs`
@@ -183,11 +185,13 @@ export function engineContractProblem(engineModule, url){
  * before a name, and how a worker of this thread's is joined to the run's cache to read the
  * same names in place. An executor asks the process for room, fills the reserved body
  * and tells the process to publish it. The link carries only the name, length, offset
- * and completion status, whatever the size of the function.
+ * and completion status, whatever the size of the function. A miss on a cold body has it
+ * brought back, on an executor through the process.
  *
  * @typedef {Object} KeptStore
  * @property {{ with: <T>(name: string, read: (body: Uint8Array) => T) => T | undefined,
  *     put: (name: string, bytes: Uint8Array) => boolean,
+ *     look?: (name: string) => 'hot' | 'cold' | null,
  *     fill?: (name: string, length: number, write: (into: Uint8Array) => void) => boolean }} space
  * @property {string} prefix
  * @property {(() => ({ shared: import('@bottlify/cellar').SharedIndex } | null)) | null} [join]
@@ -438,7 +442,8 @@ export function engineContractProblem(engineModule, url){
 
 /**
  * @typedef {Object} WasmInterpreter
- * @property {() => WasmInterpreterModule | null} [compiled]  A warm module ready to send.
+ * @property {(now?: boolean) => WasmInterpreterModule | null} [compiled]  A module ready to
+ *     send; `now` compiles one not compiled yet.
  * @property {(seed: WasmInterpreterModule) => boolean} [reuse]  A peer's exact build only.
  * @property {(budget: number) => number} run  runs from the state block's eip, at most
  *     `budget` instructions; answers a `WasmExit`, with eip and the eager flags word back
@@ -463,6 +468,20 @@ export function engineContractProblem(engineModule, url){
  * @property {{ work: number }} stretch  what the process's hosts have run on the JavaScript
  *     interpreter before the tier started, one record for every tier of the process, as the
  *     tier's start is paid once a process (`wasmInterpreterAfter`)
+ */
+
+/** A record as a store keeps it: `write` lays its `length` bytes, the record borrowed till then.
+ * @typedef {{ length: number, write: (into: Uint8Array) => void }} Framed */
+
+/**
+ * How the engine's records are kept, as they are or compressed. `compressedLength` is -1
+ * for a body `unframe` reads whole, null where it is no record; `inflateRaw` reads any bytes.
+ * @typedef {{ framing: (bytes: Uint8Array) => Framed,
+ *     unframe: (body: Uint8Array, room?: Uint8Array) => Uint8Array | null,
+ *     unframeLater: (body: Uint8Array) => Promise<Uint8Array | null>,
+ *     compressedLength: (body: Uint8Array) => number,
+ *     inflateInto: (body: Uint8Array, into: Uint8Array) => void,
+ *     inflateRaw: (deflated: Uint8Array, into?: Uint8Array) => Uint8Array }} RecordFrames
  */
 
 /**
@@ -492,17 +511,22 @@ export function engineContractProblem(engineModule, url){
  *     refused as it is made); optional elsewhere.
  * @property {(key: string, length: number) => ({ view: Uint8Array,
  *     done: (written: boolean) => boolean } | null | false)} [roomFor]  Room in the run's cache
- *     for a record of `length` framed bytes (`record-frame.js`) that another thread writes in
+ *     for a record of `length` framed bytes (`RecordFrames`) that another thread writes in
  *     place: `done(true)` keeps it, answering whether it was, `done(false)` lets it go. Null
  *     where the cache has none, false where another writer's room for the key is out (one at
  *     a time). Optional: an executor's put then crosses its link as bytes.
- * @property {(key: string, bytes: Uint8Array, options?: { needs?: string }) => Promise<void>} put
+ * @property {(key: string, bytes: Uint8Array, options?: { needs?: string,
+ *     framed?: Uint8Array }) => Promise<void>} put
  *     The bytes are the store's from the call on: a directory store hands a record that is the
  *     whole of its buffer to the worker that writes it, and the caller's view of it is then
  *     empty. `needs` names the record this one's code is in (a region's batch module): a
  *     store that lets records go by their last use keeps the two together only as far as a
  *     region read reads its module too, and a region whose module went is a miss
- *     (`missNoModule`).
+ *     (`missNoModule`). `framed` is the same record framed already (`RecordFrames`), by the
+ *     translation worker that made it: a store that keeps records framed takes it as it is.
+ * @property {boolean} [lent]  Whether `put` only borrows its bytes: it has read them once its
+ *     promise settles, so a batch module is put from the run's memory where it was made, and
+ *     its range given back then. A store without it is handed an array of its own. Optional.
  * @property {(key: string, bytes: Uint8Array) => Promise<void>} [append]  Adds the bytes to
  *     the end of a record, or makes one of them; `get` reads it whole. A map a run adds to
  *     (cork's blocks) is written by its additions, not whole at every flush. The bytes are the

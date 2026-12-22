@@ -2452,8 +2452,8 @@ function packedShift(e, instruction, mm){
         }
         b.localSet(Local.t64);
         b.localGet(Local.t64);
-        b.i64const(BigInt(limit));
-        b.localGet(Local.t64).i64const(BigInt(limit)).op(0x54); // i64.lt_u
+        b.i64const(limit);
+        b.localGet(Local.t64).i64const(limit).op(0x54); // i64.lt_u
         b.op(0x1b);
         b.op(0xa7); // i64.wrap
     }

@@ -16,8 +16,11 @@ export class Cuts {
         /** How many were cut, and up to which all are submitted. */
         this.presents = 0;
         this.submits = 0;
-        /** The cuts not submitted yet, each with its number in the scope around.
-         * @type {Map<number, number>} */
+        /** The bytes let go of or renamed so far, each held until what may read it is
+         * submitted. */
+        this.aside = 0;
+        /** The recordings not submitted yet, each cut with its number in the scope around,
+         * -1 while it is open. @type {Map<number, number>} */
         this.waiting = new Map();
         /** The last two submitted cuts that ended a frame shown. Any cut counts as one while
          * the owner has shown none. */
@@ -26,10 +29,44 @@ export class Cuts {
         this.shows = false;
     }
 
-    /** @returns {number} the cut's number */
-    mark(){
-        this.waiting.set(this.presents, this.outer?.mark() ?? 0);
-        return this.presents++;
+    /**
+     * A recording begun beside others, by an owner that records on several threads: it has
+     * its number from here on, so what is let go of while it is open waits for it whichever
+     * is cut first. An owner with one recording at a time only marks its cuts.
+     *
+     * @returns {number} the number its cut will have
+     */
+    open(){
+        if (this.waiting.has(this.presents))
+        {
+            this.presents++;
+        }
+        this.waiting.set(this.presents, -1);
+        return this.presents;
+    }
+
+    /** @param {number} [cut]  the recording cut, if it was opened @returns {number} */
+    mark(cut = this.open()){
+        this.waiting.set(cut, this.outer?.mark() ?? 0);
+        this.presents++;
+        return cut;
+    }
+
+    /** The cuts made and not submitted. @returns {number[]} */
+    get cuts(){
+        return [...this.waiting].filter(([, outer])=>outer >= 0).map(([cut])=>cut);
+    }
+
+    /** The recordings open are never cut: their owner ends. */
+    abandon(){
+        for (const [cut, outer] of this.waiting)
+        {
+            if (outer < 0)
+            {
+                this.waiting.delete(cut);
+            }
+        }
+        this.count();
     }
 
     /**
@@ -51,6 +88,11 @@ export class Cuts {
             this.before = Math.max(this.before, Math.min(this.last, cut));
             this.last = Math.max(this.last, cut);
         }
+        this.count();
+    }
+
+    /** Counts up to the lowest still waiting. */
+    count(){
         let lowest = this.presents;
         for (const waiting of this.waiting.keys())
         {
@@ -113,8 +155,9 @@ export function scopeOf(backend){
     };
     const scope = Object.create(backend);
     scope.frames = new Cuts(backend.frames ?? null);
-    /** @param {any} [owner]  the innermost scope that cuts */
-    scope.markPresent = (owner = scope)=>backend.markPresent(owner);
+    /** @param {any} [owner]  the innermost scope that cuts @param {number} [cut] */
+    scope.markPresent = (owner = scope, cut = undefined)=>backend.markPresent(owner, cut);
+    scope.openRecording = (owner = scope)=>backend.openRecording(owner);
     /** @param {any} [options] @param {any} [owner] */
     scope.beginFrame = (options, owner = scope)=>backend.beginFrame(options, owner);
     /** @param {any} [owner] */

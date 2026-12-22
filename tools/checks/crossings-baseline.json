@@ -3,7 +3,7 @@
  "files": {
   "core/src/app.js": {
    "JSON.stringify": {
-    "count": 5,
+    "count": 2,
     "repeating": 0,
     "reason": "error message, startup fingerprint, call-trace argument text, startup options"
    }

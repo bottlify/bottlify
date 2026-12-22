@@ -17,10 +17,10 @@ import { createCorkRuntime } from '../runtime/runtime.js';
 
 /**
  * @param {Record<string, unknown>} config
- * @param {{ shared?: boolean }} [options]  `shared`: the memory a run of several
- *     threads has, which a worker can be given without a copy
+ * @param {{ shared?: boolean, now?: () => number }} [options]  `shared`: the memory a run of
+ *     several threads has, which a worker can be given without a copy; `now`: its clock
  */
-export function machine(config = {}, { shared = false } = {}){
+export function machine(config = {}, { shared = false, now = ()=>0 } = {}){
     const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16 });
     const pages = pagesFor(layout, tablesSize(layout));
     const memory = new WebAssembly.Memory(shared
@@ -33,9 +33,9 @@ export function machine(config = {}, { shared = false } = {}){
         memory, layout, config,
         read: address=>bytes()[layout.ramBase + address],
         imports: { trap: ()=>0, rdtsc: ()=>0 },
-        // A page's rewrites timed on a clock of the test's, standing still: how
-        // many make a page volatile, not how fast the machine made them.
-        now: ()=>0,
+        // A page's rewrites timed on a clock of the test's, standing still unless it
+        // says: how many make a page volatile, not how fast the machine made them.
+        now,
     });
     return {
         runtime,
@@ -116,11 +116,12 @@ export function random(seed){
  * @param {number} seed @param {Record<string, unknown>} config
  * @param {(m: ReturnType<typeof machine>) => Promise<number>} [attach]  translators lent from
  *     outside (a host's pool), and how many: awaited before anything is noted
- * @returns {Promise<{ runs: string[], workerMs: number, formedInPart: number,
+ * @returns {Promise<{ runs: string[], ranges: number, workerMs: number, formedInPart: number,
  *     publishedInPart: number, cacheHits: number, compiledApart: number,
  *     lookedUpInPart: number, relinked: number, answeredFirst: number,
  *     sharedModules: number }>} each start's exit
- *     kind, retired count and registers, or 'untranslated'; the milliseconds translators
+ *     kind, retired count and registers, or 'untranslated'; the ranges
+ *     lent its batches; the milliseconds translators
  *     emitted for it; the calls that formed or published part of a batch (`holdMs`); the
  *     store's hits, their modules compiled off the thread and the calls that left a batch's
  *     answers half read; the regions relinks moved; and the calls forming or looking up cut
@@ -175,7 +176,8 @@ export async function observe(seed, config, attach = undefined){
             return [exit.kind, exit.retired, m.reg(0), m.reg(1), m.reg(3)].join(',');
         });
         const d = /** @type {any} */ (m.runtime.diagnostics());
-        return { runs, workerMs: d.workerMs ?? 0, formedInPart: d.formedInPart,
+        return { runs, ranges: d.batchRooms.ranges, workerMs: d.workerMs ?? 0,
+            formedInPart: d.formedInPart,
             publishedInPart: d.publishedInPart, cacheHits: d.cacheHits,
             compiledApart: d.compiledApart, lookedUpInPart: d.lookedUpInPart,
             relinked: d.relinked, answeredFirst: d.answeredFirst,
@@ -184,6 +186,7 @@ export async function observe(seed, config, attach = undefined){
     finally
     {
         await m.runtime.flush();
+        m.runtime.releaseModules?.();
     }
 }
 

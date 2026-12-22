@@ -127,7 +127,8 @@ test('with no clock given, phases are measured to better than a millisecond', as
     {
         // Deliberately empty: the point is the wall time, not the work.
     }
-    const elapsed = api.end('spin');
+    api.end('spin');
+    const elapsed = api.measured();
 
     assert.ok(elapsed > 0, `a fifth of a millisecond read as ${elapsed}`);
     assert.ok(!Number.isInteger(elapsed),

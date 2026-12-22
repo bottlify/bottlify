@@ -12,35 +12,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeModule, imagePlacementOf, installedHeaders, synthesiseModule, synthesiseProgram }
+import { imagePlacementOf, installedHeaders, synthesiseModule, synthesiseProgram }
     from './synth.js';
 import { parsePe, readExports, readImports, rvaToFileOffset } from './pe.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 
 const BASE = 0x70000000;
-
-test('a deferred layout exposes the same exports and section boundaries without an image', ()=>{
-    const options = { name: 'layout.dll', base: BASE, entryPoint: 'init', exports: [
-        { name: 'value', data: new Uint8Array(8200), entry: 4, ordinal: 7 },
-        { name: 'init', target: 0x400000, ordinal: 12 },
-        { name: 'extra', code: new Uint8Array(16) },
-    ] };
-    const plan = describeModule(options);
-    const image = synthesiseModule(options);
-    assert.equal('bytes' in plan, false);
-    assert.equal(plan.size, image.bytes.length);
-    assert.equal(plan.dataRva, image.dataRva);
-    assert.equal(plan.entryPointRva, image.entryPointRva);
-    assert.equal(plan.exportDirectoryRva, image.exportDirectoryRva);
-    assert.deepEqual(plan.entries(), image.entries());
-    for (const { name } of options.exports)
-    {
-        const ordinal = image.ordinalOf(name);
-        assert.equal(plan.ordinalOf(name), ordinal);
-        assert.ok(ordinal !== null);
-        assert.equal(plan.addressOfOrdinal(ordinal), image.addressOf(name));
-    }
-});
 
 /** Trap stubs the exports jump to, deliberately on both sides of BASE. */
 const STUBS = {
@@ -716,21 +693,17 @@ test('planning a module with fixups reads no payload and checks fields before pl
         };
         try
         {
-            const plan = describeModule(options);
-            assert.equal(copies, 0);
-            const made = plan.build();
+            synthesiseModule(options);
             assert.equal(copies, 1);
-            assert.deepEqual(made.bytes, synthesiseModule(options).bytes);
-            assert.equal(made.addressOf, plan.addressOf);
         }
         finally
         {
             Uint8Array.prototype.set = before;
         }
-        assert.throws(()=>describeModule({ ...options, exports: [
+        assert.throws(()=>synthesiseModule({ ...options, exports: [
             { name: 'data', data, pointers: [{ at: data.length - 3, to: 'data' }] },
         ] }), RangeError);
-        assert.throws(()=>describeModule({ ...options, exports: [
+        assert.throws(()=>synthesiseModule({ ...options, exports: [
             { name: 'value', code: new Uint8Array(8), jumps: [{ at: 0x20000, target: BASE }] },
         ] }), RangeError);
     }

@@ -226,14 +226,14 @@ export function createSyncFunctions(host){
     /** What the sections' guest code calls (`sectionCode`), by name. */
     const waitTraps = {
         wait: {
-            argBytes: 8,
+            sig: 'DWORD Wait(PCRITICAL_SECTION section, BOOL again)',
             /** @param {number[]} args */
-            handler: ([pointer, again])=>host.critical.wait(pointer >>> 0, again === 1),
+            handler: ([pointer, again])=>host.critical.wait(wholeAddress(pointer), again === 1),
         },
         wake: {
-            argBytes: 4,
+            sig: 'VOID Wake(PCRITICAL_SECTION section)',
             /** @param {number[]} args */
-            handler: ([pointer])=>host.critical.wake(pointer >>> 0),
+            handler: ([pointer])=>host.critical.wake(wholeAddress(pointer)),
         },
     };
     /** Where the 32-bit routines are. @type {{ enter: number, leave: number, tryEnter: number } | null} */

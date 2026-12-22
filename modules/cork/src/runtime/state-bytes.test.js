@@ -28,7 +28,8 @@ test('a runtime\'s state is weighed by kind from its counts; the bytes it keeps 
         summaryText: SUMMARY,
     });
     const pageBytes = new Map([[0x401, new Uint8Array(4096)]]);
-    const figures = stateBytesOf({ regions: new Set([plain, kept]), entries: 10, remembered: 5,
+    const figures = stateBytesOf({ regions: new Set([plain, kept]), entries: 10, entryBytes: 640,
+        remembered: 5,
         pageBytes });
     // A record 580, a set entry 12, its spans' typed array 260 and 8 bytes, a pair 78, a
     // number 14, a byte of labels 1.
@@ -37,12 +38,13 @@ test('a runtime\'s state is weighed by kind from its counts; the bytes it keeps 
         regions: one + (one + 2 * 12),
         sources: 2 * 260 + 128,
         summaries: 24 + SUMMARY.length,
-        entries: 10 * 30,
+        entries: 640 + 10 * 8,
         queue: 5 * 40,
         codePages: 260 + 4096,
-        total: one * 2 + 24 + 648 + 24 + SUMMARY.length + 300 + 200 + 4356,
+        total: one * 2 + 24 + 648 + 24 + SUMMARY.length + 720 + 200 + 4356,
     });
-    assert.deepEqual(stateBytesOf({ regions: [], entries: 0, remembered: 0, pageBytes: new Map() }),
-        { regions: 0, sources: 0, summaries: 0, entries: 0, queue: 0, codePages: 0, total: 0 },
-        'nothing kept: nothing held, a measure, not a missing one');
+    assert.deepEqual(stateBytesOf({ regions: [], entries: 0, entryBytes: 0, remembered: 0,
+        pageBytes: new Map() }),
+    { regions: 0, sources: 0, summaries: 0, entries: 0, queue: 0, codePages: 0, total: 0 },
+    'nothing kept: nothing held, a measure, not a missing one');
 });

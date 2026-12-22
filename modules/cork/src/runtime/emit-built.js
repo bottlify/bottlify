@@ -68,7 +68,7 @@ import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
  * @property {number} emitMs
  * @property {number} encodeMs
  * @property {string} [digest]  `moduleDigest` of `module`, taken by a translation worker
- * @property {Uint8Array} [packed]  and the store's record of `module` (`packRegion`)
+ * @property {Uint8Array} [packed]  its record (`packRegion`) @property {Uint8Array} [framed] kept
  */
 
 /**
@@ -100,6 +100,8 @@ import { RECORD_ROOM, TRANSFER_CHECKS_VARIANT } from './cache.js';
  * @property {string} missed  why the last lookup found nothing: `absent`, `cold` (on the
  *     run's disk), `other key`, `unverified` (shape only) or `shape`; '' after a hit
  * @property {(key: string) => string} nameOf  the name a key's function is kept under
+ * @property {ReturnType<typeof import('./kept-tally.js').createKeptTally>} [tally]
+ *     counts what is read again, for a run under `timings`
  */
 
 /**
@@ -345,8 +347,9 @@ function keptOf(m, first, own, region){
  *     looseStacks?: boolean, checkReads?: boolean, flat?: boolean, watchWrites?: boolean,
  *     memory?: { shared?: boolean, maxPages?: number },
  *     expansion?: import('../emit/region.js').ExpansionNote | null,
- *     progress?: (index: number) => void }}
+ *     progress?: (index: number) => void, room?: (length: number) => Uint8Array }}
  *     [options]
+ *     room: gives the module its buffers (`batch-rooms.js`), its own without it;
  *     progress: told the index of each job as its emitting begins (and, of a relink's, its
  *     forming before that): a worker's sign of life to its runtime, and the job it is on;
  *     timings: `emitMs` and `encodeMs` are measured (the runtime's `timings`), else 0;
@@ -363,6 +366,34 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
 }
 
 /** @typedef {NonNullable<Parameters<typeof emitBatch>[0][number]>} EmitJob */
+
+/** Whether two lists hold the same numbers in the same order, or neither is given.
+ * @param {number[] | undefined} one @param {number[] | undefined} other */
+function sameNumbers(one, other){
+    if (one === other)
+    {
+        return true;
+    }
+    if (one === undefined || other === undefined || one.length !== other.length)
+    {
+        return false;
+    }
+    for (let k = 0; k < one.length; k++)
+    {
+        if (one[k] !== other[k])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** @type {any[]} */
+const NOTHING = [];
+
+/** What a set or a map holds: most of a region's are empty, and answer one array.
+ * @template T @param {Iterable<T> & { size: number }} of @returns {T[]} */
+const listOf = of=>(of.size === 0 ? NOTHING : [...of]);
 
 /**
  * A relink forms one miss at a time so only one region needs to fit.
@@ -382,7 +413,7 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
     const leaveOut = options.leaveOut instanceof Set
         ? options.leaveOut
         : new Set(options.leaveOut ?? []);
-    const m = new ModuleBuilder();
+    const m = new ModuleBuilder(options.room);
     const context = prepareModule(m, layout, features, options.memory ?? {}, {
         hash: options.hash === true,
         checkTransfers: options.checkTransfers === true,
@@ -478,42 +509,41 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
                     : shape === null ? 'shape unknown'
                         : missedWhy(before?.[index], here, cache.missed)}`;
                 const { functions: made, types, globals, imports } = m;
-                const had = [made.length, types.length, globals.length, imports.length];
+                const madeBefore = made.length, typesBefore = types.length;
+                const globalsBefore = globals.length, importsBefore = imports.length;
                 // The emitter adds the function only once the region is written,
                 // so a region it fails on leaves the module as it was.
                 const formed = /** @type {import('../region.js').Region} */ (region);
                 const translation = emitRegion(context, formed,
-                    { entryTop, checked: checked === true, copies: copies === true,
-                        ...(precision === undefined ? {} : { precision }),
-                        ...(floats === true ? { floats } : {}),
-                        ...(frameFallback ? { frameFallback } : {}),
-                        ...(ownWindows === true ? { ownWindows } : {}) });
+                    { entryTop, checked: checked === true, copies: copies === true, precision,
+                        floats: floats === true, frameFallback: frameFallback || 0,
+                        ownWindows: ownWindows === true });
                 functionIndex = translation.functionIndex;
                 copiesIndex = translation.copiesIndex;
                 const { privateLabels } = translation;
                 built = {
-                    labels: [...translation.labels],
+                    labels: translation.labels,
                     ...privateLabels ? { privateLabels } : {},
-                    cut: [...translation.cut],
-                    closed: [...translation.closed],
+                    cut: listOf(translation.cut),
+                    closed: listOf(translation.closed),
                     entryTop: translation.entryTop,
                     instructions: translation.instructions,
-                    unsupported: [...translation.unsupported],
-                    refusals: [...translation.refusals],
-                    relaxedReads: [...translation.relaxedReads],
+                    unsupported: listOf(translation.unsupported),
+                    refusals: listOf(translation.refusals),
+                    relaxedReads: listOf(translation.relaxedReads),
                     x87RelaxedReads: translation.x87RelaxedReads,
                 };
                 // Kept only when the region added its function, and its copies'
                 // when it has them, and nothing else to the module: what they name
                 // of it is then what `prepareModule` hands out alike in every
                 // module, and each other.
-                const first = m.importedFunctions + had[0];
+                const first = m.importedFunctions + madeBefore;
                 const keeping = cache === undefined ? 'no run cache'
                     : shape === null ? 'shape unknown'
-                        : made.length === had[0] + (copiesIndex >= 0 ? 2 : 1)
+                        : made.length === madeBefore + (copiesIndex >= 0 ? 2 : 1)
                             && functionIndex >= first
-                            && types.length === had[1] && globals.length === had[2]
-                            && imports.length === had[3]
+                            && types.length === typesBefore && globals.length === globalsBefore
+                            && imports.length === importsBefore
                             ? keptOf(m, first, functionIndex, built)
                             : 'adds more to the module';
                 if (typeof keeping === 'string')
@@ -553,8 +583,10 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
     const encodedAt = clock();
     // Room before the bytes for the record the store keeps them as (`packRegion`).
     const module = m.toBytes(RECORD_ROOM);
-    return { module, results, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
+    const batch = { module, results, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt,
         keptAs, keptHow };
+    cache?.tally?.batch(batch, before);
+    return batch;
 }
 
 /**
@@ -630,8 +662,8 @@ export function relinkJob(region, one, precision){
         ...formationOf(region, one.targets), formable: [...region.formable ?? region.pages] };
 }
 
-/** A nested relink must leave the outer job's instructions intact.
- * @type {{workspace: DecodeWorkspace, chunks: Int16Array[]}[]} */
+/** A nested relink must leave the outer job's instructions and signature intact.
+ * @type {{workspace: DecodeWorkspace, chunks: Int16Array[], signature?: Uint8Array}[]} */
 const idleDecoders = [];
 
 /**
@@ -665,9 +697,6 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
     // The pages a region may be formed over: its own, else the batch's, else the given.
     const batchFormable = formable === undefined ? given : new Set(formable);
     let allowed = formable;
-    // The module context omits forming limits and helpers. Only the lists vary by job.
-    // The cache consumes them synchronously, including on a miss that keeps a function.
-    const signature = cache && valueBytes(form);
     /** @type {Inputs | undefined} */
     let inputs;
     const flags = ram && pageFlagsAt(ram);
@@ -719,6 +748,9 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
     };
     const decoder = idleDecoders.pop() ?? { workspace: new DecodeWorkspace(), chunks: [] };
     const { workspace, chunks } = decoder;
+    // The module context omits forming limits and helpers. Only the lists vary by job.
+    // The cache consumes them synchronously, including on a miss that keeps a function.
+    const signature = cache && (decoder.signature = valueBytes(form, decoder.signature));
     // A writer could change a byte between its decoding and its inclusion in
     // sources. On shared memory misses give both the first value observed.
     /** @type {Map<number, Int16Array> | null} */
@@ -757,35 +789,44 @@ export function relinkBatch({ jobs, pages, ram, form, formable, kept }, layout, 
     // looked at for one is the same callee for the other only where both may form on it.
     /** @type {Map<string, ReturnType<typeof formShared>>} */
     const sharedBy = new Map();
+    /** The job's own pages it may form on, else the batch's; and what the last job shared. */
+    /** @type {number[] | undefined} */
+    let own;
+    /** @type {ReturnType<typeof formShared> | undefined} */
+    let lastShared;
+    /** @type {Parameters<typeof formRegion>[2]} */
+    const forming = { ...form, workspace,
+        // The pages the region was formed over are the translatable ones: a page
+        // it was refused at is not among them.
+        translatable(address){
+            const page = address >>> 12;
+            return own === undefined ? batchFormable.has(page) : own.includes(page);
+        } };
     /** @param {number} index */
     const formAt = index=>{
         lastPage = -1;
         const job = jobs[index];
-        const formablePages = job.formable === undefined ? batchFormable : new Set(job.formable);
         // A shared leaf must describe the very same reads. A new snapshot
         // for each job can see another thread's writes between jobs.
-        let shared;
         if (seen)
         {
             seen.clear();
             lastRun = NaN;
         }
-        else
+        else if (lastShared === undefined || !sameNumbers(own, job.formable))
         {
             const key = job.formable === undefined ? '*' : [...job.formable].sort((a, b)=>a - b)
                 .join();
-            shared = sharedBy.get(key);
-            if (shared === undefined)
-            {
-                shared = formShared();
-                sharedBy.set(key, shared);
-            }
+            lastShared = sharedBy.get(key) ?? formShared();
+            sharedBy.set(key, lastShared);
         }
-        // The pages the region was formed over are the translatable ones: a page
-        // it was refused at is not among them.
-        const translatable = (/** @type {number} */ address)=>formablePages.has(address >>> 12);
-        return formRegion(seen ? stable : read, job.entry, { ...form, translatable,
-            shared, workspace, ...formedWith(job) });
+        own = job.formable;
+        const { callTargets, stops, baseOf } = formedWith(job);
+        forming.shared = lastShared;
+        forming.callTargets = callTargets;
+        forming.stops = stops;
+        forming.baseOf = baseOf;
+        return formRegion(seen ? stable : read, job.entry, forming);
     };
     try
     {

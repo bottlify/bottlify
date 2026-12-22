@@ -533,7 +533,7 @@ export function createSlimSync(host, enterCritical, enterSection){
                 queue.splice(at, 1);
             }
         }
-    });
+    }, conditions);
 
     /**
      * Queues the caller on a condition variable, then lets go of the lock,
@@ -586,27 +586,29 @@ export function createSlimSync(host, enterCritical, enterSection){
             },
         },
         shared: {
-            argBytes: 8,
+            sig: 'DWORD WaitShared(PSRWLOCK lock, BOOL again)',
             /** @param {number[]} args */
-            handler: ([lock, again])=>acquire(lock >>> 0, false, again === 1),
+            handler: ([lock, again])=>acquire(wholeAddress(lock), false, again === 1),
         },
         exclusive: {
-            argBytes: 8,
+            sig: 'DWORD WaitExclusive(PSRWLOCK lock, BOOL again)',
             /** @param {number[]} args */
-            handler: ([lock, again])=>acquire(lock >>> 0, true, again === 1),
+            handler: ([lock, again])=>acquire(wholeAddress(lock), true, again === 1),
         },
         sleepSrw: {
-            argBytes: 16,
+            sig: 'BOOL SleepSrw(PCONDITION_VARIABLE variable, PSRWLOCK lock, '
+                + 'DWORD milliseconds, ULONG flags)',
             /** @param {number[]} args */
-            handler: ([variable, lock, milliseconds, flags])=>sleep(variable >>> 0,
-                milliseconds, ()=>release(lock >>> 0,
+            handler: ([variable, lock, milliseconds, flags])=>sleep(wholeAddress(variable),
+                milliseconds, ()=>release(wholeAddress(lock),
                     (flags & CONDITION_VARIABLE_LOCKMODE_SHARED) === 0)),
         },
         sleepCs: {
-            argBytes: 12,
+            sig: 'BOOL SleepCs(PCONDITION_VARIABLE variable, PCRITICAL_SECTION section, '
+                + 'DWORD milliseconds)',
             /** @param {number[]} args */
-            handler: ([variable, section, milliseconds])=>sleep(variable >>> 0,
-                milliseconds, ()=>host.critical.leave(section >>> 0)),
+            handler: ([variable, section, milliseconds])=>sleep(wholeAddress(variable),
+                milliseconds, ()=>host.critical.leave(wholeAddress(section))),
         },
     };
 
@@ -632,26 +634,26 @@ export function createSlimSync(host, enterCritical, enterSection){
         waitExclusive: sleepTraps.exclusive,
         waitShared: sleepTraps.shared,
         wake: {
-            argBytes: 4,
+            sig: 'VOID Wake(PSRWLOCK lock)',
             /** @param {number[]} args */
             handler: ([lock])=>{
-                wakeNext(lock >>> 0);
+                wakeNext(wholeAddress(lock));
                 return 0;
             },
         },
         releaseExclusive: {
-            argBytes: 4,
+            sig: 'VOID ReleaseExclusive(PSRWLOCK lock)',
             /** @param {number[]} args */
             handler: ([lock])=>{
-                release(lock >>> 0, true);
+                release(wholeAddress(lock), true);
                 return 0;
             },
         },
         releaseShared: {
-            argBytes: 4,
+            sig: 'VOID ReleaseShared(PSRWLOCK lock)',
             /** @param {number[]} args */
             handler: ([lock])=>{
-                release(lock >>> 0, false);
+                release(wholeAddress(lock), false);
                 return 0;
             },
         },
@@ -811,7 +813,7 @@ export function createSlimSync(host, enterCritical, enterSection){
     /** The traps ExecuteOnce's guest code calls, by the names its x86-64 gives them. */
     const onceTraps = {
         begin: {
-            argBytes: 8,
+            sig: 'DWORD Begin(PINIT_ONCE once, LPVOID *context)',
             /** @param {number[]} args */
             handler: ([pointer, context])=>{
                 const once = wholeAddress(pointer);
@@ -836,11 +838,11 @@ export function createSlimSync(host, enterCritical, enterSection){
             },
         },
         end: {
-            argBytes: 12,
+            sig: 'BOOL End(PINIT_ONCE once, BOOL succeeded, LPVOID *context)',
             /** @param {number[]} args */
             handler: ([pointer, succeeded, context])=>{
                 const value = (context >>> 0) === 0 ? 0 : guest.u32(wholeAddress(context));
-                settle(pointer >>> 0, succeeded !== 0, value);
+                settle(wholeAddress(pointer), succeeded !== 0, value);
                 return succeeded !== 0 ? 1 : 0;
             },
         },
@@ -954,7 +956,8 @@ export function createSlimSync(host, enterCritical, enterSection){
             guest: builder=>placed(builder).cs,
             ...enterSection ? {
                 long: bindLong(sleepCsLongCode(), { ...sleepTraps, sleep: sleepTraps.sleepCs,
-                    enter: { argBytes: 8, handler: enterSection } }),
+                    enter: { sig: 'DWORD Enter(PCRITICAL_SECTION section, BOOL again)',
+                        handler: enterSection } }),
             } : {},
         },
 

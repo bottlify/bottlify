@@ -32,5 +32,13 @@
     "32.shared": 195000,
     "64.shared": 177000,
     "32.answer": 102,
-    "64.answer": 170
+    "64.answer": 170,
+    "32.workerMade": 0.594,
+    "32.workerCopied": 3.463,
+    "32.inlineMade": 0.067,
+    "32.inlineCopied": 2.299,
+    "64.workerMade": 0.758,
+    "64.workerCopied": 3.499,
+    "64.inlineMade": 0.069,
+    "64.inlineCopied": 2.328
 }

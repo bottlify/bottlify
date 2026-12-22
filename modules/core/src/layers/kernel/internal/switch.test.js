@@ -116,20 +116,20 @@ test('a call parked before its stub\'s ret returns through that ret, and one pas
     /** @type {any[]} */
     const resumed = [];
     const cpu = { ...recordingCpu(), parkAddress: ()=>PARK,
-        resumeContextAt: (/** @type {any} */ _context, /** @type {any} */ where)=>{ resumed.push(where); } };
+        resumeContextAt: (/** @type {any} */ _context, /** @type {any} */ where)=>{ resumed.push({ ...where }); } };
     const switcher = createSwitcher({ cpu, memory });
     const parked = { name: 'p', tebAddress: 0, context: { eip: STUB, reg32: [0, 0, 0, 0, ESP] } };
     const resume = { eip: 0x401051, esp: ESP + 16, returnValue: 0, inStub: true };
 
     switcher.switchTo(null, parked, resume);
-    assert.deepEqual(resumed[0], { eip: STUB, esp: ESP, returnValue: 0 },
+    assert.deepEqual(resumed[0], { eip: STUB, esp: ESP, returnValue: 0, registers: null },
         'at the ret, its stack as it was');
     assert.equal(words.get(ESP), 0x401051, 'the return address back where the park loop\'s stood');
 
     // Its ret already run: the thread sits in the park loop and goes where it says.
     switcher.switchTo(null, { ...parked, context: { eip: PARK, reg32: [0, 0, 0, 0, ESP + 16] } },
         resume);
-    assert.deepEqual(resumed[1], { eip: 0x401051, esp: ESP + 16, returnValue: 0 });
+    assert.deepEqual(resumed[1], { eip: 0x401051, esp: ESP + 16, returnValue: 0, registers: null });
     // Sent elsewhere rather than back from its call.
     switcher.switchTo(null, parked, { ...resume, inStub: false });
     assert.equal(resumed[2].eip, 0x401051);

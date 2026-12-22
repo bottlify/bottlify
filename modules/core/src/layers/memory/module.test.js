@@ -463,6 +463,26 @@ test('a word past 4 GiB is never taken from the shared word `>>>` wraps it onto'
     await memoryModule.dispose();
 });
 
+test('a lock\'s word is swapped in one step where the RAM is only for who looks up each place',
+    async()=>{
+        // A program's image past 4 GiB: read, then written, another executor's leave of
+        // a lock between the two was undone, and everyone waited for it for ever.
+        const ram = new Uint8Array(new SharedArrayBuffer(0x4000));
+        const machine = wideMachine();
+        const memory = await open(await testLog(), { ...machine.cpu,
+            ramView: (/** @type {number} */ _end, byPlace = false)=>(byPlace ? ram : null),
+            placed: (/** @type {number} */ address)=>address - 2 ** 32 });
+        memory.register({ name: 'image', base: 2 ** 32, size: 0x1000, kind: 'thunk-data',
+            access: 'rw' });
+        const words = new Int32Array(ram.buffer);
+        words[4] = -2;
+        assert.equal(memory.compareExchangeU32(2 ** 32 + 0x10, 0xfffffffe, 0xfffffffa), 0xfffffffe);
+        assert.equal(words[4], -6);
+        assert.equal(memory.compareExchangeU32(2 ** 32 + 0x10, 0xfffffffe, 0), 0xfffffffa);
+        assert.equal(memory.loadU32(2 ** 32 + 0x10), 0xfffffffa);
+        await memoryModule.dispose();
+    });
+
 test('a swap or a worker\'s write taken as the host\'s is not written again:'
     + ' another thread\'s store between stays', async()=>{
     // The words the guest and the host both swap (an event's, a mutex's) live

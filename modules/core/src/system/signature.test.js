@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    argBytesOf, declarationOf, kindOf, parametersOf, partsOf, pointersOf, resultKindOf, shapeOf,
+    argBytesOf, declarationOf, kindOf, parametersOf, partsOf, pointersOf, resultKindOf,
+    returnsPointer, shapeOf,
 } from './signature.js';
 
 test('each parameter has the kind its typedef names, and its dwords of the 32-bit stack', ()=>{
@@ -32,6 +33,18 @@ test('a result has a kind too, void its own', ()=>{
 
 test('the address places count each wide parameter before them as the stack has it', ()=>{
     assert.deepEqual(pointersOf('REFERENCE_TIME a, LPVOID p, GUID g, void *q'), [2, 7]);
+});
+
+test('a routine of the program\'s is an address, however its type is named', ()=>{
+    for (const type of ['WNDPROC', 'FONTENUMPROCA', 'LOCALE_ENUMPROCEX', 'DATEFMT_ENUMPROCEXEX',
+        'WAITORTIMERCALLBACK', 'RTL_WAITORTIMERCALLBACKFUNC', 'ACMDRIVERENUMCB', '_onexit_t',
+        'terminate_function', 'PAPCFUNC'])
+    {
+        assert.deepEqual(pointersOf(`DWORD flags, ${type} routine`, { addresses: true }), [1],
+            type);
+    }
+    assert.deepEqual(pointersOf('HWND window, BLENDFUNCTION blend', { addresses: true }), []);
+    assert.equal(returnsPointer('_onexit_t'), true);
 });
 
 test('a signature comment is read in its parts, its line breaks and their stars out', ()=>{

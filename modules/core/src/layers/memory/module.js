@@ -214,7 +214,10 @@ export function createMemoryModule(){
              * does nothing -- rather than dereferencing what disposal took away.
              */
             const live = ()=>!state.disposed;
-            /** The RAM as dwords, where it is shared with other threads; null where not. */
+            /**
+             * The RAM as dwords by place (`placedWord`), where it is shared with other
+             * threads; null where not.
+             */
             /** @type {Int32Array | null | undefined} */
             let ramWords;
             /** @param {number} end  exclusive physical end */
@@ -226,7 +229,7 @@ export function createMemoryModule(){
                     let ram;
                     try
                     {
-                        ram = /** @type {any} */ (cpu).ramView(end);
+                        ram = /** @type {any} */ (cpu).ramView(end, true);
                     }
                     catch {
                         // No machine yet: asked again next time.
@@ -447,6 +450,17 @@ export function createMemoryModule(){
                  * @returns {boolean}
                  */
                 back: (from, to, caller)=>live() && machine.back(from, to, caller) === true,
+                /**
+                 * Backs [from, to), whole frames none backed yet, by a file where it lies
+                 * in the run's cache (the cpu layer's `mapFile`): false where it cannot,
+                 * and nothing is backed.
+                 *
+                 * @param {number} from @param {number} to
+                 * @param {import('../../system/laid-image.js').MappedFile} image
+                 * @returns {boolean}
+                 */
+                mapFile: (from, to, image)=>live()
+                    && /** @type {any} */ (cpu).mapFile(from, to, image) === true,
                 /**
                  * Makes the pages of a region backed by a source touching [from, to) the
                  * program's own (the cpu layer's `own`): an image's page made writable,

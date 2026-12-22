@@ -11,6 +11,7 @@ import { regionModule } from '../../modules/cork/src/region-module.js';
 import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
 import { corpus, OPTIONS } from '../lib/emit-corpus.mjs';
 import { clocks, timeLookup } from './emit-probes.mjs';
+import { countExternal } from './external-bytes.mjs';
 import { attribute, compare, margin, markerLength, sampleCompilation, stageTime }
     from './emit-stages.mjs';
 
@@ -54,6 +55,26 @@ test('a budget allows its margin and fails on a regression or absent measurement
     assert.equal(compare(base, { emit: 100 }, 0.05).length, 1);
     assert.equal(compare({ emit: 100 }, base, 0.05).length, 1);
 });
+
+test('buffers behind arrays are counted as made and copied, views are not, and none is an error',
+    async()=>{
+        const Real = globalThis.Uint8Array;
+        const { set, slice } = Object.getPrototypeOf(Real.prototype);
+        const counted = await countExternal(async()=>{
+            const made = new Uint8Array(100);
+            const view = new Uint8Array(made.buffer, 10, 50);
+            made.set(view.subarray(0, 20), 40);
+            new Uint8Array(new Uint8Array(made.buffer, 0, 30));
+            view.slice(0, 5);
+        });
+        assert.equal(counted.made, 100 + 30 + 5);
+        assert.equal(counted.copied, 20 + 30 + 5);
+        assert.equal(Object.values(counted.sites).reduce((a, b)=>a + b, 0), 190);
+        assert.equal(globalThis.Uint8Array, Real);
+        const after = Object.getPrototypeOf(Real.prototype);
+        assert.ok(after.set === set && after.slice === slice, 'the methods are back');
+        await assert.rejects(countExternal(async()=>{}), /not measured/);
+    });
 
 test('a missing stage in any sweep leaves the clock unanswered', ()=>{
     assert.equal(stageTime([2, 1, 3], 100), '20.00');

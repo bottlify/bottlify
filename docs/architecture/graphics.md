@@ -25,6 +25,11 @@ flowchart TB
   PR -->|"OffscreenCanvas"| CV
 ```
 
+- **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
+  at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
+  what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL) and
+  waits for it, so it is there before the program can wait on the worker for an answer. A device
+  made some other way loads it as its root arrives.
 - **How calls travel.** Each call is written into a binary batch as it is made (`remote/wire.js`),
   in place in the root's ring of calls, placed in the run's memory, where the graphics thread
   reads it (`remote/ring.js`); answers come back through a second ring there, and the graphics
@@ -361,8 +366,15 @@ flowchart TB
   its rings) goes back then, once what it queued is submitted. A program that makes a device for
   each scene and drops it holds one device's memory, not one per scene. An OpenGL texture the
   program deletes, once nothing refers to it (a framebuffer, a view, another context of its share
-  group), gives its GPU copy back once the frames that drew with it are submitted (`gpu.js`
-  `textureGone`). `gpu-allocation.test.js` counts each API's textures on the device, by format
+  group), gives its GPU copy back once the frames that drew with it are submitted (`deleted-objects.js`
+  `collectDeleted`), and so does a renderbuffer, deleted or given other storage. A window's
+  surfaces of a size it has no more go once no context draws into them (`letGoOfUnused`). Contexts current on several threads record side by side: each
+  recording has its number from when it opens (`Cuts.open` in `scope.js`), so whatever is let
+  go of or written over waits for all those open, whichever is shown first. A context that never
+  swaps is sent once others have recorded eight more, and any recording once it holds 32 MB of
+  commands, uniforms and texels and of what was let go of meanwhile (`recordingInto`): the call
+  that filled it waits for its replay.
+  `gpu-allocation.test.js` counts each API's textures on the device, by format
   and size, on both threads that draw.
 - **Dynamic buffers.** A program may write a dynamic buffer through the pointer a lock gave it,
   after the `Unlock`, and draw from it with no lock between, so a draw sends what changed in the
@@ -377,6 +389,9 @@ flowchart TB
   whole, dynamic or not, is watched the same way from then on, and its next unlock sends only the
   pages written since. A loop that streams stores into watched pages marks the pages its next
   turns may reach once, before them, and runs its stores untested.
+  The graphics thread takes in the bytes a call was lent of a buffer as it plays the call
+  (`remote/in-place.js` `brought`), and reads no others of it: the program may already have
+  written those for a later one.
 - **A DISCARD in the guest.** A `DISCARD` of a dynamic buffer while the ring still holds draws
   the host has not made would write over what those draws read. Rather than leave it to the host,
   which would make the draws first, the first such `DISCARD` of a buffer gives it another storage

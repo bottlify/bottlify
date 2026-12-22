@@ -10,6 +10,8 @@ import { copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { binaryGuestCode, buildGuestCode, compileGuestCode } from './build-guest-code.mjs';
+import { buildLibrarySizes } from './build-library-sizes.mjs';
+import { importsAhead, writeChunksBehind } from './import-ahead.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const REPO = resolve(ROOT, '..', '..');
@@ -162,6 +164,12 @@ if (rewritten.length > 0)
 {
     console.log(`guest code: wrote ${rewritten.join(', ')}`);
 }
+// The room each of the engine's libraries takes is measured again too: a
+// library that outgrew its place is refused where a program loads it.
+if (await buildLibrarySizes())
+{
+    console.log('library sizes: written');
+}
 // A production bundle leaves its diagnostic instruments out of itself: every
 // guard reads `import.meta.BOTTLIFY_DIAGNOSTICS !== false`, which this folds to
 // `false`, and the minifier drops what it guards -- the clock reads, the
@@ -183,7 +191,7 @@ if (keepDiagnostics)
 /** What every bundle of the engine is built with. */
 const ENGINE_BUILD = {
     bundle: true,
-    plugins: [binaryGuestCode(compiled)],
+    plugins: [importsAhead(), binaryGuestCode(compiled)],
     format: /** @type {const} */ ('esm'),
     platform: /** @type {const} */ ('browser'),
     target: ['es2022'],
@@ -216,7 +224,7 @@ const ENGINE_BUILD = {
 // engine finds its workers, the translator and the vendor directory beside the
 // module it runs from.
 await removeChunks(DIST);
-await build({
+const { metafile } = await build({
     ...ENGINE_BUILD,
     entryPoints: [
         join(SRC, 'index.js'),
@@ -228,7 +236,9 @@ await build({
     ],
     splitting: true,
     chunkNames: 'core-[name]-[hash]',
+    metafile: true,
 });
+await writeChunksBehind(DIST, metafile);
 // `index.js` is the package's entry and `core.js` is the file the exports map
 // names; esbuild names an output after its entry, and puts what entries share
 // into a chunk, so none imports the entry by name.
@@ -268,6 +278,7 @@ await build({
     bundle: true,
     format: 'iife',
     target: 'es2022',
+    minify: !readable,
     logLevel: 'info',
 });
 // The licence and the notices live once, at the repository root; a published

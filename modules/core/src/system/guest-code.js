@@ -45,6 +45,11 @@ import { createParts } from './parts.js';
 
 /** Every table declared on this thread. @type {ReturnType<typeof createParts<32 | 64, any>>[]} */
 const tables = [];
+/** The widths this thread has loaded. @type {Set<32 | 64>} */
+const widths = new Set();
+
+/** The widths of guest code this thread has loaded. @returns {Iterable<32 | 64>} */
+export const widthsLoaded = ()=>widths;
 
 /**
  * Declares a module's functions, their code to be loaded by width.
@@ -85,6 +90,7 @@ export function declareGuestCode(source, functions, imports){
  * @param {32 | 64} bits
  */
 export async function loadGuestCode(bits){
+    widths.add(bits);
     await Promise.all(tables.map(table=>table.load(bits)));
 }
 

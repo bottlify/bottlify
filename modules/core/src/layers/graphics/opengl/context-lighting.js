@@ -18,7 +18,6 @@ import { GL } from './constants.js';
 import { createLight, createMaterial } from './lighting.js';
 import { transform } from './matrix.js';
 import { inverseTransposeOf } from './context-textures.js';
-import { holdsValues } from './state.js';
 
 const LIGHTS = 8;
 const CLIP_PLANES = 6;
@@ -500,10 +499,9 @@ export function installLightingCalls(context, kernel){
 
         /** @param {number} red @param {number} green @param {number} blue */
         glSecondaryColor3fEXT(red, green, blue){
-            if (enter('glSecondaryColor3fEXT', red, green, blue)
-                && !holdsValues(record(GL.CURRENT_SECONDARY_COLOR).values, red, green, blue, 1))
+            if (enter('glSecondaryColor3fEXT', red, green, blue))
             {
-                setState(GL.CURRENT_SECONDARY_COLOR, [red, green, blue, 1]);
+                kernel.setFour(GL.CURRENT_SECONDARY_COLOR, red, green, blue, 1);
             }
         },
 

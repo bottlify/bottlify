@@ -2666,50 +2666,48 @@ out; no program was found to mix the two on one address. The wasm interpreter ti
 locked instruction of a process on several executors to the JavaScript one.
 *2026-11-19.*
 
-**A280. A system module's bytes are written when it is first loaded, at a span fixed at the start.**
+**A280. A system module is made when it is first loaded, at a span fixed at the start.**
 Windows maps a DLL when something loads it; every one of ours was written into every process at
 the start (12.9 MiB of 157 modules, for a program that imports kernel32 alone), and a setup that
-runs dozens of processes paid that each time. Now each module's span, its export addresses and
-its trap stubs are laid out at the start, in the same order in every process, and its bytes are
-written when it is first marked loaded or first hands out an address (`addressOf`): an address
-taken early is the one that works later (the reason everything was written at once), and code
-translated in one process calls the same addresses in the next. Laid out on demand instead, the
-bases would follow each program's load order: a warm translation store measured on wine-d3d9's
-device test kept 286 of its regions with every module moved 64 KiB, against 357 in place, its
-misses 97 against 8. Until written a module's span is a reserved region nothing else is given.
-An address one module's code is built with (GLU32's of OPENGL32's exports) is no address handed
-out: the module it names is written with the one that holds it, not when the layout is made
-(OPENGL32, 88 KiB, was written into every process that way: a kernel32 program's system modules
-212 KiB, 124 without it).
-*2026-11-19.*
+runs dozens of processes paid that each time. Now each module's span is held at the start, and
+its code is loaded, its exports made and its bytes written when it is first marked loaded or first
+hands out an address (`addressOf`): an address taken early is the one that works later (the reason
+everything was written at once), and code translated in one process calls the same addresses in
+the next. Laid out on demand instead, the bases would follow each program's load order: a warm
+translation store measured on wine-d3d9's device test kept 286 of its regions with every module
+moved 64 KiB, against 357 in place, its misses 97 against 8. Until made, a module's span is a
+reserved region nothing else is given.
+A library's code is a part of its own, which only whoever may wait brings: the start for what is
+imported, `LoadLibrary`, `CoCreateInstance`. LoadLibrary of one of ours may therefore answer after
+other threads ran, as it always could for a file. What one library's functions call in another in
+the middle of a call is declared (`needs` in win32's `library-code.js`) and brought with it, and
+check-library-needs.mjs fails on a reference not declared: a run is not the first to find one.
+Code that does not come is a failed load and a loss, never a library without its functions.
+*2026-11-19; made and its code loaded on demand 2026-12-21.*
 
-**A281. A runtime's processes share one layout of the engine's libraries, routines and stubs.**
-A process used to build every system module's exports - their guest routines, their data, a trap
-stub each - at its start, whether it loaded the module or not: ~15 MiB of descriptions and ~20 MiB
-of a node process's memory each, which a setup of dozens of processes paid again and again. Now
-the first process of a runtime with the same tables (`tablesFingerprint` in `app.js`) builds them
-all and keeps the layout; a later one builds a module only when it places it. For translations
-made in one process to be taken in another the addresses must agree, so what a module's exports
-take for themselves comes from the engine's span before the modules, a module from the part it
-took in the first process (`engineCode.within`), its code on pages of that part (`code-arena.js`),
-and a stub takes the slot its name took there (`thunks.js` `follow`); what does not fit, or a
-helper shared by several modules and made by whichever is placed first, goes past every part, at
-an address that may differ - a translation through it is made again, nothing more. The program's
-heap is no longer where these routines lie, so it starts the same whatever the engine built. A
-block of that span reads as zeroes, as a heap block does: in a memory a gone process left it is
-cleared as it is handed out (the clock's last answer read from there held a new process's
-performance counter still for as long as the gone one had lived).
-The tables themselves are made when first read (`win32/lazy-libraries.js`): what one library takes
-from another is a patch applied when it is made. A library whose factory registers a COM class a
-program may ask for by its CLSID alone (ole32, shell32, windowscodecs: `CLASS_SERVERS`) is made
-when a class is first not found, as Windows loads a class's server only then; one that registers
-a class without being listed there is refused as it is made, and lazy-libraries.itest.js makes
-every library in a later process. The layout is keyed by what is known before a table is made - the
-libraries' names, the faces, the ordinals, the Windows and the window - and a module made otherwise
-than its layout says is refused where it is placed (`shapeOf`), loudly. 50 hello processes in one
-node: heap 622 MiB before the lazy tables, 321 MiB with them and graphics' made the same way
-(and the trap layout shared, not copied); 125 ms a start, 67.
-*2026-11-20.*
+**A281. The engine's libraries, their routines and stubs have the same places in every process.**
+For a translation made in one process to be taken in another the addresses must agree. They were
+laid out by the first process of a runtime, which made every library to do it - ~20 MB of heap and
+~50 MB of a node process's memory for a program that loads two - and kept for the next; a process
+in a worker of its own is its runtime's first. Now the places are written down: for each library
+and width, 64 KiB granules of the modules' window, 4 KiB pages of the engine's span for what its
+exports take for themselves (`engineCode.within`) and slots of the stub table (`thunks.js`
+`within`), each the most any Windows version needs (`process/library-sizes.js`, written by the
+build, which makes every library on every version to measure it). No table a version: an address
+must not hang on the configuration. A library past its place is refused, naming it.
+What several libraries share and whichever comes first makes has a place of its own when code
+holds its address (the C runtimes' heap routines, `sharedPart`); what the C runtimes publish of the
+program's - its environment, its command line - is as large as the program makes it and goes past
+every place, at an address that may differ: it is data a program reaches through a pointer.
+library-layout.itest.js makes every library in one order and in the other, at both widths, and
+compares their images but for the writable data.
+The tables are made when first read (`win32/lazy-libraries.js`): what one library takes from
+another is a patch applied when it is made. A COM class's server is made when the class is first
+not found, by the classes its code names (`classes`), as Windows loads a server only then; one that
+registers other classes than it names is refused as it is made. A block of the engine's span reads
+as zeroes, as a heap block does (the clock's last answer read from a gone process's memory held a
+new one's performance counter still for as long as the gone one had lived).
+*2026-11-20; the places written down 2026-12-21.*
 
 **A283. A Direct3D 10/11 depth buffer read as floats is read through an r32float copy of it.**
 A shader resource view of one channel over a depth buffer (R32_FLOAT over D32, R24_UNORM_X8 over
@@ -2935,12 +2933,13 @@ scheduler until the block commits (`frameComing`, `framesComing`). A host call c
 slice: in a process on a thread of its own (`concurrency` 2 or 4) the run's thread fetches the
 bundle, so the call waits for the block where it stands, answering its link meanwhile
 (`bringNow`, `fetchNow` across the link, `bringBody`), and nothing is fetched ahead. What stays
-temporary is a process on the bundle's own thread (`concurrency` 1): its fetch runs on the event
+temporary is a process on the bundle's own thread (`concurrency` 1) with a bundle that has to be
+waited for (one on this device is read before `bringNow` returns): its fetch runs on the event
 loop a host call holds, so every block the image needs is fetched before its frames are mapped
 (`imageLies`), and a block let go of since that such a call meets is a loss and the access's
 fault. A file whose blocks do not all stay, or one the program wrote, is written where it is
 mapped. It goes once the bundle's fetch runs on a thread of its own in that configuration too.
-*2026-12-10, narrowed 2026-12-12 twice.*
+*2026-12-10, narrowed 2026-12-12 twice and 2026-12-21.*
 
 **A298. A thread resumed in two turns and suspended again before each ended takes the processor at
 its next resume.** A turn is counted in retired instructions (`threads.js`), so a thread that
@@ -3000,6 +2999,17 @@ index order. If the program locks the buffer and writes it again before the grap
 worker plays that draw, its points stand where the new vertices are. Index buffers keep their copy:
 a strip is looked through for WebGPU's restart value and a fan rewritten as a list from what the
 unlock sent. *2026-12-21.*
+
+**A303. Views of one file agree at the edges of a turn, through the file.**
+Windows keeps one copy of a file's pages, which every view and handle reads and writes. Here the
+volume's file is that copy, and a view's frames are filled from it (`kernel32/file-views.js`): a
+handle's write is put in every view at once, a view's written pages are found by the engine's
+write watch and go to the file when they are flushed, unmapped or read by a handle, and at the
+edges of a turn where another view of the file stands. So a store through one view is in another
+from the next turn on, not within one, and a process in a worker of its own is not told of
+another's. One frame under several views would end both limits: Cellar's `share` takes only a frame
+with no source, and a view read only cannot lie on a cached block while the engine has no page that
+faults on a write alone. *2026-12-21.*
 
 **A304. A lock let go of is handed to nobody, on every Windows this machine can be.**
 Windows XP handed a critical section left to its first waiter; since Server 2003 SP1 the leave frees

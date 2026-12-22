@@ -15,6 +15,7 @@
 
 import { ErrorCode, fsError } from './errors.js';
 import { PIECE_SIZE, SMALLEST_PIECE, zeroes } from './memory-store.js';
+import { fillFrom } from './page-file.js';
 
 /** @typedef {import('./memory-store.js').WritableStore} WritableStore */
 /** @typedef {import('./memory-store.js').FileContents} FileContents */
@@ -303,6 +304,16 @@ export function createMemoryStore(seed = {}){
                 done += span;
             }
             entry.size = Math.max(entry.size, offset + bytes.length);
+        },
+
+        /** @param {string} path @param {number} length @param {(put: Put) => void} read */
+        append(path, length, read){
+            const entry = file(path);
+            intoPieces(entry);
+            const within = entry.size % PIECE_SIZE;
+            const piece = pieceFor(entry, Math.floor(entry.size / PIECE_SIZE), within + length);
+            fillFrom(piece.subarray(within, within + length), read);
+            entry.size += length;
         },
 
         /** @param {string} path @param {number} size */
