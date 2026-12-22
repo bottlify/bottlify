@@ -1073,7 +1073,7 @@ export function createThreadingFunctions(host){
             ? sourceFlags ?? 0 : (attributes & OBJ_INHERIT) !== 0 ? HANDLE_FLAG_INHERIT : 0);
         /** @param {number} handle @param {number} made */
         const written = (handle, made)=>{
-            guest.set32(wholeAddress(handle), made);
+            guest.setPtr(wholeAddress(handle), made);
             return STATUS.SUCCESS;
         };
         /** The table a process handle names, or null for this process's own. */

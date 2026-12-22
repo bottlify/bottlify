@@ -820,14 +820,10 @@ export function createQueryFunctions(host){
                 const wanted = wholeAddress(address);
                 for (const entry of loadOrder(guest, block, layout))
                 {
-                    const base = guest.u32(entry + ENTRY.DLL_BASE);
+                    const base = guest.ptr(entry + ENTRY.DLL_BASE);
                     if (wanted >= base && wanted - base < guest.u32(entry + ENTRY.SIZE_OF_IMAGE))
                     {
-                        writeU32If(wholeAddress(out), entry);
-                        if (pointerBytes === 8)
-                        {
-                            writeU32If(wholeAddress(out) + 4, 0);
-                        }
+                        guest.setPtr(wholeAddress(out), entry);
                         return STATUS.SUCCESS;
                     }
                 }

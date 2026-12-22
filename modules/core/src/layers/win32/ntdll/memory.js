@@ -263,8 +263,8 @@ export function createMemoryFunctions(host){
                 + 'ULONG_PTR ZeroBits, PSIZE_T RegionSize, ULONG AllocationType, ULONG Protect)',
             /** @param {number[]} args */
             handler: ([process, baseOut, , sizeOut, type, protect])=>{
-                const asked = guest.u32(baseOut);
-                const size = guest.u32(sizeOut);
+                const asked = guest.ptr(baseOut);
+                const size = guest.ptr(sizeOut);
                 return settled(kernel32.VirtualAllocEx.handler(
                     [process, asked, size, type, protect]), (got, error)=>{
                     if ((got >>> 0) === 0)
@@ -293,8 +293,8 @@ export function createMemoryFunctions(host){
                 {
                     return STATUS.INVALID_HANDLE;
                 }
-                const asked = guest.u32(baseOut);
-                const size = guest.u32(sizeOut);
+                const asked = guest.ptr(baseOut);
+                const size = guest.ptr(sizeOut);
                 return settled(kernel32.VirtualAlloc2.handler(
                     [process, asked, size, type, protect, list, count]), (got, error)=>{
                     if ((got >>> 0) === 0)
@@ -318,8 +318,8 @@ export function createMemoryFunctions(host){
                 {
                     return STATUS.INVALID_HANDLE;
                 }
-                const base = guest.u32(baseOut);
-                const size = guest.u32(sizeOut);
+                const base = guest.ptr(baseOut);
+                const size = guest.ptr(sizeOut);
                 /** @param {number} at @param {number} bytes @param {number} extent */
                 const free = (at, bytes, extent)=>settled(
                     kernel32.VirtualFreeEx.handler([process, at, bytes, type]),
@@ -394,8 +394,8 @@ export function createMemoryFunctions(host){
                 + 'PULONG OldAccessProtection)',
             /** @param {number[]} args */
             handler: ([process, baseOut, sizeOut, protect, old])=>{
-                const base = guest.u32(baseOut);
-                const size = guest.u32(sizeOut);
+                const base = guest.ptr(baseOut);
+                const size = guest.ptr(sizeOut);
                 return settled(kernel32.VirtualProtectEx.handler(
                     [process, base, size, protect, old]), (changed, error)=>{
                     if (!changed)

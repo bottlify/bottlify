@@ -3498,7 +3498,7 @@ export function createHeapFunctions(host){
                 }
                 if (returned !== 0)
                 {
-                    guest.set32(wholeAddress(returned), 4);
+                    guest.setPtr(wholeAddress(returned), 4);
                 }
                 if ((length >>> 0) < 4 || information === 0)
                 {
@@ -3805,7 +3805,7 @@ export function createHeapFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0xffffffff;
                 }
-                const room = wholeAddress(count) === 0 ? -1 : guest.u32(wholeAddress(count));
+                const room = wholeAddress(count) === 0 ? -1 : guest.ptr(wholeAddress(count));
                 if (room === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);

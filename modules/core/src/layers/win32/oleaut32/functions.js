@@ -4486,7 +4486,7 @@ export function createAutomationFunctions(host){
                 }
                 /** @param {number} result */
                 const register = result=>(result === S_OK
-                    ? registerTypeLib.handler([guest.u32(wholeAddress(out)), file, 0])
+                    ? registerTypeLib.handler([guest.ptr(wholeAddress(out)), file, 0])
                     : result);
                 return loaded instanceof Promise ? loaded.then(register) : register(loaded);
             },

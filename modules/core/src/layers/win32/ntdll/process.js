@@ -203,7 +203,8 @@ export function createProcessFunctions(host){
      * @param {number} out
      */
     const nextOpened = (ids, previous, idOf, open, access, attributes, flags, out)=>{
-        if ((out >>> 0) === 0)
+        out = wholeAddress(out);
+        if (out === 0)
         {
             return STATUS.ACCESS_VIOLATION;
         }
@@ -218,7 +219,7 @@ export function createProcessFunctions(host){
             const id = quietly(idOf, [previous]).result >>> 0;
             if (id === 0)
             {
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 return STATUS.INVALID_HANDLE;
             }
             from = listed.indexOf(id) + 1;
@@ -229,11 +230,11 @@ export function createProcessFunctions(host){
             const handle = quietly(open, [access, inherit, id]).result >>> 0;
             if (handle !== 0)
             {
-                guest.set32(out, handle);
+                guest.setPtr(out, handle);
                 return STATUS.SUCCESS;
             }
         }
-        guest.set32(out, 0);
+        guest.setPtr(out, 0);
         return STATUS.NO_MORE_ENTRIES;
     };
 
@@ -786,7 +787,7 @@ export function createProcessFunctions(host){
                             quietly('ResumeThread', [thread.handle]);
                         }
                     }
-                    guest.set32(out, thread.handle);
+                    guest.setPtr(out, thread.handle);
                     return STATUS.SUCCESS;
                 };
                 return made instanceof Promise ? made.then(settle) : settle(made);
@@ -816,7 +817,7 @@ export function createProcessFunctions(host){
                     }
                     if (wholeAddress(out) !== 0)
                     {
-                        guest.set32(out, thread.handle);
+                        guest.setPtr(out, thread.handle);
                     }
                     else
                     {
@@ -893,7 +894,7 @@ export function createProcessFunctions(host){
                 {
                     return STATUS.INVALID_CID;
                 }
-                guest.set32(out, result);
+                guest.setPtr(out, result);
                 return STATUS.SUCCESS;
             },
         },
@@ -930,7 +931,7 @@ export function createProcessFunctions(host){
                 const id = quietly('GetProcessId', [process]).result >>> 0;
                 if (id === 0)
                 {
-                    guest.set32(out, 0);
+                    guest.setPtr(out, 0);
                     return STATUS.INVALID_HANDLE;
                 }
                 return nextOpened(()=>(host.processes?.() ?? [])
@@ -1124,8 +1125,8 @@ export function createProcessFunctions(host){
                     {
                         return child.status;
                     }
-                    guest.set32(processOut, child.process);
-                    guest.set32(threadOut, child.thread);
+                    guest.setPtr(processOut, child.process);
+                    guest.setPtr(threadOut, child.thread);
                     const client = list.get(PS_ATTRIBUTE_CLIENT_ID);
                     if (client && client.size >= 8)
                     {

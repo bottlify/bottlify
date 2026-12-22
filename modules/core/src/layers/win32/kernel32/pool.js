@@ -1291,7 +1291,7 @@ export function createThreadPool(host){
                     {
                         return fail(made);
                     }
-                    guest.set32(wholeAddress(out), made.handle);
+                    guest.setPtr(wholeAddress(out), made.handle);
                     return 1;
                 },
             },
@@ -1388,7 +1388,7 @@ export function createThreadPool(host){
                     {
                         return fail(made);
                     }
-                    guest.set32(wholeAddress(out), made.handle);
+                    guest.setPtr(wholeAddress(out), made.handle);
                     return 1;
                 },
             },

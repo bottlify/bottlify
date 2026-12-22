@@ -942,7 +942,7 @@ export function createDebuggerFunctions(host){
                             {
                                 return STATUS_ACCESS_VIOLATION;
                             }
-                            guest.set32(out, kernel.handles.open('debug-object',
+                            guest.setPtr(out, kernel.handles.open('debug-object',
                                 { killOnClose: ((flags >>> 0) & DEBUG_KILL_ON_CLOSE) !== 0 }));
                             return STATUS_SUCCESS;
                         },

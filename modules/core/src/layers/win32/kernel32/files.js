@@ -3497,7 +3497,7 @@ export function createFileFunctions(host){
             {
                 return NATIVE_FAILURES[client.error] ?? STATUS_UNSUCCESSFUL;
             }
-            guest.set32(wholeAddress(out), client.handle);
+            guest.setPtr(wholeAddress(out), client.handle);
             if ((status >>> 0) !== 0)
             {
                 statusBlock(status >>> 0, STATUS_SUCCESS, FILE_OPENED);
@@ -3513,12 +3513,11 @@ export function createFileFunctions(host){
             {
                 return STATUS_INVALID_PARAMETER;
             }
-            guest.set32(wholeAddress(out), host.handles.open('device',
+            guest.setPtr(wholeAddress(out), host.handles.open('device',
                 { device, mode: (options >>> 0) & SYNCHRONOUS_MODES }, access >>> 0));
             if ((status >>> 0) !== 0)
             {
-                guest.set32(wholeAddress(status), STATUS_SUCCESS);
-                guest.set32(wholeAddress(status) + 4, FILE_OPENED);
+                statusBlock(wholeAddress(status), STATUS_SUCCESS, FILE_OPENED);
             }
             return STATUS_SUCCESS;
         }
@@ -3541,7 +3540,7 @@ export function createFileFunctions(host){
         }
         /** @param {number} handle @param {number} information */
         const opened = (handle, information)=>{
-            guest.set32(wholeAddress(out), handle);
+            guest.setPtr(wholeAddress(out), handle);
             if ((status >>> 0) !== 0)
             {
                 statusBlock(status >>> 0, STATUS_SUCCESS, information);

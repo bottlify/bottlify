@@ -887,7 +887,7 @@ export function createRegistryFunctions(host){
                 // The wide form clears the handle it was given room for.
                 if (read === readWideText)
                 {
-                    guest.set32(result, 0);
+                    guest.setPtr(result, 0);
                 }
                 return ERROR_INVALID_HANDLE;
             }
@@ -895,7 +895,7 @@ export function createRegistryFunctions(host){
             // No name under a predefined root is the root itself, no new handle.
             if ((name ?? '') === '' && hive.root(handle >>> 0))
             {
-                guest.set32(result, handle);
+                guest.setPtr(result, handle);
                 return ERROR_SUCCESS;
             }
             if (name?.startsWith('\\'))
@@ -913,10 +913,10 @@ export function createRegistryFunctions(host){
             {
                 // Windows leaves *phkResult undefined here; zeroing it keeps a
                 // caller that skips the check from using a stale handle.
-                guest.set32(result, 0);
+                guest.setPtr(result, 0);
                 return ERROR_FILE_NOT_FOUND;
             }
-            guest.set32(result, allocate(found));
+            guest.setPtr(result, allocate(found));
             return ERROR_SUCCESS;
         },
     });
@@ -945,7 +945,7 @@ export function createRegistryFunctions(host){
             const name = read(subKey);
             if ((name ?? '') === '')
             {
-                guest.set32(result, handle);
+                guest.setPtr(result, handle);
                 return ERROR_SUCCESS;
             }
             if (!keyOf(handle))
@@ -2428,7 +2428,7 @@ export function createRegistryFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                guest.set32(result, HKEY_CURRENT_USER);
+                guest.setIptr(result, HKEY_CURRENT_USER | 0);
                 return ERROR_SUCCESS;
             },
         },

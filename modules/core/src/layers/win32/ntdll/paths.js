@@ -301,7 +301,7 @@ export function createPathFunctions(host){
             const device = dosDeviceName(guest.wstr(wholeAddress(dos), 0x10000)) !== null;
             const part = name.endsWith('\\') || server || device ? 0
                 : buffer + (name.lastIndexOf('\\') + 1) * 2;
-            guest.set32(wholeAddress(filePart), part);
+            guest.setPtr(wholeAddress(filePart), part);
         }
         if ((relative >>> 0) !== 0)
         {
