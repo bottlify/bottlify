@@ -83,7 +83,7 @@ import {
     DDSCAPS_PRIMARYSURFACE, DDSCAPS_SYSTEMMEMORY, DDSCAPS_TEXTURE, DDSCAPS_VIDEOMEMORY,
     DDSCAPS_ZBUFFER, DDSCL_CREATEDEVICEWINDOW, DDSCL_EXCLUSIVE, DDSCL_FULLSCREEN,
     DDSCL_NOWINDOWCHANGES, DDSCL_SETFOCUSWINDOW, DDERR_NOHWND,
-    DDERR_NOEXCLUSIVEMODE, DDSD_BACKBUFFERCOUNT,
+    DDERR_NOCOOPERATIVELEVELSET, DDERR_NOEXCLUSIVEMODE, DDSD_BACKBUFFERCOUNT,
     DDSD_CAPS, DDSD_CKDESTBLT, DDSD_CKSRCBLT, DDSD_HEIGHT, DDSD_LINEARSIZE, DDSD_MIPMAPCOUNT,
     DDSD_PITCH,
     DDSD_PIXELFORMAT, DDSD_REFRESHRATE, DDSD_WIDTH, DD_OK, DDGDI_GETHOSTIDENTIFIER,
@@ -264,18 +264,13 @@ const GENERATIONS = Object.freeze({
         surface: IID_IDirectDrawSurface7, layout: SURFACE_DESC2 },
 });
 
-/** The surface generations, with the descriptor each takes and the ddraw interface it names. */
+/** The surface generations, with the descriptor each takes. */
 const SURFACE_GENERATIONS = Object.freeze([
-    { id: IID_IDirectDrawSurface, slots: IDIRECTDRAWSURFACE_SLOTS, layout: SURFACE_DESC,
-        ddraw: 'IDirectDraw' },
-    { id: IID_IDirectDrawSurface2, slots: IDIRECTDRAWSURFACE2_SLOTS, layout: SURFACE_DESC,
-        ddraw: 'IDirectDraw' },
-    { id: IID_IDirectDrawSurface3, slots: IDIRECTDRAWSURFACE3_SLOTS, layout: SURFACE_DESC,
-        ddraw: 'IDirectDraw' },
-    { id: IID_IDirectDrawSurface4, slots: IDIRECTDRAWSURFACE4_SLOTS, layout: SURFACE_DESC2,
-        ddraw: 'IDirectDraw4' },
-    { id: IID_IDirectDrawSurface7, slots: IDIRECTDRAWSURFACE7_SLOTS, layout: SURFACE_DESC2,
-        ddraw: 'IDirectDraw7' },
+    { id: IID_IDirectDrawSurface, slots: IDIRECTDRAWSURFACE_SLOTS, layout: SURFACE_DESC },
+    { id: IID_IDirectDrawSurface2, slots: IDIRECTDRAWSURFACE2_SLOTS, layout: SURFACE_DESC },
+    { id: IID_IDirectDrawSurface3, slots: IDIRECTDRAWSURFACE3_SLOTS, layout: SURFACE_DESC },
+    { id: IID_IDirectDrawSurface4, slots: IDIRECTDRAWSURFACE4_SLOTS, layout: SURFACE_DESC2 },
+    { id: IID_IDirectDrawSurface7, slots: IDIRECTDRAWSURFACE7_SLOTS, layout: SURFACE_DESC2 },
 ]);
 
 /** Each surface interface's own count (`surfaceCountOf`). */
@@ -1689,13 +1684,15 @@ export function createDirectDrawSeam(
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                const queried = root.queryInterface(generation.ddraw);
+                // The interface it was made through, whichever of its own is asked (Wine's
+                // dsurface GetDDInterface tests).
+                const made = GENERATIONS[/** @type {1 | 2 | 4 | 7} */ (surface.version)];
+                const queried = root.queryInterface(made.name);
                 if (queried.hr !== DD_OK)
                 {
                     return queried.hr;
                 }
-                handBack(root, ddrawInterfaces, GENERATION_BY_NAME[generation.ddraw].id,
-                    out);
+                handBack(root, ddrawInterfaces, made.id, out);
                 return DD_OK;
             },
 
@@ -2104,6 +2101,13 @@ export function createDirectDrawSeam(
             const made = root.createSurface(request, { version, outer: outer });
             if (made.hr !== DD_OK)
             {
+                // Before a cooperative level, or without a descriptor, nothing is written
+                // (Wine's test_coop_level_surf_create); past them the answer is no surface
+                // (ddrawmodes, dsurface).
+                if (request && made.hr !== DDERR_NOCOOPERATIVELEVELSET)
+                {
+                    memory.guest.setPtr(out, 0);
+                }
                 return made.hr;
             }
             handBack(made.surface, surfaceInterfaces, generation.surface, out);

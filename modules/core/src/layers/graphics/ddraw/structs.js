@@ -24,7 +24,8 @@
  */
 
 import { read, struct, union, write } from '../../../system/layout.js';
-import { DDPF_ZBUFFER, DDSD_CKDESTBLT, DDSD_CKSRCBLT, DDSD_ZBUFFERBITDEPTH } from './constants.js';
+import { DDPF_ZBUFFER, DDSD_CKDESTBLT, DDSD_CKSRCBLT, DDSD_PIXELFORMAT, DDSD_ZBUFFERBITDEPTH }
+    from './constants.js';
 
 /** Names one field goes by, each the same four bytes. @param {string[]} names */
 const oneOf = (...names)=>/** @type {const} */ ([null,
@@ -212,13 +213,15 @@ export function readSurfaceDesc(port, address, layout){
  * @param {SurfaceDescFields} desc
  */
 export function writeSurfaceDesc(port, address, layout, desc){
-    // The older descriptor names a depth buffer's depth beside its pixel
-    // format, in the mip count's place (Wine's ddraw1 test_d32_support).
+    // The older descriptor names a depth buffer's depth in the mip count's place (Wine's
+    // ddraw1 test_d32_support), and its flags not the pixel format, filled in all the same
+    // (Wine's dsurface zbufferbitdepth_test).
     const depthBits = !('dwCaps2' in layout) && (desc.pixelFormat.flags & DDPF_ZBUFFER) !== 0
         ? desc.pixelFormat.bitCount : 0;
     port.set32(address + layout.dwSize, layout.SIZE);
     port.set32(address + layout.dwFlags,
-        desc.flags | (depthBits === 0 ? 0 : DDSD_ZBUFFERBITDEPTH));
+        depthBits === 0 ? desc.flags
+            : (desc.flags & ~DDSD_PIXELFORMAT) | DDSD_ZBUFFERBITDEPTH);
     port.set32(address + layout.dwHeight, desc.height);
     port.set32(address + layout.dwWidth, desc.width);
     port.set32(address + layout.lPitch, desc.pitch);

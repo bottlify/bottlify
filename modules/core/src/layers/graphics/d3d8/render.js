@@ -11812,8 +11812,9 @@ export function createRenderer(options){
             const depthDesc = model.depthStencil ? describe(model.depthStencil) : null;
             const widerDepth = depthDesc !== null && (flags & ~D3DCLEAR.TARGET) !== 0
                 && (depthDesc.Width > target.Width || depthDesc.Height > target.Height);
-            const whole = areas.length === 1 && areas[0].x1 === 0 && areas[0].y1 === 0
-                && areas[0].x2 === target.Width && areas[0].y2 === target.Height && !widerDepth;
+            // A viewport may reach past the target: what covers it is all of it.
+            const whole = areas.length === 1 && areas[0].x1 <= 0 && areas[0].y1 <= 0
+                && areas[0].x2 >= target.Width && areas[0].y2 >= target.Height && !widerDepth;
             if (whole)
             {
                 const value = colorToFloats(color);

@@ -1465,7 +1465,6 @@ export function createDirect3D7(ddraw, services = {}){
                     }
                     renderTarget.release();
                     renderTarget = surface;
-                    viewport = fullTarget({ width: surface.width, height: surface.height });
                     if (renderer && !depth)
                     {
                         targetAdapterFor(surface);
@@ -1623,6 +1622,14 @@ export function createDirect3D7(ddraw, services = {}){
             /** @param {number} index @param {Light} light */
             SetLight(index, light){
                 if (!light)
+                {
+                    return DDERR_INVALIDPARAMS;
+                }
+                // Wine's d3d LightTest: a point, a spot or a direction, and the first two fade
+                // by no negative constant.
+                if (!legacy && (!(light.Type >= 1 && light.Type <= D3DLIGHTTYPE.DIRECTIONAL)
+                    || (light.Type !== D3DLIGHTTYPE.DIRECTIONAL
+                        && light.Attenuation0 < 0)))
                 {
                     return DDERR_INVALIDPARAMS;
                 }

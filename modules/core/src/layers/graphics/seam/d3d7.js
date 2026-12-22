@@ -51,7 +51,8 @@ import { createDefaultStageStates } from '../d3d8/stagestates.js';
 import { createShadow, settledAfter } from './shadow.js';
 import { BUFFER, COMMAND, VERTEX_BUFFER7 } from './block.js';
 import {
-    DRAWABLE_MIRRORS, RENDER_STATE_MIRROR, TRANSFORM_MIRROR_7, VIEWPORT_GUARD_8, VIEWPORT_MIRROR,
+    DRAWABLE_MIRRORS, LIGHT_GUARD_7,
+    RENDER_STATE_MIRROR, TRANSFORM_MIRROR_7, VIEWPORT_GUARD_8, VIEWPORT_MIRROR,
     commandCode, stageStateMirror,
 } from './routines/command.js';
 import {
@@ -76,6 +77,7 @@ export const COMMAND_MIRRORS = {
     SetTextureStageState: stageStateMirror(STAGE_STATE_TYPES_7),
     SetTransform: [...TRANSFORM_MIRROR_7],
     SetViewport: [...VIEWPORT_GUARD_8, ...VIEWPORT_MIRROR],
+    SetLight: [...LIGHT_GUARD_7],
     BeginScene: [...DRAWABLE_MIRRORS.BeginScene],
     EndScene: [...DRAWABLE_MIRRORS.EndScene],
 };

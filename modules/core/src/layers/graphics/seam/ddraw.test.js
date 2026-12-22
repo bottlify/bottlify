@@ -43,7 +43,8 @@ import { DEVICE_IDS } from '../d3d7/constants.js';
 import {
     DDBLT_COLORFILL, DDCAPS2_PRIMARYGAMMA, DDCAPS_BLT, DDERR_DCALREADYCREATED, DDERR_INVALIDPARAMS,
     DDGDI_GETHOSTIDENTIFIER, DDERR_NOCOOPERATIVELEVELSET, DDERR_NOTFLIPPABLE, DDERR_NOTFOUND,
-    DDERR_NOTONMIPMAPSUBLEVEL, DDERR_SURFACEBUSY, DDPCAPS_8BIT, DDPF_RGB, DDERR_BLTFASTCANTCLIP,
+    DDERR_NOTONMIPMAPSUBLEVEL, DDERR_SURFACEBUSY, DDPCAPS_8BIT, DDPF_PALETTEINDEXED8, DDPF_RGB,
+    DDERR_BLTFASTCANTCLIP,
     DDSCAPS2_MIPMAPSUBLEVEL, DDSCAPS_BACKBUFFER, DDSCAPS_COMPLEX, DDSCAPS_FLIP, DDSCAPS_MIPMAP,
     DDSCAPS_OFFSCREENPLAIN, DDSCAPS_PRIMARYSURFACE, DDSCAPS_TEXTURE, DDSCL_EXCLUSIVE,
     DDSCL_FULLSCREEN, DDSCL_NORMAL, DDSD_BACKBUFFERCOUNT, DDSD_CAPS, DDSD_HEIGHT,
@@ -1307,7 +1308,9 @@ test('a palette round-trips its entries and is owned by the surface it is set on
     assert.equal(h.box.call(palette, slot(IDIRECTDRAWPALETTE_SLOTS, 'GetEntries'),
         [0, 250, 10, 0x5b00]), DDERR_INVALIDPARAMS, 'past the end');
 
-    const surface = h.createSurface7(ddraw, { caps: DDSCAPS_OFFSCREENPLAIN, width: 4, height: 4 });
+    const surface = h.createSurface7(ddraw, { caps: DDSCAPS_OFFSCREENPLAIN, width: 4, height: 4,
+        pixelFormat: { size: 0x20, flags: DDPF_PALETTEINDEXED8 | DDPF_RGB, fourCC: 0, bitCount: 8,
+            redMask: 0, greenMask: 0, blueMask: 0, alphaMask: 0 } });
     const surfaceModel = h.publisher.objectAt(surface);
     assert.equal(h.surface7(surface, 'SetPalette', [palette]), DD_OK);
     assert.equal(paletteModel.refCount, 2, 'SetPalette raises the palette');
@@ -3395,4 +3398,35 @@ test('another object holding the screen exclusively refuses a mode set'
     assert.equal(h.release(holding), 0);
     assert.equal(h.display.width, 16, 'the registry\'s once the holder goes');
     h.assertAllReleased();
+});
+
+test('a refused CreateSurface answers no surface, once there is a level and a descriptor', ()=>{
+    // Wine's test_coop_level_surf_create for the first two, ddrawmodes and dsurface for the last.
+    const h = seamed();
+    const ddraw = h.create7();
+    const [desc, out, OLD] = [0x5000, 0x5100, 0xdeadbeef];
+    h.box.bytes.fill(0, desc, desc + DDSURFACEDESC2.SIZE);
+    h.box.memory.writeU32(desc, DDSURFACEDESC2.SIZE);
+    h.box.memory.writeU32(desc + DDSURFACEDESC2.dwFlags, DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT);
+    const refused = (/** @type {number} */ at)=>{
+        h.box.memory.writeU32(out, OLD);
+        assert.notEqual(h.box.call(ddraw, slot(IDIRECTDRAW7_SLOTS, 'CreateSurface'),
+            [at, out, 0]), DD_OK);
+        return h.box.memory.readU32(out);
+    };
+    assert.equal(refused(0), OLD, 'no descriptor');
+    assert.equal(refused(desc), 0, 'a surface of no size');
+});
+
+test('GetDDInterface answers the interface the surface was made through', ()=>{
+    // Wine's dsurface GetDDInterface_1, _2 and _4.
+    const h = seamed();
+    const ddraw = h.create7();
+    const surface = h.createSurface7(ddraw, { caps: DDSCAPS_OFFSCREENPLAIN, width: 4, height: 4 });
+    const at = 0x5300;
+    const riid = h.box.putGuid(0x4000, IID_IDirectDrawSurface3);
+    assert.equal(h.box.call(surface, 0, [riid, at]), DD_OK);
+    const third = h.box.memory.readU32(at);
+    assert.equal(h.box.call(third, slot(IDIRECTDRAWSURFACE3_SLOTS, 'GetDDInterface'), [at]), DD_OK);
+    assert.equal(h.box.memory.readU32(at), ddraw);
 });

@@ -328,7 +328,7 @@ test('the world matrix is one here and 256 in D3D8, and a multiply composes in o
     releaseAll(f);
 });
 
-test('the viewport is the target until told otherwise, and follows a target change', ()=>{
+test('the viewport is the first target until told otherwise, and stays through a change', ()=>{
     const f = fixture();
     const { device, root } = f;
     /** @type {{ viewport?: any }} */
@@ -346,7 +346,8 @@ test('the viewport is the target until told otherwise, and follows a target chan
     assert.equal(wider.refCount, 2, 'the new target is held');
     assert.equal(f.target.refCount, 1, 'and the old one let go');
     assert.equal(device.GetViewport(out), D3D_OK);
-    assert.deepEqual(out.viewport, { X: 0, Y: 0, Width: 16, Height: 8, MinZ: 0, MaxZ: 1 });
+    assert.deepEqual(out.viewport, { X: 2, Y: 2, Width: 4, Height: 4, MinZ: 0, MaxZ: 1 },
+        'which Direct3D 8 made the new target (Wine\'s d3d SetRenderTargetTest)');
 
     /** @type {{ surface?: any }} */
     const held = {};
