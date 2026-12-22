@@ -1484,9 +1484,8 @@
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/winmm/mmio.js": {
-   "guest -> host (readMemory)": 2,
-   "host -> guest (writeMemory)": 10,
-   "guest read use": 2,
+   "host -> guest (writeMemory)": 7,
+   "block into block (.set)": 1,
    "block into a JS array ([...])": 1,
    "guest -> host, string": 8
   },
@@ -1784,7 +1783,7 @@
    "guest -> host, string": 2
   },
   "src/layers/win32/user32/system.js": {
-   "host -> guest (writeMemory)": 13,
+   "host -> guest (writeMemory)": 12,
    "guest -> unverified destination": 2,
    "guest -> host, string": 9,
    "block into block (.set)": 3,

@@ -700,6 +700,39 @@ test('what a full disk refuses of the buffer is written by the next flush', ()=>
     assert.deepEqual([...files.files['C:\\new.bin']], [1, 2, 3, 4]);
 });
 
+for (const late of [false, true])
+{
+    test(`mmio reads a file straight to the program and its buffer${late
+        ? ', its bytes on their way' : ''}`, async()=>{
+        const { memory, files, fns } = build({ late });
+        const wave = Uint8Array.from({ length: 30000 }, (_, at)=>at * 7 & 0xff);
+        files.files['C:\\long.wav'] = wave;
+        files.read = ()=>assert.fail('the bytes taken out to a host array');
+        const into = memory.allocate(wave.length + 8);
+        for (const [flags, chunk] of [[MMIO_ALLOCBUF, 40000], [MMIO_ALLOCBUF, 1000],
+            [MMIO_ALLOCBUF, 9000], [0, 1000], [0, 40000]])
+        {
+            const handle = await fns.mmioOpenA.handler([memory.put('C:\\long.wav'), 0,
+                MMIO_READ | flags]);
+            memory.bytes.fill(0, into, into + wave.length + 8);
+            let done = 0;
+            for (let count = -1; count !== 0; done += count)
+            {
+                count = await fns.mmioRead.handler([handle, into + done, chunk]);
+                assert.equal(count, Math.min(chunk, wave.length - done), `${flags} ${chunk}`);
+            }
+            assert.deepEqual(memory.bytes.subarray(into, into + wave.length), wave);
+            assert.equal(memory.bytes[into + wave.length], 0, 'nothing past the end');
+            await fns.mmioClose.handler([handle, 0]);
+        }
+        const chunks = await fns.mmioOpenA.handler([memory.put('C:\\click.wav'), 0, MMIO_READ]);
+        const info = memory.allocate(20);
+        assert.equal(await fns.mmioDescend.handler([chunks, info, 0, 0]), 0);
+        assert.equal(memory.u32(info) | 0, fourcc('RIFF'), 'a chunk\'s header too');
+        assert.equal(memory.u32(info + 8) | 0, fourcc('WAVE'));
+    });
+}
+
 test('a wide name ending just short of the end of its memory is read without reading past it',
     ()=>{
         const end = 0x20000;
@@ -970,6 +1003,9 @@ test('a file the program\'s procedure holds is walked and read as any file is', 
         const into = memory.allocate(64);
         assert.equal(await fns.mmioRead.handler([handle, into, 8]), 8);
         assert.deepEqual([...memory.bytes.subarray(into, into + 8)], [...image.subarray(32, 40)]);
+        const [asked] = state.calls.filter(call=>call.message === MMIOM_READ).slice(-1);
+        assert.equal(asked.first === into, bufferSize === 0,
+            'unbuffered, the procedure is handed the program\'s own buffer');
         assert.equal(await fns.mmioAscend.handler([handle, chunk, 0]), 0);
         assert.equal(await fns.mmioDescend.handler([handle, list, list, 0]), 0);
         assert.equal(memory.u32(list + 8), fourcc('strl'));

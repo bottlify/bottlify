@@ -389,6 +389,11 @@ test('a rename moves a file the program wrote, and copies one the source holds',
             written += data.length;
             writable.write(path, offset, data);
         },
+        /** @type {typeof writable.append} */
+        append: (path, length, read)=>{
+            written += length;
+            writable.append(path, length, read);
+        },
     };
     const fs = await filesystemModule.create({ pageFile: await testPageFile(), drives: { C: {
         source: createMemoryStore({ 'Game\\Setup.EXE': 'binary' }),
