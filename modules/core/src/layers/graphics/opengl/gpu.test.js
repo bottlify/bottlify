@@ -21,7 +21,7 @@ import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
 import { KEPT_BYTES, localKeep } from './kept-ranges.js';
-import { bytesAllocatedBy } from './allocation.fixture.js';
+import { bytesAllocatedBy, settledBytes } from './allocation.fixture.js';
 
 /**
  * A context on a renderer on a backend on a recording device: what the
@@ -204,6 +204,62 @@ test('a frame of draws and clears leaves nothing a draw or a clear of the render
         const frame = bytes / FRAMES;
         assert.ok(frame < 5000, `${frame} bytes a frame of ${DRAWS} draws, ${CLEARS} clears`);
     });
+
+test('each copy of the framebuffer reads its own place, whichever frame\'s record it fills',
+    async()=>{
+        const r = rig();
+        const { context } = r;
+        context.glGenTextures(1);
+        context.glBindTexture(GL.TEXTURE_2D, 1);
+        context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+        context.glCopyTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 0, 0, 32, 32, 0);
+        await r.swap();
+        for (let frame = 0; frame < 4; frame++)
+        {
+            r.gpu.reset();
+            const asked = Array.from({ length: 1 + (frame & 1) * 3 }, (_, k)=>[frame + k, k, k, 0]);
+            for (const [x, y, xoffset, yoffset] of asked)
+            {
+                context.glCopyTexSubImage2D(GL.TEXTURE_2D, 0, xoffset, yoffset, x, y, 8, 4);
+                // Its levels are drawn by copies too, which share one block.
+                context.glGenerateMipmap(GL.TEXTURE_2D);
+            }
+            await r.swap();
+            const blocks = uniformBlocks(r).map(({ bytes })=>
+                [...new Float32Array(bytes.slice(0, 28).buffer)]);
+            for (const place of asked)
+            {
+                assert.equal(blocks.filter(block=>place.every((value, k)=>block[k] === value)
+                    && block[4] === 64 && block[5] === 32).length, 1, `frame ${frame}: ${place}`);
+            }
+        }
+        assert.deepEqual(r.gpu.errors, []);
+    });
+
+test('a copy of the framebuffer into a texture makes nothing of its own', async()=>{
+    const r = rig();
+    const { context } = r;
+    context.glGenTextures(1);
+    context.glBindTexture(GL.TEXTURE_2D, 1);
+    context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+    context.glCopyTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 0, 0, 32, 32, 0);
+    const COPIES = 200;
+    const copies = async()=>{
+        for (let n = 0; n < COPIES; n++)
+        {
+            context.glCopyTexSubImage2D(GL.TEXTURE_2D, 0, 0, 0, 0, 0, 32, 32);
+        }
+        await r.swap();
+        r.gpu.reset();
+    };
+    for (let round = 0; round < 20; round++)
+    {
+        await copies();
+    }
+    const bytes = await settledBytes(copies, COPIES * 300, { within: '/graphics/opengl/' });
+    // Lists of the arguments, a pipeline's source and key and a pixel transfer's: 2 KB a copy.
+    assert.ok(bytes <= COPIES * 300, `${bytes / COPIES} bytes a copy`);
+});
 
 test('vertices given by calls, each with a colour, a normal and coordinates of its own, are'
     + ' drawn with them and make no garbage a vertex', async()=>{

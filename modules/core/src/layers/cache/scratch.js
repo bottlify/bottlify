@@ -101,6 +101,8 @@ class HeldRoom {
         // zeroed eight bytes a store (Cellar's `zero`), not a byte at a time.
         zero(got.bytes, 0, length);
         this.bytes = got.bytes.subarray(0, length);
+        /** The view of the length it had before. @type {Uint8Array | null} */
+        this.before = null;
         // Its own: holders hand it on alone, as a brush's or a frame's `free`.
         this.release = ()=>rooms.letGo(this);
     }
@@ -120,7 +122,10 @@ class HeldRoom {
         // The view it has where the length is the same, as a buffer re-specified alike is.
         if (this.bytes.length !== next)
         {
-            this.bytes = this.got.bytes.subarray(0, next);
+            // And the one before: two buffers handed out by turns each take two sizes.
+            const { before } = this;
+            this.before = this.bytes;
+            this.bytes = before?.length === next ? before : this.got.bytes.subarray(0, next);
         }
         return this.bytes;
     }

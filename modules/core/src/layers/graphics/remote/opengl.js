@@ -140,7 +140,9 @@ export function playedOpengl(factory, services){
             const sent = played.root.filled?.();
             if (sent)
             {
-                sent.then(()=>played.spent(buffer, give));
+                // Whatever became of it: a batch never given back stops the ring for good.
+                const spent = ()=>played.spent(buffer, give);
+                sent.then(spent, spent);
                 return;
             }
             played.spent(buffer, give);

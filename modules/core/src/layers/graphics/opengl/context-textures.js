@@ -324,6 +324,7 @@ const GEN_COORDS = Object.freeze({
 });
 const GEN_COORD_OF = Object.freeze({ [GL.S]: 0, [GL.T]: 1, [GL.R]: 2, [GL.Q]: 3 });
 
+/** @type {readonly number[]} */
 const CUBE_FACES = [
     GL.TEXTURE_CUBE_MAP_POSITIVE_X, GL.TEXTURE_CUBE_MAP_NEGATIVE_X,
     GL.TEXTURE_CUBE_MAP_POSITIVE_Y, GL.TEXTURE_CUBE_MAP_NEGATIVE_Y,
@@ -1156,7 +1157,7 @@ export function installTextureCalls(context, kernel){
      *     cube: boolean } | null}
      */
     function imageOf(target){
-        const face = CUBE_FACES.findIndex(candidate=>candidate === target);
+        const face = CUBE_FACES.indexOf(target);
         if (face >= 0)
         {
             const texture = textureBound(active, GL.TEXTURE_CUBE_MAP);
@@ -3953,7 +3954,6 @@ export function installTextureCalls(context, kernel){
      * @param {number} height
      */
     function copyTexSubImage2D(name, target, level, xoffset, yoffset, x, y, width, height){
-        const args = [target, level, xoffset, yoffset, x, y, width, height];
         const image = imageTarget(target);
         if (!image)
         {
@@ -3968,8 +3968,8 @@ export function installTextureCalls(context, kernel){
         }
         if (existing.sized)
         {
-            copySubImage(name, args, image, level, existing, { x: xoffset,
-                y: yoffset, z: 0, width, height, depth: 1 }, x, y);
+            copySubImage(name, [target, level, xoffset, yoffset, x, y, width, height], image,
+                level, existing, { x: xoffset, y: yoffset, z: 0, width, height, depth: 1 }, x, y);
             return;
         }
         if (width < 0 || height < 0 || xoffset < 0 || yoffset < 0
@@ -3983,7 +3983,7 @@ export function installTextureCalls(context, kernel){
             // The copy lands on the device, into the level as it already
             // stands there. Not marked dirty, or the next draw would upload
             // the processor's texels over what the copy wrote.
-            if (!enterList(name, [...args, null]))
+            if (!enter(name, target, level, xoffset, yoffset, x, y, width, height, null))
             {
                 return;
             }
@@ -3993,7 +3993,7 @@ export function installTextureCalls(context, kernel){
             return;
         }
         const texels = framebufferTexels(x, y, width, height);
-        if (!enterList(name, [...args, texels]))
+        if (!enter(name, target, level, xoffset, yoffset, x, y, width, height, texels))
         {
             return;
         }
@@ -5299,19 +5299,21 @@ export function installTextureCalls(context, kernel){
         'glCompressedTexSubImage3DARB']))
     {
         const plain = /** @type {(...args: any[]) => any} */ (context[name]);
-        context[name] = /** @type {any} */ ((/** @type {any[]} */ ...args)=>{
-            const result = plain(...args);
-            const [target, level] = args;
-            const image = PROXIES.has(target) ? null : imageOf(target);
-            const texture = image?.texture;
-            if (image && texture?.parameters.get(GL.GENERATE_MIPMAP)
+        // Its arguments one by one, up to glTexSubImage3D's eleven: a list of them a call
+        // was made for every copy a frame.
+        context[name] = /** @type {any} */ (/** @type {(...args: any[]) => any} */ (
+            (target, level, c, d, e, f, g, h, i, j, k)=>{
+                const result = plain(target, level, c, d, e, f, g, h, i, j, k);
+                const image = PROXIES.has(target) ? null : imageOf(target);
+                const texture = image?.texture;
+                if (image && texture?.parameters.get(GL.GENERATE_MIPMAP)
                 && level === (texture.parameters.get(GL.TEXTURE_BASE_LEVEL) ?? 0)
                 && texture.levels.has(levelKey(level, image.face)))
-            {
-                kernel.side.generateLevels(texture, image.cube ? image.face : undefined);
-            }
-            return result;
-        });
+                {
+                    kernel.side.generateLevels(texture, image.cube ? image.face : undefined);
+                }
+                return result;
+            }));
     }
 }
 

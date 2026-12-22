@@ -3215,6 +3215,10 @@ export function createGpuRenderer(services){
     };
     /** Draw commands of recordings replayed, for the next recordings to fill. @type {any[][]} */
     const spareDraws = [];
+    /** Copies of replayed recordings, for the next copies to fill. @type {any[]} */
+    const spareCopies = [];
+    /** The pipeline that copies into each format. @type {Map<string, Promise<any>>} */
+    const copyPipelines = new Map();
     /** Their lists of commands and of pipelines, emptied, for the same.
      * @type {CommandList[]} */
     const spareCommands = [];
@@ -3225,6 +3229,16 @@ export function createGpuRenderer(services){
      * @param {Recording} recording
      */
     const freeDraws = recording=>{
+        for (let k = 0; recording.counts.copies > 0 && k < recording.commands.length; k++)
+        {
+            const command = recording.commands.items[k];
+            if (command.own)
+            {
+                // The textures it named are not held for the next copy.
+                command.target = command.source = null;
+                spareCopies.push(command);
+            }
+        }
         recording.commands.clear();
         spareCommands.push(recording.commands);
         recording.commands = NO_COMMANDS;
@@ -6773,11 +6787,28 @@ export function createGpuRenderer(services){
                 + ' nothing was copied');
             return;
         }
-        const pipeline = pipelineFor(copyKey(view.format), generateCopy(),
-            showDescriptor(view.format), SINGLE_TEXTURE_PLAN);
-        const uniforms = recording.uniforms.reserve(COPY_UNIFORM_FLOATS);
-        uniforms.floats().set([x, y, xoffset, yoffset, source.width, source.height,
-            source.flipped ? -1 : 1], 0);
+        let pipeline = copyPipelines.get(view.format);
+        if (pipeline === undefined)
+        {
+            pipeline = pipelineFor(copyKey(view.format), generateCopy(),
+                showDescriptor(view.format), SINGLE_TEXTURE_PLAN);
+            copyPipelines.set(view.format, pipeline);
+        }
+        // Its slot its own, as a blit's, shared among its targets, is not: `freeDraws` keeps
+        // these alone.
+        const command = spareCopies.pop() ?? { kind: 'copy', own: true, pipeline: 0,
+            uniforms: /** @type {UniformSlot | null} */ (null), target: null, source: null,
+            sampler: null, scissor: { x: 0, y: 0, width: 0, height: 0 } };
+        const uniforms = recording.uniforms.reserve(COPY_UNIFORM_FLOATS, command.uniforms);
+        const block = uniforms.page.floats;
+        const o = uniforms.dynamicOffset >>> 2;
+        block[o] = x;
+        block[o + 1] = y;
+        block[o + 2] = xoffset;
+        block[o + 3] = yoffset;
+        block[o + 4] = source.width;
+        block[o + 5] = source.height;
+        block[o + 6] = source.flipped ? -1 : 1;
         recording.counts.copies++;
         if (dumpDraws)
         {
@@ -6785,15 +6816,13 @@ export function createGpuRenderer(services){
                 + ` framebuffer[${x},${y} ${width}x${height}]`
                 + ` -> t${texture.name} level ${level} face ${face} at [${xoffset},${yoffset}]`);
         }
-        recording.commands.push({
-            kind: 'copy',
-            pipeline: pipelineSlot(recording, pipeline),
-            uniforms,
-            target: view,
-            source: source.view,
-            sampler: showSamplerFor(),
-            scissor: clampRect({ x: xoffset, y: yoffset, width, height }, view),
-        });
+        command.pipeline = pipelineSlot(recording, pipeline);
+        command.uniforms = uniforms;
+        command.target = view;
+        command.source = source.view;
+        command.sampler = showSamplerFor();
+        clampInto(command.scissor, xoffset, yoffset, width, height, view);
+        recording.commands.push(command);
     };
 
     /**
@@ -7303,6 +7332,10 @@ export function createGpuRenderer(services){
         dynamicOffset: 0 }));
     const fragmentEntries = [{ binding: FRAGMENT_PROGRAM_BINDING,
         resource: /** @type {any} */ (null) }];
+    /** A copy's bindings and pass, filled again by each. */
+    const copyEntries = [0, 1, 2].map(binding=>({ binding,
+        resource: /** @type {any} */ (null) }));
+    const COPY_PASS = { target: /** @type {any} */ (null), clear: false };
     /** A pass of draws as `replay` opens it, written over by the next (the backend keeps none). */
     const DRAWS_PASS = { targets: /** @type {any} */ (null), clear: false, occlusion: false,
         depthTarget: /** @type {any} */ (undefined), depthStencilAttachment: /** @type {any} */ (
@@ -7565,14 +7598,14 @@ export function createGpuRenderer(services){
                     // Into the level, reading the framebuffer: its own pass,
                     // after which the drawing pass is reopened over what it
                     // holds.
-                    const into = frame.beginPass({ target: command.target, clear: false });
+                    COPY_PASS.target = command.target;
+                    const into = frame.beginPass(COPY_PASS);
                     into.setScissor(command.scissor);
                     into.setPipeline(pipeline.gpu);
-                    into.setBindings(0, pipeline.layout, [
-                        { binding: 0, resource: into.uniforms(command.uniforms) },
-                        { binding: 1, resource: command.source.view },
-                        { binding: 2, resource: command.sampler },
-                    ]);
+                    copyEntries[0].resource = into.uniforms(command.uniforms, uniformsInto[0]);
+                    copyEntries[1].resource = command.source.view;
+                    copyEntries[2].resource = command.sampler;
+                    into.setBindings(0, pipeline.layout, copyEntries);
                     into.draw(3, 1, 0);
                     pass = null;
                     continue;
