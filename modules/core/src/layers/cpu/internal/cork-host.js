@@ -101,6 +101,10 @@ const RUN_AWAY = 1;
 const RUN_LEFT = 2;
 /** How often a run some page of which was away is asked whether all are there, and granted. */
 const GATHER_MS = 1000;
+/** Accesses of flat code off the run within `GATHER_MS` that send its process to the frame
+ * table: each is an exit and an instruction of the interpreter's, about a microsecond, so
+ * these take a quarter of the time, and the table's reads a tenth. */
+const STRAYED_MOST = 250_000;
 const GATHERED_MOST = 4;
 
 /** The default x87 control word: double-extended precision, round to nearest. */
@@ -3114,6 +3118,26 @@ export function createCorkHost(config){
         halted = true;
     };
 
+    /** Accesses flat code left for the interpreter to make, and when the first of them came. */
+    let strayed = 0;
+    let strayedSince = 0;
+    /** One more. Where they are many the program's memory lies much where flat code does not
+     * find it - past the run's last home, at a second address of a page - and its code reads
+     * the table from then on. */
+    const noteStray = ()=>{
+        if (strayed++ === 0)
+        {
+            strayedSince = now();
+        }
+        if (strayed === STRAYED_MOST)
+        {
+            strayed = 0;
+            if (now() - strayedSince < GATHER_MS)
+            {
+                runtime.runLeft?.();
+            }
+        }
+    };
     /**
      * A fault translated code or the wasm tier left with, before the instruction:
      * a #GP there is what either raises for a page the program cannot reach,
@@ -3133,7 +3157,12 @@ export function createCorkHost(config){
         }
         // Past the top its code was made to know, which may have risen since.
         followTop();
-        return interpretJs(eip(), 1, true, false, false);
+        const ran = interpretJs(eip(), 1, true, false, false);
+        if (spaceRun !== null && ran > 0)
+        {
+            noteStray();
+        }
+        return ran;
     };
 
     // Where the last run the interpreter stepped began, so a no-tier answer

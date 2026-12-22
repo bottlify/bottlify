@@ -1268,10 +1268,10 @@ for (const spaced of [false, true])
 }
 
 /** A space in one run of its memory (`flatSpace`), a program at 0x20000 that is translated.
- * @param {number[]} code */
-async function flatHost(code){
+ * @param {number[]} code @param {object} [cork]  settings of its own */
+async function flatHost(code, cork = {}){
     const run = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
-    const h = spaceHost({ run, cork: { flatSpace: true } });
+    const h = spaceHost({ run, cork: { flatSpace: true, ...cork } });
     assert.ok(h.back(0x20000, 0x30000));
     assert.ok(h.back(0x400000, 0x420000));
     h.writePhysical(0x20000, Uint8Array.from(code));
@@ -1510,6 +1510,40 @@ test('a page shared at a second address of a space in one run is one page to cod
         agree(0x400000, 0x410000);
         assert.ok(h.ramView().byteOffset < kept, 'the RAM is seen whole');
     });
+
+test('a program whose memory lies much off its run reads the frame table from then on', async()=>{
+    // L: add eax, [ebx]; dec ecx; jnz L; hlt - by a clock of instructions: within a second.
+    const { h } = await flatHost([0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4], { clock: 'virtual' });
+    const own = h.shareFrames(0x400000, 0x10000);
+    assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+    h.writeU32Data(0x400000, 1);
+    /** The loop's turns at an address, and the times it left for the interpreter.
+     * @param {number} address @param {number} turns */
+    const left = async(address, turns)=>{
+        const before = h.corkDiagnostics().exits.fault;
+        const registers = { eax: 0, ebx: address, ecx: turns, eip: 0x20000 };
+        for (const [name, value] of Object.entries(registers))
+        {
+            h.writeReg32(/** @type {'eax'} */ (name), value);
+        }
+        while (h.readReg32('ecx') !== 0)
+        {
+            h.runSlice(100_000);
+            h.cork().noteHot(0x20000, 0);
+            await h.cork().translatePending();
+        }
+        assert.equal(h.readReg32('eax'), turns);
+        return h.corkDiagnostics().exits.fault - before;
+    };
+    // At first by the loop's window, then, made again for that, an access at a time.
+    assert.ok(await left(0x410000, 50_000) > 10_000, 'flat code does not find the page there');
+    assert.equal(h.corkDiagnostics().framesMapped, false);
+    assert.equal(await left(0x400000, 400_000), 0);
+    assert.equal(h.corkDiagnostics().framesMapped, false, 'nor for what lies in the run');
+    assert.ok(await left(0x410000, 400_000) < 260_000);
+    assert.equal(h.corkDiagnostics().framesMapped, true);
+    assert.equal(await left(0x410000, 100_000), 0, 'found by the table');
+});
 
 // An allocation backed over a frame given back and the held frame beside it (a heap's
 // block freed and placed again, a texture lent from the next frame): the held frame is
