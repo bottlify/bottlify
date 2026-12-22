@@ -56,7 +56,7 @@ import { addSlowCall, emitInstruction, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
     addUndoHelper, armFixed, describeAccesses, emitGroupChecks, emitStaleExit, emitStreamWindow,
-    fixedFrameMiss, isStackPointer,
+    fixedFrameMiss, isStackPointer, leftUnwritten,
     planLoop, planInTables, WindowPlan, ramAlways, readsWrapped, registersChanged, registerValues,
     stackWindow,
     HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS,
@@ -210,10 +210,10 @@ export const CallStack = Object.freeze({
  * block and the locals it wrote before the call. Under `planPaths` also the
  * block's code the call is in, what that code wrote on every way to the call
  * (`must`), the locals the code after the call reads before writing (`after`),
- * and what the return reloads (`reloads`).
+ * and what it reloads (`reloads`); without, whether it empties the record (`emptied`).
  *
  * @typedef {{ block: number, written: LocalSet, must?: LocalSet, previous?: CallSite,
- *     exposed?: LocalSet, after?: LocalSet, reloads?: LocalSet }} CallSite
+ *     exposed?: LocalSet, after?: LocalSet, reloads?: LocalSet, emptied?: boolean }} CallSite
  */
 
 /**
@@ -3352,9 +3352,16 @@ export class RegionEmitter {
                 {
                     continue;
                 }
-                if (kind === 'load' && (always || main.uses(local)) && reloadedAt(local, site))
+                if (kind === 'load' && (always || main.uses(local)))
                 {
-                    atState(this.context, b).loadAt(kind64, offset).localSet(local);
+                    if (reloadedAt(local, site))
+                    {
+                        atState(this.context, b).loadAt(kind64, offset).localSet(local);
+                    }
+                    else
+                    {
+                        leftUnwritten(this, local);
+                    }
                 }
                 if (kind === 'store' && (always || main.writes(local))
                     && dueAt(local, stores, chained, site, entered))
@@ -3411,16 +3418,28 @@ export class RegionEmitter {
                         b.i32const(RECORD_ABSENT).localSet(Local.kind);
                     }
                 }
+                else if (kind === 'load' && record === true && site?.emptied === true)
+                {
+                    this.clearRecord(main);
+                }
                 else if (kind === 'load')
                 {
                     for (let f = 0; f < this.recordFields.length; f++)
                     {
                         const { local, offset, wide } = this.recordFields[f];
-                        if (record === true && main.uses(local) && reloadedAt(local, site))
+                        if (record !== true || !main.uses(local))
+                        {
+                            continue;
+                        }
+                        if (reloadedAt(local, site))
                         {
                             atState(this.context, b)
                                 .loadAt(wide ? 'i64' : 'i32', this.flagRecord + offset)
                                 .localSet(local);
+                        }
+                        else
+                        {
+                            leftUnwritten(this, local);
                         }
                     }
                 }
@@ -4507,7 +4526,11 @@ export class RegionEmitter {
         this.b.i32const(code).localSet(Local.t0);
     }
 
-    clearRecord(){
+    /**
+     * The record's locals emptied: all of them, or those a finished body names.
+     * @param {Body} [used]
+     */
+    clearRecord(used = undefined){
         const { b } = this;
         // By type, so each zero after the first is the one before teed (`teesConstant`).
         for (const wide of [false, true])
@@ -4515,7 +4538,7 @@ export class RegionEmitter {
             for (let n = 0; n < this.recordFields.length; n++)
             {
                 const field = this.recordFields[n];
-                if (field.wide === wide)
+                if (field.wide === wide && (used === undefined || used.uses(field.local)))
                 {
                     (wide ? b.i64const(0n) : b.i32const(0)).localSet(field.local);
                 }
@@ -5507,12 +5530,13 @@ export class RegionEmitter {
 
     /**
      * A store of the registers outside a call, noted for `planPaths` with what
-     * the code before it wrote.
+     * the code before it wrote. One that empties the record writes its fields first, in
+     * a guard, where `must` counts no write: it read as a use of them after every call.
      *
-     * @param {'exit' | 'ret' | 'full'} kind
+     * @param {'exit' | 'ret' | 'full'} kind @param {boolean} [emptied]
      * @returns {number | undefined}
      */
-    notePoint(kind){
+    notePoint(kind, emptied = false){
         const { segment } = this;
         if (segment === null && this.segmentsBegun)
         {
@@ -5533,7 +5557,10 @@ export class RegionEmitter {
         const written = !segment || segment.entry ? 0 : this.snapshot(this.b.written);
         this.points[at + SOURCE] = !segment ? 0 : segment.after === null
             ? segment.block + 1 : ~this.sites.lastIndexOf(segment.after);
-        this.points[at + SNAPSHOT] = (written & 0xffff) | this.snapshot(segment?.must) << 16;
+        const zeroed = emptied
+            ? this.recordFields.reduce((bits, { local })=>bits | storeBit(local), 0) : 0;
+        this.points[at + SNAPSHOT] = (written & 0xffff)
+            | (this.snapshot(segment?.must) | zeroed) << 16;
         this.points[at + STORES] = kind === 'ret' ? RETURN_STORE : kind === 'full' ? FULL_STORE : 0;
         return at;
     }
@@ -7067,7 +7094,7 @@ export class RegionEmitter {
             {
                 this.exits = this.moreFixups(this.exits);
             }
-            const point = this.pathStores ? this.notePoint('exit') : -1;
+            const point = this.pathStores ? this.notePoint('exit', emptied) : -1;
             if (this.inlineExits)
             {
                 if (code !== undefined)
