@@ -11,11 +11,10 @@
  * publication until it is taken out.
  */
 
-import { hashOfPlan } from '../region.js';
 import { Tables } from './layout.js';
 import { PAGE_MASK, PAGE_SHIFT } from './paged-words.js';
-import { BLOCKS, FORMABLE, OWN, READ, SHARED, eachPiece, endAt, listOf, one, pagesBy, partAt,
-    planOf, spansOf } from './region-words.js';
+import { BLOCKS, FORMABLE, OWN, READ, SHARED, eachPiece, endAt, hashOfWords, listOf, one, pagesBy,
+    partAt, spansOf } from './region-words.js';
 import { SUMMARY_PARTS } from './summary.js';
 import { createWordRuns } from './word-runs.js';
 
@@ -175,7 +174,7 @@ export function createRegionFacts(run){
          * @param {number} facts @param {(address: number) => number} read */
         hash(facts, read){
             const at = facts & PAGE_MASK;
-            return hashOfPlan(read, planOf(wordsAt(facts), at, at + HEADER));
+            return hashOfWords(read, wordsAt(facts), at, at + HEADER);
         },
         /** The runtime ends: every region's facts are gone. */
         release(){

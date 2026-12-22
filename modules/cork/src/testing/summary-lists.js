@@ -12,7 +12,8 @@
 
 import { MARK_STACK, MARK_X87, anyMarked, emptyCode, hashPlan, keptRecords, recordsOf }
     from '../region.js';
-import { FORMABLE, OWN, READ, eachPiece, pagesBy, planOf } from '../runtime/region-words.js';
+import { FORMABLE, HELPERS, NAMED, OWN, READ, TABLES, eachPiece, hashOfWords, listOf, one, pagesBy,
+    partAt, spansOf, tableAt } from '../runtime/region-words.js';
 import { SUMMARY_PARTS, crtOf, eachCall, emptyAt, outside, summaryOf, throughStack, trackedAt,
     usesX87 } from '../runtime/summary.js';
 
@@ -55,9 +56,26 @@ export function listsOfBlocks(region, top){
         formable: [...region.formable ?? region.pages] };
 }
 
+/** The hash the words name, of the bytes `read` gives. @param {RegionSummary} summary
+ * @param {(address: number) => number} read */
+export const hashOfSummary = (summary, read)=>hashOfWords(read, summary, 0, SUMMARY_PARTS);
+
+/** What the hash is taken over, as lists. @param {RegionSummary} summary
+ * @returns {import('../region.js').HashPlan} */
+function planOf(summary){
+    /** @template T @param {number} part @param {number} width
+     * @param {(words: Uint32Array, at: number) => T} make */
+    const list = (part, width, make)=>listOf(summary,
+        partAt(summary, 0, SUMMARY_PARTS, part), summary[part], width, make);
+    return { spans: spansOf(summary, 0, SUMMARY_PARTS), named: list(NAMED, 1, one),
+        tables: list(TABLES, 3, tableAt),
+        helpers: list(HELPERS, 2, (words, at)=>/** @type {[number, number]} */ (
+            [words[at], words[at + 1]])) };
+}
+
 /** What the words say. @param {RegionSummary} summary @param {number} top */
 export function listsOfWords(summary, top){
-    const plan = planOf(summary, 0, SUMMARY_PARTS);
+    const plan = planOf(summary);
     /** @type {[number, number][]} */
     const calls = [];
     eachCall(summary, top, (...call)=>calls.push(call));

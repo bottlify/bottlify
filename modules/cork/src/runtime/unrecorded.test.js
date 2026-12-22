@@ -17,12 +17,12 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { MODE_64 } from '../decode/decoder.js';
 import { FTOL2, fingerprint } from '../helpers.js';
-import { formRegion, instructionCount, keptRecords, markAt, recorded, releaseBlocks, startAt,
-    withRecords } from '../region.js';
+import { formRegion, hashRegion, instructionCount, keptRecords, markAt, recorded, releaseBlocks,
+    startAt, withRecords } from '../region.js';
 import { CODE, POOL, bodyOf, preambleOf, programBytes, random } from '../testing/sequences.js';
 import { nested, pool } from '../testing/long-machine.js';
 import { regionOfSummary, summaryOf, usesX87 } from './summary.js';
-import { listsOfBlocks, listsOfWords } from '../testing/summary-lists.js';
+import { hashOfSummary, listsOfBlocks, listsOfWords } from '../testing/summary-lists.js';
 import { packRegion, unpackRegion } from './cache.js';
 import { NO_FACTS } from './region-facts.js';
 import { afterBlock, isX87, stackUse, stackUseRecord } from '../emit/x87-stack.js';
@@ -175,6 +175,12 @@ function stored(full, top, read, where){
             formable: ()=>true,
             form: ()=>assert.fail(`${where}: a stored region formed`),
         }));
+    // Over the words as over the blocks, of these bytes and of others.
+    for (const other of [0, 0x55])
+    {
+        const bytes = (/** @type {number} */ address)=>read(address) ^ other;
+        assert.equal(hashOfSummary(summaryOf(full, top), bytes), hashRegion(bytes, full), where);
+    }
     const job = (/** @type {Region} */ region)=>relinkJob(region, { entryTop: top }, {});
     assert.deepEqual([summed.entries, job(summed), summed.sources, summed.bytes],
         [full.entries, job(full), full.sources, full.bytes],

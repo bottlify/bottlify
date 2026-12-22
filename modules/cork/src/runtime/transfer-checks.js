@@ -5,9 +5,8 @@
  */
 
 import { NO_FACTS } from './region-facts.js';
-import { planOf } from './region-words.js';
+import { hashOfWords } from './region-words.js';
 import { SUMMARY_PARTS } from './summary.js';
-import { hashOfPlan } from '../region.js';
 import { ANY_TOP, TransferPath, slotOf } from './entries.js';
 import { Tables, hashSlotsOf } from './layout.js';
 import { PageFlag } from './pages.js';
@@ -67,7 +66,7 @@ export function createTransferChecks(state){
     /** @type {Record<string, any>[]} */
     const first = [];
     const counts = { checked, mismatches: 0, first };
-    /** @type {WeakMap<RegionRecord, { stamp: string, plan: import('../region.js').HashPlan,
+    /** @type {WeakMap<RegionRecord, { stamp: string, summary: import('./summary.js').RegionSummary,
      *     labels: Map<number, number>, privateLabels?: Map<number, number> }>} */
     const published = new WeakMap();
 
@@ -78,7 +77,8 @@ export function createTransferChecks(state){
             return { written: null, changed: null, moved: null, gone: true };
         }
         const before = published.get(record);
-        const changed = before ? hashOfPlan(read, before.plan) !== record.hash : null;
+        const changed = before
+            ? hashOfWords(read, before.summary, 0, SUMMARY_PARTS) !== record.hash : null;
         const moved = before ? rt.stamp(rt.facts.pages(record.facts)) !== before.stamp : null;
         /** @type {[number, number, number][]} */
         const pieces = [];
@@ -217,7 +217,7 @@ export function createTransferChecks(state){
          * @param {Pick<import('./cache.js').CachedRegion, 'labels' | 'privateLabels'>} built */
         publish(record, summary, built){
             published.set(record, { stamp: rt.stamp(rt.facts.pages(record.facts)),
-                plan: planOf(summary, 0, SUMMARY_PARTS), labels: new Map(built.labels),
+                summary, labels: new Map(built.labels),
                 privateLabels: built.privateLabels && new Map(built.privateLabels) });
         },
         /** A relink must keep public labels but can renumber private copies.
