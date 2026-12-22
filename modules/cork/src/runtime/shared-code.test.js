@@ -109,6 +109,29 @@ test('a reader the ring lapped is told everything went', ()=>{
     assert.deepEqual(seen, [[0x5000, 4]], 'and goes on from there');
 });
 
+test('the journal says how many pages a window of its writes lay on, and how far a reader fell'
+    + ' behind', ()=>{
+    const m = memory();
+    const [a, b] = [0, 1].map(index=>executor(m, index));
+    // Three in four on one page, the rest on eight others; then half a window more.
+    for (let i = 0; i < CODE_WRITE_SLOTS * 1.5; i++)
+    {
+        a.publish(i % 4 !== 0 ? 0x5000 + i % 4096 : 0x10000 + (i / 4 % 8) * 4096, 1);
+        if (i === 99 || i === 1099)
+        {
+            b.take(()=>{});
+        }
+    }
+    b.take(()=>{});
+    b.take(()=>{});
+    assert.deepEqual(a.journal(), { writes: 1.5 * CODE_WRITE_SLOTS, windows: 1, pages: 9,
+        mostPages: 9, busiest: 0.75 * CODE_WRITE_SLOTS, readings: 0, waiting: 0, mostWaiting: 0,
+        records: CODE_WRITE_SLOTS, pagesNow: 9 });
+    const { readings, waiting, mostWaiting } = b.journal();
+    assert.deepEqual([readings, waiting, mostWaiting], [3, 1.5 * CODE_WRITE_SLOTS,
+        1.5 * CODE_WRITE_SLOTS - 1100], 'a look that finds none is no reading');
+});
+
 test('stack pages one executor is told of, and switches one flips, every executor reads', ()=>{
     const m = memory();
     const [a, b] = [0, 1].map(index=>executor(m, index));
@@ -303,8 +326,10 @@ test('a lapped journal drops the regions whose bytes changed and keeps the rest'
     assert.equal(b.entryOf(written), -1, 'the region whose byte changed goes');
     assert.ok(b.entryOf(kept) >= 0, 'the region whose bytes are as formed stays');
     assert.equal(b.diagnostics().invalidations, 1);
-    assert.deepEqual(/** @type {any} */ (b.diagnostics()).journalLaps,
-        { laps: 1, checked: 2, dropped: 1 });
+    const { ms, longestMs, journal, ...laps } = /** @type {any} */ (b.diagnostics()).journalLaps;
+    assert.deepEqual(laps, { laps: 1, checked: 2, dropped: 1 });
+    assert.ok(ms > 0 && ms === longestMs, 'its one lap timed');
+    assert.deepEqual([journal.readings, journal.mostWaiting], [1, CODE_WRITE_SLOTS + 1]);
     assert.equal(/** @type {any} */ (a.diagnostics()).journalLaps.laps, 0, 'its own writes');
 });
 
@@ -348,8 +373,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
             b.takeCodeWrites();
             assert.deepEqual(starts.filter(at=>b.entryOf(at) < 0), rewritten);
             assert.equal(read, 0, 'the store was not asked');
-            assert.deepEqual(/** @type {any} */ (b.diagnostics()).journalLaps,
-                { laps: 1, checked: 30, dropped: rewritten.length });
+            const { laps, checked, dropped } = /** @type {any} */ (b.diagnostics()).journalLaps;
+            assert.deepEqual([laps, checked, dropped], [1, 30, rewritten.length]);
         });
 }
 

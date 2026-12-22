@@ -522,6 +522,8 @@ export function createCodeWrites(state){
         {
             // A lap loses the addresses. Check every region against its bytes.
             const { laps } = counts;
+            // Timed always: a lap is rare, and its cost is one hitch.
+            const began = performance.now();
             laps.laps++;
             laps.checked += rt.regions.size;
             const changed = new Set([...rt.regions].filter(bytesChanged));
@@ -530,6 +532,9 @@ export function createCodeWrites(state){
             {
                 invalidatePage(page, [...on].filter(record=>changed.has(record)));
             }
+            const took = performance.now() - began;
+            laps.ms += took;
+            laps.longestMs = Math.max(laps.longestMs, took);
             return;
         }
         storeIntoBlock(address, size);

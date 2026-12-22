@@ -239,6 +239,14 @@ test('a timeout uses the last frame report and says when it could not read one',
 
 test('the journal\'s laps are one line, and not measured where a runtime does not say', ()=>{
     assert.equal(describeLaps({}), 'journal laps: not measured');
-    assert.equal(describeLaps({ journalLaps: { laps: 2, checked: 90, dropped: 7 } }),
-        'journal laps: 2; 90 regions checked, 7 dropped');
+    const laps = { laps: 2, checked: 90, dropped: 7, ms: 5, longestMs: 3.25 };
+    const said = 'journal laps: 2; 90 regions checked, 7 dropped, 5.0 ms, longest 3.3 ms';
+    assert.equal(describeLaps({ journalLaps: laps }), said, 'a process of one executor');
+    const journal = { records: 4096, writes: 9000, windows: 2, pages: 30, mostPages: 20,
+        busiest: 6144, pagesNow: 4, readings: 8, waiting: 700, mostWaiting: 500 };
+    assert.equal(describeLaps({ journalLaps: { ...laps, journal } }), `${said}; wrote 9000, in 2`
+        + ' windows of 4096 on 15 pages each, 20 at most, the busiest page 75 % of one; 8 readings'
+        + ' found 700 records, 500 at most');
+    assert.ok(describeLaps({ journalLaps: { ...laps, journal: { ...journal, windows: 0 } } })
+        .includes('in 0 windows of 4096 (4 pages so far)'));
 });
