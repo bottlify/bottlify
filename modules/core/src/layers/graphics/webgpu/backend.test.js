@@ -11,7 +11,6 @@ import { createBackend } from './backend.js';
 import { createFakeDevice } from './internal/checked-device.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
-import { settledBytes } from '../opengl/allocation.fixture.js';
 
 // The clock's numbers, which only a build with diagnostics makes, are V8's own where `now`
 // is not taken into its callers. And in the last compiler's code the sampling profiler misses
@@ -1220,7 +1219,7 @@ test('a frame and its passes leave a bounded few bytes of the backend\'s own', a
         }
     };
     frames();
-    const bytes = await settledBytes(frames, FRAMES * 500, { within: '/webgpu/backend.js' });
+    const bytes = await bytesMadeIn('/webgpu/backend.js', frames, { windows: 12 });
     // An object of twenty calls a frame and one of lists a pass came to 6 KB; now 250 to 380.
     assert.ok(bytes <= FRAMES * 500, `${bytes / FRAMES} bytes a frame of ${PASSES} passes`);
 });
