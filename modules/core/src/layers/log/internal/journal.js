@@ -36,6 +36,8 @@ export const Level = Object.freeze({
     TRACE: 5,
 });
 
+/** @type {Map<string, number>} */
+const LEVEL_BY_NAME = new Map(Object.entries(Level));
 /** @type {Record<number, string>} */
 const LEVEL_NAMES = {
     1: 'error',
@@ -61,16 +63,22 @@ export function toLevel(value){
     {
         return value;
     }
-    if (typeof value === 'string')
+    const named = typeof value === 'string' ? LEVEL_BY_NAME.get(value.toUpperCase()) : undefined;
+    if (named !== undefined)
     {
-        const found = Object.entries(Level).find(([name])=>name === value.toUpperCase());
-        if (found)
-        {
-            return found[1];
-        }
+        return named;
     }
     throw new Error(`"${String(value)}" is not a log level`);
 }
+
+/**
+ * A record's level, given as one or by its name. A name that is none is an error, seen rather than
+ * thrown: a write never ends the run it is about.
+ *
+ * @param {number | string} level @returns {number}
+ */
+export const levelGiven = level=>(typeof level === 'number' ? level
+    : LEVEL_BY_NAME.get(level.toUpperCase()) ?? Level.ERROR);
 
 /** How often a drain reader's lap is written into the log, at most. */
 const WARN_EVERY_MS = 1000;

@@ -203,6 +203,19 @@ test('diagnostics still answers for the live instance', async()=>{
     await logModule.dispose();
 });
 
+test('a level given by its name is that level: kept, filtered and read as one', async()=>{
+    // Taken as it came, a name was no number: written past every filter, at no level at all.
+    const api = await createLogModule().create({ run: testRun, level: 'info' });
+    api.write('warn', 'names', 'a warning');
+    api.write('trace', 'names', 'not asked for');
+    api.write(api.Level.ERROR, 'names', 'an error');
+    assert.deepEqual(api.recent().filter((/** @type {any} */ one)=>one.category === 'names')
+        .map((/** @type {any} */ one)=>[one.level, one.text]),
+    [[api.Level.WARN, 'a warning'], [api.Level.ERROR, 'an error']]);
+    api.write('loud', 'names', 'no such level');
+    assert.equal(api.recent().at(-1)?.level, api.Level.ERROR, 'seen, and nothing thrown');
+});
+
 test('a process given the run\'s profiler measures into it: one frame record, from the machine\'s'
     + ' start', async()=>{
     // A launcher's game, started beside it, presented into a profiler of its
