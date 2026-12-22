@@ -145,6 +145,7 @@ const WM_NCLBUTTONDOWN = 0x00a1;
 const WM_RBUTTONDOWN = 0x0204;
 const WM_MBUTTONDOWN = 0x0207;
 const WM_MOUSELAST = 0x020d;
+const WM_CANCELMODE = 0x001f;
 const WM_KEYFIRST = 0x0100;
 const WM_KEYLAST = 0x0108;
 const WM_CAPTURECHANGED = 0x0215;
@@ -6712,6 +6713,14 @@ export function createWindowFunctions(host){
                 }
                 return 0;
             }
+            // What was going on in the window by the mouse is given up: a menu, a drag.
+            case WM_CANCELMODE:
+                menuTracking.cancel(record.hwnd);
+                if (captured === record.hwnd)
+                {
+                    releaseCapture();
+                }
+                return 0;
             case WM_SYSCOMMAND:
                 // A CBT hook hears the command before it is carried out.
                 return andThen(askCbt(HCBT_SYSCOMMAND, message.wParam, message.lParam,
@@ -7206,6 +7215,7 @@ export function createWindowFunctions(host){
     const menuTracking = createMenuTracking({ host, controls: controlHost,
         toolkit: controls.toolkit, live, deliver, translate, threadId: threadIdOf,
         menuOf: handle=>menus.menuOf(handle),
+        submenuOf: item=>menus.submenuOf(item),
         take: thread=>andThen(receiveSent(thread),
             ()=>takeThrough({ hwnd: ANY_WINDOW, first: 0, last: 0, remove: true }, thread)),
         // Each message is shown to the filter hooks as a MSG.

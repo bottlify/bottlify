@@ -112,37 +112,40 @@ export const POPUP_CLASS = '#32768';
  * next message as GetMessage takes it, or nothing yet; `bar`, a window's bar on the screen.
  *
  * @typedef {{ host: any, controls: any, toolkit: any, live: (hwnd: number) => any,
- *     menuOf: (handle: number) => any, take: (thread: unknown) => any, deliver: Function,
- *     translate: Function, filter: (message: any, code: number, thread: unknown) => any,
- *     threadId: (thread: unknown) => number | null,
- *     repaintBar: (record: any) => unknown, bar: BarOf }} TrackingHost
+ *     menuOf: (handle: number) => any, submenuOf: (item: any) => any, bar: BarOf,
+ *     take: (thread: unknown) => any, threadId: (thread: unknown) => number | null,
+ *     filter: (message: any, code: number, thread: unknown) => any, deliver: Function,
+ *     translate: Function, repaintBar: (record: any) => unknown }} TrackingHost
  */
 
 /** @param {TrackingHost} given */
 export function createMenuTracking(given){
-    const { host, controls, toolkit, live, menuOf, take, deliver, translate, filter } = given;
+    const { host, controls, toolkit, live, menuOf, submenuOf } = given;
+    const { take, deliver, translate, filter } = given;
     /** The popups open, by their windows. @type {Map<number, Level>} */
     const open = new Map();
-    /** The menu being tracked. @type {{ ended: boolean } | null} */
+    /** The menu being tracked. @type {{ ended: boolean, owner: number } | null} */
     let active = null;
 
     /** @typedef {(size: { width: number, height: number }) => { x: number, y: number }} Place */
     /**
      * Follows a menu until something is chosen or it is dismissed: `start`, the item of the
-     * bar pressed; `place`, where a popup of the size goes. Answers the command, or 0.
+     * bar pressed; `place`, where a popup of the size goes. Answers the command, or 0, and
+     * whether there was anything to choose from.
      *
      * @param {any} owner  The window told of it. @param {any} menu
      * @param {{ bar?: boolean, start?: number, flags?: number, place?: Place }} how
-     * @param {unknown} thread @returns {Promise<number>}
+     * @param {unknown} thread @returns {Promise<{ id: number, empty: boolean }>}
      */
     const follow = async(owner, menu, how, thread)=>{
         const { bar = false, start = -1, flags = 0 } = how;
-        const tracked = { ended: false };
+        const tracked = { ended: false, owner: owner.hwnd };
         active = tracked;
         /** @type {Level[]} */
         const levels = [];
         /** @type {{ menu: any, index: number } | null} */
         let chosen = null;
+        let empty = true;
         const screen = host.screen ?? { width: 640, height: 480 };
         /** @param {number} message @param {number} wParam @param {number} lParam */
         const say = async(message, wParam, lParam)=>((flags & TPM_NONOTIFY) !== 0
@@ -213,6 +216,10 @@ export function createMenuTracking(given){
          */
         const openPopup = async(shown, index, place)=>{
             await say(WM_INITMENUPOPUP, shown.handle, index);
+            if (shown.items.length === 0)
+            {
+                return;
+            }
             /** @type {Map<any, { width: number, height: number }>} */
             const sizes = new Map();
             for (const item of shown.items)
@@ -256,7 +263,7 @@ export function createMenuTracking(given){
         const enter = async(depth, index)=>{
             const level = levels[depth];
             const item = level?.menu.items[index];
-            const submenu = item && ((item.state ?? 0) & MF_GRAYED) === 0 ? menuOf(item.submenu)
+            const submenu = item && ((item.state ?? 0) & MF_GRAYED) === 0 ? submenuOf(item)
                 : null;
             if (!submenu || levels.length > depth + 1)
             {
@@ -476,7 +483,12 @@ export function createMenuTracking(given){
         await say(WM_INITMENU, menu.handle, 0);
         try
         {
-            if (bar)
+            // The program may have given it up already, told that it begins.
+            if (tracked.ended)
+            {
+                empty = false;
+            }
+            else if (bar)
             {
                 const placed = given.bar(owner);
                 if (placed)
@@ -490,6 +502,7 @@ export function createMenuTracking(given){
             {
                 await openPopup(menu, 0, how.place ?? (()=>({ x: 0, y: 0 })));
             }
+            empty &&= levels.length === 0;
             let idleTold = false;
             while (!tracked.ended && levels.length > 0 && live(owner.hwnd)
                 && controls.capture() === owner.hwnd)
@@ -555,12 +568,12 @@ export function createMenuTracking(given){
             {
                 controls.releaseCapture();
             }
-            await say(WM_MENUSELECT, 0xffff0000, 0);
+            await (empty ? 0 : say(WM_MENUSELECT, 0xffff0000, 0));
             await say(WM_EXITMENULOOP, bar ? 0 : 1, 0);
         }
         if (!chosen)
         {
-            return 0;
+            return { id: 0, empty };
         }
         const { menu: from, index } = /** @type {{ menu: any, index: number }} */ (chosen);
         const { id } = from.items[index];
@@ -571,7 +584,7 @@ export function createMenuTracking(given){
                 ? { hwnd: owner.hwnd, message: WM_MENUCOMMAND, wParam: index, lParam: from.handle }
                 : { hwnd: owner.hwnd, message: WM_COMMAND, wParam: id & 0xffff, lParam: 0 });
         }
-        return id;
+        return { id, empty };
     };
 
     return {
@@ -662,12 +675,21 @@ export function createMenuTracking(given){
                     'nobody to choose from a menu, the run is unattended: dismissed');
                 return 0;
             }
+            host.setLastError?.(0);
             return follow(owner, menu, { flags, place: ({ width, height })=>({
                 x: (flags & TPM_RIGHTALIGN) !== 0 ? x - width
                     : (flags & TPM_CENTERALIGN) !== 0 ? x - (width >> 1) : x,
                 y: (flags & TPM_BOTTOMALIGN) !== 0 ? y - height
                     : (flags & TPM_VCENTERALIGN) !== 0 ? y - (height >> 1) : y }) }, thread)
-                .then(id=>((flags & TPM_RETURNCMD) !== 0 ? id : 1));
+                .then(({ id, empty })=>((flags & TPM_RETURNCMD) !== 0 ? id : empty ? 0 : 1));
+        },
+
+        /** WM_CANCELMODE to a window: the menu it owns is over. @param {number} hwnd */
+        cancel(hwnd){
+            if (active?.owner === hwnd)
+            {
+                active.ended = true;
+            }
         },
 
         /** EndMenu: the menu being tracked is over. */

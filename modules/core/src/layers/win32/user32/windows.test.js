@@ -8771,3 +8771,60 @@ test('a key\'s character comes before the next key, and each key has the focus o
     fns.SetFocus.handler([first]);
     assert.deepEqual(take([0, WM_KEYDOWN, WM_KEYDOWN]), [WM_KEYDOWN, first]);
 });
+
+const [WM_ENABLE_SENT, WM_CANCELMODE] = [0x000a, 0x001f];
+
+test('a window being disabled is told to give up what the mouse does in it, and then of it', ()=>{
+    /** @type {any[]} */
+    const heard = [];
+    const context = setup({ reply: message=>{
+        if ([WM_CANCELMODE, WM_ENABLE_SENT].includes(message.message))
+        {
+            heard.push([message.message, context.fns.IsWindowEnabled.handler([message.hwnd]),
+                context.fns.GetCapture.handler()]);
+        }
+        return context.fns.DefWindowProcA.handler([message.hwnd, message.message,
+            message.wParam, message.lParam]);
+    } });
+    const { fns, memory } = context;
+    putClass(memory);
+    fns.RegisterClassA.handler([CLASS_STRUCT]);
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    fns.SetCapture.handler([hwnd]);
+    assert.equal(fns.EnableWindow.handler([hwnd, 0]), 0);
+    assert.equal(fns.EnableWindow.handler([hwnd, 0]), 1);
+    assert.equal(fns.EnableWindow.handler([hwnd, 1]), 1);
+    assert.deepEqual(heard, [[WM_CANCELMODE, 1, hwnd], [WM_ENABLE_SENT, 0, 0],
+        [WM_ENABLE_SENT, 1, 0]]);
+    // Another window's capture is not this one's to give up.
+    const other = createWindow(fns, memory, { style: WS_VISIBLE });
+    fns.SetCapture.handler([other]);
+    fns.SendMessageA.handler([hwnd, WM_CANCELMODE, 0, 0]);
+    assert.equal(fns.GetCapture.handler(), other);
+});
+
+test('a menu given up while its owner hears that it begins is never shown', async()=>{
+    const [WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_ENTERIDLE, WM_INITMENUPOPUP]
+        = [0x0211, 0x0212, 0x0121, 0x0117];
+    /** @type {number[]} */
+    const heard = [];
+    const context = setup({ reply: message=>{
+        if ([WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_ENTERIDLE, WM_INITMENUPOPUP]
+            .includes(message.message))
+        {
+            heard.push(message.message);
+        }
+        return message.message === WM_ENTERMENULOOP
+            ? context.fns.SendMessageA.handler([message.hwnd, WM_CANCELMODE, 0, 0])
+            : context.fns.DefWindowProcA.handler([message.hwnd, message.message,
+                message.wParam, message.lParam]);
+    } });
+    const { fns, memory } = context;
+    putClass(memory);
+    fns.RegisterClassA.handler([CLASS_STRUCT]);
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    const menu = fns.CreatePopupMenu.handler();
+    fns.AppendMenuA.handler([menu, 0, 7, 0]);
+    assert.equal(await fns.TrackPopupMenu.handler([menu, 0, 10, 10, 0, hwnd, 0]), 1);
+    assert.deepEqual(heard, [WM_ENTERMENULOOP, WM_EXITMENULOOP]);
+});

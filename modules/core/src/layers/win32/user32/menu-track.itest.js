@@ -18,7 +18,7 @@ import { JOURNAL, programOf, wordsOf } from '../../../../../../tools/fixtures/fi
 /** @typedef {import('../../../../../../tools/fixtures/file-programs.mjs').Operand} Operand */
 
 const [MF_GRAYED, MF_POPUP, MF_SEPARATOR, TPM_RETURNCMD] = [0x1, 0x10, 0x800, 0x100];
-const WM_CHAR = 0x102;
+const [WM_CANCELMODE, WM_CHAR] = [0x1f, 0x102];
 const [WM_COMMAND, WM_NCLBUTTONDOWN, HTMENU, PM_REMOVE] = [0x111, 0xa1, 5, 1];
 const [OPEN, GRAY, DEEP] = [11, 12, 21];
 /** The rows of the popup: Open, Gray, a separator and More, by the middle of each. */
@@ -88,6 +88,23 @@ for (const [bits, AT] of /** @type {[32 | 64, number][]} */ ([[32, 0x2000_0000],
         steps.push(user('PeekMessageA', [{ of: 'm' }, 0, WM_CHAR, WM_CHAR, PM_REMOVE]),
             { note: 'status' });
         expected.push(['a character left', [0]]);
+
+        // A submenu destroyed is still the item's that holds it, and opens from there.
+        steps.push(user('DestroyMenu', [sub]), { note: 'status' }, user('IsMenu', [sub]),
+            { note: 'status' });
+        expected.push(['destroyed', [1, 0]]);
+        tracked('a submenu since destroyed', DEEP, ({ keys })=>keys('KeyM', 'Enter'));
+
+        // WM_CANCELMODE to its owner ends it, unchosen; one with nothing in it is not shown.
+        for (const [flags, answer] of [[TPM_RETURNCMD, 0], [0, 1]])
+        {
+            steps.push(user('PostMessageA', [w, WM_CANCELMODE, 0, 0]),
+                user('TrackPopupMenu', [popup, flags, 100, 120, 0, w, 0]), { note: 'status' });
+            expected.push([`cancelled, by ${flags}`, [answer]]);
+        }
+        steps.push(user('CreatePopupMenu', [], 'sub'),
+            user('TrackPopupMenu', [sub, 0, 100, 120, 0, w, 0]), { note: 'status' });
+        expected.push(['an empty one', [0]]);
 
         const app = await createApp({ ...bits === 64 ? { machine: 'amd64' } : {}, windows: 'win10',
             unattended: false, screen: { width: 800, height: 600, bitsPerPixel: 32 },

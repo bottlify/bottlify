@@ -609,7 +609,7 @@ const ERROR_INVALID_CURSOR_HANDLE = 1402;
  * @param {(menus: { load: (instance: number, key: number | string) => number,
  *     barHeight: (record: any) => number, drawBar: (record: any, hdc: number,
  *         at: { left: number, top: number }, toolkit: any) => void,
- *     menuOf: (handle: number) => any,
+ *     menuOf: (handle: number) => any, submenuOf: (item: any) => any,
  *     layOut: (record: any, menu: any) => import('./menu-bar.js').BarLayout })
  *         => void} [options.menus]
  *        Handed what the window manager asks of menus: one loaded out of a module, for a
@@ -1037,6 +1037,9 @@ export function createObjectFunctions(options){
     /** @param {number} handle @returns {any | null} */
     const menuOf = handle=>menus.get(handle >>> 0) ?? null;
 
+    /** The menu an item opens. One destroyed while the item holds it still opens from there. */
+    const submenuOf = (/** @type {any} */ item)=>item.held ?? menuOf(item.submenu);
+
     /**
      * GetMenuDefaultItem, following a default popup down at most as deep
      * as a menu may nest.
@@ -1398,7 +1401,7 @@ export function createObjectFunctions(options){
         layOutBar(record, menu), at);
     };
 
-    options.menus?.({ load: loadMenu, barHeight, drawBar, menuOf, layOut: layOutBar });
+    options.menus?.({ load: loadMenu, barHeight, drawBar, menuOf, submenuOf, layOut: layOutBar });
 
     /**
      * A bar's layout as it stands, or null where none was made or the menu
@@ -1689,6 +1692,10 @@ export function createObjectFunctions(options){
                 {
                     held[name] = described[name];
                 }
+            }
+            if ((described.mask & MIIM_SUBMENU) !== 0)
+            {
+                held.held = null;
             }
             if (described.text !== null)
             {
@@ -2025,11 +2032,22 @@ export function createObjectFunctions(options){
                 const destroy = each=>{
                     menus.delete(each.handle);
                     host.handles.close(each.handle);
+                    for (const holder of menus.values())
+                    {
+                        for (const item of holder.items)
+                        {
+                            if (item.submenu === each.handle && !item.held)
+                            {
+                                item.held = each;
+                            }
+                        }
+                    }
                     for (const item of each.items)
                     {
                         const child = menuOf(item.submenu);
                         if (child)
                         {
+                            item.held = child;
                             destroy(child);
                         }
                     }
