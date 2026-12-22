@@ -2998,8 +2998,10 @@ from the GPU instead would make a lock wait for a frame. What the processor read
 make a draw - the indices of a fan, a flat-shaded strip, a wireframe or points, and the vertices of
 points - goes to the graphics worker with the draw. An indexed strip with 0xFFFF (0xFFFFFFFF in 32
 bits) among its indices is rewritten too, and looking for one at every strip would cost each draw its
-indices: they are looked through when the program next locks the buffer to write, and if one is there
-the lock returns once the draws before it are played. *2026-12-21, indices 2026-12-22.*
+indices: they are looked through when the program next locks any of them to write, and if one is there
+the lock returns once the draws before it are played. A lock that finds none costs 5 us at 3000
+indices drawn, 39 at 30000 and 140 to 280 at 100000 (16-bit, median of 200 locks, node 24 over a
+test's shared memory; in a browser not measured). *2026-12-21, indices 2026-12-22.*
 
 ## Graphics replies under pressure (2026-12-15)
 
