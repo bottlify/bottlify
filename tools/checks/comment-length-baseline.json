@@ -41,7 +41,7 @@
  "modules/core/src/layers/audio/dmusic/riff.js": 6,
  "modules/core/src/layers/audio/dmusic/test-fixtures.js": 1,
  "modules/core/src/layers/audio/dsound/buffers.js": 8,
- "modules/core/src/layers/audio/dsound/seam.js": 10,
+ "modules/core/src/layers/audio/dsound/seam.js": 9,
  "modules/core/src/layers/audio/dsound/spatial.js": 1,
  "modules/core/src/layers/audio/module.js": 3,
  "modules/core/src/layers/audio/output/mix.js": 6,
