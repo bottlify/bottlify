@@ -6,8 +6,8 @@
 
 /**
  * The time-stamp counter every executor of a process shares, in the run's memory: the
- * guest's clock as the process last published it (a seqlock: one writer, the process,
- * read whole by every executor), and the last count any of them read, under an owned lock
+ * guest's clock as the process last moved it and when that was (a seqlock: one writer, the
+ * process, read whole by every executor), and the last count any of them read, under an owned lock
  * (`lockOwned`), so a count read on one executor is never below one read on another. An
  * executor gone while it holds the lock is repaired by Cellar, not waited on for good.
  */
@@ -22,6 +22,8 @@ const LAST_HIGH = 1;
 const LAST_LOW = 2;
 const LINE_WORDS = 16;
 const WORD = 2 ** 32;
+/** The guest's clock and the host's as it was moved, two words each. */
+const CLOCK_WORDS = 4;
 
 /**
  * Where a process's counter lies: the lock's line, then the guest clock's seqlock.
@@ -39,8 +41,8 @@ const WORD = 2 ** 32;
  * @returns {TscPlace}
  */
 export function placeTsc(run){
-    const line = placeWords(run, LINE_WORDS + seqlockBytes({ words: 2 }) / 4);
-    const clock = createSeqlockMemory({ words: 2, memory: line.memory,
+    const line = placeWords(run, LINE_WORDS + seqlockBytes({ words: CLOCK_WORDS }) / 4);
+    const clock = createSeqlockMemory({ words: CLOCK_WORDS, memory: line.memory,
         at: line.at + LINE_WORDS * 4 });
     return { line: { ...line, count: LINE_WORDS }, clock };
 }
@@ -53,27 +55,33 @@ export function placeTsc(run){
 export function openTsc(place, identity){
     const words = wordsAt(place.line);
     const clock = openSeqlock(place.clock);
-    const pair = new Int32Array(2);
+    const published = new Int32Array(CLOCK_WORDS);
     return {
         /**
-         * The guest's clock in microseconds as last published, null before it ever was.
-         * Sleeps while the process writes it, a few stores.
+         * The guest's clock and the host's (one origin for every thread) as the process
+         * last moved the first, in microseconds, into `moved`; false before it ever did.
+         * Sleeps while the process writes them, a few stores.
          *
-         * @returns {number | null}
+         * @param {Float64Array} moved
          */
-        guestUs(){
+        read(moved){
             if (clock.generation() === 0)
             {
-                return null;
+                return false;
             }
-            clock.read(pair);
-            return pair[0] * WORD + (pair[1] >>> 0);
+            clock.read(published);
+            moved[0] = published[0] * WORD + (published[1] >>> 0);
+            moved[1] = published[2] * WORD + (published[3] >>> 0);
+            return true;
         },
-        /** The process's publication of its clock. @param {number} us */
-        publish(us){
-            pair[0] = Math.floor(us / WORD);
-            pair[1] = us % WORD;
-            clock.write(pair);
+        /** The process's publication of the same. @param {Float64Array} moved */
+        publish(moved){
+            for (let at = 0; at < 2; at++)
+            {
+                published[2 * at] = Math.floor(moved[at] / WORD);
+                published[2 * at + 1] = moved[at] % WORD;
+            }
+            clock.write(published);
         },
         /**
          * The count to answer for `ticks`: past every count any executor read before.

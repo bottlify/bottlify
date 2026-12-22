@@ -139,7 +139,9 @@ slices the guest ran.** Everything between two slices (the yield, the mix, the p
 pass on the wall clock without moving virtual time, so a device paced by that clock (a
 `DirectSound` cursor) never finished a buffer for a title that spins on it instead of waiting.
 Capped at a quarter second so a genuine stall (a fetch, a hidden tab) isn't handed to the program
-as time it spent. *2026-09-08, `33f251d6`.*
+as time it spent. The time-stamp counter, and QueryPerformanceCounter made of it, goes on inside a
+turn from the moment of the last credit under the same cap (`system/guest-time.js`), so a credit is
+no step in it. *2026-09-08, `33f251d6`; revised 2026-12-22.*
 
 **A22. `WM_NCCREATE` and then `WM_CREATE` are sent when a window is made.** A window procedure
 does its real setup in `WM_CREATE`; without it a window looks real and does nothing. `WM_NCCREATE`

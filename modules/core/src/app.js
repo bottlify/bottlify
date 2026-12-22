@@ -87,6 +87,7 @@ import { processMemories } from './process/memories.js';
 import { compatibilityOf } from './process/image-resources.js';
 import { processSound } from './process/sound.js';
 import { classServers } from './process/servers.js';
+import { CLOCK_CREDIT_CAP_MS } from './system/guest-time.js';
 import { IDLE_LOOK_MS } from './process/run-waits.js';
 import { ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE } from './process/process-layout.js';
 import {
@@ -3397,12 +3398,6 @@ async function buildApp(options){
     /** The guest's own clock, and the host clock it is credited from. */
     const clock = core.api('kernel').clock;
     const clockSource = ()=>Date.now();
-    /**
-     * Longer than this between two credits is a stall, not the program's time.
-     * Generous next to a turn -- a slice is a few milliseconds and a yield less
-     * -- and short next to anything a person would notice as the page hanging.
-     */
-    const CLOCK_CREDIT_CAP_MS = 250;
     const creditClock = clockCredit(clockSource, clock, CLOCK_CREDIT_CAP_MS);
     kernel.refreshClockWith?.(()=>creditClock());
     // A wait whose object another process of the run may set is sat through

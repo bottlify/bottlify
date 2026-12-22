@@ -19,9 +19,11 @@ test('the counter lies in the run\'s memory: the clock published whole, every co
         assert.ok(place.line.memory === run.memory, 'placed in the run\'s memory');
         const process = openTsc(place, run.identity);
         const executor = openTsc(place, run.identities.join());
-        assert.equal(executor.guestUs(), null, 'not yet published');
-        process.publish(2 ** 33 + 7);
-        assert.equal(executor.guestUs(), 2 ** 33 + 7, 'both words, past 32 bits');
+        const moved = new Float64Array(2);
+        assert.equal(executor.read(moved), false, 'not yet published');
+        process.publish(Float64Array.of(2 ** 33 + 7, 1.7e15 + 3));
+        assert.equal(executor.read(moved), true);
+        assert.deepEqual([...moved], [2 ** 33 + 7, 1.7e15 + 3], 'whole, past 32 bits');
         assert.equal(process.later(100), 100);
         assert.equal(executor.later(50), 101, 'never below a count read on another thread');
         assert.equal(executor.later(2 ** 40), 2 ** 40);
