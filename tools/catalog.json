@@ -97,6 +97,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/run/thread-heaps.mjs",
+   "category": "run",
+   "browser": true,
+   "question": "What does each thread of the shipped build hold while a program runs: its heap, its buffers, the source it loaded?",
+   "command": "node tools/run/thread-heaps.mjs <program.exe> [--dist DIR]... [--runs 5] [--concurrency 2] [--settle 4000] [--real-canvas] [--json]",
+   "tests": [],
+   "kind": "instrument",
+   "sample": "dist  engine  heap MiB 5.72 [5.72-5.72] of 1\ndist  engine  source MB 2.60 [2.60-2.60] of 1\ndist  process  heap MiB 24.43 [24.43-24.43] of 1\ndist  process  source MB 8.45 [8.45-8.45] of 1\ndist  graphics  heap MiB 4.12 [4.12-4.12] of 1\ndist  renderer  RSS MiB 277.95 [277.95-277.95] of 1",
+   "source": "node tools/run/thread-heaps.mjs d9.exe --runs 1 (a program of d3d9-frames-program.mjs), headless Chromium 1243 on SwiftShader, a 4-core VM, 2026-12-22; six of its lines",
+   "read": "The median of the runs, then the lowest and the highest. The heap is after a collection and holds no source text, which V8 keeps outside it: a thread's source is counted beside. A difference of one heap between two builds that is about 0.1 to 1 MB may be a function's machine code and not what the program keeps: look at it in a heap snapshot. A run in which the program ended or the GPU was lost is an error, not a figure."
+  },
+  {
    "path": "tools/run/graphics-worker.mjs",
    "category": "run",
    "browser": false,
@@ -1574,6 +1586,17 @@
    "question": "Node's V8 set as Chromium's, for a tool that measures cork",
    "command": "",
    "tests": []
+  },
+  {
+   "path": "tools/lib/canvas-texture.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": true,
+   "question": "A canvas for a browser whose software GPU loses the device once one is shown: a plain texture in its place",
+   "command": "import { CANVAS_ON_TEXTURE } from '../lib/canvas-texture.mjs'",
+   "tests": [
+    "tools/lib/canvas-texture.test.js"
+   ]
   },
   {
    "path": "tools/lib/cdp.mjs",

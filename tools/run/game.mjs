@@ -275,6 +275,12 @@ function parse(argv){
         ? { ...mode.cork, ...JSON.parse(argv[argv.indexOf('--cork-config') + 1]) }
         : mode.cork;
     const ranges = parseWriteWatches(argv);
+    if (argv.includes('--graphics-worker') && !argv.includes('--worker'))
+    {
+        // The graphics worker is lent the memory over the link of an engine in a worker.
+        throw new Error('game: --graphics-worker needs --worker: the engine on the page\'s own'
+            + ' thread has no way to lend it what a draw reads');
+    }
     return {
         mode: mode.name,
         id,
