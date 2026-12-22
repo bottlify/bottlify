@@ -191,18 +191,11 @@ export function processController(deps){
                     // sound is pumped so that a cursor read there is current.
                     creditClock();
 
-                    // One yield per turn, so a host function suspended on a
-                    // guest callback can make progress between them. Without it
-                    // the loop never returns to the event loop on its normal
-                    // path and such a handler would be resumed exactly never.
-                    // Not for a turn with no call suspended: an await is some
-                    // 270 bytes, at tens of thousands of turns a second, and
-                    // what else waits on a promise has the next yield, a few
-                    // milliseconds off.
-                    //
-                    // Bracketed because that handler runs here: whatever a
-                    // resumed host call then does is this turn's cost, and it is
-                    // charged to nothing if nobody opened a phase around it.
+                    // So that a host function suspended on a guest callback goes on
+                    // between turns. Only while a call is suspended: an await is some
+                    // 270 bytes a turn, and what else waits on a promise has the next
+                    // yield, a few milliseconds off. A phase of its own, as what the
+                    // resumed call does is this turn's cost.
                     journal.begin('microtasks', journal.PhaseKind.HOST);
                     if (bridge.suspended() > 0 || idlers.value.length > 0)
                     {

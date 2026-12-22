@@ -45,14 +45,9 @@ export function createSwitcher({ cpu, memory = null }){
         returnValue: /** @type {any} */ (0), registers: /** @type {any} */ (null) };
 
     /**
-     * A call parked before its stub's `ret` ran returns through that `ret`:
-     * the return address put back where the park loop's stood, and the thread
-     * at the `ret` itself. The thread retires the `ret` as a call answered at
-     * once does, so what a thread retires does not depend on whether its call
-     * waited -- which on several executors is the executors' timing. A stub
-     * whose `ret` has run, or a resume elsewhere, goes where it says.
-     *
-     * Answers `where`, filled.
+     * A call parked before its stub's `ret` ran returns through that `ret`, its return
+     * address put back where the park loop's stood: the thread retires what a call answered
+     * at once does, whether or not it waited. One past it goes where it says. Answers `where`.
      *
      * @param {any} context @param {any} resume
      */
