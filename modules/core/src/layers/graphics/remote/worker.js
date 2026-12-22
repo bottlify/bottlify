@@ -342,12 +342,19 @@ export function serveGraphics(scope, deps){
      *
      * @param {any} backend @param {number | undefined} source
      */
-    const drawingFor = (backend, source)=>Object.create(backend, {
-        beginFrame: {
-            writable: true,
-            value: (/** @type {any[]} */ ...args)=>{
-                const frame = backend.beginFrame(...args);
-                return Object.create(frame, {
+    const drawingFor = (backend, source)=>{
+        // The backend's frame is one object, each begun in it, and so is the view of it.
+        /** @type {any} */
+        let begun = null;
+        /** @type {any} */
+        let view = null;
+        /** @param {any} [options] @param {any} [owner] */
+        const beginFrame = (options, owner)=>{
+            const frame = backend.beginFrame(options, owner);
+            if (frame !== begun)
+            {
+                begun = frame;
+                view = Object.create(frame, {
                     end: {
                         value: ()=>{
                             const before = playing;
@@ -363,9 +370,11 @@ export function serveGraphics(scope, deps){
                         },
                     },
                 });
-            },
-        },
-    });
+            }
+            return view;
+        };
+        return Object.create(backend, { beginFrame: { writable: true, value: beginFrame } });
+    };
     /** Whether a frame sent has not yet been shown by the program's thread. */
     let sending = false;
     /** The frames sent so far: each goes with its number, which its showing answers with. */
