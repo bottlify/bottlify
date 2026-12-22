@@ -45,8 +45,8 @@ const ARTIFACT = 'video-decoder.wasm';
 const RELEASE_REPO = 'bottlify/bottlify';
 const FFMPEG = {
     repo: 'https://github.com/FFmpeg/FFmpeg',
-    tag: 'n9.0.2',
-    commit: '946fcce07b6dcd0331c8cc609192aeff5e1924f8',
+    tag: 'n9.1',
+    commit: '74e4393595cf2b5857f0da925c4e0dd74ea306e5',
     license: 'LGPL-2.1-or-later',
 };
 
