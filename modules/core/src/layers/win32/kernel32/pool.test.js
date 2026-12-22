@@ -103,7 +103,9 @@ function machine(width, given = {}){
                     return event;
                 },
             },
-            timeNow: ()=>now, clock: { virtualTime: ()=>now, wallClock: ()=>1_000_000 },
+            timeNow: ()=>now,
+            // As last credited: behind, and no timer's due time is counted from it.
+            clock: { virtualTime: ()=>now - 3, wallClock: ()=>1_000_000 },
         },
         register: (name, fn)=>{
             traps[name] = fn;

@@ -957,6 +957,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           kernel32's WaitForMultipleObjects, by its own arguments. What a
  *           wait that also watches the queue defers the handles to; absent, a
  *           wait on handles fails and a wait on the queue alone still works.
+ * @property {() => number} [timeNow]  `now` brought up to the host's clock.
  * @property {() => number} [now]
  *           The guest's clock in milliseconds, for a wait with a deadline.
  * @property {(service: WindowService) => void} [windowService]
@@ -1707,7 +1708,7 @@ export function createWindowFunctions(host){
             return 1;
         }
         const clock = host.now ?? (()=>0);
-        const deadline = how.timeout === undefined ? Infinity : clock() + how.timeout;
+        const deadline = how.timeout === undefined ? Infinity : fromNow(how.timeout);
         return (async()=>{
             while (!sent.replied)
             {
@@ -1864,7 +1865,7 @@ export function createWindowFunctions(host){
             return 1;
         }
         const clock = host.now ?? (()=>0);
-        const deadline = how.timeout === undefined ? Infinity : clock() + how.timeout;
+        const deadline = how.timeout === undefined ? Infinity : fromNow(how.timeout);
         return (async()=>{
             for (;;)
             {
@@ -2086,6 +2087,9 @@ export function createWindowFunctions(host){
             return result;
         });
     };
+
+    /** When a wait of `ms` from now is over, on the clock `host.now` reads. @param {number} ms */
+    const fromNow = ms=>(host.timeNow?.() ?? host.now?.() ?? 0) + ms;
 
     /**
      * The QS_* mask of each thread's last MsgWaitForMultipleObjects that
@@ -9962,7 +9966,7 @@ export function createWindowFunctions(host){
                     }
                     return askHandles(wait);
                 }
-                const deadline = wait === INFINITE ? null : (host.now?.() ?? 0) + wait;
+                const deadline = wait === INFINITE ? null : fromNow(wait);
                 return (async()=>{
                     for (;;)
                     {

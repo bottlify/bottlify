@@ -721,7 +721,7 @@ export function createThreadPool(host){
         kernel.cancelTimer(timer.clock);
         timer.period = period;
         timer.spent = false;
-        const now = kernel.clock.virtualTime();
+        const now = kernel.timeNow();
         if (due === 0)
         {
             fire(timer);

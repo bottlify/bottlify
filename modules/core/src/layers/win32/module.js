@@ -6065,6 +6065,7 @@ export function createWin32Module(){
                     /** @param {number} thread @param {any} event */
                     inputArrived: (thread, event)=>kernel.setEvent(event),
                     now: ()=>kernel.clock.virtualTime(),
+                    timeNow: ()=>kernel.timeNow(),
                     created: config?.created ?? (()=>{}),
                     /** @param {number} instance @param {number} id */
                     loadString: (instance, id)=>modules.loadString?.(instance, id) ?? null,

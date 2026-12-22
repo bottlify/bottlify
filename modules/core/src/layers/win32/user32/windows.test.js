@@ -246,6 +246,7 @@ function paintedHost(fills, presents, clips, scrolls = []){
  *        arrive late; told the thread the call named, if it named one.
  * @param {(args: number[]) => number} [options.waitForObjects] kernel32's wait, faked.
  * @param {() => number} [options.now] The guest clock, for a wait with a deadline.
+ * @param {() => number} [options.timeNow] It, brought up to the host's.
  * @param {(entry: number, args: number[]) => any} [options.hookReply] What a hook
  *        procedure answers.
  * @param {(id: number) => boolean} [options.threadExists] Which thread identifiers
@@ -280,7 +281,7 @@ function setup({
     heap = false, reply, waitForObjects, now, hookReply, threadExists, trace, paint = false,
     caller = { current: THREAD }, queueNow, regionBox, setRegion, later, scrolls = [], directory,
     processId, pointerSize, waitForObjectsOrInput, inputArrived, onThreadEnd, memorySize,
-    windowClass, registerProcedure,
+    windowClass, registerProcedure, timeNow,
 } = {})
 {
     const memory = fakeMemory(memorySize, pointerSize);
@@ -375,7 +376,7 @@ function setup({
         waitForObjectsOrInput,
         inputArrived,
         onThreadEnd,
-        now,
+        now, timeNow,
         allocate: heap ? (/** @type {number} */ bytes)=>{
             const at = heapNext;
             heapNext += bytes;
@@ -2064,6 +2065,24 @@ test('MsgWaitForMultipleObjects with no handles is a sleep the queue can cut sho
     await tick();
     await tick();
     assert.equal(await expired, WAIT_TIMEOUT, 'and the deadline is kept on the guest clock');
+});
+
+test('MsgWaitForMultipleObjects waits its time from now, not from the last credit', async()=>{
+    let clock = 1000;
+    const { fns, tick } = setup({ now: ()=>clock, timeNow: ()=>clock += 3 });
+    let answer = 0;
+    Promise.resolve(fns.MsgWaitForMultipleObjects.handler([0, 0, 0, 500, QS_ALLINPUT]))
+        .then(value=>{
+            answer = value;
+        });
+    clock = 1502;
+    await tick();
+    await tick();
+    assert.equal(answer, 0, 'a millisecond short');
+    clock = 1503;
+    await tick();
+    await tick();
+    assert.equal(answer, WAIT_TIMEOUT);
 });
 
 test('MsgWaitForMultipleObjects wakes for input that arrived since the queue was last looked at',
