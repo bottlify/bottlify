@@ -2519,7 +2519,7 @@ export function createObjectFunctions(options){
                 const top = origin.y - layout.height;
                 return layout.rects.findIndex((/** @type {any} */ rect)=>
                     (x | 0) >= rect.left + origin.x && (x | 0) < rect.right + origin.x
-                    && (y | 0) >= rect.top + top && (y | 0) <= rect.bottom + top);
+                    && (y | 0) >= rect.top + top && (y | 0) < rect.bottom + top);
             },
         },
 

@@ -183,8 +183,11 @@ test('LoadIconMetric and LoadIconWithScaleDown load an icon of the size asked fo
     assert.deepEqual(call('LoadIconWithScaleDown', 0x400000, 100, 24, 20), [0, 0x71]);
     assert.equal(seen.splice(0)[1], 'size 112 1 24 20 0');
     assert.deepEqual(call('LoadIconMetric', 0x400000, 100, 7), [0x80070057, 0], 'E_INVALIDARG');
-    assert.deepEqual(call('LoadIconWithScaleDown', 0x400000, 5, 8, 8), [0x80070716, 0],
-        'ERROR_RESOURCE_NAME_NOT_FOUND');
+    assert.deepEqual(call('LoadIconWithScaleDown', 0x400000, 5, 8, 8), [0x80070715, 0],
+        'ERROR_RESOURCE_TYPE_NOT_FOUND');
+    seen.length = 0;
+    assert.deepEqual(call('LoadIconMetric', 0, 32512, 0), [0, 0x70], 'the system\'s, as it is');
+    assert.deepEqual(seen, ['load 0 32512 1 16 16 0'], 'neither copied nor destroyed');
     assert.deepEqual(call('LoadIconMetric', 0, 0, 1), [0x80070057, 0]);
 });
 
