@@ -14,5 +14,6 @@ test('records at the end of a memory of 4 GiB are read as those of any other', (
     new Uint32Array(buffer, records.byteOffset, 4).set([1, 2, 3, 0xffffffff]);
     const words = recordWords(records);
     const base = wordBase(records);
-    assert.deepEqual([0, 1, 2, 3].map(index=>commandWord(words, base + index)), [1, 2, 3, 0xffffffff]);
+    assert.deepEqual([0, 1, 2, 3].map(index=>commandWord(words, base + index)),
+        [1, 2, 3, 0xffffffff]);
 });
