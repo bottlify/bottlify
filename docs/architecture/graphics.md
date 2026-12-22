@@ -396,6 +396,10 @@ flowchart TB
   under NOOVERWRITE is not replayed at the host's entries: its draws read it. The buffer's one
   copy on the GPU holds the storage left after a move, so the pages of the storage moved onto
   count stale: a draw uploads what it reaches of them, an unlock only what was written.
+- **A draw from a buffer still locked.** Direct3D does not allow it and drivers draw from the
+  memory the lock handed out, so a draw reads what the program has stored there by then, in any
+  pool: a recorded one is lent those bytes with the call, and a draw before it, not submitted
+  yet, that read others there keeps them (the buffer's copy on the GPU is renamed under it).
 - **Who waits for whom.** `Present` waits for the graphics thread only when it is more than two frames
   behind. It does wait for the display, as a driver does: under every presentation interval but
   `IMMEDIATE` (windowed Direct3D 8 only under `COPY_VSYNC`) the calling thread stops until the next

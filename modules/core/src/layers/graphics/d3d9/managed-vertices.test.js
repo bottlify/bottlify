@@ -383,7 +383,7 @@ async function run(seed, pool, { lagging, points, version, usage = 0 }){
                 store(lock(buffers[other], 0, 0), STRIDE * 5);
                 ok(buffers[other].Unlock());
             }
-            else if (during === 1 && !lagging)
+            else if (during === 1)
             {
                 // Drawn while locked, which Direct3D 9 does not allow and drivers draw.
                 drawSome(buffer, count);
@@ -520,6 +520,85 @@ for (const [name, write] of Object.entries(WENT_ON))
             assert.equal(drawn.length, 2);
             assert.deepEqual(drawn, wanted);
         });
+    }
+}
+
+/**
+ * Draws from a buffer the program still holds locked, which Direct3D does not allow and
+ * drivers draw from the memory the lock handed out: `drawFirst` draws the first 240 bytes.
+ *
+ * @type {Record<string, (p: Awaited<ReturnType<typeof program>>, buffer: any,
+ *     drawFirst: () => void) => void>}
+ */
+const HELD = {
+    'drawn while locked and written again inside the lock': (p, buffer, drawFirst)=>{
+        const { ok, lock, store } = p;
+        const bits = lock(buffer, 0, 0);
+        store(bits, 256);
+        drawFirst();
+        store(bits + 32, 64);
+        drawFirst();
+        drawFirst();
+        ok(buffer.Unlock());
+        drawFirst();
+    },
+    'drawn before the lock, and in it before and after a write': (p, buffer, drawFirst)=>{
+        const { ok, lock, store } = p;
+        drawFirst();
+        const bits = lock(buffer, 0, 256);
+        drawFirst();
+        store(bits, 240);
+        drawFirst();
+        ok(buffer.Unlock());
+        store(lock(buffer, 0, 256), 256);
+        ok(buffer.Unlock());
+        drawFirst();
+    },
+    'drawn in part from what is locked and in part from what is not': (p, buffer, drawFirst)=>{
+        const { ok, lock, store } = p;
+        const bits = lock(buffer, 100, 60);
+        store(bits, 60);
+        drawFirst();
+        store(bits, 30);
+        drawFirst();
+        ok(buffer.Unlock());
+    },
+    'drawn inside a lock within a lock': (p, buffer, drawFirst)=>{
+        const { ok, lock, store } = p;
+        const outer = lock(buffer, 0, 0);
+        store(outer, 256);
+        const inner = lock(buffer, 64, 64);
+        store(inner, 64);
+        drawFirst();
+        ok(buffer.Unlock());
+        store(outer + 16, 64);
+        drawFirst();
+        ok(buffer.Unlock());
+        drawFirst();
+    },
+};
+
+for (const [name, does] of Object.entries(HELD))
+{
+    for (const { kind, pool, usage, ofIndices, which } of KINDS)
+    {
+        for (const lagging of [false, true])
+        {
+            test(`a ${kind} buffer of ${SIZES[which] * STRIDE} bytes ${name} shows each draw what`
+                + ` memory held at it, ${lagging ? 'played later' : 'drawn at once'}`, async()=>{
+                const made = await program(random(5), pool, lagging, 9, { usage, ofIndices });
+                const { buffers, ok, lock, store, draw, drawThrough, take, finish } = made;
+                const buffer = buffers[which];
+                take();
+                does(made, buffer, ()=>(ofIndices ? drawThrough(buffer, 120)
+                    : draw(buffer, 0, 0, 5)));
+                // What the program goes on to write, before a device played later has read.
+                store(lock(buffer, 0, 0), 256);
+                ok(buffer.Unlock());
+                const { drawn, wanted } = await finish();
+                assert.deepEqual(drawn, wanted);
+            });
+        }
     }
 }
 
@@ -678,9 +757,7 @@ for (const version of /** @type {const} */ ([8, 9]))
                 const how = { lagging, points: !lagging, version };
                 const kept = await run(seed, D3DPOOL.DEFAULT, how);
                 const managed = await run(seed, D3DPOOL.MANAGED, how);
-                // Drawn at once, some are drawn while locked, which only a managed one keeps
-                // apart from what is written after.
-                assert.deepEqual(lagging ? kept.drawn : [], lagging ? kept.wanted : []);
+                assert.deepEqual(kept.drawn, kept.wanted, `seed ${seed}: the default pool`);
                 assert.ok(managed.drawn.length > 40, `seed ${seed}: ${managed.drawn.length} draws`);
                 assert.deepEqual(managed.drawn, managed.wanted, `seed ${seed}`);
                 for (const count of SIZES)

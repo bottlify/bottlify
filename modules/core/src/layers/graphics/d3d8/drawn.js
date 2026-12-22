@@ -11,12 +11,11 @@ import { wroteSince } from '../opengl/kept-ranges.js';
 const DYNAMIC = 0x200;
 
 /**
- * Tells `drawsFrom` which bytes of each dynamic buffer a draw reads: a
- * dynamic buffer's memory stays the buffer's after its unlock, as a driver
- * keeps it, and a program may write it there and draw, so a device that
- * draws elsewhere has to send those bytes with the draw. Only dynamic
- * buffers: any other is written only between a lock and its unlock, which
- * send what they let the program write.
+ * Tells `drawsFrom` which bytes a draw reads of each buffer the program may be
+ * writing: a dynamic one's memory stays the buffer's after its unlock, as a driver
+ * keeps it, and any other's is written between a lock and its unlock, where a
+ * program may draw too. A device that draws elsewhere has to send those bytes
+ * with the draw; what an unlock sent before it is there.
  *
  * The vertices are the draw's own (`first`, `count`); a stream read once per
  * instance is read whole from its offset, since its stride does not say how
@@ -49,7 +48,7 @@ export function reportDynamicReads(drawsFrom, streams, first, count, indices, st
     {
         const stream = streams[k];
         const buffer = stream?.buffer;
-        if (!stream || !buffer || (buffer.usage & DYNAMIC) === 0 || !(stream.stride > 0))
+        if (!stream || !buffer || !mayBeWritten(buffer) || !(stream.stride > 0))
         {
             continue;
         }
@@ -58,12 +57,15 @@ export function reportDynamicReads(drawsFrom, streams, first, count, indices, st
         const to = stream.whole ? buffer.length : from + count * stream.stride;
         reportClamped(drawsFrom, buffer, from, to);
     }
-    if (indices && (indices.usage & DYNAMIC) !== 0)
+    if (indices && mayBeWritten(indices))
     {
         const size = indices.format === D3DFMT_INDEX.INDEX32 ? 4 : 2;
         reportClamped(drawsFrom, indices, startIndex * size, (startIndex + indexCount) * size);
     }
 }
+
+/** Whether the program may write a buffer now: a dynamic one, or one it holds locked. @param {any} buffer */
+const mayBeWritten = buffer=>(buffer.usage & DYNAMIC) !== 0 || buffer.locks?.count > 0;
 
 /** @param {(buffer: any, from: number, to: number) => void} drawsFrom @param {any} buffer @param {number} from @param {number} to */
 const reportClamped = (drawsFrom, buffer, from, to)=>{

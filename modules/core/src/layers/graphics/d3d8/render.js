@@ -5476,6 +5476,41 @@ export function createRenderer(options){
     };
 
     /**
+     * What a draw reaches of a buffer whose writes are watched: the pages written since they
+     * were sent, and all the call being played brought.
+     *
+     * @param {any} source  the guest's buffer @param {any} gpu  its backend buffer
+     * @param {any} tracked  its watch (`writtenOf`)
+     * @param {number} from @param {number} to  the bytes the draw reaches
+     */
+    const takeWritten = (source, gpu, tracked, from, to)=>{
+        if (tracked.stale.size > 0)
+        {
+            tracked.stale.take(Math.floor((source.base + from) / 4096),
+                Math.floor((source.base + to - 1) / 4096), tracked.dirty);
+        }
+        const count = unsentSpans(tracked, source, from, to, 0, source.length);
+        if (count > 0)
+        {
+            const stale = counters.shapes.staleDraws;
+            stale[source.length] = (stale[source.length] ?? 0) + 1;
+            frameStats.heldDraws++;
+        }
+        const system = buffers.get(source)?.system;
+        for (let index = 0; index < count; index += 2)
+        {
+            drawBase = UNSENT_SPANS[index];
+            if (system)
+            {
+                sendSystem(source, gpu, drawBase, UNSENT_SPANS[index + 1]);
+                continue;
+            }
+            guest.foldBytes(source.base + drawBase, UNSENT_SPANS[index + 1] - drawBase,
+                rewriteDraw, gpu);
+        }
+    };
+
+    /**
      * What a draw reaches of a buffer the device holds no lock on: a dynamic
      * buffer's memory stays the buffer's after the unlock, as a driver's
      * does, and a program may go on writing there: a game that skins its
@@ -5499,24 +5534,7 @@ export function createRenderer(options){
         const tracked = writtenOf(source, gpu);
         if (tracked)
         {
-            if (tracked.stale.size > 0)
-            {
-                tracked.stale.take(Math.floor((source.base + from) / 4096),
-                    Math.floor((source.base + to - 1) / 4096), tracked.dirty);
-            }
-            const count = unsentSpans(tracked, source, from, to, 0, source.length);
-            if (count > 0)
-            {
-                const stale = counters.shapes.staleDraws;
-                stale[source.length] = (stale[source.length] ?? 0) + 1;
-                frameStats.heldDraws++;
-            }
-            for (let index = 0; index < count; index += 2)
-            {
-                drawBase = UNSENT_SPANS[index];
-                guest.foldBytes(source.base + drawBase, UNSENT_SPANS[index + 1] - drawBase,
-                    rewriteDraw, gpu);
-            }
+            takeWritten(source, gpu, tracked, from, to);
             return;
         }
         // At every draw, however recently the range was compared: with no
@@ -5541,7 +5559,8 @@ export function createRenderer(options){
      * a program that locks its skinning buffer with DISCARD, appends a model's
      * vertices and draws them before it unlocks at the end of the frame relies
      * on that: drawn from the bytes of the unlock before, every model it drew
-     * stood in the pose of the frame before.
+     * stood in the pose of the frame before. A draw before it that read other
+     * bytes there keeps them (`rewrite`).
      *
      * What it reaches past the lock is read as from a buffer held by no lock:
      * after a move onto another storage those pages reach the GPU only with
@@ -5565,6 +5584,14 @@ export function createRenderer(options){
         if (end <= start)
         {
             readLoose(source, gpu, from, to);
+            return;
+        }
+        // A device played after the program went on reads what the draw was lent: the memory
+        // beside it may hold what the program stored since.
+        const tracked = options.watchWrites ? writtenOf(source, gpu) : null;
+        if (tracked && /** @type {any} */ (tracked.watch).brought)
+        {
+            takeWritten(source, gpu, tracked, from, to);
             return;
         }
         if (from < start)
@@ -10804,6 +10831,7 @@ export function createRenderer(options){
                 entry.held = null;
                 return;
             }
+            entry.gpu.writeOver(held);
             if (tracked)
             {
                 // What was written of the lock's range, as it is: nothing else

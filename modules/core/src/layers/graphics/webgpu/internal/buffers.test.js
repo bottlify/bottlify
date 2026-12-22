@@ -387,6 +387,36 @@ test('a NOOVERWRITE lock over bytes a draw not yet submitted reads renames, and 
     assert.equal(dynamic.diagnostics().overwrites, 1);
 });
 
+test('bytes rewritten under a draw not yet submitted leave it what it read, and the same bytes'
+    + ' or others beside it rename nothing', ()=>{
+    const { dynamic, endFrame } = carrying(4096);
+    fill(dynamic, 0, 4096, LockFlags.DISCARD, 0x22);
+    endFrame();
+    const lock = dynamic.lock(0, 4096, LockFlags.NONE);
+    dynamic.markRead(1024, 2048);
+    const read = dynamic.gpu;
+    dynamic.rewrite(1000, new Uint8Array(100).fill(0x22));
+    dynamic.rewrite(2048, new Uint8Array(64).fill(0x33));
+    assert.equal(dynamic.gpu, read, 'the same bytes, and others beside');
+    // The first of these the draw reads, the rest it does not.
+    dynamic.rewrite(2047, new Uint8Array(8).fill(0x44));
+    const second = dynamic.gpu;
+    assert.notEqual(second, read);
+    dynamic.markRead(2040, 2060);
+    dynamic.writeOver(lock);
+    assert.notEqual(dynamic.gpu, second, 'nor does the unlock write under a draw made inside');
+    const third = dynamic.gpu;
+    dynamic.writeOver(lock);
+    assert.equal(dynamic.gpu, third, 'once: nothing has read the new one');
+    lock.data.fill(0x55);
+    dynamic.unlock(lock);
+    endFrame();
+    assert.equal(read.bytes[2047], 0x22);
+    assert.equal(read.bytes[2048], 0x33, 'written before the rename');
+    assert.deepEqual([...second.bytes.subarray(2046, 2050)], [0x22, 0x44, 0x44, 0x44]);
+    assert.ok(third.bytes.every((/** @type {number} */ byte)=>byte === 0x55));
+});
+
 test('a submit forgets the ranges its frame read and keeps those of a frame recorded after it, '
     + 'so a NOOVERWRITE lock renames over these alone', ()=>{
     const { dynamic, endFrame } = carrying(4096);
