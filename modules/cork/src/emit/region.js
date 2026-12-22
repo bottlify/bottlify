@@ -210,10 +210,10 @@ export const CallStack = Object.freeze({
  * block and the locals it wrote before the call. Under `planPaths` also the
  * block's code the call is in, what that code wrote on every way to the call
  * (`must`), the locals the code after the call reads before writing (`after`),
- * and what the return reloads (`reloads`).
+ * and what it reloads (`reloads`); without, whether it empties the record (`emptied`).
  *
  * @typedef {{ block: number, written: LocalSet, must?: LocalSet, previous?: CallSite,
- *     exposed?: LocalSet, after?: LocalSet, reloads?: LocalSet }} CallSite
+ *     exposed?: LocalSet, after?: LocalSet, reloads?: LocalSet, emptied?: boolean }} CallSite
  */
 
 /**
@@ -3418,6 +3418,10 @@ export class RegionEmitter {
                         b.i32const(RECORD_ABSENT).localSet(Local.kind);
                     }
                 }
+                else if (kind === 'load' && record === true && site?.emptied === true)
+                {
+                    this.clearRecord(main);
+                }
                 else if (kind === 'load')
                 {
                     for (let f = 0; f < this.recordFields.length; f++)
@@ -4522,7 +4526,11 @@ export class RegionEmitter {
         this.b.i32const(code).localSet(Local.t0);
     }
 
-    clearRecord(){
+    /**
+     * The record's locals emptied: all of them, or those a finished body names.
+     * @param {Body} [used]
+     */
+    clearRecord(used = undefined){
         const { b } = this;
         // By type, so each zero after the first is the one before teed (`teesConstant`).
         for (const wide of [false, true])
@@ -4530,7 +4538,7 @@ export class RegionEmitter {
             for (let n = 0; n < this.recordFields.length; n++)
             {
                 const field = this.recordFields[n];
-                if (field.wide === wide)
+                if (field.wide === wide && (used === undefined || used.uses(field.local)))
                 {
                     (wide ? b.i64const(0n) : b.i32const(0)).localSet(field.local);
                 }
@@ -5522,9 +5530,8 @@ export class RegionEmitter {
 
     /**
      * A store of the registers outside a call, noted for `planPaths` with what
-     * the code before it wrote. A way out that empties the record writes its fields
-     * before its stores, inside a guard, where `must` counts no write: taken for a read
-     * of them, one such way out kept them reloaded after every call.
+     * the code before it wrote. One that empties the record writes its fields first, in
+     * a guard, where `must` counts no write: it read as a use of them after every call.
      *
      * @param {'exit' | 'ret' | 'full'} kind @param {boolean} [emptied]
      * @returns {number | undefined}

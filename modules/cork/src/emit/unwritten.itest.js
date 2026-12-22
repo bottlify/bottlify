@@ -22,11 +22,11 @@ import { formRegion } from '../region.js';
 import { ownLayout, placedLayout, sharedLayout } from '../runtime/layout.js';
 import { nested, pool, program, stacked } from '../testing/long-machine.js';
 import { CODE, POOL, bodyOf, preambleOf, programBytes, random } from '../testing/sequences.js';
-import { readAfterMarksIn } from '../testing/wasm-liveness.js';
+import { decodeFunctions, readAfterMarksIn } from '../testing/wasm-liveness.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
 import { UNWRITTEN_MARK } from './memory.js';
-import { Local, emitRegion, finishModule, prepareModule } from './region.js';
+import { emitRegion, finishModule, prepareModule } from './region.js';
 
 const IMAGE_BASE = 0x401000;
 const RAM = 16 << 20;
@@ -125,7 +125,7 @@ function seeded(bits){
         code: new Uint8Array(Buffer.from(code, 'hex')) }));
 }
 
-/** A program emitted with its marks. @param {Program} what @param {32 | 64} bits
+/** A program's module, its marks in it. @param {Program} what @param {32 | 64} bits
  * @param {Variant} variant */
 function marked(what, bits, { layout, options, fallback = 0 }){
     const m = new ModuleBuilder();
@@ -134,21 +134,36 @@ function marked(what, bits, { layout, options, fallback = 0 }){
     const { functionIndex } = emitRegion(context, regionAt(what, bits),
         { entryTop: 0, checked: options.precise === true, frameFallback: fallback });
     finishModule(context, [functionIndex]);
-    return readAfterMarksIn(m.toBytes(), UNWRITTEN_MARK);
+    return m.toBytes();
 }
 
-test('a way out that empties the flag record keeps none of it reloaded after a call', ()=>{
-    // call out of the region; L: sub ecx, 1; jnz L; hlt. The spent budget at L leaves with
-    // no flag alive, so nothing past the call reads the record the callee left.
-    const code = Uint8Array.from([0xe8, 0, 0x10, 0, 0, 0x83, 0xe9, 0x01, 0x75, 0xfb, 0xf4]);
-    const { marks, read } = marked({ name: 'loop', code, at: CODE, entry: CODE }, 32,
-        VARIANTS[32].framed());
-    assert.deepEqual(read, []);
-    for (const field of /** @type {const} */ (['kind', 'res', 'op1', 'op2']))
-    {
-        assert.ok(marks.includes(Local[field]), `${field} is reloaded`);
-    }
-});
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`the flag record is reloaded after a call only where a flag of it is read, ${bits}-bit`,
+        ()=>{
+            /** Loads of the record past the call. @param {number[]} first  what L begins with */
+            const reloads = first=>{
+                // call out of the region; L: first; sub ecx, 1; jnz L; hlt. The spent budget
+                // at L is a way out that hands on what L reads of the flags, or no flag.
+                const back = -(first.length + 5) & 0xff;
+                const code = Uint8Array.from([0xe8, 0, 0x10, 0, 0, ...first, 0x83, 0xe9, 0x01,
+                    0x75, back, 0xf4]);
+                const variant = VARIANTS[bits].framed();
+                const at = /** @type {number} */ (variant.layout.flagRecord);
+                const functions = decodeFunctions(marked({ name: 'loop', code, at: CODE,
+                    entry: CODE }, bits, variant));
+                const { ops } = functions[functions.length - 1];
+                const call = ops.findIndex(({ op })=>op === 0x11);
+                assert.ok(call > 0, 'the callee is called through the table');
+                return ops.slice(call).filter(({ op, value = 0 })=>(op === 0x28 || op === 0x29)
+                    && value >= at && value < at + 32).length;
+            };
+            // At 32 bits `cin` alone: the way out at hlt stores it beside a `sub`'s record,
+            // which has no use for it.
+            assert.equal(reloads([]), bits === 32 ? 1 : 0);
+            assert.ok(reloads([0x11, 0xd8]) > 0, 'adc eax, ebx reads the carry the callee left');
+        });
+}
 
 for (const bits of /** @type {const} */ ([32, 64]))
 {
@@ -159,7 +174,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             let marks = 0;
             for (const what of [...images(bits), ...seeded(bits)])
             {
-                const found = marked(what, bits, made);
+                const found = readAfterMarksIn(marked(what, bits, made), UNWRITTEN_MARK);
                 marks += found.marks.length;
                 assert.deepEqual(found.read, [],
                     `${what.name} at ${what.entry.toString(16)} reads a local left unwritten`);

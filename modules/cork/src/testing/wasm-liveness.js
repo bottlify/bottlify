@@ -13,7 +13,9 @@
  * instruction it does not know is an error, never skipped.
  */
 
-/** @typedef {{ op: number, value?: number, targets?: number[] }} Op */
+/** @typedef {{ op: number, value?: number, targets?: number[] }} Op
+ *     value: a branch's depth, a call's function, a local or global, a constant, an access's
+ *     offset */
 
 /** @param {Uint8Array} wasm @returns {{ locals: number, ops: Op[] }[]} */
 export function decodeFunctions(wasm){
@@ -53,7 +55,7 @@ export function decodeFunctions(wasm){
         {
             unsigned();
         }
-        unsigned();
+        return unsigned();
     };
     /** @returns {Op} */
     const next = ()=>{
@@ -83,7 +85,7 @@ export function decodeFunctions(wasm){
         }
         else if (op >= 0x28 && op <= 0x3e)
         {
-            memarg();
+            return { op, value: memarg() };
         }
         else if (op === 0x43 || op === 0x44)
         {

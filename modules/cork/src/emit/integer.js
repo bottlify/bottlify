@@ -26,7 +26,7 @@ import { emitCrt } from './crt.js';
 import { LONG_WIDE, registerLocal, shiftCountMask } from './width.js';
 
 export { translatesLong } from './long-ops.js';
-import { AF, CF, DF, OF, PF, SF, ZF } from '../decode/table.js';
+import { AF, ARITH_FLAGS, CF, DF, OF, PF, SF, ZF } from '../decode/table.js';
 import { guestOf } from '../region.js';
 import { SYSTEM_TABLES, cpuidLeaves, topologyOf } from '../cpuid.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
@@ -348,6 +348,9 @@ function callAndReturn(e, next, target, mechanism){
     if (call !== undefined)
     {
         call.previous = e.callSites[e.blockIndex];
+        // Without path stores no flow says which of the record's fields are read past
+        // the return; that no flag is says none is, as at a way out (`exitWithKind`).
+        call.emptied = !e.pathStores && (e.flagsLiveAt(next) & ARITH_FLAGS) === 0;
         e.callSites[e.blockIndex] = call;
         if (e.pathStores)
         {
