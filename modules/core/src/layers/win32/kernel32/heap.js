@@ -2400,6 +2400,19 @@ export function createHeapFunctions(host){
         }
         return answer(out, page, page, PAGE_NOACCESS, limit - page, MEM_RESERVE, 0, MEM_PRIVATE);
     };
+    /** Whether every page of [from, to) is committed. @param {number} from @param {number} to */
+    const committedTo = (from, to)=>{
+        for (let page = from; page < to;)
+        {
+            const run = page < spaceTop() ? regionAnswer(page, pageState) : null;
+            if (run?.state !== MEM_COMMIT)
+            {
+                return false;
+            }
+            page = run.end;
+        }
+        return true;
+    };
     /** Whether a range is not whole pages. @param {number} address @param {number} size */
     const pageOffset = (address, size)=>address % PAGE_SIZE !== 0
         || sizeOf(size) % PAGE_SIZE !== 0;
@@ -2413,19 +2426,10 @@ export function createHeapFunctions(host){
     const hinted = (kind, address, size)=>{
         const at = wholeAddress(address);
         const bytes = sizeOf(size);
-        if (bytes === 0)
+        // Committed to its end: past it another's pages would lose what they hold.
+        if (bytes === 0 || !committedTo(at, at + bytes))
         {
             return ERROR_INVALID_PARAMETER;
-        }
-        // Committed to its end: past it another's pages would lose what they hold.
-        for (let page = at; page < at + bytes;)
-        {
-            const run = page < spaceTop() ? regionAnswer(page, pageState) : null;
-            if (run?.state !== MEM_COMMIT)
-            {
-                return ERROR_INVALID_PARAMETER;
-            }
-            page = run.end;
         }
         return host.hint?.(kind, at, at + bytes) === false ? ERROR_BUSY : ERROR_SUCCESS;
     };
@@ -4485,7 +4489,7 @@ export function createHeapFunctions(host){
          * present. The promise therefore already holds, except over a guard
          * page: locking touches it, which takes its guard away and fails the
          * call with STATUS_GUARD_PAGE_VIOLATION as its error, so that a second
-         * call succeeds.
+         * call succeeds. A range not all committed is refused, as its page says.
          */
         VirtualLock: {
             wholeSizes: true,
@@ -4497,10 +4501,15 @@ export function createHeapFunctions(host){
                 {
                     return 0;
                 }
-                const end = Math.min(roundUp(wholeAddress(address) + size, PAGE_SIZE), spaceTop());
+                const from = roundDown(wholeAddress(address), PAGE_SIZE);
+                const end = roundUp(wholeAddress(address) + size, PAGE_SIZE);
+                if (!committedTo(from, end))
+                {
+                    host.setLastError(ERROR_NOACCESS);
+                    return 0;
+                }
                 let guarded = false;
-                for (let page = roundDown(wholeAddress(address), PAGE_SIZE); page < end;
-                    page += PAGE_SIZE)
+                for (let page = from; page < end; page += PAGE_SIZE)
                 {
                     guarded = touchGuard(page) || guarded;
                 }

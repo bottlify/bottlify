@@ -1060,7 +1060,8 @@
    "question": "A 64-bit process's handler answers the same call the same wherever its memory lies: RAX whole, what it writes, what it faults on; and none cuts an address it is handed whole back to a dword",
    "command": "node tools/checks/check-wide-addresses.mjs [--list] [--high 0x90100000] [--known FILE] [--write-known] [--trace]",
    "tests": [
-    "tools/checks/check-wide-addresses.test.js"
+    "tools/checks/check-wide-addresses.test.js",
+    "tools/checks/whole-sizes.test.js"
    ],
    "parts": [
     "tools/checks/wide-addresses-known.json",
