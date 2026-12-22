@@ -148,7 +148,7 @@ for (const image of /** @type {any[]} */ (images))
             const provided = ownLibrary
                 ? (entry.name ? ownLibrary.names.has(entry.name)
                     : ownLibrary.ordinals.has(entry.ordinal))
-                : appOf(image).debug.exported(library.dll, entry.name ?? null,
+                : await appOf(image).debug.exported(library.dll, entry.name ?? null,
                     entry.ordinal ?? null);
             if (provided === null)
             {
@@ -274,7 +274,7 @@ if (argv.includes('--dynamic'))
             {
                 continue;
             }
-            if (appOf(image).debug.exported(text, '\u0000') === null)
+            if (await appOf(image).debug.exported(text, '\u0000') === null)
             {
                 unnamed.set(text, (unnamed.get(text) ?? new Set()).add(image.name));
                 continue;
@@ -293,7 +293,7 @@ if (argv.includes('--dynamic'))
                 {
                     continue;
                 }
-                const made = appOf(image).debug.exported(library, text);
+                const made = await appOf(image).debug.exported(library, text);
                 if (made === true)
                 {
                     note(dynamic, libraryKey(library), text, image.name);
