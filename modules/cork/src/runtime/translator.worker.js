@@ -17,7 +17,7 @@ import { moduleDigest, packRegion } from './cache.js';
 import { storedIn } from './stored-functions.js';
 import { framing } from './record-frame.js';
 import { relinkBatch } from './emit-built.js';
-import { compileFunctions } from './compiled-whole.js';
+import { compileFunctions } from './compiled-ahead.js';
 
 /**
  * The pool reads tenths of a millisecond worked, regions emitted and the
@@ -49,20 +49,19 @@ export function compileHere(bytes){
 }
 
 /**
- * A module's functions compiled here too (`compileFunctions`), or why they were not: the
- * engine thread then compiles each as it meets it, and the reason is counted.
+ * How many of a module's functions were compiled here (`compileFunctions`), or why they were
+ * not: the engine thread then compiles each as it meets it, and the reason is counted.
  *
  * @param {Parameters<typeof compileFunctions>} of
- * @returns {string | undefined}
+ * @returns {{ compiledAhead?: number, aheadError?: string }}
  */
-function wholeHere(...of){
+function aheadHere(...of){
     try
     {
-        compileFunctions(...of);
-        return undefined;
+        return { compiledAhead: compileFunctions(...of) };
     }
     catch (e){
-        return String(e).slice(0, 160);
+        return { aheadError: String(e).slice(0, 160) };
     }
 }
 
@@ -121,7 +120,7 @@ function connection(send, loan = null){
     /**
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
-     *     doorbell?: any, whole?: boolean | number, module?: WebAssembly.Module,
+     *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
      *     storeVersion?: number, frames?: boolean,
      *     room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
@@ -150,11 +149,12 @@ function connection(send, loan = null){
         }
         const { id, storeVersion, frames } = data;
         const { layout, features, options } = setup;
-        if (data.whole !== undefined && data.module)
+        if (data.module !== undefined)
         {
             // A stored module, compiled on the engine's side of the store's read.
-            send({ whole: data.whole, wholeError: workspace === null ? undefined
-                : wholeHere(data.module, workspace.memory, layout, features) }, []);
+            send({ compile: data.compile, ...workspace === null ? {}
+                : aheadHere(data.module, workspace.memory, layout, features,
+                    data.ahead ?? []) }, []);
             ring();
             return;
         }
@@ -185,8 +185,8 @@ function connection(send, loan = null){
             const compileAt = performance.now();
             const { compiled, compileError } = compileHere(batch.module);
             // Code a program is running, moved to this module: not compiled between its frames.
-            const wholeError = data.whole === true && compiled !== null && layout.placed === true
-                ? wholeHere(compiled, workspace.memory, layout, features) : undefined;
+            const ahead = data.ahead !== undefined && compiled !== null && layout.placed === true
+                ? aheadHere(compiled, workspace.memory, layout, features, data.ahead) : {};
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
             // compressing its megabytes there held the thread some twenty
@@ -208,7 +208,7 @@ function connection(send, loan = null){
             // and encoding are `emitMs` and `encodeMs`).
             const compileMs = packAt - compileAt;
             const packMs = started + busyMs - packAt;
-            send({ id, record, compiled, compileError, wholeError, busyMs, compileMs, packMs,
+            send({ id, record, compiled, compileError, ...ahead, busyMs, compileMs, packMs,
                 made: { needed: room.needed, own: room.own } }, transferOf(batch));
             if (loan)
             {

@@ -11,7 +11,7 @@ import { Worker } from 'node:worker_threads';
 import { HOST, corpus } from '../../../../tools/lib/emit-corpus.mjs';
 import { formRegion } from '../region.js';
 import { MODE_64 } from '../decode/decoder.js';
-import { compileFunctions } from './compiled-whole.js';
+import { compileFunctions } from './compiled-ahead.js';
 import { emitBatch } from './emit-built.js';
 import { inRun, ownLayout, placedLayout, sharedLayout } from './layout.js';
 
@@ -33,12 +33,12 @@ const ENGINE_THREAD = `
     const { exports } = new WebAssembly.Instance(module, imports);
     const uncompiled = new Function('fn', 'return %IsUncompiledWasmFunction(fn)');
     parentPort.postMessage(Object.keys(exports)
-        .filter(name=>/^r\\d+$/.test(name) && uncompiled(exports[name])).length);`;
+        .filter(name=>/^r\\d+$/.test(name) && uncompiled(exports[name])));`;
 
 /**
- * How many of a module's region functions another thread would compile at their first call.
+ * The region functions of a module another thread would compile at their first call.
  * @param {WebAssembly.Module} module @param {WebAssembly.Memory} memory
- * @returns {Promise<number>}
+ * @returns {Promise<string[]>}
  */
 const leftToCompile = (module, memory)=>new Promise((resolve, reject)=>{
     new Worker(ENGINE_THREAD, { eval: true, workerData: { module, memory } })
@@ -61,7 +61,7 @@ const LAYOUTS = [
 
 for (const [name, bits, layoutOf, options] of LAYOUTS)
 {
-    test(`each function of a module is compiled ahead and none of it runs: ${name}`, async()=>{
+    test(`the functions named are compiled ahead, no other, and nothing runs: ${name}`, async()=>{
         const layout = placedLayout(layoutOf());
         const memory = new WebAssembly.Memory({ initial: 2048, maximum: 65536, shared: true });
         const bytes = new Uint8Array(memory.buffer);
@@ -74,9 +74,13 @@ for (const [name, bits, layoutOf, options] of LAYOUTS)
             memory: { shared: true, maxPages: 65536 }, ...options });
         const module = new WebAssembly.Module(/** @type {any} */ (made));
         const functions = await leftToCompile(module, memory);
-        assert.ok(functions >= 20, `${functions} functions, none compiled by the engine yet`);
-        assert.equal(compileFunctions(module, memory, layout, HOST), functions);
+        assert.ok(functions.length >= 20, `${functions}: none compiled by the engine yet`);
+        const [ahead, rest] = [functions.filter((_, at)=>at % 3 === 0),
+            functions.filter((_, at)=>at % 3 !== 0)];
+        // One the emitter refused has no export, and is passed over.
+        assert.equal(compileFunctions(module, memory, layout, HOST, [...ahead, 'r999']),
+            ahead.length);
         assert.ok(bytes.every(one=>one === 0xa5), 'nothing written');
-        assert.equal(await leftToCompile(module, memory), 0, 'left to another thread');
+        assert.deepEqual(await leftToCompile(module, memory), rest, 'left to another thread');
     });
 }

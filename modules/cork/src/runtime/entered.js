@@ -5,80 +5,94 @@
  */
 
 /**
- * How long ago the held regions were last entered (`enteredMs`, a run under observation):
- * the byte each region sets as it is entered (`usedAt`) is read and cleared once a window.
- * It says what of the held code a program still runs, and what letting the rest go would
- * cost: the entries that came back, by the windows they had been idle.
+ * When the held regions were last entered. A region marks its byte as it is entered
+ * (`usedAt`), and once a window (`enteredMs`) every byte moves its marks a bit up: a byte
+ * says in which of the last windows its region ran, and that it ran at all. The bytes are the
+ * process's, so one of its executors moves them (`due`) and each reads them.
  */
 
-import { Tables, usedAt, usedSlot } from './layout.js';
+import { ENTERED_EVER, ENTERED_NOW, Tables, usedAt, usedSlot } from './layout.js';
 
-/** The ages told apart, in windows: up to each, then older. */
-const AGES = Object.freeze([1, 2, 4, 8, 16]);
-
-/** @param {number} age  in windows, 1 the last one ended @returns {string} */
-const ageName = age=>{
-    const most = AGES.find(one=>age <= one);
-    return most === undefined ? 'older' : String(most);
-};
+/** The windows a byte tells apart, the one not over yet first; past them `older`. */
+const WINDOWS = 7;
+/** A word's four bytes moved a window on: what falls off the last window, and who ran. */
+const KEPT = 0x3f3f3f3f, EVER = ENTERED_EVER * 0x01010101, NOW = ENTERED_NOW * 0x01010101;
+const EVER_SHIFT = Math.log2(ENTERED_EVER / ENTERED_NOW);
 
 /** @returns {Record<string, number>} */
-const perAge = ()=>Object.fromEntries([...AGES.map(String), 'older', 'never'].map(name=>[name, 0]));
+const perAge = ()=>Object.fromEntries([...Array(WINDOWS).keys(), 'older', 'never']
+    .map(age=>[age, 0]));
+
+/** How many windows ago a byte's region was last entered. @param {number} marks */
+const ageOf = marks=>{
+    const recent = marks & ~ENTERED_EVER;
+    return recent !== 0 ? String(31 - Math.clz32(recent & -recent))
+        : marks !== 0 ? 'older' : 'never';
+};
 
 /**
  * @param {{ layout: import('../../../core/src/layers/cpu/engine.js').StateLayout,
- *     bytes: () => Uint8Array, nowMs: () => number, everyMs: number,
+ *     buffer: () => ArrayBufferLike, everyMs: number, due: () => boolean,
  *     heldModules: Map<unknown, import('./state.js').Held>,
  *     spansOf: (record: import('./state.js').RegionRecord) => Iterable<[number, number]> }} env
- *     bytes: the memory the entered bytes lie in
+ *     buffer: the memory the bytes lie in; due: whether a window is over, and this executor's
+ *     to end
  */
-export function createEntered({ layout, bytes, nowMs, everyMs, heldModules, spansOf }){
+export function createEntered({ layout, buffer, everyMs, due, heldModules, spansOf }){
     const at = usedAt(layout);
-    /** The window each bucket was last entered in, from 1; 0 for never. */
-    const last = new Uint16Array(Tables.USED_SIZE);
-    /** Entries that came back after so many windows without one. */
+    /** Entries that came back, by the windows without one before them. */
     const returned = perAge();
     let windows = 0;
-    let since = nowMs();
 
-    const read = ()=>{
-        const memory = bytes();
+    const endWindow = ()=>{
+        const words = new Int32Array(buffer(), at, Tables.USED_SIZE / 4);
         windows++;
-        for (let slot = 0; slot < last.length; slot++)
+        for (let k = 0; k < words.length; k++)
         {
-            if (Atomics.load(memory, at + slot) === 0)
+            let marks = words[k];
+            if (marks === 0)
             {
                 continue;
             }
-            Atomics.store(memory, at + slot, 0);
-            const idle = windows - last[slot] - 1;
-            if (last[slot] !== 0 && idle > 0)
+            // A mark set meanwhile is kept: the word is read again.
+            for (let seen; (seen = Atomics.compareExchange(words, k, marks, (marks & KEPT) << 1
+                | marks & EVER | (marks & NOW) << EVER_SHIFT)) !== marks;)
             {
-                returned[ageName(idle)]++;
+                marks = seen;
             }
-            last[slot] = windows;
+            for (; marks !== 0; marks >>>= 8)
+            {
+                const before = marks & 0xff & ~ENTERED_NOW;
+                if ((marks & ENTERED_NOW) !== 0 && before !== 0 && (before & 2) === 0)
+                {
+                    const age = ageOf(before);
+                    returned[age === 'older' ? age : Number(age) - 1]++;
+                }
+            }
         }
     };
-    /** @param {import('./state.js').RegionRecord} record */
-    const ageOf = ({ entry })=>{
-        const seen = last[usedSlot(entry)];
-        return seen === 0 ? 'never' : ageName(windows - seen + 1);
-    };
+    /** @param {number} entry */
+    const marksOf = entry=>new Uint8Array(buffer(), at + usedSlot(entry), 1)[0];
     return {
-        /** Reads the window that ended, where one did: between slices. */
+        /** Ends the window that is over, where one is: between slices. */
         step(){
-            if (nowMs() - since >= everyMs)
+            if (everyMs > 0 && due())
             {
-                since = nowMs();
-                read();
+                endWindow();
             }
         },
-        /** Whether a window before this one saw the region at `entry` entered. @param {number} entry */
-        before: entry=>last[usedSlot(entry)] !== 0,
+        /** Whether the region at `entry` was ever entered. @param {number} entry */
+        ever: entry=>marksOf(entry) !== 0,
         /**
-         * The held regions and their wasm bytes by age, each module's bytes shared out by the
-         * guest code its regions hold, what no region has any more apart (`dead`); and the
-         * modules, the largest first, with the share of each last entered in every age.
+         * Whether it was entered in this window or the one before it: one just begun says
+         * nothing yet. With no windows, whether it ever was.
+         * @param {number} entry
+         */
+        lately: entry=>(marksOf(entry) & (everyMs > 0 ? 3 : 0xff)) !== 0,
+        /**
+         * The held regions and their wasm bytes by the windows since they were last entered,
+         * each module's bytes shared out by the guest code its regions hold, what no region
+         * has any more apart (`dead`); and the largest modules so.
          */
         report(){
             const regions = perAge();
@@ -104,7 +118,7 @@ export function createEntered({ layout, bytes, nowMs, everyMs, heldModules, span
                 }
                 for (const [record, weight] of weights)
                 {
-                    const age = ageOf(record);
+                    const age = ageOf(marksOf(record.entry));
                     regions[age]++;
                     own[age] += live * weight / total;
                 }

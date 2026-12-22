@@ -7,26 +7,28 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createEntered } from './entered.js';
-import { ownLayout, pagesFor, tablesSize, usedAt, usedSlot } from './layout.js';
+import { ownLayout, pagesFor, tablesSize, usedAt, usedSlot, ENTERED_NOW } from './layout.js';
 import { createMachine } from '../machine.js';
 
 test('the held code is told by the windows since it was last entered, and what came back', ()=>{
     const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 10 });
     const memory = new Uint8Array(new SharedArrayBuffer(pagesFor(layout, tablesSize(layout))
         * 65536));
-    let now = 0;
+    let over = false;
     const [hot, back, gone, unmet] = [0x1000, 0x2000, 0x3000, 0x4000];
     const record = (/** @type {number} */ entry)=>/** @type {any} */ ({ entry });
     const held = (/** @type {number} */ bytes, /** @type {number} */ functions,
         /** @type {number[]} */ entries)=>/** @type {any} */ ({ bytes, functions,
         records: new Set(entries.map(record)) });
-    const entered = createEntered({ layout, bytes: ()=>memory, nowMs: ()=>now, everyMs: 30,
+    const entered = createEntered({ layout, buffer: ()=>memory.buffer, everyMs: 30,
+        due: ()=>over,
         heldModules: new Map([[1, held(4000, 4, [hot, back])], [2, held(600, 2, [gone, unmet])]]),
         spansOf: ({ entry })=>[[entry, entry + 99]] });
     const window = (/** @type {number[]} */ ...entries)=>{
-        entries.forEach(entry=>{ memory[usedAt(layout) + usedSlot(entry)] = 1; });
-        now += 30;
+        entries.forEach(entry=>{ memory[usedAt(layout) + usedSlot(entry)] |= ENTERED_NOW; });
+        over = true;
         entered.step();
+        over = false;
     };
     window(hot, back, gone);
     window(hot);
@@ -36,14 +38,26 @@ test('the held code is told by the windows since it was last entered, and what c
     entered.step();
     const { windows, regions, bytes, dead, returned, modules } = entered.report();
     assert.equal(windows, 5, 'a window not over is not read');
-    assert.deepEqual(regions, { 1: 1, 2: 1, 4: 0, 8: 1, 16: 0, older: 0, never: 1 });
+    const none = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, older: 0, never: 0 };
+    assert.deepEqual(regions, { ...none, 1: 1, 2: 1, 5: 1, never: 1 });
     // Half of the first module's functions run for no region any more.
-    assert.deepEqual(bytes, { 1: 1000, 2: 1000, 4: 0, 8: 300, 16: 0, older: 0, never: 300 });
+    assert.deepEqual(bytes, { ...none, 1: 1000, 2: 1000, 5: 300, never: 300 });
     assert.equal(dead, 2000);
-    assert.deepEqual(returned, { 1: 0, 2: 1, 4: 0, 8: 0, 16: 0, older: 0, never: 0 });
+    assert.deepEqual(returned, { ...none, 2: 1 });
     assert.deepEqual(modules.map(one=>one.bytes), [4000, 600]);
-    assert.equal(entered.before(gone), true);
-    assert.equal(entered.before(unmet), false);
+    assert.deepEqual([hot, back, gone, unmet].map(entered.lately), [true, false, false, false]);
+    window();
+    window(gone);
+    window();
+    assert.equal(entered.report().regions.older, 0, 'one that came back is as young as its last');
+    for (let k = 0; k < 9; k++)
+    {
+        window();
+    }
+    window(back);
+    assert.deepEqual(entered.report().regions, { ...none, 1: 1, older: 2, never: 1 });
+    assert.deepEqual(entered.report().returned, { ...none, 2: 1, 5: 1, older: 1 });
+    assert.deepEqual([hot, back, gone, unmet].map(entered.ever), [true, true, true, false]);
 });
 
 test('a runtime asked tells the loop that runs from one that ran', async()=>{

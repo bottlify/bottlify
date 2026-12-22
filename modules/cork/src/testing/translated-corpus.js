@@ -19,7 +19,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestMachine } from './machine.js';
-import { flatLayout, mmuAt, usedAt, usedSlot } from '../runtime/layout.js';
+import { ENTERED_NOW, flatLayout, mmuAt, usedAt, usedSlot } from '../runtime/layout.js';
 import { CORPUS_LAYOUT, judgeAll, loadX86Corpus, outcomeOf, placeCase } from './x86-corpus.js';
 
 const ONLY = new RegExp(process.env.CORPUS_ONLY ?? '', 'i');
@@ -82,7 +82,8 @@ export function testTranslatedCorpus(part, of,
             const exit = m.runProgram(CORPUS_LAYOUT.CODE_AT, { budget: 100_000 });
             // The region entered marks itself where the process's range is.
             assert.ok(!placed || exit.kind === -2 || exit.kind === -1
-                || view.getUint8(usedAt(m.layout) + usedSlot(CORPUS_LAYOUT.CODE_AT)) === 1,
+                || view.getUint8(usedAt(m.layout) + usedSlot(CORPUS_LAYOUT.CODE_AT))
+                    === ENTERED_NOW,
             `${one.name}: entered, marked where the range lies`);
             if (exit.kind === -2 || exit.kind === -1)
             {

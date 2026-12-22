@@ -1332,18 +1332,18 @@ test('a stored module\'s functions are compiled on the translator before a progr
             } };
         // mov ecx, 100; L: add eax, ecx; dec ecx; jnz L; hlt
         const code = Uint8Array.from([0xb9, 100, 0, 0, 0, 0x01, 0xc8, 0x49, 0x75, 0xfb, 0xf4]);
-        const run = async()=>{
+        const run = async(/** @type {number[]} */ ...asked)=>{
             const h = spaceHost({ run: await spaceRun(),
                 cork: { worker: true, store, bundleId: 'test' } });
             assert.ok(h.back(0x20000, 0x30000));
-            h.writePhysical(0x20000, code);
+            asked.forEach(at=>h.writePhysical(at, code));
             const until = Date.now() + 20_000;
             while (!h.corkDiagnostics().translatorsReady && Date.now() < until)
             {
                 await new Promise(resolve=>setTimeout(resolve, 5));
             }
-            h.cork().noteHot(0x20000, 0, 64);
-            while (h.cork().entryOf(0x20000, 0) < 0 && Date.now() < until)
+            asked.forEach(at=>h.cork().noteHot(at, 0, 64));
+            while (asked.some(at=>h.cork().entryOf(at, 0) < 0) && Date.now() < until)
             {
                 await h.cork().translatePending();
                 await new Promise(resolve=>setTimeout(resolve, 5));
@@ -1355,10 +1355,11 @@ test('a stored module\'s functions are compiled on the translator before a progr
             await h.cork().flush();
             return h.corkDiagnostics();
         };
-        const first = await run();
+        const first = await run(0x20000, 0x20800);
         assert.equal(first.compiledApart, 0, 'nothing stored yet');
-        const second = await run();
-        assert.deepEqual([second.cacheHits, second.compiledApart, second.compiledWhole], [1, 1, 1]);
+        const { cacheHits, compiledApart, compiledAhead } = await run(0x20000);
+        assert.deepEqual({ cacheHits, compiledApart, compiledAhead },
+            { cacheHits: 1, compiledApart: 1, compiledAhead: 1 });
     });
 
 test('a short file is read as it is mapped into a space\'s run, a long one as it is touched',

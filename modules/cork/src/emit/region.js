@@ -68,7 +68,7 @@ import { atState, atTables, baseOf, importBases, intoState, intoTables, memory64
     pageFlagsAt, usedAt } from './bases.js';
 import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, flatLayout, hashSlotsOf,
     mechanismAt,
-    mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
+    ENTERED_NOW, mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
 import { shutTo } from '../runtime/pages.js';
 import { closeTables, f64Table, i32Table, lastingI32Table, LastingWords, openTables,
@@ -2759,12 +2759,15 @@ export class RegionEmitter {
 
     prologue(){
         // The region entered: the store keeps only the regions a run entered
-        // (`Tables.USED`). Read first, so a hot entry writes nothing.
+        // (`Tables.USED`), and lets go what none enters (`entered.js`). Read first, so a hot
+        // entry writes once a window.
         const used = offsetPast(usedAt(this.layout), usedSlot(this.region.entry));
         const { b } = this;
-        b.loadAt('i32_8u', baseOf(b, used)).op(0x45 /* i32.eqz */).if(EMPTY);
+        b.loadAt('i32_8u', baseOf(b, used)).i32const(ENTERED_NOW).op(0x71 /* i32.and */)
+            .op(0x45 /* i32.eqz */).if(EMPTY);
         const at = baseOf(b, used);
-        b.i32const(1).storeAt('i32_8', at).end();
+        b.loadAt('i32_8u', baseOf(b, used)).i32const(ENTERED_NOW).op(0x72 /* i32.or */)
+            .storeAt('i32_8', at).end();
         this.b.i32const(1).globalSet(this.context.entered);
         this.loadState(true);
         this.resetRun(true);

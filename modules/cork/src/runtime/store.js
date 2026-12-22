@@ -31,7 +31,6 @@ import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion,
 import { regionOfSummary, summaryOf } from './summary.js';
 import { usesX87 } from './variants.js';
 import { StoredBlocks } from './stored-blocks.js';
-import { usedAt, usedSlot } from './layout.js';
 
 /** @typedef {import('./state.js').Lookup} Lookup */
 /** Null: none to be had. @typedef {import('./summary.js').RegionSummary | null} MaybeSummary */
@@ -1323,11 +1322,9 @@ export function createStore(state){
         // and forgotten at once it was translated again at every start).
         if (store !== null && typeof store.forget === 'function')
         {
-            const used = usedAt(layout);
             for (const [key, entry] of takenHere)
             {
-                if (view().getUint8(used + usedSlot(entry)) === 0
-                    && rt.entered?.before(entry) !== true)
+                if (!rt.entered.ever(entry))
                 {
                     store.forget(key);
                     counts.forgotten++;

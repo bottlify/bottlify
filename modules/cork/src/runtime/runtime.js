@@ -108,9 +108,19 @@ export function createCorkRuntime(env){
         EXIT_TARGETS_CAP, variantHeat, MISSES_CAP, decayMisses, inFlight, overdue
     } = join(rt, createQueue(rt));
     join(rt, createModules(rt));
-    join(rt, { entered: settings.enteredMs > 0 ? createEntered({ layout, nowMs: rt.nowMs,
-        bytes: ()=>new Uint8Array(rt.memory.buffer), everyMs: settings.enteredMs,
-        heldModules: rt.heldModules, spansOf: record=>rt.facts.spans(record.facts) }) : null });
+    let windowBegan = rt.nowMs();
+    join(rt, { entered: createEntered({ layout, buffer: ()=>rt.memory.buffer,
+        everyMs: settings.enteredMs, heldModules: rt.heldModules,
+        spansOf: record=>rt.facts.spans(record.facts),
+        due: ()=>{
+            if (codeShared !== null)
+            {
+                return codeShared.endWindow(settings.enteredMs);
+            }
+            const over = rt.nowMs() - windowBegan >= settings.enteredMs;
+            windowBegan = over ? rt.nowMs() : windowBegan;
+            return over;
+        } }) });
     const { heldOnEntry, closedIn, copiesWanted } = join(rt, createRegions(rt));
     const { readsFaulted, precisionMissed, floatMissed, heldMissed, shapeMissed, stackCodeSeen,
         frameMissed, watchable
@@ -556,7 +566,7 @@ export function createCorkRuntime(env){
             try
             {
                 liftVolatile();
-                rt.entered?.step();
+                rt.entered.step();
                 rt.evictCold();
                 const count = translateNow();
                 return count === 0 && !rt.relinkPending() ? emptyBatch : published(count);

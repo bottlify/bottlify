@@ -945,6 +945,8 @@ function describeCork(cork, say){
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
             + ` relinks and ${cork.merges ?? 0} merges (${((cork.relinkBytes ?? 0) / 1048576)
                 .toFixed(1)} MB made)` : '')
+        // Of a relink's or the store's, those a program was about to come to (`compiled-ahead.js`).
+        + (cork.compiledAhead ? `, ${cork.compiledAhead} functions compiled ahead` : '')
         + (cork.adopted ? `, ${cork.adopted} regions moved to modules another executor relinked`
             + ` (${cork.adoptions ?? 0} times between its own relinks)` : '')
         // Why a relink due by its count was not begun: each look that waited.

@@ -5,9 +5,11 @@
  */
 
 /**
- * The functions of a compiled module made machine code ahead, on the thread that asks. A wasm
+ * Functions of a compiled module made machine code ahead, on the thread that asks. A wasm
  * engine compiles a function as it is first called, on the calling thread: a module relinked
  * from code a program is running had each of its functions compiled between two of its frames.
+ * Only those the program will come to are asked for: half of a module none ever enters, and
+ * its machine code is held as long as the module is.
  * A module's code is one whichever thread's instance runs it, so each is called here once,
  * with a range no memory reaches: it is compiled and traps at its first load, before anything
  * of it is done.
@@ -19,9 +21,6 @@ import { widthOf } from '../emit/width.js';
 /** Where a process's range is said to lie: any offset past it is past 4 GiB, and past what a
  * memory64 may hold. */
 const NOWHERE = -1;
-
-/** A batch's or a relink's export of a region's function (`emit-built.js`). */
-const REGION_EXPORT = /^r\d+$/;
 
 /** What an import of `kind` is given: nothing calls or reads it, a range apart.
  * @param {string} name @param {WebAssembly.ImportExportKind} kind
@@ -47,9 +46,10 @@ function standIn(name, kind, memory, wide){
  * @param {WebAssembly.Memory} memory  the run's, which nothing is written into
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {import('../wasm/features.js').Features} features
+ * @param {readonly string[]} names  the exports to compile, those the module has not left out
  * @returns {number}  the functions compiled; one that did not trap is an error thrown
  */
-export function compileFunctions(module, memory, layout, features){
+export function compileFunctions(module, memory, layout, features, names){
     const { bits, range } = widthOf(layout, features);
     const wide = layout.address === 'i64';
     /** @type {Record<string, Record<string, any>>} */
@@ -65,13 +65,14 @@ export function compileFunctions(module, memory, layout, features){
     let compiled = 0;
     try
     {
-        for (const name in exports)
+        for (const name of names)
         {
-            if (!REGION_EXPORT.test(name))
+            const fn = /** @type {any} */ (exports[name]);
+            if (fn === undefined)
             {
+                // A region the emitter refused.
                 continue;
             }
-            const fn = /** @type {any} */ (exports[name]);
             // The label and the budget, then the registers a transfer carries, the range last.
             const params = [NOWHERE, 0, ...new Array(fn.length - 2).fill(carried)];
             if (range !== undefined)

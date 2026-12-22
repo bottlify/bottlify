@@ -37,9 +37,9 @@ const PAGES = Tables.PAGE_FLAGS_SIZE;
 /** Unchecked stack pages, one bit per absolute page below 4 GiB. */
 const STACK_WORDS = PAGES / 32;
 /** The head, past the holders, by word: which executors opened the record (READERS), the
- * switches flipped, who relinks, the relinks stored, and the 4 GiB block of code whose pages
- * the record is of, plus one. */
-const READERS = 0, SWITCHES = 1, RELINKER = 2, RELINKS = 3, BLOCK = 4;
+ * switches flipped, who relinks, the relinks stored, the 4 GiB block of code whose pages
+ * the record is of, plus one, and when the window of the entered bytes began. */
+const READERS = 0, SWITCHES = 1, RELINKER = 2, RELINKS = 3, BLOCK = 4, WINDOW = 5;
 const HEAD_AT = PAGES * 4;
 const STACKS_AT = HEAD_AT + 64;
 /** The marks of the regions executors are forming (`markForming`), four words each: the
@@ -189,6 +189,18 @@ export function createSharedCode(memory, at, index, codeBase = 0){
             return by !== 0 && by !== index + 1 && Atomics.load(marks, slot) === (key | 0)
                 && Atomics.load(marks, slot + 1) === Math.floor(key / 2 ** 32)
                 && (Date.now() - Atomics.load(marks, slot + 3) + 2 ** 31) % 2 ** 31 < ms;
+        },
+        /**
+         * Whether the window of the entered bytes (`entered.js`) that began `ms` ago or more is
+         * this executor's to end: the next begins, and no other ends it. The first to ask
+         * begins one.
+         * @param {number} ms
+         */
+        endWindow(ms){
+            const now = Date.now() % 2 ** 31 || 1;
+            const began = Atomics.load(head, WINDOW);
+            return (began === 0 || (now - began + 2 ** 31) % 2 ** 31 >= ms)
+                && Atomics.compareExchange(head, WINDOW, began, now) === began && began !== 0;
         },
         /** Relinks whose records are in the store, of every executor: a count that moves. */
         relinksStored: ()=>Atomics.load(head, RELINKS),

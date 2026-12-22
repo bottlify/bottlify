@@ -52,7 +52,7 @@ export const PAGE = 65536;
 const CODE_RANGES = (1 << 20) + 16 + 4096 * 24;
 /**
  * Past the code granules, a byte per bucket of entries (`usedSlot`) that a
- * region's function sets the first time it is entered (`usedAt`), the
+ * region's function marks as it is entered (`usedAt`, `ENTERED_NOW`), the
  * process's own as the page flags are: what a run's store keeps of the regions
  * it made. A third of what a cold run of a game translates is regions whose
  * entry never runs again once the interpreter has met it (a block profile of
@@ -992,6 +992,10 @@ export const codeRangesAt = layout=>layout.codeRanges ?? layout.tables + Tables.
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  */
 export const usedAt = layout=>layout.used ?? layout.tables + Tables.USED;
+
+/** A region's byte: what its function sets as it is entered, moved a bit up as a window ends
+ * (`entered.js`), and what stays of one entered in any window. */
+export const ENTERED_NOW = 1, ENTERED_EVER = 0x80;
 
 /**
  * The byte of `usedAt` an entry sets: buckets by a multiplicative hash of the

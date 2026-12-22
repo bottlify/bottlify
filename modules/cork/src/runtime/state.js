@@ -323,8 +323,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * A batch replacing running regions goes alone so a competing publication
  * cannot claim their entries. A new job advances the silence clock.
  * @typedef {{ id: number, metas?: any[], relink?: RegionRecord[], store: any,
- *     at: number, alone: boolean, covers?: number[], heard?: number, doing?: number,
- *     room?: Uint8Array[] | null }} Pending
+ *     at: number, alone: boolean, ahead?: string[], covers?: number[], heard?: number,
+ *     doing?: number, room?: Uint8Array[] | null }} Pending
  *     room: what the run's memory lends it (`batch-rooms.js`)
  */
 
@@ -371,7 +371,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * those done, and `instances` those instantiated as their first region is
  * published.
  * @typedef {{ waiting: Waiting[], next: number, ready: boolean,
- *     compile: { source: string | object, bytes: Uint8Array | Compiling }[],
+ *     compile: { source: string | object, bytes: Uint8Array | Compiling, ahead: string[] }[],
  *     started: Promise<void>[],
  *     compiled: Map<string | object, WebAssembly.Module | null>,
  *     instances: Map<string | object, WebAssembly.Instance | null>,
@@ -421,7 +421,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     & ReturnType<typeof import('./regions.js').createRegions>
  *     & ReturnType<typeof import('./code-writes.js').createCodeWrites>
  *     & ReturnType<typeof import('./modules.js').createModules>
- *     & { entered: ReturnType<typeof import('./entered.js').createEntered> | null }
+ *     & { entered: ReturnType<typeof import('./entered.js').createEntered> }
  *     & ReturnType<typeof import('./translators.js').createTranslators>
  *     & ReturnType<typeof import('./store.js').createStore>
  *     & ReturnType<typeof import('./publish.js').createPublish>

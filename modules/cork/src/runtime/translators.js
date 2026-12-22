@@ -189,18 +189,29 @@ export function createTranslators(state){
             Atomics.store(translator.progress, 0, 0);
         }
         translator.adapter.post(translator.words === undefined
-            ? { id, relink, layout: emitLayout, features: found, room, whole: pending.alone,
+            ? { id, relink, layout: emitLayout, features: found, room, ahead: pending.ahead,
                 options: { ...fixedOptions, ...optionsNow() }, ...version }
             : { id, record: writeRequest(translator.words, relink), options: optionsNow(),
-                room, whole: pending.alone, ...version }, transfer);
+                room, ahead: pending.ahead, ...version }, transfer);
+    };
+
+    /** What a worker says of the functions it compiled ahead (`compileFunctions`).
+     * @param {{ compiledAhead?: number, aheadError?: string }} said */
+    const noteAhead = ({ compiledAhead: compiled = 0, aheadError })=>{
+        counts.compiledAhead += compiled;
+        if (aheadError !== undefined)
+        {
+            refused[`worker functions: ${aheadError}`] = 1;
+        }
     };
 
     /**
      * A matching answer returns the workspace before publication can dispatch again.
      * @param {Translator} translator
      * @param {{ id: number, batch: import('./emit-built.js').BuiltBatch | null,
-     *     compiled?: WebAssembly.Module | null, compileError?: string, wholeError?: string,
-     *     message?: string, busyMs?: number, made?: { needed: number, own: number },
+     *     compiled?: WebAssembly.Module | null, compileError?: string,
+     *     compiledAhead?: number, aheadError?: string, message?: string,
+     *     busyMs?: number, made?: { needed: number, own: number },
      *     compileMs?: number, packMs?: number }} data
      */
     const onWorkerResults = (translator, data)=>{
@@ -235,10 +246,7 @@ export function createTranslators(state){
             refused.workerCompile = (refused.workerCompile ?? 0) + 1;
             refused[`worker compile: ${data.compileError}`] = 1;
         }
-        if (data.wholeError !== undefined)
-        {
-            refused[`worker functions: ${data.wholeError}`] = 1;
-        }
+        noteAhead(data);
         if (settings.timings === true)
         {
             for (const one of pending.metas ?? [])
@@ -307,15 +315,17 @@ export function createTranslators(state){
     };
 
     /**
-     * `module` once its functions are compiled on a worker (`compileFunctions`), so none is at
-     * its first call here; at once where no worker is ready, or where it goes meanwhile. Nor
-     * is one waited for that has a relink's chunk: the code is wanted now, that is not.
+     * `module` once the functions exported as `ahead` are compiled on a worker
+     * (`compileFunctions`), so none is at its first call here; at once where no worker is
+     * ready, or where it goes meanwhile. Nor is one waited for that has a relink's chunk: the
+     * code is wanted now, that is not.
      *
-     * @param {WebAssembly.Module} module
+     * @param {WebAssembly.Module} module @param {string[]} ahead
      * @returns {Promise<WebAssembly.Module>}
      */
-    const compiledWhole = module=>new Promise(resolve=>{
-        const translator = emitLayout.placed !== true ? null : freeTranslator()
+    const compiledAhead = (module, ahead)=>new Promise(resolve=>{
+        const translator = emitLayout.placed !== true || ahead.length === 0 ? null
+            : freeTranslator()
             ?? translators.find(one=>one.ready && !one.leaving && one.pending?.alone !== true);
         if (!translator || translator.workspace === null)
         {
@@ -324,7 +334,7 @@ export function createTranslators(state){
         }
         const id = ++rt.workerRequest;
         translator.asked.set(id, ()=>resolve(module));
-        translator.adapter.post({ whole: id, module }, []);
+        translator.adapter.post({ compile: id, module, ahead }, []);
     });
 
     /**
@@ -376,15 +386,11 @@ export function createTranslators(state){
                 rt.sendNext();
                 return;
             }
-            if (typeof data?.whole === 'number')
+            if (typeof data?.compile === 'number')
             {
-                if (data.wholeError !== undefined)
-                {
-                    refused[`worker functions: ${data.wholeError}`] = 1;
-                }
-                counts.compiledWhole += data.wholeError === undefined ? 1 : 0;
-                translator.asked.get(data.whole)?.();
-                translator.asked.delete(data.whole);
+                noteAhead(data);
+                translator.asked.get(data.compile)?.();
+                translator.asked.delete(data.compile);
                 return;
             }
             if (typeof data?.alive === 'number')
@@ -464,7 +470,7 @@ export function createTranslators(state){
     return {
         workerUrl,
         translators,
-        compiledWhole,
+        compiledAhead,
         get awaitingLend(){ return awaitingLend; },
         get workerClosed(){ return workerClosed; },
         freeTranslator,

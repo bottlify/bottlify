@@ -265,6 +265,8 @@ const EMITTED = {
     237: '32ad4a21a523d4d4',
     // The same code: an x87 operand's page is tested before the stack is.
     238: '32ad4a21a523d4d4',
+    // A region marks its entered byte beside the marks of earlier windows (`entered.js`).
+    239: '6498a879e6ae2951',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
