@@ -11,19 +11,23 @@
  * other's on the thread, a page file's among them.
  */
 
-/** @typedef {{ tell: (value: any) => void, value: any }} Told */
+/** @typedef {{ tell: (to: any, value: any) => void, to: any, value: any }} Told */
 
 const registry = typeof FinalizationRegistry === 'undefined' ? null
-    : new FinalizationRegistry((/** @type {Told} */ { tell, value })=>tell(value));
+    : new FinalizationRegistry((/** @type {Told} */ { tell, to, value })=>
+        tell(to, value));
 
 /** Whether this engine tells of a collection at all. */
 export const tellsCollected = registry !== null;
 
 /**
- * `tell(value)` once `target` was collected; neither may hold it.
+ * `tell(to, value)` once `target` was collected. The registry holds all three until then, so
+ * none may lead to the target: `tell` is a function of its file, as a closure made in a
+ * runtime holds every module that runtime does, and so the target and its memory for ever.
  *
- * @template T @param {object} target @param {(value: T) => void} tell @param {T} value
+ * @template O, T @param {object} target @param {(to: O, value: T) => void} tell @param {O} to
+ * @param {T} value
  */
-export function whenCollected(target, tell, value){
-    registry?.register(target, { tell, value });
+export function whenCollected(target, tell, to, value){
+    registry?.register(target, { tell, to, value });
 }

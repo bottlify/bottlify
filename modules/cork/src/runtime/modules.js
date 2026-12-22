@@ -54,6 +54,24 @@ function regionFunctions(module){
 }
 
 /**
+ * Counts a compiled module's collection among a runtime's `lives`, or an instance's.
+ *
+ * @param {{ instancesCollected: number, compiledCollected: number, functionsCollected: number,
+ *     bytesCollected: number }} lives
+ * @param {{ functions: number, bytes: number } | null} of  null for an instance
+ */
+function countCollected(lives, of){
+    if (of === null)
+    {
+        lives.instancesCollected++;
+        return;
+    }
+    lives.compiledCollected++;
+    lives.functionsCollected += of.functions;
+    lives.bytesCollected += of.bytes;
+}
+
+/**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
  */
@@ -128,18 +146,6 @@ export function createModules(state){
      */
     const lives = { instances: 0, instancesCollected: 0, compiled: 0, compiledCollected: 0,
         functions: 0, functionsCollected: 0, bytes: 0, bytesCollected: 0 };
-    /** @param {{ functions: number, bytes: number } | null} of  a compiled module's, null an
-     *     instance's */
-    const collected = of=>{
-        if (of === null)
-        {
-            lives.instancesCollected++;
-            return;
-        }
-        lives.compiledCollected++;
-        lives.functionsCollected += of.functions;
-        lives.bytesCollected += of.bytes;
-    };
     /** The compiled modules counted, so one instantiated again counts once.
      * @type {WeakSet<WebAssembly.Module>} */
     const counted = new WeakSet();
@@ -592,7 +598,7 @@ export function createModules(state){
                 lives.compiled++;
                 lives.functions += functions;
                 lives.bytes += bytes;
-                whenCollected(compiled, collected, { functions, bytes });
+                whenCollected(compiled, countCollected, lives, { functions, bytes });
             }
             /** @type {WebAssembly.Instance} */
             const instance = new WebAssembly.Instance(compiled, {
@@ -608,7 +614,7 @@ export function createModules(state){
             });
             counts.modules++;
             lives.instances++;
-            whenCollected(instance, collected, null);
+            whenCollected(instance, countCollected, lives, null);
             instanceBytes.set(instance, bytes);
             sources?.set(instance, compiled);
             placeModule(instance);
