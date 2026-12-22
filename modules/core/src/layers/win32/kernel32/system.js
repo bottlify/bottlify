@@ -30,7 +30,7 @@ import { askChild, isChildThread, threadArg } from './cross-process.js';
 import { accessibleSpan } from './process-memory.js';
 import { blockLayouts } from './teb.js';
 import { setSystemTime, systemTimeToMs } from './filetime.js';
-import { formatMessageText } from './format-message.js';
+import { formatMessageText, messageArguments } from './format-message.js';
 import { systemMessage } from './system-messages.js';
 import { compareStrings, encodeAnsi } from './locale.js';
 import { THREAD_ERROR_MODES, fromRtlMode, toRtlMode } from './error-mode.js';
@@ -517,15 +517,17 @@ export function createSystemFunctions(host){
      * @param {boolean} wide
      */
     const formatMessage = wide=>({
-        argBytes: 28,
+        sig: 'DWORD FormatMessage(DWORD dwFlags, LPCVOID lpSource, DWORD dwMessageId, '
+            + 'DWORD dwLanguageId, LPVOID lpBuffer, DWORD nSize, va_list *Arguments)',
         /** @param {number[]} args */
-        handler: survivesFault(([flags, source, messageId, language, buffer, size,
-            argumentsPtr])=>{
+        handler: survivesFault(([flags, source, messageId, language, bufferAt, size,
+            argumentsAt])=>{
+            const [buffer, given] = [bufferAt, argumentsAt].map(wholeAddress);
             const asked = flags >>> 0;
             const allocating = (asked & FORMAT_MESSAGE_ALLOCATE_BUFFER) !== 0;
-            if (allocating && (buffer >>> 0) !== 0)
+            if (allocating && buffer !== 0)
             {
-                guest.set32(wholeAddress(buffer), 0);
+                guest.setPtr(buffer, 0);
             }
             if ((asked & (FORMAT_MESSAGE_FROM_STRING | FORMAT_MESSAGE_FROM_HMODULE
                 | FORMAT_MESSAGE_FROM_SYSTEM)) === 0)
@@ -533,12 +535,12 @@ export function createSystemFunctions(host){
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;
             }
-            if ((buffer >>> 0) === 0 && (wide || !allocating))
+            if (buffer === 0 && (wide || !allocating))
             {
                 host.setLastError(wide ? ERROR_INVALID_PARAMETER : ERROR_INSUFFICIENT_BUFFER);
                 return 0;
             }
-            if ((buffer >>> 0) === 0)
+            if (buffer === 0)
             {
                 host.setLastError(ERROR_NOT_ENOUGH_MEMORY);
                 return 0;
@@ -574,22 +576,20 @@ export function createSystemFunctions(host){
             }
 
             const array = (asked & FORMAT_MESSAGE_ARGUMENT_ARRAY) !== 0;
-            const list = (argumentsPtr >>> 0) === 0 ? 0
-                : array ? argumentsPtr >>> 0 : guest.u32(wholeAddress(argumentsPtr));
+            const list = given === 0 || array ? given : guest.ptr(given);
             const room = allocating ? Infinity : (size >>> 0) - 1;
             const { text, error, reads } = formatMessageText(format, {
                 wide,
                 ignoreInserts: (asked & FORMAT_MESSAGE_IGNORE_INSERTS) !== 0,
                 width: asked & FORMAT_MESSAGE_MAX_WIDTH_MASK,
-                args: (argumentsPtr >>> 0) === 0 ? null
-                    : { array, read: slot=>guest.u32(list + slot * 4) },
+                args: given === 0 ? null : messageArguments(guest, list, array),
                 readString: (address, wideString)=>guest.text(address, wideString,
                     MAX_STRING * (wideString ? 2 : 1)),
                 room: wide ? room : Infinity,
             });
-            if (!array && (argumentsPtr >>> 0) !== 0 && reads > 0)
+            if (!array && given !== 0 && reads > 0)
             {
-                guest.set32(wholeAddress(argumentsPtr), list + reads * 4);
+                guest.setPtr(given, list + reads * guest.pointerSize);
             }
 
             const unit = wide ? 2 : 1;
@@ -605,7 +605,7 @@ export function createSystemFunctions(host){
             {
                 if (wide && !allocating && text.length > 0)
                 {
-                    put(buffer >>> 0, Math.min(text.length, (size >>> 0)), false);
+                    put(buffer, Math.min(text.length, (size >>> 0)), false);
                 }
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;
@@ -624,14 +624,14 @@ export function createSystemFunctions(host){
                     return 0;
                 }
                 put(address, length, true);
-                guest.set32(wholeAddress(buffer), address);
+                guest.setPtr(buffer, address);
                 return length;
             }
             if (error === ERROR_INSUFFICIENT_BUFFER || length + 1 > (size >>> 0))
             {
                 if (wide && (size >>> 0) > 0)
                 {
-                    put(buffer >>> 0, (size >>> 0) - 1, true);
+                    put(buffer, (size >>> 0) - 1, true);
                 }
                 host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                 return 0;
@@ -640,12 +640,12 @@ export function createSystemFunctions(host){
             {
                 if (wide)
                 {
-                    put(buffer >>> 0, 0, true);
+                    put(buffer, 0, true);
                 }
                 host.setLastError(ERROR_NO_WORK_DONE);
                 return 0;
             }
-            put(buffer >>> 0, length, true);
+            put(buffer, length, true);
             return length;
         }),
     });
