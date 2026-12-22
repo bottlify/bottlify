@@ -19,15 +19,24 @@
  * A list view in report view owns one and lays its columns out by it.
  */
 
-import { WM_CREATE, WM_PAINT, WM_ERASEBKGND, COLOR_3DFACE, COLOR_BTNTEXT, after }
+import { sendDrawItem } from '../user32/owner-draw.js';
+import { after } from '../common/after.js';
+import { WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND, COLOR_3DFACE, COLOR_BTNTEXT }
     from '../user32/controls.js';
-import { notifyWindow } from './notify.js';
-import { LPSTR_TEXTCALLBACK, MAX_TEXT, readText, writeText } from './strings.js';
+import {
+    CCM_GETUNICODEFORMAT, CCM_SETUNICODEFORMAT, notifiesWide, notifyWindow, sendNotify,
+} from './notify.js';
+import {
+    HDHITTESTINFO, HDITEM, HDLAYOUT, NMCUSTOMDRAW, NMHDDISPINFO, NMHEADER, fieldsIn,
+} from './structs.js';
+import { userLayouts } from '../user32/structs.js';
+import { RECT } from '../../../system/layout.js';
+import { LPSTR_TEXTCALLBACK, MAX_TEXT, readText, textPointer, writeText } from './strings.js';
 import { CCM_GETVERSION, CCM_SETVERSION, answerVersion } from './version.js';
 import {
     EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_REORDER, CHILDID_SELF, raiseEvent,
 } from './winevents.js';
-import { wholeAddress } from '../common/pointers.js';
+import { messageAddress, wholeAddress } from '../common/pointers.js';
 
 /** The class name a program creates the control by. */
 export const HEADER_CLASS = 'SysHeader32';
@@ -35,11 +44,7 @@ export const HEADER_CLASS = 'SysHeader32';
 /** The atom spacing a build without a bridge gives the class's procedure. */
 export const HEADER_ATOM = 0x8019;
 
-const WM_NOTIFY = 0x004e;
-const WM_NOTIFYFORMAT = 0x0055;
 const WM_SIZE = 0x0005;
-const NF_QUERY = 3;
-const NFR_UNICODE = 2;
 
 const HDM_FIRST = 0x1200;
 export const HDM = Object.freeze({
@@ -55,12 +60,7 @@ export const HDM = Object.freeze({
     GETITEMDROPDOWNRECT: HDM_FIRST + 25, GETOVERFLOWRECT: HDM_FIRST + 26,
     GETFOCUSEDITEM: HDM_FIRST + 27, SETFOCUSEDITEM: HDM_FIRST + 28,
 });
-const CCM_SETUNICODEFORMAT = 0x2005;
-const CCM_GETUNICODEFORMAT = 0x2006;
 
-/** HDITEM, the same shape in both spellings: only the text differs. */
-export const HDITEM = Object.freeze({ mask: 0, cxy: 4, pszText: 8, hbm: 12, cchTextMax: 16,
-    fmt: 20, lParam: 24, iImage: 28, iOrder: 32, type: 36, pvFilter: 40, state: 44, SIZE: 48 });
 export const HDI_WIDTH = 0x0001;
 export const HDI_TEXT = 0x0002;
 export const HDI_FORMAT = 0x0004;
@@ -79,10 +79,8 @@ export const HDF_STRING = 0x4000;
 const HDF_OWNERDRAW = 0x8000;
 const HDS_HIDDEN = 0x0008;
 
-/** NM_CUSTOMDRAW: NMCUSTOMDRAW after its NMHDR, and the stages and answers. */
+/** NM_CUSTOMDRAW, its stages and answers. */
 const NM_CUSTOMDRAW = -12;
-const CUSTOMDRAW = Object.freeze({ dwDrawStage: 12, hdc: 16, rc: 20, dwItemSpec: 36,
-    SIZE: 48 });
 const CDDS_PREPAINT = 0x00001;
 const CDDS_POSTPAINT = 0x00002;
 const CDDS_ITEMPREPAINT = 0x10001;
@@ -90,14 +88,11 @@ const CDDS_ITEMPOSTPAINT = 0x10002;
 const CDRF_SKIPDEFAULT = 0x04;
 const CDRF_NOTIFYPOSTPAINT = 0x10;
 const CDRF_NOTIFYITEMDRAW = 0x20;
-/** An owner-drawn item: WM_DRAWITEM with a DRAWITEMSTRUCT of ODT_HEADER. */
-const WM_DRAWITEM = 0x002b;
-const DRAWITEM_SIZE = 48;
+/** An owner-drawn item (`owner-draw.js`). */
 const ODT_HEADER = 100;
 const ODA_DRAWENTIRE = 0x0001;
 
-/** HDHITTESTINFO: the point, the flags the test answers in, and the item. */
-const HITTEST = Object.freeze({ x: 0, y: 4, flags: 8, iItem: 12 });
+/** HDHITTESTINFO's flags. */
 const HHT_NOWHERE = 0x0001;
 const HHT_ONHEADER = 0x0002;
 const HHT_ONDIVIDER = 0x0004;
@@ -108,17 +103,18 @@ const HHT_TOLEFT = 0x0800;
 /** How far either side of a divider a point is on it. */
 const DIVIDER_SLOP = 5;
 
-/** NMHEADER after its NMHDR: the item, the mouse button, the item structure. */
-const NMHEADER_SIZE = 24;
-/** NMHDDISPINFO after its NMHDR: the item, the mask, the text, its room, image, lParam. */
-const DISPINFO = Object.freeze({ iItem: 12, mask: 16, pszText: 20, cchTextMax: 24, iImage: 28,
-    lParam: 32, SIZE: 36 });
 const HDN_ITEMCHANGINGA = -300;
 const HDN_ITEMCHANGEDA = -301;
 const HDN_GETDISPINFOA = -309;
 const HDN_ITEMCHANGINGW = -320;
 const HDN_ITEMCHANGEDW = -321;
 const HDN_GETDISPINFOW = -329;
+
+/** The structure each message that points at one takes (`struct-messages.test.js`). */
+export const HEADER_STRUCTURES = new Map([
+    [HDM.INSERTITEMA, HDITEM], [HDM.INSERTITEMW, HDITEM], [HDM.GETITEMA, HDITEM],
+    [HDM.GETITEMW, HDITEM], [HDM.SETITEMA, HDITEM], [HDM.SETITEMW, HDITEM],
+    [HDM.LAYOUT, HDLAYOUT], [HDM.HITTEST, HDHITTESTINFO], [HDM.GETITEMRECT, RECT]]);
 
 /** The room either side of a title, and above and below the font. */
 const TEXT_MARGIN = 6;
@@ -155,6 +151,10 @@ const DT_END_ELLIPSIS = 0x8000;
  */
 export function createHeaderProcedure(host, tk){
     const { guest } = host;
+    const { get, put, getPoint, getInts, putInts, getRect, putRect } = fieldsIn(guest);
+    const [ITEM, HIT, PLACE, TOLD, SHOWN, DRAWN] = [HDITEM, HDHITTESTINFO, HDLAYOUT, NMHEADER,
+        NMHDDISPINFO, NMCUSTOMDRAW].map(layout=>layout.at(guest.pointerSize));
+    const { WINDOWPOS } = userLayouts(guest.pointerSize);
 
     /** @param {any} record */
     const state = record=>{
@@ -177,26 +177,10 @@ export function createHeaderProcedure(host, tk){
      *
      * @param {any} record @param {number} code @param {number} size
      * @param {(block: number) => void} fill @param {unknown} thread
-     * @param {(block: number, answer: number) => number} [read]
+     * @param {(block: number, answer: number) => any} [read]
      */
-    const notify = (record, code, size, fill, thread, read)=>{
-        const to = notifyWindow(record);
-        const block = to !== 0 ? host.allocate?.(size) ?? 0 : 0;
-        if (block === 0)
-        {
-            return 0;
-        }
-        guest.fill(block, 0, size);
-        guest.set32(block, record.hwnd);
-        guest.set32(block + 4, record.id);
-        guest.set32(block + 8, code);
-        fill(block);
-        return after(host.send(to, WM_NOTIFY, record.id, block, thread), answer=>{
-            const result = read ? read(block, answer) : answer;
-            host.release?.(block);
-            return result;
-        });
-    };
+    const notify = (record, code, size, fill, thread, read)=>sendNotify(host, record,
+        notifyWindow(record), code, size, thread, fill, read);
 
     /**
      * Stores what an HDITEM sets on an item.
@@ -204,42 +188,42 @@ export function createHeaderProcedure(host, tk){
      * @param {HeaderItem} item @param {number} info @param {boolean} wide
      */
     const store = (item, info, wide)=>{
-        const mask = guest.u32(info + HDITEM.mask);
+        const mask = get(info, ITEM, 'mask');
         if (mask & HDI_WIDTH)
         {
-            item.width = guest.u32(info + HDITEM.cxy) | 0;
+            item.width = get(info, ITEM, 'cxy');
         }
         if (mask & HDI_FORMAT)
         {
-            item.fmt = guest.u32(info + HDITEM.fmt);
+            item.fmt = get(info, ITEM, 'fmt');
         }
         if (mask & HDI_TEXT)
         {
-            const pointer = guest.u32(info + HDITEM.pszText);
+            const pointer = textPointer(get(info, ITEM, 'pszText'));
             item.hasText = true;
             item.text = pointer === LPSTR_TEXTCALLBACK ? null
                 : pointer === 0 ? '' : readText(host, pointer, wide);
         }
         if (mask & HDI_LPARAM)
         {
-            item.lParam = guest.u32(info + HDITEM.lParam);
+            item.lParam = get(info, ITEM, 'lParam');
         }
         if (mask & HDI_BITMAP)
         {
-            item.bitmap = guest.u32(info + HDITEM.hbm);
+            item.bitmap = get(info, ITEM, 'hbm');
         }
         if (mask & HDI_IMAGE)
         {
-            item.image = guest.u32(info + HDITEM.iImage) | 0;
+            item.image = get(info, ITEM, 'iImage');
         }
         if (mask & HDI_FILTER)
         {
-            item.type = guest.u32(info + HDITEM.type);
-            item.filter = guest.u32(info + HDITEM.pvFilter);
+            item.type = get(info, ITEM, 'type');
+            item.filter = get(info, ITEM, 'pvFilter');
         }
         if (mask & HDI_STATE)
         {
-            item.state = guest.u32(info + HDITEM.state);
+            item.state = get(info, ITEM, 'state');
         }
     };
 
@@ -265,16 +249,16 @@ export function createHeaderProcedure(host, tk){
             return '';
         }
         guest.fill(buffer, 0, 2);
-        return after(notify(record, wide ? HDN_GETDISPINFOW : HDN_GETDISPINFOA, DISPINFO.SIZE,
+        return after(notify(record, wide ? HDN_GETDISPINFOW : HDN_GETDISPINFOA, SHOWN.SIZE,
             block=>{
-                guest.set32(block + DISPINFO.iItem, index);
-                guest.set32(block + DISPINFO.mask, HDI_TEXT);
-                guest.set32(block + DISPINFO.pszText, buffer);
-                guest.set32(block + DISPINFO.cchTextMax, room);
-                guest.set32(block + DISPINFO.lParam, item.lParam);
+                put(block, SHOWN, 'iItem', index);
+                put(block, SHOWN, 'mask', HDI_TEXT);
+                put(block, SHOWN, 'pszText', buffer);
+                put(block, SHOWN, 'cchTextMax', room);
+                put(block, SHOWN, 'lParam', item.lParam);
             }, thread, block=>{
-                const mask = guest.u32(block + DISPINFO.mask);
-                const pointer = guest.u32(block + DISPINFO.pszText);
+                const mask = get(block, SHOWN, 'mask');
+                const pointer = textPointer(get(block, SHOWN, 'pszText'));
                 const text = pointer === 0 || pointer === LPSTR_TEXTCALLBACK ? ''
                     : readText(host, pointer, wide);
                 if (mask & HDI_DI_SETITEM)
@@ -298,47 +282,47 @@ export function createHeaderProcedure(host, tk){
     const fill = (record, index, info, wide, thread)=>{
         const held = state(record);
         const item = held.items[index];
-        const mask = guest.u32(info + HDITEM.mask);
+        const mask = get(info, ITEM, 'mask');
         if (mask & HDI_WIDTH)
         {
-            guest.set32(info + HDITEM.cxy, item.width);
+            put(info, ITEM, 'cxy', item.width);
         }
         if (mask & HDI_FORMAT)
         {
-            guest.set32(info + HDITEM.fmt, item.fmt);
+            put(info, ITEM, 'fmt', item.fmt);
         }
         if (mask & HDI_LPARAM)
         {
-            guest.set32(info + HDITEM.lParam, item.lParam);
+            put(info, ITEM, 'lParam', item.lParam);
         }
         if (mask & HDI_BITMAP)
         {
-            guest.set32(info + HDITEM.hbm, item.bitmap);
+            put(info, ITEM, 'hbm', item.bitmap);
         }
         if (mask & HDI_IMAGE)
         {
-            guest.set32(info + HDITEM.iImage, item.image);
+            put(info, ITEM, 'iImage', item.image);
         }
         if (mask & HDI_ORDER)
         {
-            guest.set32(info + HDITEM.iOrder, held.order.indexOf(index));
+            put(info, ITEM, 'iOrder', held.order.indexOf(index));
         }
         if (mask & HDI_FILTER)
         {
-            guest.set32(info + HDITEM.type, item.type);
-            guest.set32(info + HDITEM.pvFilter, item.filter);
+            put(info, ITEM, 'type', item.type);
+            put(info, ITEM, 'pvFilter', item.filter);
         }
         if (mask & HDI_STATE)
         {
-            guest.set32(info + HDITEM.state, item.state);
+            put(info, ITEM, 'state', item.state);
         }
         if (!(mask & HDI_TEXT))
         {
             return 1;
         }
         return after(textOf(record, index, thread), text=>{
-            writeText(host, guest.u32(info + HDITEM.pszText), text, wide,
-                guest.u32(info + HDITEM.cchTextMax) | 0);
+            writeText(host, textPointer(get(info, ITEM, 'pszText')), text, wide,
+                get(info, ITEM, 'cchTextMax'));
             return 1;
         });
     };
@@ -379,12 +363,11 @@ export function createHeaderProcedure(host, tk){
      * @param {number} item @param {unknown} thread
      */
     const customDraw = (record, stage, hdc, box, item, thread)=>notify(record,
-        NM_CUSTOMDRAW, CUSTOMDRAW.SIZE, block=>{
-            guest.set32(block + CUSTOMDRAW.dwDrawStage, stage);
-            guest.set32(block + CUSTOMDRAW.hdc, hdc);
-            [box.left, box.top, box.right, box.bottom]
-                .forEach((value, i)=>guest.set32(block + CUSTOMDRAW.rc + i * 4, value));
-            guest.set32(block + CUSTOMDRAW.dwItemSpec, item);
+        NM_CUSTOMDRAW, DRAWN.SIZE, block=>{
+            put(block, DRAWN, 'dwDrawStage', stage);
+            put(block, DRAWN, 'hdc', hdc);
+            putRect(block + DRAWN.rc, box);
+            put(block, DRAWN, 'dwItemSpec', item);
         }, thread);
 
     /**
@@ -398,19 +381,8 @@ export function createHeaderProcedure(host, tk){
         const item = state(record).items[index];
         if (item.fmt & HDF_OWNERDRAW)
         {
-            const to = notifyWindow(record);
-            const block = to !== 0 ? host.allocate?.(DRAWITEM_SIZE) ?? 0 : 0;
-            if (block === 0)
-            {
-                return 0;
-            }
-            [ODT_HEADER, record.id, index, ODA_DRAWENTIRE, 0, record.hwnd, hdc,
-                box.left, box.top, box.right, box.bottom, item.lParam]
-                .forEach((value, i)=>guest.set32(block + i * 4, value));
-            return after(host.send(to, WM_DRAWITEM, record.id, block, thread), ()=>{
-                host.release?.(block);
-                return 0;
-            });
+            return sendDrawItem(host, notifyWindow(record), record, hdc, box, { type: ODT_HEADER,
+                item: index, action: ODA_DRAWENTIRE, data: item.lParam }, thread);
         }
         tk.buttonEdge(hdc, box, false);
         const text = item.text ?? '';
@@ -469,21 +441,21 @@ export function createHeaderProcedure(host, tk){
      */
     return (record, message, thread)=>{
         const held = state(record);
-        const { wParam, lParam } = message;
+        const { wParam } = message;
+        const lParam = messageAddress(message);
         switch (message.message)
         {
             case WM_CREATE: {
-                const to = notifyWindow(record);
-                return after(to !== 0 ? host.send(to, WM_NOTIFYFORMAT, record.hwnd, NF_QUERY,
-                    thread) : NFR_UNICODE, answer=>{
-                    held.unicode = answer === NFR_UNICODE;
+                return after(notifiesWide(host, record, thread), wide=>{
+                    held.unicode = wide;
                     return tk.common(record, message, thread);
                 });
             }
             case WM_ERASEBKGND:
                 return 1;
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc, /** @type {any} */ rect)=>
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc, /** @type {any} */ rect)=>
                     paint(record, hdc, rect, thread));
             case WM_SIZE:
                 host.invalidate(record);
@@ -492,7 +464,7 @@ export function createHeaderProcedure(host, tk){
                 return held.items.length;
             case HDM.INSERTITEMA:
             case HDM.INSERTITEMW: {
-                if (lParam >>> 0 === 0 || (wParam | 0) < 0 || guest.u32(lParam + HDITEM.mask) === 0)
+                if (lParam === 0 || (wParam | 0) < 0 || get(lParam, ITEM, 'mask') === 0)
                 {
                     return -1;
                 }
@@ -502,7 +474,7 @@ export function createHeaderProcedure(host, tk){
                 const item = { width: 0, text: '', hasText: false, fmt: 0, lParam: 0, bitmap: 0,
                     image: 0, type: 0, filter: 0, state: 0 };
                 store(item, lParam, wide);
-                const mask = guest.u32(lParam + HDITEM.mask);
+                const mask = get(lParam, ITEM, 'mask');
                 // An inserted item's kind follows what it was handed, whatever
                 // its format said: a text makes it a string item, a bitmap a
                 // bitmap one, an image an image one.
@@ -512,7 +484,7 @@ export function createHeaderProcedure(host, tk){
                 {
                     item.fmt |= HDF_IMAGE;
                 }
-                const asked = guest.u32(lParam + HDITEM.iOrder) | 0;
+                const asked = get(lParam, ITEM, 'iOrder');
                 // An item takes the place in the display order it names, or
                 // its index's; the indices at or past it move up by one.
                 const order = mask & HDI_ORDER && asked >= 0 && asked <= held.items.length
@@ -542,7 +514,7 @@ export function createHeaderProcedure(host, tk){
             case HDM.GETITEMA:
             case HDM.GETITEMW: {
                 const index = wParam | 0;
-                if (lParam >>> 0 === 0 || index < 0 || index >= held.items.length)
+                if (lParam === 0 || index < 0 || index >= held.items.length)
                 {
                     return 0;
                 }
@@ -551,30 +523,30 @@ export function createHeaderProcedure(host, tk){
             case HDM.SETITEMA:
             case HDM.SETITEMW: {
                 const index = wParam | 0;
-                if (lParam >>> 0 === 0 || index < 0 || index >= held.items.length)
+                if (lParam === 0 || index < 0 || index >= held.items.length)
                 {
                     return 0;
                 }
                 const wide = message.message === HDM.SETITEMW;
                 // The parent reads the item in the spelling it asked for: one
                 // handed in the other is copied over with its text converted.
-                const mask = guest.u32(lParam + HDITEM.mask);
-                const textAt = guest.u32(lParam + HDITEM.pszText);
+                const mask = get(lParam, ITEM, 'mask');
+                const textAt = textPointer(get(lParam, ITEM, 'pszText'));
                 const convert = wide !== held.unicode && mask & HDI_TEXT
                     && textAt !== 0 && textAt !== LPSTR_TEXTCALLBACK;
-                const copy = convert ? host.allocate?.(HDITEM.SIZE + MAX_TEXT * 2) ?? 0 : 0;
+                const copy = convert ? host.allocate?.(ITEM.SIZE + MAX_TEXT * 2) ?? 0 : 0;
                 if (copy !== 0)
                 {
-                    guest.copy(copy, lParam, HDITEM.SIZE);
-                    writeText(host, copy + HDITEM.SIZE, readText(host, textAt, wide),
+                    guest.copy(copy, lParam, ITEM.SIZE);
+                    writeText(host, copy + ITEM.SIZE, readText(host, textAt, wide),
                         held.unicode, MAX_TEXT);
-                    guest.set32(copy + HDITEM.pszText, copy + HDITEM.SIZE);
+                    put(copy, ITEM, 'pszText', copy + ITEM.SIZE);
                 }
                 const shown = copy !== 0 ? copy : lParam;
                 const tell = (/** @type {number} */ codeA, /** @type {number} */ codeW)=>
-                    notify(record, held.unicode ? codeW : codeA, NMHEADER_SIZE, block=>{
-                        guest.set32(block + 12, index);
-                        guest.set32(block + 20, shown);
+                    notify(record, held.unicode ? codeW : codeA, TOLD.SIZE, block=>{
+                        put(block, TOLD, 'iItem', index);
+                        put(block, TOLD, 'pitem', shown);
                     }, thread);
                 const done = (/** @type {number} */ answer)=>{
                     if (copy !== 0)
@@ -591,7 +563,7 @@ export function createHeaderProcedure(host, tk){
                     store(held.items[index], lParam, wide);
                     if (mask & HDI_ORDER)
                     {
-                        const to = guest.u32(lParam + HDITEM.iOrder) | 0;
+                        const to = get(lParam, ITEM, 'iOrder');
                         if (to >= 0 && to < held.items.length)
                         {
                             held.order = held.order.filter((/** @type {number} */ i)=>
@@ -605,40 +577,40 @@ export function createHeaderProcedure(host, tk){
             }
             case HDM.GETITEMRECT: {
                 const index = wParam | 0;
-                if (lParam >>> 0 === 0 || index < 0 || index >= held.items.length)
+                if (lParam === 0 || index < 0 || index >= held.items.length)
                 {
                     return 0;
                 }
                 const box = layout(record)[index];
-                [box.left, box.top, box.right, box.bottom]
-                    .forEach((value, i)=>guest.set32(lParam + i * 4, value));
+                putRect(lParam, box);
                 return 1;
             }
             case HDM.LAYOUT: {
-                if (lParam >>> 0 === 0)
+                if (lParam === 0)
                 {
                     return 0;
                 }
-                const rect = guest.u32(lParam);
-                const position = guest.u32(lParam + 4);
+                const rect = get(lParam, PLACE, 'prc');
+                const position = get(lParam, PLACE, 'pwpos');
                 if (rect === 0 || position === 0)
                 {
                     return 0;
                 }
-                const [left, top, right, bottom] = [0, 4, 8, 12].map(at=>guest.u32(rect + at) | 0);
-                const height = Math.min(naturalHeight(record), Math.max(0, bottom - top));
-                [record.hwnd, 0, left, top, right - left, height, 0]
-                    .forEach((value, i)=>guest.set32(position + i * 4, value));
-                guest.set32(rect + 4, top + height);
+                const room = getRect(rect);
+                const height = Math.min(naturalHeight(record),
+                    Math.max(0, room.bottom - room.top));
+                Object.entries({ hwnd: record.hwnd, hwndInsertAfter: 0, x: room.left, y: room.top,
+                    cx: room.right - room.left, cy: height, flags: 0 })
+                    .forEach(([name, value])=>put(position, WINDOWPOS, name, value));
+                putRect(rect, { ...room, top: room.top + height });
                 return 1;
             }
             case HDM.HITTEST: {
-                if (lParam >>> 0 === 0)
+                if (lParam === 0)
                 {
                     return -1;
                 }
-                const x = guest.u32(lParam + HITTEST.x) | 0;
-                const y = guest.u32(lParam + HITTEST.y) | 0;
+                const { x, y } = getPoint(lParam + HIT.pt);
                 const size = host.clientSize(record);
                 let flags = 0;
                 let found = -1;
@@ -681,8 +653,8 @@ export function createHeaderProcedure(host, tk){
                         flags = HHT_NOWHERE;
                     }
                 }
-                guest.set32(lParam + HITTEST.flags, flags);
-                guest.set32(lParam + HITTEST.iItem, found);
+                put(lParam, HIT, 'flags', flags);
+                put(lParam, HIT, 'iItem', found);
                 return found;
             }
             case HDM.ORDERTOINDEX: {
@@ -690,21 +662,20 @@ export function createHeaderProcedure(host, tk){
                 return order >= 0 && order < held.order.length ? held.order[order] : order;
             }
             case HDM.GETORDERARRAY: {
-                if (lParam >>> 0 === 0 || wParam >>> 0 !== held.items.length)
+                if (lParam === 0 || wParam >>> 0 !== held.items.length)
                 {
                     return 0;
                 }
-                held.order.forEach((/** @type {number} */ index, /** @type {number} */ i)=>
-                    guest.set32(lParam + i * 4, index));
+                putInts(lParam, held.order);
                 return 1;
             }
             case HDM.SETORDERARRAY: {
                 const count = held.items.length;
-                if (lParam >>> 0 === 0 || wParam >>> 0 !== count)
+                if (lParam === 0 || wParam >>> 0 !== count)
                 {
                     return 0;
                 }
-                const order = Array.from({ length: count }, (_, i)=>guest.u32(lParam + i * 4) | 0);
+                const order = getInts(lParam, count);
                 if (order.some(i=>i < 0 || i >= count))
                 {
                     return 0;

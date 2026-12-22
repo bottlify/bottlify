@@ -5,8 +5,6 @@
   "ADVAPI32.dll!SystemFunction036": "argument 1 a pointer: memory differs at window offset 0x10000, 0x10004, 0x10008, 0x1000c - random bytes: each call draws its own",
   "AVRT.dll!AvSetMmThreadCharacteristicsA": "argument 2 a pointer: threw nothing low, GUEST_ACCESS high",
   "AVRT.dll!AvSetMmThreadCharacteristicsW": "argument 2 a pointer: threw nothing low, GUEST_ACCESS high",
-  "COMCTL32.dll!PropertySheetA": "argument 1 a pointer: threw nothing low, GUEST_ACCESS high - open: PROPSHEETHEADER and PROPSHEETPAGE are laid out 32-bit (propsheet.js PSH, PSP)",
-  "COMCTL32.dll!PropertySheetW": "argument 1 a pointer: threw nothing low, GUEST_ACCESS high - open: PROPSHEETHEADER and PROPSHEETPAGE are laid out 32-bit (propsheet.js PSH, PSP)",
   "CRYPT32.dll!CryptProtectMemory": "argument 1 a pointer: memory differs at window offset 0x10000, 0x10004, 0x10008, 0x1000c",
   "CRYPT32.dll!CryptUnprotectMemory": "argument 1 a pointer: memory differs at window offset 0x10000, 0x10004, 0x10008, 0x1000c",
   "IPHLPAPI.dll!ConvertGuidToStringA": "argument 1 a pointer: threw nothing low, GUEST_ACCESS high",

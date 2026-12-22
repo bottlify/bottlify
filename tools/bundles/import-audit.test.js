@@ -37,3 +37,17 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
         assert.doesNotMatch(ran.stdout, /! ?ExitProcess|MISSING.*ExitProcess/);
     });
 }
+
+test('--windows asks the libraries of the Windows named', async t=>{
+    const root = await mkdtemp(join(tmpdir(), 'import-audit-'));
+    t.after(()=>rm(root, { recursive: true, force: true }));
+    const program = join(root, 'it.exe');
+    await writeFile(program, buildExe({
+        bits: 32, codeSize: 0x10, code: ()=>new Array(16).fill(0xcc),
+        imports: { 'UxTheme.dll': ['BufferedPaintInit'] }, data: {},
+    }));
+    const said = ['winxp', 'win7'].map(windows=>spawnSync(process.execPath,
+        [TOOL, program, '--windows', windows], { encoding: 'utf8' }).stdout);
+    assert.match(said[0], /MISSING UxTheme\.dll \(1\)\n {2}BufferedPaintInit/, 'later than XP');
+    assert.doesNotMatch(said[1], /MISSING/);
+});

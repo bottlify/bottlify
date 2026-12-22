@@ -672,7 +672,7 @@
    "category": "bundles",
    "browser": false,
    "question": "What does a title import, or look up by name, that this build does not export?",
-   "command": "node tools/bundles/import-audit.mjs <file|dir|bundle.btl|disc.iso>... [--dynamic --specs DIR]",
+   "command": "node tools/bundles/import-audit.mjs <file|dir|bundle.btl|disc.iso>... [--dynamic --specs DIR] [--windows NAME]",
    "tests": [
     "tools/bundles/import-audit.test.js"
    ],
@@ -1201,6 +1201,20 @@
    "tests": [],
    "parts": [
     "tools/checks/struct-tables-baseline.json"
+   ]
+  },
+  {
+   "path": "tools/checks/check-control-structs.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "no common control reads a structure in guest memory by a number past the baseline",
+   "command": "node tools/checks/check-control-structs.mjs [--list]",
+   "tests": [
+    "tools/checks/check-control-structs.test.js"
+   ],
+   "parts": [
+    "tools/checks/control-structs-baseline.json"
    ]
   },
   {

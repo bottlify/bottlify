@@ -835,7 +835,7 @@ export function createNamedPipes(host){
     };
     /** What a security attributes block says of inheritance. @param {number} attributes */
     const inheritsBy = attributes=>readSecurityAttributes(guest,
-        wholeAddress(attributes), host.pointerSize)?.inherit ?? false;
+        wholeAddress(attributes))?.inherit ?? false;
 
     /**
      * The pipes this process's threads wait on for an instance, by name: a

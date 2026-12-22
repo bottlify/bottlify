@@ -30,15 +30,14 @@ export const SECURITY_ATTRIBUTES = struct([['nLength', 'u32'], ['lpSecurityDescr
  *
  * @param {import('../../../system/port.js').Port} port
  * @param {number} at  The address, whole.
- * @param {number} [pointerSize]  4 or 8; 4 by default.
  * @returns {SecurityAttributes | null}
  */
-export function readSecurityAttributes(port, at, pointerSize = 4){
+export function readSecurityAttributes(port, at){
     if (at === 0)
     {
         return null;
     }
-    const A = SECURITY_ATTRIBUTES.at(pointerSize);
+    const A = SECURITY_ATTRIBUTES.at(port.pointerSize);
     return { descriptor: Number(read(port, at, A, 'lpSecurityDescriptor')),
         inherit: port.u32(at + A.bInheritHandle) !== 0 };
 }

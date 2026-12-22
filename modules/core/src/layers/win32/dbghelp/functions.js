@@ -17,6 +17,9 @@
  * or a line is not found -- which a reporter prints as a bare address.
  */
 
+import { fieldsOf, read, struct, write } from '../../../system/layout.js';
+import { forwarded, wholeAddress } from '../common/pointers.js';
+
 const ERROR_INVALID_ADDRESS = 487;
 /** The signatures an image begins with: MZ, and PE with two zero bytes. */
 const IMAGE_DOS_SIGNATURE = 0x5a4d;
@@ -53,8 +56,18 @@ const STACKFRAME64 = Object.freeze({
     Params: 88, Reserved: 128, size: 264, wide: true,
 });
 
-/** IMAGEHLP_MODULE64's BaseOfImage and ImageSize. */
-const MODULE64 = Object.freeze({ BaseOfImage: 8, ImageSize: 16 });
+/**
+ * IMAGEHLP_MODULE and IMAGEHLP_MODULE64, of any version: a later one ends past LoadedImageName,
+ * and a program's cbSize says how much of it there is.
+ *
+ * @param {'u32' | 'u64'} address
+ */
+const moduleInfo = address=>struct([['SizeOfStruct', 'u32'], ['BaseOfImage', address],
+    ['ImageSize', 'u32'], ['TimeDateStamp', 'u32'], ['CheckSum', 'u32'], ['NumSyms', 'u32'],
+    ['SymType', 'u32'], ['ModuleName', 'u8', 32], ['ImageName', 'u8', 256],
+    ['LoadedImageName', 'u8', 256]]).at();
+const MODULE = moduleInfo('u32');
+const MODULE64 = moduleInfo('u64');
 
 /** ADDRESS.Mode AddrModeFlat. */
 const ADDR_MODE_FLAT = 3;
@@ -70,9 +83,14 @@ const WALK_STARTED = 0x4b4c4157;
  * @typedef {Object} DbghelpHost
  * @property {import('../common/guest.js').Guest} guest
  *           Throws, or answers short, where nothing is mapped.
- * @property {() => { base: number, size: number }[]} modules
+ * @property {() => { base: number, size: number, name?: string, path?: string }[]} modules
  *           The modules of the process, as Toolhelp lists them.
  * @property {(code: number) => void} setLastError
+ * @property {(entry: number, args: (number | bigint)[], thread?: unknown)
+ *     => number | Promise<number>} [call]
+ * @property {() => unknown} [callerThread]
+ * @property {(size: number) => number} [allocate]
+ * @property {(address: number) => void} [release]
  * @property {(values: Record<string, number>) => void} [setRegisters]
  *           EDX, for a DWORD64 answer: the high half of an x86 address is zero.
  * @property {{ stat: (path: string) => { exists: boolean, isDirectory: boolean } | null,
@@ -80,11 +98,14 @@ const WALK_STARTED = 0x4b4c4157;
  *           The volume, for MakeSureDirectoryPathExists.
  */
 
+/** A file's name without its extension. @param {string} name */
+const stem = name=>name.replace(/^.*\\/, '').replace(/\.[^.]*$/, '');
+
 /**
  * @param {DbghelpHost} host
  * @returns {Record<string, { argBytes?: number, sig?: string, quadwords?: number[], returns?:
  *     string,
- *     handler: (args: number[]) => number }>}
+ *     handler: (args: number[]) => any }>}
  */
 export function createDbghelpFunctions(host){
     let options = SYMOPT_UNDNAME;
@@ -112,6 +133,16 @@ export function createDbghelpFunctions(host){
         }
     };
 
+    /** Where an image's NT headers lie, 0 for what is no image. @param {number} base */
+    const ntHeaders = base=>{
+        if (base === 0 || ((mappedDword(base) ?? 0) & 0xffff) !== IMAGE_DOS_SIGNATURE)
+        {
+            return 0;
+        }
+        const nt = base + (mappedDword(base + 0x3c) ?? 0);
+        return mappedDword(nt) === IMAGE_NT_SIGNATURE ? nt : 0;
+    };
+
     /**
      * Where an image's data directory lies (IMAGE_DIRECTORY_ENTRY_*), read
      * from its own headers: as the loader placed it, or, for an image read as
@@ -128,12 +159,8 @@ export function createDbghelpFunctions(host){
         {
             guest.setPtr(sectionOut, 0);
         }
-        if (at === 0 || ((mappedDword(at) ?? 0) & 0xffff) !== IMAGE_DOS_SIGNATURE)
-        {
-            return 0;
-        }
-        const nt = at + (mappedDword(at + 0x3c) ?? 0);
-        if (mappedDword(nt) !== IMAGE_NT_SIGNATURE)
+        const nt = ntHeaders(at);
+        if (nt === 0)
         {
             return 0;
         }
@@ -185,12 +212,95 @@ export function createDbghelpFunctions(host){
         return 0;
     };
 
+    /** The module an address is in. @param {number} address */
+    const moduleAt = address=>host.modules()
+        .find(({ base, size })=>address >= base && address < base + size);
+
     /** @param {number} address */
-    const moduleBase = address=>{
-        const at = address;
-        const module = host.modules()
-            .find(each=>at >= each.base >>> 0 && at < (each.base >>> 0) + (each.size >>> 0));
-        return module ? module.base >>> 0 : 0;
+    const moduleBase = address=>moduleAt(address)?.base ?? 0;
+
+    /** A DWORD64 argument's two dwords, one address. @param {number} low @param {number} high */
+    const quadword = (low, high)=>(low >>> 0) + (high >>> 0) * 2 ** 32;
+
+    /** Whether the session took every module in, and those it was given one by one. */
+    const session = { all: false, bases: new Set() };
+    /** @param {number[]} args */
+    const open = ([, , invade])=>{
+        session.all = (invade | 0) !== 0;
+        session.bases.clear();
+        return 1;
+    };
+
+    /**
+     * SymEnumerateModules, in either width of a base: each module of the session told to the
+     * program by its name without the extension, until its routine answers FALSE.
+     *
+     * @param {boolean} wide  A DWORD64 base.
+     */
+    const enumerateModules = wide=>async(/** @type {number[]} */ args)=>{
+        const callback = wholeAddress(args[1]);
+        const { call, allocate, release } = host;
+        if (callback === 0 || !call || !allocate)
+        {
+            return fail(0, ERROR_INVALID_PARAMETER);
+        }
+        const context = forwarded(args, 2);
+        const thread = host.callerThread?.();
+        for (const { base, name } of host.modules()
+            .filter(each=>session.all || session.bases.has(each.base)))
+        {
+            const text = stem(name ?? '');
+            const at = allocate(text.length + 1);
+            guest.writeAnsi(at, text, text.length + 1);
+            const goesOn = await call(callback, [at, base,
+                ...wide && guest.pointerSize === 4 ? [0] : [], context], thread);
+            release?.(at);
+            if ((goesOn | 0) === 0)
+            {
+                break;
+            }
+        }
+        return 1;
+    };
+
+    /**
+     * SymGetModuleInfo in either layout: the module an address is in, as far as the program's
+     * SizeOfStruct goes. SymType stays SymNone, no symbols being loaded for it.
+     *
+     * @param {number} address @param {number} info @param {typeof MODULE} layout
+     */
+    const describeModule = (address, info, layout)=>{
+        const module = moduleAt(address);
+        const at = wholeAddress(info);
+        const size = at === 0 ? 0 : Number(read(guest, at, layout, 'SizeOfStruct'));
+        if (!module || size < layout.TimeDateStamp)
+        {
+            return fail(0, module ? ERROR_INVALID_PARAMETER : ERROR_MOD_NOT_FOUND);
+        }
+        const nt = ntHeaders(module.base);
+        const path = module.path ?? module.name ?? '';
+        /** @type {Record<string, number | string>} */
+        const values = { BaseOfImage: module.base, ImageSize: module.size,
+            TimeDateStamp: nt ? mappedDword(nt + 8) ?? 0 : 0,
+            CheckSum: nt ? mappedDword(nt + 24 + 64) ?? 0 : 0, NumSyms: 0, SymType: 0,
+            ModuleName: stem(module.name ?? ''), ImageName: path, LoadedImageName: path };
+        for (const { name, offset, size: bytes, count } of fieldsOf(layout))
+        {
+            const value = values[name];
+            if (value === undefined || offset + bytes * count > size)
+            {
+                continue;
+            }
+            if (typeof value === 'string')
+            {
+                guest.writeAnsi(at + offset, value, count);
+            }
+            else
+            {
+                write(guest, at, layout, name, value);
+            }
+        }
+        return 1;
     };
 
     /** @param {number} answer @param {number} code */
@@ -199,10 +309,10 @@ export function createDbghelpFunctions(host){
         return answer;
     };
 
-    /** A DWORD64 answer of an x86 address: EDX zero. @param {number} value */
+    /** A DWORD64 answer, its high half in an x86 caller's EDX. @param {number} value */
     const wide = value=>{
-        host.setRegisters?.({ edx: 0 });
-        return value >>> 0;
+        host.setRegisters?.({ edx: Math.floor(value / 2 ** 32) });
+        return value;
     };
 
     /**
@@ -217,6 +327,7 @@ export function createDbghelpFunctions(host){
         {
             return fail(0, ERROR_MOD_NOT_FOUND);
         }
+        session.bases.add(quadword(low, high));
         host.setRegisters?.({ edx: high });
         return low;
     };
@@ -348,12 +459,12 @@ export function createDbghelpFunctions(host){
         SymInitialize: {
             sig: 'BOOL SymInitialize(HANDLE hProcess, PCSTR UserSearchPath, '
                 + 'BOOL fInvadeProcess)',
-            handler: ()=>1,
+            handler: open,
         },
         SymInitializeW: {
             sig: 'BOOL SymInitializeW(HANDLE hProcess, PCWSTR UserSearchPath, '
                 + 'BOOL fInvadeProcess)',
-            handler: ()=>1,
+            handler: open,
         },
 
         /**
@@ -410,7 +521,10 @@ export function createDbghelpFunctions(host){
             sig: 'BOOL SymUnloadModule64(HANDLE hProcess, DWORD64 BaseOfDll)',
             handler: ()=>1,
         },
-        SymRefreshModuleList: { sig: 'BOOL SymRefreshModuleList(HANDLE hProcess)', handler: ()=>1 },
+        SymRefreshModuleList: { sig: 'BOOL SymRefreshModuleList(HANDLE hProcess)', handler: ()=>{
+            session.all = true;
+            return 1;
+        } },
 
         /**
          * BOOL SymFromAddrW(HANDLE, DWORD64 Address, PDWORD64 Displacement,
@@ -448,7 +562,12 @@ export function createDbghelpFunctions(host){
                 + 'PCSTR ModuleName, DWORD BaseOfDll, DWORD SizeOfDll)',
             /** @param {number[]} args */
             handler: ([, , , , base])=>{
-                return (base >>> 0) !== 0 ? base >>> 0 : fail(0, ERROR_MOD_NOT_FOUND);
+                if ((base >>> 0) === 0)
+                {
+                    return fail(0, ERROR_MOD_NOT_FOUND);
+                }
+                session.bases.add(base >>> 0);
+                return base >>> 0;
             },
         },
 
@@ -511,7 +630,7 @@ export function createDbghelpFunctions(host){
             sig: 'DWORD64 SymGetModuleBase64(HANDLE hProcess, DWORD64 qwAddr)',
             /** @param {number[]} args */
             handler: ([, address, high])=>{
-                const base = (high >>> 0) === 0 ? moduleBase(address) : 0;
+                const base = moduleBase(quadword(address, high));
                 return base !== 0 ? wide(base) : wide(fail(0, ERROR_MOD_NOT_FOUND));
             },
         },
@@ -533,39 +652,38 @@ export function createDbghelpFunctions(host){
                                     + 'PDWORD pdwDisplacement, PIMAGEHLP_LINE64 Line)',
         handler: ()=>fail(0, ERROR_INVALID_ADDRESS) },
 
-        /**
-         * The module the address is in, by its base and size; SymType stays
-         * SymNone (0), as no symbols were loaded for it.
-         */
+        SymGetModuleInfo: {
+            sig: 'BOOL SymGetModuleInfo(HANDLE hProcess, DWORD dwAddr, '
+                + 'PIMAGEHLP_MODULE ModuleInfo)',
+            /** @param {number[]} args */
+            handler: ([, address, info])=>describeModule(address >>> 0, info, MODULE),
+        },
         SymGetModuleInfo64: {
             sig: 'BOOL SymGetModuleInfo64(HANDLE hProcess, DWORD64 qwAddr, '
                 + 'PIMAGEHLP_MODULE64 ModuleInfo)',
             /** @param {number[]} args */
-            handler: ([, address, high, info])=>{
-                const at = address;
-                const module = (high >>> 0) === 0 ? host.modules().find(each=>
-                    at >= each.base >>> 0 && at < (each.base >>> 0) + (each.size >>> 0)) : null;
-                if (!module || !info)
-                {
-                    return fail(0, module ? ERROR_INVALID_PARAMETER : ERROR_MOD_NOT_FOUND);
-                }
-                const out = new DataView(new ArrayBuffer(12));
-                out.setUint32(0, module.base >>> 0, true);
-                out.setUint32(MODULE64.ImageSize - MODULE64.BaseOfImage, module.size >>> 0, true);
-                guest.setBytes(info + MODULE64.BaseOfImage, new Uint8Array(out.buffer));
-                return 1;
-            },
+            handler: ([, address, high, info])=>
+                describeModule(quadword(address, high), info, MODULE64),
         },
 
-        /**
-         * The modules the session loaded symbols for: none, so the callback
-         * is not called, and the enumeration succeeds.
-         */
+        SymEnumerateModules: {
+            sig: 'BOOL SymEnumerateModules(HANDLE hProcess, '
+                + 'PSYM_ENUMMODULES_CALLBACK EnumModulesCallback, PVOID UserContext)',
+            handler: enumerateModules(false),
+        },
         SymEnumerateModules64: {
             sig: 'BOOL SymEnumerateModules64(HANDLE hProcess, '
                 + 'PSYM_ENUMMODULES_CALLBACK64 EnumModulesCallback, '
                 + 'PVOID UserContext)',
-            handler: ()=>1,
+            handler: enumerateModules(true),
+        },
+
+        /** A module with no symbols has none to tell: the routine is not called. */
+        SymEnumerateSymbols: {
+            sig: 'BOOL SymEnumerateSymbols(HANDLE hProcess, DWORD BaseOfDll, '
+                + 'PSYM_ENUMSYMBOLS_CALLBACK EnumSymbolsCallback, PVOID UserContext)',
+            /** @param {number[]} args */
+            handler: ([, base])=>(moduleBase(base >>> 0) !== 0 ? 1 : fail(0, ERROR_MOD_NOT_FOUND)),
         },
 
         /**
@@ -577,6 +695,12 @@ export function createDbghelpFunctions(host){
             sig: 'BOOL SearchTreeForFile(PCSTR RootPath, PCSTR InputPathName, '
                 + 'PSTR OutputPathBuffer)',
             handler: ()=>fail(0, ERROR_FILE_NOT_FOUND),
+        },
+
+        ImageNtHeader: {
+            sig: 'PIMAGE_NT_HEADERS ImageNtHeader(PVOID Base)',
+            /** @param {number[]} args */
+            handler: ([base])=>ntHeaders(base),
         },
 
         /**

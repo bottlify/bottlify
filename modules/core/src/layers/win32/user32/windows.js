@@ -26,7 +26,7 @@ import {
 } from './paint.js';
 import { createMessageBoxFunctions } from './msgbox.js';
 import { HOVER_SIZE, HOVER_TIME, createSystemColors, createSystemFunctions } from './system.js';
-import { createObjectFunctions } from './objects.js';
+import { createObjectFunctions, resourceKey } from './objects.js';
 import { createDialogFunctions } from './dialogs.js';
 import { createDesktopFunctions } from './desktops.js';
 import { createRawInput } from './rawinput.js';
@@ -41,11 +41,11 @@ import {
 } from './frame.js';
 import {
     COLOR_3DDKSHADOW, COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_BTNTEXT,
-    DLGWINDOWEXTRA, DWLP_DLGPROC, HTCLIENT, HTNOWHERE, HTTRANSPARENT, SB_LINEDOWN, SB_ENDSCROLL,
+    DLGWINDOWEXTRA, dialogLongs, HTCLIENT, HTNOWHERE, HTTRANSPARENT, SB_LINEDOWN, SB_ENDSCROLL,
     SB_LINEUP,
     SB_THUMBPOSITION, SB_THUMBTRACK, WM_LBUTTONUP, thumbOf, thumbValue,
     SB_PAGEDOWN, SB_PAGEUP, WM_CTLCOLORBTN, WM_CTLCOLORDLG, WM_CTLCOLOREDIT, WM_CTLCOLORLISTBOX,
-    WM_CTLCOLORSCROLLBAR, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETTEXT,
+    WM_CTLCOLORSCROLLBAR, WM_CTLCOLORSTATIC, WM_ERASEBKGND, WM_GETTEXT, WM_PRINTCLIENT,
     WM_GETTEXTLENGTH, WM_HSCROLL, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NCHITTEST, WM_SETFOCUS, WM_SETTEXT, WM_SHOWWINDOW, WM_SYSCOMMAND, WM_VSCROLL,
     createControlProcedures, pointOf,
@@ -60,6 +60,7 @@ import {
     writeMessage,
     writeRect,
     writeWindowClass, lowLevelBytes,
+    BSMINFO, COPYDATASTRUCT, FLASHWINFO, TRACKMOUSEEVENT, structIn,
 } from './structs.js';
 import { convertCharacter, readText, translated, writeText } from './unicode.js';
 import { DESKTOP_WINDOW, HWND_BROADCAST, createWindowDirectory } from './directory.js';
@@ -67,8 +68,10 @@ import { sameState } from './manager.js';
 import { createClassRegistry } from './classes.js';
 import { boundsOf, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
-import { addressParams, forwarded, halvesOf, messageOf, paramsOf, passedOn, wholeAddress, wideOf }
-    from '../common/pointers.js';
+import {
+    addressParams, forwarded, halvesOf, messageAddress, messageOf, paramsOf, passedOn, pointerWidth,
+    wholeAddress, wideOf,
+} from '../common/pointers.js';
 import { afterWait } from './after-wait.js';
 import { withGuestBlock } from '../common/kept.js';
 import { foldName } from '../../../system/text.js';
@@ -156,6 +159,11 @@ const MA_ACTIVATE = 1;
 const MA_ACTIVATEANDEAT = 2;
 const MA_NOACTIVATE = 3;
 const MA_NOACTIVATEANDEAT = 4;
+/** How far a button's double click is from its press among the messages. */
+const DOUBLE_CLICK = 2;
+/** The double click's rectangle around the first press. */
+const SM_CXDOUBLECLK = 36;
+const SM_CYDOUBLECLK = 37;
 /** The presses, client and non-client, that activate the window they land in. */
 const PRESSES = new Set([WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, 0x020b,
     WM_NCLBUTTONDOWN, 0x00a4, 0x00a7, 0x00ab]);
@@ -178,7 +186,6 @@ const COLOR_BACKGROUND = 1;
 const PAINT_HOLD_MS = 250;
 const COLOR_ACTIVECAPTION = 2;
 const COLOR_INACTIVECAPTION = 3;
-const COLOR_MENU = 4;
 const COLOR_CAPTIONTEXT = 9;
 const COLOR_APPWORKSPACE = 12;
 const COLOR_INACTIVECAPTIONTEXT = 19;
@@ -528,6 +535,7 @@ const RESTORING = new Set([1, 9, 10]);
 const RESTORED_BY = new Set([...RESTORING, 3, 4, 0xcc]);
 const WS_MINIMIZE = 0x20000000;
 const WS_MAXIMIZE = 0x01000000;
+const WS_MAXIMIZEBOX = 0x00010000;
 const WS_EX_TOPMOST = 0x00000008;
 
 /**
@@ -651,15 +659,21 @@ const ISMEX_REPLIED = 8;
 
 /**
  * The message whose block a sender in another process lends the receiver:
- * COPYDATASTRUCT's three words, then the bytes it points at.
+ * a COPYDATASTRUCT, then the bytes it points at.
  */
 const WM_COPYDATA = 0x004a;
-const COPYDATASTRUCT_SIZE = 12;
+/** WM_PRINT and what of the window it asks for, in lParam. */
+const WM_PRINT = 0x0317;
+const PRF_CHECKVISIBLE = 0x01;
+const PRF_NONCLIENT = 0x02;
+const PRF_CLIENT = 0x04;
+const PRF_ERASEBKGND = 0x08;
+const PRF_CHILDREN = 0x10;
+const PRF_OWNED = 0x20;
 /** The longest text a message carries to another process, in characters. */
 const MAX_CARRIED_TEXT = 0x10000;
 
 /** TrackMouseEvent's request, its flags, and the messages its tracking posts. */
-const TRACKMOUSEEVENT_SIZE = 16;
 const TME_HOVER = 0x00000001;
 const TME_LEAVE = 0x00000002;
 const TME_NONCLIENT = 0x00000010;
@@ -1030,6 +1044,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           A copy that stays inside the guest is one the person cannot paste
  *           anywhere they would want to.
  * @property {(text: string) => void} [say]  Where a program's own words go.
+ * @property {(text: string) => void} [note]  The journal, for what is worth a line once.
  */
 
 /**
@@ -1077,6 +1092,10 @@ class WindowTable extends Map {
  */
 export function createWindowFunctions(host){
     const { guest } = host;
+    const pointers = pointerWidth(guest.pointerSize);
+    const DWLP = dialogLongs.at(guest.pointerSize);
+    const [TRACK, COPIED, REFUSED, FLASH] = [TRACKMOUSEEVENT, COPYDATASTRUCT, BSMINFO, FLASHWINFO]
+        .map(layout=>structIn(guest, layout));
     /**
      * The structures a handler here reads and writes, at the process's
      * width: a 64-bit process's have their pointers, handles and message
@@ -1818,7 +1837,8 @@ export function createWindowFunctions(host){
     const carriedOf = (message, wParam, lParam, unicode)=>{
         if (message === WM_COPYDATA && lParam !== 0)
         {
-            const [data, count, at] = [0, 4, 8].map(offset=>guest.u32(lParam + offset));
+            const [data, count, at] = ['dwData', 'cbData', 'lpData']
+                .map(name=>COPIED.get(lParam, name));
             const bytes = count > 0 && at !== 0 ? checkedSpan(guest, at, count)
                 : new GuestSpan(guest, 0, 0);
             return { kind: 'copydata', data, bytes };
@@ -1969,7 +1989,7 @@ export function createWindowFunctions(host){
         if (carried)
         {
             const size = carried.kind === 'copydata'
-                ? COPYDATASTRUCT_SIZE + carried.bytes.length
+                ? COPIED.SIZE + carried.bytes.length
                 : carried.kind === 'text' ? carried.bytes.length + (carried.terminator ?? 0)
                     : carried.bytes;
             lent = host.allocate?.(Math.max(size, 1)) ?? 0;
@@ -1981,9 +2001,9 @@ export function createWindowFunctions(host){
             {
                 if (carried.kind === 'copydata')
                 {
-                    guest.set32s(lent, [carried.data, carried.bytes.length,
-                        carried.bytes.length > 0 ? lent + COPYDATASTRUCT_SIZE : 0]);
-                    deliverBytes(lent + COPYDATASTRUCT_SIZE, carried.bytes);
+                    COPIED.put(lent, { dwData: carried.data, cbData: carried.bytes.length,
+                        lpData: carried.bytes.length > 0 ? lent + COPIED.SIZE : 0 });
+                    deliverBytes(lent + COPIED.SIZE, carried.bytes);
                 }
                 else if (carried.kind === 'text')
                 {
@@ -2674,7 +2694,10 @@ export function createWindowFunctions(host){
         return true;
     };
 
-    const geometry = createGeometry(hwnd=>windows.get(hwnd >>> 0) ?? null);
+    /** What the menu objects answer of menus, once they are made. @type {any} */
+    let menus = null;
+    const geometry = createGeometry(hwnd=>windows.get(hwnd >>> 0) ?? null,
+        record=>menus?.barHeight(record) ?? MENU_HEIGHT);
 
     /**
      * The window the program is active through.
@@ -3223,6 +3246,47 @@ export function createWindowFunctions(host){
     };
 
     /**
+     * The class's menu by its id or its name, the name read now: the program may write over it
+     * once the class is registered. None for a name that cannot be read.
+     *
+     * @param {number} name  lpszMenuName. @param {boolean} unicode
+     */
+    const menuKeyOf = (name, unicode)=>{
+        try
+        {
+            return resourceKey(host, name, unicode);
+        }
+        catch (e){
+            if (/** @type {{ code?: string }} */ (e)?.code !== 'GUEST_ACCESS')
+            {
+                throw e;
+            }
+            host.divergence?.('RegisterClass', 'a menu name that cannot be read: no menu');
+            return 0;
+        }
+    };
+
+    /**
+     * The menu of its class a window made without one has, a menu of its own out of the module
+     * that makes it or the one that registered the class.
+     *
+     * @param {any} cls @param {number} instance
+     * @returns {number} its handle, or zero
+     */
+    const classMenu = (cls, instance)=>{
+        const key = cls?.menuKey ?? 0;
+        const menu = key === 0 ? 0 : menus.load(instance, key) || menus.load(cls.instance, key);
+        if (menu !== 0 && !cls.menuNoted)
+        {
+            cls.menuNoted = true;
+            const named = typeof key === 'string' ? `"${key}"` : key;
+            host.note?.(`the class ${cls.baseName ?? cls.name} names a menu, ${named}: `
+                + 'its windows made with none have it');
+        }
+        return menu;
+    };
+
+    /**
      * @param {import('./structs.js').WindowClassFields} fields
      * @param {boolean} [unicode]  registered through the wide form, so its
      *     procedure reads wide text
@@ -3248,6 +3312,7 @@ export function createWindowFunctions(host){
         // A handle registers the procedure behind it, reading what it reads.
         const behind = procBehind(fields.wndProc);
         const cls = { ...fields, name, baseName: asked, atom: 0, unicode,
+            menuKey: menuKeyOf(fields.menuName, unicode),
             ...behind ? { wndProc: behind.address, unicode: behind.unicode } : {} };
         const refused = classes.add(cls);
         if (refused !== 0)
@@ -3542,9 +3607,9 @@ export function createWindowFunctions(host){
         const at = index | 0;
         // A dialog's procedure, as its window procedure is: a handle to a
         // reader of the other encoding (dialog.c test_aw_conversion_dlgproc).
-        if (at === DWLP_DLGPROC && record.dlgProcUnicode !== undefined)
+        if (at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined)
         {
-            return procAs(record.extra.getUint32(at, true), record.dlgProcUnicode, unicode);
+            return procAs(pointers.get(record.extra, at), record.dlgProcUnicode, unicode);
         }
         // Anything outside the extra bytes the class asked for is not this
         // window's storage, and reading it would be reading somebody else's.
@@ -3568,12 +3633,13 @@ export function createWindowFunctions(host){
      */
     const windowLongPtr = (record, index, unicode = false)=>{
         const at = index | 0;
-        if (at >= 0)
+        const dialogProcedure = at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined;
+        if (at >= 0 && !dialogProcedure)
         {
             return at + 8 <= record.extra.byteLength ? record.extra.getBigUint64(at, true) : 0n;
         }
         const value = windowLong(record, index, unicode);
-        if (at === GWL_WNDPROC || at === GWL_HINSTANCE)
+        if (at === GWL_WNDPROC || at === GWL_HINSTANCE || dialogProcedure)
         {
             // Whole: an image a 64-bit program keeps at its own base past 4 GiB.
             return BigInt(wholeAddress(value));
@@ -3601,12 +3667,13 @@ export function createWindowFunctions(host){
         }
         const previous = windowLongPtr(record, index, unicode);
         const at = index | 0;
-        if (at < 0)
+        const dialogProcedure = at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined;
+        if (at < 0 || dialogProcedure)
         {
             // A procedure or an instance of an image past 4 GiB: whole, as
             // the bridge joins a declared address (a high half that names one).
-            const field = (at === GWL_WNDPROC || at === GWL_HINSTANCE) && high !== 0
-                && high < 2 ** 21 ? high * 2 ** 32 + low : low | 0;
+            const address = at === GWL_WNDPROC || at === GWL_HINSTANCE || dialogProcedure;
+            const field = address && high !== 0 && high < 2 ** 21 ? high * 2 ** 32 + low : low | 0;
             return andThen(changeWindowLong(record, index, field, unicode), done=>{
                 if (done === false)
                 {
@@ -3748,12 +3815,12 @@ export function createWindowFunctions(host){
                 break;
         }
         const at = index | 0;
-        if (at === DWLP_DLGPROC && record.dlgProcUnicode !== undefined)
+        if (at === DWLP.DLGPROC && record.dlgProcUnicode !== undefined)
         {
             // Set through one encoding, the dialog procedure is of it; a
             // handle sets the procedure behind it, of the encoding it stands for.
             const behind = procBehind(value);
-            record.extra.setUint32(at, (behind ? behind.address : value) >>> 0, true);
+            pointers.set(record.extra, at, wholeAddress(behind ? behind.address : value));
             record.dlgProcUnicode = behind ? behind.unicode : unicode;
             return;
         }
@@ -4426,6 +4493,7 @@ export function createWindowFunctions(host){
             host.setLastError?.(ERROR_INVALID_MENU_HANDLE);
             return 0;
         }
+        const bar = isChildStyle ? 0 : menu >>> 0 || classMenu(cls, wholeAddress(instance));
         const record = makeWindow({
             className: cls.baseName ?? cls.name,
             // The class it was made of, which its class longs read and
@@ -4453,7 +4521,7 @@ export function createWindowFunctions(host){
             // popup -- it is a menu handle, which the menu bookkeeping hangs
             // on to, the frame makes room for and DestroyWindow destroys.
             id: (style & (WS_CHILD | WS_POPUP)) === WS_CHILD ? menu >>> 0 : 0,
-            menu: (style & (WS_CHILD | WS_POPUP)) === WS_CHILD ? 0 : menu >>> 0,
+            menu: bar,
             wndProc: cls.wndProc,
             // x as CW_USEDEFAULT has the system choose the place and ignore
             // y, and nWidth the size, ignoring nHeight: the skeleton every
@@ -4520,7 +4588,7 @@ export function createWindowFunctions(host){
         const thread = caller ?? host.callerThread?.();
         // Kept for a procedure on this side that reads it (the MDI client's
         // CLIENTCREATESTRUCT), which is handed no CREATESTRUCT.
-        record.createParams = wholeAddress(params ?? 0);
+        record.createParams = wholeAddress(Number(params ?? 0));
         // The CBT hook sees the styles asked for, the window edge already
         // following the frame; the procedure, from WM_NCCREATE on, sees the
         // window as the window manager has settled it.
@@ -4651,7 +4719,7 @@ export function createWindowFunctions(host){
             writeFields(guest, create, CREATESTRUCTA, {
                 lpCreateParams: params ?? 0,
                 hInstance: instance,
-                hMenu: menu,
+                hMenu: record.menu || menu,
                 hwndParent: parent,
                 cy: record.height,
                 cx: record.width,
@@ -5549,6 +5617,28 @@ export function createWindowFunctions(host){
     };
 
     /**
+     * A window's menu bar changed by `change` and drawn: where it takes other room than before
+     * the client area moves, and the window hears its new size as from any frame change.
+     *
+     * @param {any} record @param {() => void} [change]
+     * @returns {number | Promise<number>}
+     */
+    const barChanged = (record, change = ()=>{})=>{
+        const before = geometry.clientSize(record);
+        change();
+        const after = geometry.clientSize(record);
+        const same = after.width === before.width && after.height === before.height;
+        if (shown(record))
+        {
+            // The whole window where its parts have moved, else the frame alone.
+            (same ? paintFrame : appear)(record);
+        }
+        return same ? 1 : andThen(send(record.hwnd, WM_SIZE, SIZE_RESTORED,
+            ((after.height & 0xffff) << 16 | after.width & 0xffff) >>> 0,
+            host.callerThread?.()), ()=>1);
+    };
+
+    /**
      * Paints a window's frame: the border, the caption with the title and
      * the close box, and the scroll bars its styles give it. What
      * DefWindowProc does with WM_NCPAINT.
@@ -5632,10 +5722,8 @@ export function createWindowFunctions(host){
         }
         if (frame.menu > 0)
         {
-            // The bar's room, in the menu colour: nothing lays its items out.
-            draw.fill(hdc, { left: frame.edge, top: frame.edge + frame.caption,
-                right: width - frame.edge, bottom: frame.edge + frame.caption + frame.menu },
-            sysColor(COLOR_MENU));
+            menus?.drawBar(record, hdc, { left: frame.edge, top: frame.edge + frame.caption },
+                controls.toolkit);
         }
         if (frame.right > frame.edge)
         {
@@ -5987,19 +6075,20 @@ export function createWindowFunctions(host){
      */
     const trackMouseEvent = request=>{
         const at = wholeAddress(request);
-        if (at === 0 || guest.u32(at) !== TRACKMOUSEEVENT_SIZE)
+        if (at === 0 || TRACK.get(at, 'cbSize') !== TRACK.SIZE)
         {
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
         }
-        const flags = guest.u32(at + 4);
+        const flags = TRACK.get(at, 'dwFlags');
         if ((flags & TME_QUERY) !== 0)
         {
             const track = tracking && live(tracking.hwnd) ? tracking : null;
-            guest.set32s(at + 4, track ? [track.flags, track.hwnd, track.hoverTime] : [0, 0, 0]);
+            TRACK.put(at, { dwFlags: track?.flags ?? 0, hwndTrack: track?.hwnd ?? 0,
+                dwHoverTime: track?.hoverTime ?? 0 });
             return 1;
         }
-        const record = live(guest.u32(at + 8));
+        const record = live(TRACK.get(at, 'hwndTrack'));
         if (!record || record === desktop)
         {
             host.setLastError?.(ERROR_INVALID_WINDOW_HANDLE);
@@ -6050,7 +6139,7 @@ export function createWindowFunctions(host){
         tracking.flags |= asked;
         if ((flags & TME_HOVER) !== 0)
         {
-            const time = guest.u32(at + 12);
+            const time = TRACK.get(at, 'dwHoverTime');
             tracking.hoverTime = time === 0 || time === HOVER_DEFAULT ? HOVER_TIME : time;
             armHover(pointer.x, pointer.y);
         }
@@ -6297,6 +6386,40 @@ export function createWindowFunctions(host){
         return walk();
     };
 
+    /** The last press of the mouse taken, which the next may be the second click of. */
+    let lastPress = /** @type {any} */ (null);
+    /**
+     * A press being retrieved as the program gets it: the second of two of one button, soon
+     * enough and near enough in one window, is its double click - in the frame always, in the
+     * client area for a class with CS_DBLCLKS. The press after a double click begins anew.
+     *
+     * @param {any} entry @param {boolean} remove  Taken, not only looked at.
+     */
+    const asClick = (entry, remove)=>{
+        const press = entry.message >>> 0;
+        if (!PRESSES.has(press) || !host.queue.fromInput(entry))
+        {
+            return entry;
+        }
+        /** @param {'x' | 'y'} axis @param {number} metric */
+        const near = (axis, metric)=>Math.abs(entry[axis] - lastPress[axis])
+            <= (/** @type {any} */ (table)).GetSystemMetrics.handler([metric]) / 2;
+        const second = lastPress !== null && lastPress.message === press
+            && lastPress.hwnd === entry.hwnd && lastPress.wParam >>> 16 === entry.wParam >>> 16
+            && (entry.time - lastPress.time >>> 0)
+                <= (/** @type {any} */ (table)).GetDoubleClickTime.handler([])
+            && near('x', SM_CXDOUBLECLK) && near('y', SM_CYDOUBLECLK);
+        const doubled = second && (press < WM_MOUSEMOVE
+            || ((live(entry.hwnd)?.cls ?? classNamed(live(entry.hwnd)?.className ?? ''))?.style
+                & CS_DBLCLKS) !== 0);
+        if (remove)
+        {
+            lastPress = doubled ? null : { ...entry };
+        }
+        return doubled ? Object.assign(remove ? entry : { ...entry },
+            { message: press + DOUBLE_CLICK }) : entry;
+    };
+
     /**
      * The next message a retrieval takes, placed where the program's
      * procedures say the pointer is, a press having activated its window
@@ -6327,7 +6450,7 @@ export function createWindowFunctions(host){
         }
         return andThen(mouseActivate(entry, thread), (/** @type {boolean} */ keep)=>(keep
             ? andThen(askCursor(entry, thread), ()=>andThen(
-                askInputHooks(entry, HC_ACTION, thread),
+                askInputHooks(asClick(entry, true), HC_ACTION, thread),
                 (/** @type {number} */ refused)=>((refused | 0) !== 0
                     ? takeThrough(filter, thread) : entry)))
             : takeThrough(filter, thread)));
@@ -6410,6 +6533,34 @@ export function createWindowFunctions(host){
             thread));
 
     /**
+     * WM_PRINT: the window drawn into the context in wParam, the background and the client area
+     * each by the message that draws it, as its flags ask.
+     *
+     * @param {any} record @param {import('./controls.js').ControlMessage} message
+     * @param {unknown} [thread]
+     */
+    const printWindow = (record, message, thread)=>{
+        const flags = message.lParam;
+        const unprinted = flags & (PRF_NONCLIENT | PRF_CHILDREN | PRF_OWNED);
+        if (message.wParam === 0 || ((flags & PRF_CHECKVISIBLE) !== 0 && !shown(record)))
+        {
+            return 0;
+        }
+        if (unprinted !== 0 && !printSaid)
+        {
+            printSaid = true;
+            host.divergence?.('WM_PRINT', 'the frame, the children and the owned windows asked for'
+                + ` are not printed (PRF_* 0x${unprinted.toString(16)})`);
+        }
+        return andThen((flags & PRF_ERASEBKGND) !== 0
+            ? send(record.hwnd, WM_ERASEBKGND, message.wParam, 0, thread) : 0,
+        ()=>((flags & PRF_CLIENT) !== 0
+            ? andThen(send(record.hwnd, WM_PRINTCLIENT, message.wParam, flags, thread), ()=>0)
+            : 0));
+    };
+    let printSaid = false;
+
+    /**
      * The default window procedure, as every window procedure falls back on
      * it. The frame, the background, the hit test, the text, activation and
      * the close box live here; what a program's procedure does not handle,
@@ -6432,7 +6583,7 @@ export function createWindowFunctions(host){
                 return procReads(record) ? NFR_UNICODE : NFR_ANSI;
             case WM_NCCALCSIZE: {
                 // The client area inside the frame the style describes.
-                const at = message.lParam >>> 0;
+                const at = messageAddress(message);
                 if (at !== 0)
                 {
                     const edges = geometry.styleFrame(record);
@@ -6446,8 +6597,8 @@ export function createWindowFunctions(host){
                 // lays itself out by: the client area's corner -- on the
                 // screen, or in the parent's client area for a child -- if it
                 // moved, and its size if that or the window's state changed.
-                const flags = (message.lParam >>> 0) === 0 ? 0
-                    : guest.i32(wholeAddress(message.lParam) + L.WINDOWPOS.flags);
+                const position = messageAddress(message);
+                const flags = position === 0 ? 0 : guest.i32(position + L.WINDOWPOS.flags);
                 const client = geometry.clientRect(record);
                 const parent = isChild(record) ? live(record.parent) : null;
                 const base = parent ? geometry.clientRect(parent) : { left: 0, top: 0 };
@@ -6465,6 +6616,8 @@ export function createWindowFunctions(host){
             case WM_NCPAINT:
                 paintFrame(record);
                 return 0;
+            case WM_PRINT:
+                return printWindow(record, message, thread);
             case WM_ERASEBKGND: {
                 // The class background: a brush the program made, or a
                 // system colour plus one. No brush means no erasing, which
@@ -6502,8 +6655,16 @@ export function createWindowFunctions(host){
                 const point = pointOf(message.lParam);
                 return hitTest(record, point.x, point.y) >>> 0;
             }
+            case WM_NCLBUTTONDOWN + DOUBLE_CLICK:
             case WM_NCLBUTTONDOWN: {
                 const hit = message.wParam | 0;
+                // A double click on the caption makes the window as large as the screen or back.
+                if (message.message !== WM_NCLBUTTONDOWN && hit === HTCAPTION)
+                {
+                    return (record.style & WS_MAXIMIZEBOX) === 0 ? 0
+                        : send(record.hwnd, WM_SYSCOMMAND, ((record.style & WS_MAXIMIZE) !== 0
+                            ? SC_RESTORE : SC_MAXIMIZE) | HTCAPTION, message.lParam, thread);
+                }
                 if (hit === HTCLOSE)
                 {
                     return send(record.hwnd, WM_SYSCOMMAND, SC_CLOSE, message.lParam, thread);
@@ -6574,7 +6735,7 @@ export function createWindowFunctions(host){
                     ? send(record.parent, WM_CONTEXTMENU, message.wParam, message.lParam, thread)
                     : 0;
             case WM_SETTEXT: {
-                const address = message.lParam >>> 0;
+                const address = messageAddress(message);
                 record.title = address === 0 ? '' : guest.cstr(address, MAX_WINDOW_TEXT);
                 tell(record);
                 // The caption is drawn again now, and no WM_PAINT is owed for it.
@@ -6587,7 +6748,7 @@ export function createWindowFunctions(host){
             }
             case WM_GETTEXT: {
                 const room = message.wParam >>> 0;
-                const out = message.lParam >>> 0;
+                const out = messageAddress(message);
                 if (room === 0 || out === 0)
                 {
                     return 0;
@@ -7634,7 +7795,8 @@ export function createWindowFunctions(host){
                 bottom: host.screen?.height ?? DEFAULT_HEIGHT };
         const style = record.style;
         const edges = frameOf((style & WS_CAPTION) === WS_CAPTION ? style & ~WS_BORDER : style,
-            record.exStyle, (style & WS_POPUP) !== 0 && (record.menu ?? 0) !== 0);
+            record.exStyle, (style & WS_POPUP) !== 0 && (record.menu ?? 0) !== 0
+                ? menus.barHeight(record) : 0);
         const proposed = { x: -edges.left, y: -edges.top,
             width: area.right - area.left + edges.left + edges.edge,
             height: area.bottom - area.top + edges.top + edges.edge };
@@ -7964,7 +8126,7 @@ export function createWindowFunctions(host){
      */
     const broadcastEx = (args, unicode)=>{
         const BSF_RETURNHDESK = 0x0200;
-        const info = args[5] >>> 0;
+        const info = wholeAddress(args[5]);
         if ((args[0] & BSF_RETURNHDESK) === 0 || info === 0)
         {
             return broadcastSystem(args, unicode);
@@ -7972,7 +8134,7 @@ export function createWindowFunctions(host){
         return broadcastSystem(args, unicode, hwnd=>{
             const thread = (/** @type {any} */ (table)).GetWindowThreadProcessId.handler([hwnd, 0]);
             const desk = (/** @type {any} */ (table)).GetThreadDesktop.handler([thread]);
-            guest.set32s(info + 4, [desk >>> 0, hwnd >>> 0]);
+            REFUSED.put(info, { hdesk: desk, hwnd });
         });
     };
 
@@ -8295,7 +8457,7 @@ export function createWindowFunctions(host){
     /** @param {import('./messages.js').MessageFilter} filter @param {unknown} thread */
     const lookNext = (filter, thread)=>{
         const seen = host.queue.peek(filter);
-        return seen ? showLook(seen, thread) : seen;
+        return seen ? showLook(asClick(seen, false), thread) : seen;
     };
 
     /** A message looked at, shown to the input hooks. @param {any} seen @param {unknown} thread */
@@ -8457,7 +8619,7 @@ export function createWindowFunctions(host){
                 (/** @type {any} */ (table)).SetWindowPos.handler([hwnd, HWND_BOTTOM, 0, 0, 0, 0,
                     0x0001 | 0x0002 | 0x0010]);
             } }),
-        ...createObjectFunctions({ host, live, send,
+        ...createObjectFunctions({ host, live, send, pictureOf: handle=>pictureOf(handle),
             // The bar sits just above the client area, the frame's menu height
             // tall, and as wide as the window inside its edges.
             menuBar: record=>{
@@ -8470,26 +8632,17 @@ export function createWindowFunctions(host){
             clipboardService: service=>{
                 clipboardAccess = service;
             },
-            // A menu bar that comes or goes moves the client area, and the
-            // window hears its new size as it would from the frame change.
+            menus: made=>{
+                menus = made;
+            },
             menuChanged: (record, previous)=>{
                 const now = record.menu;
                 record.menu = previous;
-                const before = geometry.clientSize(record);
-                record.menu = now;
-                const after = geometry.clientSize(record);
-                if (shown(record))
-                {
-                    appear(record);
-                }
-                if (after.width === before.width && after.height === before.height)
-                {
-                    return 1;
-                }
-                return andThen(send(record.hwnd, WM_SIZE, SIZE_RESTORED,
-                    ((after.height & 0xffff) << 16 | after.width & 0xffff) >>> 0,
-                    host.callerThread?.()), ()=>1);
+                return barChanged(record, ()=>{
+                    record.menu = now;
+                });
             },
+            barChanged: (record, change)=>barChanged(record, change),
         }),
         ...createDialogFunctions({
             host: Object.assign(Object.create(host), {
@@ -8535,6 +8688,7 @@ export function createWindowFunctions(host){
                         thread)),
             }),
             live, windows, makeWindow, destroyWindow, deliver, announce,
+            loadMenu: (instance, key)=>menus.load(instance, key), classMenu,
             // A class the program registered, by the name a template spells it.
             classNamed: name=>(classes.find(name, 0, 'create') ? classNamed(name) : null),
             classKnown: name=>classNamed(/^#\d+$/.test(name)
@@ -8892,13 +9046,13 @@ export function createWindowFunctions(host){
             /** @param {number[]} args */
             handler: ([info])=>{
                 const at = wholeAddress(info);
-                if (at === 0 || guest.u32(at) !== 20)
+                if (at === 0 || FLASH.get(at, 'cbSize') !== FLASH.SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const caption = (guest.u32(at + 8) & FLASHW_CAPTION) !== 0;
-                return table.FlashWindow.handler([guest.u32(at + 4), caption ? 1 : 0]);
+                const caption = (FLASH.get(at, 'dwFlags') & FLASHW_CAPTION) !== 0;
+                return table.FlashWindow.handler([FLASH.get(at, 'hwnd'), caption ? 1 : 0]);
             },
         },
 

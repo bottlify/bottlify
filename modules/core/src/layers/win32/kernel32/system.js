@@ -397,7 +397,8 @@ export function createSystemFunctions(host){
              */
             code(builder){
                 const trap = builder.register({
-                    convention: 'stdcall', argBytes: argBytesOf(this), handler: this.handler,
+                    convention: 'stdcall', sig: this.sig, argBytes: argBytesOf(this),
+                    handler: this.handler,
                 });
                 const code = make(0, 0, /** @type {number} */ (host.ramTop));
                 builder.jump(code.length - 4, trap);
@@ -409,7 +410,8 @@ export function createSystemFunctions(host){
              */
             long(builder){
                 const trap = builder.register({
-                    convention: 'stdcall', argBytes: argBytesOf(this), handler: this.handler,
+                    convention: 'stdcall', sig: this.sig, argBytes: argBytesOf(this),
+                    handler: this.handler,
                 });
                 const code = makeLong(/** @type {number} */ (host.ramTop));
                 builder.jump(code.length - 4, trap);

@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { createTooltipProcedure } from './tooltips.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { HIGH, wideControl } from './wide.fixture.js';
 
 const WM_USER = 0x0400;
 const TTM_ADDTOOLA = WM_USER + 4;
@@ -72,6 +73,7 @@ function tooltip(){
     {
         bytes.fill(0, INFO, INFO + 48);
         view.setUint32(INFO, size, true);
+        view.setUint32(INFO + 8, 0x60, true);
         view.setUint32(INFO + 12, id, true);
         view.setUint32(INFO + 32, 0x400000, true);
         view.setUint32(INFO + 36, text, true);
@@ -214,4 +216,37 @@ test('version 5 counts a title\'s icon column and row, whatever the title\'s len
     // and the icon above, and its gap.
     assert.deepEqual(adjusted('A very long title'), [-21, -21, 3, 3]);
     assert.deepEqual(adjusted('Short'), [-21, -21, 3, 3]);
+});
+
+test('a 64-bit tool is read where the program put it, and its text asked at that width', async()=>{
+    // commctrl.h under _WIN64: TTTOOLINFO's uId at 16, lpszText 48, lParam 56, 64 bytes in its
+    // second version; NMTTDISPINFOW's lpszText at 24, its lParam at 208.
+    const [AT, NAME] = [HIGH + 0x1000, HIGH + 0x2000];
+    const PARAM = 0x1_4000_0010;
+    /** @type {number[][]} */
+    const told = [];
+    /** @type {ReturnType<typeof wideControl>} */
+    const wide = wideControl(createTooltipProcedure, (hwnd, message, id, at)=>{
+        told.push([hwnd, id, wide.guest.i32(at + 16), wide.guest.iptr(at + 208)]);
+        wide.putWide(wide.guest.ptr(at + 24), 'asked');
+        return 0;
+    });
+    /** @param {number} id @param {number} text */
+    const info = (id, text)=>{
+        wide.guest.set32(AT, 64);
+        wide.guest.setPtr(AT + 8, 0x10030);
+        wide.guest.setPtr(AT + 16, id);
+        wide.guest.setIptr(AT + 48, text);
+        wide.guest.setPtr(AT + 56, PARAM);
+        return AT;
+    };
+    wide.putWide(NAME, 'Open');
+    assert.equal(await wide.send(TTM_ADDTOOLW, 0, info(1, NAME)), 1);
+    assert.equal(await wide.send(TTM_ADDTOOLW, 0, info(2, -1)), 1);
+    for (const [id, text] of /** @type {[number, string][]} */ ([[1, 'Open'], [2, 'asked']]))
+    {
+        await wide.send(TTM_GETTEXTW, 0, info(id, NAME + 0x100));
+        assert.equal(wide.guest.wstr(NAME + 0x100, 40), text);
+    }
+    assert.deepEqual(told, [[0x10030, 2, -530, PARAM]], 'TTN_GETDISPINFOW');
 });

@@ -14,8 +14,10 @@
  * that uses them cannot drift apart.
  */
 import { paramsOf, wideParams } from '../common/pointers.js';
-import { POINT, RECT as RECT_LAYOUT, WNDCLASSA as WNDCLASSA_LAYOUT, WNDCLASS_FIELDS, fieldOf,
-    highOf, struct, union } from '../../../system/layout.js';
+import {
+    POINT, RECT as RECT_LAYOUT, WNDCLASSA as WNDCLASSA_LAYOUT, WNDCLASS_FIELDS, fieldOf, highOf,
+    struct, union, read, write,
+} from '../../../system/layout.js';
 
 /** @typedef {import('../../../system/layout.js').Table} Table */
 
@@ -460,3 +462,50 @@ export function readRect(memory, address){
 /** ICONINFO, what GetIconInfo fills: the two bitmaps are handles at the process's width. */
 export const ICONINFO = struct([['fIcon', 'i32'], ['xHotspot', 'u32'], ['yHotspot', 'u32'],
     ['hbmMask', 'handle'], ['hbmColor', 'handle']]);
+
+/** MENUITEMINFO in either spelling; a program compiled before hbmpItem ends there. */
+export const MENUITEMINFO = struct([['cbSize', 'u32'], ['fMask', 'u32'], ['fType', 'u32'],
+    ['fState', 'u32'], ['wID', 'u32'], ['hSubMenu', 'handle'], ['hbmpChecked', 'handle'],
+    ['hbmpUnchecked', 'handle'], ['dwItemData', 'iptr'], ['dwTypeData', 'ptr'], ['cch', 'u32'],
+    ['hbmpItem', 'handle']]);
+/** MENUBARINFO, whose last member is two bits: the bar and an item of it have the focus. */
+export const MENUBARINFO = struct([['cbSize', 'u32'], ['rcBar', RECT_LAYOUT],
+    ['hMenu', 'handle'], ['hwndMenu', 'handle'], ['focused', 'u32']]);
+export const TRACKMOUSEEVENT = struct([['cbSize', 'u32'], ['dwFlags', 'u32'],
+    ['hwndTrack', 'handle'], ['dwHoverTime', 'u32']]);
+export const CURSORINFO = struct([['cbSize', 'u32'], ['flags', 'u32'], ['hCursor', 'handle'],
+    ['ptScreenPos', POINT]]);
+export const HIGHCONTRAST = struct([['cbSize', 'u32'], ['dwFlags', 'u32'],
+    ['lpszDefaultScheme', 'ptr']]);
+export const FLASHWINFO = struct([['cbSize', 'u32'], ['hwnd', 'handle'], ['dwFlags', 'u32'],
+    ['uCount', 'u32'], ['dwTimeout', 'u32']]);
+export const COPYDATASTRUCT = struct([['dwData', 'iptr'], ['cbData', 'u32'], ['lpData', 'ptr']]);
+export const BSMINFO = struct([['cbSize', 'u32'], ['hdesk', 'handle'], ['hwnd', 'handle'],
+    ['luid', 'u32', 2]]);
+export const RAWINPUTDEVICE = struct([['usUsagePage', 'u16'], ['usUsage', 'u16'],
+    ['dwFlags', 'u32'], ['hwndTarget', 'handle']]);
+export const RAWINPUTHEADER = struct([['dwType', 'u32'], ['dwSize', 'u32'], ['hDevice', 'handle'],
+    ['wParam', 'ptr']]);
+export const RAWINPUTDEVICELIST = struct([['hDevice', 'handle'], ['dwType', 'u32']]);
+
+/**
+ * A structure's fields in guest memory by name, laid out at the process's width. An `iptr` past
+ * 2^53 is a bigint, the program's own word, which is kept and handed back and never counted with.
+ *
+ * @param {StructMemory} memory @param {import('../../../system/layout.js').Layout} layout
+ * @returns {{ readonly at: Table, readonly SIZE: number,
+ *     get: (address: number, name: string) => number,
+ *     put: (address: number, values: Record<string, number>) => void }}  `at`: each field's offset.
+ */
+export const structIn = (memory, layout)=>{
+    const table = layout.at(memory.pointerSize);
+    return {
+        at: table,
+        SIZE: table.SIZE,
+        /** @param {number} address @param {string} name @returns {number} */
+        get: (address, name)=>/** @type {number} */ (read(memory, address, table, name)),
+        /** @param {number} address @param {Record<string, number>} values */
+        put: (address, values)=>Object.entries(values)
+            .forEach(([name, value])=>write(memory, address, table, name, value)),
+    };
+};

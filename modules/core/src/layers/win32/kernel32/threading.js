@@ -542,7 +542,7 @@ export function createThreadingFunctions(host){
     };
     /** @param {number} attributes  SECURITY_ATTRIBUTES, or 0 */
     const securityOf = attributes=>readSecurityAttributes(guest,
-        wholeAddress(attributes), host.pointerSize);
+        wholeAddress(attributes));
     /** @param {number} attributes  SECURITY_ATTRIBUTES, or 0 */
     const inherits = attributes=>securityOf(attributes)?.inherit ?? false;
 

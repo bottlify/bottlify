@@ -26,6 +26,7 @@ import { SKIP_THREAD_ATTACH, blockLayouts } from '../kernel32/teb.js';
 import { countedString } from './strings.js';
 import { sectionImage } from '../kernel32/section-information.js';
 import { threadBasic } from '../kernel32/thread-info.js';
+import { processInformationLayout, startupInfoLayout } from '../kernel32/startup-info.js';
 import { struct } from '../../../system/layout.js';
 import { bufferPort } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
@@ -104,11 +105,6 @@ const OWN_PROCESS = 0xffffffff;
 /** CreateProcess's flags: the first thread waits, the environment is wide. */
 const CREATE_SUSPENDED = 0x4;
 const CREATE_UNICODE_ENVIRONMENT = 0x400;
-/** STARTUPINFOW, of which a caller must fill the size, and PROCESS_INFORMATION. */
-const startupInfo = struct([['cb', 'u32'], [null, 'ptr', 3], [null, 'u32', 8], [null, 'u16', 2],
-    [null, 'ptr', 4]]);
-const createdProcess = struct([['process', 'ptr'], ['thread', 'ptr'], ['processId', 'u32'],
-    ['threadId', 'u32']]);
 
 /**
  * The kernel32 failures CreateProcess, FindResource and the thread calls
@@ -163,8 +159,8 @@ export function createProcessFunctions(host){
     const PROCESS_INFORMATION = processInformation.at(width);
     const ATTRIBUTE = psAttribute.at(width);
     const BASIC = threadBasic.at(width);
-    const STARTUP = startupInfo.at(width);
-    const CREATED = createdProcess.at(width);
+    const STARTUP = startupInfoLayout.at(width);
+    const CREATED = processInformationLayout.at(width);
     /**
      * A CLIENT_ID written.
      *
@@ -523,10 +519,10 @@ export function createProcessFunctions(host){
                 release();
                 return { status: ERROR_TO_STATUS.get(error) ?? STATUS.UNSUCCESSFUL };
             }
-            const child = { process: guest.ptr(information + CREATED.process),
-                thread: guest.ptr(information + CREATED.thread),
-                processId: guest.u32(information + CREATED.processId),
-                threadId: guest.u32(information + CREATED.threadId) };
+            const child = { process: guest.ptr(information + CREATED.PROCESS),
+                thread: guest.ptr(information + CREATED.THREAD),
+                processId: guest.u32(information + CREATED.PROCESS_ID),
+                threadId: guest.u32(information + CREATED.THREAD_ID) };
             release();
             return child;
         };

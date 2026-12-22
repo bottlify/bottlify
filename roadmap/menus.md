@@ -1,0 +1,56 @@
+# Menus a person can use
+
+Status: plan; the class's menu and the bar are in the code, the rest is not. 2026-12-22. What is
+said of the engine was read in the code or seen in a trace; nothing here was timed.
+
+A window's menu bar is drawn, and nothing opens it: a popup menu is dismissed before it is shown.
+No program with a menu looks or works right without them, at either width.
+
+## What there is now
+
+- **The menu objects are whole**: made, loaded, changed, asked about (`user32/objects.js`).
+- **A window made without a menu has its class's**, and a dialog its template's (`classMenu` in
+  `user32/windows.js`, decision A306). Notepad++ 8.7.1 and 7-Zip's file manager name theirs so.
+- **The bar is laid out and drawn from one layout** (`user32/menu-bar.js`): its rows, a break, the
+  right-hand items; text with its letter underlined, a bitmap, highlighted, grayed. The frame's
+  height, the hit test, `GetMenuItemRect` and `GetMenuBarInfo` answer from it. An owner-drawn item
+  of a bar is drawn as its text.
+- **Nothing opens a menu.** `WM_NCHITTEST` answers `HTMENU`, but `WM_NCLBUTTONDOWN` there does
+  nothing, F10 and Alt send no `SC_KEYMENU`, and `TrackPopupMenu` answers 0 at once.
+
+## What it would take
+
+1. **The class's and the template's menu, loaded** where a window is made without one: done.
+2. **The popup's layout**, beside the bar's: the shortcut after the tab, the check mark, the bitmap,
+   the separator, columns.
+3. **The popup's painter**, over it; an owner-drawn item of either sent as `WM_MEASUREITEM` and
+   `WM_DRAWITEM` through `owner-draw.js`.
+4. **A popup is a window** of the class `#32768`, made as a combo box's list is
+   (`controlHost.popup`): topmost, never active, inside the screen. `MN_GETHMENU` names its menu.
+5. **One loop that tracks**, on the caller's thread, built as the dialogs' modal loop is. The
+   messages, in Windows' order: `WM_ENTERMENULOOP`, `WM_INITMENU`, `WM_INITMENUPOPUP`,
+   `WM_MENUSELECT`, `WM_UNINITMENUPOPUP`, `WM_EXITMENULOOP`, then `WM_COMMAND`, `WM_SYSCOMMAND` or
+   `WM_MENUCOMMAND`. A `WH_MSGFILTER` hook hears each input message. A press outside, a lost
+   capture and `EndMenu` end it. Test: the sequences of Wine's menu tests, by message.
+6. **Three ways in, all to that loop**: a press on `HTMENU` (`SC_MOUSEMENU`); F10, Alt let go and
+   Alt with a letter (`SC_KEYMENU`, `WM_MENUCHAR` for a letter no item has); `TrackPopupMenu`, whose
+   alignment, `TPM_RETURNCMD` and `TPM_NONOTIFY` are its own.
+7. **What hangs on it**: the system menu by Alt+Space and by the caption, and the buttons of a
+   maximized MDI child in its frame's bar.
+
+## Order
+
+The bar is done. Next 2 to 5 with the mouse, then the keys, then `TrackPopupMenu`, then 7.
+Each step lands with its test at both widths, and is looked at in Notepad++ and 7-Zip.
+
+## To watch
+
+- **A window with a class menu has a smaller client area**, as on Windows. A game that names one
+  and was drawn 19 pixels taller has changed; the journal says once a class that a menu was loaded.
+- **Alt opens the menu**, as on Windows, of a window that has one and leaves `WM_SYSKEYDOWN` and
+  `SC_KEYMENU` to `DefWindowProc`. What Alt does in a window without a menu, and in one with no
+  frame, as a full-screen game's, is an entry in `decisions.md` before the keys land.
+- **An unattended run has nobody to choose.** There a menu stays dismissed at once, as now, and says
+  so; else a test program that opens one waits for ever.
+- `user32/windows.js` and `objects.js` are large already: the layout, the painter and the loop go
+  into a file of their own, handed the window manager as `dialogs.js` is.

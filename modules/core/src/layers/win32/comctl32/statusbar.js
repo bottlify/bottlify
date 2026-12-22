@@ -25,14 +25,20 @@
  * What is not here: icons in a part, tips and the size grip.
  */
 
+import { CCS_NOMOVEY, CCS_NOPARENTALIGN, CCS_NORESIZE, CCS_TOP } from './placement.js';
+import { sendDrawItem } from '../user32/owner-draw.js';
+import { after } from '../common/after.js';
 import {
-    WM_CREATE, WM_PAINT, WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH,
+    WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH,
     COLOR_3DFACE, COLOR_3DHILIGHT, COLOR_3DSHADOW, COLOR_BTNTEXT,
-    after,
+    pointOf,
 } from '../user32/controls.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { readText as readString } from './strings.js';
-import { notifyWindow } from './notify.js';
+import { notifyWindow, sendNotify } from './notify.js';
+import { NMMOUSE, fieldsIn } from './structs.js';
+import { RECT } from '../../../system/layout.js';
+import { messageAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
 /** The class name a program creates the control by. */
@@ -40,12 +46,6 @@ export const STATUSBAR_CLASS = 'msctls_statusbar32';
 
 /** The atom spacing a build without a bridge gives the class's procedure. */
 export const STATUSBAR_ATOM = 0x8016;
-
-/** Styles. */
-export const CCS_TOP = 0x0001;
-const CCS_NOMOVEY = 0x0002;
-export const CCS_NORESIZE = 0x0004;
-const CCS_NOPARENTALIGN = 0x0008;
 
 /** How a part's text is drawn, in SB_SETTEXT's wParam beside the part. */
 export const SBT_NOBORDERS = 0x0100;
@@ -58,8 +58,6 @@ export const NM_DBLCLK = -3 >>> 0;
 export const NM_RCLICK = -5 >>> 0;
 export const NM_RDBLCLK = -6 >>> 0;
 
-const WM_NOTIFY = 0x004e;
-const WM_DRAWITEM = 0x002b;
 const WM_LBUTTONUP = 0x0202;
 const WM_LBUTTONDBLCLK = 0x0203;
 const WM_RBUTTONUP = 0x0205;
@@ -86,6 +84,8 @@ const SB_GETTEXTLENGTHW = WM_USER + 12;
 export const SB_GETTEXTW = WM_USER + 13;
 export const SB_ISSIMPLE = WM_USER + 14;
 const SB_SETBKCOLOR = 0x2001;
+/** The structure each message that points at one takes (`struct-messages.test.js`). */
+export const STATUSBAR_STRUCTURES = new Map([[SB_GETRECT, RECT]]);
 
 const WM_SIZE = 0x0005;
 /** The borders SB_GETBORDERS reports: across, up and down, and between parts. */
@@ -115,7 +115,8 @@ const DT_SINGLELINE = 0x0020;
  */
 export function createStatusBarProcedure(host, tk){
     const { guest } = host;
-    const pointer = guest.pointerSize;
+    const { put, getInts, putInts, putPoint, putRect } = fieldsIn(guest);
+    const MOUSE = NMMOUSE.at(guest.pointerSize);
     /**
      * @param {any} record
      * @returns {{ parts: Part[], simple: boolean, simplePart: Part, minHeight: number,
@@ -267,40 +268,8 @@ export function createStatusBarProcedure(host, tk){
      * @param {any} record @param {number} hdc @param {number} index @param {Rect} rect
      * @param {number} data
      */
-    const drawItem = (record, hdc, index, rect, data)=>{
-        const to = notifyWindow(record);
-        const size = 4 * 5 + pointer * 3 + 16;
-        const block = to !== 0 ? host.allocate?.(size) ?? 0 : 0;
-        if (block === 0)
-        {
-            return 0;
-        }
-        const bytes = new Uint8Array(size);
-        const view = new DataView(bytes.buffer);
-        const put = (/** @type {number} */ at, /** @type {number} */ value, wide = false)=>{
-            view.setUint32(at, value >>> 0, true);
-            return at + (wide ? pointer : 4);
-        };
-        let at = put(0, 0);
-        at = put(at, record.id);
-        at = put(at, index);
-        at = put(at, 0);
-        at = put(at, 0);
-        if (pointer === 8)
-        {
-            at += 4;
-        }
-        at = put(at, record.hwnd, true);
-        at = put(at, hdc, true);
-        [rect.left, rect.top, rect.right, rect.bottom].forEach((value, side)=>
-            view.setInt32(at + side * 4, value, true));
-        put(at + 16, data, true);
-        guest.setBytes(block, bytes);
-        return after(host.send(to, WM_DRAWITEM, record.id, block), ()=>{
-            host.release?.(block);
-            return 0;
-        });
-    };
+    const drawItem = (record, hdc, index, rect, data)=>sendDrawItem(host, notifyWindow(record),
+        record, hdc, rect, { type: 0, item: index, data });
 
     /**
      * NM_CLICK and its kin: NMMOUSE with the part under the mouse, the point
@@ -310,31 +279,13 @@ export function createStatusBarProcedure(host, tk){
      */
     const tellMouse = (record, code, lParam, thread)=>{
         const held = state(record);
-        const to = notifyWindow(record);
-        const header = pointer * 2 + 4 + (pointer === 8 ? 4 : 0);
-        const size = header + pointer * 2 + 8 + pointer;
-        const block = to !== 0 ? host.allocate?.(size) ?? 0 : 0;
-        if (block === 0)
-        {
-            return 0;
-        }
-        const point = { x: (lParam << 16) >> 16, y: lParam >> 16 };
-        const rects = partRects(record);
-        const found = rects.findIndex(rect=>point.x >= rect.left && point.x < rect.right);
-        const item = held.simple ? SB_SIMPLEID : found < 0 ? -1 : found;
-        const bytes = new Uint8Array(size);
-        const view = new DataView(bytes.buffer);
-        view.setUint32(0, record.hwnd, true);
-        view.setUint32(pointer, record.id, true);
-        view.setUint32(pointer * 2, code, true);
-        view.setUint32(header, item >>> 0, true);
-        view.setInt32(header + pointer * 2, point.x, true);
-        view.setInt32(header + pointer * 2 + 4, point.y, true);
-        guest.setBytes(block, bytes);
-        return after(host.send(to, WM_NOTIFY, record.id, block, thread), ()=>{
-            host.release?.(block);
-            return 0;
-        });
+        const point = pointOf(lParam);
+        const found = partRects(record).findIndex(rect=>point.x >= rect.left
+            && point.x < rect.right);
+        return after(sendNotify(host, record, notifyWindow(record), code, MOUSE.SIZE, thread, at=>{
+            put(at, MOUSE, 'dwItemSpec', held.simple ? SB_SIMPLEID : found);
+            putPoint(at + MOUSE.pt, point);
+        }), ()=>0);
     };
 
     /** @param {Part} part */
@@ -346,14 +297,15 @@ export function createStatusBarProcedure(host, tk){
     return (record, message, thread)=>{
         const held = state(record);
         const wParam = message.wParam >>> 0;
-        const lParam = message.lParam >>> 0;
+        const lParam = messageAddress(message);
         switch (message.message >>> 0){
             case WM_CREATE:
                 return after(place(record), ()=>tk.common(record, message, thread));
             case WM_SIZE:
                 return place(record);
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>paintBar(record, hdc));
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>paintBar(record, hdc));
             case WM_SETTEXT:
                 (held.simple ? held.simplePart : held.parts[0]).text
                     = readText(lParam, record.unicode);
@@ -412,18 +364,15 @@ export function createStatusBarProcedure(host, tk){
                 {
                     return 0;
                 }
-                held.parts = Array.from({ length: wParam }, (_, index)=>({
-                    ...(held.parts[index] ?? { text: '', type: 0 }),
-                    right: guest.i32(lParam + index * 4),
-                }));
+                held.parts = getInts(lParam, wParam).map((right, index)=>({
+                    ...(held.parts[index] ?? { text: '', type: 0 }), right }));
                 host.invalidate(record);
                 return 1;
             }
             case SB_GETPARTS: {
                 if (lParam !== 0)
                 {
-                    const rights = held.parts.slice(0, wParam).map(part=>part.right);
-                    guest.set32s(lParam, rights);
+                    putInts(lParam, held.parts.slice(0, wParam).map(part=>part.right));
                 }
                 return held.parts.length;
             }
@@ -432,7 +381,7 @@ export function createStatusBarProcedure(host, tk){
                 {
                     return 0;
                 }
-                guest.set32s(lParam, BORDERS);
+                putInts(lParam, BORDERS);
                 return 1;
             case SB_SETMINHEIGHT:
                 held.minHeight = wParam;
@@ -449,8 +398,7 @@ export function createStatusBarProcedure(host, tk){
                 {
                     return 0;
                 }
-                guest.set32s(lParam, [rect.left, rect.top,
-                    rect.right, rect.bottom]);
+                putRect(lParam, rect);
                 return 1;
             }
             case SB_SETBKCOLOR: {

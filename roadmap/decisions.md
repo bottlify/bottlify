@@ -3064,3 +3064,22 @@ guest callbacks inside the encoder. Give each wait ten seconds, in line
 with the graphics attachment timeout. If the reader makes no room, close
 the ring and fail the write. A very slow device may therefore lose its root.
 One deadline per wait keeps the thread asleep until a notification or expiry.
+
+**A306. A window made without a menu has its class's, and its client area is lower by the bar.**
+As on Windows: `lpszMenuName` is read when the class is registered, by the encoding of the call,
+and each window gets a menu of its own, destroyed with it. The menu is looked for in the module
+that makes the window, then in the one that registered the class; one that neither has leaves the
+window without. The bar takes its room, so a program sized to a taller client area can look
+different: the journal says once a class that its menu was loaded. A
+dialog has the menu its template names, else its class's, and is made taller by the bar, since a
+template gives the size of the client area. *2026-12-22.*
+
+**A308. A file dialog waits for a person, and in an unattended run it is cancelled aloud.**
+`GetOpenFileName` and `GetSaveFileName` show one dialog of ours over the bottle's volume; before,
+each was cancelled at once. So a program that opens one by itself, as an installer asking for a
+disc, now stops for an answer. With `unattended` there is nobody to give one: FALSE with an
+extended error of zero, and a divergence for each call. The dialog opens in the folder of the name
+it is given, else `lpstrInitialDir`, else where a file was last chosen, else the current directory;
+Windows 7 and later look at the program's history first, which is not kept from run to run. A
+hook, a template and the Help button are left out until their step in `roadmap/file-dialogs.md`,
+and each call that asks for them says so. *2026-12-22.*

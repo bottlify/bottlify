@@ -752,14 +752,13 @@
    "host -> guest (writeMemory)": 4
   },
   "src/layers/win32/comctl32/propsheet.js": {
-   "block into block (.set)": 1,
    "guest -> host (readMemory)": 1,
    "guest -> host, string": 1,
    "guest read use": 1,
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/comctl32/statusbar.js": {
-   "host -> guest (writeMemory)": 3
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/comctl32/strings.js": {
    "guest -> host, string": 1
@@ -768,23 +767,25 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/comctl32/tab.js": {
-   "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/comctl32/toolbar.js": {
-   "host -> guest (writeMemory)": 5
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/comctl32/tooltips.js": {
    "guest -> host, string": 1,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/comctl32/treeview.js": {
-   "guest -> host, string": 3,
-   "host -> guest (writeMemory)": 2
+   "guest -> host, string": 1
   },
   "src/layers/win32/comctl32/updown.js": {
    "block into a JS array ([...])": 1,
    "guest -> host, string": 2,
+   "host -> guest (writeMemory)": 1
+  },
+  "src/layers/win32/comdlg32/file-dialog.js": {
+   "guest -> host, string": 1,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/comdlg32/functions.js": {
@@ -792,6 +793,9 @@
   },
   "src/layers/win32/comdlg32/itemdialog.js": {
    "guest -> host, string": 12
+  },
+  "src/layers/win32/comdlg32/open-file-name.js": {
+   "guest -> host, string": 2
   },
   "src/layers/win32/common/compound-writer.js": {
    "block into block (.set)": 7
@@ -961,7 +965,7 @@
   },
   "src/layers/win32/dbghelp/functions.js": {
    "guest -> host, string": 3,
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/dbghelp/image-certificates.js": {
    "block into a JS array ([...])": 1,
@@ -1131,7 +1135,7 @@
   "src/layers/win32/kernel32/files.js": {
    "block into block (.set)": 1,
    "guest -> host (readMemory)": 1,
-   "guest -> host, string": 7,
+   "guest -> host, string": 5,
    "guest read use": 1,
    "host -> guest (writeMemory)": 10
   },
@@ -1205,7 +1209,7 @@
    "host -> guest (writeMemory)": 4
   },
   "src/layers/win32/kernel32/process.js": {
-   "guest -> host, string": 4,
+   "guest -> host, string": 5,
    "host -> guest (writeMemory)": 4
   },
   "src/layers/win32/kernel32/profile.js": {
@@ -2005,7 +2009,7 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/user32/objects.js": {
-   "guest -> host, string": 5,
+   "guest -> host, string": 3,
    "guest -> unverified destination": 2,
    "host -> guest (writeMemory)": 2
   },

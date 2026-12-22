@@ -1,0 +1,32 @@
+{
+    "kinds": {
+        "pointer": "a pointer alone, no structure around it: a call's out pointer, a slot or an array of pointers, read and written by the port at the process's width",
+        "value": "a number alone, no structure around it: a DWORD, an int or a stream's 64-bit place a call answers through a pointer, or a palette's colour, the same at both widths",
+        "pixel": "a byte of a picture's own bits",
+        "template": "a dialog template: packed WORDs and DWORDs of a resource, with no pointer in it and strings of any length between, the same at both widths"
+    },
+    "files": {
+        "dpa.js": {
+            "pointer": 6,
+            "value": 4
+        },
+        "helpers.js": {
+            "pointer": 2,
+            "pixel": 3
+        },
+        "imagelist-com.js": {
+            "pointer": 6,
+            "value": 5
+        },
+        "imagelist-stream.js": {
+            "value": 2
+        },
+        "imagelist.js": {
+            "value": 1
+        },
+        "propsheet.js": {
+            "template": 9,
+            "pointer": 1
+        }
+    }
+}

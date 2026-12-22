@@ -895,7 +895,8 @@ export function createRegistryFunctions(host){
             // No name under a predefined root is the root itself, no new handle.
             if ((name ?? '') === '' && hive.root(handle >>> 0))
             {
-                guest.setPtr(result, handle);
+                // A predefined key is a LONG widened with its sign.
+                guest.setIptr(result, handle | 0);
                 return ERROR_SUCCESS;
             }
             if (name?.startsWith('\\'))
@@ -945,7 +946,8 @@ export function createRegistryFunctions(host){
             const name = read(subKey);
             if ((name ?? '') === '')
             {
-                guest.setPtr(result, handle);
+                // A predefined key is a LONG widened with its sign.
+                guest.setIptr(result, handle | 0);
                 return ERROR_SUCCESS;
             }
             if (!keyOf(handle))

@@ -22,7 +22,7 @@ import { parseSignerInfo } from '../crypto/pkcs7.js';
 import { signerInfoBlock } from './signer-info.js';
 import { createMd5, createSha1, createSha256, feedDigest } from '../crypto/digest.js';
 import { derElement, oidContents, readGeneralNames } from '../crypto/x509.js';
-import { NAME_STR, stringToName } from './names.js';
+import { NAME_STR, nameToString, stringToName } from './names.js';
 import { blobBytes, certificateLayout, usagesAt } from './certificates.js';
 import { wholeAddress } from '../common/pointers.js';
 import { bufferPort, verifyGuestRange } from '../../../system/port.js';
@@ -645,7 +645,34 @@ export function createEncodingFunctions(host){
         }
     };
 
-    /** @param {boolean} wide */
+    /**
+     * CertNameToStrA/W at one width: a string always, the empty one for a name that does
+     * not decode.
+     *
+     * @param {boolean} wide
+     */
+    const nameToStr = wide=>({
+        argBytes: 20,
+        /** @param {number[]} args */
+        handler: ([, name, type, out, room])=>{
+            let text = '';
+            try
+            {
+                text = nameToString(blobBytes(guest, name), type >>> 0);
+            }
+            catch (e){
+                if (!(e instanceof DerError))
+                {
+                    throw e;
+                }
+                fail(CRYPT_E_ASN1_BADTAG);
+            }
+            return !out || (room >>> 0) === 0 ? text.length + 1
+                : guest.setText(out, text, wide, room >>> 0) + 1;
+        },
+    });
+
+    /** CertStrToNameA/W at one width. @param {boolean} wide */
     const strToName = wide=>({
         argBytes: 28,
         /** @param {number[]} args */
@@ -832,6 +859,15 @@ export function createEncodingFunctions(host){
                 return answerBytes(bytes, out, size);
             },
         },
+
+        CertNameToStrA: signed(
+            'DWORD CertNameToStrA(DWORD dwCertEncodingType, PCERT_NAME_BLOB pName, '
+                + 'DWORD dwStrType, LPSTR psz, DWORD csz)',
+            nameToStr(false)),
+        CertNameToStrW: signed(
+            'DWORD CertNameToStrW(DWORD dwCertEncodingType, PCERT_NAME_BLOB pName, '
+                + 'DWORD dwStrType, LPWSTR psz, DWORD csz)',
+            nameToStr(true)),
 
         CertStrToNameA: signed(
             'BOOL CertStrToNameA(DWORD dwCertEncodingType, '

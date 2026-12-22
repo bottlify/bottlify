@@ -287,6 +287,10 @@ const carried = (value, saved)=>value >= 2 ** 32 ? BigInt(value)
 export const messageAddress = message=>Number(carried(message.lParam, message.wide?.l)
     ?? (message.lParam >>> 0));
 
+/** The same of a WPARAM that is an address. @param {{ wParam: number, wide?: WideParams }} message */
+export const messageWord = message=>Number(carried(message.wParam, message.wide?.w)
+    ?? (message.wParam >>> 0));
+
 /**
  * @param {{ wParam: number, lParam: number, wide?: WideParams }} message
  * @returns {[number | bigint, number | bigint]}

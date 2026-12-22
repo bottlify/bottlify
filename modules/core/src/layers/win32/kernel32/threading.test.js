@@ -309,7 +309,8 @@ function setup(names, extra = {}, handles = createHandleTable()){
     const parked = [];
     // What a handler wrote, by address, so a test can read an out-parameter;
     // every name the test hands reads as its text, any other as the empty one.
-    const { guest, written, use } = recordingGuest({ names: names ?? {} });
+    const { guest, written, use } = recordingGuest({ names: names ?? {},
+        pointerSize: /** @type {any} */ (extra).pointerSize ?? 4 });
     /** @type {number[]} */
     const errors = [];
     /** @type {import('./threading.js').ThreadingHost} */

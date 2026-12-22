@@ -1820,6 +1820,80 @@ test('WM_SETCURSOR is sent to the window under the pointer as each mouse message
     assert.deepEqual(take(), [], 'captured');
 });
 
+test('a second press soon and near is a double click, for a class that asks for them', ()=>{
+    const [DOWN, DOUBLE, RIGHT, FRAME, CS_DBLCLKS, GCL_STYLE] = [0x0201, 0x0203, 0x0204, 0x00a1,
+        0x0008, -26];
+    const WM_NCHITTEST = 0x0084;
+    /** @type {any} */
+    let table = null;
+    const context = setup({ reply: message=>(message.message === WM_NCHITTEST
+        ? table.DefWindowProcA.handler([message.hwnd, message.message, message.wParam,
+            message.lParam]) : 0) });
+    table = context.fns;
+    putClass(context.memory);
+    context.fns.RegisterClassA.handler([CLASS_STRUCT]);
+    const hwnd = createWindow(context.fns, context.memory, { style: 0x00c00000 | WS_VISIBLE });
+    while (context.queue.depth() > 0)
+    {
+        context.queue.peek({ hwnd: null, first: 0, last: 0, remove: true });
+    }
+    let clock = 1000;
+    /**
+     * A press by the mouse `after` ms on, looked at and then taken: both as the program gets it.
+     *
+     * @param {number} [after] @param {number} [x] @param {number} [message] @param {number} [y]
+     */
+    const press = (after = 100, x = 60, message = DOWN, y = 80)=>{
+        clock += after;
+        context.queue.post({ hwnd: 0, message, wParam: 1, lParam: 0, x, y, time: clock });
+        return [PM_NOREMOVE, PM_REMOVE].map(how=>{
+            context.fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, how]);
+            return context.memory.u32(MSG_BUFFER + MSG.message);
+        });
+    };
+    /** @param {number} message */
+    const both = message=>[message, message];
+    assert.deepEqual([press(), press()], [both(DOWN), both(DOWN)], 'a class without the style');
+    context.fns.SetClassLongA.handler([hwnd, GCL_STYLE, CS_DBLCLKS]);
+    assert.deepEqual([press(1000), press(), press(), press()],
+        [both(DOWN), both(DOUBLE), both(DOWN), both(DOUBLE)], 'each pair is one');
+    assert.deepEqual([press(1000), press(501)], [both(DOWN), both(DOWN)], 'too late');
+    assert.deepEqual([press(1000), press(100, 63)], [both(DOWN), both(DOWN)], 'too far');
+    assert.deepEqual([press(1000), press(100, 62)], [both(DOWN), both(DOUBLE)]);
+    assert.deepEqual([press(1000), press(100, 60, RIGHT)], [both(DOWN), both(RIGHT)],
+        'another button');
+    context.fns.SetClassLongA.handler([hwnd, GCL_STYLE, 0]);
+    assert.deepEqual([press(1000, 60, DOWN, 30), press(100, 60, DOWN, 30)],
+        [both(FRAME), both(FRAME + 2)], 'the frame always');
+    // What a program posts is as it is.
+    context.fns.SetClassLongA.handler([hwnd, GCL_STYLE, CS_DBLCLKS]);
+    for (let twice = 0; twice < 2; twice++)
+    {
+        context.queue.post({ hwnd, message: DOWN, wParam: 1, lParam: 0 });
+        context.fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, PM_REMOVE]);
+        assert.equal(context.memory.u32(MSG_BUFFER + MSG.message), DOWN);
+    }
+});
+
+test('a double click on the caption maximizes a window with the box, and restores it', async()=>{
+    const [WS_MAXIMIZE, WS_MAXIMIZEBOX, FRAME_DOUBLE, HTCAPTION] = [0x01000000, 0x00010000, 0x00a3,
+        2];
+    const context = setup({ reply: message=>context.fns.DefWindowProcA.handler([message.hwnd,
+        message.message, message.wParam, message.lParam]) });
+    putClass(context.memory);
+    context.fns.RegisterClassA.handler([CLASS_STRUCT]);
+    for (const [box, maximized] of [[WS_MAXIMIZEBOX, WS_MAXIMIZE], [0, 0]])
+    {
+        const hwnd = await createWindow(context.fns, context.memory,
+            { style: 0x00c00000 | WS_VISIBLE | box });
+        for (const expected of [maximized, 0])
+        {
+            await context.fns.SendMessageA.handler([hwnd, FRAME_DOUBLE, HTCAPTION, 0]);
+            assert.equal(context.fns.GetWindowLongA.handler([hwnd, -16]) & WS_MAXIMIZE, expected);
+        }
+    }
+});
+
 test('a press activates its window as the program takes it, unless the window says not to', ()=>{
     const WM_MOUSEACTIVATE = 0x0021;
     const MA_NOACTIVATEANDEAT = 4;
@@ -6096,6 +6170,39 @@ test('a queued cross-process message owns its text and data before the sender re
             [target, WM_SETTEXT, 0, first]), /recipient memory failed/);
         assert.equal(released.length, before + 1);
     });
+
+for (const [from, to] of /** @type {(4 | 8)[][]} */ ([[8, 8], [8, 4], [4, 8]]))
+{
+    test(`WM_COPYDATA from a ${from * 8}-bit program is laid out for a ${to * 8}-bit one`,
+        async()=>{
+            const directory = createWindowDirectory();
+            const sender = setup({ directory, processId: 0x100, pointerSize: from,
+                caller: { current: { name: 'main', id: 0x104 } } });
+            const { memory, fns, dispatched } = setup({ directory, processId: 0x200, heap: true,
+                pointerSize: to, caller: { current: { name: 'other', id: 0x204 } } });
+            memory.putString(CLASS_NAME, 'MainWnd');
+            memory.putU32s(CLASS_STRUCT, to === 8 ? [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0,
+                0x11, 0, 0x22, 0, 0x33, 0, 0, 0, CLASS_NAME, 0] : [0x0003, WNDPROC, 0, 0,
+                HINSTANCE, 0x11, 0x22, 0x33, 0, CLASS_NAME]);
+            assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
+            const target = createWindow(fns, memory);
+            const { guest } = sender.memory;
+            guest.setBytes(0x10800, Uint8Array.of(1, 2, 3, 4, 5));
+            // COPYDATASTRUCT: dwData, cbData, lpData, the pointers eight bytes at 64 bits.
+            guest.setPtr(CLASS_STRUCT, 0x1234);
+            guest.set32(CLASS_STRUCT + from, 5);
+            guest.setPtr(CLASS_STRUCT + 2 * from, 0x10800);
+            assert.equal(await sender.fns.SendNotifyMessageA.handler([target, 0x4a, 0,
+                CLASS_STRUCT]), 1);
+            fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, PM_REMOVE]);
+            const { lParam } = /** @type {any} */ (
+                dispatched.find(each=>each.message === 0x4a));
+            assert.deepEqual([memory.guest.ptr(lParam), memory.guest.u32(lParam + to)],
+                [0x1234, 5]);
+            const at = memory.guest.ptr(lParam + 2 * to);
+            assert.deepEqual([...memory.bytes.subarray(at, at + 5)], [1, 2, 3, 4, 5]);
+        });
+}
 
 test('a wide message crossing pages has a complete zero unit in the receiving process',
     async()=>{

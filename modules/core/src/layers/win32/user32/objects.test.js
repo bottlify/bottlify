@@ -167,7 +167,7 @@ function setup(extra = {}, pointerSize = 4){
         guest: memory.guest,
         handles: extra.handles ?? fakeHandles(),
         queue,
-        dispatch: ()=>0,
+        dispatch: extra.dispatch ?? (()=>0),
         park: ()=>({ parked: true }),
         idle: ()=>new Promise(()=>{}),
     });
@@ -677,6 +677,87 @@ function menuHost(template, name = 128){
             memory.writeMemory(BASE + RVA, template);
         },
     };
+}
+
+for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
+{
+    /**
+     * A class whose menu is named by `menu`, registered, its structure then written over.
+     *
+     * @param {ReturnType<typeof setup>} machine @param {number} instance @param {number} menu
+     * @param {string} [spelling]
+     */
+    const classOf = ({ memory, fns }, instance, menu, spelling = 'A')=>{
+        const { guest } = memory;
+        guest.setText(CLASS_NAME, 'MainWnd', spelling === 'W', 32);
+        // WNDCLASS: hInstance after the two extras, then icon, cursor, brush, menu and name.
+        const pointers = width === 8 ? 24 : 16;
+        guest.fill(CLASS_STRUCT, 0, pointers + 6 * width);
+        guest.setPtr(CLASS_STRUCT + width, WNDPROC);
+        [instance, 0, 0, 0, menu, CLASS_NAME].forEach((value, at)=>
+            guest.setPtr(CLASS_STRUCT + pointers + at * width, value));
+        assert.notEqual(fns[`RegisterClass${spelling}`].handler([CLASS_STRUCT]), 0);
+        guest.setText(CLASS_NAME, 'MainWnd', false, 32);
+    };
+    const [WS_CHILD, WS_CAPTION] = [0x40000000, 0x00c00000];
+
+    for (const spelling of ['A', 'W'])
+    {
+        test(`a window has its class's menu, RegisterClass${spelling}, ${width * 8}-bit`, ()=>{
+            const source = menuHost(TWO_MENUS, 'Main');
+            /** @type {string[]} */
+            const noted = [];
+            const machine = setup({ ...source.host, note: (/** @type {string} */ text)=>
+                noted.push(text) }, width);
+            const { memory, fns } = machine;
+            source.plant(memory);
+            memory.guest.setText(NAME_A, 'Main', spelling === 'W', 16);
+            classOf(machine, source.base, NAME_A, spelling);
+            // The name is the class's own from its registration on.
+            memory.guest.setText(NAME_A, 'Other', spelling === 'W', 16);
+            /** @param {number} style @param {number} parent @param {number} menu */
+            const make = (style, parent = 0, menu = 0)=>fns.CreateWindowExA.handler([0, CLASS_NAME,
+                0, style, 0, 0, 200, 100, parent, menu, source.base, 0]);
+            const hwnd = make(WS_CAPTION);
+            const menu = fns.GetMenu.handler([hwnd]);
+            assert.equal(fns.GetMenuItemCount.handler([menu]), 2);
+            assert.notEqual(fns.GetMenu.handler([make(WS_CAPTION)]), menu, 'each its own');
+            const given = fns.CreateMenu.handler([]);
+            assert.equal(fns.GetMenu.handler([make(WS_CAPTION, 0, given)]), given);
+            const child = make(WS_CHILD, hwnd, 7);
+            assert.equal(fns.GetWindowLongA.handler([child, -12]), 7, 'a child has an id, no menu');
+            assert.equal(fns.GetMenu.handler([make(WS_CHILD, hwnd)]), 0);
+            // The bar takes its room from the client area.
+            const [BARRED, BARE] = [INFO, INFO + 16];
+            fns.GetClientRect.handler([hwnd, BARRED]);
+            fns.SetMenu.handler([hwnd, 0]);
+            fns.GetClientRect.handler([hwnd, BARE]);
+            assert.equal(memory.guest.i32(BARE + 12) - memory.guest.i32(BARRED + 12), 19);
+            fns.SetMenu.handler([hwnd, menu]);
+            fns.DestroyWindow.handler([hwnd]);
+            assert.equal(fns.IsMenu.handler([menu]), 0, 'gone with its window');
+            assert.deepEqual(noted.splice(0), ['the class MainWnd names a menu, "Main": its windows'
+                + ' made with none have it'], 'said once a class');
+        });
+    }
+
+    test(`a class that names a menu nobody has makes windows without, ${width * 8}-bit`, ()=>{
+        const source = menuHost(TWO_MENUS);
+        const machine = setup(source.host, width);
+        source.plant(machine.memory);
+        const { fns } = machine;
+        for (const [menu, count] of [[128, 2], [129, 0], [0x7fff0000, 0]])
+        {
+            classOf(machine, source.base, menu);
+            const hwnd = fns.CreateWindowExA.handler([0, CLASS_NAME, 0, WS_CAPTION, 0, 0, 200, 100,
+                0, 0, source.base, 0]);
+            assert.notEqual(hwnd, 0);
+            assert.equal(fns.GetMenuItemCount.handler([fns.GetMenu.handler([hwnd])]) | 0,
+                count || -1, `menu ${menu}`);
+            fns.DestroyWindow.handler([hwnd]);
+            fns.UnregisterClassA.handler([CLASS_NAME, source.base]);
+        }
+    });
 }
 
 test('a menu resource loads into the tree its template holds', ()=>{
@@ -1923,6 +2004,38 @@ test('a menu tree nests at most sixteen deep', ()=>{
         below = above;
     }
     assert.equal(depth, 16);
+});
+
+test('a bar takes a row more where its items need one, and only once it is drawn again', ()=>{
+    /** @type {any[]} */
+    const dispatched = [];
+    const { memory, fns } = setup({ dispatch: (/** @type {number} */ _proc,
+        /** @type {any} */ message)=>(dispatched.push(message), 0) });
+    const WM_SIZE = 0x0005;
+    const hwnd = makeWindow(memory, fns);
+    const menu = fns.CreateMenu.handler([]);
+    memory.putString(TITLE, 'A long item');
+    fns.AppendMenuA.handler([menu, 0, 1, TITLE]);
+    fns.SetMenu.handler([hwnd, menu]);
+    fns.MoveWindow.handler([hwnd, 0, 0, 150, 200, 0]);
+    const height = ()=>{
+        fns.GetClientRect.handler([hwnd, OUT]);
+        return memory.u32(OUT + 12);
+    };
+    const one = height();
+    fns.AppendMenuA.handler([menu, 0, 2, TITLE]);
+    assert.equal(height(), one, 'an item added moves nothing yet');
+    dispatched.length = 0;
+    assert.equal(fns.DrawMenuBar.handler([hwnd]), 1);
+    assert.equal(height(), one - 18);
+    assert.deepEqual(dispatched.filter(({ message })=>message === WM_SIZE)
+        .map(({ lParam })=>lParam >>> 16), [one - 18], 'the window hears of its new size');
+    fns.GetMenuItemRect.handler([hwnd, menu, 1, OUT]);
+    const second = [0, 4].map(at=>memory.u32(OUT + at));
+    fns.GetMenuItemRect.handler([hwnd, menu, 0, OUT]);
+    assert.deepEqual([memory.u32(OUT), memory.u32(OUT + 4) + 18], second, 'under the first');
+    fns.MoveWindow.handler([hwnd, 0, 0, 400, 200, 0]);
+    assert.equal(height(), one, 'wide enough for both again');
 });
 
 test('the menu bar is laid out for GetMenuItemRect, its layout stale once it changes', ()=>{

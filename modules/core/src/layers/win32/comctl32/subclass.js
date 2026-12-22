@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { write } from '../../../system/layout.js';
+import { PROGRAM_WORD } from './structs.js';
 import { forwarded, lowDword, passedOn, wholeAddress } from '../common/pointers.js';
 
 /**
@@ -194,7 +196,8 @@ export function createSubclassFunctions(host){
                     stub ||= host.procedure('comctl32 subclass', dispatch);
                     held = {
                         chain: [], running: [],
-                        original: user32('SetWindowLongW', [hwnd, GWLP_WNDPROC, stub]) >>> 0,
+                        original: wholeAddress(user32('SetWindowLongW',
+                            [hwnd, GWLP_WNDPROC, stub])),
                     };
                     windows.set(hwnd >>> 0, held);
                     property('SetPropA', hwnd, [1]);
@@ -228,7 +231,8 @@ export function createSubclassFunctions(host){
                     && each.id === unsigned(id));
                 if (wholeAddress(out) !== 0)
                 {
-                    guest.setIptr(wholeAddress(out), found?.ref ?? 0);
+                    write(guest, wholeAddress(out), PROGRAM_WORD.at(guest.pointerSize), 'value',
+                        found?.ref ?? 0);
                 }
                 return found ? 1 : 0;
             },

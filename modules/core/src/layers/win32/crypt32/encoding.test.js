@@ -239,6 +239,38 @@ test('X.500 names from text and back, quoting where a value needs it', ()=>{
     assert.equal(u32(error), bad + 6, 'where it could not read on');
 });
 
+test('CertNameToStr writes a name in either width, cut to its room, or says the room', ()=>{
+    for (const pointerSize of /** @type {(4 | 8)[]} */ ([4, 8]))
+    {
+        const { call, put, guest } = setup({ pointerSize });
+        const parsed = stringToName('CN=Test Root, C=US', 3);
+        const { encoded } = /** @type {{ encoded: Uint8Array }} */ (parsed);
+        const blob = put(new Uint8Array(16));
+        guest.set32(blob, encoded.length);
+        guest.setPtr(blob + pointerSize, put(encoded));
+        const out = put(new Uint8Array(64).fill(0xee));
+        assert.equal(call('CertNameToStrW', 1, blob, 3, 0, 0), 19);
+        assert.equal(call('CertNameToStrW', 1, blob, 3, out, 32), 19);
+        assert.equal(guest.wstr(out, 64), 'CN=Test Root, C=US');
+        assert.equal(call('CertNameToStrA', 1, blob, 1, out, 5), 5);
+        assert.equal(guest.cstr(out, 64), 'Test', 'the terminator counted');
+    }
+});
+
+test('CertNameToStr answers a name it cannot decode with an empty string', ()=>{
+    const { call, put, guest } = setup();
+    for (const bytes of [[], [0x30], [0x04, 0x01, 0x00], [0x30, 0x7f, 0x31]])
+    {
+        const blob = put(new Uint8Array(8));
+        guest.set32(blob, bytes.length);
+        guest.setPtr(blob + 4, put(Uint8Array.from(bytes)));
+        const out = put(new Uint8Array(8).fill(0xee));
+        assert.equal(call('CertNameToStrA', 1, blob, 3, 0, 0), 1);
+        assert.equal(call('CertNameToStrA', 1, blob, 3, out, 8), 1);
+        assert.equal(guest.u8(out), 0);
+    }
+});
+
 test('binary to text keeps the whole input, output and size addresses on x64', ()=>{
     const { call, put, guest } = setup({ pointerSize: 8, at: 2 ** 32 });
     const data = put(Uint8Array.of(0xab, 0xcd));

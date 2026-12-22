@@ -34,6 +34,9 @@ import { guestFields } from '../../../system/port.js';
 import { CLSID_IMAGELIST, createImageListObjects } from './imagelist-com.js';
 import { STANDARD_STRIPS } from './strips.js';
 import { wholeAddress } from '../common/pointers.js';
+import { BITMAPINFOHEADER, BITMAP_LAYOUT } from '../gdi32/structs.js';
+import { ICONINFO } from '../user32/structs.js';
+import { IMAGEINFO, IMAGELISTDRAWPARAMS, fieldsIn } from './structs.js';
 import { signed } from '../../../system/signature.js';
 
 /** ImageList_Add and friends report failure with this, not with zero. */
@@ -115,7 +118,6 @@ const DEFAULT_COLORS_8 = Object.freeze([
     0xcccccc, 0xd6d6d6, 0xe0e0e0, 0xebebeb, 0xf5f5f5, 0x808080, 0xff0000, 0x00ff00, 0xffff00,
     0x0000ff, 0xff00ff, 0x00ffff, 0xffffff,
 ]);
-const BITMAPINFOHEADER_SIZE = 40;
 const BI_RGB = 0;
 const DIB_RGB_COLORS = 0;
 
@@ -143,12 +145,6 @@ const PATCOPY = 0x00f00021;
 const BLACKNESS = 0x00000042;
 const WHITENESS = 0x00ff0062;
 const PSDPXAX = 0x00b8074a;
-
-/** IMAGELISTDRAWPARAMS, and the smallest size of it a caller may pass. */
-const IMAGELISTDRAWPARAMS = Object.freeze({
-    cbSize: 0, himl: 4, i: 8, hdcDst: 12, x: 16, y: 20, cx: 24, cy: 28, xBitmap: 32,
-    yBitmap: 36, rgbBk: 40, rgbFg: 44, fStyle: 48, dwRop: 52, V3_SIZE: 56,
-});
 
 /**
  * @typedef {Object} ImageListHost
@@ -221,6 +217,9 @@ export const FILE_HEADER = 14;
  */
 export function createImageLists(host){
     const { guest } = host;
+    const { get, put, putInts, putPoint, putRect } = fieldsIn(guest);
+    const [BITMAP, DRAWN, INFO, ICON] = [BITMAP_LAYOUT, IMAGELISTDRAWPARAMS, IMAGEINFO, ICONINFO]
+        .map(layout=>layout.at(guest.pointerSize));
     /**
      * @typedef {Object} ImageList
      * @property {number} cx
@@ -392,14 +391,14 @@ export function createImageLists(host){
             list.colors ??= [...(depth === 4 ? DEFAULT_COLORS_4 : DEFAULT_COLORS_8)];
         }
         const colors = depth <= 8 ? /** @type {number[]} */ (list.colors) : [];
-        const info = new DataView(new ArrayBuffer(BITMAPINFOHEADER_SIZE + colors.length * 4));
-        info.setUint32(0, BITMAPINFOHEADER_SIZE, true);
+        const info = new DataView(new ArrayBuffer(BITMAPINFOHEADER.SIZE + colors.length * 4));
+        info.setUint32(0, BITMAPINFOHEADER.SIZE, true);
         info.setInt32(4, width, true);
         info.setInt32(8, list.cy, true);
         info.setUint16(12, 1, true);
         info.setUint16(14, depth, true);
         info.setUint32(16, BI_RGB, true);
-        colors.forEach((rgb, index)=>info.setUint32(BITMAPINFOHEADER_SIZE + index * 4,
+        colors.forEach((rgb, index)=>info.setUint32(BITMAPINFOHEADER.SIZE + index * 4,
             rgb & 0xffffff, true));
         const at = host.allocate(info.byteLength);
         if (at === 0)
@@ -596,6 +595,65 @@ export function createImageLists(host){
     };
 
     /**
+     * An icon's bitmaps for as long as `use` needs them, both 0 with no user32 to ask; -1 for a
+     * handle that is no icon.
+     *
+     * @param {number} icon @param {(bitmaps: { color: number, mask: number }) => number} use
+     */
+    const withIcon = (icon, use)=>{
+        const ask = host.user32?.('GetIconInfo');
+        const info = ask ? host.allocate?.(ICON.SIZE) ?? 0 : 0;
+        if (!ask || info === 0)
+        {
+            host.divergence?.('ImageList_ReplaceIcon', 'the pixels of the icon are not drawn');
+            return use({ color: 0, mask: 0 });
+        }
+        try
+        {
+            if (ask.handler([icon, info]) === 0)
+            {
+                return -1;
+            }
+            const bitmaps = { color: get(info, ICON, 'hbmColor'),
+                mask: get(info, ICON, 'hbmMask') };
+            const answer = use(bitmaps);
+            Object.values(bitmaps).filter(bitmap=>bitmap !== 0)
+                .forEach(bitmap=>gdi('DeleteObject', bitmap));
+            return answer;
+        }
+        finally
+        {
+            host.release?.(info);
+        }
+    };
+
+    /**
+     * An icon put in a place of the list, at the list's size. One without colours keeps them
+     * in its mask bitmap's lower half.
+     *
+     * @param {ImageList} list @param {number} index @param {number} color @param {number} mask
+     */
+    const placeIcon = (list, index, color, mask)=>{
+        const size = host.bitmapSize?.(mask);
+        if (!size)
+        {
+            return;
+        }
+        const height = color === 0 ? size.height >> 1 : size.height;
+        /** @param {number} source @param {number} top @param {number} depth */
+        const sized = (source, top, depth)=>{
+            const copy = gdi('CreateBitmap', list.cx, list.cy, 1, depth, 0);
+            withDCs([copy, source], (to, from)=>gdi('StretchBlt', to, 0, 0, list.cx, list.cy,
+                from, 0, top, size.width, height, SRCCOPY));
+            return copy;
+        };
+        const copies = [color === 0 ? sized(mask, height, 1) : sized(color, 0, 32),
+            sized(mask, 0, 1)];
+        place(list, index, copies[0], 0, copies[1]);
+        copies.forEach(copy=>gdi('DeleteObject', copy));
+    };
+
+    /**
      * Whether the image a bitmap of 32 bits a pixel holds at `from` has any
      * alpha: IImageList::GetItemFlags's ILIF_ALPHA, which a list of 32 bits
      * keeps for each image. A bitmap of fewer bits has none.
@@ -603,7 +661,7 @@ export function createImageLists(host){
      * @param {ImageList} list @param {number} bitmap @param {number} from
      */
     const hasAlpha = (list, bitmap, from)=>{
-        const info = host.allocate?.(24) ?? 0;
+        const info = host.allocate?.(BITMAP.SIZE) ?? 0;
         if (info === 0)
         {
             return false;
@@ -624,18 +682,18 @@ export function createImageLists(host){
         }, false);
         try
         {
-            if (gdi('GetObjectA', bitmap, 24, info) === 0)
+            if (gdi('GetObjectA', bitmap, BITMAP.SIZE, info) === 0)
             {
                 return false;
             }
-            if (guest.u16(info + 18) !== 32)
+            if (get(info, BITMAP, 'bmBitsPixel') !== 32)
             {
                 return false;
             }
-            const stride = guest.i32(info + 12);
-            const rows = Math.min(Math.abs(guest.i32(info + 8)), list.cy);
-            const width = Math.min(list.cx, guest.i32(info + 4) - from);
-            const pointer = guest.u32(info + 20);
+            const stride = get(info, BITMAP, 'bmWidthBytes');
+            const rows = Math.min(Math.abs(get(info, BITMAP, 'bmHeight')), list.cy);
+            const width = Math.min(list.cx, get(info, BITMAP, 'bmWidth') - from);
+            const pointer = get(info, BITMAP, 'bmBits');
             if (pointer !== 0 && width > 0)
             {
                 // A DIB section's bits are in memory: its rows read in place.
@@ -1084,9 +1142,7 @@ export function createImageLists(host){
 
         /**
          * An icon into place i, or appended when i is -1; the index it went to,
-         * or -1. The place is made and counted as Windows makes it, but its
-         * pixels stay blank: an icon is drawn by user32, which this list
-         * cannot reach, and a list that refused would stop the program.
+         * or -1.
          */
         ImageList_ReplaceIcon: {
             sig: 'int ImageList_ReplaceIcon(HIMAGELIST himl, int i, HICON hicon)',
@@ -1098,17 +1154,15 @@ export function createImageLists(host){
                 {
                     return -1;
                 }
-                host.divergence?.('ImageList_ReplaceIcon', 'the pixels of the icon are not drawn');
-                if (at !== -1)
-                {
-                    return at;
-                }
-                if (!makeRoom(list, 1))
-                {
-                    return -1;
-                }
-                list.count++;
-                return list.count - 1;
+                return withIcon(icon, ({ color, mask })=>{
+                    if (at === -1 && !makeRoom(list, 1))
+                    {
+                        return -1;
+                    }
+                    const placed = at === -1 ? list.count++ : at;
+                    placeIcon(list, placed, color, mask);
+                    return placed;
+                });
             },
         },
 
@@ -1159,8 +1213,8 @@ export function createImageLists(host){
                 {
                     return 0;
                 }
-                guest.set32(cx, list.cx);
-                guest.set32(cy, list.cy);
+                putInts(cx, [list.cx]);
+                putInts(cy, [list.cy]);
                 return 1;
             },
         },
@@ -1329,11 +1383,11 @@ export function createImageLists(host){
                 }
                 if (wholeAddress(point) !== 0)
                 {
-                    guest.set32s(point, [drag.x, drag.y]);
+                    putPoint(point, drag);
                 }
                 if (wholeAddress(hotspot) !== 0)
                 {
-                    guest.set32s(hotspot, [drag.dx, drag.dy]);
+                    putPoint(hotspot, { x: drag.dx, y: drag.dy });
                 }
                 return drag.owned || drag.list;
             },
@@ -1370,25 +1424,26 @@ export function createImageLists(host){
                 {
                     return 0;
                 }
-                /** @param {number} at */
-                const field = at=>guest.i32(params + at);
-                if ((field(IMAGELISTDRAWPARAMS.cbSize) >>> 0) < IMAGELISTDRAWPARAMS.V3_SIZE)
+                /** @param {string} name */
+                const field = name=>get(wholeAddress(params), DRAWN, name);
+                // Its third version ends with dwRop.
+                if (field('cbSize') < DRAWN.fState)
                 {
                     return 0;
                 }
                 return drawImage({
-                    handle: field(IMAGELISTDRAWPARAMS.himl),
-                    index: field(IMAGELISTDRAWPARAMS.i),
-                    hdc: field(IMAGELISTDRAWPARAMS.hdcDst),
-                    x: field(IMAGELISTDRAWPARAMS.x),
-                    y: field(IMAGELISTDRAWPARAMS.y),
-                    cx: field(IMAGELISTDRAWPARAMS.cx),
-                    cy: field(IMAGELISTDRAWPARAMS.cy),
-                    xBitmap: field(IMAGELISTDRAWPARAMS.xBitmap),
-                    yBitmap: field(IMAGELISTDRAWPARAMS.yBitmap),
-                    background: field(IMAGELISTDRAWPARAMS.rgbBk) >>> 0,
-                    style: field(IMAGELISTDRAWPARAMS.fStyle),
-                    rop: field(IMAGELISTDRAWPARAMS.dwRop) >>> 0,
+                    handle: field('himl'),
+                    index: field('i'),
+                    hdc: field('hdcDst'),
+                    x: field('x'),
+                    y: field('y'),
+                    cx: field('cx'),
+                    cy: field('cy'),
+                    xBitmap: field('xBitmap'),
+                    yBitmap: field('yBitmap'),
+                    background: field('rgbBk'),
+                    style: field('fStyle'),
+                    rop: field('dwRop'),
                 }) ? 1 : 0;
             },
         },
@@ -1580,8 +1635,11 @@ export function createImageLists(host){
                     return 0;
                 }
                 const left = (index | 0) * list.cx;
-                guest.set32s(info, [list.image, list.mask, 0, 0,
-                    left, 0, left + list.cx, list.cy]);
+                const at = wholeAddress(info);
+                Object.entries({ hbmImage: list.image, hbmMask: list.mask, Unused1: 0, Unused2: 0 })
+                    .forEach(([name, value])=>put(at, INFO, name, value));
+                putRect(at + INFO.rcImage, { left, top: 0, right: left + list.cx,
+                    bottom: list.cy });
                 return 1;
             },
         },
@@ -1655,7 +1713,7 @@ export function createImageLists(host){
         const width = list.cx * columns;
         const height = list.cy * Math.ceil(list.max / columns);
         const stride = ((width * depth + 31) >>> 5) * 4;
-        const infoSize = BITMAPINFOHEADER_SIZE + (depth <= 8 ? (1 << depth) * 4 : 0);
+        const infoSize = BITMAPINFOHEADER.SIZE + (depth <= 8 ? (1 << depth) * 4 : 0);
         const total = infoSize + stride * height;
         const block = scratch.allocate(FILE_HEADER + total);
         if (block === 0)
@@ -1667,13 +1725,10 @@ export function createImageLists(host){
         {
             const info = block + FILE_HEADER;
             guest.fill(block, 0, FILE_HEADER + total);
-            guest.set32(info, BITMAPINFOHEADER_SIZE);
-            guest.set32(info + 4, width);
-            guest.set32(info + 8, height);
-            guest.set16(info + 12, 1);
-            guest.set16(info + 14, depth);
-            guest.set32(info + 16, BI_RGB);
-            guest.set32(info + 20, stride * height);
+            Object.entries({ biSize: BITMAPINFOHEADER.SIZE, biWidth: width, biHeight: height,
+                biPlanes: 1, biBitCount: depth, biCompression: BI_RGB,
+                biSizeImage: stride * height })
+                .forEach(([name, value])=>put(info, BITMAPINFOHEADER, name, value));
             if (host.gdi32 && source !== 0)
             {
                 const grid = gdi('CreateBitmap', width, height, 1, depth === 1 ? 1 : 32, 0);
@@ -1719,8 +1774,8 @@ export function createImageLists(host){
         }
         // Put into the list from the block it was read into, where it lies.
         const info = dib.at + FILE_HEADER;
-        const width = guest.i32(info + 4);
-        const height = Math.abs(guest.i32(info + 8));
+        const width = get(info, BITMAPINFOHEADER, 'biWidth');
+        const height = Math.abs(get(info, BITMAPINFOHEADER, 'biHeight'));
         const grid = gdi('CreateBitmap', width, height, 1, target === list.mask ? 1 : 32, 0);
         const dc = gdi('CreateCompatibleDC', 0);
         gdi('SetDIBits', dc, grid, 0, height, info + dib.info, info, DIB_RGB_COLORS);

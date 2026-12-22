@@ -5,6 +5,7 @@
  */
 
 import { createConsoleFunctions } from './kernel32/console.js';
+import { processInformationLayout, startupInfoLayout } from './kernel32/startup-info.js';
 import { createThreadingFunctions, listProcesses } from './kernel32/threading.js';
 import { createFiberFunctions } from './kernel32/fibers.js';
 import { createFiberLocalStorage } from './kernel32/fls.js';
@@ -164,7 +165,6 @@ import { safeArrayLayout } from './common/safearray.js';
 import { utf16z } from './common/utf16.js';
 import { runTables } from './common/run-tables.js';
 import { fromBase64 } from '../../system/base64.js';
-import { struct } from '../../system/layout.js';
 import { utf16le, utf8 } from '../../system/text.js';
 import { signed } from '../../system/signature.js';
 
@@ -267,15 +267,6 @@ const VCRUNTIME_EXPORTS = [
 ];
 
 const HANDLE_FLAG_INHERIT = 0x1;
-/** STARTUPINFOW, which a custom action's program is started with. */
-const STARTUPINFOW = struct([['cb', 'u32'], ['lpReserved', 'ptr'], ['lpDesktop', 'ptr'],
-    ['lpTitle', 'ptr'], ['dwX', 'u32'], ['dwY', 'u32'], ['dwXSize', 'u32'], ['dwYSize', 'u32'],
-    ['dwXCountChars', 'u32'], ['dwYCountChars', 'u32'], ['dwFillAttribute', 'u32'],
-    ['dwFlags', 'u32'], ['wShowWindow', 'u16'], ['cbReserved2', 'u16'], ['lpReserved2', 'ptr'],
-    ['hStdInput', 'handle'], ['hStdOutput', 'handle'], ['hStdError', 'handle']]);
-/** PROCESS_INFORMATION, which CreateProcessW answers into. */
-const PROCESS_INFORMATION = struct([['hProcess', 'handle'], ['hThread', 'handle'],
-    ['dwProcessId', 'u32'], ['dwThreadId', 'u32']]);
 /** The reason a DllMain is called with when its library is unloaded, or the process ends. */
 const DLL_PROCESS_DETACH = 0;
 
@@ -385,7 +376,8 @@ const IMAGEHLP_EXPORTS = new Set([
     'SymSetOptions', 'UnDecorateSymbolName', 'MakeSureDirectoryPathExists',
     'StackWalk64', 'SymGetModuleBase64', 'SymFunctionTableAccess64', 'SymFromAddr',
     'SymGetLineFromAddr64', 'SymGetModuleInfo64', 'SymEnumerateModules64',
-    'SearchTreeForFile',
+    'SymEnumerateModules', 'SymEnumerateSymbols', 'SymGetModuleInfo',
+    'SearchTreeForFile', 'ImageNtHeader',
 ]);
 
 /** The guest milliseconds a Sleep(0) that gives its turn away sits out. */
@@ -3652,11 +3644,11 @@ export function createWin32Module(){
                 };
                 const line = wideCopy(commandLine);
                 const folder = directory ? wideCopy(directory) : 0;
-                const S = STARTUPINFOW.at(pointerSize);
-                const P = PROCESS_INFORMATION.at(pointerSize);
+                const S = startupInfoLayout.at(pointerSize);
+                const P = processInformationLayout.at(pointerSize);
                 const startup = heap.allocate(S.SIZE + P.SIZE);
                 guest.fill(startup, 0, S.SIZE + P.SIZE);
-                guest.set32(startup + S.cb, S.SIZE);
+                guest.set32(startup + S.CB, S.SIZE);
                 const information = startup + S.SIZE;
                 try
                 {
@@ -3665,8 +3657,8 @@ export function createWin32Module(){
                     {
                         return null;
                     }
-                    const process = memory.readU32(information + P.hProcess);
-                    const mainThread = memory.readU32(information + P.hThread);
+                    const process = memory.readU32(information + P.PROCESS);
+                    const mainThread = memory.readU32(information + P.THREAD);
                     const close = async()=>{
                         await call('CloseHandle', [process]);
                         await call('CloseHandle', [mainThread]);
@@ -4325,7 +4317,6 @@ export function createWin32Module(){
                     }),
                     ...createEnvironmentFunctions({
                         guest,
-                        pointerSize,
                         setLastError: setError,
                         allocate: bytes=>allocator.allocate(bytes),
                         // What a program believes it was started with. Kept stable
@@ -4453,7 +4444,6 @@ export function createWin32Module(){
                         breakawayRefused: ()=>jobEvents?.refusesBreakaway() ?? false,
                         jobsListed: listed=>jobEvents?.listed(listed) ?? null,
                         spawner,
-                        pointerSize,
                         patchMemory: (address, source, length)=>writeThroughProtection(
                             /** @type {any} */ (memory), address, source, length, guest.copy),
                         pageState,
@@ -4963,6 +4953,19 @@ export function createWin32Module(){
                     /** @param {number} hwnd */
                     isWindow: hwnd=>libraries['USER32.dll'].IsWindow.handler([hwnd]) === 1,
                     divergence: config?.divergence,
+                    unattended: config?.unattended === true,
+                    dialogs: {
+                        guest,
+                        files: volume,
+                        drives: ()=>filesystem.drives(),
+                        user32: (name, args, thread)=>bridge.answering(thread, ()=>
+                            /** @type {any} */ (libraries['USER32.dll'])[name].handler(args)),
+                        callerThread: ()=>bridge.callerThread(),
+                        allocate: bytes=>heap.allocate(bytes),
+                        release: address=>heap.free(address),
+                        procedure: (name, handler)=>bridge.register(`<${name}>`,
+                            { argBytes: 16, handler }),
+                    },
                 }),
 
                 'IMM32.dll': ({ createImmFunctions })=>createImmFunctions({
@@ -5094,6 +5097,9 @@ export function createWin32Module(){
                     guest, files: volume, setRegisters,
                     modules: ()=>modules.list?.() ?? [],
                     setLastError: setError,
+                    call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                    callerThread: ()=>bridge.callerThread(),
+                    allocate: bytes=>heap.allocate(bytes), release: at=>heap.free(at),
                 }),
 
                 'CRYPT32.dll': ({ createCrypt32Functions, defaultTrustedRoots })=>
@@ -6242,6 +6248,7 @@ export function createWin32Module(){
                     clipboard: text=>config?.onClipboard?.(text),
                     pasteboard,
                     say: (/** @type {string} */ text)=>trace(text),
+                    note: (/** @type {string} */ text)=>journal.write('info', 'windows', '{0}', text),
                     // A CREATESTRUCT has to live where the guest can read it, and
                     // only for the length of the two messages that carry it.
                     /** @param {number} bytes */

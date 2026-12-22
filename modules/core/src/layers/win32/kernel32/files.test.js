@@ -1720,6 +1720,35 @@ test('a wide directory listing writes twice as wide a name, at the same offset',
     fns.FindClose.handler([search]);
 });
 
+test('a file\'s one stream is its data, and its compressed size its size', ()=>{
+    const { memory, files, fns, error } = setup();
+    files.put('C:\\GAME\\ONE.DAT', 'four');
+    const name = putWide(memory, NAME, 'C:\\GAME\\ONE.DAT');
+    memory.bytes.fill(0xee, FIND_DATA, FIND_DATA + 602);
+    const search = fns.FindFirstStreamW.handler([name, 0, FIND_DATA, 0]);
+    assert.notEqual(search, INVALID_HANDLE_VALUE);
+    assert.deepEqual([...memory.bytes.subarray(FIND_DATA, FIND_DATA + 8)],
+        [4, 0, 0, 0, 0, 0, 0, 0]);
+    assert.equal(memory.guest.wstr(FIND_DATA + 8, 40), '::$DATA');
+    assert.deepEqual([...memory.bytes.subarray(FIND_DATA + 599, FIND_DATA + 601)], [0, 0xee]);
+    assert.equal(fns.FindNextStreamW.handler([search, FIND_DATA]), 0);
+    assert.equal(error.code, 38, 'ERROR_HANDLE_EOF: there is no other');
+    assert.equal(fns.FindClose.handler([search]), 1);
+    assert.equal(fns.FindNextStreamW.handler([search, FIND_DATA]), 0);
+    assert.equal(error.code, 6);
+    assert.equal(fns.FindFirstStreamW.handler([name, 1, FIND_DATA, 0]), INVALID_HANDLE_VALUE);
+    assert.equal(error.code, 87, 'one level of detail there is');
+
+    memory.guest.set32(OUT_HIGH, 0xeeeeeeee);
+    assert.equal(fns.GetCompressedFileSizeW.handler([name, OUT_HIGH]), 4);
+    assert.deepEqual([memory.guest.u32(OUT_HIGH), error.code], [0, 0]);
+    const none = putWide(memory, NAME, 'C:\\GAME\\TWO.DAT');
+    assert.equal(fns.GetCompressedFileSizeW.handler([none, 0]), 0xffffffff);
+    assert.equal(error.code, 2);
+    assert.equal(fns.FindFirstStreamW.handler([none, 0, FIND_DATA, 0]), INVALID_HANDLE_VALUE);
+    assert.equal(error.code, 2);
+});
+
 test('both FindFirstFile forms put a reparse point\'s tag in dwReserved0', ()=>{
     const { memory, files, fns, at } = setup();
     files.put('C:\\GAME\\LINK.DAT', '');
@@ -2609,6 +2638,25 @@ test('NtCreateFile names what is missing, and takes only object names', ()=>{
     assert.equal(files.stat('C:\\GAME\\SUB')?.isDirectory, true, 'a directory was made');
     assert.equal(fns.CloseHandle.handler([memory.dword(NT_HANDLE)]), 1,
         'and its handle closes as any other');
+});
+
+test('the native file calls refuse a malformed OBJECT_ATTRIBUTES as every native call does', ()=>{
+    const { fns, memory, files } = setup();
+    files.put('C:\\GAME\\ONE.DAT', 'x');
+    const natives = /** @type {any} */ (fns.CreateFileW).natives;
+    /** @param {number} at */
+    const calls = at=>[
+        natives.NtCreateFile.handler([NT_HANDLE, GENERIC_READ, at, NT_STATUS, 0, 0, 7, FILE_OPEN,
+            0, 0, 0]) >>> 0,
+        natives.NtQueryAttributesFile.handler([at, OUT_TEXT]) >>> 0];
+    const at = objectAttributes(memory, '\\??\\C:\\GAME\\ONE.DAT');
+    assert.deepEqual(calls(at), [0, 0]);
+    memory.guest.set32(at, 20);
+    assert.deepEqual(calls(at), [0xc000000d, 0xc000000d], 'a Length not the structure\'s');
+    memory.guest.set32(at, 24);
+    const string = memory.guest.u32(at + 8);
+    memory.guest.set16(string, memory.guest.u16(string) - 1);
+    assert.deepEqual(calls(at), [0xc0000033, 0xc0000033], 'half a character');
 });
 
 test('NtCreateFile checks its options before the name, and a name before the volume', ()=>{
