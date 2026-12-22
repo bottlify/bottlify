@@ -2673,7 +2673,7 @@ export function createOpengl(services){
         entry.handler = services.remote || !onDevice ? made : args=>{
             const answered = made(args);
             const sent = root.filled();
-            return sent ? sent.then(()=>answered) : answered;
+            return sent ? sent.then(()=>answered, ()=>answered) : answered;
         };
     }
 

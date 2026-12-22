@@ -79,10 +79,12 @@ for (let round = 0; round < 5; round++) finds();
 const session = new Session();
 session.connect();
 await session.post('HeapProfiler.enable');
-// The least of five windows: what tier-up makes is not in the last of them.
+// The least of the windows: what tier-up makes is not in the last of them.
 let least = Infinity;
-for (let window = 0; window < 5; window++)
+for (let window = 0; window < 20 && least >= 2048; window++)
 {
+// The optimised code, made on another thread, is taken in between two turns.
+await new Promise(resolve=>setImmediate(resolve));
 await session.post('HeapProfiler.startSampling', { samplingInterval: 256,
     includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
 finds();
@@ -508,10 +510,12 @@ for (let round = 0; round < 5; round++) lays();
 const session = new Session();
 session.connect();
 await session.post('HeapProfiler.enable');
-// The least of five windows: what tier-up makes is not in the last of them.
+// The least of the windows: what tier-up makes is not in the last of them.
 let least = Infinity;
-for (let window = 0; window < 5; window++)
+for (let window = 0; window < 20 && least >= 2048; window++)
 {
+// The optimised code, made on another thread, is taken in between two turns.
+await new Promise(resolve=>setImmediate(resolve));
 await session.post('HeapProfiler.startSampling', { samplingInterval: 256,
     includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
 lays();

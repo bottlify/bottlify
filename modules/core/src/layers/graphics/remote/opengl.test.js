@@ -545,3 +545,34 @@ test('OpenGL frames whose calls cross a root\'s rings draw as the contexts thems
         }
     }
 });
+
+test('a batch that filled a recording is given back once it is sent, and where sending failed',
+    async()=>{
+        for (const settle of ['resolve', 'reject'])
+        {
+            /** @type {Record<string, (value?: any) => void>} */
+            const how = {};
+            let sent = /** @type {Promise<void> | null} */ (new Promise((resolve, reject)=>{
+                Object.assign(how, { resolve, reject });
+            }));
+            const { borrower } = await sharedGuest();
+            const played = playedOpengl(()=>({ filled: ()=>{
+                const now = sent;
+                sent = null;
+                return now;
+            } }), /** @type {any} */ ({ borrower, writeBack: ()=>{} }));
+            let given = 0;
+            const spent = ()=>played.spent(new ArrayBuffer(8), ()=>{
+                given++;
+            });
+            spent();
+            assert.equal(given, 0, 'the ring waits');
+            how[settle](new Error('lost'));
+            await new Promise(resolve=>{
+                setImmediate(resolve);
+            });
+            assert.equal(given, 1, `${settle}: the ring reads on`);
+            spent();
+            assert.equal(given, 2, 'and the next batch waits for nothing');
+        }
+    });
