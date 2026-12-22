@@ -22,7 +22,7 @@
  * from its start. The clock never waits itself; nothing here needs a thread.
  */
 
-import { describe } from './describe.js';
+import { describe } from '../common/com-interface.js';
 import { IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS } from './interfaces.js';
 
 const S_OK = 0x00000000;
@@ -66,7 +66,7 @@ export function createSystemClock(host){
     const clock = {
         /** HRESULT GetTime(REFERENCE_TIME *pTime) */
         GetTime: (state, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -82,7 +82,7 @@ export function createSystemClock(host){
          *                    HEVENT hEvent, DWORD_PTR *pdwAdviseCookie)
          */
         AdviseTime: (state, [baseLow, baseHigh, offsetLow, offsetHigh, event, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -107,7 +107,7 @@ export function createSystemClock(host){
          *                        HSEMAPHORE hSemaphore, DWORD_PTR *pdwAdviseCookie)
          */
         AdvisePeriodic: (state, [startLow, startHigh, periodLow, periodHigh, semaphore, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }

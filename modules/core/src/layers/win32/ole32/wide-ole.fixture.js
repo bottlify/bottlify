@@ -227,7 +227,10 @@ export async function methodsOf(process, name, make, more = {}){
     process.end();
     /** @type {[name: string, words: number, sig?: string][]} */
     const slots = methods.slice(3).map(({ name: method, sig })=>[method, 0, sig]);
-    return { name, make, slots, ...more };
+    // One with nothing behind it is the bridge's E_NOTIMPL: it reads no argument.
+    const only = methods.slice(3).filter(({ invoke, name: method })=>
+        invoke && (more.only?.includes(method) ?? true)).map(({ name: method })=>method);
+    return { name, make, slots, ...more, only };
 }
 
 /** Where a method is in the table of a pointer published. */

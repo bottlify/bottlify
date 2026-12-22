@@ -30,7 +30,7 @@ const SINGLE = new Set(['float', 'FLOAT', 'D3DVALUE', 'REAL', 'GLfloat', 'GLclam
 const STRUCT = new Map([['VARIANT', 4], ['VARIANTARG', 4], ['DECIMAL', 4], ['GUID', 4],
     ['CLSID', 4], ['IID', 4], ['RECT', 4], ['D3DVECTOR', 3], ['D3DXVECTOR3', 3],
     ['D3DXVECTOR4', 4], ['D3DXCOLOR', 4], ['D3DCOLORVALUE', 4], ['D2D1_COLOR_F', 4],
-    ['PROPVARIANT', 4], ['MSG', 7]]);
+    ['PROPVARIANT', 4], ['MSG', 7], ['Quality', 6]]);
 
 /**
  * @typedef {Object} Layout

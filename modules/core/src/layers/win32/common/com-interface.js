@@ -9,7 +9,8 @@
  * many arguments a call takes and which are addresses, at either width.
  */
 
-import { partsOf } from '../../../system/signature.js';
+import { parametersOf, partsOf } from '../../../system/signature.js';
+import { pointerWidth } from './pointers.js';
 
 /** IPersistFile's methods after IUnknown's three; GetClassID is IPersist's. */
 export const IPERSIST_FILE = Object.freeze([
@@ -53,3 +54,22 @@ export function describe(id, signatures, implemented = {}){
  */
 export const accepting = (id, signatures)=>({ id, methods: signatures.map(sig=>
     ({ sig, name: partsOf(sig).name, invoke: ()=>0 })) });
+
+/**
+ * A method's arguments, as the bridge hands them, for the same method of another object: a
+ * 64-bit integer or a double, two dwords here, is one argument in a 64-bit process.
+ *
+ * @param {string} sig @param {number[]} args  the 32-bit layout's dwords, an address whole
+ * @param {4 | 8} pointerSize
+ */
+export function passedOn(sig, args, pointerSize){
+    const { quadword } = pointerWidth(pointerSize);
+    let at = 0;
+    return parametersOf(partsOf(sig).params).flatMap(({ words })=>{
+        const from = at;
+        at += words;
+        return words === 2
+            ? quadword(BigInt(args[from + 1] >>> 0) << 32n | BigInt(args[from] >>> 0))
+            : args.slice(from, at);
+    });
+}

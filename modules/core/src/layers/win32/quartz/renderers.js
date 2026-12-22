@@ -23,7 +23,7 @@ import {
     FORMAT_VIDEO_INFO, FORMAT_WAVE_FORMAT_EX, GUID_NULL, MEDIATYPE_AUDIO, MEDIATYPE_VIDEO,
     waitForFilter, wakeFilter,
 } from './filter.js';
-import { describe } from './describe.js';
+import { describe } from '../common/com-interface.js';
 import { IID_IREFERENCE_CLOCK, IREFERENCE_CLOCK_SLOTS } from './interfaces.js';
 
 const S_OK = 0x00000000;
@@ -33,10 +33,14 @@ const E_POINTER = 0x80004003 | 0;
 const E_UNEXPECTED = 0x8000ffff | 0;
 /** IQualProp: a video renderer's frame counts. */
 const IID_IQUAL_PROP = '{1BD0ECB0-F8E2-11CE-AAC6-0020AF0B99A3}';
-/** @type {[string, number][]} */
-const IQUAL_PROP_SLOTS = [['get_FramesDroppedInRenderer', 1], ['get_FramesDrawn', 1],
-    ['get_AvgFrameRate', 1], ['get_Jitter', 1], ['get_AvgSyncOffset', 1],
-    ['get_DevSyncOffset', 1]];
+const IQUAL_PROP_SLOTS = [
+    'HRESULT get_FramesDroppedInRenderer(int *pcFrames)',
+    'HRESULT get_FramesDrawn(int *pcFramesDrawn)',
+    'HRESULT get_AvgFrameRate(int *piAvgFrameRate)',
+    'HRESULT get_Jitter(int *iJitter)',
+    'HRESULT get_AvgSyncOffset(int *piAvg)',
+    'HRESULT get_DevSyncOffset(int *piDev)',
+];
 const CLSID_SYSTEM_CLOCK = '{E436EBB1-524F-11CE-9F53-0020AF0BA770}';
 const IID_IMEDIA_EVENT_SINK = '{56A868A2-0AD4-11CE-B03A-0020AF0BA770}';
 const EC_COMPLETE = 0x01;
@@ -215,7 +219,7 @@ export function createRenderers(base, host, passThru){
 
     /** @param {number} out @param {number} value */
     const answerLong = (out, value)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return E_POINTER;
         }

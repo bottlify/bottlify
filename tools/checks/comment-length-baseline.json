@@ -874,7 +874,6 @@
  "modules/core/src/layers/win32/quartz/clip.js": 1,
  "modules/core/src/layers/win32/quartz/clock.js": 1,
  "modules/core/src/layers/win32/quartz/colorspace.js": 2,
- "modules/core/src/layers/win32/quartz/describe.js": 1,
  "modules/core/src/layers/win32/quartz/filesource.js": 2,
  "modules/core/src/layers/win32/quartz/filter.js": 9,
  "modules/core/src/layers/win32/quartz/graph.js": 7,
