@@ -3381,19 +3381,27 @@ const ADDRESS_BITS = Object.freeze({
  * @returns {number}
  */
 export function samplerFlagsOf(states, mips = true, lod = 0){
-    const get = (/** @type {number} */ state)=>states.get(state) ?? 0;
-    const mipFilter = mips ? get(D3DTSS.MIPFILTER) : D3DTEXF.NONE;
+    const mipFilter = mips ? states.get(D3DTSS.MIPFILTER) ?? 0 : D3DTEXF.NONE;
     const mipMode = mipFilter === D3DTEXF.LINEAR ? 2 : mipFilter === D3DTEXF.NONE ? 0 : 1;
-    const point = (/** @type {number} */ filter)=>
-        filter === D3DTEXF.LINEAR || filter === D3DTEXF.ANISOTROPIC ? 0 : 1;
-    return ((ADDRESS_BITS[get(D3DTSS.ADDRESSU)] ?? 0)
-        | ((ADDRESS_BITS[get(D3DTSS.ADDRESSV)] ?? 0) << 2)
-        | (point(get(D3DTSS.MAGFILTER)) << 4)
-        | (point(get(D3DTSS.MINFILTER)) << 5)
+    const finest = Math.max(0, states.get(D3DTSS.MAXMIPLEVEL) ?? 0, lod);
+    return (addressBits(states.get(D3DTSS.ADDRESSU))
+        | (addressBits(states.get(D3DTSS.ADDRESSV)) << 2)
+        | (pointBit(states.get(D3DTSS.MAGFILTER)) << 4)
+        | (pointBit(states.get(D3DTSS.MINFILTER)) << 5)
         | (mipMode << 6)
-        | ((Math.min(255, Math.max(0, get(D3DTSS.MAXMIPLEVEL), lod)) & 0xff) << 8)
-        | ((ADDRESS_BITS[get(D3DTSS.ADDRESSW)] ?? 0) << 16)
+        | ((Math.min(255, finest) & 0xff) << 8)
+        | (addressBits(states.get(D3DTSS.ADDRESSW)) << 16)
         | ((Math.min(255, Math.max(0, lod)) & 0xff) << 24)) >>> 0;
+}
+
+/** @param {number | undefined} mode  D3DTADDRESS */
+function addressBits(mode){
+    return ADDRESS_BITS[mode ?? 0] ?? 0;
+}
+
+/** Whether a filter takes the nearest texel. @param {number | undefined} filter  D3DTEXF */
+function pointBit(filter){
+    return filter === D3DTEXF.LINEAR || filter === D3DTEXF.ANISOTROPIC ? 0 : 1;
 }
 
 /** The one sampler every draw samples through; the state is in the shader. */
@@ -3574,6 +3582,12 @@ const uploadsOf = own=>({
         .map((/** @type {any} */ { id, label, size, writes, written, marked, renames, discards,
             locks })=>({ id, label, size, writes, written, marked, renames, discards, locks })),
 });
+
+/**
+ * How many draws one timing stands for (`drawMs`): a reading of the clock is a number on the
+ * heap unless the compiler keeps it off, and two a draw were a fifth of the worker's garbage.
+ */
+const DRAWS_A_TIMING = 16;
 
 /**
  * @param {RendererOptions} options
@@ -6856,7 +6870,8 @@ export function createRenderer(options){
     }).join(', ');
     /**
      * `drawMs` is what the frame's draws took this side as the program made
-     * them, `replayMs` what its replay onto the device took once presented,
+     * them, one in `DRAWS_A_TIMING` timed for them all, `replayMs` what its
+     * replay onto the device took once presented,
      * and `heldDraws` the draws that found bytes the program had written
      * since the last to send first (`readHeld`): a diagnostics build's
      * account of a draw's cost on the machine it ran on, frame by frame.
@@ -12598,29 +12613,18 @@ export function createRenderer(options){
         // (`drawMs`): beside the replay's own time, the cost of a draw on the
         // machine that ran it, which a profile of minified code does not name.
         const { drawPrimitive, drawIndexedPrimitive } = renderer;
-        /** @param {Parameters<typeof drawPrimitive>} args */
-        renderer.drawPrimitive = (...args)=>{
-            const began = clock();
-            try
-            {
-                return drawPrimitive(...args);
-            }
-            finally
-            {
-                frameStats.drawMs += clock() - began;
-            }
+        let made = 0;
+        renderer.drawPrimitive = (model, type, startVertex, primitiveCount)=>{
+            const timed = made++ % DRAWS_A_TIMING === 0;
+            const began = timed ? clock() : 0;
+            drawPrimitive(model, type, startVertex, primitiveCount);
+            frameStats.drawMs += timed ? (clock() - began) * DRAWS_A_TIMING : 0;
         };
-        /** @param {Parameters<typeof drawIndexedPrimitive>} args */
-        renderer.drawIndexedPrimitive = (...args)=>{
-            const began = clock();
-            try
-            {
-                return drawIndexedPrimitive(...args);
-            }
-            finally
-            {
-                frameStats.drawMs += clock() - began;
-            }
+        renderer.drawIndexedPrimitive = (model, type, first, count, minIndex, numVertices)=>{
+            const timed = made++ % DRAWS_A_TIMING === 0;
+            const began = timed ? clock() : 0;
+            drawIndexedPrimitive(model, type, first, count, minIndex, numVertices);
+            frameStats.drawMs += timed ? (clock() - began) * DRAWS_A_TIMING : 0;
         };
     }
     return renderer;

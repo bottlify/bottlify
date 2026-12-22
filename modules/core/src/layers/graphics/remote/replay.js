@@ -2886,6 +2886,20 @@ export function createPlayer({ root, lend }){
         settled.then(done, done);
     };
 
+    /**
+     * What a call answered later hands back. Apart from `play`: the closure there would cost
+     * every call played a context.
+     *
+     * @param {Promise<any>} answer
+     * @param {any[]} args  the reader's list, which the next call is read into: copied
+     * @param {number} asked  the occlusion query answered beside the others' counts, or -1
+     */
+    const toCome = (answer, args, asked)=>{
+        const outs = args.slice();
+        return answer.then(value=>(asked >= 0 ? { answer: value, outs, counts: heldCounts(asked) }
+            : { answer: value, outs }));
+    };
+
     return {
         play(call){
             const target = /** @type {any} */ (objectAt(call.t));
@@ -2989,13 +3003,7 @@ export function createPlayer({ root, lend }){
             }
             if (answer instanceof Promise)
             {
-                // The reader's list is read into again by the next call: what an answer
-                // to come hands back is a copy.
-                const outs = args.slice();
-                const settled = answer.then((/** @type {any} */ value)=>{
-                    return beside ? { answer: value, outs, counts: heldCounts(asked) }
-                        : { answer: value, outs };
-                });
+                const settled = toCome(answer, args, beside ? asked : -1);
                 if (reading && viewsInto(args, reading))
                 {
                     keep(reading, settled);
