@@ -15,8 +15,8 @@ import { createCommonControls } from './controls.js';
 import { createComctlFunctions } from './functions.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import {
-    PSP, PSP_USETITLE, PSP_USECALLBACK, PSP_PREMATURE, PSPCB_ADDREF, PSPCB_RELEASE,
-    PSPCB_CREATE, PSH, PSH_MODELESS, PSH_USECALLBACK, PSH_PROPSHEETPAGE, PSH_WIZARD,
+    PSP_USETITLE, PSP_USECALLBACK, PSP_PREMATURE, PSPCB_ADDREF, PSPCB_RELEASE,
+    PSPCB_CREATE, PSH_MODELESS, PSH_USECALLBACK, PSH_PROPSHEETPAGE, PSH_WIZARD,
     PSH_NOAPPLYNOW, PSCB_INITIALIZED, PSCB_PRECREATE,
     PSN_SETACTIVE, PSN_KILLACTIVE, PSN_APPLY, PSN_RESET, PSN_QUERYCANCEL,
     PSN_QUERYINITIALFOCUS, PSN_WIZNEXT, PSN_WIZBACK, PSN_WIZFINISH, PSM_SETTITLEA, PSM_SETTITLEW,
@@ -28,9 +28,15 @@ import {
     PSBTN_APPLYNOW, PSM_RESTARTWINDOWS, PSM_REBOOTSYSTEM, ID_PSRESTARTWINDOWS, ID_PSREBOOTSYSTEM,
     IDOK, IDCANCEL, IDHELP, IDC_APPLY_BUTTON, IDC_NEXT_BUTTON, IDC_BACK_BUTTON,
     IDC_HEADER_TITLE, IDC_HEADER_SUBTITLE, IDC_SUNKEN_LINEHEADER,
+    createPropertySheetFunctions,
 } from './propsheet.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, recordingGuest } from '../common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
+import * as structs from './structs.js';
+
+const [PSP, PSH] = [structs.PROPSHEETPAGE.at(4), structs.PROPSHEETHEADER.at(4)];
+/** A page's and a sheet's description in their first versions. */
+const [PAGE_1, SHEET_1] = [PSP.pszHeaderTitle, PSH.hbmWatermark];
 
 /**
  * The window manager over the real drawing engine with the common controls
@@ -470,7 +476,7 @@ function setup({ modal = false, guest = false } = {}){
         const address = descriptionNext;
         descriptionNext += 0x80;
         memory.bytes.fill(0, address, address + 0x80);
-        memory.put32(address + PSP.dwSize, fields.size ?? PSP.V1_SIZE);
+        memory.put32(address + PSP.dwSize, fields.size ?? PAGE_1);
         memory.put32(address + PSP.dwFlags, fields.flags ?? 0);
         memory.put32(address + PSP.hInstance, HINSTANCE);
         memory.put32(address + PSP.pszTemplate, fields.template ?? IDD_PROP_PAGE_EDIT);
@@ -479,7 +485,7 @@ function setup({ modal = false, guest = false } = {}){
         memory.put32(address + PSP.lParam, fields.lParam ?? 0);
         memory.put32(address + PSP.pfnCallback, fields.callback ?? 0);
         (fields.extra ?? []).forEach((value, index)=>
-            memory.put32(address + PSP.V1_SIZE + index * 4, value));
+            memory.put32(address + PAGE_1 + index * 4, value));
         return address;
     };
 
@@ -491,8 +497,8 @@ function setup({ modal = false, guest = false } = {}){
     const descriptions = list=>{
         const base = descriptionNext;
         descriptionNext += 0x400;
-        list.forEach((address, index)=>memory.writeMemory(base + index * PSP.V1_SIZE,
-            memory.readMemory(address, PSP.V1_SIZE)));
+        list.forEach((address, index)=>memory.writeMemory(base + index * PAGE_1,
+            memory.readMemory(address, PAGE_1)));
         return base;
     };
 
@@ -507,7 +513,7 @@ function setup({ modal = false, guest = false } = {}){
      */
     const header = fields=>{
         memory.bytes.fill(0, HEADER, HEADER + 0x40);
-        memory.put32(HEADER + PSH.dwSize, PSH.V1_SIZE);
+        memory.put32(HEADER + PSH.dwSize, SHEET_1);
         memory.put32(HEADER + PSH.dwFlags, fields.flags ?? 0);
         memory.put32(HEADER + PSH.hwndParent, fields.parent ?? 0);
         memory.put32(HEADER + PSH.hInstance, HINSTANCE);
@@ -615,12 +621,12 @@ async()=>{
     });
     const original = context.description({ flags: PSP_USECALLBACK, callback, title: 'Title',
         lParam: 0x1234, extra: [0x4321] });
-    for (let size = PSP.V1_SIZE - 1; size <= PSP.V1_SIZE + 4; size++)
+    for (let size = PAGE_1 - 1; size <= PAGE_1 + 4; size++)
     {
         memory.put32(original + PSP.dwSize, size);
         calls.length = 0;
         const handle = await context.createPage(original);
-        if (size < PSP.V1_SIZE)
+        if (size < PAGE_1)
         {
             assert.equal(handle, 0, `size ${size} is refused`);
             continue;
@@ -628,13 +634,13 @@ async()=>{
         assert.notEqual(handle, 0);
         assert.notEqual(handle, original, 'the handle is a copy');
         assert.deepEqual(calls.map(call=>call.message),
-            size > PSP.V1_SIZE ? [PSPCB_ADDREF] : [], `size ${size}`);
-        if (size === PSP.V1_SIZE + 4)
+            size > PAGE_1 ? [PSPCB_ADDREF] : [], `size ${size}`);
+        if (size === PAGE_1 + 4)
         {
             assert.equal(calls[0].hwnd, 0, 'never with a window');
             assert.equal(calls[0].copy, handle);
             assert.equal(memory.u32(handle + PSP.lParam), 0x1234);
-            assert.equal(memory.u32(handle + PSP.V1_SIZE), 0x4321, 'what follows is kept');
+            assert.equal(memory.u32(handle + PAGE_1), 0x4321, 'what follows is kept');
             assert.equal(memory.u32(handle + PSP.pszTitle),
                 memory.u32(original + PSP.pszTitle), 'a title not in use stays where it was');
         }
@@ -645,7 +651,7 @@ async()=>{
             'and once only');
     }
 
-    memory.put32(original + PSP.dwSize, PSP.V1_SIZE);
+    memory.put32(original + PSP.dwSize, PAGE_1);
     memory.put32(original + PSP.dwFlags, PSP_USECALLBACK | PSP_USETITLE);
     const titled = await context.createPage(original);
     const title = memory.u32(titled + PSP.pszTitle);
@@ -1401,4 +1407,33 @@ test('a caption reaches the sheet in the ANSI page: a wide one converted as a wi
     await context.send([hwnd, PSM_SETTITLEA, 0, ansi]);
     assert.deepEqual(caption(), [0x99, 0x20, 0x97, 0xe9], 'the ANSI bytes as they were');
     await context.pump();
+});
+
+test('a 64-bit page is copied, titled and told of at its width', ()=>{
+    // prsht.h under _WIN64: hInstance at 8, pszTemplate 16, pszTitle 32, lParam 48, pfnCallback
+    // 56; 72 bytes in the first version, 88 with a header's title and subtitle.
+    const [AT, TITLE, CALLBACK] = [0x1000, 0x1ff00, 0x12340000];
+    const { guest } = recordingGuest({ pointerSize: 8 });
+    /** @type {number[][]} */
+    const told = [];
+    let next = 0x20000;
+    const fns = createPropertySheetFunctions({
+        guest, allocate: bytes=>(next += bytes + 15 & ~15) - (bytes + 15 & ~15), release: ()=>{},
+        call: (entry, args)=>(told.push([entry, ...args]), 1),
+    });
+    guest.set32(AT, 88);
+    guest.set32(AT + 4, PSP_USETITLE | PSP_USECALLBACK);
+    guest.setPtr(AT + 8, HINSTANCE);
+    guest.setPtr(AT + 32, TITLE);
+    guest.writeWide(TITLE, 'General');
+    guest.setPtr(AT + 48, 0x1_4000_0010);
+    guest.setPtr(AT + 56, CALLBACK);
+    const page = Number(fns.CreatePropertySheetPageW.handler([AT]));
+    assert.notEqual(page, 0);
+    assert.deepEqual(told.splice(0), [[CALLBACK, 0, PSPCB_ADDREF, page]]);
+    assert.equal(guest.ptr(page + 48), 0x1_4000_0010, 'the lParam whole');
+    assert.notEqual(guest.ptr(page + 32), TITLE, 'its title is a copy');
+    assert.equal(guest.wstr(guest.ptr(page + 32), 40), 'General');
+    guest.set32(AT, 71);
+    assert.equal(fns.CreatePropertySheetPageW.handler([AT]), 0, 'shorter than the first version');
 });
