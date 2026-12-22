@@ -127,6 +127,7 @@ export function createStore(state){
         + (rt.transferChecks ? TRANSFER_CHECKS_VARIANT : '')
         + ((emitLayout.ramSize & emitLayout.ramSize - 1) !== 0 ? 'W' : '')
         + (settings.precise === true ? 'P' : '') + (settings.countTransfers ? 'T' : '')
+        + (settings.skeleton === true ? 'K' : settings.skeleton === 'tables' ? 'k' : '')
         + (settings.dispatch === true ? 'D' : '') + (settings.callTargets === true ? 'C' : '')
         + (settings.callReturn === true ? 'R' : '') + (sharedMemory ? 'M' : '')
         + (settings.linkedCalls !== false ? 'L' : '')
@@ -403,8 +404,9 @@ export function createStore(state){
             releaseBlocks(region);
         }
         const held = settings.translateOnce === false ? [] : stopsOf(reachable, entryTop, holderAt,
-            rt.facts.holds);
+            rt.facts.holds, state.skeleton);
         counts.onceStops += held.length;
+        state.skeleton?.formed(eip, held.ofFunction ?? 0);
         counts.unrunStops += unrun.length;
         const stopped = held.length === 0 ? reachable : formAt(eip, {
             stops: [...held, ...reachable.stops ?? []], bases: region.bases }, shared);
