@@ -41,15 +41,16 @@ import { forgetLater } from '../../cache/store.js';
  * `sharing` says whether the run's translators share what they put: keys put again
  * (a region translated twice), misses of a key whose put was on its way (asked
  * before it was kept), and keys missed then put (translated by the one that missed,
- * or by another after it) against those missed and never put; null in a build
- * without diagnostics.
+ * or by another after it) against those missed and never put; of the run's first
+ * `keys`, what of the others came to counted in `untraced`; null in a build without
+ * diagnostics.
  *
  * @typedef {{ records: number, bytes: number, hotBytes: number, hits: number,
  *     misses: number, puts: number, refused: number, unreadable: number,
  *     persistent: boolean, broken: boolean, brokenBy: string | null,
  *     opened: { records: number },
  *     sharing: { putAgain: number, missedInFlight: number, missedThenPut: number,
- *         missedNeverPut: number } | null }} StoreStats
+ *         missedNeverPut: number, keys: number, untraced: number } | null }} StoreStats
  */
 /**
  * @typedef {TranslationStore & {
@@ -90,6 +91,10 @@ const NO_ROOM = Symbol('no room');
 
 /** A record: kept for later runs, cold once idle like any body. */
 const KEPT = reserveFlags({ disk: 'kept' });
+
+/** The keys whose sharing is followed: enough to tell, where a run puts tens of thousands
+ * and each followed is some 400 bytes. */
+export const TRACED_KEYS = 4096;
 
 /**
  * How often, at most, the run's cache is asked to save after a record is kept: a run
@@ -282,15 +287,22 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
     /** @param {string} recordName */
     const bodyOf = recordName=>`${prefix}${recordName}`;
     const counts = { hits: 0, misses: 0, puts: 0, refused: 0, unreadable: 0 };
-    /** Each key put or missed: how often put, whether kept yet, whether missed (`sharing`).
+    /** The first `TRACED_KEYS` put or missed: how often put, whether kept yet,
+     * whether missed (`sharing`).
      * @type {Map<string, { puts: number, kept: boolean, missed: boolean }> | null} */
     const traced = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? new Map() : null;
-    const sharing = { putAgain: 0, missedInFlight: 0, missedThenPut: 0, missedNeverPut: 0 };
+    const sharing = { putAgain: 0, missedInFlight: 0, missedThenPut: 0, missedNeverPut: 0,
+        untraced: 0 };
     /** @param {string} key */
     const traceOf = key=>{
         let one = traced?.get(key);
         if (traced && one === undefined)
         {
+            if (traced.size >= TRACED_KEYS)
+            {
+                sharing.untraced++;
+                return undefined;
+            }
             one = { puts: 0, kept: false, missed: false };
             traced.set(key, one);
         }
@@ -617,7 +629,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
                 ...counts,
                 persistent: home.persistent, broken: brokenBy !== null, brokenBy,
                 opened: { ...opened },
-                sharing: traced ? { ...sharing } : null };
+                sharing: traced ? { ...sharing, keys: traced.size } : null };
         },
         /**
          * Takes in a seed's records this store does not hold, before any lookup

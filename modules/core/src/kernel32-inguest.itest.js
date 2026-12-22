@@ -573,7 +573,8 @@ test('three threads share a section with recursion and the count comes out exact
         assert.equal(sections.entered, passes, 'every entry ran the guest\'s fast path');
         assert.equal(sections.left, passes);
         assert.ok(sections.waits > 0, 'some entries found it held and waited in the host');
-        assert.equal(sections.handoffs, sections.waits, 'and each waiter was handed it');
+        assert.equal(sections.handoffs, sections.waits + sections.takenBack,
+            'each waiter was handed it, again where a running thread had taken it back');
         assert.equal(sections.queued, 0);
         assert.equal(sections.owed, 0);
     });

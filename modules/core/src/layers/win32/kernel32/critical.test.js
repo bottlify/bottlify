@@ -76,6 +76,9 @@ function machine(){
     const woken = [];
     /** @type {any} */
     let current = { id: 7, name: 'main' };
+    let clock = 0;
+    /** The threads woken that have run since. @type {Set<any>} */
+    const ran = new Set();
     const sections = createCriticalSections({
         guest: guestOver(memory),
         currentThread: ()=>current,
@@ -84,8 +87,12 @@ function machine(){
         },
         wake: (thread, result)=>{
             woken.push({ thread, result });
+            ran.delete(thread);
             return true;
         },
+        rewait: (thread, reason)=>!ran.has(thread) && blocked.some(one=>
+            one.thread === thread && one.reason === reason),
+        now: ()=>clock,
         park: ()=>PARKED,
         allocate: bytes=>{
             const at = free;
@@ -101,6 +108,11 @@ function machine(){
         /** @param {any} thread */
         run: thread=>{
             current = thread;
+            ran.add(thread);
+        },
+        /** @param {number} ms */
+        pass: ms=>{
+            clock += ms;
         },
     };
 }
@@ -126,6 +138,56 @@ test('a contended entry queues the caller, and a release hands it the section', 
     assert.equal(m.get32(section + CS.RECURSION_COUNT), 1, 'entered once');
     assert.deepEqual(m.sections.waiting(), []);
     assert.equal(m.sections.diagnostics().handoffs, 1);
+});
+
+test('a section handed to a waiter that has not run is taken by a thread that enters', ()=>{
+    const m = machine();
+    const section = 0x9000;
+    const waiter = { id: 9, name: 'waiter' };
+    const main = { id: 7, name: 'main' };
+    m.run(waiter);
+    m.sections.wait(section);
+    m.run(main);
+    m.sections.wake(section);
+    assert.equal(m.get32(section + CS.OWNING_THREAD), 9);
+
+    // Entered again before the waiter ran: no turn is given away.
+    assert.equal(m.sections.wait(section), 0);
+    assert.equal(m.get32(section + CS.OWNING_THREAD), 7);
+    assert.equal(m.get32(section + CS.RECURSION_COUNT), 1);
+    assert.deepEqual(m.sections.waiting(), ['waiter: critical section 0x9000']);
+    assert.equal(m.sections.diagnostics().takenBack, 1);
+
+    // Handed over again and run, the section is the waiter's.
+    m.sections.wake(section);
+    assert.equal(m.woken.length, 2);
+    m.run(waiter);
+    m.run(main);
+    assert.equal(m.sections.wait(section), PARKED);
+    assert.equal(m.get32(section + CS.OWNING_THREAD), 9);
+});
+
+test('a waiter passed over for long enough keeps the section it is handed', ()=>{
+    const m = machine();
+    const section = 0x9000;
+    const waiter = { id: 9, name: 'waiter' };
+    const main = { id: 7, name: 'main' };
+    m.run(waiter);
+    m.sections.wait(section);
+    m.run(main);
+    let taken = 0;
+    for (let round = 0; round < 1000; round++)
+    {
+        m.sections.wake(section);
+        if (m.sections.wait(section) === PARKED)
+        {
+            break;
+        }
+        taken++;
+        m.pass(1);
+    }
+    assert.equal(taken, 100, 'taken back for a tenth of a second and no longer');
+    assert.equal(m.get32(section + CS.OWNING_THREAD), 9);
 });
 
 test('a wake that arrives before its waiter is kept, not lost', ()=>{

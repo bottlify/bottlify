@@ -2023,6 +2023,15 @@ export function createCpuModule(){
                     whenMoved?.(()=>state.host?.publishGuestClock?.());
                 },
 
+                /**
+                 * On `clock: 'virtual'`, the milliseconds the program's instructions so
+                 * far are; null on the machine's clock.
+                 *
+                 * @returns {number | null}
+                 */
+                virtualNow: ()=>(settings.cork?.clock !== 'virtual' ? null
+                    : state.host?.virtualNow?.() ?? 0),
+
                 /** @returns {any} the running thread's full CPU state */
                 captureContext: captureCurrentContext,
                 prepareContext: ()=>state.contexts.prepare(started()),
