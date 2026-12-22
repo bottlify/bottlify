@@ -164,13 +164,19 @@ const noteStrip = (reads, indices, startIndex, indexCount)=>{
  * this was last asked: such a strip is rewritten from guest memory where it is played, so the
  * program may write there only after that.
  *
- * @param {import('../../../system/port.js').Port} guest @param {any} buffer
+ * @param {import('../../../system/port.js').Port | undefined} guest  none where no strip is
+ *     noted: a device that draws elsewhere has one
+ * @param {any} buffer
  */
 export function namesRestart(guest, buffer){
     const { strips } = buffer;
     const { from, to } = strips;
     strips.from = 0;
     strips.to = 0;
+    if (!guest)
+    {
+        return false;
+    }
     const size = indexBytes(buffer);
     for (let at = buffer.base + from; at + size <= buffer.base + to; at += size)
     {
