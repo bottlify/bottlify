@@ -3607,8 +3607,8 @@ export function createEffects(host, helpers, options = {}){
         {
             return 'a parameter block is being recorded';
         }
-        const offset = (h - guest.u32(block + EFFECT_BLOCK.ARENA)) >>> 0;
-        const recorded = offset < guest.u32(block + EFFECT_BLOCK.ARENA_BYTES)
+        const offset = h - guest.u32(block + EFFECT_BLOCK.ARENA);
+        const recorded = offset >= 0 && offset < guest.u32(block + EFFECT_BLOCK.ARENA_BYTES)
             && (offset & 31) === 0;
         if (!recorded && handles.get(h))
         {
@@ -3648,7 +3648,7 @@ export function createEffects(host, helpers, options = {}){
             const invoke = given.invoke;
             const m = given.name in SETTERS_IN_GUEST && invoke
                 ? /** @type {ComMethod} */ ({ ...given, invoke: (object, args)=>{
-                    const h = args[0] >>> 0;
+                    const [h] = args;
                     if (!toldWhy.has(`${given.name}:${h}`))
                     {
                         toldWhy.add(`${given.name}:${h}`);

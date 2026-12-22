@@ -108,6 +108,12 @@ for (const [width, base] of WIDTHS)
         assert.deepEqual(words(2 * width, 9), [1, 3, 1, 4, 0, 1, 0, 0, 16],
             'class, type, rows, columns, elements, annotations, members, flags, bytes');
         assert.equal(await call('GetParameterDesc', text('Tint'), at), 0, 'a name for a handle');
+        const value = process.allocateFar(16);
+        [5, 6, 7, 8].forEach((one, i)=>guest.setF32(value + i * 4, one));
+        assert.equal(await call('SetVector', text('Tint'), value), 0, 'and of a setter');
+        const back = process.allocateFar(16);
+        assert.equal(await call('GetVector', text('Tint'), back), 0);
+        assert.deepEqual([0, 4, 8, 12].map(offset=>guest.f32(back + offset)), [5, 6, 7, 8]);
 
         const technique = await call('GetTechnique', 0);
         assert.equal(await call('GetTechniqueDesc', technique, at), 0);
