@@ -45,6 +45,11 @@ test('the run cache line weighs each space: its bodies, their blocks, what round
     assert.ok(peaked.includes('; at the most placed (2.0 MiB), rounding 1.0 MiB; texels: 9 bodies'),
         peaked);
     assert.ok(peaked.endsWith('rounding 50 %'), peaked);
+    /** @param {number} at */
+    const weighed = at=>describeRunCache({ ...figures, spaces: {}, placedBytesPeak: 2 * MIB,
+        roundingBytesPeak: MIB, spacesPeak: {}, spacesPeakAt: at });
+    assert.ok(weighed(2 * MIB).endsWith('at the most placed (2.0 MiB), rounding 1.0 MiB'));
+    assert.ok(weighed(1.5 * MIB).endsWith('rounding 1.0 MiB, the spaces weighed at 1.5 MiB'));
 });
 
 test('a run cache that did not answer says so, never a zero', ()=>{

@@ -9,13 +9,14 @@ import { Worker } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import {
     createLinkMemory, createReader, deadlineOf, grainsOf, linkCarrier, openAccount,
-    openKeeperClient, openLink, reserveFlags,
+    openKeeper, openKeeperClient, openLink, reserveFlags,
 } from '@bottlify/cellar';
 import { PLACE_WORDS, waitFor } from '@bottlify/cellar/advanced';
-import { CACHE_CALLS, openRunCache } from './run-cache.js';
+import { CACHE_CALLS, openRunCache, placedPeak } from './run-cache.js';
 import { createCacheModule } from '../layers/cache/module.js';
 import { testAccount } from '../layers/cpu/testing.fixture.js';
 import { buffersListed, watchBuffers } from '../system/buffers.js';
+import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 
 /**
  * The remote keeper a process in a worker of its own calls (`across`), both
@@ -662,4 +663,81 @@ test('two processes holding their first register block get independent storage',
     assert.equal(other.hold('late', 512), null);
     again.release();
     assert.equal(run.figures().ownerTails.owners, 0);
+});
+
+test('a sweep keeps the most placed by two numbers of the keeper\'s: it makes no report, looks at'
+    + ' no record and allocates nothing, and weighs the spaces again only once an eighth more is'
+    + ' placed than they were weighed at', async t=>{
+    const KIB = 1024;
+    const { shared, ...keeper } = await openKeeper({ budget: 64 << 20, disk: null });
+    const reader = createReader({ shared, keeper: { ...keeper.calls } });
+    /** Places `count` bodies of a block each. @param {string} name @param {number} count */
+    const place = (name, count)=>{
+        for (let n = 0; n < count; n++)
+        {
+            assert.ok(reader.put(`reads/${name}/${n}`, new Uint8Array(16 * KIB)));
+        }
+    };
+    const reports = t.mock.method(keeper, 'figures');
+    let weighed = 0;
+    const peak = placedPeak(keeper, ()=>{
+        weighed++;
+        return { reads: keeper.under('reads/') };
+    });
+    /** Whether a sweep weighed. */
+    const weighs = ()=>{
+        weighed = 0;
+        peak.sweep();
+        return weighed;
+    };
+    assert.equal(weighs(), 0, 'nothing placed');
+    place('first', 64);
+    assert.equal(weighs(), 1, 'the first peak');
+    assert.equal(weighs(), 0, 'no more placed');
+    place('sixteenth', 4);
+    assert.equal(weighs(), 0);
+    place('eighth', 4);
+    assert.equal(weighs(), 0, 'an eighth, not past it');
+    place('past', 1);
+    assert.equal(weighs(), 1);
+    place('more', 4);
+    assert.equal(weighs(), 0);
+    const most = keeper.placedBytes();
+    keeper.drop('reads/more/0');
+    keeper.drop('reads/more/1');
+    const short = peak.look();
+    assert.deepEqual([short.placedBytes, short.weighedAt, short.spaces.reads.placedBytes],
+        [77 * 16 * KIB, 73 * 16 * KIB, 73 * 16 * KIB], 'short of the peak, and said');
+    assert.equal(short.placedBytes, most);
+    // Asked for at a peak, the spaces are weighed at it.
+    place('late', 3);
+    const now = peak.look();
+    assert.deepEqual([now.placedBytes, now.weighedAt, now.spaces.reads.placedBytes],
+        [78 * 16 * KIB, 78 * 16 * KIB, 78 * 16 * KIB]);
+    const bytes = await bytesPerCall(()=>peak.sweep());
+    assert.ok(bytes < 1, `${bytes.toFixed(1)} bytes a sweep`);
+    assert.equal(reports.mock.callCount(), 0, 'no report made');
+    keeper.close();
+});
+
+test('the run\'s cache makes no report at a tick of its timer', async t=>{
+    /** @type {() => void} */
+    let tick = ()=>{};
+    const timers = t.mock.method(globalThis, 'setInterval', (/** @type {() => void} */ run)=>{
+        tick = run;
+        return { unref(){} };
+    });
+    const run = await openRunCache({ budget: 64 << 20 });
+    timers.mock.restore();
+    for (let n = 0; n < 1000; n++)
+    {
+        assert.ok(run.reader.put(`reads/${n}`, new Uint8Array(100)));
+    }
+    tick();
+    const placed = run.figures();
+    assert.equal(placed.spacesPeakAt, placed.placedBytesPeak);
+    // The keeper's own sweep is in it, a list or two; its report was 5 KB.
+    const bytes = await bytesPerCall(()=>tick(), { calls: 2000 });
+    assert.ok(bytes < 1000, `${bytes.toFixed(1)} bytes a tick`);
+    run.close();
 });

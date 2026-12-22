@@ -1638,7 +1638,7 @@ export function createCorkHost(config){
         }
         // Written before its serial: a slot is read only once its serial is not 0.
         const at = slotWord(slot);
-        const { uncharged } = /** @type {NonNullable<typeof frames>} */ (frames).figures();
+        const uncharged = /** @type {NonNullable<typeof frames>} */ (frames).uncharged();
         if (slot === IMAGE_SLOTS || writeMapped(words, at + 1, CLEAN_WORD - 1, image) < 0
             || !sourceRange(from, to, fileSource(image), words, at + CLEAN_WORD))
         {
@@ -1651,7 +1651,7 @@ export function createCorkHost(config){
         // Another executor may have made a frame of it its own before it was published. One
         // counted twice here is given back twice as the range is unmapped, never too few.
         owns(range, uncharged + Atomics.load(range.clean, range.cleanAt)
-            - /** @type {NonNullable<typeof frames>} */ (frames).figures().uncharged);
+            - /** @type {NonNullable<typeof frames>} */ (frames).uncharged());
         return true;
     };
     /** The images' generation an executor last gave its opening, and theirs by serial. */
@@ -1755,9 +1755,9 @@ export function createCorkHost(config){
             if (start < end && (start > first || end < range.end))
             {
                 // A part of it: the clean ones among them, by Cellar's count of the space's.
-                const before = opened.figures().uncharged;
+                const before = opened.uncharged();
                 const unmapped = unmapBacked(start, end, done, pinned);
-                const left = before - opened.figures().uncharged;
+                const left = before - opened.uncharged();
                 Atomics.sub(range.clean, range.cleanAt, left);
                 giveGuestRam((unmapped - left) * 0x10000);
             }

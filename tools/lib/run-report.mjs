@@ -211,7 +211,12 @@ export function describeRunCache(figures){
         + describeSpaces(figures.spaces)
         + (figures.roundingBytesPeak === undefined ? '; at the most placed: not measured'
             : `; at the most placed (${mib(figures.placedBytesPeak)} MiB), rounding`
-                + ` ${mib(figures.roundingBytesPeak)} MiB${describeSpaces(figures.spacesPeak)}`);
+                + ` ${mib(figures.roundingBytesPeak)} MiB`
+                // Weighed short of the peak: said at what, as their blocks do not add up to it.
+                + (figures.spacesPeakAt === undefined
+                    || figures.spacesPeakAt === figures.placedBytesPeak ? ''
+                    : `, the spaces weighed at ${mib(figures.spacesPeakAt)} MiB`)
+                + describeSpaces(figures.spacesPeak));
 }
 
 /** What rounding to blocks costs a space: a share of the blocks it holds. */
