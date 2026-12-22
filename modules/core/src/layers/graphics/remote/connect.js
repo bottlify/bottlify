@@ -1063,7 +1063,13 @@ export function connectGraphicsWorker(options){
         async dispose(){
             leave();
             // Their rings closed, the worker's side of each root plays what is in them and ends.
-            await Promise.all([...senders].map(sender=>sender.finish()));
+            /** @type {Promise<void>[]} */
+            const ends = [];
+            for (const sender of senders)
+            {
+                ends.push(sender.finish());
+            }
+            await Promise.all(ends);
             presentation.dispose();
         },
     };
