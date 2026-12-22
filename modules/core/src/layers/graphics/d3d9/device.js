@@ -573,6 +573,9 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     => number[] } | null)} [watchWrites]
  *     Which pages of a range were written since a look: what a dynamic buffer
  *     uploads, compared against nothing. Absent where nothing can say.
+ * @property {(base: number, length: number) => void} [tookIn]
+ *     Told the range of the program's memory the renderer has copied and reads no more
+ *     during this call (`remote/in-place.js`).
  * @property {(descriptor: any)=>any} [createSampler]
  * @property {(bytes: number, cleared?: boolean)=>number} [allocate]
  *     Where a resource's storage goes. It has to be memory the guest can write
@@ -665,7 +668,7 @@ export function createDirect3D9(options = {}){
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing,
-        watchWrites, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
+        watchWrites, tookIn, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
         ...caps
     } = options;
     /** @type {DeviceCaps} */
@@ -678,7 +681,7 @@ export function createDirect3D9(options = {}){
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, leftStorage, rectangleBump, drawsNothing,
-        watchWrites, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
+        watchWrites, tookIn, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
     };
     if (backend && !guest)
     {
@@ -1188,6 +1191,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             backend: services.backend,
             guest: /** @type {import('../../../system/port.js').Port} */ (services.guest),
             watchWrites: services.watchWrites,
+            tookIn: services.tookIn,
             createSampler: services.createSampler ?? null,
             dumpDraws: services.dumpDraws,
             dumpEvery: services.dumpEvery,

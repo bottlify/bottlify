@@ -264,6 +264,9 @@ function isTransformType(type){
  *     Which pages of a range were written since a look: what a dynamic buffer
  *     uploads, compared against nothing. Absent where nothing can say.
  *     The same bytes without the copy, for a reader done with them at once.
+ * @property {(base: number, length: number) => void} [tookIn]
+ *     Told the range of the program's memory the renderer has copied and reads no more
+ *     during this call (`remote/in-place.js`).
  * @property {(descriptor: any)=>any} [createSampler]
  * @property {(bytes: number, cleared?: boolean)=>number} [allocate]
  *     Guest memory for a resource's bytes. A lock hands the program an address
@@ -448,7 +451,7 @@ export function createDirect3D8(options = {}){
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         drawReads, occlusionCounted, leftStorage,
-        rectangleBump, renderedElsewhere, watchWrites, verifyDynamic, texelCache,
+        rectangleBump, renderedElsewhere, watchWrites, tookIn, verifyDynamic, texelCache,
         scratches, holds,
         ...caps
     } = options;
@@ -460,7 +463,7 @@ export function createDirect3D8(options = {}){
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         drawReads, occlusionCounted, leftStorage,
-        rectangleBump, renderedElsewhere, watchWrites, verifyDynamic, texelCache,
+        rectangleBump, renderedElsewhere, watchWrites, tookIn, verifyDynamic, texelCache,
         scratches, holds,
     };
     if (backend && !guest)
@@ -875,6 +878,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             backend: services.backend,
             guest: /** @type {import('../../../system/port.js').Port} */ (services.guest),
             watchWrites: services.watchWrites,
+            tookIn: services.tookIn,
             createSampler: services.createSampler ?? null,
             dumpDraws: services.dumpDraws === true,
             dumpEvery: services.dumpEvery,

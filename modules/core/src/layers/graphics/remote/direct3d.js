@@ -300,6 +300,7 @@ export function playedDirect3D(factory, services){
         ...services,
         guest: memory.guest,
         watchWrites: memory.watch,
+        tookIn: memory.tookIn,
         allocate: memory.allocate,
         free: memory.free,
         // The ramp reaches the display through the recorded device, which

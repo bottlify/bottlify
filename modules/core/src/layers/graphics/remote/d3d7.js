@@ -560,6 +560,7 @@ export function playedDirect3D7(services){
         ...services,
         guest: memory.guest,
         watchWrites: memory.watch,
+        tookIn: memory.tookIn,
         presenter: undefined,
     }, createStandIns()), { write: services.writeBack, pointerSize: services.pointerSize,
         borrower: services.borrower, takesIn: true });

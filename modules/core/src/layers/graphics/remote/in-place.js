@@ -10,8 +10,9 @@
  * read by their number where Cellar's borrower says they lie (`begin`), not where their
  * range lies now: once a claim stashed one, the program may free its frame and get the
  * range back elsewhere before the call is played. Lends made ahead are read by place
- * (`expect`, `readInto`, `viewOf`). A call's lends are done once it is played, or given
- * back unread (`release`); the pages stay held meanwhile (`fence.js`).
+ * (`expect`, `readInto`, `viewOf`). A call's lends are done once the device has its own
+ * copy of them (`tookIn`) or the call is played, or given back unread (`release`); the
+ * pages stay held meanwhile (`fence.js`).
  */
 
 import { IN_PLACE } from '@bottlify/cellar';
@@ -209,6 +210,75 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             }
         }
         return count;
+    };
+
+    /** A lend the call was given, done: begun by a read, or given back unread. @param {{ lend: number, where: number }} one */
+    const endTaken = one=>{
+        if (one.where === NOT_BEGUN)
+        {
+            lends.release(one.lend);
+        }
+        else
+        {
+            lends.done(one.lend);
+        }
+    };
+
+    /**
+     * The lends told over one run of the memory done, unless one of them reaches past it.
+     *
+     * @param {number} place @param {number} _ @param {number} take
+     */
+    const letGoRun = (place, _, take)=>{
+        const count = place >= 0 ? lends.over(place, take, over) : 0;
+        for (let k = 0; k < count; k++)
+        {
+            if (over[3 * k + 1] < place || over[3 * k + 1] + over[3 * k + 2] > place + take)
+            {
+                return;
+            }
+        }
+        for (let k = 0; k < count; k++)
+        {
+            lends.release(over[3 * k]);
+        }
+    };
+
+    /**
+     * The device has a copy of its own of `[base, base + length)` and reads it here no more
+     * during this call: the lends inside the range are done now, not once the call is played.
+     * A call may be a run of a whole frame's draws, and a store of the program's to a page
+     * being read waits. None is let go where one over the range reaches past it, or was not
+     * answered by `brought`: what is left of it would be read over newer bytes.
+     *
+     * @param {number} base @param {number} length
+     */
+    const tookIn = (base, length)=>{
+        const from = wholeAddress(base);
+        const to = from + length;
+        for (let t = 0; t < takenCount; t++)
+        {
+            const one = taken[t];
+            const end = one.address + one.length;
+            if (one.address < to && end > from && (!one.in || one.address < from || end > to))
+            {
+                return;
+            }
+        }
+        let kept = 0;
+        for (let t = 0; t < takenCount; t++)
+        {
+            const one = taken[t];
+            if (one.address < to && one.address + one.length > from)
+            {
+                endTaken(one);
+                continue;
+            }
+            taken[t] = taken[kept];
+            taken[kept++] = one;
+        }
+        takenCount = kept;
+        eachRun(from, length, letGoRun);
     };
 
     /** Whether a lend the call was given reaches `[address, address + length)`. @param {number} address @param {number} length */
@@ -567,18 +637,12 @@ export function createInPlace({ borrower, forward, takesIn = false }){
                 {
                     stamps.mark(one.address, one.length);
                 }
-                if (one.where === NOT_BEGUN)
-                {
-                    lends.release(one.lend);
-                }
-                else
-                {
-                    lends.done(one.lend);
-                }
+                endTaken(one);
             }
             takenCount = 0;
             unlentCount = 0;
         },
+        tookIn,
         /** @param {boolean} now  whether a call is being played */
         playing(now){
             playing = now;

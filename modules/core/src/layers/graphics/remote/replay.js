@@ -3125,6 +3125,8 @@ const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watch
  *     the process's width
  * @property {(address: number, length: number) => { take: (from: number, bytes: number)
  *     => number[] }} watch
+ * @property {(base: number, length: number) => void} tookIn  the device has a copy of
+ *     the range and reads it no more during this call
  * @property {(address: number, length: number) => boolean} lent  whether the call being
  *     played was lent all of a range, or reads it in place fenced
  * @property {(bytes: number) => number} allocate  the address the recorded device got
@@ -3165,6 +3167,7 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4, takesIn 
     const root = make({
         guest: createPort(memory, pointerSize),
         watch: memory.watch,
+        tookIn: memory.tookIn,
         lent: memory.lentWhole,
         allocate: ()=>/** @type {ReturnType<typeof createPlayer>} */ (player).allocate(),
         free: ()=>{},
