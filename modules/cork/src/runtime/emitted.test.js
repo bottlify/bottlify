@@ -245,6 +245,8 @@ const EMITTED = {
     217: '249fed6548748b71',
     // A bulk run takes its frame's entry once: away it goes an element at a time.
     219: 'd137206111395684',
+    // Where a guest call left esp is compared with the stack's bounds the function holds.
+    220: '0c6ba9e7faa63895',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
