@@ -574,7 +574,7 @@ test('a write into a child is made in the child, and its answer comes back to th
         // in the child over its own pages, made writable there where they
         // only execute (`process-memory.js`).
         const { host, asked, caller, errorsFor } = askingHost(()=>({ result: 0, error: null,
-            outs: [null, null, null, null, null, new Uint8Array([3, 0, 0, 0])] }));
+            outs: [null, null, null, null, null, new Uint8Array([3, 0, 0, 0, 0, 0, 0, 0])] }));
         const fns = createSpawnFunctions(host);
         fns.CreateProcessA.handler(
             [putAnsi(host, 0x100, 'child.exe'), 0, 0, 0, 0, CREATE_SUSPENDED, 0, 0, 0, 0x300]);
@@ -589,7 +589,8 @@ test('a write into a child is made in the child, and its answer comes back to th
         assert.deepEqual(asked[0].call.call, VIRTUAL_WRITE);
         const [base, data, have, size, lift, out] = asked[0].call.args;
         assert.deepEqual([base, [...data.in], have, size, lift, out],
-            [0x401000, [0x90, 0xcc, 0x90], 3, 3, 1, { out: 4 }]);
+            [0x401000, [0x90, 0xcc, 0x90], 3, 3, 1, { out: 8 }],
+            'room for a SIZE_T of a child of either width');
         assert.equal(host.view.getUint32(0x500, true), 3, 'the count the child wrote');
         assert.deepEqual(errorsFor, [], 'nothing set on the thread that asked');
         void caller;
@@ -783,7 +784,7 @@ test('an ordinary child is still held pending for the replacement', ()=>{
 test('ReadProcessMemory reads this process, and a child\'s memory in the child', async()=>{
     const { host, asked } = askingHost(call=>({ result: 0, error: null, outs: [null,
         new Uint8Array([0x22, 0x33]).subarray(0, call.args[1].out), null,
-        new Uint8Array([2, 0, 0, 0])] }));
+        new Uint8Array([2, 0, 0, 0, 0, 0, 0, 0])] }));
     const fns = createSpawnFunctions(host);
     host.bytes.set([5, 6, 7, 8], 0x400);
     assert.equal(fns.ReadProcessMemory.handler([CURRENT_PROCESS, 0x400, 0x600, 4, 0x700]), 1);
@@ -796,7 +797,7 @@ test('ReadProcessMemory reads this process, and a child\'s memory in the child',
     assert.equal(await fns.ReadProcessMemory.handler([child.handle, 0x401001, 0x800, 2, 0x700]),
         1);
     assert.deepEqual(asked[0].call, { call: VIRTUAL_READ,
-        args: [0x401001, { out: 2 }, 2, { out: 4 }] });
+        args: [0x401001, { out: 2 }, 2, { out: 8 }] });
     assert.deepEqual([...host.bytes.slice(0x800, 0x802)], [0x22, 0x33]);
     assert.equal(host.view.getUint32(0x700, true), 2);
     assert.equal(argBytesOf(fns.ReadProcessMemory), 20);
