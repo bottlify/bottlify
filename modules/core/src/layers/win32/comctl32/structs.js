@@ -174,6 +174,18 @@ export const HDTEXTFILTER = struct([['pszText', 'ptr'], ['cchTextMax', 'i32']]);
 export const NMPGCALCSIZE = struct([['hdr', NMHDR], ['dwFlag', 'u32'], ['iWidth', 'i32'],
     ['iHeight', 'i32']]);
 
+/**
+ * comctl32's own arrays. DPA: the count, the pointer block, its heap, how many slots it has and
+ * grows by. DSA: the count, the item block, its room, an item's size, the growth.
+ */
+export const DPA = struct([['COUNT', 'i32'], ['PTRS', 'ptr'], ['HEAP', 'ptr'],
+    ['CAPACITY', 'i32'], ['GROW', 'i32']]);
+export const DSA = struct([['COUNT', 'i32'], ['ITEMS', 'ptr'], ['CAPACITY', 'i32'],
+    ['ITEM_SIZE', 'i32'], ['GROW', 'i32']]);
+export const DPASTREAMINFO = struct([['iPos', 'i32'], ['pvItem', 'ptr']]);
+/** What DPA_SaveStream writes before the items: its bytes with them, 1, how many. */
+export const DPA_STREAM_HEADER = struct([['size', 'u32'], ['format', 'u32'], ['count', 'i32']]);
+
 export const NMUPDOWN = struct([['hdr', NMHDR], ['iPos', 'i32'], ['iDelta', 'i32']]);
 export const PBRANGE = struct([['iLow', 'i32'], ['iHigh', 'i32']]);
 export const INITCOMMONCONTROLSEX = struct([['dwSize', 'u32'], ['dwICC', 'u32']]);
@@ -246,6 +258,12 @@ export const fieldsIn = guest=>{
                 putTime(at + offset, now[index]);
             }
         }),
+        /** An array of pointers. @param {number} at @param {number} count */
+        getPointers: (at, count)=>Array.from({ length: count },
+            (_, index)=>guest.ptr(at + index * guest.pointerSize)),
+        /** @param {number} at @param {readonly number[]} values */
+        putPointers: (at, values)=>values.forEach(
+            (value, index)=>guest.setPtr(at + index * guest.pointerSize, value)),
         /** An array of `int`s, the same at either width. @param {number} at @param {number} count */
         getInts: (at, count)=>Array.from({ length: count }, (_, index)=>guest.i32(at + index * 4)),
         /** @param {number} at @param {readonly number[]} values */
