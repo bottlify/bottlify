@@ -1066,7 +1066,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
  * starts when that thread did.
  */
 const shared = ()=>(typeof performance === 'undefined' ? Date.now()
-    : performance.timeOrigin + performance.now());
+    : ORIGIN + performance.now());
+/** When this thread's clock started: read once, each reading is a number on the heap. */
+const ORIGIN = typeof performance === 'undefined' ? 0 : performance.timeOrigin;
 export { shared as sharedNow };
 
 /** @typedef {ReturnType<typeof import('./direct3d.js').playedDirect3D>} Played */

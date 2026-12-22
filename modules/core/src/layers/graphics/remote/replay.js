@@ -453,7 +453,8 @@ function visit(value, bind){
  */
 
 /** The time on the clock every thread shares. */
-const sharedNow = ()=>performance.timeOrigin + performance.now();
+const sharedNow = ()=>ORIGIN + performance.now();
+const ORIGIN = performance.timeOrigin;
 
 /**
  * The recording side: a proxy of the root object the program is given, whose

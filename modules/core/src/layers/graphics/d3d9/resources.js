@@ -1318,7 +1318,7 @@ export function levelExtent(size, level){
 export function createTexture(options){
     const cube = options.cube === true;
     const faces = cube ? 6 : 1;
-    /** @type {Map<string, Surface>} */
+    /** @type {Map<number, Surface>} */
     const surfaces = new Map();
     // Each face's levels lie one after another, and a cube's faces one after
     // another, each from a 16-byte boundary, in one block, as Windows lays a
@@ -1402,7 +1402,8 @@ export function createTexture(options){
         {
             return null;
         }
-        const key = `${face}:${level}`;
+        // A texture has sixteen levels at most.
+        const key = face * 32 + level;
         const existing = surfaces.get(key);
         if (existing)
         {

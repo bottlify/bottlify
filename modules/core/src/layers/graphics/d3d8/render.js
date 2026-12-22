@@ -563,50 +563,7 @@ function userOrder(data, count, size, whole = false){
  * @param {IndexOrder} indices  The vertex indices in strip or fan order.
  * @returns {Uint16Array | Uint32Array}
  */
-export function listIndices(type, indices){
-    const count = indices.length;
-    const length = type === D3DPT.LINESTRIP ? 2 * Math.max(0, count - 1)
-        : type === D3DPT.TRIANGLESTRIP || type === D3DPT.TRIANGLEFAN ? 3 * Math.max(0, count - 2)
-            : -1;
-    if (length < 0)
-    {
-        throw new Error(`Primitive type ${type} is already a list`);
-    }
-    // Written straight into an array of the list's own length and width: a
-    // draw rewritten this way is rewritten every frame, and a number array
-    // pushed to and then copied was most of what it cost. Sixteen-bit indices
-    // stay sixteen-bit; any others are as wide as their largest.
-    const out = indexArray(indices, count, length);
-    let at = 0;
-    switch (type)
-    {
-        case D3DPT.LINESTRIP:
-            for (let index = 0; index + 1 < count; index++)
-            {
-                out[at++] = indexAt(indices, index);
-                out[at++] = indexAt(indices, index + 1);
-            }
-            break;
-        case D3DPT.TRIANGLESTRIP:
-            for (let index = 0; index + 2 < count; index++)
-            {
-                const odd = index & 1;
-                out[at++] = indexAt(indices, index);
-                out[at++] = indexAt(indices, index + 1 + odd);
-                out[at++] = indexAt(indices, index + 2 - odd);
-            }
-            break;
-        default:
-            for (let index = 1; index + 1 < count; index++)
-            {
-                out[at++] = indexAt(indices, index);
-                out[at++] = indexAt(indices, index + 1);
-                out[at++] = indexAt(indices, 0);
-            }
-            break;
-    }
-    return out;
-}
+export const listIndices = (type, indices)=>listOf(type, indices, D3DFILL.SOLID);
 
 /**
  * Triangles under D3DRS_FILLMODE WIREFRAME or POINT, rewritten as the lines
@@ -618,48 +575,129 @@ export function listIndices(type, indices){
  * @param {number} fill  D3DFILL, WIREFRAME or POINT
  * @returns {Uint16Array | Uint32Array}
  */
-export function filledIndices(type, indices, fill){
-    const triangles = type === D3DPT.TRIANGLELIST ? indices : listIndices(type, indices);
-    const whole = triangles.length - triangles.length % 3;
-    const wire = fill === D3DFILL.WIREFRAME;
-    const out = indexArray(triangles, whole, wire ? whole * 2 : whole);
-    let next = 0;
-    for (let at = 0; at < whole; at += 3)
-    {
-        const a = indexAt(triangles, at);
-        const b = indexAt(triangles, at + 1);
-        const c = indexAt(triangles, at + 2);
-        out[next++] = a;
-        out[next++] = b;
-        if (wire)
-        {
-            out[next++] = b;
-            out[next++] = c;
-            out[next++] = c;
-            out[next++] = a;
-        }
-        else
-        {
-            out[next++] = c;
-        }
-    }
-    return out;
+export const filledIndices = (type, indices, fill)=>listOf(type, indices, fill);
+
+/**
+ * The list a draw is rewritten as, in an array of its own: for one made once and kept.
+ *
+ * @param {number} type @param {IndexOrder} indices @param {number} fill
+ */
+function listOf(type, indices, fill){
+    const length = listLength(type, indices.length, fill);
+    const size = listIndexBytes(indices);
+    const bytes = new Uint8Array(length * size);
+    putList(bytes, 0, size, type, indices, fill);
+    return size === 2 ? new Uint16Array(bytes.buffer) : new Uint32Array(bytes.buffer);
 }
 
-/** @param {IndexOrder} indices @param {number} count @param {number} length */
-function indexArray(indices, count, length){
-    if (!(indices instanceof Uint16Array)
-        && !(indices instanceof GuestIndices && indices.size === 2))
+/**
+ * How many indices the list has: a wireframe triangle's three edges are six.
+ *
+ * @param {number} type @param {number} count @param {number} fill
+ */
+function listLength(type, count, fill){
+    const edges = fill === D3DFILL.WIREFRAME ? 6 : 3;
+    switch (type)
     {
-        for (let i = 0; i < count; i++)
-        {
-            if (indexAt(indices, i) > 0xffff)
+        case D3DPT.LINESTRIP: return 2 * Math.max(0, count - 1);
+        case D3DPT.TRIANGLESTRIP: case D3DPT.TRIANGLEFAN: return edges * Math.max(0, count - 2);
+        case D3DPT.TRIANGLELIST:
+            if (fill !== D3DFILL.SOLID)
             {
-                return new Uint32Array(length);
+                return edges * Math.floor(count / 3);
             }
+            // As it is already.
+            // falls through
+        default: throw new Error(`Primitive type ${type} is already a list`);
+    }
+}
+
+/** An index's bytes in the list: two unless one needs more. @param {IndexOrder} indices */
+function listIndexBytes(indices){
+    if (indices instanceof Uint16Array || (indices instanceof GuestIndices && indices.size === 2))
+    {
+        return 2;
+    }
+    for (let i = 0; i < indices.length; i++)
+    {
+        if (indexAt(indices, i) > 0xffff)
+        {
+            return 4;
         }
     }
-    return new Uint16Array(length);
+    return 2;
+}
+
+/**
+ * The list written a byte at a time where it is drawn from: no array of it, nor a view of the
+ * place, is made for a draw.
+ *
+ * @param {Uint8Array} into @param {number} at @param {number} size  an index's bytes
+ * @param {number} type @param {IndexOrder} indices @param {number} fill
+ */
+function putList(into, at, size, type, indices, fill){
+    const count = indices.length;
+    const step = size * (fill === D3DFILL.WIREFRAME ? 6 : 3);
+    switch (type)
+    {
+        case D3DPT.LINESTRIP:
+            for (let index = 0; index + 1 < count; index++, at += size * 2)
+            {
+                putIndex(into, at, size, indexAt(indices, index));
+                putIndex(into, at + size, size, indexAt(indices, index + 1));
+            }
+            break;
+        case D3DPT.TRIANGLESTRIP:
+            for (let index = 0; index + 2 < count; index++, at += step)
+            {
+                const odd = index & 1;
+                putTriangle(into, at, size, fill, indexAt(indices, index),
+                    indexAt(indices, index + 1 + odd), indexAt(indices, index + 2 - odd));
+            }
+            break;
+        case D3DPT.TRIANGLEFAN:
+            for (let index = 1; index + 1 < count; index++, at += step)
+            {
+                putTriangle(into, at, size, fill, indexAt(indices, index),
+                    indexAt(indices, index + 1), indexAt(indices, 0));
+            }
+            break;
+        default:
+            for (let index = 0; index + 2 < count; index += 3, at += step)
+            {
+                putTriangle(into, at, size, fill, indexAt(indices, index),
+                    indexAt(indices, index + 1), indexAt(indices, index + 2));
+            }
+    }
+}
+
+/**
+ * @param {Uint8Array} into @param {number} at @param {number} size @param {number} fill
+ * @param {number} a @param {number} b @param {number} c
+ */
+function putTriangle(into, at, size, fill, a, b, c){
+    putIndex(into, at, size, a);
+    putIndex(into, at + size, size, b);
+    if (fill !== D3DFILL.WIREFRAME)
+    {
+        putIndex(into, at + size * 2, size, c);
+        return;
+    }
+    putIndex(into, at + size * 2, size, b);
+    putIndex(into, at + size * 3, size, c);
+    putIndex(into, at + size * 4, size, c);
+    putIndex(into, at + size * 5, size, a);
+}
+
+/** @param {Uint8Array} into @param {number} at @param {number} size @param {number} index */
+function putIndex(into, at, size, index){
+    into[at] = index;
+    into[at + 1] = index >>> 8;
+    if (size === 4)
+    {
+        into[at + 2] = index >>> 16;
+        into[at + 3] = index >>> 24;
+    }
 }
 
 /** @typedef {Uint8Array | import('../../cache/scratch.js').Scratch} TexelRoom */
@@ -2811,21 +2849,41 @@ export function fogModeOf(model, applied = true){
  * @returns {{ source: number, mode: number }} FOG_SOURCE and D3DFOG
  */
 export function fogOf(model, applied = true){
-    const rs = (/** @type {string} */ name)=>model.renderStates.get(D3DRS[name]) ?? 0;
-    if (!applied || rs('FOGENABLE') === 0)
+    const states = model.renderStates;
+    if (!applied || (states.get(D3DRS.FOGENABLE) ?? 0) === 0)
     {
-        return { source: FOG_SOURCE.NONE, mode: D3DFOG.NONE };
+        return NO_FOG;
     }
-    if (rs('FOGTABLEMODE') !== D3DFOG.NONE)
+    const table = states.get(D3DRS.FOGTABLEMODE) ?? 0;
+    if (table !== D3DFOG.NONE)
     {
-        return { source: FOG_SOURCE.TABLE, mode: rs('FOGTABLEMODE') };
+        return fogBy(FOG_SOURCE.TABLE, table);
     }
-    if (rs('FOGVERTEXMODE') !== D3DFOG.NONE)
-    {
-        return { source: FOG_SOURCE.VERTEX, mode: rs('FOGVERTEXMODE') };
-    }
-    return { source: FOG_SOURCE.SPECULAR, mode: D3DFOG.NONE };
+    const vertex = states.get(D3DRS.FOGVERTEXMODE) ?? 0;
+    return vertex !== D3DFOG.NONE ? fogBy(FOG_SOURCE.VERTEX, vertex) : SPECULAR_FOG;
 }
+
+const NO_FOG = Object.freeze({ source: FOG_SOURCE.NONE, mode: D3DFOG.NONE });
+const SPECULAR_FOG = Object.freeze({ source: FOG_SOURCE.SPECULAR, mode: D3DFOG.NONE });
+/** The answers `fogOf` gave, made once each. @type {{ source: number, mode: number }[]} */
+const FOGS = [];
+/** @param {number} source @param {number} mode */
+const fogBy = (source, mode)=>{
+    for (let at = 0; at < FOGS.length; at++)
+    {
+        if (FOGS[at].source === source && FOGS[at].mode === mode)
+        {
+            return FOGS[at];
+        }
+    }
+    const fog = Object.freeze({ source, mode });
+    // A mode is the program's dword, and may be any.
+    if (FOGS.length < 16)
+    {
+        FOGS.push(fog);
+    }
+    return fog;
+};
 
 /**
  * Whether the vertex colours are flat over each primitive: D3DSHADE_FLAT.
@@ -3536,12 +3594,6 @@ const uploadsOf = own=>({
         .map((/** @type {any} */ { id, label, size, writes, written, marked, renames, discards,
             locks })=>({ id, label, size, writes, written, marked, renames, discards, locks })),
 });
-
-/**
- * How many draws one timing stands for (`drawMs`): a reading of the clock is a number on the
- * heap unless the compiler keeps it off, and two a draw were a fifth of the worker's garbage.
- */
-const DRAWS_A_TIMING = 16;
 
 /**
  * @param {RendererOptions} options
@@ -4295,6 +4347,41 @@ export function createRenderer(options){
     };
 
     /**
+     * The fog settings met, each with its text: a program has a few, and one was written out
+     * again at every fogged preparation.
+     *
+     * @type {{ mode: number, color: number, start: number, end: number, density: number,
+     *     source: string, text: string }[]}
+     */
+    const fogTexts = [];
+    /** @param {RenderModel} model @param {string} source  `shaderFogOf`'s, or none */
+    const fogTextOf = (model, source)=>{
+        const states = model.renderStates;
+        const mode = states.get(D3DRS.FOGTABLEMODE) || states.get(D3DRS.FOGVERTEXMODE) || 0;
+        const color = states.get(D3DRS.FOGCOLOR) ?? 0;
+        const start = states.get(D3DRS.FOGSTART) ?? 0;
+        const end = states.get(D3DRS.FOGEND) ?? 0;
+        const density = states.get(D3DRS.FOGDENSITY) ?? 0;
+        for (let at = 0; at < fogTexts.length; at++)
+        {
+            const known = fogTexts[at];
+            if (known.color === color && known.start === start && known.end === end
+                && known.density === density && known.mode === mode && known.source === source)
+            {
+                return known.text;
+            }
+        }
+        const text = fogSettingOf(model) + source;
+        // A fog that moves every frame meets no end of them.
+        if (fogTexts.length >= 32)
+        {
+            fogTexts.length = 0;
+        }
+        fogTexts.push({ mode, color, start, end, density, source, text });
+        return text;
+    };
+
+    /**
      * Where a shader draw's fog comes from, for the frame's account: table fog
      * (`/vst`, over the depth), or vertex fog and whether the vertex shader
      * writes oFog (`/vsv+`, `/vsv-`; one that writes none is fogged whole).
@@ -4334,7 +4421,7 @@ export function createRenderer(options){
             // Built once a preparation, which starts with none.
             if (!prepared.fogSetting)
             {
-                prepared.fogSetting = fogSettingOf(model) + (layout ? '' : shaderFogOf(model));
+                prepared.fogSetting = fogTextOf(model, layout ? '' : shaderFogOf(model));
             }
             // And how many draws ran under each setting: a program fogs its
             // sky, its ground and its interface differently, and a frame that
@@ -6480,6 +6567,26 @@ export function createRenderer(options){
                 return close(length);
             },
             /**
+             * A strip, a fan or a filled list as the list it draws (`putList`).
+             *
+             * @param {number} type @param {IndexOrder} order @param {number} fill
+             */
+            list(type, order, fill){
+                const indexBytes = listIndexBytes(order);
+                const length = listLength(type, order.length, fill);
+                const lock = open(length * indexBytes);
+                try
+                {
+                    putList(lock.bytes, lock.offset, indexBytes, type, order, fill);
+                }
+                finally
+                {
+                    buffer.unlock(lock);
+                }
+                written.format = indexBytes === 2 ? 'uint16' : 'uint32';
+                return close(length * indexBytes);
+            },
+            /**
              * The vertices `order` names, one after another; zeros for one past the bytes.
              *
              * @param {ByteSource} bytes @param {IndexOrder} order @param {number} stride
@@ -6990,8 +7097,20 @@ export function createRenderer(options){
      *
      * @param {(any | null)[] | null} a @param {(any | null)[] | null} b
      */
-    const sameExtras = (a, b)=>a === b || (a !== null && b !== null && a.length === b.length
-        && a.every((surface, index)=>surface === b[index]));
+    const sameExtras = (a, b)=>{
+        if (a === null || b === null || a.length !== b.length)
+        {
+            return a === b;
+        }
+        for (let index = 0; index < a.length; index++)
+        {
+            if (a[index] !== b[index])
+            {
+                return false;
+            }
+        }
+        return true;
+    };
 
     /** The levels under a target's first are to be made again. @param {any} surface */
     const drawsInto = surface=>{
@@ -10723,10 +10842,9 @@ export function createRenderer(options){
      * @param {number} baseVertex
      * @param {number} fill  D3DFILL; SOLID rewrites a strip or fan as a list.
      */
-    const expandedGeometry = (vertices, type, indices, baseVertex, fill)=>
-        listGeometry(vertices, fill === D3DFILL.SOLID
-            ? listIndices(type, indices)
-            : filledIndices(type, indices, fill), baseVertex);
+    const expandedGeometry = (vertices, type, indices, baseVertex, fill)=>geometryOf(vertices,
+        scratchIndices.list(type, indices, fill), listLength(type, indices.length, fill), 0,
+        baseVertex);
 
     /**
      * A draw of vertices in order rewritten as a list: the list depends on
@@ -10735,7 +10853,7 @@ export function createRenderer(options){
      * rewritten from an array of the numbers counted out again. Never more
      * than a few hundred kept: a count that changes every draw starts over.
      *
-     * @type {Map<string, Uint16Array | Uint32Array>}
+     * @type {Map<number, { bytes: Uint8Array, size: number }>}
      */
     const ascendingLists = new Map();
 
@@ -10747,33 +10865,22 @@ export function createRenderer(options){
      * @param {number} fill
      */
     const ascendingGeometry = (vertices, type, count, baseVertex, fill)=>{
-        const key = `${type}:${fill}:${count}`;
-        let expanded = ascendingLists.get(key);
-        if (!expanded)
+        // A type and a fill are each under eight.
+        const key = (count * 8 + type) * 8 + fill;
+        let list = ascendingLists.get(key);
+        if (!list)
         {
-            const order = ascending(count);
-            expanded = fill === D3DFILL.SOLID ? listIndices(type, order)
-                : filledIndices(type, order, fill);
+            const made = listOf(type, ascending(count), fill);
             if (ascendingLists.size >= 256)
             {
                 ascendingLists.clear();
             }
-            ascendingLists.set(key, expanded);
+            list = { bytes: new Uint8Array(made.buffer), size: made.BYTES_PER_ELEMENT };
+            ascendingLists.set(key, list);
         }
-        return listGeometry(vertices, expanded, baseVertex);
-    };
-
-    /**
-     * A list written to the scratch ring, which copies it.
-     *
-     * @param {any} vertices @param {Uint16Array | Uint32Array} expanded
-     * @param {number} baseVertex
-     */
-    const listGeometry = (vertices, expanded, baseVertex)=>{
-        const bytes = new Uint8Array(expanded.buffer, expanded.byteOffset, expanded.byteLength);
-        const indices = scratchIndices.take(bytes, bytes.length);
-        indices.format = expanded.BYTES_PER_ELEMENT === 2 ? 'uint16' : 'uint32';
-        return geometryOf(vertices, indices, expanded.length, 0, baseVertex);
+        const indices = scratchIndices.take(list.bytes, list.bytes.length);
+        indices.format = list.size === 2 ? 'uint16' : 'uint32';
+        return geometryOf(vertices, indices, list.bytes.length / list.size, 0, baseVertex);
     };
 
     /**
@@ -12496,26 +12603,6 @@ export function createRenderer(options){
             });
         },
     };
-    if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
-    {
-        // What a frame's draws take as the program makes them, frame by frame
-        // (`drawMs`): beside the replay's own time, the cost of a draw on the
-        // machine that ran it, which a profile of minified code does not name.
-        const { drawPrimitive, drawIndexedPrimitive } = renderer;
-        let made = 0;
-        renderer.drawPrimitive = (model, type, startVertex, primitiveCount)=>{
-            const timed = made++ % DRAWS_A_TIMING === 0;
-            const began = timed ? clock() : 0;
-            drawPrimitive(model, type, startVertex, primitiveCount);
-            frameStats.drawMs += timed ? (clock() - began) * DRAWS_A_TIMING : 0;
-        };
-        renderer.drawIndexedPrimitive = (model, type, first, count, minIndex, numVertices)=>{
-            const timed = made++ % DRAWS_A_TIMING === 0;
-            const began = timed ? clock() : 0;
-            drawIndexedPrimitive(model, type, first, count, minIndex, numVertices);
-            frameStats.drawMs += timed ? (clock() - began) * DRAWS_A_TIMING : 0;
-        };
-    }
     return renderer;
 
     /**
