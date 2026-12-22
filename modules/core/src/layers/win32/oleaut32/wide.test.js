@@ -237,6 +237,112 @@ for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, ABOVE_2_GIB],
         process.end();
     });
 
+    test(`a variant's string, array and interface are its own, copied and cleared, ${bits}`,
+        async()=>{
+            const process = processAt(width, base);
+            const guest = guestOf(process);
+            /** @type {[number, number][]} */
+            const called = [];
+            /** @type {Record<string, any>} */
+            const functions = createAutomationFunctions(/** @type {any} */ ({
+                ...hostOf(process), guest, registry: oleEnv(process).ole.registry,
+                call: async(/** @type {number} */ entry, /** @type {number[]} */ [self])=>{
+                    called.push([entry, self]);
+                    return 0;
+                } }));
+            const run = (/** @type {string} */ name, /** @type {number[]} */ ...args)=>
+                functions[name].handler(args);
+            const [VT_BYREF, VT_ARRAY, VT_UI1, VT_UNKNOWN] = [0x4000, 0x2000, 17, 13];
+            const [first, second, third] = [0, 0, 0].map(()=>process.allocateFar(24));
+            const text = process.allocateFar(16);
+            guest.writeWide(text, 'abc');
+
+            guest.set16(first, VT_BSTR);
+            guest.setPtr(first + 8, await run('SysAllocString', text));
+            assert.equal(await run('VariantCopy', second, first), 0);
+            const copy = guest.ptr(second + 8);
+            assert.notEqual(copy, guest.ptr(first + 8));
+            assert.equal(guest.text(copy, true, 8), 'abc');
+            guest.set16(third, VT_BSTR | VT_BYREF);
+            guest.setPtr(third + 8, first + 8);
+            assert.equal(await run('VariantClear', second), 0);
+            assert.equal(await run('VariantCopyInd', second, third), 0);
+            assert.equal(guest.u16(second), VT_BSTR);
+            assert.equal(guest.text(guest.ptr(second + 8), true, 8), 'abc',
+                'a reference is followed');
+
+            assert.equal(await run('VariantClear', second), 0);
+            const array = await run('SafeArrayCreateVector', VT_UI1, 0, 4);
+            guest.set16(first, VT_ARRAY | VT_UI1);
+            guest.setPtr(first + 8, array);
+            assert.equal(await run('VariantCopy', second, first), 0);
+            assert.notEqual(guest.ptr(second + 8), array);
+            assert.equal(await run('SafeArrayGetDim', guest.ptr(second + 8)), 1);
+
+            const [object, table] = [process.allocateFar(16), process.allocateFar(32)];
+            const [addRef, release] = [process.allocateFar(16), process.allocateFar(16)];
+            guest.setPtr(object, table);
+            guest.setPtr(table + width, addRef);
+            guest.setPtr(table + 2 * width, release);
+            guest.set16(first, VT_UNKNOWN);
+            guest.setPtr(first + 8, object);
+            assert.equal(await run('VariantCopy', second, first), 0);
+            assert.equal(guest.ptr(second + 8), object);
+            assert.equal(await run('VariantClear', second), 0);
+            assert.deepEqual(called, [[addRef, object], [release, object]]);
+            process.end();
+        });
+
+    test(`DispCallFunc lays a call out, and takes its answer, at the process's width, ${bits}`,
+        async()=>{
+            const process = processAt(width, base);
+            const { guest } = hostOf(process);
+            /** @type {{ entry: number, args: (number | bigint)[], copied?: number }[]} */
+            const seen = [];
+            const { DispCallFunc: callAt } = createAutomationFunctions(/** @type {any} */ ({
+                ...hostOf(process), registry: oleEnv(process).ole.registry,
+                call: (/** @type {number} */ entry, /** @type {(number | bigint)[]} */ args)=>{
+                    seen.push({ entry, args, ...width === 8
+                        ? { copied: guest.u32(Number(args[4]) + 8) } : {} });
+                    return Object.assign(Promise.resolve(0x90001234 | 0), { high: 2 });
+                } }));
+            const [VT_I4, VT_VARIANT, CC_STDCALL] = [3, 12, 4];
+            const [object, table, routine] = [0, 0, 0].map(()=>process.allocateFar(64));
+            guest.setPtr(object, table);
+            guest.setPtr(table + 3 * width, routine);
+            const text = process.allocateFar(16);
+            const given = [VT_I4, VT_R8, VT_BSTR, VT_VARIANT].map(()=>process.allocateFar(24));
+            guest.set32(given[0] + 8, 42);
+            guest.set64(given[1] + 8, 0x3ff8000000000001n);
+            guest.setPtr(given[2] + 8, text);
+            guest.set16(given[3], VT_I4);
+            guest.set32(given[3] + 8, 9);
+            const [types, values, result] = [16, 32, 24].map(process.allocateFar);
+            [VT_I4, VT_R8, VT_BSTR, VT_VARIANT].forEach((vt, index)=>{
+                guest.set16(types + index * 2, vt);
+                guest.setPtr(values + index * width, given[index]);
+            });
+            assert.equal(await callAt.handler([object, 3 * width, CC_STDCALL, VT_BSTR, 4, types,
+                values, result]), 0);
+            const [{ entry, args, copied }] = seen;
+            assert.equal(entry, routine);
+            assert.equal(guest.u16(result), VT_BSTR);
+            if (width === 4)
+            {
+                assert.deepEqual(args, [object, 42, 1, 0x3ff80000, text, VT_I4, 0, 9, 0]);
+                assert.equal(guest.ptr(result + 8), 0x90001234);
+            }
+            else
+            {
+                assert.deepEqual(args.slice(0, 4).map(BigInt),
+                    [object, 42, 0x3ff8000000000001n, text].map(BigInt));
+                assert.notEqual(args[4], given[3], 'a VARIANT goes by the address of a copy');
+                assert.equal(copied, 9);
+                assert.equal(guest.ptr(result + 8), 0x2_9000_1234, 'RAX whole');
+            }
+            process.end();
+        });
+
     test(`a method is called with its arguments at the width they are passed in, ${bits}`,
         async()=>{
             const process = processAt(width, base);
