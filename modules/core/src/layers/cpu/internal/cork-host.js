@@ -29,7 +29,7 @@
 
 import { writeMade } from '../../../system/port.js';
 import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
-    RUN_HOLDER, framesBytes, mapFrame,
+    RUN_HOLDER, framesBytes, isUnmapped, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
     bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
 import { exceptionName, hostFault } from './faults.js';
@@ -1138,11 +1138,17 @@ export function createCorkHost(config){
     /**
      * Whether a frame of the space is backed, by one look at its entry: put out by another
      * thread between two, a backed one was the null frame's with nothing kept elsewhere.
+     * A mapped entry with CHECK says why beside it, except an 8-byte one while its place
+     * changes: where the low half is the null frame's, asked again under the frames' lock.
      *
      * @param {number} frame
      */
     const isBacked = frame=>(Atomics.load(ramWords, entryWord(frame)) & ~FRAME_SEAM)
-        !== (nullAt - frame * 0x10000 | FRAME_CHECK);
+        !== (nullAt - frame * 0x10000 | FRAME_CHECK)
+        || entryWords === 2 && frames !== null && !unmappedNow(frame);
+    /** @param {number} frame */
+    const unmappedNow = frame=>/** @type {NonNullable<typeof frames>} */ (frames).locked(
+        ()=>isUnmapped(frameTable(), frame, nullAt));
     /**
      * Raises CHECK on the mapped frames of [from, to) with a page the program or the
      * engine closed, and drops it where none is left (`markFrameClosed`): an entry
