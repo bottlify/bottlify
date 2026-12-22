@@ -304,9 +304,7 @@ test('vertices given by calls, each with a colour, a normal and coordinates of i
         await r.swap();
     }
     const bytes = await bytesMadeIn('/opengl/context', ten, { windows: 5 });
-    // To be 24: glColor4ub hands four fractions on, each a number on the heap, 63 to 71 bytes a
-    // vertex, which this read as none until it could tell files apart.
-    assert.ok(bytes < 10 * VERTICES * 80, `${bytes} bytes for ${10 * VERTICES} vertices`);
+    assert.ok(bytes < 10 * VERTICES * 24, `${bytes} bytes for ${10 * VERTICES} vertices`);
 });
 
 test('a current colour taking turns between draws rebuilds each block and makes no record of'
@@ -333,9 +331,9 @@ test('a current colour taking turns between draws rebuilds each block and makes 
         await r.swap();
     }
     // The values are written in place: a list for each change was 70 bytes a draw, and a
-    // record of the current attributes 80 more. 25 to 56 are left, in `copyChanged`.
+    // record of the current attributes 80 more.
     const bytes = await bytesMadeIn('opengl/context.js', draws, { windows: 5 });
-    assert.ok(bytes < 500 * 64, `${bytes} bytes for 500 draws`);
+    assert.ok(bytes < 500 * 40, `${bytes} bytes for 500 draws`);
     await r.swap();
     const before = r.renderer.diagnostics().uniformsBuilt;
     draws();
