@@ -54,7 +54,9 @@ function setup(race = {}){
         wake: (thread, result)=>woken.push({ thread, result }),
         /** @param {(thread: any) => void} handler */
         onTimeout: handler=>timeouts.push(handler),
-        clock: { virtualTime: ()=>1000 },
+        timeNow: ()=>1000,
+        // As last credited: behind, and no deadline is counted from it.
+        clock: { virtualTime: ()=>1000 - 3 },
     };
     let free = 0x800;
     /** @type {{ label: string, trap: any }[]} */

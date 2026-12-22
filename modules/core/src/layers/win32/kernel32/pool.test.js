@@ -96,7 +96,7 @@ function machine(given = {}){
                     return event;
                 },
             },
-            clock: { virtualTime: ()=>now, wallClock: ()=>1_000_000 },
+            timeNow: ()=>now, clock: { virtualTime: ()=>now, wallClock: ()=>1_000_000 },
         },
         register: (name, fn)=>{
             traps[name] = fn;
@@ -525,7 +525,7 @@ function waitMachine({ divergence } = {}){
                 alerted.push([thread.name, result]);
                 return true;
             },
-            clock: { virtualTime: ()=>now },
+            timeNow: ()=>now, clock: { virtualTime: ()=>now },
             handles: { resolve: (/** @type {number} */ handle)=>(handle === 0xdead ? null : {}) },
         },
         register: (name, fn)=>{

@@ -924,7 +924,7 @@ export function createSyncFunctions(host){
         // it is in cannot terminate however long it runs.
         const timed = wait === INFINITE
             ? undefined
-            : { deadline: kernel.clock.virtualTime() + wait, result: WAIT_TIMEOUT };
+            : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT };
 
         if (waitAll)
         {

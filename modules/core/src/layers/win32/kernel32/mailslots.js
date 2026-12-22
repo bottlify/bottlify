@@ -472,7 +472,7 @@ export function createMailslots(host){
                 // The read timeout ends it with STATUS_IO_TIMEOUT in its block.
                 reader.timer = kernel.createTimer({ manualReset: true,
                     name: `mailslot ${slot.key}` });
-                kernel.armTimer(reader.timer, kernel.clock.virtualTime() + slot.timeout, 0,
+                kernel.armTimer(reader.timer, kernel.timeNow() + slot.timeout, 0,
                     ()=>{
                         if (slot.readers.includes(reader))
                         {
@@ -493,7 +493,7 @@ export function createMailslots(host){
         slot.readers.push({ thread, buffer: buffer >>> 0, length: length >>> 0, ...caller });
         kernel.block(thread, `mailslot ${slot.key}`, slot.timeout === MAILSLOT_WAIT_FOREVER
             ? undefined
-            : { deadline: kernel.clock.virtualTime() + slot.timeout,
+            : { deadline: kernel.timeNow() + slot.timeout,
                 result: native ? STATUS_IO_TIMEOUT : 0 });
         return host.park();
     };

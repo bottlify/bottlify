@@ -1270,6 +1270,9 @@ export function createKernelModule(){
                     {
                         return;
                     }
+                    // From now: from the clock as last credited, a sleep ended early by
+                    // what ran since, on the clock the program reads.
+                    state.refreshClock?.();
                     state.scheduler.block(thread, `${milliseconds} ms`, {
                         deadline: state.clock.virtualTime() + milliseconds,
                         result: 0,
