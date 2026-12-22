@@ -270,12 +270,14 @@ export const folderOf = (cabinet, file)=>(file.folder >= ifoldCONTINUED_FROM_PRE
 
 /**
  * The decoder a folder's typeCompress names: each block in, its bytes out,
- * the history carried from block to block inside it.
+ * the history carried from block to block inside it. The bytes are good until
+ * the next block.
  *
  * @param {number} compression
+ * @param {(size: number) => Uint8Array} [place]  Memory for a decoder to work in.
  * @returns {(block: Uint8Array, size: number) => Uint8Array}
  */
-export function createFolderDecoder(compression){
+export function createFolderDecoder(compression, place){
     const method = compression & 0x0f;
     if (method === COMPRESSION.NONE)
     {
@@ -291,7 +293,7 @@ export function createFolderDecoder(compression){
     }
     if (method === COMPRESSION.LZX)
     {
-        const lzx = createLzxDecoder((compression >> 8) & 0x1f);
+        const lzx = createLzxDecoder((compression >> 8) & 0x1f, place);
         return (block, size)=>lzx.decodeFrame(block, size);
     }
     throw new CabinetError(`compression type ${method}`, 'unsupported');
@@ -363,9 +365,14 @@ export function decodeFolder(cabinet, index){
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const decode = createFolderDecoder(folder.compression);
 
-    /** @type {Uint8Array[]} */
-    const parts = [];
     let total = 0;
+    for (let i = 0, at = folder.dataOffset; i < folder.blocks && at + 8 <= bytes.length; i++)
+    {
+        total += view.getUint16(at + 6, true);
+        at += 8 + cabinet.dataReserve + view.getUint16(at + 4, true);
+    }
+    const stream = new Uint8Array(total);
+    let offset = 0;
     let at = folder.dataOffset;
     for (let i = 0; i < folder.blocks; i++)
     {
@@ -384,16 +391,9 @@ export function decodeFolder(cabinet, index){
         const block = bytes.subarray(start, start + packed);
         const out = decodeBlock(decode, bytes.subarray(at + 4, at + 8 + cabinet.dataReserve),
             block, checksum, size, i);
-        parts.push(out);
-        total += out.length;
+        stream.set(out, offset);
+        offset += out.length;
         at = start + packed;
-    }
-    const stream = new Uint8Array(total);
-    let offset = 0;
-    for (const part of parts)
-    {
-        stream.set(part, offset);
-        offset += part.length;
     }
     return stream;
 }
