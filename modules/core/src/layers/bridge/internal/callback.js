@@ -155,7 +155,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
      * The host calls, by name, whose answer came from outside this thread when they were last
      * waited for - a frame the graphics worker holds, a file read - and not by running guest
      * code: their answer cannot come in microtasks, and looked for there it cost 64 a frame.
-     * One that does run guest code is taken off as it does.
+     * One that runs guest code is taken off as it does, and one that answers in the short look
+     * it is still given (`answerSoon`): a file read served at once after one that was not.
      *
      * @type {Set<string>}
      */
@@ -912,12 +913,22 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         /** The host call that suspended last, or '' when none has. */
         lastSuspended: ()=>lastSuspended,
 
-        /** Whether the call `thread` waits on may answer in microtasks. @param {any} thread */
-        mayAnswerSoon: thread=>!outside.has(innermost(thread)),
+        /** The host call `thread` is in, by name, or '' for none. @param {any} thread */
+        hostCallOf: innermost,
 
-        /** It did not: its answer comes from outside this thread. @param {any} thread */
-        answersOutside(thread){
-            outside.add(innermost(thread));
+        /** Whether `call` was last answered from outside this thread. @param {string} call */
+        answeredOutside: call=>outside.has(call),
+
+        /** Where `call` was answered from. @param {string} call @param {boolean} fromOutside */
+        noteAnswer(call, fromOutside){
+            if (fromOutside)
+            {
+                outside.add(call);
+            }
+            else
+            {
+                outside.delete(call);
+            }
         },
 
 

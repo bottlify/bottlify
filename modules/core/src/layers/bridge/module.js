@@ -1092,14 +1092,21 @@ export function createBridgeModule(){
                 /** The host call that suspended last, or '' when none has. */
                 lastSuspended: ()=>live() ? state.callbacks.lastSuspended() : '',
 
+                /** The host call `thread` is in, by name. @param {any} thread */
+                hostCallOf: thread=>live() ? state.callbacks.hostCallOf(thread) : '',
                 /**
-                 * Whether the call `thread` waits on may answer in microtasks, as one that
-                 * runs guest code does; `answersOutside` says that it did not.
-                 * @param {any} thread
+                 * Whether `call` was last answered from outside this thread, by another, and
+                 * not in microtasks as one that runs guest code is.
+                 * @param {string} call
                  */
-                mayAnswerSoon: thread=>live() && state.callbacks.mayAnswerSoon(thread),
-                /** @param {any} thread */
-                answersOutside: thread=>state.callbacks.answersOutside(thread),
+                answeredOutside: call=>live() && state.callbacks.answeredOutside(call),
+                /** @param {string} call @param {boolean} fromOutside */
+                noteAnswer: (call, fromOutside)=>{
+                    if (live())
+                    {
+                        state.callbacks.noteAnswer(call, fromOutside);
+                    }
+                },
 
                 /**
                  * Settles when the next suspended call answers: what a driver loop

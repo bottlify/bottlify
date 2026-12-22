@@ -138,6 +138,10 @@ export class Fault {
         this.eip = eip;
     }
 
+    get name(){
+        return 'Fault';
+    }
+
     get message(){
         return `fault #${this.vector} at 0x${this.eip.toString(16)}`;
     }

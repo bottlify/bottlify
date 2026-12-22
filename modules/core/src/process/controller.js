@@ -18,7 +18,7 @@ import { buffersTable } from '../system/buffers.js';
 import { toBase64 } from '../system/base64.js';
 import { captureTrace, formatTrace } from '../trace.js';
 import {
-    HOST_ANSWER_TICKS, IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait,
+    IDLE_LOOK_MS, SOUND_PUMP_MS, answerSoon, answeringWhile, idleWait,
 } from './run-waits.js';
 
 /**
@@ -513,22 +513,12 @@ export function processController(deps){
                     // frame a promise or two later -- is let arrive now. The loop
                     // otherwise awaits only when nothing is ready, and a thread
                     // parked on an answer already made waited until every other
-                    // thread had nothing to do. Not one that waits on another
-                    // thread, a held Present or a file: 64 awaits a frame were
-                    // most of the garbage of a Direct3D game's loop.
-                    if (step.ran?.awaitingHost && bridge.mayAnswerSoon(step.ran))
+                    // thread had nothing to do.
+                    if (step.ran?.awaitingHost)
                     {
-                        let tick = 0;
-                        while (tick < HOST_ANSWER_TICKS && step.ran.awaitingHost)
-                        {
-                            await SETTLED;
-                            tick++;
-                        }
-                        kernel.noteHostAnswer?.(tick, !step.ran.awaitingHost);
-                        if (step.ran.awaitingHost)
-                        {
-                            bridge.answersOutside(step.ran);
-                        }
+                        const { ran } = step;
+                        const ticks = await answerSoon(ran, bridge);
+                        kernel.noteHostAnswer?.(ticks, !ran.awaitingHost);
                     }
 
                     // A turn spent waiting on the process's other executors is
