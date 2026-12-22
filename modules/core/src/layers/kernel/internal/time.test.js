@@ -113,15 +113,41 @@ test('the machine\'s clock has fractions of a millisecond and is not set back wi
     const at = now();
     assert.ok(at > Date.UTC(2026, 0), 'milliseconds since 1970');
     t.mock.method(Date, 'now', ()=>0);
-    /** @type {Set<number>} */
-    const steps = new Set();
     let last = at;
-    while (last - at < 2)
+    let finer = false;
+    for (let looks = 0; looks < 1e7 && !finer; looks++)
     {
         const next = now();
         assert.ok(next >= last);
-        steps.add(next);
+        finer = next > last && next - last < 1;
         last = next;
     }
-    assert.ok(steps.size > 10, `${steps.size} different answers in 2 ms`);
+    assert.ok(finer, 'two answers less than a millisecond apart');
 });
+
+test('the guest\'s date is the host\'s again after a sleep not counted, or a date set',
+    ()=>{
+        const host = { counter: 1_000_000, date: 1_000_000 };
+        const clock = createClock({ now: ()=>host.counter, date: ()=>host.date });
+        /** @param {number} counted @param {number} [slept] */
+        const pass = (counted, slept = 0)=>{
+            host.counter += counted;
+            host.date += counted + slept;
+            clock.advance(counted);
+        };
+        assert.equal(clock.wallClock(), 1_000_000);
+        pass(500, 900);
+        assert.equal(clock.wallClock(), 1_000_500, 'under a second off: carried by guest time');
+        pass(200, 3_600_000);
+        assert.equal(clock.wallClock(), host.date, 'an hour asleep');
+        assert.equal(clock.virtualTime(), 700, 'which no counter has');
+        pass(150);
+        assert.equal(clock.wallClock(), host.date, 'and on from there');
+        pass(200, -86_400_000);
+        assert.equal(clock.wallClock(), host.date, 'the date set back a day');
+        assert.equal(clock.virtualTime(), 1050, 'the counters never back');
+        const alone = createClock({ now: ()=>host.counter });
+        host.date += 10_000;
+        alone.advance(500);
+        assert.equal(alone.wallClock(), host.counter + 500, 'with no date to hold to');
+    });

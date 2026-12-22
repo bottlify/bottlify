@@ -41,6 +41,8 @@ export function createHostClock(virtualNow){
     let leapt = VIRTUAL_EPOCH;
     return {
         virtual,
+        /** The machine's date, which a sleep and its owner move; null on the virtual clock. */
+        date: virtual ? null : ()=>Date.now(),
         now: virtual ? ()=>/** @type {number} */ (virtualNow()) + leapt : machineNow,
         /** Passes a wait on the virtual clock. @param {number} ms */
         leap(ms){
@@ -49,20 +51,29 @@ export function createHostClock(virtualNow){
     };
 }
 
+/** How far the guest's date may be off the host's, and how much guest time goes between looks. */
+const DATE_OFF_MS = 1000;
+const DATE_LOOK_MS = 100;
+
 /**
  * @param {Object} [options]
  * @param {() => number} [options.now]      Host clock, in milliseconds.
+ * @param {(() => number) | null} [options.date]  The host's date, which the guest's is held to
+ *     (`wallClock`); null, it is carried from the start by guest time alone.
  * @param {number} [options.floorMs]        Below this, an interval is not worth crediting.
  * @param {number} [options.ceilingMs]      No single credit exceeds this.
  */
 export function createClock({
     now = machineNow,
+    date = null,
     floorMs = 0.5,
     ceilingMs = 16,
 } = {})
 {
     const startedAt = now();
-    const epochMs = startedAt;
+    /** The date at guest time 0, and the guest time it was last held to the host's at. */
+    const dated = new Float64Array([startedAt, -Infinity]);
+    const [EPOCH, HELD] = [0, 1];
     /**
      * The guest's time, and how much of it was credited and skipped. In an array: the clock
      * moves at every turn, and a variable a closure moves is a number boxed each time.
@@ -104,14 +115,25 @@ export function createClock({
         virtualTime: ()=>ms[VIRTUAL],
 
         /**
-         * The guest's wall clock, in milliseconds since 1970.
-         *
-         * Anchored at boot and then carried by guest time rather than read from
-         * the host: a program that samples the wall clock twice and subtracts
-         * must get the same interval its own clock reports, or its notion of how
-         * long a frame took disagrees with the one it timed with.
+         * The guest's wall clock, in milliseconds since 1970: carried by guest time, so two
+         * samples are as far apart as the program's own clock says. A second and more off
+         * the host's date - the machine slept, which its counter may not count, the page
+         * stood still, or the date was set - it is the host's again, forward or back, as
+         * Windows' is after a wake; the counters go on as they were.
          */
-        wallClock: ()=>epochMs + ms[VIRTUAL],
+        wallClock(){
+            const at = ms[VIRTUAL];
+            if (date !== null && at - dated[HELD] >= DATE_LOOK_MS)
+            {
+                dated[HELD] = at;
+                const off = date() - (dated[EPOCH] + at);
+                if (Math.abs(off) > DATE_OFF_MS)
+                {
+                    dated[EPOCH] += off;
+                }
+            }
+            return dated[EPOCH] + at;
+        },
 
         /**
          * The guest ran for real: advance its clock by the wall time that passed.

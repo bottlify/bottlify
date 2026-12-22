@@ -332,7 +332,9 @@ export function createKernelModule(){
 
             state.switcher = createSwitcher({ cpu, memory });
             const hostClock = createHostClock(()=>cpu.virtualNow());
-            state.clock = createClock({ now: hostClock.now, ...config?.clock });
+            // A clock a test moves has no date to be held to but its own.
+            state.clock = createClock({ now: hostClock.now,
+                date: config?.clock?.now ? null : hostClock.date, ...config?.clock });
             // The time-stamp counter counts the same time QueryPerformanceCounter
             // reads, so a program calibrating one against the other measures the
             // frequency CPUID states, on whichever executor it reads it.
