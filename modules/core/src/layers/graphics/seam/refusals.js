@@ -12,6 +12,8 @@
  * D3DERR_INVALIDCALL" alone does not say which of a program's textures was refused.
  */
 
+import { wholeAddress } from '../../../system/address.js';
+
 /** The failures a device method answers with, by name. */
 const HRESULT_NAMES = new Map([
     [0x8876086c, 'D3DERR_INVALIDCALL'], [0x8876086a, 'D3DERR_NOTAVAILABLE'],
@@ -51,7 +53,7 @@ export function loudRefusals(api, divergence){
             {
                 said.add(key);
                 const asked = args ? `(${args.map(arg=>(typeof arg === 'number'
-                    ? `0x${(arg >>> 0).toString(16)}` : String(arg))).join(', ')})` : '';
+                    ? `0x${wholeAddress(arg).toString(16)}` : String(arg))).join(', ')})` : '';
                 divergence(api, `${name}${asked} answered ${hresultName(hr)}`);
             }
         }

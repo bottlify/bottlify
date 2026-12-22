@@ -21,9 +21,8 @@
  */
 
 import { writeFileSync } from 'node:fs';
-import { IDIRECT3DDEVICE9_SLOTS, IDIRECT3DQUERY9_SLOTS } from
+import { IDIRECT3D9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DQUERY9_SLOTS } from
     '../../modules/core/src/layers/graphics/d3d9/interfaces.js';
-import { IDIRECT3D9_SLOTS } from '../../modules/core/src/layers/graphics/seam/vtables.js';
 import { isMain } from '../lib/common.mjs';
 import { buildExe } from './make-pe.mjs';
 
@@ -35,7 +34,7 @@ const f32 = value=>{
     bytes.writeFloatLE(value);
     return [...bytes];
 };
-/** @param {[string, number][]} slots @param {string} name */
+/** @param {readonly [string, number, string?][]} slots @param {string} name */
 const slotIn = (slots, name)=>3 + slots.findIndex(([entry])=>entry === name);
 
 /** D3DQUERYTYPE_OCCLUSION. */

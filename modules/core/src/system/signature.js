@@ -619,13 +619,21 @@ export function partsOf(sig){
 const shapes = new Map();
 
 /**
+ * An interface's methods in vtable order, each by the signature a header gives it: its name,
+ * the dwords of its arguments after `this`, and the signature, from which every table that is
+ * made of them (`bridge/internal/vtable.js`) reads the rest.
+ *
+ * @param {readonly string[]} signatures  `RET Name(params)`, without `this`
+ * @returns {[name: string, words: number, sig: string][]}
+ */
+export const slotsOf = signatures=>signatures.map(sig=>[partsOf(sig).name,
+    declarationOf(sig, { method: true }).argBytes / 4 - 1, sig]);
+
+/**
  * A signature's call, as the 32-bit stack lays it out: what a spec declared
  * once by `sig` needs no field for. A C++ method's `this` (`method`: on the
  * stack, in `argBytes`; `thiscall`: in ECX, not) is dword 0 and moves every
- * parameter one dword on.
- *
- * A method's addresses and sizes are not derived: its interface pointer and
- * out-pointers are the COM layer's to place.
+ * parameter one dword on, and is an address as they are.
  *
  * @param {string} sig
  * @param {{ method?: boolean, thiscall?: boolean }} [form]
@@ -672,8 +680,8 @@ export function declarationOf(sig, { method = false, thiscall = false } = {}){
         quadwords,
         floats,
         structs,
-        addresses: method ? [] : placed(pointerWords(args, true, false)),
-        sizes: method ? [] : placed(pointerWords(args, false, true)),
+        addresses: [...method || thiscall ? [0] : [], ...placed(pointerWords(args, true, false))],
+        sizes: placed(pointerWords(args, false, true)),
     };
     if (resultOf(result) === 'address')
     {
@@ -718,6 +726,7 @@ export function shapeOf(spec, form){
     }
     if (form?.thiscall)
     {
+        // A decorated name with no signature beside it has its `this` all the same.
         derived.addresses = [...new Set([0, ...derived.addresses ?? []])];
     }
     if (derived.returns === undefined && form?.name !== undefined && answersAddress(form.name))

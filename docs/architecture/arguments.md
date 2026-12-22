@@ -28,6 +28,10 @@ and layer:
   taking that field's place - what a signature cannot say, as a variadic's count. `bridge.register`
   and the COM tables read every spec through it, so a field the signature derives is never
   written twice.
+- `slotsOf` makes an interface's table of its methods' signatures, in vtable order. A COM table
+  (`bridge/internal/vtable.js`) hands a method each address of its signature unsigned and whole,
+  past 4 GiB too, so its handler uses it as it is: a `>>> 0` there would cut it. A method declared
+  by a count of bytes has no addresses, and gets low dwords.
 
 The checks read signatures through it (`tools/checks/check-wide-arguments.mjs`,
 `check-wide-addresses.mjs`, `check-pointer-outs.mjs`). A signature written as a comment over a

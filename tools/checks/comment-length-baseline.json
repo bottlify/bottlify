@@ -1060,7 +1060,7 @@
  "modules/core/src/system/layout.js": 2,
  "modules/core/src/system/opfs-file.js": 4,
  "modules/core/src/system/port.js": 5,
- "modules/core/src/system/signature.js": 5,
+ "modules/core/src/system/signature.js": 4,
  "modules/core/src/system/text.js": 1,
  "modules/core/src/system/value-key.js": 1,
  "modules/core/src/tail-calls.js": 3,

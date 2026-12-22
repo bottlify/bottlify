@@ -41,11 +41,11 @@ import { createGraphicsLibraries } from './exports.js';
 import { COMMAND_RING_BYTES } from './block.js';
 import { IID_IDirect3DDevice8, IID_IDirect3DTexture8 } from './iids.js';
 import {
-    IDIRECT3D8_SLOTS, IDIRECT3D9_SLOTS, IDIRECT3DDEVICE8_SLOTS, IDIRECT3DSURFACE8_SLOTS,
+    IDIRECT3D8_SLOTS, IDIRECT3DDEVICE8_SLOTS, IDIRECT3DSURFACE8_SLOTS,
     IDIRECT3DTEXTURE8_SLOTS,
 } from './vtables.js';
 import {
-    IDIRECT3DDEVICE9_SLOTS, IDIRECT3DSTATEBLOCK9_SLOTS, IDIRECT3DSURFACE9_SLOTS,
+    IDIRECT3D9_SLOTS, IDIRECT3DDEVICE9_SLOTS, IDIRECT3DSTATEBLOCK9_SLOTS, IDIRECT3DSURFACE9_SLOTS,
     IDIRECT3DTEXTURE9_SLOTS, IID_IDirect3DDevice9, IID_IDirect3DStateBlock9,
     IID_IDirect3DSurface9, IID_IDirect3DTexture9,
 } from '../d3d9/interfaces.js';
@@ -110,7 +110,7 @@ const hex = value=>(value >>> 0).toString(16).padStart(8, '0');
  * @typedef {Object} Version
  * @property {string} dll @property {string} entry
  * @property {(services: any) => any} factory
- * @property {Record<string, [string, number][]>} slots  by kind of object
+ * @property {Record<string, readonly [string, number, string?][]>} slots  by kind of object
  * @property {Record<string, string>} iids  by kind of object, for its traps
  * @property {(width: number, height: number) => number[]} present
  * @property {boolean} nine  whether this is Direct3D 9
