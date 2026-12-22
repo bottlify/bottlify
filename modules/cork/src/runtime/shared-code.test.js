@@ -36,7 +36,7 @@ const executor = (m, index)=>createSharedCode(m, 0, index);
 test('the runtime reuses its journal reader even on empty slices', ()=>{
     const shared = executor(memory(), 0);
     const readers = new Set();
-    const { takeCodeWrites } = createCodeWrites({ codeShared: {
+    const { takeCodeWrites } = createCodeWrites({ layout: {}, codeShared: {
         ...shared,
         /** @param {Parameters<typeof shared.take>[0]} apply */
         take(apply){
