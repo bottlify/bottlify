@@ -1105,7 +1105,8 @@ export function createCpuModule(){
                      * A body of the run's cache an image's frame is filled from, brought
                      * back for the thread that faulted on it: a cold one now, one no
                      * longer there asked of whoever makes it (`cache.bring`), for a later
-                     * slice. An executor asks it across its link (`createRemoteExecutor`).
+                     * slice, or why it cannot be had. An executor asks it across its link
+                     * (`createRemoteExecutor`).
                      *
                      * @param {string} space @param {string} key
                      */
@@ -1114,8 +1115,7 @@ export function createCpuModule(){
                         {
                             return true;
                         }
-                        cache.bring(space, key);
-                        return false;
+                        return cache.bring(space, key) ?? false;
                     };
                     /**
                      * The same, waited for here where another thread fetches it (a process

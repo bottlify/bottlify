@@ -21,7 +21,7 @@ const PAGE = 0x1000;
  *
  * @typedef {{ length: number, read: (offset: number, into: Uint8Array) => boolean,
  *     wait?: () => boolean | string,
- *     arrival?: () => true | Promise<boolean> | null }} FileReader
+ *     arrival?: () => true | string | Promise<boolean> | null }} FileReader
  */
 
 /**
@@ -371,7 +371,8 @@ const BODY_WAIT_MS = 5000;
  * missing is asked back (`warm`), and waited for by name where another thread fetches it
  * (`waits`), or fetched and waited for here (`bring`: here now; null, it cannot be).
  * @param {BodiesReader} reader  the place's space @param {BodiesPlace} place
- * @param {(name: string) => boolean} [warm] @param {boolean} [waits]
+ * @param {(name: string) => boolean | string} [warm]  why, where it cannot be had
+ * @param {boolean} [waits]
  * @param {(name: string) => boolean | null} [bring] @returns {FileReader}
  */
 export function bodiesFile(reader, place, warm, waits = false, bring = undefined){
@@ -419,9 +420,10 @@ export function bodiesFile(reader, place, warm, waits = false, bring = undefined
             {
                 return brought || `block ${name} was not fetched again`;
             }
-            if (warm !== undefined && warm(name))
+            const warmed = warm?.(name) ?? false;
+            if (warmed !== false)
             {
-                return true;
+                return warmed;
             }
             if (waits)
             {
@@ -432,7 +434,7 @@ export function bodiesFile(reader, place, warm, waits = false, bring = undefined
                     + ' access holds';
         },
         // Where the body comes through this thread's own event loop: true where it is
-        // here now, else a promise of its commit to park the access's thread on; null where
+        // here now, why it cannot be had, else a promise of its commit to park on; null where
         // it is waited for here (`wait`) or nothing is missing.
         arrival(){
             const name = missing;
@@ -441,7 +443,7 @@ export function bodiesFile(reader, place, warm, waits = false, bring = undefined
                 return null;
             }
             missing = null;
-            return warm(name) ? true : reader.waitForAsync(name, BODY_WAIT_MS);
+            return warm(name) || reader.waitForAsync(name, BODY_WAIT_MS);
         },
     };
 }

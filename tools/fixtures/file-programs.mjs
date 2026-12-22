@@ -17,6 +17,9 @@ import { join } from 'node:path';
 import { buildExe } from './make-pe.mjs';
 import { fileFetcher, writeBundle } from '../../modules/core/src/bundle-node.js';
 
+/** How many words of the journal an exception takes (`catches`). */
+const CAUGHT = 5;
+
 /** What a variable holds: an answer, or a structure a call fills. */
 const VARIABLE = 256;
 
@@ -34,8 +37,11 @@ export const JOURNAL = 'C:\\journal.bin';
 /**
  * @typedef {{ call: string, with: Operand[], into?: string, note?: boolean }
  *     | { peek: string, at: number } | { poke: string, at: number, value: number }
- *     | { note: string } | { sweep: string, at: number, stride: number, count: number }} Step
- *     `sweep`: the sum of `count` words `stride` bytes apart, noted.
+ *     | { catches: true } | { note: string }
+ *     | { sweep: string, at: number, stride: number, count: number }} Step
+ *     `sweep`: the sum of `count` words `stride` bytes apart, noted. `catches`: from here
+ *     an exception ends the program, noted here: its code, how many parameters, the first
+ *     three (`CAUGHT` words, zeros where there was none).
  */
 
 /** @param {number} value @returns {number[]} */
@@ -54,18 +60,24 @@ export function programOf(bits, steps, journal = JOURNAL){
     const all = [...steps,
         { call: 'CreateFileA', with: [{ text: journal }, 0x40000000, 0, 0, 2, 0, 0], into: 'out' },
         { call: 'WriteFile', with: [{ of: 'out' }, { to: 'journal' },
-            4 * steps.filter(step=>!('call' in step || 'poke' in step)).length,
+            4 * steps.reduce((sum, step)=>sum + ('catches' in step ? CAUGHT
+                : 'call' in step || 'poke' in step ? 0 : 1), 0),
             { to: 'done' }, 0] },
         { call: 'CloseHandle', with: [{ of: 'out' }] },
         { call: 'ExitProcess', with: [0] }];
     /** @type {Record<string, number[]>} */
-    const data = { done: [0, 0, 0, 0], journal: new Array(4 * steps.length + 4).fill(0) };
+    const data = { done: [0, 0, 0, 0],
+        journal: new Array(4 * CAUGHT * (steps.length + 1)).fill(0) };
     /** @type {Set<string>} */
     const calls = new Set();
     /** @type {Map<string, string>} */
     const texts = new Map();
     for (const step of all)
     {
+        if ('catches' in step)
+        {
+            calls.add('SetUnhandledExceptionFilter');
+        }
         if (!('call' in step))
         {
             continue;
@@ -89,8 +101,8 @@ export function programOf(bits, steps, journal = JOURNAL){
         }
     }
     return buildExe({
-        bits, data, codeSize: 64 + all.length * 200, imports: { 'KERNEL32.dll': [...calls] },
-        code: ({ iat, at })=>{
+        bits, data, codeSize: 256 + all.length * 200, imports: { 'KERNEL32.dll': [...calls] },
+        code: ({ iat, at, code })=>{
             /** @type {number[]} */
             const out = wide ? [0x48, 0x83, 0xec, 0x68] : [];
             // An absolute address: the image lies below 2 GiB and does not move.
@@ -116,8 +128,25 @@ export function programOf(bits, steps, journal = JOURNAL){
             const note = ()=>{
                 out.push(0x89, ...abs(at('journal') + 4 * noted++));
             };
-            for (const step of all)
+            /** Where the handler's address goes, and the journal's word it notes from. */
+            let caught = { patch: -1, word: 0 };
+            let tail = 0;
+            for (const [turn, step] of all.entries())
             {
+                if (turn === steps.length)
+                {
+                    tail = out.length;
+                }
+                if ('catches' in step)
+                {
+                    // SetUnhandledExceptionFilter(handler)
+                    out.push(wide ? 0xb9 : 0x68);
+                    caught = { patch: out.length, word: noted };
+                    out.push(0, 0, 0, 0, 0xff, ...(wide ? [0x14, 0x25] : [0x15]),
+                        ...u32(iat('SetUnhandledExceptionFilter')));
+                    noted += CAUGHT;
+                    continue;
+                }
                 if ('call' in step)
                 {
                     const order = step.with.map((one, index)=>({ one, index }));
@@ -162,6 +191,21 @@ export function programOf(bits, steps, journal = JOURNAL){
                 }
                 note();
             }
+            if (caught.patch >= 0)
+            {
+                out.splice(caught.patch, 4, ...u32(code(out.length)));
+                // The record of the EXCEPTION_POINTERS handed over, then on as the program ends.
+                out.push(...wide ? [0x48, 0x83, 0xec, 0x68, 0x48, 0x8b, 0x01]
+                    : [0x8b, 0x44, 0x24, 0x04, 0x8b, 0x00]);
+                const fields = wide ? [0, 0x18, 0x20, 0x28, 0x30] : [0, 0x10, 0x14, 0x18, 0x1c];
+                for (const [k, field] of fields.entries())
+                {
+                    const to = at('journal') + 4 * (caught.word + k);
+                    out.push(0x8b, 0x88, ...u32(field), //      mov ecx, [eax + field]
+                        0x89, ...(wide ? [0x0c, 0x25] : [0x0d]), ...u32(to));
+                }
+                out.push(0xe9, ...u32(tail - out.length - 5));
+            }
             return out;
         },
     });
@@ -201,9 +245,10 @@ export function patterned(length){
  * once as a file on this device does. While `read.broken` every read of it fails.
  *
  * @param {Record<string, Uint8Array>} files
- * @param {{ local?: boolean, blockSize?: number, store?: boolean }} [options]
+ * @param {{ local?: boolean, blockSize?: number, store?: boolean,
+ *     retry?: { attempts: number } }} [options]
  */
-export async function countedBundle(files, { local = true, ...options } = {}){
+export async function countedBundle(files, { local = true, retry, ...options } = {}){
     const root = await mkdtemp(join(tmpdir(), 'btl-view-'));
     const out = await mkdtemp(join(tmpdir(), 'btl-view-out-'));
     for (const [name, bytes] of Object.entries(files))
@@ -241,7 +286,8 @@ export async function countedBundle(files, { local = true, ...options } = {}){
     }
     return {
         read,
-        bundle: { fetch, prefix: '', prefetch: false, store: null, ...local ? { local } : {} },
+        bundle: { fetch, prefix: '', prefetch: false, store: null,
+            ...retry ? { retry } : {}, ...local ? { local } : {} },
         cleanup: async()=>{
             await handle.close();
             await rm(root, { recursive: true, force: true });
