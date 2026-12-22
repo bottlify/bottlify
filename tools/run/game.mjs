@@ -3263,8 +3263,10 @@ the run as it stands: ${path}`;
         if (result.cork?.blockCounts)
         {
             writeFileSync(join(REPORTS_DIR, `game-${stamp}-blocks.json`),
-                JSON.stringify({ bundle: options.id, blocks: result.cork.blockCounts }));
+                JSON.stringify({ bundle: options.id, blocks: result.cork.blockCounts,
+                    regions: result.cork.regionBytes }));
             delete result.cork.blockCounts;
+            delete result.cork.regionBytes;
         }
 
         // The graphics layer's whole account as JSON beside the report: the

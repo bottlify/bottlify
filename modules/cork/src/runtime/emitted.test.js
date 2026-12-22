@@ -243,6 +243,8 @@ const EMITTED = {
     215: '15fbcd2528646ad3',
     216: '249fed6548748b71',
     217: '249fed6548748b71',
+    // A window that ends before a flagged next page no longer calls its helper.
+    218: '367100458d61440c',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
