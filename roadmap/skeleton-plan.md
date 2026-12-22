@@ -33,6 +33,20 @@ Before 3 and 4: what filling costs. Re-forming a region each time a block first 
 twice on 2026-12-04 by its weight ([negative results](negative-results.md)). The prototype's
 gains used a record of an earlier run, so they do not answer this.
 
+## Where it lives
+
+In the guest's memory from the first version, as numbers in tables: the functions, the blocks,
+the jump tables, the hot counts and each region's list of blocks. Every runtime of the process
+and every worker reads them in place. There is no JS object a function or a block, and a step
+that fills a region makes no garbage. Neither the scanner nor the patch of the prototype is
+built so; they measure what the shape is worth.
+
+A translation is to have one record in shared memory too, planned apart. A region's list of
+blocks belongs to both, so the two are settled as one form before either is built.
+
+Its gate: a run's allocations counted with and without the skeleton, and the same tables read
+by two runtimes at once while a worker still adds to them.
+
 ## Skeleton, translator and compression as one system
 
 The skeleton knows a program's functions and blocks beforehand, so it can say which translated
