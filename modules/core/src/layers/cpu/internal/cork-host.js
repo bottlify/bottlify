@@ -99,6 +99,9 @@ const PAGE_HELD = 128;
 const RUN_WHOLE = 0;
 const RUN_AWAY = 1;
 const RUN_LEFT = 2;
+/** How often a run some page of which was away is asked whether all are there, and granted. */
+const GATHER_MS = 1000;
+const GATHERED_MOST = 4;
 
 /** The default x87 control word: double-extended precision, round to nearest. */
 const DEFAULT_CONTROL_WORD = 0x037f;
@@ -1130,6 +1133,9 @@ export function createCorkHost(config){
     /** The word saying how the run may be read (`runNow`), null where there is none. */
     const runWord = spaceRun === null ? null : new Int32Array(memory.buffer,
         /** @type {NonNullable<typeof frames>} */ (frames).windowStateAt, 1);
+    /** The word saying how many frames of the run its memory reaches, null where it is whole. */
+    const topWord = spaceRun === null || frames?.windowTopAt === undefined ? null
+        : new Int32Array(memory.buffer, frames.windowTopAt, 1);
     // The process's own opening is among this thread's spaces until its space ends.
     if (frames !== null && executor === 0)
     {
@@ -1536,6 +1542,11 @@ export function createCorkHost(config){
                 {
                     closed = true;
                 }
+            }
+            if (spaceRun !== null && frame * 0x10000 >= spaceRun.bytes)
+            {
+                // Past the run it has no home: flat code leaves it to the interpreter.
+                runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_HELD);
             }
             opened.locked(()=>markFrameClosed(frameTable(), engine.nullFrameOf(layout), frame,
                 closed));
@@ -2490,6 +2501,31 @@ export function createCorkHost(config){
     /** `runWord` as this host last followed it, and whether the program closed pages since. */
     let runSeen = -1;
     let denied = false;
+    /** How many frames of the run its memory reaches, as this host last told its code. */
+    let topSeen = -1;
+    const followTop = ()=>{
+        const top = topWord === null ? topSeen : Atomics.load(topWord, 0);
+        if (top !== topSeen)
+        {
+            topSeen = top;
+            runtime.runTop?.(top * 0x10000);
+        }
+    };
+    /** When a page of the run was last found away, and how often none was again. */
+    let awaySince = 0;
+    let gathered = 0;
+    /**
+     * Has the run read without a look at its pages again, where all of it has come back: asked
+     * once a second and granted a few times, as each change has its code translated anew.
+     */
+    const gatherRun = ()=>{
+        if (runSeen === RUN_AWAY && executor === 0 && gathered < GATHERED_MOST
+            && now() - awaySince >= GATHER_MS)
+        {
+            awaySince = now();
+            gathered += /** @type {NonNullable<typeof frames>} */ (frames).becomeWhole() ? 1 : 0;
+        }
+    };
     /**
      * Has the translator read the space's run as it may be read now: whether that changed
      * since this host last looked.
@@ -2499,6 +2535,7 @@ export function createCorkHost(config){
         {
             return false;
         }
+        followTop();
         const word = Atomics.load(runWord, 0);
         const changed = denied || word !== runSeen;
         if (word !== runSeen)
@@ -2510,7 +2547,8 @@ export function createCorkHost(config){
             }
             else if (word === RUN_AWAY)
             {
-                runtime.readsFaulted?.();
+                awaySince = now();
+                runtime.runHoled?.();
             }
             else if (word === RUN_LEFT)
             {
@@ -3093,6 +3131,8 @@ export function createCorkHost(config){
             takeFault(vector);
             return 0;
         }
+        // Past the top its code was made to know, which may have risen since.
+        followTop();
         return interpretJs(eip(), 1, true, false, false);
     };
 
@@ -3637,6 +3677,7 @@ export function createCorkHost(config){
         {
             // Asked inside the section: a run left is left once no section entered before
             // this look is open, so no code made for it runs after.
+            gatherRun();
             followRun();
             return runSliceInside(maxInstructions);
         }
@@ -4692,7 +4733,7 @@ export function createCorkHost(config){
             {
                 for (let page = pageOf(start); page < end / 4096; page++)
                 {
-                    if ((flags.get(page) & PAGE_HELD) !== 0)
+                    if (isHeld(flags.get(page), page))
                     {
                         // A page the program closed meanwhile stays closed.
                         const shut = mapped && keptClosed !== null && keptShut(page);

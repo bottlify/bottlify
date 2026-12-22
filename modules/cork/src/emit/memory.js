@@ -23,7 +23,8 @@ import { registerLocal, shiftCountMask } from './width.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { DF } from '../decode/table.js';
 import { isX87Opcode } from '../decode/decoder.js';
-import { Mechanism, Tables, spaceBits, wrappedAddress } from '../runtime/layout.js';
+import { Mechanism, NULL_RANGE, Tables, WIDEST, spaceBits, wrappedAddress }
+    from '../runtime/layout.js';
 
 export { wrappedAddress };
 import { PageFlag, STORE_FLAGS, shutTo } from '../runtime/pages.js';
@@ -108,10 +109,6 @@ export function readsWrapped(context){
     return context.precise !== true && context.checkReads !== true;
 }
 
-
-/** The null pointer's range, closed to every program. */
-const NULL_RANGE = 0x10000;
-
 /**
  * Wraps the address in the i32 local `addr` into RAM for a read left
  * untested, as `wrappedAddress` says: with RAM a power of two, one `and`; with
@@ -151,15 +148,22 @@ function wrapIntoRam(b, layout, addr = Local.addr){
 }
 
 /**
- * Pushes whether `width` bytes at the address in `addr` are not all in the space's run
- * (`flatLayout`) past its first 64 KiB, which no program has: a sum past either end is a
- * larger number than what lies between them.
+ * Pushes whether `width` bytes at the address in `addr` are not all in what the space's run
+ * (`flatLayout`) holds now (`runTop`) past its first 64 KiB, which no program has: a sum past
+ * either end is a larger number than what lies between them. The word is read as the function
+ * is entered: it only rises, and one gone stale has the access made by the interpreter.
  *
  * @param {E} e @param {number} width
  */
 function pastRun(e, width){
-    e.b.localGet(Local.addr).i32const(NULL_RANGE).op(I32.sub)
-        .i32const(e.layout.ramSize - NULL_RANGE - width + 1 | 0).op(I32.geU);
+    const { b } = e;
+    b.localGet(Local.addr).i32const(NULL_RANGE).op(I32.sub);
+    b.localGet(e.lazyLocal(ValType.i32, 'runTop'));
+    if (width > WIDEST)
+    {
+        b.i32const(width - WIDEST).op(I32.sub);
+    }
+    b.op(I32.geU);
 }
 
 /**

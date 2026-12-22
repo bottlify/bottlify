@@ -324,7 +324,7 @@ const EXIT_KINDS = 8;
 const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from: 13,
     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
     fixedBits: 20, frameMiss: 21, frameWhy: 22, pageLow: 23, pageHigh: 24, openPage: 25,
-    pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30 };
+    pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30, runTop: 31 };
 
 /** The mark of the region's end, before its epilogue (`markBlock`). */
 export const BLOCK_MARK_END = 0xfff;
@@ -1888,7 +1888,7 @@ export class RegionEmitter {
         this.fixedFrames = spareMap();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
         this.fixedPages = spareMap();
-        this.lazyLocals = i32Table(LOCAL_USES.stackRoom + 1).fill(-1);
+        this.lazyLocals = i32Table(LOCAL_USES.runTop + 1).fill(-1);
         this.hasFixedOperands = this.frames !== null && !(frameFallback & 2)
             && this.use.fixed;
         this.stackLowOffset = 0;
@@ -3388,6 +3388,12 @@ export class RegionEmitter {
                     this.fillStackDelta();
                     break;
                 case FIX_OPEN:
+                    if (this.lazyLocals[LOCAL_USES.runTop] >= 0)
+                    {
+                        atState(this.context, b).loadAt('i32',
+                            /** @type {number} */ (this.layout.runTop));
+                        b.localSet(this.lazyLocal(ValType.i32, 'runTop'));
+                    }
                     // Raw: the blocks open before `$out`, a tail's and one a kind of
                     // way out but the first, and close after it: each kind's stores
                     // after its block's end, then on to the tail (`fillKinds`).

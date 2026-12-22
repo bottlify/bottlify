@@ -21,7 +21,8 @@ import {
 } from '../emit/region.js';
 import { buildHelpersModule } from '../emit/helpers.js';
 import { PAGE, Tables, apicWord, basesOf, closeFramesPastRam, executorBytes, executorLayout,
-    frameTableOf, inRun, nullFrameOf, ownLayout, pagesFor, placedLayout, sharedLayout, tablesSize } from '../runtime/layout.js';
+    frameTableOf, inRun, nullFrameOf, ownLayout, pagesFor, placedLayout, runReach, sharedLayout,
+    tablesSize } from '../runtime/layout.js';
 import { PageFlag, createPageTable } from '../runtime/pages.js';
 import { ANY_TOP, createEntries } from '../runtime/entries.js';
 import { SHAPE } from '../emit/x87.js';
@@ -103,6 +104,8 @@ export function createTestMachine(given = {}){
             mapFrame(frames, nullFrameOf(layout), at / PAGE, runAt + at);
         }
         pages.clearRange(0, ramSize, PageFlag.INACCESSIBLE);
+        new DataView(memory.buffer).setUint32(/** @type {number} */ (layout.runTop),
+            runReach(ramSize), true);
     }
     // Where each guest address lies, as the frame table says (`frames.js`).
     const place = placeFrames(memory, layout);

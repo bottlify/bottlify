@@ -134,6 +134,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [runBase]  Cork's own: how far past its address each frame of a 32-bit
  *     space's one run lies (`inRun`), for code that reads no frame table.
  * @property {number} [runSize]  Cork's own: the guest's bytes that run holds, from address 0.
+ * @property {number} [runTop]  Cork's own: where an executor's word lies that says how far of
+ *     them the memory reaches now (`runReach`).
  * @property {string} id           A hash of every field above.
  */
 
@@ -854,6 +856,10 @@ export function engineContractProblem(engineModule, url){
  *     reads test their pages from now on (`checkReads` left unset).
  * @property {() => void} [runWhole]  Every frame mapped in the space's run has its memory and
  *     keeps it: translated reads test no page until `readsFaulted`.
+ * @property {() => void} [runHoled]  A page of the space's run may be away: its reads test their
+ *     pages until `runWhole` is told again.
+ * @property {(bytes: number) => void} [runTop]  How many of its bytes the space's run holds now:
+ *     a read past them leaves for the interpreter, and nothing is translated again.
  * @property {() => void} [runLeft]  The space's frames lie in one run no more (`inRun`): translated
  *     code reads the frame table from now on.
  * @property {() => void} [closedReached]  The host's interpreter met a closed page, held for

@@ -275,6 +275,21 @@ export const LOW_STATE = 4096;
  */
 export const WRAP_WORD = 4092;
 
+/** The widest access most reads make: the word `runTop` names is short of the top by it. */
+export const WIDEST = 16;
+
+/** The guest's first 64 KiB, which no program has: a space's one run is read past them. */
+export const NULL_RANGE = 0x10000;
+
+/**
+ * What an executor's `runTop` word says for a run whose memory reaches `top` bytes: how far
+ * past the null range an access of `WIDEST` bytes may begin. Code compares with the word, so
+ * a top that rises has nothing translated again.
+ *
+ * @param {number} top
+ */
+export const runReach = top=>top - NULL_RANGE - WIDEST + 1;
+
 /**
  * What a growing memory holds past the RAM the wrap reaches: a read wrapped to
  * the RAM's last byte reads up to sixteen bytes on, and a field folded off a
@@ -632,7 +647,7 @@ const STATE_FIELDS = Object.freeze(['regs', 'eip', 'previousIp', 'eflags', 'flag
     'fsBase', 'gsBase', 'counter', 'callProfile', 'origin', 'stackLo', 'stackHi', 'stackSafe',
     'stackRoom',
     'nanFirst', 'interrupt',
-    'apic']);
+    'apic', 'runTop']);
 
 /**
  * What an executor's `apic` word holds while it is processor `processor`: the
@@ -796,7 +811,9 @@ export function inRun(layout, { at, bytes }){
             + ' space\'s memory');
     }
     /** @type {Record<string, any>} */
-    const fields = { ...layout, runBase: at, runSize: bytes };
+    const fields = { ...layout, runBase: at, runSize: bytes,
+        // A memory that lies in a run is no growing one: the word is free of the mask.
+        runTop: statePageOf(layout) + WRAP_WORD };
     delete fields.id;
     return /** @type {any} */ ({ ...fields, id: layoutId(fields) });
 }

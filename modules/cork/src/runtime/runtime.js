@@ -32,6 +32,7 @@ import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } 
 import { trimBodyBuffers } from '../wasm/encoder.js';
 import { placeWorkspaceIn } from '../emit/workspace.js';
 import { keyOf } from './entries.js';
+import { runReach } from './layout.js';
 import { PageFlag } from './pages.js';
 import { resetBlockCounts } from './block-profile.js';
 import { baseState, join } from './state.js';
@@ -124,6 +125,19 @@ export function createCorkRuntime(env){
         openTranslator();
     }
     const { translateNow } = join(rt, createForming(rt));
+
+    /**
+     * How many of its bytes the space's run holds now (`inRun`): a read past them leaves for
+     * the interpreter. It only rises, and nothing is translated again for it.
+     *
+     * @param {number} bytes
+     */
+    const runTop = bytes=>view().setUint32(/** @type {number} */ (layout.runTop),
+        runReach(bytes), true);
+    if (layout.runTop !== undefined)
+    {
+        runTop(/** @type {number} */ (layout.runSize));
+    }
 
     // The run loop's own: what the tier has retired in place of misses, all told, once it
     // is installed (not the translator's share); the misses noted since the last decay;
@@ -450,8 +464,11 @@ export function createCorkRuntime(env){
         /** Nothing of the space's run is away, nor will be before `readsFaulted`: a read is
          * compared with the run's ends and tests no page. */
         runWhole: ()=>rt.runWhole(),
+        /** A page of the run may be away: a read tests its page until `runWhole` is said again. */
+        runHoled: ()=>rt.runHoled(),
         /** The host's space left its run (`inRun`): regions read the frame table from now on. */
         runLeft: ()=>rt.framesMapped(),
+        runTop,
         /** Whether translated reads test their pages now. */
         readsChecked: ()=>rt.readsChecked,
         /**

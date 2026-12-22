@@ -265,7 +265,7 @@ export function createVariants(state, onStackChecks){
      * Whether a page of the space's run may have nothing under it (`inRun`): flat code tests
      * its reads until the host says none has (`runWhole`), then compares with the run's ends.
      */
-    let runAway = layout.runBase !== undefined;
+    let holed = layout.runBase !== undefined;
     const flatPageClosed = ()=>{
         if (mapped || closedUnderFlat)
         {
@@ -304,14 +304,27 @@ export function createVariants(state, onStackChecks){
     /** Everything mapped in the run has its memory, and will: the regions that test their
      * reads for it go. */
     const runWhole = ()=>{
-        if (!runAway)
+        if (!holed)
         {
             return;
         }
-        runAway = false;
+        holed = false;
         if (!mapped && !readsChecked)
         {
             dropWhere(record=>!record.wrapped);
+        }
+    };
+    /** One may be from now on, until the host says none is again. */
+    const runHoled = ()=>{
+        if (holed)
+        {
+            return;
+        }
+        holed = true;
+        if (!mapped && !readsChecked)
+        {
+            counts.readSwitches++;
+            dropWrapped();
         }
     };
     /** Where and when flat addressing ended, for the report.
@@ -560,7 +573,7 @@ export function createVariants(state, onStackChecks){
         precisionJob,
         get readsChecked(){
             return readsChecked
-                || (closedUnderFlat || runAway) && !mapped && settings.checkReads !== false;
+                || (closedUnderFlat || holed) && !mapped && settings.checkReads !== false;
         },
         get mapped(){ return mapped; },
         get mappedAt(){ return mappedAt; },
@@ -568,6 +581,7 @@ export function createVariants(state, onStackChecks){
         framesMapped,
         flatPageClosed,
         runWhole,
+        runHoled,
         get loose(){ return loose; },
         stackPages,
         watchable,

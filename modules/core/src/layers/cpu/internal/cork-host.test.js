@@ -1340,6 +1340,53 @@ test('a short file is read as it is mapped into a space\'s run, a long one as it
         assert.deepEqual(from(0x510000), { eax: read });
     });
 
+test('a space\'s reads test no page again once every page of its run has come back', async()=>{
+    const { h, from } = await flatHost(READ);
+    const state = ()=>Atomics.load(new Int32Array(h.ramView().buffer,
+        /** @type {any} */ (h.frames()).windowStateAt, 1), 0);
+    const before = h.corkDiagnostics().moduleBytes;
+    const long = testSource();
+    assert.ok(h.source(0x1000000, 0x2100000, long));
+    assert.deepEqual(from(0x1040000), { eax: 0x04040404 });
+    assert.equal(state(), 1);
+    await new Promise(resolve=>setTimeout(resolve, 1100));
+    assert.deepEqual(from(0x1040000), { eax: 0x04040404 });
+    assert.equal(state(), 1, 'most of the file is not read yet');
+    for (let at = 0x1000000; at < 0x2100000; at += 0x10000)
+    {
+        h.readU32(at);
+    }
+    await new Promise(resolve=>setTimeout(resolve, 1100));
+    assert.deepEqual(from(0x1040000), { eax: 0x04040404 });
+    assert.equal(state(), 0);
+    h.cork().noteHot(0x20000, 0);
+    assert.ok(await h.cork().translatePending() >= 1);
+    const steps = h.interpretedSteps();
+    assert.deepEqual(from(0x1050000), { eax: 0x05050505 });
+    assert.equal(h.interpretedSteps(), steps, 'translated');
+    assert.equal(h.cork().readsChecked?.(), false);
+    assert.ok(h.corkDiagnostics().moduleBytes > before);
+});
+
+test('a read past what a space\'s run holds is made by the table, and by code once it holds more',
+    async()=>{
+        const { h, from } = await flatHost(READ);
+        h.writeU32Data(0x410000, 7);
+        const translated = h.corkDiagnostics().regions;
+        const interpreted = ()=>{
+            const before = h.interpretedSteps();
+            assert.deepEqual(from(0x410000), { eax: 7 });
+            return h.interpretedSteps() - before;
+        };
+        assert.equal(interpreted(), 0);
+        h.cork().runTop?.(0x410000);
+        assert.ok(interpreted() > 0, 'past the top');
+        h.cork().runTop?.(0x420000);
+        assert.equal(interpreted(), 0);
+        assert.equal(h.corkDiagnostics().regions, translated, 'nothing translated again');
+        assert.equal(h.corkDiagnostics().invalidations, 0);
+    });
+
 test('a page the program closes in a space of one run faults its reads from then on', async()=>{
     const { h, from } = await flatHost(READ);
     h.writeU32Data(0x410000, 7);
