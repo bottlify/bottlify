@@ -1,8 +1,9 @@
 # The skeleton in the product
 
 Status: plan, no code, 2026-12-22. What it rests on: [the prototype](skeleton-plan.md) and its run
-on Doom 3 (about 20 % less translated code held in each of three rounds, no loss of time seen, no
-gain claimed). Numbers marked (est.) are not measured.
+on Doom 3 (about 20 % less translated code held in each of three rounds, no loss of time seen, no gain
+claimed; a lap of the code journal dropped regions for nothing in every arm, so a round is to be
+repeated once that is fixed). Numbers marked (est.) are not measured.
 
 **What it is.** For each image, where its functions and blocks start and which blocks lie on a
 loop. A hint: it says what to form together, never what to leave out. Wrong or missing, it costs
