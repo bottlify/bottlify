@@ -17,7 +17,7 @@
  */
 
 import { createCodeGranules } from './code-granules.js';
-import { GUEST_PAGE, PageFlag } from './pages.js';
+import { GUEST_PAGE, PageFlag, pageOf } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
@@ -518,6 +518,7 @@ export function createCodeWrites(state){
         stored(address, size, true);
         tellOthers(address, size);
     };
+    const pageLimit = (layout.space ?? 2 ** 32) / GUEST_PAGE;
     /**
      * The pages of `[address, address + length)` written since they were
      * armed, or never armed, each armed from now: a store finds an armed
@@ -541,12 +542,11 @@ export function createCodeWrites(state){
         const checks = tested ?? watchable;
         let count = 0;
         const start = address < 0 ? address >>> 0 : address;
-        const limit = (layout.space ?? 2 ** 32) / GUEST_PAGE;
-        const last = Math.floor((start + Math.max(length, 1) - 1) / GUEST_PAGE);
-        for (let page = Math.floor(start / GUEST_PAGE); page <= last; page++)
+        const last = pageOf(start + Math.max(length, 1) - 1);
+        for (let page = pageOf(start); page <= last; page++)
         {
             // An unaddressable tail cannot be armed. Always report it as changed.
-            if (page >= limit || !checks(page) || pages.takeWritten(page))
+            if (page >= pageLimit || !checks(page) || pages.takeWritten(page))
             {
                 written[count++] = page;
             }
@@ -610,8 +610,8 @@ export function createCodeWrites(state){
         {
             return;
         }
-        const first = Math.floor(start / GUEST_PAGE);
-        const last = Math.floor((end - 1) / GUEST_PAGE);
+        const first = pageOf(start);
+        const last = pageOf(end - 1);
         codeShared?.noteStack(first, last);
         for (let page = first; page <= last; page++)
         {

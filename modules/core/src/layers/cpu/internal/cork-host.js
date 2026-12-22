@@ -430,10 +430,12 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  */
 
 
+// Below 4 GiB by a shift: a fraction on the way is an object to V8 until the code is optimised.
+const LOW_END = 2 ** 32;
 /** The frame an address lies in, of a space past 4 GiB too. @param {number} address */
-const frameOf = address=>Math.floor(address / 0x10000);
+const frameOf = address=>(address < LOW_END ? address >>> 16 : Math.floor(address / 0x10000));
 /** The page an address lies in, of a space past 4 GiB too. @param {number} address */
-const pageOf = address=>Math.floor(address / 4096);
+const pageOf = address=>(address < LOW_END ? address >>> 12 : Math.floor(address / 4096));
 
 /** The least a runtime is given to hold its modules in: its own `cacheBytes` 0 would be none. */
 const LEAST_CACHE = 8 << 20;
@@ -889,6 +891,8 @@ export function createCorkHost(config){
      * past what V8 keeps without an object.
      */
     let ramFrom = layout.ramBase;
+    /** The same in dwords. */
+    let ramWord = ramFrom / 4 >>> 0;
     /** The RAM the memory holds now: a space's, as long as the frames given. */
     const heldNow = ()=>(spaced ? memory.buffer.byteLength - ramFrom : memorySize);
     // Cork's state page keeps interrupt, APIC and lock together, then Cellar's
@@ -934,6 +938,7 @@ export function createCorkHost(config){
         dataWords = new Int32Array(buffer, ramFrom, Math.floor(held / 4));
         ramData = new DataView(buffer, ramFrom, held);
         ram = new Uint8Array(buffer, ramFrom, held);
+        ramWord = ramFrom / 4 >>> 0;
         wholeMemory = new Uint8Array(buffer);
     };
     /**
@@ -1095,6 +1100,11 @@ export function createCorkHost(config){
             ? { flags: { at: engine.pageFlagsAt(own), bit: PAGE_HELD } } : false });
     /** The space's one run (Cellar's `Frames.window`), null where it has none. */
     const spaceRun = frames?.window ?? null;
+    /**
+     * Where it lies, in frames: the delta of each of its own. In bytes it is an object to V8,
+     * and so is what a division of one leaves, until it is made whole.
+     */
+    const runFrames = spaceRun === null ? -1 : spaceRun.at / 0x10000 >>> 0;
     if (spaceRun !== null)
     {
         ramFrom = spaceRun.at;
@@ -1143,7 +1153,7 @@ export function createCorkHost(config){
     const inRunNow = frame=>{
         const entry = ramWords[entryWord(frame)];
         return (entry & FRAME_AWAY) === 0
-            && (entry & ~FRAME_ENTRY_BITS) >>> 0 === spaceRun?.at;
+            && (entry & ~FRAME_ENTRY_BITS) >>> 16 === runFrames;
     };
     /**
      * Whether a page whose flags were `found` is held for another thread's read
@@ -1906,7 +1916,8 @@ export function createCorkHost(config){
      * @param {number} from @param {number} to
      */
     const writesBacked = (from, to)=>{
-        for (let frame = frameOf(from); frame < Math.ceil(to / 0x10000); frame++)
+        const last = to > from ? frameOf(to - 1) : -1;
+        for (let frame = frameOf(from); frame <= last; frame++)
         {
             if (!isBacked(frame))
             {
@@ -1920,7 +1931,7 @@ export function createCorkHost(config){
     const placed = address=>{
         if (spaceRun !== null)
         {
-            const apart = entryOf(address) - spaceRun.at / 0x10000;
+            const apart = entryOf(address) - runFrames;
             return apart === 0 ? address : placedApart(address, apart);
         }
         return mmuWord < 0 ? address : entryWords === 2
@@ -2008,23 +2019,45 @@ export function createCorkHost(config){
         return seed;
     };
     /**
+     * The last destination `readInto` was given, and its first dword in the memory.
+     * @type {Uint8Array}
+     */
+    let intoLast = new Uint8Array(0);
+    let intoWord = -1;
+    /**
+     * Where `into` begins in this memory, in dwords: -1 where it is another's, or begins inside
+     * one. In bytes the place is a number V8 keeps as an object, made at each question.
+     *
+     * @param {Uint8Array} into
+     */
+    const wordOf = into=>{
+        if (into !== intoLast)
+        {
+            // The memory's buffer as this thread sees it now is this memory too, though no
+            // view of the RAM was taken at its size.
+            const here = into.buffer === memory.buffer || ramBuffers.has(into.buffer);
+            if (here && !ramBuffers.has(into.buffer))
+            {
+                ramBuffers.add(into.buffer);
+            }
+            intoLast = into;
+            // A wasm memory ends at 16 GiB: its dwords are counted in 32 bits.
+            intoWord = here && into.byteOffset % 4 === 0 ? into.byteOffset / 4 >>> 0 : -1;
+        }
+        return intoWord;
+    };
+    /**
      * A destination in this memory - the RAM, or a place beside it such as a graphics ring -
-     * is copied within it, a view of neither end made. Other buffers need a source view only
-     * for long pieces.
+     * is copied within it, a view of neither end made: by dwords where both ends and the
+     * length are whole ones. Other buffers need a source view only for long pieces.
      *
      * @param {number} address @param {number} length @param {Uint8Array} into @param {number} at
      */
     const readInto = (address, length, into, at)=>{
-        // The memory's buffer as this thread sees it now is this memory too, though no view
-        // of the RAM was taken at its size.
-        if (!ramBuffers.has(into.buffer) && into.buffer === memory.buffer)
-        {
-            ramBuffers.add(into.buffer);
-        }
-        const target = into.byteOffset + at;
-        const within = target >= 0 && target + length <= wholeMemory.length && at >= 0
-            && at + length <= into.length && ramBuffers.has(into.buffer);
-        const source = ram.byteOffset;
+        const first = wordOf(into);
+        const fits = at >= 0 && at + length <= into.length;
+        const words = first >= 0 && fits && (at | length) % 4 === 0
+            && first + (at + length) / 4 <= ramWords.length;
         const start = hostAt(address);
         for (let offset = 0; offset < length;)
         {
@@ -2036,9 +2069,16 @@ export function createCorkHost(config){
             {
                 into.set(padded(from, size), at + offset);
             }
-            else if (within)
+            else if (words && from % 4 === 0)
             {
-                wholeMemory.copyWithin(target + offset, source + from, source + from + size);
+                const source = ramWord + from / 4;
+                ramWords.copyWithin(first + (at + offset) / 4, source, source + size / 4);
+            }
+            else if (fits && ramBuffers.has(into.buffer)
+                && into.byteOffset + at + length <= wholeMemory.length)
+            {
+                wholeMemory.copyWithin(into.byteOffset + at + offset, ramFrom + from,
+                    ramFrom + from + size);
             }
             else if (size <= BYTEWISE_COPY)
             {
@@ -5148,17 +5188,20 @@ export function createCorkHost(config){
             'writeData', 'writePhysicalInto', 'writeU32Data', 'fillData']))
         {
             const access = /** @type {(...args: any[]) => any} */ (host[name]);
-            /** @type {any} */ (host)[name] = (/** @type {any[]} */ ...args)=>{
+            // Four, the most one takes: a list of them was an array made at each access.
+            /** @param {any} a @param {any} b @param {any} c @param {any} d */
+            const guarded = (a, b, c, d)=>{
                 inside.enter();
                 try
                 {
-                    return access(...args);
+                    return access(a, b, c, d);
                 }
                 finally
                 {
                     inside.leave();
                 }
             };
+            /** @type {any} */ (host)[name] = guarded;
         }
     }
     return host;

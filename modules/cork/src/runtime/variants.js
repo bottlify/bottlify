@@ -40,6 +40,8 @@ const HELD_OWN = 64;
  * half as many instructions again for good.
  */
 const HELD_SPAN = 2 ** 25;
+/** The pages of the low 4 GiB, all a stack lies on. */
+const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
 
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
@@ -176,7 +178,7 @@ export function createVariants(state, onStackChecks){
      * loose execution before the next stack access (`stackFar`).
      * @param {number} page  absolute guest page
      */
-    const watchable = page=>!loose || page >= 2 ** 32 / GUEST_PAGE
+    const watchable = page=>!loose || page >= LOW_PAGES
         || !(codeShared ? codeShared.onStack(page) : stackPages.has(page));
     /**
      * Whether code run at `entry` may bring in code at `address`: code on a stack only where
