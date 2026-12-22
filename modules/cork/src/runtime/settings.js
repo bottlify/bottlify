@@ -55,13 +55,6 @@ export const SETTINGS = {
         doc: 'Workers the runtime opens itself; 0 when a host\'s pool lends them. Each takes'
             + ' 512 KiB of the run\'s memory for its translation tables and one word'
             + ' for progress.' },
-    // The run's cache the functions emitted are kept in (`kept.js`): every
-    // thread of the run reads them in place; absent, nothing is kept and a relink
-    // emits every function again (`diagnostics().kept` says so).
-    kept: { kind: 'host',
-        value: /** @type {import('./kept.js').KeptStore | undefined} */ (undefined), shown: 'none',
-        doc: 'The run\'s cache the functions emitted are kept in (`KeptStore`), read in place by'
-            + ' every thread of the run; absent, none is kept and a relink emits each again.' },
     // A translation's working tables lie in the run's memory (`emit/workspace.js`),
     // this thread's and its translation workers'.
     run: { kind: 'host',

@@ -5,17 +5,24 @@
  */
 
 /**
- * Regions' functions read off their batch's module, as the emitter would keep them
- * (`KeptFunction`): what a relink puts them into another module from. A region's functions lie
- * together, its copies' after its own, and name each other alone (`cut-module.test.js`).
+ * Regions' functions read off their batch's module: what a relink puts them into another from.
+ * A region's functions lie together, its copies' after its own, and name each other alone
+ * (`cut-module.test.js`).
  */
 
 import { functionReferences } from '../wasm/calls.js';
 import { Bytes, CODE, EXPORTS, FUNCTION, FUNCTIONS, HINTS, IMPORTS, exportsAt, importedAt, isRegion,
     sectionsOf } from './module-bytes.js';
 
-/** @typedef {Pick<import('./kept.js').KeptFunction, 'functions' | 'own' | 'calls' | 'body'>}
- *     RegionFunctions */
+/**
+ * A region's function and its copies', if it has them.
+ * @typedef {Object} RegionFunctions
+ * @property {[number, number[], number[], number][]} functions  of each its type, its locals as
+ *     the module declares them, where its branch hints lie and its body's length
+ * @property {number} own  which of them is the region's
+ * @property {number[]} calls  triples: where one names another, how long that is, and which
+ * @property {Uint8Array} body  the bodies, one after another
+ */
 
 /**
  * @param {Uint8Array} wasm  a batch's module, read while what this returns is asked

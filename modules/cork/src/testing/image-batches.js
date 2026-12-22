@@ -17,35 +17,41 @@ import { ownLayout } from '../runtime/layout.js';
 import { features } from '../wasm/features.js';
 
 const IMAGE_BASE = 0x401000;
-const FEATURES = features();
+export const FEATURES = features();
 
-/** The first regions of an image, as one batch; every third with its copies.
- * @param {number} bits @param {string} name @param {boolean} place
- * @param {import('../runtime/emit-built.js').EmitCache} [cache] */
-export function batchOf(bits, name, place, cache = undefined){
+/** The first regions of an image, `most` of them, and what they were formed by.
+ * @param {number} bits @param {string} name @param {number} [most] */
+export function regionsOf(bits, name, most = 24){
     const image = readFileSync(new URL(`../../bench/micro/images${bits === 64 ? '64' : ''}/${name}`,
         import.meta.url));
     const read = (/** @type {number} */ at)=>image[at - IMAGE_BASE] ?? 0xf4;
-    const form = { ...bits === 64 ? { mode: MODE_64 } : {}, translatable: (/** @type {number} */ at)=>
-        at >= IMAGE_BASE && at < IMAGE_BASE + image.length };
+    const mode = bits === 64 ? { mode: MODE_64 } : {};
+    const translatable = (/** @type {number} */ at)=>at >= IMAGE_BASE
+        && at < IMAGE_BASE + image.length;
     const entries = [IMAGE_BASE];
     const regions = [];
-    for (let i = 0; i < entries.length && i < 24; i++)
+    for (let i = 0; i < entries.length && i < most; i++)
     {
-        const region = formRegion(read, entries[i], form);
+        const region = formRegion(read, entries[i], { ...mode, translatable });
         regions.push(region);
         for (const target of region.blocks.flatMap(block=>block.exit.targets))
         {
-            if (form.translatable(target) && !entries.includes(target))
+            if (translatable(target) && !entries.includes(target))
             {
                 entries.push(target);
             }
         }
     }
-    const layout = ownLayout({ ramSize: 8 << 20, hashSlots: 1 << 16,
-        ...bits === 64 ? { bits } : {} });
+    return { regions, read, mode, layout: ownLayout({ ramSize: 8 << 20, hashSlots: 1 << 16,
+        ...bits === 64 ? { bits } : {} }) };
+}
+
+/** An image's first regions as one batch; every third with its copies.
+ * @param {number} bits @param {string} name @param {boolean} place */
+export function batchOf(bits, name, place){
+    const { regions, layout } = regionsOf(bits, name);
     return emitBatch(regions.map((region, i)=>({ region, entryTop: 0, copies: i % 3 === 0 })),
-        layout, FEATURES, { hash: true, place }, cache).module;
+        layout, FEATURES, { hash: true, place }).module;
 }
 
 /** The batches the tests go over: each image's, its functions placed and not. */

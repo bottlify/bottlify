@@ -251,6 +251,8 @@ export function recordsIn(reader, prefix, frames){
     };
     return {
         records: prefix,
+        /** @param {string} key */
+        nameOf: key=>`${prefix}${fileNameOf(key)}`,
         /** @param {string} key @param {Uint8Array} bytes @param {Uint8Array} [framed] */
         publish(key, bytes, framed){
             const { length, write } = framed ? asFramed(framed) : frames.framing(bytes);
@@ -489,6 +491,7 @@ export function createCacheTranslationStore(home, name, frames, said = console.e
         /** The names its records lie under in the run's cache (`recordsIn`). */
         records: prefix,
         recordIndex: home.join?.()?.shared,
+        nameOf: key=>bodyOf(fileNameOf(key)),
         recorded(key, written){
             kept(written, putting(key));
         },

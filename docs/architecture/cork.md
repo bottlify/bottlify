@@ -78,40 +78,25 @@ reads, which do not test their page, are not made to test from then on.
 
 ## Translation in Bottlify
 
-- **Several translation threads, one store of functions.** A process can have several translation
+- **Several translation threads, one store.** A process can have several translation
   threads, each with a batch of its own out. A relink, a merge, and a region formed again take over
-  running regions, so they go out alone. The functions already emitted, which a relink or merge
-  takes again rather than emitting them anew, belong to the run, not to a thread: they are bodies
-  of the run's cache (Cellar) under `cork/`
-  ([`runtime/kept.js`](../../modules/cork/src/runtime/kept.js)), named by a hash of their key,
-  read in place by every thread and handed back only under their own key and shape. A region
-  with copies is kept as its two functions, which call each other by their index in the module
-  and are renumbered where they land ([`wasm/calls.js`](../../modules/cork/src/wasm/calls.js)
-  finds those indices): emitted again at every relink, they were 86 % of the garbage a relink
-  of the stand's images left. Idle, or
-  when the cache's room is wanted under its one budget, they go cold to the run's disk
-  (`disk: 'run'`, this run's only); a run without a disk lets them go and emits them again. A relink asks a chunk's functions
-  back and waits for them before it hands the chunk over (`waitsBack` in
-  [`runtime/relink.js`](../../modules/cork/src/runtime/relink.js)), while each look finds fewer
-  away and not 250 ms past the last that came back - a game's keeper is on the run's thread
-  and brings them back one by one - and its translator reads them in place. One look was not
-  enough: in Doom 3 3152 of a relink's 3701 regions were emitted again, their functions on the
-  disk. Dropped instead, every one was emitted again:
-  in a 512 MB bottle Doom 3's relinks emitted 2955 of 4309 regions for that. The thread
-  that writes the run's cache keeps them; a translation thread or an executor in a worker reads
-  them in place and hands what it emitted to that thread with its answer. Nothing else keeps
-  them: a runtime given no run's cache (`kept`) keeps none, and its diagnostics' `kept` says so.
-  Without them a relink emits again what was emitted: a translation thread was busy 23.3 s
-  instead of 14.6 s while a game loaded.
-  A runtime's diagnostics count, of a batch's regions, those kept, taken or not kept and why
-  (`keptBatch`), and of a relink's, those taken and why each other was emitted again
-  (`keptRelink`: never emitted in this run, not kept, context or job differs, on the run's
-  disk and not back in time, gone from the run's cache), and how long relinks were held for functions coming back from the
-  disk (`keptWaits`); a game report prints them. An entry holds the region's shape and what the
-  emitter answered as tagged values with zigzag LEB128 integers
-  ([`runtime/values.js`](../../modules/cork/src/runtime/values.js)), read back without a text to
-  parse, each text decoded once (a hit makes 6.0 KB of garbage where JSON made 7.5): exact for a 64-bit program's addresses past 4 GiB, and on the stand's images 17.3 KB
-  an entry where Float64 numbers and JSON made it 19.8 KB.
+  running regions, so they go out alone. A relink or a merge emits nothing it need not: it takes
+  each region's function out of the module the region's batch was stored in, read by the
+  translating thread where the store keeps its records in the run's cache
+  ([`runtime/stored-functions.js`](../../modules/cork/src/runtime/stored-functions.js)). The
+  region's record must say the same bytes, the same variant and the same emitting options
+  (`options`, a hash of all of them); anything else is emitted. A region with copies is two
+  functions, which call each other by their index in the module and are renumbered where they land
+  ([`wasm/calls.js`](../../modules/cork/src/wasm/calls.js) finds those indices). A module is
+  inflated once for all its regions, one at a time, so a relink gathers its regions by module.
+  Records gone to the disk are asked back first (`waitsStored` in
+  [`runtime/relink.js`](../../modules/cork/src/runtime/relink.js)), a chunk waiting no longer than
+  250 ms past the last that came. A second copy of each function was kept in the run's cache for
+  this before, uncompressed: 243 MiB of a Doom 3 level. A store whose records do not lie there
+  (`recordIndex`, `nameOf`), or none, leaves a relink to emit its regions again.
+  A runtime's diagnostics say whence a relink's functions came (`relinkHow`: taken, or emitted
+  and why) and how long relinks were held for records on the disk (`relinkWaits`); a game report
+  prints them.
 - **A translation's working tables lie in the run's memory.** Forming and emitting a region
   works in typed tables a translating thread takes from one range of the run's memory
   ([`emit/workspace.js`](../../modules/cork/src/emit/workspace.js)), opened and closed as

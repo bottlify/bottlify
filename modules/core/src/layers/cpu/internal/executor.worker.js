@@ -176,12 +176,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     const link = side.open(here.parent);
     opened = link;
     const engine = await import(engineUrl);
-    storeRelay = storeClient({ ask: (method, args)=>link.ask('store', method, args),
-        call: (method, args)=>link.call('store', method, args),
+    storeRelay = storeClient({ call: (method, args)=>link.call('store', method, args),
         tell: (method, args)=>link.tell('store', method, args) }, engine.recordFrames);
     storeRelay.join(cache, records);
-    // The run's cache the translator keeps its functions in, read here in place.
-    const kept = storeRelay?.kept() ?? null;
     // Its takes of the run's account ask the process across the link, which
     // asks the run's cache for room and says a refusal (`createRemoteExecutor`).
     const across = (/** @type {string} */ method, /** @type {any[]} */ args)=>
@@ -210,8 +207,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         // The process fetches what it is asked back: this thread waits for it by name.
         waitForBodies: true,
         cork: { ...config.cork,
-            ...store === true && storeRelay !== null ? { store: storeRelay.store } : {},
-            ...kept === null ? {} : { kept } } });
+            ...store === true && storeRelay !== null ? { store: storeRelay.store } : {} } });
     if (interpreter)
     {
         interpreterReused = host.reuseInterpreter(interpreter);

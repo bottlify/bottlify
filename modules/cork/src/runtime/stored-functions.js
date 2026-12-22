@@ -1,0 +1,151 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The functions of running regions read out of the store for a relink, which puts them into one
+ * module: by a region's record, which says what it was emitted as, and its batch's module. A
+ * second copy of each function kept beside the store took 243 MiB of a level.
+ */
+
+import { createReader } from '@bottlify/cellar';
+import { unpackRegion } from './cache.js';
+import { moduleFunctions } from './module-functions.js';
+import { compressedLength, inflateInto, unframe } from './record-frame.js';
+
+/**
+ * Where a region's function is stored: its record's name, its module's key as the record says
+ * it, and that module's record's name.
+ * @typedef {{ record: string, key: string, module: string }} StoredAt
+ */
+
+/** @typedef {import('./module-functions.js').RegionFunctions
+ *     & { region: Omit<import('./emit-built.js').BatchRegion, 'exportName'> }} StoredFunction */
+
+/** What an emitter counts as it emits, and a function taken as it is was counted by once. */
+const COUNTED = Object.freeze({ unsupported: Object.freeze([]), refusals: Object.freeze([]),
+    relaxedReads: Object.freeze([]), x87RelaxedReads: 0 });
+
+/** Whether two of a shape's values are alike, lists by what is in them.
+ * @param {unknown} a @param {unknown} b @returns {boolean} */
+export const same = (a, b)=>a === b || Array.isArray(a) && Array.isArray(b)
+    && a.length === b.length && a.every((value, i)=>same(value, b[i]));
+
+/** Whether a record's function is what emitting the job would make.
+ * @param {import('./cache.js').CachedRegion} record
+ * @param {import('./emit-built.js').RelinkJob} job */
+function isOf({ shape, entryTop }, job){
+    return shape !== undefined && shape.hash === job.hash && entryTop === job.entryTop
+        && (shape.wide === true) === (job.precision === 'wide')
+        && (shape.narrow === true) === (job.precision === 'narrow')
+        && (shape.floats === true) === (job.floats === true)
+        && (shape.checked === true) === (job.checked === true)
+        && (shape.copies === true) === (job.copies === true)
+        && (shape.ownWindows === true) === (job.ownWindows === true)
+        && (shape.frameFallback ?? 0) === (job.frameFallback ?? 0)
+        && same(shape.targets, job.targets) && same(shape.stops, job.stops)
+        && same(shape.bases, job.bases);
+}
+
+/**
+ * `storedFunctions` of a store whose records lie in the run's cache (`recordIndex`), read by a
+ * reader that asks the keeper nothing.
+ * @param {import('@bottlify/cellar').SharedIndex} shared
+ */
+export function storedIn(shared){
+    const reader = createReader({ shared, keeper: { ownThread: false, reserve: ()=>false,
+        raise: ()=>false, raiseLater(){}, drop(){} } });
+    return storedFunctions((name, read)=>reader.with(name, read));
+}
+
+/**
+ * @param {<T>(name: string, read: (framed: Uint8Array) => T) => T | undefined} withBody
+ *     a record as the store keeps it, lent for the call; undefined where it is not in memory
+ */
+export function storedFunctions(withBody){
+    // One module at a time: a relink's jobs come with a module's regions together.
+    let name = '';
+    /** @type {ReturnType<typeof moduleFunctions> | null} */
+    let functions = null;
+    /** Where a module is inflated, for the next one too. */
+    let room = new Uint8Array(0);
+    /** @param {string} wanted */
+    const open = wanted=>{
+        if (wanted === name)
+        {
+            return functions;
+        }
+        name = wanted;
+        functions = withBody(wanted, framed=>{
+            const length = compressedLength(framed);
+            const size = length < 0 ? framed.length - 1 : length;
+            if (room.length < size)
+            {
+                room = new Uint8Array(size);
+            }
+            const record = room.subarray(0, size);
+            if (length >= 0)
+            {
+                inflateInto(framed, record);
+            }
+            else
+            {
+                record.set(/** @type {Uint8Array} */ (unframe(framed)));
+            }
+            const wasm = unpackRegion(record)?.module;
+            return wasm?.length ? moduleFunctions(wasm) : null;
+        }) ?? null;
+        return functions;
+    };
+    return {
+        /**
+         * @param {StoredAt | undefined} at @param {import('./emit-built.js').RelinkJob} job
+         * @param {string} options  what the relink emits under (`BuiltBatch.options`)
+         * @returns {StoredFunction | string}  the module's until the next is asked for; why not
+         */
+        take(at, job, options){
+            const record = at && withBody(at.record, framed=>{
+                const bytes = unframe(framed);
+                return bytes && unpackRegion(bytes);
+            });
+            if (!at || !record)
+            {
+                return 'no record';
+            }
+            if (!isOf(record, job))
+            {
+                return 'other code';
+            }
+            if (record.options !== options)
+            {
+                return 'other options';
+            }
+            if (record.moduleKey !== at.key)
+            {
+                return 'another module since';
+            }
+            let own = null;
+            try
+            {
+                own = open(at.module)?.of(record.exportName ?? 'r0') ?? null;
+            }
+            catch {
+                // Cut short, or bytes of something else: made again.
+                functions = null;
+            }
+            return own === null ? 'no module' : { ...own, region: {
+                .../** @type {any} */ (COUNTED), labels: record.labels, cut: record.cut,
+                closed: record.closed ?? [], entryTop: record.entryTop,
+                instructions: record.instructions,
+                ...record.privateLabels ? { privateLabels: record.privateLabels } : {} } };
+        },
+        /** Lets go of the module read last: a batch done, nothing of it is held. */
+        release(){
+            name = '';
+            functions = null;
+            room = new Uint8Array(0);
+        },
+    };
+}

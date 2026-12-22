@@ -16,6 +16,7 @@
  * (`copiesStep`). Each goes alone: it replaces regions that are running.
  */
 
+import { storedIn } from './stored-functions.js';
 import { formRegion, formedWith } from '../region.js';
 import { relinkBatch, relinkJob, relinkPages } from './emit-built.js';
 import { readableFrameOffset } from './pages.js';
@@ -37,13 +38,9 @@ const CALL_IN_COMPARES = 32;
 /** The least share of a call's samples its callees formed in take together:
  * below it the region is not worth forming again. */
 const WORTH_SHARE = 8;
-/**
- * How long a relink's chunk waits with none of its functions coming back from the run's
- * disk, in ms of the host's clock and in looks (a clock standing still): past it, the
- * rest are emitted again. One body back moves both on.
- */
-const KEPT_BACK_MS = 250;
-const KEPT_BACK_LOOKS = 1000;
+/** How long a relink's chunk waits with none more of its records back from the run's disk, in ms
+ * of the host's clock: past it, the regions of the rest are emitted again. */
+const STORED_BACK_MS = 250;
 
 /**
  * The callees of an indirect call worth forming into its region, by the
@@ -117,7 +114,7 @@ export function createRelink(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { codeBase, codeShared, emitLayout, entries, formHere, formOptions, found, layout,
         ramOf, read, settings, table, view } = /** @type {import('./state.js').Base} */ (state);
-    const { CALL_SITES_CAP, applyRelink, byPage, copiesWanted, counts, emitCache, emitOptions, kept,
+    const { CALL_SITES_CAP, applyRelink, byPage, copiesWanted, counts, emitOptions,
         finishBatch, forgetClosed, formableFrom, freeTranslator, logOf, placedLive,
         precisionFlags, precisionJob, recordAt, regions, stamp, translatorReady
     } = rt;
@@ -134,6 +131,9 @@ export function createRelink(state){
     /** A relink's lookups of what other executors relinked (`relinkedElsewhere`), while
      * they are out. @type {Promise<void> | null} */
     let adopting = null;
+    /** The stored functions as this thread reads them, for a relink with no worker.
+     * @type {ReturnType<typeof storedIn> | undefined} */
+    let storedHere;
     /** Whether this runtime has the process's relink (`claimRelink`). */
     let claimed = false;
     /** The relinks of the process in the store when this runtime last took them up. */
@@ -260,66 +260,81 @@ export function createRelink(state){
             transfer: [...copies.values()].map(bytes=>/** @type {ArrayBuffer} */ (bytes.buffer)) };
     };
 
-    /**
-     * The functions a chunk's regions were kept as, asked back where the run's cache put
-     * them out to its disk for room: a miss on a cold body brings it back
-     * (`KeptSpace.with`), so the translator that relinks them, which only reads, finds it.
-     * @param {RegionRecord[] | undefined} chunk @returns {number} those not in memory now
-     */
-    const askBack = chunk=>{
-        let away = 0;
-        for (const { kept: as } of kept === null ? [] : chunk ?? [])
-        {
-            if (as !== undefined && !as.startsWith('!')
-                && kept?.space.with(as.slice(as.indexOf(' ') + 1), ()=>true) === undefined)
-            {
-                away++;
-            }
-        }
-        return away;
+    /** Where a running region's function is stored, for a relink to take it from; none where
+     * no worker could read it there. @param {RegionRecord} record @param {any} store
+     * @returns {import('./stored-functions.js').StoredAt | undefined} */
+    const storedAt = (record, store)=>{
+        const key = record.moduleKey;
+        return key === undefined || !store?.recordIndex || !store.nameOf ? undefined
+            : { record: store.nameOf(rt.storeKey(rt.storedOf(record))), key,
+                module: store.nameOf(key) };
     };
-    /** The fewest of the next chunk's functions seen away, and when and after how many looks. */
-    let backFewest = Infinity;
-    let backAt = 0;
-    let backLooks = 0;
-    /** When the chunk under way was first held back; NaN where it is not. */
-    let heldAt = NaN;
     /**
-     * Whether the next chunk waits for its functions to come back from the run's disk: while
-     * they come, each look finding fewer away - the keeper brings them back on its own thread,
-     * one after another - and not past `KEPT_BACK_MS` (or `KEPT_BACK_LOOKS` looks) without one
-     * more back, where the cache has no room for them all or none comes.
-     * @param {RegionRecord[] | undefined} chunk
+     * A chunk whose stored records are asked back from the run's disk, how many answers are
+     * out, and when the last came.
+     * @type {{ chunk: RegionRecord[], out: number, away: number, at: number,
+     *     since: number } | null}
      */
-    const waitsBack = chunk=>{
-        const away = askBack(chunk);
-        const now = rt.nowMs();
-        if (away > 0 && away < backFewest)
+    let coming = null;
+    /** Asks the store for a chunk's records and modules to be in memory, once.
+     * @param {RegionRecord[] | undefined} chunk @param {any} store */
+    const bringBack = (chunk, store)=>{
+        if (chunk === undefined || coming?.chunk === chunk || !store?.recordIndex || !store.warm)
         {
-            backFewest = away;
-            backAt = now;
-            backLooks = 0;
+            return;
         }
-        if (away === 0 || now - backAt > KEPT_BACK_MS || ++backLooks > KEPT_BACK_LOOKS)
+        const keys = new Set(chunk.flatMap(record=>(record.moduleKey === undefined ? []
+            : [rt.storeKey(rt.storedOf(record)), record.moduleKey])));
+        const now = rt.nowMs();
+        const asked = coming = { chunk, out: keys.size, away: 0, at: now, since: now };
+        for (const key of keys)
         {
-            backFewest = Infinity;
-            if (!Number.isNaN(heldAt))
-            {
-                const held = now - heldAt, waits = counts.keptWaits;
-                waits.ms += held;
-                waits.longestMs = Math.max(waits.longestMs, held);
-                waits.notBack += away;
-                heldAt = NaN;
-            }
+            Promise.resolve(store.warm(key)).catch(()=>false).then(there=>{
+                asked.out--;
+                asked.away += there ? 0 : 1;
+                asked.at = rt.nowMs();
+            });
+        }
+    };
+    /** Whether the next chunk waits for its records: while they come, and no longer than
+     * `STORED_BACK_MS` without one more. @param {RegionRecord[] | undefined} chunk
+     * @param {any} store */
+    const waitsStored = (chunk, store)=>{
+        bringBack(chunk, store);
+        if (coming === null || coming.chunk !== chunk)
+        {
             return false;
         }
-        if (Number.isNaN(heldAt))
+        const now = rt.nowMs();
+        if (coming.out > 0 && now - coming.at <= STORED_BACK_MS)
         {
-            heldAt = now;
-            counts.keptWaits.chunks++;
-            counts.keptWaits.away += away;
+            return true;
         }
-        return true;
+        const waits = counts.relinkWaits;
+        waits.chunks++;
+        waits.away += coming.away;
+        waits.notBack += coming.out;
+        waits.ms += now - coming.since;
+        waits.longestMs = Math.max(waits.longestMs, now - coming.since);
+        coming = null;
+        return false;
+    };
+    /**
+     * Regions with those of one stored module together, the hottest modules first: a relink
+     * inflates a module once for all of its regions.
+     * @param {RegionRecord[]} records
+     */
+    const byModule = records=>{
+        /** @type {Map<string | undefined, { heat: number, records: RegionRecord[] }>} */
+        const modules = new Map();
+        for (const record of records)
+        {
+            const module = modules.get(record.moduleKey) ?? { heat: 0, records: [] };
+            modules.set(record.moduleKey, module);
+            module.heat += record.heat ?? 0;
+            module.records.push(record);
+        }
+        return [...modules.values()].sort((a, b)=>b.heat - a.heat).flatMap(one=>one.records);
     };
 
     /**
@@ -395,8 +410,8 @@ export function createRelink(state){
                 .sort((a, b)=>(b.heat ?? 0) - (a.heat ?? 0));
             const cold = waiting.filter(record=>(record.heat ?? 0) <= 1);
             /** @param {(record: RegionRecord) => boolean} left */
-            const queue = left=>[...chunksOf(hot.filter(left), settings.relinkRegions),
-                ...chunksOf(cold.filter(left),
+            const queue = left=>[...chunksOf(byModule(hot.filter(left)), settings.relinkRegions),
+                ...chunksOf(byModule(cold.filter(left)),
                     Math.min(settings.relinkCold, settings.relinkRegions))];
             rt.modulesSinceRelink = 0;
             quietElsewhere = false;
@@ -407,7 +422,7 @@ export function createRelink(state){
             if (adopt(waiting, store, left=>{
                 const rest = new Set(left);
                 relinkQueue = queue(record=>rest.has(record));
-                askBack(relinkQueue[0]);
+                bringBack(relinkQueue[0], store);
             }))
             {
                 return false;
@@ -415,7 +430,7 @@ export function createRelink(state){
             relinkQueue = queue(()=>true);
         }
         // Each chunk waits for its functions on the run's disk, else emitted again.
-        if (waitsBack(relinkQueue[0]))
+        if (waitsStored(relinkQueue[0], store))
         {
             return false;
         }
@@ -425,7 +440,7 @@ export function createRelink(state){
             relinkQueue = null;
         }
         // The next chunk's functions come back while this one is relinked.
-        askBack(relinkQueue?.[0]);
+        bringBack(relinkQueue?.[0], store);
         return relinkChunk(chunk, store);
     };
 
@@ -1015,7 +1030,7 @@ export function createRelink(state){
             jobs: chunk.map(record=>relinkJob({ entry: record.entry, hash: record.hash,
                 stops: record.stops, bases: record.bases,
                 formable: rt.facts.formable(record.facts) }, record, precisionJob(record))),
-            kept: chunk.map(record=>record.kept),
+            from: chunk.map(record=>storedAt(record, store)),
             ...given,
             form: formOptions,
         };
@@ -1027,7 +1042,8 @@ export function createRelink(state){
             return true;
         }
         const relinkedAt = performance.now();
-        const batch = relinkBatch(relink, emitLayout, found, emitOptions(), emitCache);
+        storedHere ??= store?.recordIndex ? storedIn(store.recordIndex) : undefined;
+        const batch = relinkBatch(relink, emitLayout, found, emitOptions(), storedHere);
         rt.emittedHereMs += performance.now() - relinkedAt;
         counts.emitMs += batch.emitMs;
         counts.encodeMs += batch.encodeMs;

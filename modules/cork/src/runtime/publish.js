@@ -18,10 +18,9 @@
 
 import { Cut } from './cut-module.js';
 import { formationOf, hashRegion, releaseBlocks, withRecords } from '../region.js';
-import { emitBatch, inputsOf, relinkJob } from './emit-built.js';
+import { emitBatch, relinkJob } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
-import { valueBytes } from './values.js';
 import { packRegion } from './cache.js';
 import { SUMMARY_PARTS, crtOf, emptyAt, outside, summaryOf, throughStack } from './summary.js';
 import { eachPiece } from './region-words.js';
@@ -60,7 +59,7 @@ export function createPublish(state){
         formOptions, found, read, settings } = /** @type {import('./state.js').Base} */ (state);
     const { EVICT_HOLD, WATCH_REGIONS, barrenAdd, batchInstances, bindFunction, byPage,
         checkedAt, closedIn, closedPages, compiledBytes, countExtents, counts, cover, coverKeys,
-        crtFormed, dropped, emitCache, emitOptions, evictedKeys, freeTranslator, heldStarts,
+        crtFormed, dropped, emitOptions, evictedKeys, freeTranslator, heldStarts,
         inFlight, instantiate, joinHeld, noteTaken, keepBatch, noteWay, ownKeys,
         precisionFlags, precisionJob, precisionOf, recordOf, refused, refusedWhy,
         regions, relaxedFlagReads, roundedKeys, shapeOf, share, sourcesChanged, stackCodeSeen,
@@ -125,8 +124,9 @@ export function createPublish(state){
      *     loose?: boolean, wrapped?: boolean, flat?: boolean, anyTop?: boolean,
      *     byHash?: boolean,
      *     replaces?: RegionRecord, targets?: [number, number[]][], copying?: boolean,
-     *     sites?: number[], waited?: boolean, kept?: string }} one
-     *     kept: its batch's `keptAs`; replaces: the region it is formed again from, with
+     *     sites?: number[], waited?: boolean, moduleKey?: string }} one
+     *     moduleKey: the stored module its function is in;
+     *     replaces: the region it is formed again from, with
      *     the callees of its indirect calls (`targets`), or with copies of the blocks inside
      *     its loops (`copying`); sites: the indirect calls it was formed again for, each
      *     spending one of its own reforms;
@@ -209,7 +209,7 @@ export function createPublish(state){
             narrow: one.narrow === true, floats: one.floats === true,
             frameFallback: one.frameFallback, checked: one.checked === true,
             ownWindows: one.ownWindows === true,
-            ...(one.kept === undefined ? {} : { kept: one.kept }),
+            moduleKey: one.moduleKey,
             copies: one.copies === true, blocks: built.labels.length,
             anyTop: one.anyTop ?? !withX87,
             ...((one.byHash ?? one.replaces?.byHash) === true ? { byHash: true } : {}),
@@ -424,8 +424,6 @@ export function createPublish(state){
         }
     };
 
-    const formSignature = emitCache && valueBytes(formOptions);
-
     /**
      * A formed region as this thread emits it, with its records (`withRecords`); null,
      * answered `changed` as a worker answers it, where its code was written as it formed.
@@ -433,11 +431,7 @@ export function createPublish(state){
      */
     const emitJob = one=>{
         const region = withRecords(one.region, formOptions, one.targets);
-        // withRecords replayed this job from the executor's immutable source spans.
-        const inputs = !formSignature || !region || region === one.region ? undefined
-            : inputsOf(formationOf(one.region, one.targets), formSignature,
-                [...one.region.formable ?? one.region.pages]);
-        return region === null ? null : { region, inputs, entryTop: one.entryTop,
+        return region === null ? null : { region, entryTop: one.entryTop,
             checked: one.checked, copies: one.copies === true, ...precisionJob(one) };
     };
 
@@ -457,13 +451,6 @@ export function createPublish(state){
      */
     const publishBatch = (metas, batch, compiled, store, later = false, covers = [])=>{
         const built = batch.results.filter(result=>result.ok);
-        for (let i = 0; i < metas.length && batch.keptAs !== undefined; i++)
-        {
-            const as = batch.keptAs[i];
-            metas[i].kept = as;
-            tally(counts.keptBatch, batch.keptHow[i] === 'taken' ? 'taken'
-                : as.startsWith('!') ? `not kept: ${as.slice(1)}` : 'kept');
-        }
         /** @type {any[]} */
         const apart = [];
         /** @type {import('./emit-built.js').EmitJob[]} */
@@ -497,7 +484,7 @@ export function createPublish(state){
             }
         }
         const here = apart.length === 0 ? 0 : publishBatch(apart, emitBatch(apartJobs,
-            emitLayout, found, emitOptions(), emitCache), null, store);
+            emitLayout, found, emitOptions()), null, store);
         if (built.length === 0)
         {
             uncoverKeys(covers);
@@ -520,6 +507,7 @@ export function createPublish(state){
             foldTranslation(result.region);
             if (store !== null)
             {
+                metas[i].moduleKey = key;
                 const storeAt = clock();
                 trace('put', metas[i]);
                 store.put(storeKey(metas[i]), packRegion({ ...result.region,
@@ -565,10 +553,9 @@ export function createPublish(state){
      */
     const applyRelink = (records, batch, compiled, store, later = false)=>{
         // Absent from a module another runtime relinked, taken from the store.
-        for (let i = 0; i < records.length && batch.keptAs !== undefined; i++)
+        for (let i = 0; i < records.length && batch.how !== undefined; i++)
         {
-            records[i].kept = batch.keptAs[i];
-            tally(counts.keptRelink, batch.keptHow[i]);
+            tally(counts.relinkHow, batch.how[i]);
         }
         if (!batch.results.some(result=>result.ok))
         {
@@ -625,6 +612,7 @@ export function createPublish(state){
         rt.transferChecks?.relink(record, region.privateLabels);
         joinHeld(record, instance);
         record.linked = true;
+        record.moduleKey = key;
         counts.relinked++;
         // Moved to a module another runtime relinked (`relinkedElsewhere`): nothing to store.
         if (store === null && key !== undefined)
@@ -889,6 +877,7 @@ export function createPublish(state){
             // once for every region of it; a record with a module of its own
             // is that module alone.
             const { cut } = one;
+            one.moduleKey = one.cached.moduleKey;
             // A cut is known by itself: its batch's key names a module with every region.
             const key = cut ? undefined : one.cached.moduleKey;
             const bytes = cut ? cut.bytes : key === undefined ? one.cached.module
@@ -983,7 +972,7 @@ export function createPublish(state){
             // program runs on without it.
             const jobs = unbuilt.map(emitJob);
             const emittedAt = performance.now();
-            const batch = emitBatch(jobs, emitLayout, found, emitOptions(), emitCache);
+            const batch = emitBatch(jobs, emitLayout, found, emitOptions());
             emittedHereMs += performance.now() - emittedAt;
             counts.emitMs += batch.emitMs;
             counts.encodeMs += batch.encodeMs;

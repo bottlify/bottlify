@@ -22,7 +22,6 @@ page or the core's `EngineConfig` parts from it.
 | `worker` | on where `Worker` exists, unless `feed` is `'slice'` | Emit and compile in translation workers; `false` translates on the calling thread. |
 | `workerUrl` | beside the runtime | Where `translator.worker.js` is, when a bundler moves it. |
 | `translators` | 1 | Workers the runtime opens itself; 0 when a host's pool lends them. Each takes 512 KiB of the run's memory for its translation tables and one word for progress. |
-| `kept` | none | The run's cache the functions emitted are kept in (`KeptStore`), read in place by every thread of the run; absent, none is kept and a relink emits each again. |
 | `run` | none | The run's memory as this thread opened it (Cellar's `MemoryHandle`): this thread and its translation workers each take one range of it for a translation's working tables; without it a thread that translates fails. |
 | `sharedCode` | none | Where the process's record of code shared between its executors lies, and which executor this runtime is, when other executors share its page flags. |
 | `doorbell` | none | The words a translation worker rings after it answers: the count of answers posted and the bell the engine thread sleeps on, its count followed by the count of the waits asleep on it. |

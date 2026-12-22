@@ -9,7 +9,7 @@ import { placeTsc } from './internal/tsc.js';
 import { mayWait, openAccount } from '@bottlify/cellar';
 import { codeNudgesMade, releasedCode } from './internal/gc-nudge.js';
 import { createBell, createRemoteExecutor } from './internal/executor.js';
-import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE } from './internal/store-relay.js';
+import { STORE_SPACE } from './internal/store-relay.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './internal/unbroken.js';
 import { wholeAddress } from '../../system/address.js';
 import { placeWords } from '../../system/placed-words.js';
@@ -45,17 +45,6 @@ export const DEFAULT_MEMORY_SIZE = 1024 * 1024 * 1024;
  * modules go to stay under that.
  */
 export const TRANSLATION_ZONE_BYTES = 256 * 1024 * 1024;
-
-/**
- * The run's cache as the translator is given it (`KeptStore`): its emitted
- * functions under `cork/`, which go to the run's disk when idle or when their
- * room is wanted, and come back for a relink (`KEPT_OPTIONS`).
- *
- * @param {any} cache  the cache layer's api
- * @returns {import('./engine.js').KeptStore & { space: import('../cache/module.js').CacheSpace }}
- */
-const keptStore = cache=>({ space: cache.space(KEPT_SPACE, KEPT_OPTIONS), prefix: `${KEPT_SPACE}/`,
-    join: cache.join });
 
 /**
  * What an executor's worker costs the tab while it stands: its JavaScript
@@ -1118,15 +1107,9 @@ export function createCpuModule(){
                         entryVector: settings.entryVector,
                         initialStack: settings.initialStack,
                         thunkBase: settings.thunkBase,
-                        // The functions the translator emitted kept in the run's
-                        // cache (`KEPT_SPACE`): every thread of the run - each
-                        // executor, every translation worker - takes what any of
-                        // them emitted rather than emitting it again; this thread
-                        // reserves their bodies, the emitting executor fills them. The translator
-                        // stops forming while another executor waits for this
-                        // one's answer (`awaitedBy`).
+                        // The translator stops forming while another executor waits for
+                        // this one's answer (`awaitedBy`).
                         cork: { ...settings.cork,
-                            kept: keptStore(cache),
                             ...several ? { atomic: true,
                                 awaited: ()=>state.awaited?.() === true } : {} },
                         closedBelow: settings.closedBelow,
@@ -1205,7 +1188,7 @@ export function createCpuModule(){
                         // opens a translator of its own.
                         const cork = Object.fromEntries(Object.entries(hostConfig.cork)
                             .filter(([key, value])=>key !== 'store' && key !== 'doorbell'
-                                && key !== 'kept' && typeof value !== 'function'));
+                                && typeof value !== 'function'));
                         // Where the pool lends this process's executors workers
                         // too (`executorTranslators`), each waits for its lend,
                         // emitting on its own thread meanwhile, as the process's
@@ -1227,8 +1210,7 @@ export function createCpuModule(){
                                 ? { workerUrl: new URL(settings.executorWorker) } : {}),
                             unbroken: state.unbroken?.placed,
                             store: hostConfig.cork?.store ?? null,
-                            cache: { join: cache.join, space: cache.space(STORE_SPACE),
-                                kept: hostConfig.cork.kept.space },
+                            cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused,
                                 pageFile: cache.pageFile, lost: loss, warm: warmBody },
                             storeFailed: loss,

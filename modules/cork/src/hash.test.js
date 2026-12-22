@@ -8,7 +8,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, fnv1aString, positionStep } from './hash.js';
 import { moduleDigest } from './runtime/cache.js';
-import { keptName } from './runtime/kept.js';
 import { layoutId } from './runtime/layout.js';
 import { fingerprint, maskedFingerprint } from './helpers.js';
 import { hashOfPlan, hashPlan, hashRegion } from './region.js';
@@ -26,9 +25,6 @@ const random = seed=>{
 const next = random(0xbb67ae85);
 const ROUNDS = 300;
 const bytesOf = ()=>Uint8Array.from({ length: next(301) }, ()=>next(256));
-/** Every UTF-16 unit, lone surrogates included. */
-const textOf = ()=>String.fromCharCode(...Array.from({ length: next(120) },
-    ()=>(next(4) === 0 ? next(0x10000) : 0x20 + next(0x5f))));
 
 // The code these replaced, verbatim, each to its own output: every one of these
 // answers is a key something kept compares.
@@ -44,19 +40,6 @@ function moduleDigestBefore(bytes){
     }
     return `${(high >>> 0).toString(16)}${(low >>> 0).toString(16).padStart(8, '0')}`
         + `-${bytes.length.toString(16)}`;
-}
-
-/** runtime/kept.js. @param {string} key */
-function keptNameBefore(key){
-    let a = 0x811c9dc5;
-    let b = 0x01000193;
-    for (let i = 0; i < key.length; i++)
-    {
-        const unit = key.charCodeAt(i);
-        a = Math.imul(a ^ unit, 0x01000193);
-        b = Math.imul(b ^ (unit + i), 0x01000193);
-    }
-    return `${(a >>> 0).toString(36)}.${(b >>> 0).toString(36)}`;
 }
 
 /** runtime/layout.js. @param {Record<string, number | string>} fields */
@@ -192,8 +175,6 @@ test('the keys cork kept answer what they answered before the hash was shared', 
     {
         const bytes = bytesOf();
         assert.equal(moduleDigest(bytes), moduleDigestBefore(bytes));
-        const key = textOf();
-        assert.equal(keptName(key), keptNameBefore(key));
         // A layout's fields are names and numbers: the code before took a
         // character outside the BMP by its first unit only, which no layout has.
         /** @type {Record<string, number | string>} */

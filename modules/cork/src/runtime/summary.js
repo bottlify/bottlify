@@ -190,7 +190,7 @@ function summarise(region, entryTop){
     }
     page[BLOCKS] = blocks.length;
     let from = next;
-    // The formable first, in their own order: a kept function is found by that list.
+    // The formable first, in their own order, as a region formed again is told them.
     for (const at of formable)
     {
         put(at << PAGE_BITS | FORMABLE | (own.has(at) ? OWN : 0) | (reads.has(at) ? READ : 0));

@@ -247,14 +247,12 @@ export function createDiagnostics(state){
         // always agree.
         relinks: 0, relinked: 0, adopted: 0, adoptions: 0, relinkNotQuiet: 0, relinkElsewhere: 0,
         relinkBytes: 0, merges: 0, merged: 0, reforms: 0, copied: 0,
-        // The run's cache of emitted functions (`kept.js`): of a batch's regions, kept,
-        // taken, or why not kept (`keptAs`); of a relink's or merge's, taken, or why
-        // emitted again (`keptHow`).
-        /** @type {Record<string, number>} */ keptBatch: {},
-        /** @type {Record<string, number>} */ keptRelink: {},
-        // The relinks held back for functions not in memory, on the disk or gone: the chunks,
-        // their functions away at first and still away when each went, and how long it was held.
-        keptWaits: { chunks: 0, away: 0, notBack: 0, ms: 0, longestMs: 0 },
+        // Whence a relink's or merge's functions came: taken from the store's modules, or why
+        // emitted again (`BuiltBatch.how`).
+        /** @type {Record<string, number>} */ relinkHow: {},
+        // The relinks held back for records on the run's disk: the chunks, their records not
+        // there and still out when each went, and how long it was held.
+        relinkWaits: { chunks: 0, away: 0, notBack: 0, ms: 0, longestMs: 0 },
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
@@ -603,16 +601,10 @@ export function createDiagnostics(state){
             relinkElsewhere: counts.relinkElsewhere,
             // Of `moduleBytes`, the modules relinks and merges built again.
             relinkBytes: counts.relinkBytes,
-            // Of a batch's regions and of a relink's: where their functions came from or
-            // went (`keptAs`, `keptHow`), and the puts the run's cache refused for room.
-            keptBatch: { ...counts.keptBatch },
-            keptRelink: { ...counts.keptRelink },
-            keptWaits: { ...counts.keptWaits },
+            relinkHow: { ...counts.relinkHow },
+            relinkWaits: { ...counts.relinkWaits },
             // Where batches' bytes were made (`batch-rooms.js`).
             batchRooms: rt.batchRooms.figures(),
-            // Whether the modules stored were read again (`module-tally.js`), under `timings`.
-            storedModules: rt.moduleTally?.figures(),
-            keptNotStored: rt.keptCounts.notStored,
             merges: counts.merges,
             // The regions those merges built again, of `relinked`.
             merged: counts.merged,
@@ -883,17 +875,6 @@ export function createDiagnostics(state){
                 : rt.translatorLoading() ? 'loading' : 'none'),
             translators: rt.translators.length,
             translatorsReady: rt.translators.filter(one=>one.ready).length,
-            // A false write result, including a superseded reservation for fill.
-            // A put can report success when the newer entry already won.
-            kept: rt.emitCache === undefined
-                ? 'not kept: the host gave no run\'s cache (`kept`), so a relink emits every'
-                    + ' function again'
-                : { hits: rt.emitCache.hits + rt.keptCounts.workerHits,
-                    inlineHits: rt.emitCache.hits, handed: rt.keptCounts.handed,
-                    notStored: rt.keptCounts.notStored,
-                    // How often each was read again, under `timings`.
-                    ...rt.emitCache.tally
-                        ? { bodies: rt.emitCache.tally.figures(rt.regions) } : {} },
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
         };
     };

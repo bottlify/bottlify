@@ -43,12 +43,12 @@ errors -- what the engine did not do:
 
 frames: 4 mapped (1 paged out) in 2 runs of one delta, 1 distinct deltas; the largest 4 at 0xc1710000; frames/runs by kind: own 4/2, lent 0/0, shared 0/0, unknown 0/0, past 0/0, null 65531/3; backed since open: map 3, ZERO 1, fill 1, disk 0, lend 0; placement: alternate 0, single takes 0, spaces 1
 frame audit: 0 of 3890 entries disagree with their frame
-    kept functions: batches 2585: kept 2585; relinks 2584: taken 2584; puts refused for room 0
+    relinked functions: 40: taken 40; held for records on the disk 1 chunks, 10 ms, longest 10 ms; 0 records not there, 0 not waited for
     module lives: instances 41 made, 0 collected, 41 alive, 31 past the 10 held; compiled 41 made, 41 alive; held by kind: batch 4 (5 regions), relinked 5 (35 regions), adopted 1 (16 regions)
   store modules: 12 held (0.0 MiB), 30 added, 5 sent again, 18 let go, of them 18 retired after replacement or eviction
 ```
 
-From `tools/cdp_test/reports/game-2026-11-14T03-28-29-645Z.txt (a run of steam-231160 without its .NET runtime; it printed "undefined" for the missing version, which the title line now leaves out). Separate frames line from Node 26.15.0, image-frames.fixture.js host with 64 MiB RAM, three pages mapped, one discarded and read, one of two source pages read; the frame audit line from a Doom 3 demo run (3f84befac918afe335547b36, --memory 512, 300 s) on core e108ce089 with Cellar 1a915de, 2026-12-19; the kept functions line from the cork host on the load-x87 micro workload (30 iterations, a Map as the run's cache, relinkAfter 2, relinkQuiet 100000), Node 26.15.0, 2026-12-19; the module lives line from the second of two executors meeting new code every turn while the first relinks (shared-code.test.js, no collection run), Node 26.15.0, 2026-12-19; the store modules line from the same pieces in 6 waves run by a process over a link to a store that keeps its modules (store-link.test.js), Node 26.15.0, 2026-12-19`. The first lines are how the run ended (exit 0xC0000005 here); "errors" and "imports nothing claimed" are what the engine lacked, the first thing to implement. The rest of a report is the address space, the last host calls and, with flags, profiles and frames. The frames line shows frames/runs by kind. Changes of kind split local runs only. Null counts holes and past means physical offsets beyond RAM. Backing and placement count events since open, spaces counts the open spaces now. The frame audit line is Cellar's frames.audit at the run's end: entries that map a page not their frame's, or a frame away read with no check; any above 0 is a frame reading another's bytes or a page given back, named with its kind, bits, place and owner. The kept functions line (cork section) counts a batch's regions as kept, taken or not kept and why, and a relink's or merge's as taken from the run's cache or emitted again and why (never emitted in this run: from the store; not kept: the batch could not keep it; context or job differs; on the run's disk, not back in time: cold, and the relink waited no longer; gone from the run's cache: dropped, or its put refused for room). The module lives line counts the translator's wasm instances and compiled modules made and collected: alive past held is code a relink replaced that something still keeps; it falls only after a collection, so a report read early overstates it; held by kind splits the held modules into batch (no relink gathered them), relinked here and adopted from another executor's relink, with their regions: many batch modules of a region or two are code no relink reached. The store modules line is what the run's thread keeps compiled for its processes (app.storeModules()): the retired count includes modules the holder dropped on request after replacement or eviction. A module another runtime still uses can stay charged until its last release.
+From `tools/cdp_test/reports/game-2026-11-14T03-28-29-645Z.txt (a run of steam-231160 without its .NET runtime; it printed "undefined" for the missing version, which the title line now leaves out). Separate frames line from Node 26.15.0, image-frames.fixture.js host with 64 MiB RAM, three pages mapped, one discarded and read, one of two source pages read; the frame audit line from a Doom 3 demo run (3f84befac918afe335547b36, --memory 512, 300 s) on core e108ce089 with Cellar 1a915de, 2026-12-19; the relinked functions line from 40 seeded functions in batches of 3, one translation worker, a store in a run's cache (as stored-functions.test.js runs them), Node 24.22.3 x64, 2026-12-22; the module lives line from the second of two executors meeting new code every turn while the first relinks (shared-code.test.js, no collection run), Node 26.15.0, 2026-12-19; the store modules line from the same pieces in 6 waves run by a process over a link to a store that keeps its modules (store-link.test.js), Node 26.15.0, 2026-12-19`. The first lines are how the run ended (exit 0xC0000005 here); "errors" and "imports nothing claimed" are what the engine lacked, the first thing to implement. The rest of a report is the address space, the last host calls and, with flags, profiles and frames. The frames line shows frames/runs by kind. Changes of kind split local runs only. Null counts holes and past means physical offsets beyond RAM. Backing and placement count events since open, spaces counts the open spaces now. The frame audit line is Cellar's frames.audit at the run's end: entries that map a page not their frame's, or a frame away read with no check; any above 0 is a frame reading another's bytes or a page given back, named with its kind, bits, place and owner. The relinked functions line (cork section) counts a relink's or merge's regions as taken from the store's modules, or emitted again and why (no store to read: its records do not lie in the run's cache; no record or no module: gone, or still on the disk past the wait; other code, other options, another module since: the record is no longer of what runs), and how long relinks were held for records on the disk. The module lives line counts the translator's wasm instances and compiled modules made and collected: alive past held is code a relink replaced that something still keeps; it falls only after a collection, so a report read early overstates it; held by kind splits the held modules into batch (no relink gathered them), relinked here and adopted from another executor's relink, with their regions: many batch modules of a region or two are code no relink reached. The store modules line is what the run's thread keeps compiled for its processes (app.storeModules()): the retired count includes modules the holder dropped on request after replacement or eviction. A module another runtime still uses can stay charged until its last release.
 
 ### Where is a Chromium whose native frames have names - the Electron release with public breakpad symbols - and is it fetched?
 
@@ -519,7 +519,7 @@ From `module-memory.mjs under node 26.13.1 (V8 14.6) with each set of flags, the
 [`translator/live-modules.mjs`](translator/live-modules.mjs): `node --expose-gc tools/translator/live-modules.mjs [--bits 32|64|both] [--executors 1|2|both] [--scale X] [--share] [--json] [--set key=value ...]`
 
 ```
-inputs: kept functions, translation zone, store a process (in memory, alone an executor), atomics with several executors; no translation worker, no disk
+inputs: translation zone, store a process (in memory, alone an executor), atomics with several executors; no translation worker, no disk
 32-bit, 1 executor, scale 0.25
  phase    published   held  alive  before    made modules  held KiB  made KiB
  load          1028   1028   1028    1029    1029      15       746       757
@@ -540,7 +540,7 @@ inputs: kept functions, translation zone, store a process (in memory, alone an e
  peak held 9615 functions, 6760 KiB; peak alive before a collection 13905; made 28322 for 9110 published at most (3.11x); relinks 8, adoptions 4, let go cold 77; compiled in the process 28322 functions in 375 modules; 212.0 s of this machine
 ```
 
-From `live-modules.mjs --bits 32 --executors both, default scale 0.25, one run per configuration, Node 26.15.0 on macOS arm64 (Apple M1) with tests running alongside, 2026-12-21`. Each row sums the executors at a phase end. `published` counts running regions. `held` counts all region functions in their modules. `before` and `alive` count functions in live compiled modules before and after a forced collection. The engine's collection timing affects `before`. `made` includes recompilations from the store and relinks, even when the body came from `kept`. The multiple divides `made` by the largest published total sampled about every 3 ms of guest work and at each phase end (`peak.published` in JSON). With two executors, the peak was 9,110 regions. No phase ended with more than 6,763. The process count includes a compilation just once even when both executors use the module with `--share`. Run measurements one at a time because they count compilations across the process.
+From `live-modules.mjs --bits 32 --executors both, default scale 0.25, one run per configuration, Node 26.15.0 on macOS arm64 (Apple M1) with tests running alongside, 2026-12-21`. Each row sums the executors at a phase end. `published` counts running regions. `held` counts all region functions in their modules. `before` and `alive` count functions in live compiled modules before and after a forced collection. The engine's collection timing affects `before`. `made` includes recompilations from the store and relinks. The multiple divides `made` by the largest published total sampled about every 3 ms of guest work and at each phase end (`peak.published` in JSON). With two executors, the peak was 9,110 regions. No phase ended with more than 6,763. The process count includes a compilation just once even when both executors use the module with `--share`. Run measurements one at a time because they count compilations across the process.
 
 ### What are the wasm bytes a run translates made of: the guest's own work, the memory path, flags, exits, x87 bookkeeping, dispatch, against the guest bytes they cover?
 
@@ -720,60 +720,64 @@ allocated a frame, sampled: engine 53 KB, worker 172 KB; a draw: engine 90 bytes
 
 From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on dc3df6295 with this change, node 24.22.3 on a 4-core Linux VM, 2026-12-21`. A line a run: the median over the frames after the warm ones of the engine's time a frame (the frame's wall time less the worker's) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer, the fake GPU's work). Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller; the fake GPU's own (fake-device.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.
 
-### How much JS heap and time does each translation stage cost per region, how many bytes of buffers are made and copied per wasm byte from emitting to stored, and how much of a kept relink still goes to forming?
+### How much JS heap and time does each translation stage cost per region, how many bytes of buffers are made and copied per wasm byte from emitting to stored, and how much a relink from stored modules costs beside one that emits?
 
 [`bench/emit-stages.mjs`](bench/emit-stages.mjs): `node tools/bench/emit-stages.mjs [--runs 3] [--json FILE] [--check | --write | --buffers]`
 
 ```
-Median of 3 sweeps after warmup, JS heap budget +5%
-bits stage         regions   us/region    B/region   hits   form share
-32   decode           6486       53.29     23650.4
-32   unrecorded       6486      129.53     14516.3
-32   form             6486      121.52     40540.0
-32   prepare          6486       13.46     10488.7
-32   emit             6486      360.88    117435.8
-32   encode           6486        6.71       384.0
-32   compile          6486       62.66       290.1
-32   instantiate      6486       11.14      3185.8
-32   freshForm         681      146.29     10568.3
-32   fresh             681      788.78    198966.9      0   18.5%
-32   replay            681       28.09      9416.9    674   5.1%
-32   fresh+copies      681      855.02    210906.5      0   16.5%
-32   replay+copies     681       25.44     10430.8    674   5.5%
-32   shared            681      862.02    189065.7
-32   answer            681        0.46        96.4
-32   worker            681        0.18       353.9
-32   executor          681        1.07      3729.8
-us/job                   form        lookup       prepare          emit        encode       compile   instantiate
-fresh                  146.29          3.28          1.03        573.58          3.13         23.94          2.25
-replay                   1.37         10.88          0.52          6.18          2.15          5.61          1.21
-fresh+copies           142.33          3.13          0.95        649.47          3.55         21.55          2.28
-replay+copies            1.40          8.03          0.48          7.07          2.80          6.87          1.12
-64   decode           3258      105.48     35306.8
-64   unrecorded       3258      252.05     23558.2
-64   form             3258      253.36     62029.5
-64   prepare          3258       17.43     10327.2
-64   emit             3258      481.36    154598.2
-64   encode           3258        8.82       415.4
-64   compile          3258       77.83       284.5
-64   instantiate      3258       13.56      3198.1
-64   freshForm         543      180.60     11614.1
-64   fresh             543      767.01    182474.1      0   23.5%
-64   replay            543       23.18      8847.7    540   2.9%
-64   fresh+copies      543      790.76    194783.2      0   21.8%
-64   replay+copies     543       20.58      9708.1    540   3.0%
-64   shared            543      953.66    170301.9
-64   answer            543        0.70       160.5
-64   worker            543        0.36       377.0
-64   executor          543        1.36      3897.6
-us/job                   form        lookup       prepare          emit        encode       compile   instantiate
-fresh                  180.60          3.07          1.31        513.68          3.33         23.97          2.43
-replay                   0.67         13.33          0.58          1.11          2.31          4.97          1.16
-fresh+copies           172.08          2.87          1.22        554.04          3.82         19.21          2.25
-replay+copies            0.67          9.12          0.59          1.09          2.76          6.08          1.12
+32   decode           6486       93.11     23708.4
+32   unrecorded       6486      216.49     15068.5
+32   form             6486      234.46     40720.1
+32   prepare          6486       36.12     10606.7
+32   emit             6486      755.31    116891.1
+32   encode           6486       19.14       431.4
+32   compile          6486      163.57       283.8
+32   instantiate      6486       44.36      3273.0
+32   freshForm         681      271.29     10644.7
+32   fresh             681     1374.56    190079.7      0   19.7%
+32   replay            681      220.91     15827.9    681   not measured
+32   fresh+copies      681     1572.90    208671.6      0   17.4%
+32   replay+copies     681      130.23     17786.2    681   not measured
+32   shared            681     1399.28    186779.9
+32   answer            681        3.57      1174.4
+32   worker            681        0.37       361.1
+32   executor          681        1.73      3240.5
+bits buffers   modules  wasm bytes  made B/wasm B  copied B/wasm B
+32   worker         33     8927684          0.520            1.251
+32   inline         33     8927684          0.067            1.251
+us/job                   form       prepare          emit        encode       compile   instantiate
+fresh                  271.29          2.02       1062.52          7.67         43.41          5.97
+replay           not measured          1.80          1.78          7.21         21.84          5.25
+fresh+copies           272.38          2.06       1267.04          8.61         45.36          6.30
+replay+copies    not measured          1.31          1.61          6.75          8.12          4.89
+64   decode           3258      146.78     35243.5
+64   unrecorded       3258      340.51     24573.4
+64   form             3258      435.64     62328.4
+64   prepare          3258       38.01     10188.7
+64   emit             3258      890.40    150797.4
+64   encode           3258       24.09       403.0
+64   compile          3258      185.71       272.5
+64   instantiate      3258       47.69      3288.6
+64   freshForm         543      289.45     11371.1
+64   fresh             543     1288.00    173101.3      0   24.4%
+64   replay            543      113.92     17129.2    543   not measured
+64   fresh+copies      543     1304.28    184616.9      0   22.4%
+64   replay+copies     543      137.02     19474.9    543   not measured
+64   shared            543     1372.66    166880.6
+64   answer            543        3.76      1303.9
+64   worker            543        0.65       384.8
+64   executor          543        1.62      3413.9
+bits buffers   modules  wasm bytes  made B/wasm B  copied B/wasm B
+64   worker         27     7360089          0.600            1.276
+64   inline         27     7360089          0.069            1.276
+us/job                   form       prepare          emit        encode       compile   instantiate
+fresh                  289.45          2.13        952.48          7.62         29.46          5.90
+replay           not measured          1.38          1.69          6.47         15.07          4.51
+fresh+copies           303.83          1.89        973.75          8.55         36.85          6.19
+replay+copies    not measured          1.46          1.76          7.36          7.81          4.48
 ```
 
-From `node --max-old-space-size=512 tools/bench/emit-stages.mjs --check on c651fdc2f with per-profile warmup, Node 26.15.0, shared 8 GB arm64 Mac, 2026-12-20`. The digest walk uses six configurations per entry and adds seeded sequences only at 32 bits. Decode replays recorded regular and scratch calls on a plain reader. Unrecorded is forming as an executor does it, without instruction records (formRegion's records: false), in a sampling pass of its own: sampled in the same pass as form, the two shared sites and form read 7% high. Form includes decoding, so the two rows overlap. Host features come from the corpus. Probing the engine would compile a module during setup. Standalone prepare includes the builder, layout and prepareModule. Emit includes finish and export. Encode is toBytes. Compile constructs a WebAssembly.Module and can hit the engine cache. Instantiate constructs an Instance over existing memory, table and helper exports. It excludes publication and execution. Time is the median sweep divided by its region count. A separate V8 sampling pass uses markers in allocation order and includes collected objects. Those bytes cover the JS heap only, excluding native compiler memory. The buffers behind arrays are counted exactly instead (external-bytes.mjs), per wasm byte, from emitting to stored in a run's cache: worker is a batch in a range its executor lent with its functions handed over, inline one made on the storing thread. A range of the run's memory is not a buffer made; a loop writing byte by byte is not seen. --buffers prints only these, with the lines that make and copy most, in under a minute. On Node 24.22.3 x64: 32 bits worker 0.546 made and 3.548 copied, inline 0.064 and 2.397; 64 bits worker 0.732 and 3.586, inline 0.066 and 2.424. Relink uses image jobs in batches of up to 32, first with an empty store and then with the same store. The freshForm row measures the part of fresh spent forming worker misses. Its bytes and time are included in fresh. +copies requests all function copies. Hits count reused functions and form share is the median fraction of relink time spent inside formRegion, including any misses and excluding compilation and instantiation. The us/job rows time formRegion, withFunction up to a hit or miss, prepareModule, emitRegion plus finishModule, encoding, compilation and instantiation separately. Their sum omits bookkeeping, installation and storage. Lookup includes loan validation. It only applies to relinks. A missing clock reads "not measured". Worker and executor measure receiving the shared request and fresh answer on a local MessagePort, including record decoding. They exclude sender work and scheduling. Delivery time uses five passes. --runs controls timing alone. Each allocation profile warms its workload after the preceding collection, except compilation, which averages three separate profiles to limit cache reuse. Relinks average three passes, delivery six. Compilation, instantiation and delivery sample at 128 B and the rest at 4096 B. JSON includes sweep totals in ms, per-pass byte estimates by stage and site, and wasm digests. --check gates bytes alone against emit-stages.json. See the [calibration](bench/emit-stages.md) for spread and sensitivity. Use --write to replace the budget after verifying a change.
+From `node --max-old-space-size=2048 tools/bench/emit-stages.mjs --runs 3, Node 24.22.3, shared 4-core x86-64 VM, tests running alongside, 2026-12-22; the budgets of replay and of the buffers are from it, the rest from Node 26.15.0 on arm64 (emit-stages.md)`. The digest walk uses six configurations per entry and adds seeded sequences only at 32 bits. Decode replays recorded regular and scratch calls on a plain reader. Unrecorded is forming as an executor does it, without instruction records (formRegion's records: false), in a sampling pass of its own: sampled in the same pass as form, the two shared sites and form read 7% high. Form includes decoding, so the two rows overlap. Host features come from the corpus. Probing the engine would compile a module during setup. Standalone prepare includes the builder, layout and prepareModule. Emit includes finish and export. Encode is toBytes. Compile constructs a WebAssembly.Module and can hit the engine cache. Instantiate constructs an Instance over existing memory, table and helper exports. It excludes publication and execution. Time is the median sweep divided by its region count. A separate V8 sampling pass uses markers in allocation order and includes collected objects. Those bytes cover the JS heap only, excluding native compiler memory. The buffers behind arrays are counted exactly instead (external-bytes.mjs), per wasm byte, from emitting to stored in a run's cache: worker is a batch in a range its executor lent, inline one made on the storing thread. A range of the run's memory is not a buffer made; a loop writing byte by byte is not seen. --buffers prints only these, with the lines that make and copy most, in under a minute. On Node 24.22.3 x64: 32 bits worker 0.520 made and 1.251 copied, inline 0.067 and 1.251; 64 bits worker 0.600 and 1.276, inline 0.069 and 1.276. Relink uses image jobs in batches of up to 32, first emitting every region (fresh) and then taking each function out of the modules just made, framed as a store keeps them (replay). The freshForm row measures the part of fresh spent forming. Its bytes and time are included in fresh. +copies requests all function copies. Hits count the functions taken and form share is the median fraction of relink time spent inside formRegion, excluding compilation and instantiation; a replay forms nothing. The us/job rows time formRegion, prepareModule, emitRegion plus finishModule, encoding, compilation and instantiation separately. Their sum omits bookkeeping, reading the stored modules, installation and storage. A missing clock reads "not measured". Worker and executor measure receiving the shared request and fresh answer on a local MessagePort, including record decoding. They exclude sender work and scheduling. Delivery time uses five passes. --runs controls timing alone. Each allocation profile warms its workload after the preceding collection, except compilation, which averages three separate profiles to limit cache reuse. Relinks average three passes, delivery six. Compilation, instantiation and delivery sample at 128 B and the rest at 4096 B. JSON includes sweep totals in ms, per-pass byte estimates by stage and site, and wasm digests. --check gates bytes alone against emit-stages.json. See the [calibration](bench/emit-stages.md) for spread and sensitivity. Use --write to replace the budget after verifying a change.
 
 ### How many 64 KiB frames does a heap map and give back while a load's temporaries come and go, by the caller the space's frames line names, with and without the frames a heap keeps backed?
 
@@ -1041,7 +1045,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/native-heap.mjs`](lib/native-heap.mjs) - A renderer's native heap sampled over CDP (Memory.startSampling), its frames named from breakpad .sym files and atos, and the live bytes by the first frame that is not an allocator, for game.mjs --native-heap and tools/read/native-heap.mjs
 - [`lib/electron-sym/chromium-sym.mjs`](lib/electron-sym/chromium-sym.mjs) - A Chrome-compatible launcher (CDP_TEST_CHROME) for the Electron build whose symbols are public: an Electron app that opens pages in windows (hidden under --headless) and a CDP proxy that adds Target.createTarget; where.mjs says where tools/run/electron-sym.mjs put it
 - [`lib/device-lag.mjs`](lib/device-lag.mjs) - How far the device is behind the engine, for game.mjs
-- [`lib/run-report.mjs`](lib/run-report.mjs) - Which process a game report is of, the run's cache as its keeper stood, where the translator's kept functions came from and how many of its modules are alive, for game.mjs
+- [`lib/run-report.mjs`](lib/run-report.mjs) - Which process a game report is of, the run's cache as its keeper stood, whence its relinks' functions came and how many of its modules are alive, for game.mjs
 - [`lib/frame-window.mjs`](lib/frame-window.mjs) - The frames a watched window holds, for frames.mjs
 - [`lib/timeout-report.mjs`](lib/timeout-report.mjs) - What a run that did not answer leaves, for game.mjs and drive
 - [`lib/thread-window.mjs`](lib/thread-window.mjs) - A --series window by thread and executor, for game.mjs

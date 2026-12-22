@@ -12,11 +12,9 @@
 
 import { createMemory } from '@bottlify/cellar';
 import { createCacheTranslationStore } from '../../modules/core/src/layers/cpu/internal/translation-store.js';
-import { cacheSpace } from '../../modules/core/src/layers/cache/module.js';
 import { openRunCache } from '../../modules/core/src/process/run-cache.js';
 import { createBatchRooms, piecesOf } from '../../modules/cork/src/runtime/batch-rooms.js';
 import { CACHE_VERSION, moduleDigest, packRegion } from '../../modules/cork/src/runtime/cache.js';
-import { keptEmitCache, putAll, readingSpace } from '../../modules/cork/src/runtime/kept.js';
 import * as recordFrames from '../../modules/cork/src/runtime/record-frame.js';
 
 /** @typedef {{ made: number, copied: number, sites: Record<string, number> }} External */
@@ -88,13 +86,11 @@ export async function countExternal(work){
 
 /**
  * Batches from emitting to stored in a run's cache, as each caller makes them: `worker`, in
- * the range its executor lent, the functions handed over and put; `inline`, on the thread
- * that stores.
+ * the range its executor lent; `inline`, on the thread that stores.
  *
  * @template T
  * @param {T[]} batches
- * @param {(batch: T, room: (length: number) => Uint8Array,
- *     cache: import('../../modules/cork/src/runtime/emit-built.js').EmitCache)
+ * @param {(batch: T, room: (length: number) => Uint8Array)
  *     => import('../../modules/cork/src/runtime/emit-built.js').BuiltBatch} emit
  * @param {(batch: T) => number} jobsOf
  * @returns {Promise<Record<'worker' | 'inline', External & { wasm: number, modules: number }>>}
@@ -110,17 +106,14 @@ export async function externalOf(batches, emit, jobsOf){
         const pass = async()=>{
             const run = await openRunCache({ budget: 64 << 20 });
             const store = createCacheTranslationStore(run, 'bench', recordFrames);
-            const space = cacheSpace(run.reader, 'cork');
             wasm = 0;
             const counted = await countExternal(async()=>{
                 for (const batch of batches)
                 {
                     const ranges = worker ? rooms.forBatch(jobsOf(batch)) : null;
                     const pieces = piecesOf(ranges);
-                    const handing = readingSpace(space.with, undefined, pieces.take);
-                    const { module, results } = emit(batch, worker ? pieces.take : rooms.here,
-                        keptEmitCache(worker ? handing
-                            : { with: space.with, put: space.put, fill: space.fill }));
+                    const { module, results } = emit(batch,
+                        worker ? pieces.take : rooms.here);
                     if (results.some(result=>!result.ok))
                     {
                         throw new Error('external bytes not measured - failed job');
@@ -128,10 +121,6 @@ export async function externalOf(batches, emit, jobsOf){
                     wasm += module.length;
                     const record = packRegion({ module, labels: [], cut: [], entryTop: 0,
                         instructions: 0 }, CACHE_VERSION, true);
-                    if (putAll(space, handing.taken()) !== 0)
-                    {
-                        throw new Error('external bytes not measured - the cache is full');
-                    }
                     rooms.readUntil(module, store.put(`module/${moduleDigest(module)}`, record));
                     rooms.answered(ranges, jobsOf(batch), pieces);
                     await new Promise(resolve=>setImmediate(resolve));
