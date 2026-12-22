@@ -40,6 +40,12 @@
  * @property {(query: number) => import('./state.js').StateRecord} record
  * @property {(query: number, values: number[]) => void} setState
  * @property {(query: number, value: number) => void} setValue  `setState` of one value
+ * @property {() => boolean} plain  a call goes through unrefused and unlisted: a list form
+ *     asks this before it hands `enter` its fractions, each a number made
+ * @property {() => boolean} taken  the same of a call taken between glBegin and glEnd
+ * @property {(value: number) => number[]} scalar  the value in a list the next call fills again
+ * @property {(query: number, length: number, a: number, b?: number, c?: number, d?: number)
+ *     => void} setNumbers  `setState` of up to four floats, written in place
  * @property {(detail: string) => void} diverge
  * @property {(detail: string) => void} lose  what a program made that did not happen -- a draw,
  *     data -- said as a loss each time
@@ -76,6 +82,8 @@
  *           A deleted texture nothing refers to any more: its copy on the device
  *           goes back (`gpu.js` textureGone). Null in a build that draws on the
  *           processor.
+ * @property {((renderbuffer: import('./objects.js').RenderbufferObject) => void) | null}
+ *           [renderbufferGone]  The same of a deleted renderbuffer.
  * @property {((level: import('./objects.js').TextureLevel) => boolean) | null} [deviceHolds]
  *           Whether a level's content lives on the device alone (its bytes here
  *           let go once uploaded, or written there): a read-back from this

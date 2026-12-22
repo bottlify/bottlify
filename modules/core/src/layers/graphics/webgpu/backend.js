@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { textureBytes } from './ledger.js';
 import { LockFlags, carriedRanges, createDynamicBuffer } from './internal/buffers.js';
 import { createBindingCache, createUniformPool, dynamicOffsetsOf } from './internal/bindings.js';
 import { ABSENT_PROFILER, createProfiler } from './internal/profiler.js';
@@ -1132,17 +1133,22 @@ export function createBackend(options){
         },
 
         /**
-         * What has been recorded so far is cut off and queued for replay as
-         * one frame -- at a present, or at a flush or read-back that sends
-         * the recording before one. Renames after this retire backings that
-         * belong to the next cut, so the owner's every dynamic buffer counts it.
+         * What has been recorded so far is cut off and queued for replay as one frame, at a
+         * present, a flush or a read-back. Renames after this retire backings that belong to
+         * the next cut, so the owner's every dynamic buffer counts it.
          *
          * @param {any} owner  the scope that recorded it
+         * @param {number} [cut]  what `openRecording` numbered it
          * @returns {number} the cut, which the frame that replays it names
          *     to `beginFrame`
          */
-        markPresent({ frames }){
-            return frames.mark();
+        markPresent({ frames }, cut){
+            return frames.mark(cut);
+        },
+
+        /** A recording begun beside others (`Cuts.open`). @param {any} owner */
+        openRecording({ frames }){
+            return frames.open();
         },
 
         /**
@@ -1204,6 +1210,7 @@ export function createBackend(options){
          * @param {any} buffer @param {any} owner  the scope that let go of it
          */
         releaseDynamicBuffer(buffer, owner){
+            owner.frames.aside += buffer.size;
             for (const { gpu, at } of letGoOf(buffer))
             {
                 dying.push({ gpu, at, owner });
@@ -1219,10 +1226,13 @@ export function createBackend(options){
          * GPU memory goes back once the frames recorded so far, which may still
          * read it, are submitted, as a released dynamic buffer's does.
          *
-         * @param {{ texture: any }} surface @param {any} owner  the scope that let go of it
+         * @param {any} surface @param {any} owner  the scope that let go of it
          */
         releaseSurface(surface, owner){
             dying.push({ gpu: surface.texture, at: owner.frames.presents, owner });
+            owner.frames.aside += surface.width ? textureBytes({ format: surface.format,
+                size: [surface.width, surface.height, surface.layers],
+                mipLevelCount: surface.mipLevelCount }) : 0;
             profiler.count('surfacesReleased');
         },
 
@@ -1234,6 +1244,7 @@ export function createBackend(options){
          * @param {any} owner
          */
         ownerEnded(owner){
+            owner.frames.abandon();
             for (const entry of dying)
             {
                 if (owner === entry.owner
@@ -1893,7 +1904,7 @@ export function createBackend(options){
                     }
                     else if (cut === undefined)
                     {
-                        [...frames.waiting.keys()].forEach(waiting=>
+                        frames.cuts.forEach((/** @type {number} */ waiting)=>
                             frames.submitted(waiting, false));
                         if (presenting !== null)
                         {
@@ -2023,7 +2034,7 @@ export function createBackend(options){
                 // Cuts marked and not yet submitted: a number that only grows
                 // is a cut no frame will replay, and every backing retired
                 // since is held for it.
-                unsubmittedCuts: frames.waiting.size,
+                unsubmittedCuts: frames.cuts.length,
                 pendingTextureCopies: pendingCopies.length,
                 // Read against the page's own record of when it copied each
                 // frame: a write to a surface timed before that copy is the

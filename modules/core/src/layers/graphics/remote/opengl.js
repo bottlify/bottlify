@@ -119,7 +119,7 @@ export function recordedOpengl(factory, services, transport, holdPages){
  *     spent: (buffer: ArrayBufferLike, give: () => void) => void }}
  */
 export function playedOpengl(factory, services){
-    return playedInPlace(memory=>factory({
+    const played = playedInPlace(memory=>factory({
         ...services,
         model: false,
         guest: memory.guest,
@@ -128,4 +128,22 @@ export function playedOpengl(factory, services){
         free: memory.free,
     }), { write: services.writeBack, pointerSize: services.pointerSize,
         borrower: services.borrower });
+    return {
+        ...played,
+        /**
+         * A batch that filled a recording is spent once that is on the queue: the calls after
+         * it wait in the ring, where a shader still compiling let them all be recorded.
+         *
+         * @param {ArrayBufferLike} buffer @param {() => void} give
+         */
+        spent(buffer, give){
+            const sent = played.root.filled?.();
+            if (sent)
+            {
+                sent.then(()=>played.spent(buffer, give));
+                return;
+            }
+            played.spent(buffer, give);
+        },
+    };
 }

@@ -347,7 +347,7 @@ test('a lock with neither flag renames while the frame being recorded read the b
     // queue while this one is half recorded, and a draw of this one already
     // read the bytes the lock overwrites.
     const gpu = createFakeDevice();
-    const frames = { presents: 0, submits: 0 };
+    const frames = { presents: 0, submits: 0, aside: 0 };
     const dynamic = createDynamicBuffer({ room: testScratch('dynamic'),
         device: gpu.device, queue: gpu.queue, size: 256, usage: 0, label: 'vertices', frames,
     });

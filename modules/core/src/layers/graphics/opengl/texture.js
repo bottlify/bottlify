@@ -810,7 +810,8 @@ export function createTextureEnvironment(){
  */
 export function copyTextureEnvironment(env){
     const c = env.combine;
-    return { ...env, combine: { ...c, sourceRgb: [...c.sourceRgb], sourceAlpha: [...c.sourceAlpha],
+    return { ...env, colour: [...env.colour], combine: { ...c,
+        sourceRgb: [...c.sourceRgb], sourceAlpha: [...c.sourceAlpha],
         operandRgb: [...c.operandRgb], operandAlpha: [...c.operandAlpha] } };
 }
 

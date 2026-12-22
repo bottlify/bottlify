@@ -228,6 +228,18 @@ export function createOpenglRoot(services){
         },
 
         /**
+         * A window or a pbuffer destroyed: its surfaces go once no context uses them.
+         *
+         * @param {string} key  as `attach` was given it
+         */
+        ForgetDrawable(key){
+            renderer()?.forgetDrawable?.(key);
+        },
+
+        /** What a call that filled a recording waits for (`gpu.js` takeFilled). */
+        filled: ()=>gpu?.takeFilled?.() ?? null,
+
+        /**
          * The root ends: the places of the contexts no program deleted go
          * back to the run. Nothing is made on the root after.
          */

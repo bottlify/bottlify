@@ -49,8 +49,9 @@ const LIST_FORMS = /** @type {Record<string, [string, number]>} */ (Object.fromE
     Object.entries({ glVertex4f: 4, glColor4f: 4, glTexCoord4f: 4, glNormal3f: 3,
         glClearColor: 4, glClearDepth: 1, glDepthRange: 2, glPolygonOffset: 2,
         glPolygonOffsetClamp: 3, glLineWidth: 1, glPointSize: 1, glTranslatef: 3, glRotatef: 4,
-        glScalef: 3, glOrtho: 6, glFrustum: 6, glAlphaFunc: 1 })
-        .map(([name, count])=>[`${name}v`, [name, count]])));
+        glScalef: 3, glOrtho: 6, glFrustum: 6, glAlphaFunc: 1, glBlendColor: 4 })
+        .map(([name, count])=>[`${name}v`, [name, count]])
+        .concat([['glMultiTexCoord4fvARB', ['glMultiTexCoord4fARB', 4]]])));
 
 /** A library whose context logs every gl* call made on it. */
 function logged(){
@@ -435,7 +436,8 @@ test('a call of fractions that moves the state it sets leaves nothing in the con
         glClearColor: [], glClearDepth: [], glDepthRange: [], glPolygonOffset: [],
         glPolygonOffsetClamp: [], glLineWidth: [], glPointSize: [], glTranslatef: [],
         glRotatef: [], glScalef: [], glOrtho: [], glFrustum: [], glLoadMatrixf: [],
-        glMultMatrixf: [], glVertex3fv: [] });
+        glMultMatrixf: [], glVertex3fv: [], glColor3f: [], glColor4f: [], glColor4fv: [],
+        glNormal3f: [], glNormal3fv: [], glTexCoord2f: [], glTexCoord2fv: [] });
     const left = [];
     for (const [name, head] of Object.entries(heads))
     {
@@ -466,7 +468,8 @@ test('a call of fractions in a display list, between glBegin and glEnd and in a 
                 context.attach({ width: 4, height: 4, doubleBuffered: false, depthBits: 24 });
                 before(context);
                 const values = Array.from({ length: count }, (_, i)=>0.25 + i * 0.125);
-                const head = scalar === 'glAlphaFunc' ? [GL.GREATER] : [];
+                const head = scalar === 'glAlphaFunc' ? [GL.GREATER]
+                    : scalar === 'glMultiTexCoord4fARB' ? [GL.TEXTURE0] : [];
                 if (listed)
                 {
                     const list = new Float64Array(8);
@@ -484,7 +487,7 @@ test('a call of fractions in a display list, between glBegin and glEnd and in a 
                     GL.CURRENT_TEXTURE_COORDS, GL.COLOR_CLEAR_VALUE, GL.DEPTH_CLEAR_VALUE,
                     GL.DEPTH_RANGE, GL.POLYGON_OFFSET_FACTOR, GL.POLYGON_OFFSET_UNITS,
                     GL.POLYGON_OFFSET_CLAMP, GL.LINE_WIDTH, GL.POINT_SIZE, GL.ALPHA_TEST_REF,
-                    GL.ALPHA_TEST_FUNC, GL.MODELVIEW_MATRIX].map(query=>
+                    GL.BLEND_COLOR, GL.ALPHA_TEST_FUNC, GL.MODELVIEW_MATRIX].map(query=>
                     [...context.glGetFloatv(query) ?? []])];
                 context.destroy();
                 return seen;

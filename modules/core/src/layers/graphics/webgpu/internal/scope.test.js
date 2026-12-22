@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
-import { scopeOf } from './scope.js';
+import { Cuts, scopeOf } from './scope.js';
 
 /** A backend that keeps what it was asked. */
 function recorder(){
@@ -116,4 +116,50 @@ test('a cut counts for its owner and every scope around it, submitted in any ord
     one.frames.submitted(first, true);
     one.frames.submitted(first, true);
     assert.deepEqual(submits(), [2, 1, 3]);
+});
+
+test('what is let go of beside open recordings waits for every one of them, whichever is cut'
+    + ' first', ()=>{
+    const cuts = new Cuts(null);
+    const first = cuts.open();
+    const second = cuts.open();
+    assert.notEqual(first, second);
+    const at = cuts.presents;
+    assert.equal(cuts.mark(second), second);
+    cuts.submitted(second, true);
+    const later = cuts.mark();
+    cuts.submitted(later, true);
+    assert.ok(at >= cuts.submits, 'the first is open still');
+    cuts.mark(first);
+    assert.ok(at >= cuts.submits, 'cut, and not submitted');
+    cuts.submitted(first, true);
+    assert.ok(at < cuts.submits);
+    assert.deepEqual(cuts.cuts, []);
+});
+
+test('one recording at a time waits as long opened as only marked', ()=>{
+    const [opened, marked] = [new Cuts(null), new Cuts(null)];
+    for (let frame = 0; frame < 4; frame++)
+    {
+        const cut = opened.open();
+        assert.equal(opened.presents, marked.presents);
+        opened.mark(cut);
+        assert.equal(marked.mark(), cut);
+        opened.submitted(cut, true);
+        marked.submitted(cut, true);
+        assert.deepEqual([opened.presents, opened.submits, opened.before, opened.last],
+            [marked.presents, marked.submits, marked.before, marked.last]);
+    }
+});
+
+test('a recording open when its owner ends holds nothing', ()=>{
+    const cuts = new Cuts(null);
+    const at = cuts.mark();
+    cuts.open();
+    const open = cuts.presents;
+    cuts.open();
+    cuts.submitted(at, true);
+    assert.ok(open >= cuts.submits);
+    cuts.abandon();
+    assert.ok(open < cuts.submits);
 });

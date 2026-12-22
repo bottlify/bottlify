@@ -206,7 +206,7 @@ let nextDynamicId = 1;
  *     shadow is kept, a lock's `data` is a view on it, and what an unlock names
  *     goes to the queue at once - the caller may change its copy after, and
  *     the queue keeps the bytes as they were at the unlock.
- * @param {{ presents: number, submits: number }} [options.frames]  The frames
+ * @param {{ presents: number, submits: number, aside: number }} [options.frames]  The frames
  *     presented and submitted, counted once for every buffer of a backend; without
  *     it the buffer counts its own `markPresent` and `endFrame` calls.
  * @param {(buffer: any)=>void} [options.touched]  Told each time the buffer comes
@@ -252,7 +252,7 @@ export function createDynamicBuffer(options){
     const retired = [];
     // A backend's frames when it counts them for all its buffers, else this
     // buffer's own.
-    const frames = options.frames ?? { presents: 0, submits: 0 };
+    const frames = options.frames ?? { presents: 0, submits: 0, aside: 0 };
     const own = options.frames === undefined;
     /** @type {any} */
     let self = null;
@@ -444,6 +444,7 @@ export function createDynamicBuffer(options){
         flush();
         const old = gpu;
         retired.push({ gpu, at: frames.presents });
+        frames.aside += options.size;
         touch();
         gpu = available.length > 0 ? available.shift() : allocate();
         renames++;
