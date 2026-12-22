@@ -34,7 +34,7 @@ const encoder = new TextEncoder();
  * Bumped whenever the emitter changes what it emits for the same bytes, or
  * the record's format changes: a record of another version is a miss.
  */
-export const CACHE_VERSION = 220;
+export const CACHE_VERSION = 230;
 
 /** Only checked functions need the private labels and the live MMX top. */
 export const TRANSFER_CHECKS_VARIANT = 'V2';
@@ -110,8 +110,8 @@ export function moduleKey(of, bytes, digest = moduleDigest(bytes)){
  * held that it does not take in (`stops`), its x87 precision and float
  * arithmetic, whether that precision is one its run moved the entry to
  * (`moved`), whether its entries test the x87 stack's shape (`checked`
- * not), whether each block tests its own windows (`ownWindows`: a region that kept
- * leaving held for a window it does not reach), whether its loops' blocks have
+ * not), whether each access is a window of its own (`ownWindows`: a region that kept
+ * leaving held for a wider one), whether its loops' blocks have
  * entries of their own (`copies`), and
  * what publishing asks of the formed region (`summary`, `summary.js`), with
  * which a later run takes it without forming the region. Read back, the summary is

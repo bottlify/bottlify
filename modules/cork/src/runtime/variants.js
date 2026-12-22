@@ -30,8 +30,8 @@ import { spansHold } from './spans.js';
 export { usesX87 };
 
 /**
- * How often a region leaves held before it is translated again with each block
- * testing its own windows (`heldMissed`): past what one page of code written
+ * How often a region leaves held before it is translated again with each access
+ * a window of its own (`heldMissed`): past what one page of code written
  * under it, or one fault, leaves it.
  */
 const HELD_OWN = 64;
@@ -99,7 +99,7 @@ export function createVariants(state, onStackChecks){
     const roundedKeys = new Set();
     /**
      * key(entry, top) of the regions that kept leaving held (`heldMissed`): formed
-     * again with every block testing its own windows.
+     * again with every access a window of its own.
      * @type {Set<number>}
      */
     const ownKeys = new Set();
@@ -401,8 +401,9 @@ export function createVariants(state, onStackChecks){
             leaving.push(record);
         }
     };
-    /** A window behind a branch can fail even when the branch is never taken.
-     * Rebuild frequent misses with each block testing only its own windows.
+    /** A window can fail for a branch never taken, or lie over a seam of the frames that
+     * none of its accesses crosses: every turn of its loop then left to the host.
+     * Rebuild frequent misses with each access a window of its own.
      * @param {number} eip */
     const heldMissed = eip=>{
         heldAddress = eip;
