@@ -1,0 +1,184 @@
+diff --git a/modules/cork/src/emit/integer.js b/modules/cork/src/emit/integer.js
+index c7280a140..bb4e3727c 100644
+--- a/modules/cork/src/emit/integer.js
++++ b/modules/cork/src/emit/integer.js
+@@ -1358,6 +1358,11 @@ export function emitInstruction(e, instruction, flagsLive){
+             writeReg(e, 0, 1, false);
+             return true;
+         case 'mov':
++            if (e.region.blocks[e.blockIndex].exit.table?.saved === instruction.eip)
++            {
++                b.localGet(registerLocal(e, e.region.blocks[e.blockIndex].exit.table.index))
++                    .localSet(e.lazyLocal(ValType.i32, 'switchIndex'));
++            }
+             if (dst.kind === 'seg')
+             {
+                 // Flat segments: a load of a segment register changes no base
+@@ -5420,7 +5425,7 @@ function stringInstruction(e, instruction){
+ function casesByEntry(e){
+     const { b } = e;
+     const table = e.region.blocks[e.blockIndex].exit.table;
+-    if (table === undefined || isLong(e) || !wrapsRead(e, false)
++    if (table === undefined || table.saved !== undefined || isLong(e) || !wrapsRead(e, false)
+         || table.address + 4 * table.entries.length > e.layout.ramSize
+         || e.layout.space !== undefined)
+     {
+@@ -5506,7 +5511,8 @@ function switchCases(e){
+     {
+         e.open(controlName('case', k), EMPTY);
+     }
+-    b.localGet(registerLocal(e, table.index));
++    b.localGet(table.saved === undefined ? registerLocal(e, table.index)
++        : e.lazyLocal(ValType.i32, 'switchIndex'));
+     if (isLong(e))
+     {
+         // The low half alone: the index only picks which case's address the
+diff --git a/modules/cork/src/emit/memory.js b/modules/cork/src/emit/memory.js
+index f43a3fc75..059a4ada3 100644
+--- a/modules/cork/src/emit/memory.js
++++ b/modules/cork/src/emit/memory.js
+@@ -23,7 +23,7 @@ import { registerLocal, shiftCountMask } from './width.js';
+ import { Body, EMPTY, ValType } from '../wasm/encoder.js';
+ import { DF } from '../decode/table.js';
+ import { isX87Opcode } from '../decode/decoder.js';
+-import { Tables, spaceBits, wrappedAddress } from '../runtime/layout.js';
++import { Mechanism, Tables, spaceBits, wrappedAddress } from '../runtime/layout.js';
+ 
+ export { wrappedAddress };
+ import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
+@@ -3115,7 +3115,8 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
+         const stores = plan.get(id, SPAN);
+         const bits = PageFlag.INACCESSIBLE | (stores ? STORE_FLAGS : 0);
+         pageIndex(e, 0, true);
+-        loadFlags(e, table, 'i32_16u').i32const(bits * 0x01010101).op(I32.and);
++        loadFlags(e, table, 'i32_16u').localTee(Local.pflags)
++            .i32const(bits * 0x01010101).op(I32.and);
+         if (e.width.bits === 64)
+         {
+             b.op(I32.or);
+@@ -3129,6 +3130,13 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
+             highBeyond(e);
+             leaveWindowIf(e, at, shared, 'beyond');
+         }
++        // The next page's flag matters only to a window that reaches it: a stack's last
++        // page lies before a closed one, and each store there made the call below.
++        b.localGet(Local.pflags).i32const(bits).op(I32.and)
++            .localGet(Local.addr).i32const(20).op(I32.shl)
++            .i32const((0x1000 - width) << 20).op(I32.gtU).op(I32.or);
++        e.openGuard('windowPages', EMPTY);
++        e.countMechanism(Mechanism.WINDOW_HIT);
+         b.localGet(Local.addr).widenGuest().i32const(width - 1);
+         if (stores > 0 && !plan.span(stores, 2))
+         {
+@@ -3170,6 +3178,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
+         }
+         leaveWindowIf(e, at, shared, 'window');
+         e.close();
++        e.close();
+     }
+     if (shared)
+     {
+diff --git a/modules/cork/src/emit/region.js b/modules/cork/src/emit/region.js
+index 5121a9c7f..280392fe8 100644
+--- a/modules/cork/src/emit/region.js
++++ b/modules/cork/src/emit/region.js
+@@ -299,7 +299,7 @@ const EXIT_KINDS = 8;
+ const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from: 13,
+     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
+     fixedBits: 20, frameMiss: 21, frameCode: 22, pageLow: 23, pageHigh: 24, openPage: 25,
+-    pagesShut: 26 };
++    pagesShut: 26, switchIndex: 27 };
+ 
+ /** The mark of the region's end, before its epilogue (`markBlock`). */
+ export const BLOCK_MARK_END = 0xfff;
+@@ -1666,7 +1666,7 @@ export class RegionEmitter {
+         this.fixedFrames = new Map();
+         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
+         this.fixedPages = new Map();
+-        this.lazyLocals = i32Table(LOCAL_USES.pagesShut + 1).fill(-1);
++        this.lazyLocals = i32Table(LOCAL_USES.switchIndex + 1).fill(-1);
+         this.hasFixedOperands = this.frames !== null && !(frameFallback & 2)
+             && this.use.fixed;
+         this.stackLowOffset = 0;
+@@ -7263,7 +7263,9 @@ function layoutBlocks(region, returns, callReturn){
+     {
+         closeTables();
+     }
+-    const { order, loops } = layout;
++    const { order } = layout;
++    // Scratch: in a function of many blocks, back edges go through its one dispatch.
++    const loops = globalThis.SKEL && blocks.length > 160 ? new Map() : layout.loops;
+     edges.order = order;
+     const reordered = !order.every((at, i)=>at === i);
+     const emitted = reordered ? edges.lists(JUMP) : successors;
+diff --git a/modules/cork/src/region.js b/modules/cork/src/region.js
+index e997b8d3f..98179e786 100644
+--- a/modules/cork/src/region.js
++++ b/modules/cork/src/region.js
+@@ -1054,6 +1054,18 @@ function preserves(code, start, first, second){
+ function switchTable(read, block, blocks, most = SWITCH_ENTRIES){
+     const { instructions } = block;
+     const jump = instructions[instructions.length - 1];
++    // Scratch: `mov r, [table + i*4]; jmp r`, the entry loaded by the instruction before.
++    const loaded = globalThis.SKEL && jump.op === 'jmp' && jump.operands[0].kind === 'reg'
++        ? instructions[instructions.length - 2] : undefined;
++    const through = loaded?.op === 'mov' && loaded.operands[0].kind === 'reg'
++        && loaded.operands[0].reg === jump.operands[0].reg && loaded.operands[1].kind === 'mem';
++    if (through)
++    {
++        block = { ...block, instructions: [...instructions.slice(0, -2),
++            { ...jump, operands: [loaded.operands[1]] }] };
++        const found = switchTable(read, block, blocks, most);
++        return found === null ? null : { ...found, saved: loaded.eip };
++    }
+     const operand = jump.operands[0];
+     if (jump.op !== 'jmp' || operand.kind !== 'mem' || operand.size !== 4
+         || (operand.base ?? -1) >= 0 || (operand.index ?? -1) < 0 || operand.scale !== 4
+diff --git a/modules/cork/src/runtime/forming.js b/modules/cork/src/runtime/forming.js
+index 27fe13f1c..0e328565f 100644
+--- a/modules/cork/src/runtime/forming.js
++++ b/modules/cork/src/runtime/forming.js
+@@ -428,7 +428,15 @@ export function createForming(state){
+             dropKey(key);
+             // A block of a region the store holds: that region is formed, which the
+             // store answers, and has an entry here once published.
+-            const owner = storedOwner(eip, key % 16, true);
++            let owner = storedOwner(eip, key % 16, true);
++            const skeleton = globalThis.SKEL?.owner(eip) ?? -1;
++            if (owner < 0 && skeleton >= 0 && skeleton !== eip
++                && globalThis.SKEL.ran(eip) && entries.entryOf(skeleton, key % 16) < 0
++                && translatable(skeleton) && !globalThis.SKEL.tried.has(skeleton))
++            {
++                globalThis.SKEL.tried.add(skeleton);
++                owner = keyOf(skeleton, key % 16);
++            }
+             if (owner >= 0)
+             {
+                 unqueue(owner);
+diff --git a/modules/cork/src/runtime/layout.js b/modules/cork/src/runtime/layout.js
+index d3ffa19bf..3e1dcf03c 100644
+--- a/modules/cork/src/runtime/layout.js
++++ b/modules/cork/src/runtime/layout.js
+@@ -182,6 +182,8 @@ export const Mechanism = Object.freeze({
+     JUMP_OUT: 22,
+     /** A call out of its region to a callee another region translated (`stops`, translated-once.js). */
+     APART_TRANSLATED: 23,
++    /** An access group's window looked at by the helper: a flag up on a page it reaches. */
++    WINDOW_HIT: 24,
+ });
+ 
+ /** The names of `Mechanism`'s counts, by index. */
+diff --git a/modules/cork/src/runtime/store.js b/modules/cork/src/runtime/store.js
+index 63a570523..878bca959 100644
+--- a/modules/cork/src/runtime/store.js
++++ b/modules/cork/src/runtime/store.js
+@@ -378,7 +378,8 @@ export function createStore(state){
+         }
+         // A stop can break a loop or leave room under the caps for another path.
+         // Judge copies on the blocks forming actually takes.
+-        const unrun = seen === null ? [] : unrunStops(region, seen);
++        const known = globalThis.SKEL;
++        const unrun = seen === null ? [] : unrunStops(region, known && known.owner(eip) >= 0 ? known.ran : seen);
+         const reachable = unrun.length === 0 ? region : formAt(eip, {
+             stops: region.stops === undefined ? unrun : [...unrun, ...region.stops],
+             bases: region.bases }, shared);
