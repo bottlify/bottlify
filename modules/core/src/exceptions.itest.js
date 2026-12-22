@@ -495,7 +495,7 @@ test('an exception a TIMERPROC leaves ends DispatchMessage\'s call to it answeri
 // a host call given a pointer to nowhere, raised by the program, and raised by a host call.
 for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
 {
-    for (const catches of /** @type {('filter' | 'vectored')[]} */ (['filter']))
+    for (const catches of /** @type {('filter' | 'vectored')[]} */ (['filter', 'vectored']))
     {
         test(`what a ${bits}-bit program's ${catches} handler is shown of each kind of exception`,
             { timeout: 60000 }, async t=>{
