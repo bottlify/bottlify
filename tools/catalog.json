@@ -661,7 +661,9 @@
    "browser": false,
    "question": "What does a title import, or look up by name, that this build does not export?",
    "command": "node tools/bundles/import-audit.mjs <file|dir|bundle.btl|disc.iso>... [--dynamic --specs DIR]",
-   "tests": [],
+   "tests": [
+    "tools/bundles/import-audit.test.js"
+   ],
    "parts": [
     "tools/bundles/pe-files.mjs"
    ],
