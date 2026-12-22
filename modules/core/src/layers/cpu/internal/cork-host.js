@@ -2887,8 +2887,10 @@ export function createCorkHost(config){
         };
         // A closed page inside RAM, the null range's or one the program closed
         // itself: translated reads that wrap into RAM would read it as zeros,
-        // so they test from now on.
-        if (page !== null && page.address >= 0 && page.address < held
+        // so they test from now on. In a run the null range and all past it are
+        // found without (`runWhole`): only a page between is news.
+        if (page !== null && page.address >= (spaceRun === null ? 0 : closedBelow)
+            && page.address < (spaceRun?.bytes ?? held)
             && !engineHolds(page.address))
         {
             runtime.readsFaulted?.();
