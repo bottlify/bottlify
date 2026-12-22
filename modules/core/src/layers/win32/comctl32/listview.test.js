@@ -386,6 +386,8 @@ test('a 64-bit list reads its columns and items where the program put them, and 
         const PARAM = 0x1_4000_0010;
         /** @type {[number, number, number][]} */
         const told = [];
+        /** @type {number[]} */
+        const rooms = [];
         /** @type {ReturnType<typeof wideControl>} */
         const wide = wideControl(createListViewProcedure, (hwnd, message, id, at)=>{
             if (message !== WM_NOTIFY)
@@ -398,6 +400,7 @@ test('a 64-bit list reads its columns and items where the program put them, and 
                 wide.guest.iptr(at + (asked ? 24 + 40 : 56))]);
             if (asked)
             {
+                rooms.push(wide.guest.i32(at + 24 + 32));
                 wide.putWide(wide.guest.ptr(at + 24 + 24), 'given');
             }
             return 0;
@@ -435,6 +438,10 @@ test('a 64-bit list reads its columns and items where the program put them, and 
         assert.deepEqual(await read(0), ['7z.exe', PARAM]);
         assert.deepEqual(await read(1), ['given', -1]);
         assert.deepEqual(told.splice(0), [[LVN_GETDISPINFOW, 1, -1]]);
+        // The list's own asking, to measure a column by its texts, gives room for 260 characters.
+        await wide.send(LVM.SETCOLUMNWIDTH, 0, -1);
+        assert.deepEqual([rooms[0], new Set(rooms.slice(1))], [20, new Set([260])]);
+        told.length = 0;
         await wide.send(LVM.DELETEITEM, 0, 0);
         assert.deepEqual(told, [[LVN_DELETEITEM, 0, PARAM]], 'the lParam whole');
     });
