@@ -27,6 +27,9 @@ import { reachesOf } from './block-profile.js';
  */
 const HOLD_SHARE = 0.5;
 
+/** The batches formed that may wait to be published, their modules compiled meanwhile. */
+const PUBLISH_AHEAD = 2;
+
 /** @typedef {import('./state.js').Pending} Pending */
 /** @typedef {import('./state.js').Forming} Forming */
 
@@ -93,10 +96,12 @@ export function createForming(state){
     /**
      * Whether a batch may go now: no store lookups out, nothing out that must
      * be alone, and a translator free -- or none ready, the batch then
-     * emitted here as without a worker.
+     * emitted here as without a worker. A few may wait to be published, their modules
+     * compiled elsewhere: an answer comes between two frames, and one batch a frame was
+     * a second of frames for a scene's code. They are published in order all the same.
      */
     const batchMayGo = ()=>{
-        if (storePending || toPublish.length > 0)
+        if (storePending || toPublish.length >= PUBLISH_AHEAD)
         {
             return false;
         }
@@ -139,9 +144,8 @@ export function createForming(state){
     };
     const hasCompile = ()=>toPublish.some(batch=>batch.compile.length > 0);
     const sendNext = ()=>{
-        if (toPublish.length > 0
-            ? toPublish[0].ready || hasCompile()
-            : forming !== null || owed > 0 && queue.size > 0 && batchMayGo())
+        if (toPublish[0]?.ready === true || hasCompile() || forming !== null
+            || owed > 0 && queue.size > 0 && batchMayGo())
         {
             runtimeApi?.translatePending().catch(()=>{});
         }
@@ -329,7 +333,7 @@ export function createForming(state){
             ? null : (settings.store ?? null);
         // The steps that take over running regions go out alone: only with no
         // batch out, and nothing goes beside them until they are back.
-        if (!batchesOut())
+        if (!batchesOut() && toPublish.length === 0)
         {
             postingAlone = true;
             try

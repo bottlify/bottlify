@@ -121,7 +121,8 @@ function connection(send, loan = null){
     /**
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
-     *     doorbell?: any, whole?: boolean, storeVersion?: number, frames?: boolean,
+     *     doorbell?: any, whole?: boolean | number, module?: WebAssembly.Module,
+     *     storeVersion?: number, frames?: boolean,
      *     room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
      *     stored?: import('@bottlify/cellar').SharedIndex | null }} data
@@ -149,6 +150,14 @@ function connection(send, loan = null){
         }
         const { id, storeVersion, frames } = data;
         const { layout, features, options } = setup;
+        if (data.whole !== undefined && data.module)
+        {
+            // A stored module, compiled on the engine's side of the store's read.
+            send({ whole: data.whole, wholeError: workspace === null ? undefined
+                : wholeHere(data.module, workspace.memory, layout, features) }, []);
+            ring();
+            return;
+        }
         // The whole of what the batch held this worker for, forming a relink and
         // compiling included: how busy the worker is, which its parts do not say.
         const started = performance.now();

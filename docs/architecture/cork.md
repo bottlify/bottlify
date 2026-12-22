@@ -117,6 +117,7 @@ for the access keeps testing one window for several (`closedReached`).
   each function of such a module before it hands it over
   ([`compiled-whole.js`](../../modules/cork/src/runtime/compiled-whole.js)): the engine would
   compile it at its first call, between two frames of a program already running the code.
+  A module of the store's goes to it for that too, before its regions are published.
   Visits include host entries, sampled transfers between modules and returns after eviction.
   They count over the last completed sweep interval and the current one. With sweeps off
   (`coldMs = 0`), they accumulate until relink.

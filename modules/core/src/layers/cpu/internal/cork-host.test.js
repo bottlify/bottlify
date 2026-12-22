@@ -1321,6 +1321,45 @@ test('a read in a space of one run finds what was written, and faults at the nul
     }
 });
 
+test('a stored module\'s functions are compiled on the translator before a program meets them',
+    async()=>{
+        /** @type {Map<string, Uint8Array>} */
+        const records = new Map();
+        const store = { get: async(/** @type {string} */ key)=>records.get(key) ?? null,
+            put: async(/** @type {string} */ key, /** @type {Uint8Array} */ bytes)=>{
+                records.set(key, bytes);
+            } };
+        // mov ecx, 100; L: add eax, ecx; dec ecx; jnz L; hlt
+        const code = Uint8Array.from([0xb9, 100, 0, 0, 0, 0x01, 0xc8, 0x49, 0x75, 0xfb, 0xf4]);
+        const run = async()=>{
+            const h = spaceHost({ run: await spaceRun(),
+                cork: { worker: true, store, bundleId: 'test' } });
+            assert.ok(h.back(0x20000, 0x30000));
+            h.writePhysical(0x20000, code);
+            const until = Date.now() + 20_000;
+            while (!h.corkDiagnostics().translatorsReady && Date.now() < until)
+            {
+                await new Promise(resolve=>setTimeout(resolve, 5));
+            }
+            h.cork().noteHot(0x20000, 0, 64);
+            while (h.cork().entryOf(0x20000, 0) < 0 && Date.now() < until)
+            {
+                await h.cork().translatePending();
+                await new Promise(resolve=>setTimeout(resolve, 5));
+            }
+            h.writeReg32('eax', 0);
+            h.writeReg32('eip', 0x20000);
+            h.runSlice(1000);
+            assert.equal(h.readReg32('eax'), 5050);
+            await h.cork().flush();
+            return h.corkDiagnostics();
+        };
+        const first = await run();
+        assert.equal(first.compiledApart, 0, 'nothing stored yet');
+        const second = await run();
+        assert.deepEqual([second.cacheHits, second.compiledApart, second.compiledWhole], [1, 1, 1]);
+    });
+
 test('a short file is read as it is mapped into a space\'s run, a long one as it is touched',
     async()=>{
         const { h, from } = await flatHost(READ);

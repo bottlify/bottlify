@@ -745,6 +745,7 @@ export function createPublish(state){
             batch.started.push((bytes instanceof Uint8Array
                 ? WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes))
                 : bytes.start())
+                .then(rt.compiledWhole)
                 .then(module=>{
                     compiledBytes.set(module, bytes.length);
                     batch.compiled.set(source, module);

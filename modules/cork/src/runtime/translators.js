@@ -279,6 +279,8 @@ export function createTranslators(state){
     /** @param {Translator} translator */
     const dropTranslator = translator=>{
         const { pending } = translator;
+        translator.asked.forEach(answered=>answered());
+        translator.asked.clear();
         if (pending)
         {
             translator.pending = null;
@@ -305,6 +307,27 @@ export function createTranslators(state){
     };
 
     /**
+     * `module` once its functions are compiled on a worker (`compileFunctions`), so none is at
+     * its first call here; at once where no worker is ready, or where it goes meanwhile. Nor
+     * is one waited for that has a relink's chunk: the code is wanted now, that is not.
+     *
+     * @param {WebAssembly.Module} module
+     * @returns {Promise<WebAssembly.Module>}
+     */
+    const compiledWhole = module=>new Promise(resolve=>{
+        const translator = emitLayout.placed !== true ? null : freeTranslator()
+            ?? translators.find(one=>one.ready && !one.leaving && one.pending?.alone !== true);
+        if (!translator || translator.workspace === null)
+        {
+            resolve(module);
+            return;
+        }
+        const id = ++rt.workerRequest;
+        translator.asked.set(id, ()=>resolve(module));
+        translator.adapter.post({ whole: id, module }, []);
+    });
+
+    /**
      * A translation worker taken on: a worker the runtime opened, or one a
      * host's pool lends it. It is made at once and loads its modules after: a
      * batch posted before then waited out the load -- a quarter of a second
@@ -322,7 +345,7 @@ export function createTranslators(state){
         }
         /** @type {Translator} */
         const translator = { adapter, ready: false, pending: null, leaving: false,
-            workspace: workerWorkspace(own) };
+            workspace: workerWorkspace(own), asked: new Map() };
         awaitingLend = false;
         translators.push(translator);
         const workspace = translator.workspace === null || !runOfWorkspace ? null
@@ -351,6 +374,17 @@ export function createTranslators(state){
                 translator.ready = true;
                 // What waited for it goes now.
                 rt.sendNext();
+                return;
+            }
+            if (typeof data?.whole === 'number')
+            {
+                if (data.wholeError !== undefined)
+                {
+                    refused[`worker functions: ${data.wholeError}`] = 1;
+                }
+                counts.compiledWhole += data.wholeError === undefined ? 1 : 0;
+                translator.asked.get(data.whole)?.();
+                translator.asked.delete(data.whole);
                 return;
             }
             if (typeof data?.alive === 'number')
@@ -430,6 +464,7 @@ export function createTranslators(state){
     return {
         workerUrl,
         translators,
+        compiledWhole,
         get awaitingLend(){ return awaitingLend; },
         get workerClosed(){ return workerClosed; },
         freeTranslator,

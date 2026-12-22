@@ -235,7 +235,8 @@ export function createDiagnostics(state){
         // Calls that formed part of a batch and left the rest to a later one
         // (`holdMs`), that published part of a batch's store hits, and asks
         // the spent credit put off; the hits' modules compiled off this thread.
-        formedInPart: 0, publishedInPart: 0, heldBack: 0, compiledApart: 0, answeredFirst: 0,
+        formedInPart: 0, publishedInPart: 0, heldBack: 0, compiledWhole: 0,
+        compiledApart: 0, answeredFirst: 0,
         // Calls that found a batch whole and every translator busy (`holdMs`).
         formedWaiting: 0,
         shapeMisses: 0, shapeChecked: 0, x87RelaxedReads: 0, floatMisses: 0, floatsRounded: 0,
@@ -732,6 +733,8 @@ export function createDiagnostics(state){
             answeredFirst: counts.answeredFirst,
             publishedInPart: counts.publishedInPart,
             heldBack: counts.heldBack,
+            // Of the modules compiled apart, those a worker compiled every function of.
+            compiledWhole: counts.compiledWhole,
             compiledApart: counts.compiledApart,
             formedWaiting: counts.formedWaiting,
             // Times an x87 entry moved to the other precision control or to a
