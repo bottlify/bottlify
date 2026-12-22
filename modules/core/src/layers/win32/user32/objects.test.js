@@ -2054,6 +2054,9 @@ test('the menu bar is laid out for GetMenuItemRect, its layout stale once it cha
     assert.equal(fns.GetMenuBarInfo.handler([hwnd, OBJID_MENU, 2, OUT]), 1);
     assert.deepEqual([4, 8, 12, 16].map(at=>memory.u32(OUT + at) | 0), second);
     assert.equal(fns.MenuItemFromPoint.handler([hwnd, menu, second[0] + 1, second[1] + 1]), 1);
+    // An item ends where the next begins, in a bar of two rows too: its edge is the next one's.
+    assert.equal(fns.MenuItemFromPoint.handler([hwnd, menu, second[0], second[1]]), 1);
+    assert.equal(fns.MenuItemFromPoint.handler([hwnd, menu, second[0], second[3]]), -1);
 
     fns.RemoveMenu.handler([menu, 0, MF_BYPOSITION]);
     assert.equal(fns.GetMenuBarInfo.handler([hwnd, OBJID_MENU, 1, OUT]), 1);
