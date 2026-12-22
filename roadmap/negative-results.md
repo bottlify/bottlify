@@ -135,6 +135,7 @@ vcall 0.9995).
 | 2026-10-31 | a job thread's executor chosen by where the other threads will run | 8.66-8.78 vs 8.72-8.87 ms, 2 runs | holds | Deus Ex HR's job threads |
 | 2026-11-14 | a thread elsewhere called back at once only for a hand-off it can end | recalls 1 501 vs 1 182 | holds | - |
 | 2026-12-21 | check the first routine before every executor range search | 128 ranges, hits 157 to 189 ns despite faster low misses, 3 alternating Node 26 arm64 pairs | dropped | a trace shows that low misses dominate |
+| 2026-12-22 | asleep on the page's link at the first turn that ran nothing while a host call is out (a held Present), not after four trips to the event loop (`idleWait`) | D3D9 frames beside a computing thread and a 5 ms time-critical ticker, fake GPU, Node 24.24.0, 4 cores, 5 runs a side in alternation, medians, base f282e59: three executors without vsync the ticker's p99 33 -> 51 ms, frames 1.83 -> 1.93 ms; vsync, and one executor, within noise; the garbage it saves not measured | not taken | the sleep wakes on every executor's ring |
 
 ## Graphics
 
