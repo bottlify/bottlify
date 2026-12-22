@@ -41,7 +41,6 @@
   "KERNEL32.dll!OpenJobObjectA": "argument 3 a pointer: threw nothing low, GUEST_ACCESS high",
   "KERNEL32.dll!OpenJobObjectW": "argument 3 a pointer: threw nothing low, GUEST_ACCESS high",
   "KERNEL32.dll!PeekConsoleInputA": "argument 4 a pointer: threw nothing low, GUEST_ACCESS high",
-  "KERNEL32.dll!QueryUnbiasedInterruptTimePrecise": "argument 1 a pointer: threw nothing low, GUEST_ACCESS high",
   "KERNEL32.dll!ReadConsoleA": "argument 4 a pointer: threw nothing low, GUEST_ACCESS high",
   "KERNEL32.dll!ReadConsoleInputA": "argument 4 a pointer: threw nothing low, GUEST_ACCESS high",
   "KERNEL32.dll!ReadConsoleInputW": "argument 4 a pointer: threw nothing low, GUEST_ACCESS high",
