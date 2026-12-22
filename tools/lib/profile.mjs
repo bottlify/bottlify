@@ -112,43 +112,6 @@ export function summarise(profile, windowMs, keep = 40, layout = []){
 }
 
 /**
- * Folds a sampling heap profile into the functions that allocated most, by
- * self size, with the caller that reached each so a helper is not blamed for
- * what every caller asked of it.
- *
- * @param {any} profile  HeapProfiler's SamplingHeapProfile.
- */
-export function summariseAllocations(profile){
-    /** @type {Map<string, number>} */
-    const bySite = new Map();
-    let total = 0;
-    /** @param {any} node @param {string} parent */
-    const walk = (node, parent)=>{
-        const frame = node.callFrame ?? {};
-        const file = String(frame.url ?? '').split('/').pop() || '<native>';
-        const line = (frame.lineNumber ?? -1) + 1;
-        const here = `${frame.functionName || '<anonymous>'} ${file}:${line}`;
-        const size = Number(node.selfSize ?? 0);
-        if (size > 0)
-        {
-            const key = `${here}  <- ${parent}`;
-            bySite.set(key, (bySite.get(key) ?? 0) + size);
-            total += size;
-        }
-        for (const child of node.children ?? [])
-        {
-            walk(child, here);
-        }
-    };
-    walk(profile.head, '(root)');
-    return {
-        total,
-        sites: [...bySite].sort((left, right)=>right[1] - left[1]).slice(0, 24)
-            .map(([site, bytes])=>({ site, bytes, share: bytes / Math.max(1, total) })),
-    };
-}
-
-/**
  * Four milliseconds of a function named for the purpose, answering the
  * worker's performance.now() as it begins: the profile's samples in it say
  * where that moment is on the profile's own clock.
@@ -212,7 +175,7 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
         includeObjectsCollectedByMajorGC: true,
         includeObjectsCollectedByMinorGC: heap === 'all',
     }, worker);
-    /** @type {Map<string, { url: string }>} */
+    /** @type {Map<string, { url: string, name: string }>} */
     const sessions = new Map();
     const attach = (/** @type {string} */ sessionId)=>cdp.send('Target.setAutoAttach',
         { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId);
@@ -223,7 +186,8 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
         {
             return;
         }
-        sessions.set(worker, { url: String(info.url ?? '') });
+        // A worker opened with a name has it for its title, one without its URL.
+        sessions.set(worker, { url: String(info.url ?? ''), name: String(info.title ?? '') });
         try
         {
             await attach(worker);
@@ -280,10 +244,10 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
                 }
             }
         },
-        /** @returns {Promise<{ url: string, profile: any, allocations: any }[]>} */
+        /** @returns {Promise<{ url: string, name: string, profile: any, allocations: any }[]>} */
         async stop(){
             const out = [];
-            for (const [worker, { url }] of sessions)
+            for (const [worker, { url, name }] of sessions)
             {
                 try
                 {
@@ -301,7 +265,7 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
                         ? (await cdp.send('HeapProfiler.stopSampling', {}, worker)
                             .catch(()=>({}))).profile ?? null
                         : null;
-                    out.push({ url, profile, allocations });
+                    out.push({ url, name, profile, allocations });
                 }
                 catch {
                     // Gone, or never started.

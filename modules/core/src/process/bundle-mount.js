@@ -18,7 +18,6 @@ import { NOT_MEASURED } from '../memory-zones.js';
 import { BLOCK_MISS, createBundleSource } from '../layers/filesystem/internal/bundle/source.js';
 import { decompressZstd } from '../zstd.js';
 import { inflateRaw } from '../storage.js';
-import { inflateRaw as inflateNow } from '../layers/cpu/internal/record-frame.js';
 import { crc32 } from '../system/hash.js';
 import { placesLength } from '../bundle-fetch.js';
 import { createUnionSource } from '../layers/filesystem/internal/union-source.js';
@@ -451,6 +450,9 @@ function expectIndex(expected){
     };
 }
 
+/** Whether a bundle is on this device, read before the call returns. @param {any} spec */
+const readAtOnce = spec=>spec.local === true && spec.fetch.now !== undefined;
+
 /**
  * Mounts the run's bundle and the layers it stands on (`bundle.layers`) as the
  * read-only half of the volume: one source, the bundle's file over a layer's
@@ -462,10 +464,11 @@ function expectIndex(expected){
  * blocks are kept decoded in the bundle's cache (`bundle/cache.js`), once
  * for every process of the run.
  *
- * @param {any} deps
+ * @param {any} deps  `framesOf`: the engine's codec (`recordFramesOf`), whose inflate reads a
+ *     block of a bundle on this device before the read returns
  * @returns {Promise<MountedBundle | null>}
  */
-export async function mountBundle({ options, events, translationStore, home }){
+export async function mountBundle({ options, events, translationStore, home, framesOf }){
     // A run with no bundle of its own - an installer writing its whole
     // volume - may still stand on layers (`layers`): a setup whose wizard is
     // a managed program needs the Framework while it installs.
@@ -519,10 +522,17 @@ export async function mountBundle({ options, events, translationStore, home }){
         }
         return named;
     };
+    const atOnceWanted = specs.some(({ spec })=>readAtOnce(spec));
+    const frames = atOnceWanted ? await framesOf() : null;
+    if (atOnceWanted && frames === null)
+    {
+        events.emit('divergence', { api: 'bundle', detail: 'no engine is loaded to inflate a block'
+            + ' before a read of it returns: a read of this device\'s bundle waits for one' });
+    }
     // One bundle that fails fails the run: the others stop waiting for its
     // cache's name, and those already mounted stop fetching and close theirs.
     const outcomes = await Promise.allSettled(specs.map(one=>mountOneBundle({ ...one,
-        opened, home,
+        opened, home, frames,
         // A layer's events say whose they are.
         events: one.layer ? { emit: (/** @type {string} */ name, /** @type {any} */ payload)=>
             events.emit(name, { ...payload, layer: one.id }) } : events,
@@ -692,14 +702,15 @@ function missesNamed(source, layer){
  *
  * @param {{ spec: any, id: string, layer: boolean, events: any, translationStore?: any,
  *     opened: (name: string) => Promise<void>,
- *     home: import('../layers/filesystem/internal/bundle/cache.js').BlocksHome }} deps
+ *     home: import('../layers/filesystem/internal/bundle/cache.js').BlocksHome,
+ *     frames: import('../layers/cpu/engine.js').RecordFrames | null }} deps
  *     `spec`: the bundle's options. `opened`: told this bundle's cache's
  *     name once its index is read, and waited on before the cache is opened.
  *     `home`: the run's cache, which its blocks are bodies of.
  * @returns {Promise<MountedBundle>}
  */
 async function mountOneBundle(deps){
-    const { spec, id, layer, events, translationStore, opened, home } = deps;
+    const { spec, id, layer, events, translationStore, opened, home, frames } = deps;
     // Everything below fetches through this, the index included: the first
     // range of the run is as exposed to a dropped connection as the last.
     const retrying = retryingFetch({
@@ -771,7 +782,7 @@ async function mountOneBundle(deps){
     const decode = async(codec, bytes, expectedLength, into = null)=>(codec === Codec.DEFLATE_RAW
         ? inflateRaw(bytes, into) : decodeNow(codec, bytes, expectedLength, into));
     /**
-     * `decode` before it returns, deflate by this project's own inflate.
+     * `decode` before it returns, deflate by the translator's own inflate.
      *
      * @param {number} codec
      * @param {Uint8Array} bytes
@@ -782,7 +793,8 @@ async function mountOneBundle(deps){
     const decodeNow = (codec, bytes, expectedLength, into = null)=>{
         if (codec === Codec.DEFLATE_RAW)
         {
-            return inflateNow(bytes, into ?? undefined);
+            return /** @type {NonNullable<typeof frames>} */ (frames).inflateRaw(bytes,
+                into ?? undefined);
         }
         if (codec === 2)
         {
@@ -825,7 +837,7 @@ async function mountOneBundle(deps){
         blockCount: bundle.blockCount });
 
     // A stored block on this device needs no second copy in the cache.
-    const now = spec.local === true ? spec.fetch?.now : undefined;
+    const now = frames && readAtOnce(spec) ? spec.fetch.now : undefined;
     /** @type {import('../layers/filesystem/internal/bundle/source.js').DeviceRead | undefined} */
     const device = now && ((index, from, to, put, at)=>{
         const block = bundle.block(index);

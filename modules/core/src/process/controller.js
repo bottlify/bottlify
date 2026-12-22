@@ -969,12 +969,13 @@ export function processController(deps){
              *
              * @param {string} dll @param {string | null} name @param {number | null} [ordinal]
              */
-            exported: (dll, name, ordinal = null)=>{
+            exported: async(dll, name, ordinal = null)=>{
                 const module = systemLibraries.has(moduleKeyOf(dll)) ? findModule(dll) : null;
                 if (!module)
                 {
                     return null;
                 }
+                await modules.bring(module);
                 return (name !== null ? module.addressOf(name)
                     : module.addressOfOrdinal(ordinal ?? -1)) !== null;
             },

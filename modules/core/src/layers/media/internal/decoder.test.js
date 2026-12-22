@@ -78,6 +78,19 @@ test('a file the build cannot make sense of is refused by name', async t=>{
         /not recognised|neither video nor audio/);
 });
 
+test('a file FFmpeg complains of is refused, the complaint taken off its hands', async t=>{
+    const decoder = await loadDecoder();
+    if (!decoder)
+    {
+        return t.skip(MISSING);
+    }
+    // Its samples before what describes them.
+    const file = wav(new Int16Array(64), 22050);
+    const shuffled = file.slice();
+    shuffled.set(file.subarray(36), 12);
+    assert.throws(()=>decoder.open(shuffled), /media: the container was not recognised/);
+});
+
 test('an empty file is refused rather than opened', async t=>{
     const decoder = await loadDecoder();
     if (!decoder)
@@ -202,6 +215,45 @@ test('a decoded clip is counted, and closeAll lets go of it', async t=>{
 
     decoder.closeAll();
     assert.equal(decoder.diagnostics().clips, 0);
+});
+
+test('with no clip open the decoder holds no memory, and the next film decodes the same', async t=>{
+    const decoder = await loadDecoder();
+    if (!decoder)
+    {
+        return t.skip(MISSING);
+    }
+    const samples = Int16Array.from({ length: 1 << 21 }, (_, i)=>i * 37);
+    const file = wav(samples, 44100);
+    const heap = ()=>decoder.diagnostics().heapBytes;
+    /** @param {any} clip */
+    const firstSamples = clip=>{
+        clip.decodeAudio();
+        return clip.readAudio();
+    };
+    const first = decoder.open(file);
+    const heard = firstSamples(first);
+    assert.deepEqual(heard, samples.subarray(0, heard.length));
+    const second = await decoder.openFrom(async(/** @type {any} */ put)=>{
+        put(file, 0, file.length);
+        first.close();
+        assert.ok(heap() > file.length, 'an open under way keeps the memory it fills');
+        return file.length;
+    });
+    assert.ok(heap() > file.length);
+    second.close();
+    second.close();
+    assert.equal(heap(), 0, 'nothing is kept after the last close');
+
+    assert.throws(()=>decoder.open(new Uint8Array(4096).fill(0x5a)), /media:/);
+    assert.equal(heap(), 0, 'nor after a file refused');
+    const third = decoder.open(file);
+    assert.throws(()=>first.decodeAudio(), /closed clip/);
+    assert.throws(()=>first.readAudio(), /closed clip/);
+    assert.deepEqual(firstSamples(third), heard);
+    third.close();
+    assert.equal(heap(), 0);
+    assert.equal(decoder.diagnostics().opened, 3, 'the counts go on over every instance');
 });
 
 test('clips belong to the machine, the instance to the run', async t=>{

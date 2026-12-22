@@ -10,6 +10,7 @@ import { copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { binaryGuestCode, buildGuestCode, compileGuestCode } from './build-guest-code.mjs';
+import { buildLibrarySizes } from './build-library-sizes.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const REPO = resolve(ROOT, '..', '..');
@@ -161,6 +162,12 @@ const rewritten = await buildGuestCode({ modules: compiled });
 if (rewritten.length > 0)
 {
     console.log(`guest code: wrote ${rewritten.join(', ')}`);
+}
+// The room each of the engine's libraries takes is measured again too: a
+// library that outgrew its place is refused where a program loads it.
+if (await buildLibrarySizes())
+{
+    console.log('library sizes: written');
 }
 // A production bundle leaves its diagnostic instruments out of itself: every
 // guard reads `import.meta.BOTTLIFY_DIAGNOSTICS !== false`, which this folds to

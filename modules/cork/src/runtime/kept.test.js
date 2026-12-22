@@ -528,7 +528,8 @@ for (const [where, later] of KEEPERS)
             join: ()=>({ shared: keeper.shared }) };
         const starts = [0x2000, 0x3000, 0x4000, 0x5000];
         const m = machine({ worker: true, translators: 1, kept: store, batchRegions: 1,
-            maxBatchRegions: 1, relinkAfter: starts.length, relinkQuiet: 0 });
+            maxBatchRegions: 1, relinkAfter: starts.length, relinkQuiet: 0 },
+        { now: ()=>performance.now() });
         try
         {
             await untilTranslatorsLoaded(m, 1);
@@ -555,6 +556,12 @@ for (const [where, later] of KEEPERS)
             const { keptBatch, keptRelink, relinked } = report();
             assert.equal(keptBatch.kept, starts.length, JSON.stringify(keptBatch));
             assert.deepEqual(keptRelink, { taken: relinked });
+            // One a link away is waited for; one here is back by the next look.
+            const { chunks, away, notBack, ms, longestMs } = report().keptWaits;
+            assert.ok(chunks > 0 && away > 0, `${chunks} chunks held for ${away} functions`);
+            assert.equal(notBack, 0);
+            assert.ok(ms >= longestMs && longestMs >= (later < 0 ? 0 : later / 2), `${ms} ms`);
+            assert.ok(ms < 10_000, `${ms} ms`);
         }
         finally
         {

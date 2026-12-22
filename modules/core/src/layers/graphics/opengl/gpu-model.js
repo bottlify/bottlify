@@ -165,6 +165,8 @@ export function createModelRenderer(){
         },
 
         draw(){},
+        /** Its twin draws the vertices: here they are only counted. */
+        drawImmediate: null,
 
         /** @param {string} why @param {number} vertices */
         noteAssembled(why, vertices){

@@ -240,6 +240,9 @@ export function createOpenglRoot(services){
             return settled ? services.frameQueued?.(settled) ?? null : null;
         },
 
+        /** What a call that filled a recording waits for (`gpu.js` takeFilled). */
+        filled: ()=>gpu?.takeFilled?.() ?? null,
+
         /**
          * The root ends: the places of the contexts no program deleted go
          * back to the run. Nothing is made on the root after.

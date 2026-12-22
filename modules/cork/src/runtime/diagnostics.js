@@ -253,6 +253,9 @@ export function createDiagnostics(state){
         // emitted again (`keptHow`).
         /** @type {Record<string, number>} */ keptBatch: {},
         /** @type {Record<string, number>} */ keptRelink: {},
+        // The relinks held back for functions not in memory, on the disk or gone: the chunks,
+        // their functions away at first and still away when each went, and how long it was held.
+        keptWaits: { chunks: 0, away: 0, notBack: 0, ms: 0, longestMs: 0 },
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
@@ -604,6 +607,11 @@ export function createDiagnostics(state){
             // went (`keptAs`, `keptHow`), and the puts the run's cache refused for room.
             keptBatch: { ...counts.keptBatch },
             keptRelink: { ...counts.keptRelink },
+            keptWaits: { ...counts.keptWaits },
+            // Where batches' bytes were made (`batch-rooms.js`).
+            batchRooms: rt.batchRooms.figures(),
+            // Whether the modules stored were read again (`module-tally.js`), under `timings`.
+            storedModules: rt.moduleTally?.figures(),
             keptNotStored: rt.keptCounts.notStored,
             merges: counts.merges,
             // The regions those merges built again, of `relinked`.
@@ -874,7 +882,10 @@ export function createDiagnostics(state){
                     + ' function again'
                 : { hits: rt.emitCache.hits + rt.keptCounts.workerHits,
                     inlineHits: rt.emitCache.hits, handed: rt.keptCounts.handed,
-                    notStored: rt.keptCounts.notStored },
+                    notStored: rt.keptCounts.notStored,
+                    // How often each was read again, under `timings`.
+                    ...rt.emitCache.tally
+                        ? { bodies: rt.emitCache.tally.figures(rt.regions) } : {} },
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
         };
     };

@@ -26,6 +26,7 @@
 import { fileBytes } from '../layers/loader/internal/pe.js';
 import { programInPlaceOf } from '../layers/win32/programs/table.js';
 import { programFile } from '../process/libraries.js';
+import { recordFramesOf } from '../process/system-host.js';
 import { plainOf } from '../process/report.js';
 import { publishResult } from '../process/result.js';
 import { memoryRefused } from '../process/memories.js';
@@ -391,6 +392,9 @@ export async function serveProcess(start, here, handlers, link, built, loans){
             const replacement = programInPlaceOf(file);
             options.executable = replacement ? fileBytes(replacement) : file;
         }
+        // The run's store, kept by the system's thread, its records read in place here.
+        const recordFrames = records && options.cork?.config?.store === 'run'
+            ? await recordFramesOf(options.cork) : null;
         app = await createApp({
             ...options,
             // The run's memory as this worker opened it.
@@ -421,13 +425,12 @@ export async function serveProcess(start, here, handlers, link, built, loans){
             cache: { reader: cacheReader, join: ()=>cache, own: cacheOwners.own,
                 serve: cacheOwners.serve, room: cacheOwners.room, pageFile: cacheOwners.pageFile },
             cork: { ...options.cork, config: { ...options.cork?.config,
-                // The run's store, kept by the system's thread.
                 store: options.cork?.config?.store === 'run'
                     ? remoteStore({ rooms: link, ask: (method, args)=>ask('store', method, args),
                         call: (method, args)=>link.call('store', method, args),
                         tell: (method, args)=>tell('store', method, args),
                         post: toRun ?? undefined }, undefined,
-                    records ? { ...recordsIn(cacheReader, records),
+                    records && recordFrames ? { ...recordsIn(cacheReader, records, recordFrames),
                         recordIndex: cache.shared } : null,
                     detail=>tell('events', 'emit', ['divergence', { api: 'cork', detail }]))
                     : options.cork?.config?.store,

@@ -32,13 +32,13 @@ const HEADER = 24;
  */
 
 /**
- * Only the owner can fill a reservation directly.
- * @typedef {Object} KeptSpace
+ * @typedef {Object} KeptSpace  only the owner can fill a reservation directly
  * @property {<T>(name: string, read: (body: Uint8Array) => T) => T | undefined} with
  *     the body read in place inside `read`, never kept past it; undefined on a miss
  * @property {(name: string, bytes: Uint8Array) => boolean} put  a copy kept
  * @property {(name: string, length: number, write: (into: Uint8Array) => void)
  *     => boolean} [fill]  write a reservation directly on the owner's thread
+ * @property {(length: number) => Uint8Array} [piece]  where a body to `put` is written
  * @property {(name: string) => 'hot' | 'cold' | null} [look]  where the body is: cold, on the disk
  */
 
@@ -476,9 +476,10 @@ const cursor = new FunctionLoan();
  * thread must name it alike.
  *
  * @param {KeptSpace} space @param {{ notStored: number }} [counts]
+ * @param {ReturnType<typeof import('./kept-tally.js').createKeptTally>} [tally]
  * @returns {import('./emit-built.js').EmitCache}
  */
-export function keptEmitCache(space, counts){
+export function keptEmitCache(space, counts, tally){
     // The last key's name: the emitter keeps under the key it just missed.
     let lastKey = '';
     let lastName = '';
@@ -495,6 +496,7 @@ export function keptEmitCache(space, counts){
     const cache = {
         hits: 0,
         missed: '',
+        tally,
         context: signature=>signature,
         nameOf,
         take: (key, shape)=>cache.withFunction(key, shape, ownFunction),
@@ -537,14 +539,18 @@ export function keptEmitCache(space, counts){
             }
             if (space.fill)
             {
-                if (!space.fill(name, entry.length, entry.write) && counts)
+                if (space.fill(name, entry.length, entry.write))
+                {
+                    tally?.wrote(name, entry.length);
+                }
+                else if (counts)
                 {
                     counts.notStored++;
                 }
                 return;
             }
-            // A translation worker hands a transferable record to the owner.
-            const bytes = new Uint8Array(entry.length);
+            // A translation worker hands its record to the owner.
+            const bytes = space.piece?.(entry.length) ?? new Uint8Array(entry.length);
             entry.write(bytes);
             if (!space.put(name, bytes) && counts)
             {
@@ -559,18 +565,19 @@ export function keptEmitCache(space, counts){
  * A space a thread that only reads the run's cache keeps through: it reads
  * through `with`, and the entries it would keep wait in `taken()` for the
  * thread that writes, which puts them (`putAll`) - a worker hands them over
- * with its answer, their buffers transferred.
+ * with its answer, written in `piece`s where it has them, else in buffers transferred.
  *
  * @param {<T>(name: string, read: (body: Uint8Array) => T) => T | undefined} read
- * @param {KeptSpace['look']} [look]
+ * @param {KeptSpace['look']} [look] @param {KeptSpace['piece']} [piece]
  * @returns {KeptSpace & { taken: () => { name: string, bytes: Uint8Array }[] }}
  */
-export function readingSpace(read, look = undefined){
+export function readingSpace(read, look = undefined, piece = undefined){
     /** @type {{ name: string, bytes: Uint8Array }[]} */
     let waiting = [];
     return {
         with: read,
         ...look ? { look } : {},
+        ...piece ? { piece } : {},
         put(name, bytes){
             waiting.push({ name, bytes });
             return true;
@@ -601,13 +608,18 @@ function putNew(space, name, bytes){
  * The entries a reading thread handed over, put by the thread that writes.
  *
  * @param {KeptSpace} space @param {{ name: string, bytes: Uint8Array }[] | undefined} entries
+ * @param {ReturnType<typeof import('./kept-tally.js').createKeptTally>} [tally]
  * @returns {number} Entries the owner could not keep.
  */
-export function putAll(space, entries){
+export function putAll(space, entries, tally){
     let notStored = 0;
     for (const { name, bytes } of entries ?? [])
     {
-        if (!putNew(space, name, bytes))
+        if (putNew(space, name, bytes))
+        {
+            tally?.wrote(name, bytes.length);
+        }
+        else
         {
             notStored++;
         }

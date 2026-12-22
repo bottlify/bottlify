@@ -27,12 +27,16 @@ import vm from 'node:vm';
 /** Bytes between two samples: small, so a few bytes a call still show. */
 const INTERVAL = 64;
 
+/** Node's own account of every promise, kept while a test runner watches them. */
+const HOOKS = 'node:internal/async_hooks';
+
 /**
- * Sum of the sampled bytes of `profile`'s tree.
+ * Sum of the sampled bytes of `profile`'s tree, less what is made under Node's promise
+ * hooks: several times a promise's own bytes, by Node's version, and none in a product.
  * @param {any} node
  * @returns {number}
  */
-const total = node=>node.selfSize
+const total = node=>node.callFrame.url === HOOKS ? 0 : node.selfSize
     + node.children.reduce((/** @type {number} */ sum, /** @type {any} */ child)=>sum + total(child), 0);
 
 /**
@@ -277,6 +281,13 @@ async function measured(body, empty, calls, awaited, withBuffers = true){
         {
             await body();
             await empty();
+        }
+        // Awaited, one round each unread: the engine compiles the loop again as it is read,
+        // and a promise its last tier drops would be missing on one side alone.
+        if (awaited)
+        {
+            await sampled(session, empty, calls, awaited);
+            await sampled(session, body, calls, awaited);
         }
         // The least of three: the sampler counts every allocation of the
         // thread, and work another test left running only ever adds to it.

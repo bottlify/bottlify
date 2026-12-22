@@ -77,6 +77,10 @@ import { grainsOf } from '@bottlify/cellar';
  *
  * @typedef {Object} WritableStoreMethods
  * @property {(path: string, offset: number, bytes: Uint8Array) => void} write
+ * @property {(path: string, length: number, read: (put: Put) => void) => void} append
+ *           Makes a file longer by what `read` hands, straight to the memory that
+ *           keeps it; zeroes where it hands nothing. The new part lies in one piece.
+ *           The file is as it was where `read` throws.
  * @property {(path: string, size: number) => void} truncate
  * @property {(path: string) => void} remove
  * @property {(path: string) => void} mkdir

@@ -164,24 +164,6 @@ export function replaceContents(files, node, bytes, previous){
     return { written, complete };
 }
 
-/**
- * Replace an existing file without truncating it before its space request
- * succeeds. The volume rejects a refused growth before writing any bytes.
- * @param {Writer & {truncate: (node: any, size: number) => void,
- *     close: (node: any) => void}} files
- * @param {any} node @param {Uint8Array} bytes @param {number} previous
- */
-export function replaceAndClose(files, node, bytes, previous){
-    try
-    {
-        return replaceContents(files, node, bytes, previous).complete;
-    }
-    finally
-    {
-        files.close(node);
-    }
-}
-
 /** @param {{truncate: (node: any, size: number) => void}} files
  * @param {any} node @param {number} size */
 export function truncateTo(files, node, size){

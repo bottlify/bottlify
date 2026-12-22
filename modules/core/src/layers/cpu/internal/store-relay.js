@@ -15,10 +15,9 @@
  * can instead lay an immutable module in STORE_SPACE for the executors.
  */
 
-import { reportingWrites, writeInput } from './store-writes.js';
-import { framing } from './record-frame.js';
+import { neededBy, reportingWrites, writeInput } from './store-writes.js';
 import { cacheSpace, joinedReader, joinedSpace } from '../../cache/module.js';
-import { fileNameOf, plainWriter } from './translation-store.js';
+import { asFramed, fileNameOf, plainWriter } from './translation-store.js';
 
 /**
  * The names of the run's cache the process puts those records under, read by
@@ -36,6 +35,8 @@ export const STORE_SPACE = 'translations';
 export const KEPT_SPACE = 'cork';
 /** A room asked for a record whose room another executor holds: its write is under way. */
 export const UNDER_WAY = -2;
+/** What a read answers where the cache holds no such record. */
+const ABSENT = Symbol('absent');
 
 export const KEPT_OPTIONS = Object.freeze({ idle: /** @type {const} */ ('stay'),
     disk: /** @type {const} */ ('run') });
@@ -159,6 +160,10 @@ export function answerStoreAsks({ store, space, kept, failed }){
             recorded: modules.recorded,
             keepRoom: functions.room,
             kept: functions.recorded,
+            /** A function of the executor's on the run's disk, asked back into memory: only
+             * the process's reader has the keeper bring one back. Whether it is there now.
+             * @param {string} name @returns {boolean} */
+            keptBack: name=>kept?.with(name, ()=>true) === true,
             /** Only the process can reserve a body in the executor's cache.
              * @param {string} key @param {string} room */
             async inflate(key, room){
@@ -251,8 +256,9 @@ export function answerStoreAsks({ store, space, kept, failed }){
  * @param {{ call: (method: string, args: any[]) => Promise<any>,
  *     ask: (method: string, args: any[]) => number,
  *     tell: (method: string, args: any[]) => void }} link
+ * @param {import('../engine.js').RecordFrames} frames
  */
-export function storeClient({ ask: request, call, tell }){
+export function storeClient({ ask: request, call, tell }, frames){
     /** @type {ReturnType<typeof joinedSpace> | null} */
     let cache = null;
     /**
@@ -260,7 +266,7 @@ export function storeClient({ ask: request, call, tell }){
      * process's store keeps its records: only its key and place cross the link. Null
      * before the executor is joined to that cache.
      *
-     * @type {((key: string, bytes: Uint8Array) => Promise<void>) | null}
+     * @type {((key: string, bytes: Uint8Array, framed?: Uint8Array) => Promise<void>) | null}
      */
     let record = null;
     /**
@@ -339,6 +345,7 @@ export function storeClient({ ask: request, call, tell }){
     const store = {
         // Made for this executor's runtime, the only one its thread has.
         alone: true,
+        lent: true,
         get: key=>ask(key, false, bytes=>bytes),
         // A record read in place lies in the run's cache once this executor or
         // another asked for it: read there, the process not asked; else asked
@@ -358,9 +365,11 @@ export function storeClient({ ask: request, call, tell }){
         put(key, bytes, options){
             if (record !== null)
             {
-                return record(key, bytes);
+                return record(key, bytes, options?.framed);
             }
-            write('put', [key, bytes, options]);
+            // A view of the run's memory would cross as its place, which the caller gives
+            // back before the process reads it.
+            write('put', [key, writeInput(store, 'put', bytes), neededBy(options)]);
             return Promise.resolve();
         },
         append(key, bytes){
@@ -389,8 +398,8 @@ export function storeClient({ ask: request, call, tell }){
             const reader = joinedReader(joined);
             const scratch = cacheSpace(reader, STORE_SPACE);
             const { memory } = joined.shared;
-            record = async(key, bytes)=>{
-                const frame = await framing(bytes);
+            record = async(key, bytes, framed)=>{
+                const frame = framed ? asFramed(framed) : frames.framing(bytes);
                 // A link closed meanwhile writes nothing: the run is ending.
                 const at = await call('room', [key, frame.length]).catch(()=>-1);
                 writeRoom(memory, at, frame.length, frame.write, 'recorded', key);
@@ -403,8 +412,15 @@ export function storeClient({ ask: request, call, tell }){
              * @param {(bytes: Uint8Array, lent: boolean) => T} take */
             const inflated = async(key, take)=>{
                 const room = prefix + sequence++;
-                if (!await call('inflate', [key, room]).catch(()=>false))
+                try
                 {
+                    if (!await call('inflate', [key, room]))
+                    {
+                        return null;
+                    }
+                }
+                catch {
+                    // A link closed meanwhile is a miss.
                     return null;
                 }
                 try
@@ -420,41 +436,49 @@ export function storeClient({ ask: request, call, tell }){
                     tell('release', [room]);
                 }
             };
+            /** The record under `name` as the cache holds it, `ABSENT` where it does not.
+             * @template T @param {string} name @param {string} key
+             * @param {(bytes: Uint8Array, lent: boolean) => T} take */
+            const read = (name, key, take)=>{
+                let found = false;
+                let compressed = false;
+                const result = reader.with(name, body=>{
+                    found = true;
+                    if (body[0] !== 0)
+                    {
+                        compressed = true;
+                        return null;
+                    }
+                    counts.reads++;
+                    counts.borrowedBytes += body.length - 1;
+                    return take(body.subarray(1), true);
+                });
+                return compressed ? inflated(key, take) : found ? result ?? null : ABSENT;
+            };
+            /** @template T @param {string} name @param {string} key
+             * @param {(bytes: Uint8Array, lent: boolean) => T} take
+             * @returns {Promise<T | null>} */
+            const warmed = async(name, key, take)=>{
+                if (!await call('warm', [key]).catch(()=>false))
+                {
+                    return null;
+                }
+                counts.cachePut++;
+                const result = read(name, key, take);
+                return result === ABSENT ? null : result;
+            };
             /** @template T @param {string} key
              * @param {(bytes: Uint8Array, lent: boolean) => T} take
              * @returns {T | null | Promise<T | null>} */
             const current = (key, take)=>{
                 const name = records + fileNameOf(key);
-                let found = false;
-                const read = ()=>{
-                    let compressed = false;
-                    const result = reader.with(name, body=>{
-                        found = true;
-                        if (body[0] !== 0)
-                        {
-                            compressed = true;
-                            return null;
-                        }
-                        counts.reads++;
-                        counts.borrowedBytes += body.length - 1;
-                        return take(body.subarray(1), true);
-                    });
-                    return compressed ? inflated(key, take) : result ?? null;
-                };
-                const result = read();
-                if (found)
+                const result = read(name, key, take);
+                if (result === ABSENT)
                 {
-                    counts.cacheHits++;
-                    return result;
+                    return warmed(name, key, take);
                 }
-                return call('warm', [key]).catch(()=>false).then(ready=>{
-                    if (!ready)
-                    {
-                        return null;
-                    }
-                    counts.cachePut++;
-                    return read();
-                });
+                counts.cacheHits++;
+                return result;
             };
             store.readCurrent = current;
             store.withRecord = current;
@@ -483,9 +507,28 @@ export function storeClient({ ask: request, call, tell }){
                 const at = request('keepRoom', [name, length]);
                 return writeRoom(memory, at, length, writeBody, 'kept', name);
             };
+            /** The names asked back and not answered yet. @type {Set<string>} */
+            const coming = new Set();
+            /** @param {string} name */
+            const askBack = name=>{
+                if (read.space.look(name) === 'cold' && !coming.has(name))
+                {
+                    coming.add(name);
+                    // A link closed meanwhile brings none: the function is emitted again.
+                    call('keptBack', [name]).catch(()=>false).then(()=>coming.delete(name));
+                }
+            };
             return {
                 space: {
-                    with: (name, take)=>read.space.with(name, take),
+                    with(name, take){
+                        const taken = read.space.with(name, take);
+                        if (taken === undefined)
+                        {
+                            askBack(name);
+                        }
+                        return taken;
+                    },
+                    look: read.space.look,
                     fill,
                     put: (name, bytes)=>fill(name, bytes.length, plainWriter(bytes)),
                 },

@@ -23,7 +23,7 @@ import { registerLocal, shiftCountMask } from './width.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { DF } from '../decode/table.js';
 import { isX87Opcode } from '../decode/decoder.js';
-import { Tables, spaceBits, wrappedAddress } from '../runtime/layout.js';
+import { Mechanism, Tables, spaceBits, wrappedAddress } from '../runtime/layout.js';
 
 export { wrappedAddress };
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
@@ -3115,7 +3115,8 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         const stores = plan.get(id, SPAN);
         const bits = PageFlag.INACCESSIBLE | (stores ? STORE_FLAGS : 0);
         pageIndex(e, 0, true);
-        loadFlags(e, table, 'i32_16u').i32const(bits * 0x01010101).op(I32.and);
+        loadFlags(e, table, 'i32_16u').localTee(Local.pflags)
+            .i32const(bits * 0x01010101).op(I32.and);
         if (e.width.bits === 64)
         {
             b.op(I32.or);
@@ -3129,6 +3130,13 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
             highBeyond(e);
             leaveWindowIf(e, at, shared, 'beyond');
         }
+        // The next page's flag matters only to a window that reaches it: a stack's last
+        // page lies before a closed one, and each store there made the call below.
+        b.localGet(Local.pflags).i32const(bits).op(I32.and)
+            .localGet(Local.addr).i32const(20).op(I32.shl)
+            .i32const((0x1000 - width) << 20).op(I32.gtU).op(I32.or);
+        e.openGuard('windowPages', EMPTY);
+        e.countMechanism(Mechanism.WINDOW_HIT);
         b.localGet(Local.addr).widenGuest().i32const(width - 1);
         if (stores > 0 && !plan.span(stores, 2))
         {
@@ -3169,6 +3177,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
             b.i32const(1).i32const(0).call(e.context.windowHit);
         }
         leaveWindowIf(e, at, shared, 'window');
+        e.close();
         e.close();
     }
     if (shared)
