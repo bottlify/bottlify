@@ -3850,11 +3850,13 @@ export function createScheduler(options){
                 // (here or on another executor, answers waited for included),
                 // ms ready and waiting for an executor, ms its slices elsewhere
                 // waited for this executor's answers, its host calls' ms here,
-                // its crossings]. Ready time is counted when the thread starts.
+                // its crossings, its priority now, the times it was raised for having
+                // starved]. Ready time is counted when the thread starts.
                 threadTimes: JSON.stringify(Object.fromEntries(threads.map(thread=>[thread.name,
                     [thread.instructions, Math.round(thread.cpuMs),
                         Math.round(thread.readyMs ?? 0), Math.round(thread.waitedMs ?? 0),
-                        Math.round(thread.hostTotal), thread.crossings ?? 0]]))),
+                        Math.round(thread.hostTotal), thread.crossings ?? 0,
+                        absolutePriority(thread.priority), thread.boosts]]))),
                 current: current ? current.name : null,
                 // Where each thread that is not running stopped, as its saved
                 // registers say: eip, esp and ebp, the frame a loop that never

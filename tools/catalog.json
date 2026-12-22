@@ -1808,7 +1808,9 @@
    "browser": false,
    "question": "A --series window by thread and executor, for game.mjs",
    "command": "",
-   "tests": []
+   "tests": [
+    "tools/lib/thread-window.test.js"
+   ]
   },
   {
    "path": "tools/fixtures/allocation.mjs",
