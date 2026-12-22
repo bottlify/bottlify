@@ -2145,7 +2145,9 @@ export function createHarness(canvas, how = {}){
 
         // A first ask, and a moment for the answers, so what is read is of the run's end; then
         // until every executor has answered.
+        // The process the report is of may be another than the facade's: each is asked.
         app.diagnostics();
+        await app.standing().catch(()=>[]);
         await new Promise(resolve=>setTimeout(resolve, 500));
         // A failed look at the processes is said below, where it is read.
         await executorsAnswered(async()=>[app.diagnostics(),
