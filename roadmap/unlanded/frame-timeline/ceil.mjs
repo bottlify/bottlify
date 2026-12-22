@@ -1,0 +1,10 @@
+const {blame,segs,F,a,b,id,ex,idx}=await import('./blame.mjs');const m=await import('./path.mjs');const {E,W,th,tr,presents}=m;
+const sum=(o,r)=>[...o].reduce((s,[k,v])=>r.test(k)?s+v:s,0);const L=(b-a)/F;
+console.log('\nCEILINGS, frame',L.toFixed(1),'ms, frames',F);
+for(const n of ['main','thread-5']){const o=blame(id(n),a,b);const g=k=>(sum(o,k)/F);console.log(n,'own code',g(new RegExp(`^${n}: guest code`)).toFixed(1),'| waits for answers',g(new RegExp(`^${n}: waits for an answer`)).toFixed(1),'(ring',g(new RegExp(`^${n}: waits for an answer.*draining`)).toFixed(1)+')','| ready no processor',g(new RegExp(`^${n}: ready`)).toFixed(1),'(ring',g(new RegExp(`^${n}: ready.*draining`)).toFixed(1)+')','| idle by itself',g(new RegExp(`^${n}: waits by itself|^${n}: waits in turn`)).toFixed(1),'| through others',g(new RegExp(`^(?!${n}:)`)).toFixed(1));}
+// per frame: spread
+const fr=presents.slice(1).map((p,i)=>p[0]-presents[i][0]).sort((x,y)=>x-y);console.log('frame ms: p10',fr[fr.length*.1|0].toFixed(0),'median',fr[fr.length>>1].toFixed(0),'p90',fr[fr.length*.9|0].toFixed(0));
+// answers each thread waited for, by name
+for(const n of ['main','thread-5','thread-4','thread-6']){const by=new Map();let tot=0;for(const s of segs.get(id(n))??[]){if(s.state!=='exec')continue;const q=ex[s.x]?.waits??[];for(let j=idx(q,s.from,z=>z[1]);j<q.length&&q[j][0]<s.to;j++){const v=q[j][1]-q[j][0];const k=String(tr[q[j][2]]??q[j][2]).replace(/^\{(\w+)-.*\}/,'$1');const r=by.get(k)??[0,0,0];r[0]++;r[1]+=v;if(v>1)r[2]+=v;by.set(k,r);tot+=v;}}console.log(`${n}: answers ${(tot/F).toFixed(1)} ms a frame;`,[...by].sort((x,y)=>y[1][1]-x[1][1]).slice(0,9).map(([k,[c,v,l]])=>`${k} ${(c/F).toFixed(1)}x ${(v/F).toFixed(2)}`).join(', '));}
+// what main waits on, asleep
+const w=new Map();for(const s of segs.get(id('main')))if(s.state==='blocked'){const r=w.get(s.x)??[0,0];r[0]++;r[1]+=s.to-s.from;w.set(s.x,r);}console.log('main asleep on:',[...w].sort((x,y)=>y[1][1]-x[1][1]).slice(0,5).map(([k,[c,v]])=>`${k} ${(c/F).toFixed(1)}x ${(v/F).toFixed(1)} ms`).join(', '));

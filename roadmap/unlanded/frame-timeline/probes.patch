@@ -1,0 +1,444 @@
+diff --git a/modules/core/src/layers/bridge/internal/dispatch.js b/modules/core/src/layers/bridge/internal/dispatch.js
+index dd64f7a05..b8d8e180f 100644
+--- a/modules/core/src/layers/bridge/internal/dispatch.js
++++ b/modules/core/src/layers/bridge/internal/dispatch.js
+@@ -4,6 +4,7 @@
+  * See LICENSE for details
+  */
+ 
++import { say, tl } from '../../../tl.js';
+ import { calleeCleanup, registerArgumentCount } from './conventions.js';
+ import {
+     ADDRESS_HIGH, ArgumentKind, argumentPlan, longAnswer, readLongArguments, zeroExtendsOf,
+@@ -2003,7 +2004,10 @@ class Dispatcher {
+      *
+      * @param {number} id
+      */
+-    dispatch(id){
++    dispatch(id){ say(id, this.entry(id)?.name); tl(8, id); try { this.dispatch_(id); } finally { tl(9, id); } }
++
++    /** @param {number} id */
++    dispatch_(id){
+         // Everything a crossing costs that is not the handler itself:
+         // reading the frame, marshalling the arguments, the bookkeeping a
+         // trace needs, and the return. Opened around the whole of it, so
+diff --git a/modules/core/src/layers/cpu/internal/executor.worker.js b/modules/core/src/layers/cpu/internal/executor.worker.js
+index 35d26f047..1f10f1ab0 100644
+--- a/modules/core/src/layers/cpu/internal/executor.worker.js
++++ b/modules/core/src/layers/cpu/internal/executor.worker.js
+@@ -18,6 +18,8 @@
+  * The same file runs under a page's `Worker` and Node's `worker_threads`.
+  */
+ 
++import { listen, tl } from '../../../tl.js';
++listen(()=>`executor ${globalThis.__exec ?? '?'}`, 2_000_000);
+ import { joinedSpace } from '../../cache/module.js';
+ import { createCorkHost, loadHostEngine } from './cork-host.js';
+ import { storeClient } from './store-relay.js';
+@@ -309,9 +311,9 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
+         words.add(Word.EPOCH, 1);
+         // The process's slice ends at its next back edge to answer (`afterSend`),
+         // not at its next crossing or its end.
+-        link.request[0] = value;
++        tl(32, value); link.request[0] = value;
+         link.sendWords();
+-        host.outsideFrames(waitForAnswer);
++        host.outsideFrames(waitForAnswer); tl(33, value);
+         words.add(Word.EPOCH, 1);
+         noteWaited(performance.now() - asked);
+         spent.traps++;
+@@ -391,7 +393,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
+             return;
+         }
+         const budget = run[0];
+-        time.chained = performance.now();
++        time.chained = performance.now(); tl(30);
+         spent.idleMs += time.chained - time.idleFrom;
+         spent.slices++;
+         // A core of the host's taken from here to the slice's end, waits for the
+@@ -431,7 +433,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
+                 host.formPending();
+             }
+         }
+-        spent.slicesMs += performance.now() - time.chained;
++        spent.slicesMs += performance.now() - time.chained; tl(31, retired);
+         const fault = host.fault();
+         if (fault !== null)
+         {
+diff --git a/modules/core/src/layers/graphics/opengl/exports.js b/modules/core/src/layers/graphics/opengl/exports.js
+index 57a1d2bc9..59a35c3a4 100644
+--- a/modules/core/src/layers/graphics/opengl/exports.js
++++ b/modules/core/src/layers/graphics/opengl/exports.js
+@@ -43,6 +43,7 @@
+  * them a program actually wanted.
+  */
+ 
++import { tl } from '../../../tl.js';
+ import { keptLooks, localKeep } from './kept-ranges.js';
+ import { playRing } from './commands.js';
+ import { ownBytes } from './objects.js';
+@@ -1150,7 +1151,7 @@ export function createOpengl(services){
+ 
+     /** @returns {Promise<void> | null} */
+     const showFrame = (/** @type {import('./wgl.js').DrawableInfo} */ drawable)=>{
+-        services.presented?.();
++        services.presented?.(); tl(12, 1);
+         const context = current();
+         if (!context || !services.present)
+         {
+diff --git a/modules/core/src/layers/graphics/seam/d3d9.js b/modules/core/src/layers/graphics/seam/d3d9.js
+index 9e0b5af9e..101209f5a 100644
+--- a/modules/core/src/layers/graphics/seam/d3d9.js
++++ b/modules/core/src/layers/graphics/seam/d3d9.js
+@@ -27,6 +27,7 @@
+  * an HRESULT -- a count, a boolean, a float -- which the caller reads as that.
+  */
+ 
++import { tl } from '../../../tl.js';
+ import { describe as describeAny } from './vtables.js';
+ import { fpuSetupCode } from './fpu.js';
+ import {
+@@ -365,7 +366,7 @@ export function createDirect3D9Seam(
+         presenting = parametersOf.get(device) ?? presenting;
+         if (typeof hr !== 'number' || hr === D3D_OK)
+         {
+-            presented?.();
++            presented?.(); tl(12, 9);
+         }
+         if (!waitUntil || typeof hr !== 'number' || hr !== D3D_OK)
+         {
+diff --git a/modules/core/src/layers/kernel/internal/threads.js b/modules/core/src/layers/kernel/internal/threads.js
+index c7ab8c16b..f468c7609 100644
+--- a/modules/core/src/layers/kernel/internal/threads.js
++++ b/modules/core/src/layers/kernel/internal/threads.js
+@@ -20,6 +20,7 @@
+  * and the order in which the two get the machine is what it is asking for.
+  */
+ 
++import { nid, thr, tl } from '../../../tl.js';
+ import { signalledNow } from './sync.js';
+ import { takeId } from './processes.js';
+ import { createDeadlines } from '../../../system/deadlines.js';
+@@ -1776,6 +1777,7 @@ export function createScheduler(options){
+         record.rate = next.crossRate;
+         record.seen = next.crossSeen === true;
+         record.trade = null;
++        tl(3, thr(next), remote.index);
+         remote.start(quantum);
+         executorSlices++;
+         mostAtOnce = Math.max(mostAtOnce, placed.length + (inSlice ? 1 : 0));
+@@ -1882,10 +1884,11 @@ export function createScheduler(options){
+         inSlice = true;
+         try
+         {
+-            reply();
++            tl(15, on.remote.index, thr(on.thread)); reply();
+         }
+         finally
+         {
++            tl(16, on.remote.index);
+             if (!outer)
+             {
+                 onProcessor = null;
+@@ -1975,7 +1978,7 @@ export function createScheduler(options){
+                     continue;
+                 }
+                 removeAt(placed, next);
+-                on.takenAt = wall();
++                on.takenAt = wall(); tl(4, thr(on.thread), remote.index); tl(5, remote.index, ended.instructions);
+                 sharedTime.heldMs += wall() - on.began;
+                 taking = on;
+                 cpu.onExecutor(remote.index, takeContext);
+@@ -2098,7 +2101,8 @@ export function createScheduler(options){
+      * @param {boolean} [shared]  whether the process has other executors
+      * @returns {Turn}
+      */
+-    const runHere = (next, shared = false)=>{
++    const runHere = (next, shared = false)=>{ tl(1, thr(next)); try { return runHere_(next, shared); } finally { tl(2, thr(next), lastSlice); } };
++    const runHere_ = (next, shared = false)=>{
+         runsOnce(next);
+         const resume = resumeOf(next);
+         noteGap(next);
+@@ -2563,7 +2567,7 @@ export function createScheduler(options){
+         const bell = cpu.executorBell();
+         for (;;)
+         {
+-            const here = choose(remotes, bell);
++            tl(17); const here = choose(remotes, bell); tl(18);
+             publishReady();
+             if (here !== null)
+             {
+@@ -2623,10 +2627,10 @@ export function createScheduler(options){
+                 // the others ran (`elsewhere`), not an idle machine's: no thread
+                 // of this executor's is the turn's, theirs still being run.
+                 const deadline = soonest();
+-                const waitFrom = wall();
++                const waitFrom = wall(); tl(10);
+                 bell.wait(seen, Math.max(0, Math.min(EXECUTORS_WAIT_MS,
+                     deadline === null ? Infinity : deadline - now())));
+-                sharedTime.waitMs += wall() - waitFrom;
++                sharedTime.waitMs += wall() - waitFrom; tl(11);
+                 if (bell.rung() === seen)
+                 {
+                     return turned(null, instructions, false, true);
+@@ -3057,7 +3061,7 @@ export function createScheduler(options){
+          * @param {number} [timed.result]    What the call answers when it does.
+          */
+         block(thread, reason, timed){
+-            note(thread, 'waits', reason ?? '?');
++            note(thread, 'waits', reason ?? '?'); tl(6, thr(thread), nid(reason ?? '?'));
+             thread.state = ThreadState.BLOCKED;
+             thread.waitingOn = reason ?? null;
+             // Kept past the wake, so the resume can still say what was waited
+@@ -3088,6 +3092,7 @@ export function createScheduler(options){
+             {
+                 return false;
+             }
++            tl(7, thr(thread), thr(current));
+             thread.state = ThreadState.READY;
+             thread.readySince = now();
+             thread.waitingOn = null;
+diff --git a/modules/core/src/process/controller.js b/modules/core/src/process/controller.js
+index 25150e24b..ba31785fb 100644
+--- a/modules/core/src/process/controller.js
++++ b/modules/core/src/process/controller.js
+@@ -4,6 +4,8 @@
+  * See LICENSE for details
+  */
+ 
++import { listen, nid, tl } from '../tl.js';
++listen(()=>'engine', 6_000_000);
+ import { deadlineOf } from '@bottlify/cellar';
+ import { FIRST_PROCESS_ID } from './process-layout.js';
+ import { frameDrops } from '../frame-drops.js';
+@@ -179,7 +181,7 @@ export function processController(deps){
+                 // bracketed. `turn` is what the rest is checked against -- the
+                 // sum of its occurrences is the run -- and its own self time is
+                 // the loop's overhead and nothing else.
+-                journal.begin('turn', journal.PhaseKind.HOST);
++                tl(13, nid('turn')); journal.begin('turn', journal.PhaseKind.HOST);
+                 // The views this process shares with another are brought up
+                 // to what the other wrote in its turns.
+                 sharedViews?.enter(turnProcess);
+@@ -196,12 +198,12 @@ export function processController(deps){
+                     // 270 bytes a turn, and what else waits on a promise has the next
+                     // yield, a few milliseconds off. A phase of its own, as what the
+                     // resumed call does is this turn's cost.
+-                    journal.begin('microtasks', journal.PhaseKind.HOST);
++                    tl(13, nid('microtasks')); journal.begin('microtasks', journal.PhaseKind.HOST);
+                     if (bridge.suspended() > 0 || idlers.value.length > 0)
+                     {
+                         await SETTLED;
+                     }
+-                    journal.end('microtasks');
++                    (tl(14, nid('microtasks')), journal.end('microtasks'));
+ 
+                     // And a real one when the host says so, because that one
+                     // is a microtask and microtasks do not let anything else
+@@ -249,13 +251,13 @@ export function processController(deps){
+                     if (sound && pumpAt - pumpedAt >= SOUND_PUMP_MS)
+                     {
+                         pumpedAt = pumpAt;
+-                        journal.begin('pump', journal.PhaseKind.HOST);
++                        tl(13, nid('pump')); journal.begin('pump', journal.PhaseKind.HOST);
+                         sound.pump();
+-                        journal.end('pump');
++                        (tl(14, nid('pump')), journal.end('pump'));
+                     }
+                     if (turnYield)
+                     {
+-                        journal.begin('yield', journal.PhaseKind.HOST);
++                        tl(13, nid('yield')); journal.begin('yield', journal.PhaseKind.HOST);
+                         const bell = cpu.executorBell?.() ?? null;
+                         if (bell !== answeringBell)
+                         {
+@@ -272,7 +274,7 @@ export function processController(deps){
+                         {
+                             answering?.end();
+                         }
+-                        journal.end('yield');
++                        (tl(14, nid('yield')), journal.end('yield'));
+                     }
+ 
+                     // And devices that keep a cursor are moved on, whether or not
+@@ -284,18 +286,18 @@ export function processController(deps){
+                     // and the spin is then forever: the machine is running, the
+                     // clock is running, and the one thing that would end it is
+                     // waiting for a call that will not come.
+-                    journal.begin('waveTick', journal.PhaseKind.HOST);
++                    tl(13, nid('waveTick')); journal.begin('waveTick', journal.PhaseKind.HOST);
+                     win32.waveTick?.();
+-                    journal.end('waveTick');
++                    (tl(14, nid('waveTick')), journal.end('waveTick'));
+ 
+                     // And a film, for the same reason: nothing inside the guest
+                     // advances one. A program that plays a cinematic hands the
+                     // graph a file and then sits in its message loop until it is
+                     // told the film ended.
+-                    journal.begin('videoTick', journal.PhaseKind.HOST);
++                    tl(13, nid('videoTick')); journal.begin('videoTick', journal.PhaseKind.HOST);
+                     showVideoFrame(win32.videoTick?.(clockSource(), filmSoundOwedMs(),
+                         filmAudio?.play));
+-                    journal.end('videoTick');
++                    (tl(14, nid('videoTick')), journal.end('videoTick'));
+ 
+                     // And what the run's cache was asked from another thread is answered:
+                     // a graphics worker's hold waits for it, and this thread reaches its
+@@ -307,9 +309,9 @@ export function processController(deps){
+                     // worker in parts as the program draws it.
+                     if (drainRings)
+                     {
+-                        journal.begin('ring-drain', journal.PhaseKind.HOST);
++                        tl(13, nid('ring-drain')); journal.begin('ring-drain', journal.PhaseKind.HOST);
+                         drainRings();
+-                        journal.end('ring-drain');
++                        (tl(14, nid('ring-drain')), journal.end('ring-drain'));
+                     }
+ 
+                     // And a turn is also when anything waiting for something to
+@@ -318,7 +320,7 @@ export function processController(deps){
+                     // must not be released twice by its own turn.
+                     if (idlers.value.length > 0)
+                     {
+-                        journal.begin('idlers', journal.PhaseKind.HOST);
++                        tl(13, nid('idlers')); journal.begin('idlers', journal.PhaseKind.HOST);
+                         const waiting = idlers.value;
+                         idlers.value = [];
+                         for (const release of waiting)
+@@ -326,7 +328,7 @@ export function processController(deps){
+                             release();
+                         }
+                         await SETTLED;
+-                        journal.end('idlers');
++                        (tl(14, nid('idlers')), journal.end('idlers'));
+                     }
+ 
+                     // Still waiting after being let look, or a host call
+@@ -356,7 +358,7 @@ export function processController(deps){
+                     const wait = idleWait(idle);
+                     if (wait)
+                     {
+-                        journal.begin(wait.phase, journal.PhaseKind.HOST);
++                        tl(13, nid(wait.phase)); journal.begin(wait.phase, journal.PhaseKind.HOST);
+                         creditClock();
+                         // A caller sitting on an empty message queue is waiting
+                         // for two things: something posted from outside, which
+@@ -370,7 +372,7 @@ export function processController(deps){
+                             : null;
+                         if (due !== null && clock.skipTo(due) > 0)
+                         {
+-                            journal.end(wait.phase);
++                            (tl(14, nid(wait.phase)), journal.end(wait.phase));
+                             continue;
+                         }
+                         // Whichever comes first: the range request answering,
+@@ -419,7 +421,7 @@ export function processController(deps){
+                         // from expiring. In full: a wait this long was asked
+                         // for, and a cap here would make it end early.
+                         creditClock(Infinity);
+-                        journal.end(wait.phase);
++                        (tl(14, nid(wait.phase)), journal.end(wait.phase));
+                         // The frame's idle time by what it waited on: a call on
+                         // the host by name, the process's other executors.
+                         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+@@ -435,11 +437,11 @@ export function processController(deps){
+                     // a fault. Each is a call across a layer boundary and there
+                     // are four of them per turn, so they are worth a phase of
+                     // their own rather than an unmeasured constant.
+-                    journal.begin('poll', journal.PhaseKind.HOST);
++                    tl(13, nid('poll')); journal.begin('poll', journal.PhaseKind.HOST);
+                     const failure = bridge.failure();
+                     const code = win32.exitCode();
+                     const fault = cpu.fault();
+-                    journal.end('poll');
++                    (tl(14, nid('poll')), journal.end('poll'));
+ 
+                     if (failure)
+                     {
+@@ -472,7 +474,7 @@ export function processController(deps){
+                         // their own phase, so what is left as this phase's self
+                         // time is the guest actually executing -- which is the
+                         // number every question about speed starts from.
+-                        journal.begin('guest', journal.PhaseKind.GUEST);
++                        tl(13, nid('guest')); journal.begin('guest', journal.PhaseKind.GUEST);
+                         const compiledBefore = import.meta.BOTTLIFY_DIAGNOSTICS !== false
+                             ? cpu.compiledModules() : 0;
+                         step = kernel.runOnce();
+@@ -502,7 +504,7 @@ export function processController(deps){
+                         // A fault inside the guest, or inside a host function
+                         // answering it. Either way the program cannot be told, and
+                         // the state that explains it is about to be lost.
+-                        journal.end('guest');
++                        (tl(14, nid('guest')), journal.end('guest'));
+                         throw fail('guest', e);
+                     }
+                     guest.instructions = step.instructions ?? 0;
+@@ -585,13 +587,13 @@ export function processController(deps){
+                             || (win32.queue?.()?.nextTimerDue?.() ?? null) !== null;
+                         if (waitingOnTime)
+                         {
+-                            journal.begin('idle-deadline', journal.PhaseKind.HOST);
++                            tl(13, nid('idle-deadline')); journal.begin('idle-deadline', journal.PhaseKind.HOST);
+                             wakes.length = 0;
+                             until.timer = false;
+                             until.sleep = true;
+                             until.deadlineMs = nextDeadlineMs();
+                             await pacing.wait(until);
+-                            journal.end('idle-deadline');
++                            (tl(14, nid('idle-deadline')), journal.end('idle-deadline'));
+                             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+                             {
+                                 journal.note(`idle-deadline ${kernel.nextDeadlineOn?.()
+@@ -609,7 +611,7 @@ export function processController(deps){
+                         const coming = kernel.framesComing?.() ?? null;
+                         if (options.othersRunning?.() || nested)
+                         {
+-                            journal.begin('idle-host-wait', journal.PhaseKind.HOST);
++                            tl(13, nid('idle-host-wait')); journal.begin('idle-host-wait', journal.PhaseKind.HOST);
+                             wakes.length = 0;
+                             if (coming !== null)
+                             {
+@@ -619,16 +621,16 @@ export function processController(deps){
+                             until.sleep = true;
+                             until.deadlineMs = null;
+                             await pacing.wait(until);
+-                            journal.end('idle-host-wait');
++                            (tl(14, nid('idle-host-wait')), journal.end('idle-host-wait'));
+                             journal.note(nested ? 'idle-host-wait inside a call'
+                                 : 'idle-host-wait other process', journal.measured());
+                             continue;
+                         }
+                         if (coming !== null)
+                         {
+-                            journal.begin('idle-frame', journal.PhaseKind.HOST);
++                            tl(13, nid('idle-frame')); journal.begin('idle-frame', journal.PhaseKind.HOST);
+                             await coming;
+-                            journal.end('idle-frame');
++                            (tl(14, nid('idle-frame')), journal.end('idle-frame'));
+                             continue;
+                         }
+                         // Either everything finished without the program exiting,
+@@ -652,7 +654,7 @@ export function processController(deps){
+                     {
+                         sharedViews.forget(turnProcess);
+                     }
+-                    journal.end('turn');
++                    (tl(14, nid('turn')), journal.end('turn'));
+                 }
+             }
+             if (disposed.value)
+diff --git a/modules/core/src/tl.js b/modules/core/src/tl.js
+new file mode 100644
+index 000000000..84f525c45
+--- /dev/null
++++ b/modules/core/src/tl.js
+@@ -0,0 +1,9 @@
++// Scratch instrument: events as [ms since the epoch, code, a, b], recorded between two messages.
++let on = false; let n = 0; let from = 0;
++let buf = new Float64Array(0); const names = new Map(); const list = [];
++export const nid = name=>{ let i = names.get(name); if (i === undefined) { i = list.length; list.push(String(name)); names.set(name, i); } return i; };
++export const tl = (code, a = 0, b = 0)=>{ if (!on || n + 4 > buf.length) return; buf[n++] = performance.now(); buf[n++] = code; buf[n++] = a; buf[n++] = b; };
++export const trapNames = {}; export const threadNames = {};
++export const say = (id, name)=>{ if (on && trapNames[id] === undefined) trapNames[id] = name; };
++export const thr = t=>{ if (t == null) return -1; if (on && threadNames[t.id] === undefined) threadNames[t.id] = t.name; return t.id; };
++export function listen(who, room){ const ch = new BroadcastChannel('tl'); ch.unref?.(); ch.onmessage = ({ data })=>{ if (data.do === 'start') { buf = new Float64Array(room * 4); n = 0; from = performance.timeOrigin; on = true; } else if (data.do === 'stop') { on = false; ch.postMessage({ who: who(), origin: from, full: n + 4 > buf.length, events: buf.slice(0, n), names: list, traps: trapNames, threads: threadNames }); buf = new Float64Array(0); n = 0; } }; }

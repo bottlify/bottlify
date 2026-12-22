@@ -1,0 +1,2 @@
+# codp.sh <log> [flags]: Call of Duty 4 with a player profile, on the level bog_a
+cd $S/c6; L=$1; shift; rm -rf $S/prof2; G='C:\App\players\profiles'; exec timeout 2400 node tools/run/game.mjs cod4 --coi --worker --graphics-worker --fake-gpu --store local --user-data-dir $S/prof2 --control 8099 --file "$S/prof/config.cfg=$G\\abc\\config.cfg" --file "$S/prof/active.txt=$G\\active.txt" --args '+map bog_a' "$@" > $S/out/$L 2>&1

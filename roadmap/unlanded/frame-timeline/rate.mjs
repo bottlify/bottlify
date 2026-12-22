@@ -1,0 +1,3 @@
+const m=await import('./path.mjs');const {F,a,b}=await import('./blame.mjs');const {E,th}=m;const r={};let N=E.ev.length/4,p={};
+for(let i=0;i<N;i++){const c=E.ev[i*4+1],x=E.ev[i*4+2],y=E.ev[i*4+3],t=E.ev[i*4];if(c===4)p[y]=[x,t];if(c===5&&p[x]){const q=r[th[p[x][0]]+' executor']??=[0,0];q[0]+=y;}if(c===3){p['s'+y]=[x,t];}if(c===4&&p['s'+y]){const q=r[th[x]+' executor']??=[0,0];q[1]+=t-p['s'+y][1];}if(c===1)p.h=t;if(c===2){const q=r[th[x]+' engine']??=[0,0];q[0]+=y||0;q[1]+=t-p.h;}}
+console.log('\nRATE');for(const [k,[n,ms]] of Object.entries(r))console.log(' ',k,(n/F/1e6).toFixed(2),'M instructions a frame,',(ms/F).toFixed(1),'ms,',(n/ms/1e3).toFixed(0),'M a second');

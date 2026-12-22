@@ -1,0 +1,637 @@
+diff --git a/modules/core/src/system/signature.js b/modules/core/src/system/signature.js
+index 83d779abe..5f35b483f 100644
+--- a/modules/core/src/system/signature.js
++++ b/modules/core/src/system/signature.js
+@@ -40,32 +40,6 @@ const STRUCT = new Map([['VARIANT', 4], ['VARIANTARG', 4], ['DECIMAL', 4], ['GUI
+  * @property {Record<number, number>} structs  Each wide structure's first dword and size.
+  */
+ 
+-/**
+- * The parameters of a list, split at the commas outside any parentheses: a routine's own
+- * parameters (`int (*compare)(const void *, const void *)`) are no parameters of this one.
+- *
+- * @param {string} list
+- * @returns {string[]}
+- */
+-const splitParams = list=>{
+-    /** @type {string[]} */
+-    const parts = [];
+-    let depth = 0;
+-    let from = 0;
+-    for (let at = 0; at < list.length; at++)
+-    {
+-        const char = list[at];
+-        depth += char === '(' ? 1 : char === ')' ? -1 : 0;
+-        if (char === ',' && depth === 0)
+-        {
+-            parts.push(list.slice(from, at));
+-            from = at + 1;
+-        }
+-    }
+-    parts.push(list.slice(from));
+-    return parts;
+-};
+-
+ /**
+  * A parameter list's parameters, each type written for both forms of a
+  * function (`LPCSTR/LPCWSTR`, `LOCALE_ENUMPROCA/W`) taken as its first: the
+@@ -81,32 +55,53 @@ const splitParams = list=>{
+ export const paramsOf = list=>{
+     /** @type {string[]} */
+     const params = [];
+-    let base = '';
+-    const parts = splitParams(list);
+-    for (let i = 0; i < parts.length; i++)
++    // The last parameter with a type of its own, which a bare name after it may share.
++    let typed = '';
++    let depth = 0;
++    let from = 0;
++    for (let at = 0; at <= list.length; at++)
+     {
+-        let param = parts[i].trim().replace(/(\w)(?:\/\w+)+/g, '$1');
+-        if (!param)
++        const char = at === list.length ? ',' : list[at];
++        depth += char === '(' ? 1 : char === ')' ? -1 : 0;
++        // A routine's own parameters (`int (*compare)(const void *, const void *)`) are none
++        // of this list's.
++        if (char !== ',' || (depth !== 0 && at < list.length))
+         {
+             continue;
+         }
+-        const bare = base ? /^(\**)\s*([a-z_]\w*)$/.exec(param) : null;
+-        const type = bare ? lastWord(base) : '';
+-        const float = DOUBLE.has(type) || SINGLE.has(type);
+-        if (bare && (bare[1] || (float && !C_TYPES.test(bare[2]))))
++        const written = list.slice(from, at).trim();
++        const param = written.includes('/') ? written.replace(/(\w)(?:\/\w+)+/g, '$1') : written;
++        from = at + 1;
++        if (param === '')
+         {
+-            param = `${base} ${bare[1]}${bare[2]}`;
+-        }
+-        else
+-        {
+-            const typed = /^(.*?[\w\]])\s*\**\s*[A-Za-z_]\w*(?:\s*\[[^\]]*\])?$/.exec(param);
+-            base = typed && /\s|\*/.test(param.slice(typed[1].length)) ? typed[1] : '';
++            continue;
+         }
+-        params.push(param);
++        const shared = typed !== '' && BARE.test(param) ? sharing(typed, param) : null;
++        params.push(shared ?? param);
++        typed = shared === null ? param : typed;
+     }
+     return params;
+ };
+ 
++/** A name alone, or with its stars. */
++const BARE = /^\**\s*[a-z_]\w*$/;
++
++/**
++ * A bare name with the type of the parameter before it, or null where it has none of it.
++ *
++ * @param {string} typed @param {string} param
++ */
++const sharing = (typed, param)=>{
++    const own = /^(.*?[\w\]])\s*\**\s*[A-Za-z_]\w*(?:\s*\[[^\]]*\])?$/.exec(typed);
++    const base = own && /\s|\*/.test(typed.slice(own[1].length)) ? own[1] : '';
++    const type = lastWord(base);
++    const name = param.replace(/^\**\s*/, '');
++    const stars = param.slice(0, param.lastIndexOf('*') + 1);
++    return base !== '' && (stars !== ''
++        || ((DOUBLE.has(type) || SINGLE.has(type)) && !C_TYPES.test(name)))
++        ? `${base} ${stars}${name}` : null;
++};
++
+ /** The lowercase words of C that are a type, not a parameter's name. */
+ const C_TYPES = /^(?:void|int|char|short|long|float|double|unsigned|signed|bool|va_list|\w+_t)$/;
+ 
+@@ -161,10 +156,77 @@ const lastWord = text=>{
+     return text.slice(at);
+ };
+ 
++// Each expression stands here once: one written inside a function is an object made each call.
++/** What makes a type an address or a reference, wherever it stands. */
++const STARRED = /[*&[]/;
++/** Text of words and spaces alone, as nearly every type is written. */
++const PLAIN = /^[\w\s]*$/;
++/** The headers' marks on a parameter (`_In_opt_`, `_Out_writes_`), by what each begins with. */
++const MARKED = /_(?:In|Out)/;
++
++/**
++ * Words a declaration carries that are not its type.
++ *
++ * @param {string[]} words @param {{ marks?: boolean }} [and]  the headers' marks among them
++ */
++const besides = (words, { marks = false } = {})=>({ words: new Set(words), marks,
++    written: new RegExp(String.raw`\b(?:${words.join('|')})\b${
++        marks ? String.raw`|_In\w*_|_Out\w*_` : ''}`, 'g') });
++
++/**
++ * The first word of a type, or its last, less the words that are not it. Plain text is read as
++ * it lies: a process reads some thousand declarations as it starts, and what regular
++ * expressions make of each was 40 MiB of garbage. The rest is taken out as text.
++ *
++ * @param {string} text @param {ReturnType<typeof besides>} not @param {boolean} [last]
++ * @returns {string}
++ */
++function typeWord(text, not, last = false){
++    if (!PLAIN.test(text) || (not.marks && MARKED.test(text)))
++    {
++        const left = text.replace(not.written, ' ').trim();
++        return last ? lastWord(left) : firstWord(left);
++    }
++    const step = last ? -1 : 1;
++    let at = last ? text.length - 1 : 0;
++    while (at >= 0 && at < text.length)
++    {
++        if (!isWord(text, at))
++        {
++            at += step;
++            continue;
++        }
++        const from = at;
++        while (isWord(text, at))
++        {
++            at += step;
++        }
++        const word = last ? text.slice(at + 1, from + 1) : text.slice(from, at);
++        if (!not.words.has(word))
++        {
++            return word;
++        }
++    }
++    return '';
++}
++
++/** Whether a letter, digit or underscore stands at `at`. @param {string} text @param {number} at */
++const isWord = (text, at)=>{
++    const code = at >= 0 && at < text.length ? text.charCodeAt(at) : 0;
++    return (code >= 0x61 && code <= 0x7a) || (code >= 0x41 && code <= 0x5a)
++        || (code >= 0x30 && code <= 0x39) || code === 0x5f;
++};
++
++/** A parameter list that says there are none. */
++const VOID = /^void$/i;
++
++/** A parameter's direction, as the headers say it. */
++const DIRECTIONS = ['IN', 'OUT', 'OPTIONAL'];
++const NOT_VALUE = besides(['const', 'CONST', 'struct', 'enum', 'unsigned', 'signed',
++    ...DIRECTIONS], { marks: true });
++
+ /** A pointer takes one word whatever its pointee's layout. @param {string} param */
+-const valueType = param=>/[*&[]/.test(param) ? '' : firstWord(param
+-    .replace(/\b(const|CONST|struct|enum|unsigned|signed|IN|OUT|OPTIONAL)\b|_In\w*_|_Out\w*_/g, ' ')
+-    .trim());
++const valueType = param=>(STARRED.test(param) ? '' : typeWord(param, NOT_VALUE));
+ 
+ /** @param {string} type */
+ const wordCount = type=>QUAD.has(type) || DOUBLE.has(type) ? 2 : STRUCT.get(type) ?? 1;
+@@ -183,7 +245,7 @@ export function layoutOf(list){
+ function parameterLayout(params){
+     /** @type {Layout} */
+     const layout = { quad: [], floats: {}, slots: {}, structs: {} };
+-    if (params.length === 1 && /^void$/i.test(params[0]))
++    if (params.length === 1 && VOID.test(params[0]))
+     {
+         return { layout, words: 0 };
+     }
+@@ -242,9 +304,12 @@ export const POINTER_RESULTS = new Set(['PVOID', 'PSTR', 'PWSTR', 'PCSTR', 'PCWS
+ const ROUTINE = /(?:PROC(?:[AW]|EX|EXEX)?|CALLBACK(?:FUNC)?|(?:ENUM|FETCH)CB)$/;
+ 
+ /** Words a signature's return type may carry that are not its type. */
+-const NOT_TYPE = new RegExp(String.raw`\b(WINAPI|CALLBACK|APIENTRY|__stdcall|__cdecl|CDECL|`
+-    + String.raw`STDMETHODCALLTYPE|const|CONST|struct|unsigned|signed|static|inline|extern|NTAPI|`
+-    + String.raw`NTSYSAPI|WINBASEAPI|WINUSERAPI)\b`, 'g');
++const CALLING = ['WINAPI', 'CALLBACK', 'APIENTRY', '__stdcall', '__cdecl', 'CDECL',
++    'STDMETHODCALLTYPE', 'const', 'CONST', 'struct', 'unsigned', 'signed', 'static', 'inline',
++    'extern', 'NTAPI', 'NTSYSAPI', 'WINBASEAPI', 'WINUSERAPI'];
++const NOT_RESULT = besides(CALLING);
++const NOT_PARAMETER = besides([...CALLING, ...DIRECTIONS], { marks: true });
++const NOT_KIND = besides([...CALLING, ...DIRECTIONS, 'enum'], { marks: true });
+ 
+ /**
+  * A size result is sign-extended (decision A278): handlers answer
+@@ -269,7 +334,7 @@ const EITHER_RESULTS = new Set(['ULONG_PTR', 'UINT_PTR', 'DWORD_PTR', 'uintptr_t
+  * @returns {'address' | 'value' | 'either'}
+  */
+ export function resultOf(written){
+-    const type = lastWord(written.replace(NOT_TYPE, ' ').trim());
++    const type = typeWord(written, NOT_RESULT, true);
+     if (!written.includes('*') && SIZE_RESULTS.has(type))
+     {
+         return 'value';
+@@ -292,15 +357,18 @@ export function returnsPointer(written){
+     {
+         return true;
+     }
+-    const type = lastWord(written.replace(NOT_TYPE, ' ').trim());
+-    return POINTER_RESULTS.has(type) || (/^LP[A-Z]/.test(type) && !NOT_POINTERS.has(type))
+-        || (/^P[A-Z]/.test(type) && !NOT_POINTERS.has(type))
++    const type = typeWord(written, NOT_RESULT, true);
++    return POINTER_RESULTS.has(type) || (POINTER_NAME.test(type) && !NOT_POINTERS.has(type))
+         // REFIID, REFCLSID, REFGUID, REFPROPVARIANT: `const X *` in the SDK's C
+         // headers (a C++ reference is an address too); REFERENCE_TIME and REFTIME
+         // are a count and a double by value.
+-        || (/^REF[A-Z]/.test(type) && !QUAD.has(type) && !DOUBLE.has(type));
++        || (REFERENCE_NAME.test(type) && !QUAD.has(type) && !DOUBLE.has(type));
+ }
+ 
++/** A pointer's typedef by its name: `LPCSTR`, `PDWORD`. */
++const POINTER_NAME = /^L?P[A-Z]/;
++const REFERENCE_NAME = /^REF[A-Z]/;
++
+ /**
+  * The `P...` typedefs that are no pointer: a `P` names a pointer type in the
+  * Windows headers (PDWORD, PSID_IDENTIFIER_AUTHORITY, PTP_POOL) but for these.
+@@ -344,9 +412,24 @@ export function pointersOf(list, { addresses = false, sizes = false } = {}){
+     return pointerWords(paramsOf(list), addresses, sizes);
+ }
+ 
++/** @param {string} param */
++const isStarred = param=>param.includes('*') || param.includes('[');
++/**
++ * Whether a parameter is an address - to call, too, whole or not at all - and no number of an
++ * address's size.
++ *
++ * @param {string} param @param {string} named  its type's name
++ */
++const isAddress = (param, named)=>isStarred(param)
++    || (returnsPointer(named) && !SIZES.has(named)) || ROUTINE.test(named);
++/** The pointer-sized integers that are a size: one past a dword is the largest there is. */
++const COUNTS = new Set(['size_t', 'SIZE_T']);
++/** Whether a parameter is a size. @param {string} param @param {string} named */
++const isCount = (param, named)=>COUNTS.has(named) && !param.includes('*');
++
+ /** @param {string[]} params @param {boolean} addresses @param {boolean} sizes */
+ function pointerWords(params, addresses, sizes){
+-    if (params.length === 1 && /^void$/i.test(params[0]))
++    if (params.length === 1 && VOID.test(params[0]))
+     {
+         return [];
+     }
+@@ -359,13 +442,9 @@ function pointerWords(params, addresses, sizes){
+         {
+             break;
+         }
+-        const type = param.replace(/\b(IN|OUT|OPTIONAL)\b|_In\w*_|_Out\w*_/g, ' ').trim();
+-        const named = firstWord(type.replace(NOT_TYPE, ' ').trim());
+-        if (sizes ? (named === 'size_t' || named === 'SIZE_T') && !type.includes('*')
+-            : type.includes('*') || type.includes('[')
+-            || (returnsPointer(named) && !(addresses && SIZES.has(named)))
+-            // An address to call, whole or not at all.
+-            || (addresses && ROUTINE.test(named)))
++        const named = typeWord(param, NOT_PARAMETER);
++        if (sizes ? isCount(param, named) : addresses ? isAddress(param, named)
++            : isStarred(param) || returnsPointer(named))
+         {
+             found.push(word);
+         }
+@@ -385,7 +464,7 @@ function pointerWords(params, addresses, sizes){
+  */
+ export function outsOf(list){
+     const params = paramsOf(list);
+-    if (params.length === 1 && /^void$/i.test(params[0]))
++    if (params.length === 1 && VOID.test(params[0]))
+     {
+         return [];
+     }
+@@ -400,7 +479,7 @@ export function outsOf(list){
+         }
+         const type = param.replace(/\b(IN|OUT|OPTIONAL)\b|_In\w*_|_Out\w*_/g, ' ').trim();
+         // The type's name without its stars: `RECT*` unnamed is a RECT's address.
+-        const named = type.replace(NOT_TYPE, ' ').trim().split(/[\s*]+/)[0] ?? '';
++        const named = typeWord(param.replaceAll('*', ' '), NOT_PARAMETER);
+         const stars = (type.match(/\*/g) ?? []).length;
+         if (stars >= 2 || (stars === 1 && !SIZES.has(named) && returnsPointer(named)))
+         {
+@@ -462,6 +541,9 @@ const KIND_TYPES = [
+ export const KINDS = new Map(KIND_TYPES.flatMap(([kind, types])=>types.map(
+     type=>/** @type {[string, Kind]} */ ([type, kind]))));
+ 
++const UNSIGNED_WORD = /\bunsigned\b/;
++const ENUM_WORD = /\benum\b/;
++const HANDLE_NAME = /^H[A-Z0-9]/;
+ /** A C integer written `unsigned`, by its type word. */
+ const UNSIGNED = /** @type {Record<string, Kind>} */ ({ char: 'u8', short: 'u16', int: 'u32',
+     long: 'u32', __int64: 'u64' });
+@@ -477,15 +559,13 @@ const UNSIGNED = /** @type {Record<string, Kind>} */ ({ char: 'u8', short: 'u16'
+  * @returns {Kind | null}
+  */
+ export function kindOf(written){
+-    const bare = written.replace(/\b(IN|OUT|OPTIONAL)\b|_In\w*_|_Out\w*_/g, ' ').trim();
+-    if (/[*&[]/.test(bare))
++    if (STARRED.test(written))
+     {
+         return 'ptr';
+     }
+     // A named parameter's type is its first word, a result's its only one.
+-    const type = bare.replace(NOT_TYPE, ' ').replace(/\benum\b/g, ' ').trim()
+-        .split(/\s+/)[0] ?? '';
+-    if (/\bunsigned\b/.test(bare))
++    const type = typeWord(written, NOT_KIND);
++    if (UNSIGNED_WORD.test(written))
+     {
+         return UNSIGNED[type] ?? 'u32';
+     }
+@@ -498,11 +578,11 @@ export function kindOf(written){
+     {
+         return 'ptr';
+     }
+-    if (/^H[A-Z0-9]/.test(type))
++    if (HANDLE_NAME.test(type))
+     {
+         return 'handle';
+     }
+-    return /\benum\b/.test(bare) ? 'i32' : null;
++    return ENUM_WORD.test(written) ? 'i32' : null;
+ }
+ 
+ /**
+@@ -531,7 +611,7 @@ export function wordsOf(param){
+  */
+ export function parametersOf(list){
+     const params = paramsOf(list);
+-    if (params.length === 1 && /^void$/i.test(params[0]))
++    if (params.length === 1 && VOID.test(params[0]))
+     {
+         return [];
+     }
+@@ -556,7 +636,7 @@ export function parametersOf(list){
+  * @returns {Kind | 'void' | null}
+  */
+ export function resultKindOf(written){
+-    const bare = written.replace(NOT_TYPE, ' ').trim();
++    const bare = written.replace(NOT_RESULT.written, ' ').trim();
+     return bare === 'void' || bare === 'VOID' ? 'void' : kindOf(bare);
+ }
+ 
+@@ -593,6 +673,13 @@ export const answersAddress = name=>name.startsWith('??0')
+ export const SHAPE_FIELDS = Object.freeze(['argBytes', 'quadwords', 'floats', 'structs',
+     'addresses', 'sizes', 'numbers', 'returns']);
+ 
++/** A signature's name, or the names of the functions it is written for, before its list. */
++const NAME_AT_END = /[\w$:~]+(?:\/\w+)*$/;
++/** A comment's line break, with the star the next line begins with. */
++const BREAK = /\r?\n\s*\*/g;
++/** @param {string} text */
++const withoutBreaks = text=>(text.includes('\n') ? text.replace(BREAK, ' ') : text);
++
+ /**
+  * A signature in its parts: the result's type as written, the name, and the
+  * text between the parentheses (a comment's line breaks and their stars out).
+@@ -617,42 +704,124 @@ export function partsOf(sig){
+         }
+     }
+     const head = open < 0 ? '' : sig.slice(0, open).trimEnd();
+-    const named = /[\w$:~]+(?:\/\w+)*$/.exec(head);
++    const named = NAME_AT_END.exec(head);
+     if (close < 0 || !named || named.index === 0)
+     {
+         throw new SyntaxError(`not a signature, \`RET Name(params)\`: ${sig}`);
+     }
+     return { result: head.slice(0, named.index).trim(), name: named[0],
+-        params: sig.slice(open + 1, close).replace(/\r?\n\s*\*/g, ' ') };
++        params: withoutBreaks(sig.slice(open + 1, close)) };
+ }
+ 
+-/** The pointer-sized integers that are a size: one past a dword is the largest there is. */
+-const COUNTS = new Set(['size_t', 'SIZE_T']);
++/**
++ * What a parameter is to a call, in a letter; a structure's is followed by its dwords.
++ *
++ * @type {Readonly<Record<string, string>>}
++ */
++const LETTER = Object.freeze({ quad: 'q', f64: 'd', f32: 'f', struct: 's', address: 'a',
++    size: 'z', iptr: 'i', uptr: 'u', other: '.' });
++
++/** A parameter's letter. @param {string} param */
++function letterOf(param){
++    const type = valueType(param);
++    if (QUAD.has(type))
++    {
++        return LETTER.quad;
++    }
++    if (DOUBLE.has(type) || SINGLE.has(type))
++    {
++        return DOUBLE.has(type) ? LETTER.f64 : LETTER.f32;
++    }
++    const size = STRUCT.get(type);
++    if (size !== undefined)
++    {
++        return LETTER.struct + size.toString(36);
++    }
++    const named = typeWord(param, NOT_PARAMETER);
++    if (isAddress(param, named))
++    {
++        return LETTER.address;
++    }
++    if (isCount(param, named))
++    {
++        return LETTER.size;
++    }
++    const kind = kindOf(param);
++    return kind === 'iptr' ? LETTER.iptr : kind === 'size' ? LETTER.uptr : LETTER.other;
++}
++
++/** The letters of a list's parameters, one after another. @param {string} list */
++function lettersOf(list){
++    const params = paramsOf(list);
++    let letters = '';
++    if (params.length === 1 && VOID.test(params[0]))
++    {
++        return letters;
++    }
++    for (let i = 0; i < params.length && params[i] !== '...'; i++)
++    {
++        letters += letterOf(params[i]);
++    }
++    return letters;
++}
+ 
+ /**
+- * The dwords that hold a pointer-sized integer which is no size, by its sign: what a program
+- * keeps in one is its own - an index, a hash, an address - and comes back as it was given.
++ * The call letters stand for, the first parameter `shift` dwords on, after `this`.
+  *
+- * @param {string} params  the text between the parentheses @param {number} shift  `this`'s dword
++ * @param {string} letters @param {number} shift @param {boolean} stacked  `this` on the stack
++ * @returns {Shape}
+  */
+-function numbersOf(params, shift){
+-    /** @type {Record<number, 'iptr' | 'uptr'>} */
+-    const numbers = {};
++function shapeOfLetters(letters, shift, stacked){
++    /** @type {Shape} */
++    const shape = { argBytes: 0, quadwords: [], floats: {}, structs: {},
++        addresses: shift === 1 ? [0] : [], sizes: [], numbers: {} };
+     let word = shift;
+-    for (const { written, kind, words } of parametersOf(params))
++    for (let at = 0, slot = shift; at < letters.length; at++, slot++)
+     {
+-        if (kind === 'iptr' || (kind === 'size' && !COUNTS.has(firstWord(
+-            written.replace(NOT_TYPE, ' ').trim()))))
++        const letter = letters[at];
++        switch (letter)
+         {
+-            numbers[word] = kind === 'iptr' ? 'iptr' : 'uptr';
++            case LETTER.quad:
++                shape.quadwords.push(word);
++                word += 2;
++                continue;
++            case LETTER.f64:
++                shape.floats[word] = 'f64';
++                word += 2;
++                continue;
++            case LETTER.f32:
++                // In an XMM register for a 64-bit caller among the first four slots, and past
++                // them its stack slot's low dword, which needs no word.
++                if (slot < 4)
++                {
++                    shape.floats[word] = 'f32';
++                }
++                break;
++            case LETTER.struct:
++                shape.structs[word] = parseInt(letters[++at], 36);
++                word += shape.structs[word];
++                continue;
++            case LETTER.address:
++                shape.addresses.push(word);
++                break;
++            case LETTER.size:
++                shape.sizes.push(word);
++                break;
++            case LETTER.iptr:
++            case LETTER.uptr:
++                shape.numbers[word] = letter === LETTER.iptr ? 'iptr' : 'uptr';
++                break;
+         }
+-        word += words;
++        word++;
+     }
+-    return numbers;
++    shape.argBytes = (word - shift + (stacked ? 1 : 0)) * 4;
++    return shape;
+ }
+ 
+-/** @type {Map<string, Shape>} */
+-const shapes = new Map();
++/** Each call there is, by its letters and form: some hundreds, for thousands of functions. @type {Map<string, Shape>} */
++const calls = new Map();
++/** Each declaration's call, by the declaration, for a function, a method and a thiscall. */
++const byDeclaration = [0, 1, 2].map(()=>/** @type {Map<string, Shape>} */ (new Map()));
+ 
+ /**
+  * An interface's methods in vtable order, each by the signature a header gives it: its name,
+@@ -676,55 +845,27 @@ export const slotsOf = signatures=>signatures.map(sig=>[partsOf(sig).name,
+  * @returns {Shape}
+  */
+ export function declarationOf(sig, { method = false, thiscall = false } = {}){
+-    const key = `${method ? 'm' : thiscall ? 't' : 'f'}|${sig}`;
+-    const known = shapes.get(key);
++    const form = method ? 1 : thiscall ? 2 : 0;
++    const known = byDeclaration[form].get(sig);
+     if (known)
+     {
+         return known;
+     }
+     const { result, params } = partsOf(sig);
+-    const shift = method || thiscall ? 1 : 0;
+-    const args = paramsOf(params);
+-    const { layout, words } = parameterLayout(args);
+-    const quadwords = layout.quad.map(word=>word + shift);
+-    /** @type {Record<number, 'f32' | 'f64'>} */
+-    const floats = {};
+-    for (const [word, kind] of Object.entries(layout.floats))
+-    {
+-        // A double is two dwords for a 64-bit caller and one slot; a float is in
+-        // an XMM register among the first four slots, and past them its stack
+-        // slot's low dword, which needs no word.
+-        if (kind === 'f64' || layout.slots[Number(word)] + shift < 4)
++    const letters = lettersOf(params);
++    const address = resultOf(result) === 'address';
++    const key = `${form}${address ? LETTER.address : LETTER.other}${letters}`;
++    let shape = calls.get(key);
++    if (shape === undefined)
++    {
++        shape = shapeOfLetters(letters, form === 0 ? 0 : 1, method);
++        if (address)
+         {
+-            floats[Number(word) + shift] = kind;
++            shape.returns = 'pointer';
+         }
++        calls.set(key, Object.freeze(shape));
+     }
+-    /** @type {Record<number, number>} */
+-    const structs = {};
+-    for (const [word, size] of Object.entries(layout.structs))
+-    {
+-        structs[Number(word) + shift] = size;
+-    }
+-    /** @param {number[]} places */
+-    const placed = places=>places.map(word=>word + shift).filter(at=>!quadwords.includes(at)
+-        && !quadwords.includes(at - 1) && floats[at] === undefined
+-        && !Object.entries(structs).some(([from, size])=>at >= Number(from)
+-            && at < Number(from) + size));
+-    /** @type {Shape} */
+-    const shape = {
+-        argBytes: (words + (method ? 1 : 0)) * 4,
+-        quadwords,
+-        floats,
+-        structs,
+-        addresses: [...method || thiscall ? [0] : [], ...placed(pointerWords(args, true, false))],
+-        sizes: placed(pointerWords(args, false, true)),
+-        numbers: numbersOf(params, shift),
+-    };
+-    if (resultOf(result) === 'address')
+-    {
+-        shape.returns = 'pointer';
+-    }
+-    shapes.set(key, Object.freeze(shape));
++    byDeclaration[form].set(sig, shape);
+     return shape;
+ }
+ 
+diff --git a/modules/core/src/system/signature.test.js b/modules/core/src/system/signature.test.js
+index b9b7f3c4e..26cc7d844 100644
+--- a/modules/core/src/system/signature.test.js
++++ b/modules/core/src/system/signature.test.js
+@@ -10,6 +10,7 @@ import {
+     argBytesOf, declarationOf, kindOf, parametersOf, partsOf, pointersOf, resultKindOf,
+     returnsPointer, shapeOf, slotsOf,
+ } from './signature.js';
++import { bytesAllocatedBy } from '../layers/graphics/opengl/allocation.fixture.js';
+ 
+ test('each parameter has the kind its typedef names, and its dwords of the 32-bit stack', ()=>{
+     const params = parametersOf('HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,'
+@@ -103,3 +104,31 @@ test('a spec names a field beside its sig, and that is its own', ()=>{
+     assert.equal(argBytesOf({}), undefined);
+     assert.deepEqual(shapeOf({ quadwords: [0] }), { quadwords: [0] });
+ });
++
++test('two functions called alike share one answer, whatever their types and names', ()=>{
++    const one = declarationOf('BOOL ReadIt(HANDLE file, void *into, DWORD bytes)');
++    assert.equal(declarationOf('LONG WriteIt(DWORD to, const char *text, int length)'), one);
++    assert.ok(Object.isFrozen(one));
++    // A method's own pointer, an address answered, a wide argument: each another call.
++    for (const [sig, form] of /** @type {[string, any][]} */ ([
++        ['BOOL ReadIt(HANDLE file, void *into, DWORD bytes)', { method: true }],
++        ['void *ReadIt(HANDLE file, void *into, DWORD bytes)', undefined],
++        ['BOOL ReadIt(HANDLE file, void *into, ULONGLONG bytes)', undefined]]))
++    {
++        assert.notEqual(declarationOf(sig, form), one, sig);
++    }
++});
++
++test('a declaration is read with little made: a process reads thousands as it starts', async()=>{
++    /** @param {number} from @param {number} count */
++    const read = (from, count)=>{
++        for (let i = from; i < from + count; i++)
++        {
++            declarationOf(`HRESULT Make${i}(REFIID riid, LPCWSTR name, DWORD flags, SIZE_T bytes,`
++                + ' const RECT *where, IUnknown **out)');
++        }
++    };
++    read(0, 2000);
++    const bytes = await bytesAllocatedBy(()=>read(2000, 1000), { interval: 512 }) / 1000;
++    assert.ok(bytes < 4096, `${Math.round(bytes)} bytes a declaration of six parameters`);
++});
