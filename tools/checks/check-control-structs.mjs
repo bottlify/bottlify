@@ -46,7 +46,8 @@ if (isMain(import.meta.url))
     const found = {};
     for (const name of readdirSync(fileURLToPath(CONTROLS)).sort())
     {
-        if (!name.endsWith('.js') || /\.(test|itest|fixture)\.js$/.test(name))
+        // structs.js is where the declared reading and writing itself is.
+        if (!name.endsWith('.js') || /^structs\.js$|\.(test|itest|fixture)\.js$/.test(name))
         {
             continue;
         }

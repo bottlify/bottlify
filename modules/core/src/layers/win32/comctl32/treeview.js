@@ -48,7 +48,6 @@ import {
 } from './structs.js';
 import { wholeAddress } from '../common/pointers.js';
 import { stableSort } from './stable-sort.js';
-import { POINT } from '../../../system/layout.js';
 
 /** The class name a program creates the control by. */
 export const TREEVIEW_CLASS = 'SysTreeView32';
@@ -217,8 +216,7 @@ const TVHT_TOLEFT = 0x0800;
  */
 export function createTreeViewProcedure(host, tk){
     const { guest } = host;
-    const { get, put } = fieldsIn(guest);
-    const SPOT = POINT.at(guest.pointerSize);
+    const { get, put, getPoint } = fieldsIn(guest);
     const [ITEM, INSERT, HIT, SORT, HEADER, CHANGE, DISPLAY, ITEM_CHANGE] = [TVITEM,
         TVINSERTSTRUCT, TVHITTESTINFO, TVSORTCB, NMHDR, NMTREEVIEW, NMTVDISPINFO, NMTVITEMCHANGE]
         .map(layout=>layout.at(guest.pointerSize));
@@ -1332,8 +1330,7 @@ export function createTreeViewProcedure(host, tk){
                 {
                     return 0;
                 }
-                const x = get(at + HIT.pt, SPOT, 'x');
-                const y = get(at + HIT.pt, SPOT, 'y');
+                const { x, y } = getPoint(at + HIT.pt);
                 const area = tk.clientRect(record);
                 const outside = (x < 0 ? TVHT_TOLEFT : 0)
                     | (x >= area.right - area.left ? TVHT_TORIGHT : 0)

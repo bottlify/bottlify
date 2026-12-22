@@ -15,10 +15,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fieldsOf } from '../../../system/layout.js';
 import { wideControl } from './wide.fixture.js';
+import { STATUSBAR_STRUCTURES, createStatusBarProcedure } from './statusbar.js';
+import { TAB_STRUCTURES, createTabProcedure } from './tab.js';
 import { TREEVIEW_STRUCTURES, createTreeViewProcedure } from './treeview.js';
 
 /** @type {[string, Map<number, import('../../../system/layout.js').Layout>, any][]} */
 const CONTROLS = [
+    ['msctls_statusbar32', STATUSBAR_STRUCTURES, createStatusBarProcedure],
+    ['SysTabControl32', TAB_STRUCTURES, createTabProcedure],
     ['SysTreeView32', TREEVIEW_STRUCTURES, createTreeViewProcedure],
 ];
 

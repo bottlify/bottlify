@@ -17,7 +17,6 @@
   "layers/win32/comctl32/imagelist-stream.js": 1,
   "layers/win32/comctl32/listview.js": 5,
   "layers/win32/comctl32/progress.js": 1,
-  "layers/win32/comctl32/tab.js": 1,
   "layers/win32/comctl32/toolbar.js": 1,
   "layers/win32/d3dx9/effect.js": 4,
   "layers/win32/iphlpapi/functions.js": 1,

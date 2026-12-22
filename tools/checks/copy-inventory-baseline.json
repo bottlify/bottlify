@@ -1916,7 +1916,7 @@
    "host -> guest (writeMemory)": 5
   },
   "src/layers/win32/comctl32/statusbar.js": {
-   "host -> guest (writeMemory)": 3
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/comctl32/imagelist.js": {
    "host -> guest (writeMemory)": 2
@@ -1946,8 +1946,9 @@
    "guest -> host, string": 1
   },
   "src/layers/win32/comctl32/tab.js": {
-   "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 2
+   "guest read use": 1,
+   "guest -> host (readMemory)": 1,
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/comctl32/tooltips.js": {
    "guest -> host, string": 1,
