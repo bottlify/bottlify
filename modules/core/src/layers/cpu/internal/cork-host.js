@@ -4536,6 +4536,43 @@ export function createCorkHost(config){
          */
         outsideFrames: wait=>(section === null ? wait() : section.outside(wait)),
         /**
+         * Leaves free `count` runs of pages, or as many as can be, each for a hold of
+         * `length` bytes in the run's cache, made of the space's frames: for another
+         * thread, which cannot have them put out while this one waits for it. Whether
+         * there is any.
+         *
+         * @param {number} length @param {number} count
+         */
+        makeRuns(length, count){
+            const account = spacePages;
+            if (frames === null || account === null)
+            {
+                return false;
+            }
+            // A hold is its bytes and a page for the cache's own words beside them.
+            const each = Math.ceil(length / 0x10000) + 1;
+            const runs = [];
+            while (runs.length < count)
+            {
+                /** @type {{ page: number } | null} */
+                let run = null;
+                roomFor(each, ()=>((run = account.takeRun(each)) === null ? 'later' : 'ok'));
+                if (run === null)
+                {
+                    break;
+                }
+                runs.push(/** @type {{ page: number }} */ (run).page);
+            }
+            for (const page of runs)
+            {
+                for (let at = page; at < page + each; at++)
+                {
+                    account.give(at);
+                }
+            }
+            return runs.length > 0;
+        },
+        /**
          * Pins a stack or engine block [low, high) until its frames are unbacked
          * (`rangePins`); nothing where the memory is no space. False where the frames
          * could not be pinned, said as a loss.

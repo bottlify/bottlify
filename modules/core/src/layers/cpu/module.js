@@ -1534,6 +1534,8 @@ export function createCpuModule(){
                  */
                 outsideFrames: work=>(state.host?.outsideFrames
                     ? state.host.outsideFrames(work) : work()),
+                /** @param {number} length @param {number} count */
+                makeRuns: (length, count)=>state.host?.makeRuns?.(length, count) === true,
                 /**
                  * @param {number} at @param {number} length @param {unknown} pages
                  * @param {(reason: string) => void} [refused]

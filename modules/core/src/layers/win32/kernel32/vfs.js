@@ -595,10 +595,11 @@ const inRun = bytes=>typeof SharedArrayBuffer !== 'undefined'
  *        Brings absent bundle blocks in. Absent itself when nothing is mounted
  *        from a bundle, in which case a miss is a fault rather than a wait.
  * @param {<T>(work: () => T) => T} [outside]
- *        Work done where the program's frames it puts out are free at once, no guest
- *        memory borrowed (the memory layer's `outsideFrames`).
+ *        Work done with no guest memory borrowed (the memory layer's `outsideFrames`).
+ * @param {(length: number, count: number) => boolean} [runs]
+ *        Its `makeRuns`, for a volume another thread keeps.
  */
-export function createVolume(fs, fetchBlocks, outside = work=>work()){
+export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=>false){
     const { ErrorCode, Disposition, SeekFrom } = fs;
 
     /**
@@ -1325,7 +1326,10 @@ export function createVolume(fs, fetchBlocks, outside = work=>work()){
                     this.sayFull(node);
                     throw e;
                 }
-                return outside(()=>this.writeOnce(node, offset, bytes, true));
+                return outside(()=>{
+                    node.tree?.roomAhead?.(runs, bytes.length);
+                    return this.writeOnce(node, offset, bytes, true);
+                });
             }
         },
 
@@ -1350,7 +1354,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work()){
          *
          * @param {any} node
          */
-        makeRoom: node=>outside(()=>node.tree?.makeRoom?.() === true),
+        makeRoom: node=>outside(()=>node.tree?.makeRoom?.(runs) === true),
 
         /** A write to `node` refused for good as a full disk, said. @param {any} node */
         sayFull: node=>node.tree?.sayFull?.(),

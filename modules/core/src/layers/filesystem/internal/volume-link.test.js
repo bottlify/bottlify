@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { LinkRecordRefused } from '@bottlify/cellar';
 import { testPageFile } from '../../../process/page-file.fixture.js';
 import { Worker } from 'node:worker_threads';
 import { createFilesystemModule } from '../module.js';
@@ -162,6 +163,33 @@ test('a revision change cannot reuse a chunk another process is still writing', 
     assert.deepEqual(read(), new Uint8Array(32).fill(2));
     assert.equal(drive.diagnostics().hits, 1);
     assert.ok(old.done(true));
+});
+
+test('a long read from afar is answered in records a link gathers with no room asked, and a'
+    + ' write there is no room to carry is a full disk', async()=>{
+    const data = Uint8Array.from({ length: (1 << 20) + 700 }, (_, at)=>at % 251);
+    /** @type {number[]} */
+    const answered = [];
+    const volume = remoteVolume((method, [, operation, [, offset, length] = [null, 0, 0]] = [])=>{
+        if (method === 'drives')
+        {
+            return [{ letter: 'C:', readOnly: false, volume: null }];
+        }
+        if (operation === 'write')
+        {
+            throw new LinkRecordRefused((1 << 20) + 23, true, 1 << 20, 'no room');
+        }
+        const answer = data.slice(offset, offset + length);
+        answered.push(answer.length);
+        return answer;
+    });
+    const drive = volume.drives.get('C:');
+    const out = new Uint8Array(data.length + 100);
+    assert.equal(drive.readInto(['data.bin'], 0, out.length, (/** @type {Uint8Array} */ part,
+        /** @type {number} */ at)=>out.set(part, at)), data.length);
+    assert.deepEqual(out.subarray(0, data.length), data);
+    assert.ok(Math.max(...answered) <= 1 << 19, `${answered}`);
+    assert.throws(()=>drive.write(['data.bin'], 0, data), { code: 'DISK_FULL' });
 });
 
 test('the chunks a process reads from afar are the run cache\'s: another process reads them in'

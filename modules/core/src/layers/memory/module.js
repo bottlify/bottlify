@@ -786,6 +786,14 @@ export function createMemoryModule(){
                 outsideFrames: work=>(live()
                     ? /** @type {any} */ (cpu).outsideFrames(work) : work()),
                 /**
+                 * Runs of pages made of the program's frames for `count` holds of `length`
+                 * bytes (the cpu layer's `makeRuns`), the caller borrowing no guest memory.
+                 *
+                 * @param {number} length @param {number} count @returns {boolean}
+                 */
+                makeRuns: (length, count)=>live()
+                    && /** @type {any} */ (cpu).makeRuns(length, count),
+                /**
                  * @param {number} at @param {number} length @param {unknown} pages
                  * @param {(reason: string) => void} [refused]
                  */
