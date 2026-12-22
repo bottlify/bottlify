@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CLSID_FILE_OPEN_DIALOG, CLSID_FILE_SAVE_DIALOG, OPEN_OPTIONS, SAVE_OPTIONS,
     registerFileDialogClasses } from './itemdialog.js';
+import { createItemDialogs } from './item-dialog.js';
 
 const OUT = 0x1000;
 const TEXT = 0x2000;
@@ -20,6 +21,8 @@ function dialogs(width = /** @type {4 | 8} */ (4)){
     const bytes = new Uint8Array(0x10000);
     const view = new DataView(bytes.buffer);
     let heap = HEAP;
+    /** The methods of the program's called, by slot. @type {number[][]} */
+    const called = [];
     /** @type {Map<string, () => any>} */
     const classes = new Map();
     registerFileDialogClasses(/** @type {any} */ ({
@@ -27,6 +30,12 @@ function dialogs(width = /** @type {4 | 8} */ (4)){
             classes.set(clsid, factory),
     }), {
         guest: guestOver(bytes, width),
+        // A run with nobody at it: what is asked of the shell or the volume would throw.
+        behind: use=>use(createItemDialogs(/** @type {any} */ ({ unattended: true,
+            callMethod: async(/** @type {number} */ object, /** @type {number} */ slot)=>{
+                called.push([object, slot]);
+                return 1;
+            } }))),
         allocate: n=>{
             const at = heap;
             heap += n;
@@ -57,10 +66,10 @@ function dialogs(width = /** @type {4 | 8} */ (4)){
         }
         return { methods, definition };
     };
-    return { make, view, wide, readWide };
+    return { make, view, wide, readWide, called };
 }
 
-test('a file dialog keeps its options, file types and name, and Show is dismissed', ()=>{
+test('a file dialog keeps its options, file types and name, and Show is dismissed', async()=>{
     const d = dialogs();
     const { methods } = d.make(CLSID_FILE_OPEN_DIALOG);
     assert.equal(methods.GetOptions(OUT), 0);
@@ -90,16 +99,20 @@ test('a file dialog keeps its options, file types and name, and Show is dismisse
     assert.equal(d.view.getUint32(OUT, true), OPEN_OPTIONS, 'and the options kept');
     assert.equal(methods.ClearClientData(), 0x80004005 | 0, 'no client to clear');
 
-    assert.equal(methods.Advise(0x4444, OUT), 0);
+    // The program lets go of its sink once it is advised: the dialog has a reference of its own.
+    const [ADD_REF, RELEASE] = [1, 2];
+    assert.equal(await methods.Advise(0x4444, OUT), 0);
+    assert.deepEqual(d.called.splice(0), [[0x4444, ADD_REF]]);
     const cookie = d.view.getUint32(OUT, true);
-    assert.equal(methods.Unadvise(cookie), 0);
-    assert.equal(methods.Unadvise(cookie), 0x80070057 | 0);
+    assert.equal(await methods.Unadvise(cookie), 0);
+    assert.deepEqual(d.called, [[0x4444, RELEASE]]);
+    assert.equal(await methods.Unadvise(cookie), 0x80070057 | 0);
 
-    assert.equal(methods.Show(0), 0x800704c7 | 0, 'dismissed without a choice');
+    assert.equal(await methods.Show(0), 0x800704c7 | 0, 'dismissed without a choice');
     d.view.setUint32(OUT, 0xdeadbeef, true);
-    assert.equal(methods.GetResult(OUT), 0x8000ffff | 0);
+    assert.equal(await methods.GetResult(OUT), 0x8000ffff | 0);
     assert.equal(d.view.getUint32(OUT, true), 0xdeadbeef, 'no result, the pointer untouched');
-    assert.equal(methods.GetResult(0), 0x80070057 | 0);
+    assert.equal(await methods.GetResult(0), 0x80070057 | 0);
 });
 
 test('a file dialog answers its customization under both names, and its browser interfaces',

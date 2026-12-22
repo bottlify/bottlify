@@ -114,8 +114,9 @@ import { createCommonControls } from './comctl32/controls.js';
 import { createImageLists } from './comctl32/imagelist.js';
 import { registerShellLinkClasses } from './shell32/shelllink.js';
 import { registerDragDropHelperClass } from './shell32/dragdrop.js';
+import { ITEMS_OF_PATHS } from './shell32/shellitem.js';
 import { registerTaskbarListClass } from './shell32/taskbar.js';
-import { registerFileDialogClasses } from './comdlg32/itemdialog.js';
+import { ITEM_DIALOGS, registerFileDialogClasses } from './comdlg32/itemdialog.js';
 import { registerInternetShortcutClass } from './shell32/internet-shortcut.js';
 import { registerMsxmlClasses } from './msxml/dom.js';
 import { browserClasses } from './ieframe/classes.js';
@@ -2966,7 +2967,9 @@ export function createWin32Module(){
             registerShellLinkClasses(com, shortcutHost);
             registerDragDropHelperClass(com);
             registerTaskbarListClass(com);
-            registerFileDialogClasses(com, { ...shortcutHost, publish: comVtables.publish });
+            registerFileDialogClasses(com, { ...shortcutHost, publish: comVtables.publish,
+                callerThread: ()=>bridge.callerThread(),
+                behind: use=>arrived('COMDLG32.dll', comdlg32=>use(comdlg32[ITEM_DIALOGS])) });
             // The `.url` beside it: a setup's link to its publisher's site.
             registerInternetShortcutClass(com, /** @type {any} */ (shortcutHost));
 
@@ -4985,6 +4988,12 @@ export function createWin32Module(){
                         release: address=>heap.free(address),
                         procedure: (name, handler)=>bridge.register(`<${name}>`,
                             { argBytes: 16, handler }),
+                    },
+                    // The item dialogs' shell items, and the program's objects they call.
+                    items: {
+                        items: ()=>arrived('SHELL32.dll', shell32=>shell32[ITEMS_OF_PATHS]),
+                        callMethod: (object, slot, args, thread)=>bridge.callGuest({
+                            entry: guest.method(object, slot), args: [object, ...args], thread }),
                     },
                 }),
 

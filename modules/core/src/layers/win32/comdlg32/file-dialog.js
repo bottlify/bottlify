@@ -107,14 +107,38 @@ const QUESTIONS = Object.freeze({
 /** @typedef {import('../kernel32/files.js').DirectoryEntry} DirectoryEntry */
 
 /**
- * What the dialog shows first: its owner, or 0; a title, or the dialog's own; the folder and
- * the name; the filters and which stands, or `patterns` listed by instead; what extension a
- * name without one is given; the read-only box, null for none.
+ * How the dialog looks: the read-only box, null for none; a title and words of the program's
+ * own, or the dialog's.
  *
- * @typedef {{ owner: number, title: string, folder: string, name: string,
- *     filters: { name: string, patterns: string[] }[], filter: number,
- *     patterns?: string[] | null, extensionOf: (patterns: string[]) => string,
- *     showHidden?: boolean, readOnly?: boolean | null }} Asked
+ * @typedef {{ title: string, okLabel?: string, nameLabel?: string, showHidden?: boolean,
+ *     readOnly?: boolean | null }} Look
+ */
+/**
+ * What it shows first: its owner, or 0; the folder and the name; the filters and which stands,
+ * or `patterns` instead; what extension a name without one is given. `thread`: whose call it
+ * answers, where something was waited for since.
+ *
+ * @typedef {Look & { owner: number, folder: string, name: string, filter: number,
+ *     filters: { name: string, patterns: string[] }[], patterns?: string[] | null,
+ *     extensionOf: (patterns: string[]) => string, told?: Told, thread?: unknown }} Asked
+ */
+
+/**
+ * What the program hears while the dialog stands, each waited for: `opened`, with the dialog to
+ * ask and move; `accept`, whether the files chosen are the answer; the rest, what has moved.
+ *
+ * @typedef {{ opened?: (dialog: OpenDialog) => void, moved?: () => Promise<unknown>,
+ *     picked?: () => Promise<unknown>, typed?: () => Promise<unknown>,
+ *     accept?: (chosen: Chosen) => Promise<boolean> }} Told
+ */
+
+/**
+ * A dialog as it stands. `picked`: the paths chosen in the list.
+ *
+ * @typedef {{ hwnd: () => number, folder: () => string, filter: () => number,
+ *     picked: () => string[], name: () => Promise<string>,
+ *     setName: (text: string) => Promise<unknown>, show: (folder: string) => Promise<unknown>,
+ *     close: () => Promise<unknown> }} OpenDialog
  */
 
 /**
@@ -193,7 +217,7 @@ export function createFileDialog(host){
      * @typedef {{ hwnd: number, folder: string, places: { label: string, path: string }[],
      *     shown: DirectoryEntry[], filter: number, own: string[] | null,
      *     order: { column: number, down: boolean }, picked: string[] | null,
-     *     filling: boolean, chosen: Chosen | null }} Standing
+     *     filling: boolean, chosen: Chosen | null, marked: string[] }} Standing
      */
     /**
      * What a dialog of this side does: filled once made, then told each message.
@@ -238,12 +262,13 @@ export function createFileDialog(host){
      * @returns {Promise<Chosen | null | 'not made'>}  null when it was left without choosing
      */
     return async asked=>{
-        const thread = host.callerThread();
-        const title = asked.title || (asked.kind === 'save' ? 'Save As' : 'Open');
+        const thread = asked.thread ?? host.callerThread();
+        const title = asked.title || (asked.kind === 'save' ? 'Save As'
+            : asked.kind === 'folder' ? 'Select Folder' : 'Open');
         /** @type {Standing} */
         const state = { hwnd: 0, folder: asked.folder, places: [], shown: [],
             filter: asked.filter, own: asked.patterns ?? null, order: { column: 0, down: false },
-            picked: null, filling: false, chosen: null };
+            picked: null, filling: false, chosen: null, marked: [] };
         /** @param {string} name @param {...number} args @returns {Promise<number>} */
         const call = async(name, ...args)=>await host.user32(name, args, thread);
         /**
@@ -329,13 +354,15 @@ export function createFileDialog(host){
          */
         const show = async folder=>{
             state.folder = folder;
-            state.shown = matching(files.list(folder, '*'), patternsOf(), asked.showHidden);
+            state.shown = matching(files.list(folder, '*'), patternsOf(), asked.showHidden)
+                .filter(entry=>asked.kind !== 'folder' || entry.isDirectory);
             arrange();
             state.places = placesTo(host.drives(), folder);
             await fillBox(ID.folder, state.places.map(({ label })=>label));
             await tell(ID.folder, CB_SETCURSEL,
                 state.places.findIndex(({ path })=>path.toLowerCase() === folder.toLowerCase()), 0);
             await list();
+            await asked.told?.moved?.();
         };
 
         /** Has the list ask for its rows anew, none chosen. */
@@ -389,7 +416,9 @@ export function createFileDialog(host){
 
         /** The name field after the choice in the list moved: the files', a folder leaves it. */
         const follow = async()=>{
-            const names = (await selected()).filter(entry=>!entry.isDirectory)
+            const chosen = await selected();
+            state.marked = chosen.map(entry=>joined(state.folder, entry.name));
+            const names = chosen.filter(entry=>entry.isDirectory === (asked.kind === 'folder'))
                 .map(entry=>entry.name);
             if (names.length > 0)
             {
@@ -397,6 +426,7 @@ export function createFileDialog(host){
                     : names.map(name=>`"${name}"`).join(' '));
                 state.picked = names;
             }
+            await asked.told?.picked?.();
         };
 
         /** @param {Chosen | null} chosen */
@@ -429,10 +459,15 @@ export function createFileDialog(host){
             || await say(`${paths[0]}\n${QUESTIONS[ask]}`, MB_YESNO | MB_ICONWARNING)
                 === IDYES))
             {
-                await end({ paths, filter: state.own === null ? state.filter : null,
+                const answer = { paths, filter: state.own === null ? state.filter : null,
                     patterns: patternsOf(), readOnly: asked.readOnly === null ? false
                         : await tell(ID.readOnly, BM_GETCHECK, 0, 0)
-                        === 1 });
+                        === 1 };
+                if (asked.told?.accept && !await asked.told.accept(answer))
+                {
+                    return;
+                }
+                await end(answer);
                 return;
             }
             await call('SetFocus', await call('GetDlgItem', hwnd, ID.name));
@@ -496,7 +531,7 @@ export function createFileDialog(host){
                 return tell(id, CB_GETCURSEL, 0, 0).then(index=>{
                     state.filter = index;
                     state.own = null;
-                    return show(state.folder);
+                    return show(state.folder).then(()=>asked.told?.typed?.());
                 });
             }
             if (code !== 0)
@@ -518,7 +553,7 @@ export function createFileDialog(host){
             const inList = await call('GetFocus')
                 === await call('GetDlgItem', state.hwnd, ID.files);
             const [first, ...rest] = inList ? await selected() : [];
-            await (first?.isDirectory && rest.length === 0
+            await (first?.isDirectory && rest.length === 0 && asked.kind !== 'folder'
                 ? show(joined(state.folder, first.name)) : accept());
         };
 
@@ -570,6 +605,13 @@ export function createFileDialog(host){
         /** Fills the dialog just made. */
         const begin = async()=>{
             const { hwnd } = state;
+            asked.told?.opened?.({ hwnd: ()=>state.hwnd, folder: ()=>state.folder,
+                filter: ()=>state.filter, picked: ()=>state.marked,
+                name: ()=>textOf(state.hwnd, ID.name), show, close: ()=>end(null),
+                setName: text=>{
+                    state.picked = null;
+                    return setName(text);
+                } });
             for (const [index, [heading, width, right]] of COLUMNS.entries())
             {
                 await lent(utf16z(/** @type {string} */ (heading)), text=>lent(COLUMN.SIZE,
@@ -672,12 +714,15 @@ const mainTemplate = (asked, title)=>dialogTemplate({ style: DIALOG | DS_CENTER,
         { id: ID.files, type: 'SysListView32', box: [7, 24, 306, 112],
             style: BUTTON | WS_BORDER | LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS
                 | (asked.multiple ? 0 : LVS_SINGLESEL) },
-        { id: ID.nameLabel, type: TEMPLATE_CLASS.static, text: 'File &name:', style: WS_VISIBLE,
+        { id: ID.nameLabel, type: TEMPLATE_CLASS.static,
+            text: asked.nameLabel || (asked.kind === 'folder'
+                ? '&Folder:' : 'File &name:'), style: WS_VISIBLE,
             box: [7, 144, 46, 9] },
         { id: ID.name, type: TEMPLATE_CLASS.edit, box: [55, 142, 196, 13],
             style: BUTTON | WS_BORDER | ES_AUTOHSCROLL },
-        { id: ID.ok, type: TEMPLATE_CLASS.button, text: asked.kind === 'save' ? '&Save' : '&Open',
-            style: BUTTON | BS_DEFPUSHBUTTON, box: [259, 141, 54, 14] },
+        { id: ID.ok, type: TEMPLATE_CLASS.button, text: asked.okLabel
+            || (asked.kind === 'save' ? '&Save' : asked.kind === 'folder' ? '&Select' : '&Open'),
+        style: BUTTON | BS_DEFPUSHBUTTON, box: [259, 141, 54, 14] },
         { id: ID.typeLabel, type: TEMPLATE_CLASS.static, text: 'Files of &type:',
             style: WS_VISIBLE, box: [7, 162, 46, 9] },
         { id: ID.types, type: TEMPLATE_CLASS.comboBox, box: [55, 160, 196, 90],

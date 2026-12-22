@@ -47,6 +47,15 @@ const SHGDN_FORPARSING = 0x8000;
 const SIGDN_FILESYSPATH = 0x80058000;
 const SIGDN_URL = 0x80068000;
 
+const IID_ISHELLITEMARRAY = '{B63EA76D-1F85-456F-A19C-48159EFA858B}';
+const IID_IENUMSHELLITEMS = '{70629033-E363-4A28-A567-0DB78006E6D7}';
+
+/**
+ * What the file dialogs take from the shell: the item of a path, there or not, and the array
+ * of several, each a pointer or 0.
+ */
+export const ITEMS_OF_PATHS = Symbol('itemsOfPaths');
+
 /** What the desktop is called, as a browser shows it. */
 const DESKTOP_NAME = 'Desktop';
 
@@ -219,7 +228,10 @@ export function createShellItems(host, namespace){
      */
     const nameOf = (list, sigdn)=>{
         const text = textOf(list);
-        const item = text === undefined ? null : namespace.describe(text);
+        // An item outlives its file, and may name one still to be made: a path is its own name.
+        const item = text === undefined ? null : namespace.describe(text)
+            ?? (/^[A-Za-z]:\\/.test(text) ? { text, name: text.slice(text.lastIndexOf('\\') + 1) }
+                : null);
         if (text !== undefined && !item)
         {
             return null;
@@ -409,6 +421,108 @@ export function createShellItems(host, namespace){
         [IID_ISHELLITEMIMAGEFACTORY]: imageMethods,
     };
 
+    /** @param {string} path @returns {number} an IShellItem, or 0 */
+    const itemOfPath = path=>{
+        const object = createAdapter(/** @type {ItemState} */ ({ list: listBytes(path) }),
+            INTERFACES);
+        const pointer = host.publish(object, IID_ISHELLITEM);
+        if (pointer)
+        {
+            handedOut.set(pointer, object);
+        }
+        return pointer;
+    };
+
+    /**
+     * The next items of an enumeration into `out`, and how many.
+     *
+     * @param {{ paths: string[], at: number }} state @param {number} count @param {number} out
+     * @param {number} fetched
+     */
+    const nextItems = (state, count, out, fetched)=>{
+        const taken = state.paths.slice(state.at, state.at + (count >>> 0));
+        taken.forEach((path, index)=>guest.setPtr(out + index * guest.pointerSize,
+            itemOfPath(path)));
+        state.at += taken.length;
+        answerOut(fetched, taken.length);
+        return taken.length === (count >>> 0) ? S_OK : S_FALSE;
+    };
+
+    /** @param {string[]} paths @param {number} at @returns {number} an IEnumShellItems, or 0 */
+    const enumerationOf = (paths, at)=>host.publish(createAdapter({ paths, at },
+        { [IID_IUNKNOWN]: enumMethods, [IID_IENUMSHELLITEMS]: enumMethods }), IID_IENUMSHELLITEMS);
+
+    /** @type {import('../../bridge/com-seam.js').ComMethodDescription[]} */
+    const enumMethods = [
+        ...IUNKNOWN_METHODS,
+        { sig: 'HRESULT Next(ULONG celt, IShellItem **rgelt, ULONG *pceltFetched)', name: 'Next',
+            invoke: (object, [count, out, fetched])=>(wholeAddress(out) === 0 ? E_INVALIDARG
+                : nextItems(object.state, count, wholeAddress(out), fetched)) },
+        { sig: 'HRESULT Skip(ULONG celt)', name: 'Skip', invoke: (object, [count])=>{
+            const { state } = object;
+            const wanted = state.at + (count >>> 0);
+            state.at = Math.min(wanted, state.paths.length);
+            return state.at === wanted ? S_OK : S_FALSE;
+        } },
+        { sig: 'HRESULT Reset(void)', name: 'Reset', invoke: object=>{
+            object.state.at = 0;
+            return S_OK;
+        } },
+        { sig: 'HRESULT Clone(IEnumShellItems **ppenum)', name: 'Clone', invoke: (object, [out])=>
+            pointerOut(out, enumerationOf(object.state.paths, object.state.at)) },
+    ];
+
+    /** Answers a new object's pointer. @param {number} out @param {number} pointer */
+    const pointerOut = (out, pointer)=>{
+        if (wholeAddress(out) === 0)
+        {
+            return E_INVALIDARG;
+        }
+        guest.setPtr(wholeAddress(out), pointer);
+        return pointer === 0 ? E_OUTOFMEMORY : S_OK;
+    };
+
+    /** @param {string} sig @param {string} name */
+    const notHeld = (sig, name)=>({ sig, name, invoke: (/** @type {any} */ _object,
+        /** @type {number[]} */ args)=>
+    {
+        pointerOut(args[args.length - 1], 0);
+        return E_NOTIMPL;
+    } });
+
+    /** @type {import('../../bridge/com-seam.js').ComMethodDescription[]} */
+    const arrayMethods = [
+        ...IUNKNOWN_METHODS,
+        notHeld('HRESULT BindToHandler(IBindCtx *pbc, REFGUID bhid, REFIID riid, void **ppvOut)',
+            'BindToHandler'),
+        notHeld('HRESULT GetPropertyStore(GETPROPERTYSTOREFLAGS flags, REFIID riid, void **ppv)',
+            'GetPropertyStore'),
+        notHeld('HRESULT GetPropertyDescriptionList(REFPROPERTYKEY keyType, REFIID riid, '
+            + 'void **ppv)', 'GetPropertyDescriptionList'),
+        /** What all the items have, or any with SIATTRIBFLAGS_OR. */
+        { sig: 'HRESULT GetAttributes(SIATTRIBFLAGS AttribFlags, SFGAOF sfgaoMask, '
+            + 'SFGAOF *psfgaoAttribs)', name: 'GetAttributes', invoke: (object, [how, mask, out])=>{
+            const each = object.state.paths.map((/** @type {string} */ path)=>
+                namespace.describe(path)?.attributes ?? 0);
+            const found = (each.reduce((/** @type {number} */ all, /** @type {number} */ one)=>
+                ((how & 0xf) === 2 ? all | one : all & one), (how & 0xf) === 2 ? 0 : -1)
+                & mask) >>> 0;
+            answerOut(out, found);
+            return found === (mask >>> 0) ? S_OK : S_FALSE;
+        } },
+        { sig: 'HRESULT GetCount(DWORD *pdwNumItems)', name: 'GetCount', invoke: (object, [out])=>{
+            answerOut(out, object.state.paths.length);
+            return wholeAddress(out) === 0 ? E_INVALIDARG : S_OK;
+        } },
+        { sig: 'HRESULT GetItemAt(DWORD dwIndex, IShellItem **ppsi)', name: 'GetItemAt',
+            invoke: (object, [index, out])=>{
+                const path = object.state.paths[index >>> 0];
+                return path === undefined ? E_INVALIDARG : pointerOut(out, itemOfPath(path));
+            } },
+        { sig: 'HRESULT EnumItems(IEnumShellItems **ppenumShellItems)', name: 'EnumItems',
+            invoke: (object, [out])=>pointerOut(out, enumerationOf(object.state.paths, 0)) },
+    ];
+
     /**
      * The list a parsing name finds: a full path the namespace has, or one of
      * its `::` names. A relative name is no parsing name.
@@ -426,6 +540,11 @@ export function createShellItems(host, namespace){
     };
 
     return {
+        [ITEMS_OF_PATHS]: { item: itemOfPath,
+            array: (/** @type {string[]} */ paths)=>host.publish(createAdapter({ paths },
+                { [IID_IUNKNOWN]: arrayMethods, [IID_ISHELLITEMARRAY]: arrayMethods }),
+            IID_ISHELLITEMARRAY) },
+
         /**
          * The child's list under its parent: the parent's list when one is
          * given, else the folder's own, else the child's list is absolute.

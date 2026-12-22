@@ -937,6 +937,12 @@
    "host -> guest (writeMemory)": 1,
    "guest -> host, string": 1
   },
+  "src/layers/win32/comdlg32/item-dialog.js": {
+   "guest -> host, string": 1
+  },
+  "src/layers/win32/comdlg32/itemdialog.js": {
+   "guest -> host, string": 12
+  },
   "src/layers/win32/comdlg32/open-file-name.js": {
    "guest -> host, string": 2
   },
@@ -1971,9 +1977,6 @@
    "host -> guest (writeMemory)": 5,
    "block into block (.set)": 1,
    "guest -> unverified destination": 1
-  },
-  "src/layers/win32/comdlg32/itemdialog.js": {
-   "guest -> host, string": 12
   },
   "src/layers/win32/programs/functions.js": {
    "host -> guest (writeMemory)": 2,
