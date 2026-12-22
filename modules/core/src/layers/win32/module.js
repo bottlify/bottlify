@@ -375,6 +375,7 @@ const IMAGEHLP_EXPORTS = new Set([
     'SymSetOptions', 'UnDecorateSymbolName', 'MakeSureDirectoryPathExists',
     'StackWalk64', 'SymGetModuleBase64', 'SymFunctionTableAccess64', 'SymFromAddr',
     'SymGetLineFromAddr64', 'SymGetModuleInfo64', 'SymEnumerateModules64',
+    'SymEnumerateModules', 'SymEnumerateSymbols', 'SymGetModuleInfo',
     'SearchTreeForFile', 'ImageNtHeader',
 ]);
 
@@ -5106,6 +5107,9 @@ export function createWin32Module(){
                     guest, files: volume, setRegisters,
                     modules: ()=>modules.list?.() ?? [],
                     setLastError: setError,
+                    call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                    callerThread: ()=>bridge.callerThread(),
+                    allocate: bytes=>heap.allocate(bytes), release: at=>heap.free(at),
                 }),
 
                 'CRYPT32.dll': ({ createCrypt32Functions, defaultTrustedRoots })=>

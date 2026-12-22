@@ -972,7 +972,7 @@
    "block copied (.slice)": 1
   },
   "src/layers/win32/dbghelp/functions.js": {
-   "host -> guest (writeMemory)": 2,
+   "host -> guest (writeMemory)": 1,
    "guest -> host, string": 3
   },
   "src/layers/win32/winhttp/functions.js": {
