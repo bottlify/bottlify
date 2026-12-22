@@ -33,7 +33,8 @@ import { FRAME_CHECK, deltaOf } from '@bottlify/cellar';
  * before it writes, in one compare-and-swap (`markWritten`), and every later
  * store to the page goes by as to any other; the host reads WRITTEN and arms
  * the page again in another (`takeWritten`). A watched page is in one state or
- * the other, never both and never neither, whoever wins a race.
+ * the other. The debug write trace alone sets both to keep the page armed.
+ * A dirty-page reader then always gets it back as written.
  *
  * INACCESSIBLE, HAS_CODE and WATCH are the low three bits: what a store tests
  * its page for is then a mask an arm64 `tst` holds in the instruction
@@ -61,7 +62,7 @@ export function markWritten(flags, page){
     for (;;)
     {
         const now = Atomics.load(flags, page);
-        if ((now & PageFlag.WATCH) === 0
+        if ((now & (PageFlag.WATCH | PageFlag.WRITTEN)) !== PageFlag.WATCH
             || Atomics.compareExchange(flags, page, now,
                 (now & ~PageFlag.WATCH) | PageFlag.WRITTEN) === now)
         {
@@ -217,7 +218,7 @@ export function createPageTable(memory, layout, shared = null){
                 const now = Atomics.load(table, page);
                 if ((now & PageFlag.WATCH) !== 0)
                 {
-                    return false;
+                    return (now & PageFlag.WRITTEN) !== 0;
                 }
                 // Written, or never armed: either way the bytes may differ.
                 const armed = (now & ~PageFlag.WRITTEN) | PageFlag.WATCH;

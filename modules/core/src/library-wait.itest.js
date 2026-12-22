@@ -13,6 +13,7 @@
  * - one thread's answers over the engine's libraries and two of the program's
  *   own, each importing others of the engine's, and the order the program's
  *   DllMains are called in, are the same word for word;
+ * - a load waits while a DllMain waits for it (the last test): Windows' own deadlock;
  * - of two threads at once, each finds what it holds loaded, at one base, and
  *   its exports at one address, whatever the other loads and frees meanwhile;
  *   a DllMain is told of an attach and of a detach by turns.
@@ -165,6 +166,61 @@ const dllMain = (bits, id, count, log)=>(bits === 32 ? [
 ]);
 
 /**
+ * Appends calls of imports to `bytes`, a 64-bit one's operands by their distance.
+ *
+ * @param {32 | 64} bits
+ * @param {{ iat: (name: string) => number, code: (offset: number) => number }} places
+ * @param {number[]} bytes
+ */
+function calls(bits, { iat, code }, bytes){
+    /** @param {number[]} op @param {number} to  A 64-bit operand by its distance. */
+    const rip = (op, to)=>void bytes.push(...op,
+        ...u32(to - (code(bytes.length) + op.length + 4)));
+    /**
+     * A call, its answer kept.
+     *
+     * @param {string} name @param {(number | { at: number } | { to: number })[]} args
+     *     `at` is the pointer kept there, `to` the address itself, wherever the image lies.
+     * @param {number} [into]
+     */
+    const call = (name, args, into)=>{
+        if (bits === 32)
+        {
+            [...args].reverse().forEach(arg=>bytes.push(...typeof arg === 'number'
+                ? [0x68, ...u32(arg)] : 'to' in arg ? [0x68, ...u32(arg.to)]
+                    : [0xff, 0x35, ...u32(arg.at)]));
+            bytes.push(0xff, 0x15, ...u32(iat(name)));
+            bytes.push(...into === undefined ? [] : [0xa3, ...u32(into)]);
+            return;
+        }
+        args.forEach((arg, i)=>{
+            const wide = i < 2 ? 0x48 : 0x49;
+            const register = [1, 2, 0, 1][i];
+            if (i > 3)
+            {
+                bytes.push(0x48, 0xc7, 0x44, 0x24, 0x20 + (i - 4) * 8,
+                    ...u32(/** @type {number} */ (arg)));
+            }
+            else if (typeof arg === 'number')
+            {
+                bytes.push(wide, 0xb8 + register, ...u64(arg));
+            }
+            else
+            {
+                rip([i < 2 ? 0x48 : 0x4c, 'to' in arg ? 0x8d : 0x8b, 0x05 + register * 8],
+                    'to' in arg ? arg.to : arg.at);
+            }
+        });
+        rip([0xff, 0x15], iat(name));
+        if (into !== undefined)
+        {
+            rip([0x48, 0x89, 0x05], into);
+        }
+    };
+    return { rip, call };
+}
+
+/**
  * A program that runs each sequence on a thread of its own, every answer kept.
  *
  * @param {32 | 64} bits @param {Operation[][]} threads
@@ -182,8 +238,7 @@ function program(bits, threads){
         bits, codeSize,
         imports: { 'KERNEL32.dll': ['LoadLibraryA', 'GetModuleHandleA', 'GetProcAddress',
             'FreeLibrary', 'GetLastError', 'CreateThread', 'WaitForSingleObject', 'CreateFileA',
-            'WriteFile',
-            'ExitProcess'] },
+            'WriteFile', 'ExitProcess'] },
         data: {
             ...Object.fromEntries(LIBRARIES.flatMap(([name, exported], i)=>[
                 [`name${i}`, cString(name)], [`export${i}`, cString(exported)]])),
@@ -202,47 +257,7 @@ function program(bits, threads){
             where.log = at('log');
             /** @type {number[]} */
             const bytes = [];
-            /** @param {number[]} op @param {number} to  A 64-bit operand by its distance. */
-            const rip = (op, to)=>void bytes.push(...op,
-                ...u32(to - (code(bytes.length) + op.length + 4)));
-            /**
-             * A call, its answer kept.
-             *
-             * @param {string} name @param {(number | { at: number })[]} args  An `at` is
-             *     the pointer kept there. @param {number} [into]
-             */
-            const call = (name, args, into)=>{
-                if (bits === 32)
-                {
-                    [...args].reverse().forEach(arg=>bytes.push(...typeof arg === 'number'
-                        ? [0x68, ...u32(arg)] : [0xff, 0x35, ...u32(arg.at)]));
-                    bytes.push(0xff, 0x15, ...u32(iat(name)));
-                    bytes.push(...into === undefined ? [] : [0xa3, ...u32(into)]);
-                    return;
-                }
-                args.forEach((arg, i)=>{
-                    const wide = i < 2 ? 0x48 : 0x49;
-                    const register = [1, 2, 0, 1][i];
-                    if (i > 3)
-                    {
-                        bytes.push(0x48, 0xc7, 0x44, 0x24, 0x20 + (i - 4) * 8,
-                            ...u32(/** @type {number} */ (arg)));
-                    }
-                    else if (typeof arg === 'number')
-                    {
-                        bytes.push(wide, 0xb8 + register, ...u64(arg));
-                    }
-                    else
-                    {
-                        rip([i < 2 ? 0x48 : 0x4c, 0x8b, 0x05 + register * 8], arg.at);
-                    }
-                });
-                rip([0xff, 0x15], iat(name));
-                if (into !== undefined)
-                {
-                    rip([0x48, 0x89, 0x05], into);
-                }
-            };
+            const { rip, call } = calls(bits, { iat, code }, bytes);
             const enter = bits === 32 ? [] : [0x48, 0x83, 0xec, 0x38];
             bytes.push(0xe9, 0, 0, 0, 0); //                       jmp main
             const starts = threads.map((all, thread)=>{
@@ -346,6 +361,96 @@ async function run(bits, threads, { here, executors = 1 }){
     }
 }
 
+const INFINITE = 0xffffffff;
+const WAIT_TIMEOUT = 258;
+const EVENTS = { ready: cString('ready'), started: cString('started'), done: cString('done') };
+/** What an answer holds until its call returns. */
+const UNANSWERED = 0x5a5a5a5a;
+/** What the program of `lockHeld` writes out. */
+const HELD_PARTS = ['holderEnd', 'loaderEnd', 'holderAnswer', 'loaderAnswer'];
+
+/**
+ * A program whose holds.dll waits in its DllMain, the loader lock its thread's, for
+ * another thread that loads waits.dll and only then sets the event it waits for.
+ * The main thread writes how its waits for both ended and what both loads answered.
+ *
+ * @param {32 | 64} bits @param {number} wait  How long the DllMain waits, in ms.
+ */
+function lockHeld(bits, wait){
+    const slot = ()=>new Array(8).fill(0);
+    const event = (/** @type {any} */ call, /** @type {any} */ at,
+        /** @type {string} */ name)=>call('CreateEventA', [0, 1, 0, { to: at(name) }],
+        at(`${name}At`));
+    const eventData = { ...EVENTS, readyAt: slot(), startedAt: slot(), doneAt: slot() };
+    const library = buildExe({ bits, dll: true, codeSize: 0x140, imageBase: 0x23000000,
+        imports: { 'KERNEL32.dll': ['CreateEventA', 'SetEvent', 'WaitForSingleObject'] },
+        data: eventData,
+        code: ({ iat, at, code })=>{
+            /** @type {number[]} */
+            const bytes = bits === 32 ? [0x83, 0x7c, 0x24, 0x08, 0x01] //  cmp dword [esp+8], 1
+                : [0x48, 0x83, 0xec, 0x38, 0x83, 0xfa, 0x01]; // sub rsp, 56; cmp edx, 1
+            bytes.push(0x0f, 0x85, 0, 0, 0, 0); //                         jne end
+            const from = bytes.length;
+            const { call } = calls(bits, { iat, code }, bytes);
+            event(call, at, 'started');
+            event(call, at, 'done');
+            call('SetEvent', [{ at: at('startedAt') }]);
+            call('WaitForSingleObject', [{ at: at('doneAt') }, wait]);
+            bytes.splice(from - 4, 4, ...u32(bytes.length - from));
+            return [...bytes, ...bits === 32 ? [] : [0x48, 0x83, 0xc4, 0x38],
+                0xb8, ...u32(1), ...bits === 32 ? [0xc2, 0x0c, 0x00] : [0xc3]];
+        } });
+    const executable = buildExe({ bits, codeSize: 0x400,
+        imports: { 'KERNEL32.dll': ['CreateEventA', 'SetEvent', 'WaitForSingleObject',
+            'LoadLibraryA', 'CreateThread', 'CreateFileA', 'WriteFile', 'GetCurrentProcess',
+            'TerminateProcess'] },
+        data: { ...eventData, holds: cString('holds.dll'), waits: cString('waits.dll'),
+            holder: slot(), loader: slot(), holderEnd: slot(), loaderEnd: slot(),
+            holderAnswer: [...u32(UNANSWERED), 0, 0, 0, 0],
+            loaderAnswer: [...u32(UNANSWERED), 0, 0, 0, 0],
+            path: cString(SEEN), file: slot(), written: slot(), process: slot() },
+        code: ({ iat, at, code })=>{
+            /** @type {number[]} */
+            const bytes = [0xe9, 0, 0, 0, 0]; //                           jmp main
+            const { call } = calls(bits, { iat, code }, bytes);
+            /** @param {() => void} body */
+            const routine = body=>{
+                const start = bytes.length;
+                bytes.push(...bits === 32 ? [] : [0x48, 0x83, 0xec, 0x38]);
+                body();
+                bytes.push(...bits === 32 ? [0xc2, 0x04, 0x00] : [0x48, 0x83, 0xc4, 0x38, 0xc3]);
+                return start;
+            };
+            const holder = routine(()=>call('LoadLibraryA', [at('holds')], at('holderAnswer')));
+            const loader = routine(()=>{
+                call('SetEvent', [{ at: at('readyAt') }]);
+                call('WaitForSingleObject', [{ at: at('startedAt') }, INFINITE]);
+                call('LoadLibraryA', [at('waits')], at('loaderAnswer'));
+                call('SetEvent', [{ at: at('doneAt') }]);
+            });
+            bytes.splice(1, 4, ...u32(bytes.length - 5));
+            bytes.push(...bits === 32 ? [] : [0x48, 0x83, 0xec, 0x38]);
+            Object.keys(EVENTS).forEach(name=>event(call, at, name));
+            // Past its own start before the lock is taken: a thread starting waits for it too.
+            call('CreateThread', [0, 0, code(loader), 0, 0, 0], at('loader'));
+            call('WaitForSingleObject', [{ at: at('readyAt') }, INFINITE]);
+            call('CreateThread', [0, 0, code(holder), 0, 0, 0], at('holder'));
+            call('WaitForSingleObject', [{ at: at('holder') }, 1500], at('holderEnd'));
+            call('WaitForSingleObject', [{ at: at('loader') }, 500], at('loaderEnd'));
+            call('CreateFileA', [at('path'), GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0], at('file'));
+            HELD_PARTS.forEach(part=>
+                call('WriteFile', [{ at: at('file') }, at(part), 4, at('written'), 0]));
+            // Not ExitProcess, which would wait for the lock as well.
+            call('GetCurrentProcess', [], at('process'));
+            call('TerminateProcess', [{ at: at('process') }, 7]);
+            return bytes;
+        } });
+    return { executable, files: [{ path: 'C:\\App\\holds.dll', bytes: library },
+        { path: 'C:\\App\\waits.dll', bytes: buildExe({ bits, dll: true, imports: {},
+            imageBase: 0x24000000, code: ()=>[0xb8, ...u32(1),
+                ...bits === 32 ? [0xc2, 0x0c, 0x00] : [0xc3]] }) }] };
+}
+
 /**
  * Each failing load left its own error, whatever another thread loads.
  *
@@ -431,5 +536,33 @@ for (const bits of /** @type {const} */ ([32, 64]))
                     }
                 }
             });
+    }
+
+    for (const executors of [1, 2])
+    {
+        test(`${bits}-bit: a DllMain that waits for a thread's load holds it up, as on Windows, `
+            + `executors: ${executors}`, { timeout: 60000 }, async()=>{
+            const seen = async(/** @type {number} */ wait)=>{
+                const { executable, files } = lockHeld(bits, wait);
+                const app = await createApp(/** @type {any} */ ({
+                    executable, imagePath: 'C:\\App\\app.exe', concurrency: executors,
+                    storage: { load: async()=>({ files }) } }));
+                try
+                {
+                    assert.equal(await app.run({ timeoutMs: 30000 }), 7);
+                    return [...new Uint32Array((await app.files.read(SEEN)).slice().buffer)];
+                }
+                finally
+                {
+                    await app.dispose();
+                }
+            };
+            assert.deepEqual(await seen(INFINITE),
+                [WAIT_TIMEOUT, WAIT_TIMEOUT, UNANSWERED, UNANSWERED], 'both threads wait');
+            // Given up by the DllMain, both loads go through.
+            const [holderEnd, loaderEnd, ...bases] = await seen(100);
+            assert.deepEqual([holderEnd, loaderEnd], [0, 0], 'both threads end');
+            assert.ok(bases.every(base=>base !== 0 && base !== UNANSWERED), `loaded: ${bases}`);
+        });
     }
 }

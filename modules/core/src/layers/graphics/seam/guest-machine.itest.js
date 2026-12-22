@@ -24,7 +24,7 @@ import { IID_IUNKNOWN } from '../../win32/ole32/objects.js';
 import { createGraphicsLibraries } from './exports.js';
 import { createBackend } from '../webgpu/backend.js';
 import { playedAtOnce, playedDirect3D, recordedDirect3D } from '../remote/direct3d.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { COMMAND_RING_BYTES, SHADOW } from './block.js';
 import { guidBytes } from '../../../system/guid.js';
 import {

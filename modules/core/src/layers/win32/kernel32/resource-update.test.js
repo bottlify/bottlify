@@ -91,7 +91,7 @@ const section = (name, at, pages, rawSize = pages * PAGE)=>({
     name, va: at, vsize: pages * PAGE, raw: at, rawSize,
 });
 
-function setup(full = false){
+function setup(full = false, absent = ''){
     /** @type {Map<string, Uint8Array>} */
     const disk = new Map();
     const memory = new Uint8Array(8 << 20);
@@ -112,7 +112,7 @@ function setup(full = false){
                 {
                     return null;
                 }
-                if (mode.truncate)
+                if (mode.truncate || !disk.has(path))
                 {
                     disk.set(path, new Uint8Array(0));
                 }
@@ -125,6 +125,10 @@ function setup(full = false){
                 {
                     throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
                 }
+                if (node.path === absent)
+                {
+                    throw Object.assign(new Error('absent'), { code: 'BLOCK_MISS', blocks: [] });
+                }
                 const old = /** @type {Uint8Array} */ (disk.get(node.path));
                 const grown = new Uint8Array(Math.max(old.length, at + data.length));
                 grown.set(old);
@@ -136,6 +140,11 @@ function setup(full = false){
             truncate: (node, size)=>disk.set(node.path, disk.get(node.path)?.slice(0, size)
                 ?? new Uint8Array(0)),
             close: ()=>{},
+            remove: (/** @type {string} */ path)=>disk.delete(path),
+            rename: (/** @type {string} */ from, /** @type {string} */ to)=>{
+                disk.set(to, /** @type {Uint8Array} */ (disk.get(from)));
+                return disk.delete(from);
+            },
         }),
         fullPath: name=>(name.includes('\\') ? name : `C:\\WORK\\${name}`),
         guest: heapGuest(memory),
@@ -504,6 +513,16 @@ test('a refused update keeps the original executable and returns ERROR_DISK_FULL
     assert.ok(handle > 0);
     assert.equal(fns.EndUpdateResourceA.handler([handle, 0]), 0);
     assert.equal(errors.at(-1), 112);
-    assert.equal(disk.get(PATH), original);
+    assert.deepEqual(disk.get(PATH), original);
     assert.equal(heap.live.size, 0);
+});
+
+test('an image let go of between its read and its update is replaced all the same', ()=>{
+    const { fns, disk, PATH, NAME } = setup(false, 'C:\\WORK\\test_.exe');
+    const original = image([section('.rodata', PAGE, 2), section('.rsrc', 3 * PAGE, 1)]);
+    disk.set(PATH, original);
+    const handle = fns.BeginUpdateResourceA.handler([NAME, 1]);
+    assert.equal(fns.EndUpdateResourceA.handler([handle, 0]), 1);
+    assert.notDeepEqual(disk.get(PATH), original);
+    assert.deepEqual([...disk.keys()], [PATH]);
 });

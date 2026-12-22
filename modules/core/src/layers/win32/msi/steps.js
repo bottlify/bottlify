@@ -20,7 +20,8 @@ import {
 } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { inView } from '../advapi32/wow64-registry.js';
-import { replaceAndClose, streamFile, writeAt } from '../kernel32/vfs.js';
+import { saveFile } from '../common/save-file.js';
+import { streamFile, writeAt } from '../kernel32/vfs.js';
 import { createMd5 } from '../crypto/digest.js';
 import { windows1252 } from '../../../system/text.js';
 
@@ -205,20 +206,19 @@ export async function readFile(files, path){
 
 const SHORT_WRITE = Symbol('short write');
 
+/** The most of a database's stream a copy to a file holds at once. */
+const STREAM_PIECE = 0x10000;
+
 /**
- * A file copied a piece at a time where the volume holds it, as Windows
- * Installer copies one: no copy of it whole anywhere. Null where there is no
- * source to copy, false where the target could not be made.
+ * A file of `size` bytes made of the pieces `pour` hands on, none of them
+ * kept: false where it could not be made or not all of it was written, and
+ * then it is gone.
  *
- * @param {any} files @param {string} from @param {string} to
- * @returns {Promise<boolean | null>}
+ * @param {any} files @param {string} to @param {number} size
+ * @param {(take: (bytes: Uint8Array) => void) => unknown} pour
+ * @returns {Promise<boolean>}
  */
-export async function copyFile(files, from, to){
-    const stat = files.stat(from);
-    if (!stat || stat.exists === false || stat.isDirectory)
-    {
-        return null;
-    }
+async function pourFile(files, to, size, pour){
     const node = create(files, to);
     if (!node)
     {
@@ -228,14 +228,14 @@ export async function copyFile(files, from, to){
     let complete = false;
     try
     {
-        const read = await streamFile(files, from, bytes=>{
+        await pour(bytes=>{
             if (writeAt(files, node, at, bytes) !== bytes.length)
             {
                 throw SHORT_WRITE;
             }
             at += bytes.length;
         });
-        complete = read === stat.size && at === stat.size;
+        complete = at === size;
         return complete;
     }
     catch (e){
@@ -253,6 +253,45 @@ export async function copyFile(files, from, to){
             files.remove(to);
         }
     }
+}
+
+/**
+ * A file copied a piece at a time where the volume holds it, as Windows
+ * Installer copies one. Null where there is no source to copy, false where
+ * the target could not be written.
+ *
+ * @param {any} files @param {string} from @param {string} to
+ * @returns {Promise<boolean | null>}
+ */
+export async function copyFile(files, from, to){
+    const stat = files.stat(from);
+    return !stat || stat.exists === false || stat.isDirectory ? null
+        : pourFile(files, to, stat.size, take=>streamFile(files, from, take));
+}
+
+/**
+ * A database's stream written to a file a piece at a time: an icon, a custom
+ * action's library, an exported row. Null where the database has none of the
+ * name, false where the file could not be written.
+ *
+ * @param {any} files @param {Pick<import('./database.js').Database, 'streamSize'
+ *     | 'readStreamRange'>} db
+ * @param {string} name @param {string} to
+ * @returns {Promise<boolean | null>}
+ */
+export async function copyStream(files, db, name, to){
+    const size = db.streamSize(name);
+    return size === null ? null : pourFile(files, to, size, async take=>{
+        for (let at = 0; at < size; at += STREAM_PIECE)
+        {
+            const bytes = await db.readStreamRange(name, at, STREAM_PIECE);
+            if (!bytes?.length)
+            {
+                return;
+            }
+            take(bytes);
+        }
+    });
 }
 
 /**
@@ -280,26 +319,13 @@ export async function readText(files, path){
 }
 
 /**
- * Writes a whole file, replacing it.
+ * Writes a whole file, replacing it, its directory made first.
  *
  * @param {any} files @param {string} path @param {Uint8Array} bytes
  */
 export function writeFile(files, path, bytes){
-    const previous = files.stat(path);
-    const node = previous ? files.open(path, { write: true }) : create(files, path);
-    if (!node)
-    {
-        return false;
-    }
-    if (replaceAndClose(files, node, bytes, previous?.size ?? 0))
-    {
-        return true;
-    }
-    if (!previous)
-    {
-        files.remove(path);
-    }
-    return false;
+    makeDirectories(files, path.slice(0, path.lastIndexOf('\\') + 1));
+    return saveFile(files, path, bytes) === true;
 }
 
 /** @param {Engine} engine @param {string} key */

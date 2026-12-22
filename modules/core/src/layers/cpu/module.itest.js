@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { setEnvironmentData } from 'node:worker_threads';
 import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE } from './internal/store-relay.js';
 import { roomy, testCache } from '../cache/testing.fixture.js';
+import { memoryModule } from '../memory/module.js';
 import { cpuModule } from './module.js';
 import { testLog } from '../log/testing.fixture.js';
 import { createMemory, openTable } from '@bottlify/cellar';
@@ -317,3 +318,55 @@ test('the CPU write watch distinguishes guest pages across 4 GiB and untested st
         assert.deepEqual(both.take(-2, 2), [0xfffff], 'a signed dword still names the low block');
         assert.deepEqual(both.take(base, 2), []);
     });
+
+test('a memory port write names the active host call and keeps its whole byte range', async t=>{
+    const address = 0x40200;
+    const { api } = await booted(new Uint8Array([0xf4]), GUEST_CODE,
+        { cork: { watchWrites: [{ address, length: 4 }] } });
+    t.after(async()=>{
+        await memoryModule.dispose();
+        await cpuModule.dispose();
+    });
+    const log = await testLog();
+    const memory = await memoryModule.create({}, /** @type {any} */ ({
+        requireApi: (/** @type {string} */ name)=>name === 'log' ? log : api,
+    }));
+    memory.register({ name: 'data', base: 0x40000, size: 4096, kind: 'heap', access: 'rw' });
+    const old = memory.charging(memory.writer('kernel32.dll!ReadFile'));
+    memory.writeInto(address - 1, 6, (/** @type {Uint8Array} */ part)=>
+        part.set([1, 2, 3, 4, 5, 6]));
+    memory.charging(old);
+    memory.writeU16(address + 4, 0);
+    memory.writeU32(address, 1);
+    assert.equal(memory.compareExchangeU32(address, 0, 9), 1);
+    assert.equal(memory.compareExchangeU32(address, 1, 9), 1);
+    assert.equal(memory.compareExchangeU64(address, 0n, 8n), 9n);
+    assert.equal(memory.compareExchangeU64(address, 9n, 8n), 9n);
+    assert.equal(memory.writable(address, 4), null, 'no loan before a watched write');
+    assert.equal(memory.openWrite(address, 4, ()=>true), null);
+    memory.writeU32(address + 16, 0x88776655);
+    memory.charging(memory.writer('memcpy'));
+    memory.copyBytes(address, address + 16, 4);
+    memory.charging(old);
+    const cork = /** @type {any} */ (cpuModule.diagnostics().metrics).cork;
+    const [range] = cork.writeWatch.ranges;
+    assert.equal(range.count, 5);
+    const [read, clear, swap, wide, copy] = range.first;
+    assert.equal(read.writer, 'host');
+    assert.equal(read.path, 'kernel32.dll!ReadFile');
+    assert.equal(read.eip, null);
+    assert.equal(read.address, address - 1);
+    assert.equal(read.length, 6);
+    assert.equal(read.before, '00000000');
+    assert.equal(read.after, '02030405');
+    assert.equal(clear.path, 'writeU32Data');
+    assert.equal(swap.before, clear.after);
+    assert.equal(swap.after, '09000000');
+    assert.equal(wide.path, 'compareExchangeU64');
+    assert.equal(wide.length, 8);
+    assert.equal(wide.before, swap.after);
+    assert.equal(wide.after, '08000000');
+    assert.equal(copy.path, 'memcpy');
+    assert.equal(copy.before, wide.after);
+    assert.equal(copy.after, '55667788');
+});

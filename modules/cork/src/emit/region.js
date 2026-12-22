@@ -178,7 +178,7 @@ export const Exit = Object.freeze({
     UNTRANSLATED: 0, BUDGET: 1, TRAP: 2, HALT: 3, FAULT: 4, STALE: 5, INTERPRETED: 6,
     // A `ret` to the address a call made as a wasm call (`callReturn`) is waiting at:
     // the caller goes on there. The host never sees it.
-    RETURNED: 7,
+    RETURNED: 7, WATCH: 8,
 });
 
 /**
@@ -383,6 +383,8 @@ const recordFieldsOf = layout=>{
  *     profile past the tables (a diagnostic run, in a memory sized for it)
  * @property {ExpansionNote} [expansion] told each instruction's wasm bytes as it is
  *     emitted, the checks of its memory plan with it (a diagnostic run)
+ * @property {boolean} [markUnwritten] a test's: each scratch local left unwritten is marked
+ *     where it was (`leftUnwritten`)
  * @property {boolean} [markBlocks] each block's code opens with a store of `blockMark`, which
  *     finds it in the machine code a compiler makes (`tools/translator/cork-asm.mjs`; a diagnostic
  *     build that is never run)
@@ -394,6 +396,7 @@ const recordFieldsOf = layout=>{
  *     rounds to single with no test of its own, and a block leaves with `PRECISION` if it
  *     finds another precision set
  * @property {boolean} [atomic]  locked instructions as wasm atomics (`locked.js`)
+ * @property {boolean} [watchWrites]  Test each store at its own EIP.
  * @property {boolean} [checkReads]  an instruction that only reads tests its pages too
  * @property {boolean} [flat]  guest memory addressed flat, the address its place in the RAM
  *     with no frame table read (`Body.frames` null): while the table is the identity
@@ -506,6 +509,7 @@ function declareImports(layout, width, min, max, shared, hashed, hasTrap){
  *     blockProfile?: boolean, precise?: boolean, place?: number, profileCalls?: boolean,
  *     resume?: boolean, callReturn?: boolean, linkedCalls?: boolean,
  *     looseStacks?: boolean, atomic?: boolean, checkReads?: boolean, flat?: boolean,
+ *     watchWrites?: boolean,
  *     expansion?: ExpansionNote | null, markBlocks?: boolean, crossTailCalls?: boolean }}
  *     [options]  expansion: told every instruction's wasm bytes as it is emitted
  *     (`tools/translator/cork-asm.mjs --expansion`), in a diagnostic build only; markBlocks: each block
@@ -537,8 +541,8 @@ export function prepareModule(m, layout, features, memory = {},
         wide = false, narrow = false, blockProfile = false, precise = false,
         place = 0, profileCalls = false, resume = false, callReturn = false,
         linkedCalls = true, looseStacks = false, atomic = false,
-        checkReads = false, flat = false, expansion = null, markBlocks = false,
-        crossTailCalls = true, checkTransfers = false } = {})
+        checkReads = false, watchWrites = false, flat = false, expansion = null,
+        markBlocks = false, crossTailCalls = true, checkTransfers = false } = {})
 {
     const width = widthOf(layout, features);
     // A region keeps the record between regions and takes the registers a
@@ -642,6 +646,10 @@ export function prepareModule(m, layout, features, memory = {},
     else if (looseStacks && undoLog !== true)
     {
         context.looseStacks = true;
+    }
+    if (watchWrites)
+    {
+        context.watchWrites = true;
     }
     if (checkReads)
     {
@@ -1601,7 +1609,8 @@ export class RegionEmitter {
         this.labels = this.structure.edges;
         this.sources = planned?.sources
             ?? describeAccesses(this.region.blocks, this.width.bits === 64);
-        this.memoryPlan = planned !== null ? planned.memoryPlan
+        // A grouped test can leave several instructions before the store.
+        this.memoryPlan = context.watchWrites ? null : planned !== null ? planned.memoryPlan
             : planInTables(this.region.blocks, { entry: this.region.entry, sources: this.sources,
                 edges: this.labels, returns: this.returns, masked: readsWrapped(context),
                 heads: new Set([...this.structure.loops.keys(), ...(this.x87Plan?.cut ?? [])]),
@@ -5604,7 +5613,7 @@ export class RegionEmitter {
         // which a short loop (a strlen, a hash of a name) never paid back:
         // cork-bench sort -3.1 %, str -1.8 %, crc's long table walk +0.3 %.
         const { startOf, descriptors } = this.sources;
-        const planned = this.selfLoop && !x.active
+        const planned = this.selfLoop && !x.active && !this.context.watchWrites
             ? planLoop(block.instructions, this.width.bits === 64, this.layout.codeBase ?? 0,
                 descriptors.subarray(startOf[index], startOf[index + 1]))
             : null;

@@ -36,7 +36,7 @@ import { formatRecord } from './format.js';
 import { INSTALLSTATE, createSession, parseCommandLine } from './session.js';
 import { PID_TYPES, VT, readSummary } from './summary.js';
 import { INSTALLMESSAGE, doAction, readFile, runSequence, writeFile } from './actions.js';
-import { copyFile, fileMd5 } from './steps.js';
+import { copyFile, copyStream, fileMd5 } from './steps.js';
 import {
     ERROR_INSTALL_TRANSFORM_FAILURE, applyTransform, applyTransformList, createTransformSummary,
     generateTransform, writeSummaryStream,
@@ -557,8 +557,8 @@ export function createMsiFunctions(host){
                         source, commandLine, made.thread),
                     cachePackage,
                     runScript: script=>runScript(made, script),
-                    applyDelta: (old, delta)=>{
-                        const result = applyDeltaPatch(old, delta);
+                    applyDelta: (old, delta, output)=>{
+                        const result = applyDeltaPatch(old, delta, 0, { output });
                         return { code: result.code, bytes: result.bytes ?? null };
                     },
                     registerPatches: async(productCode, folder)=>{
@@ -1242,12 +1242,6 @@ export function createMsiFunctions(host){
     const withPath = async(path, use, length)=>{
         const full = resolvePath(path);
         return full === null ? null : await withFile(host.files, memory, full, use, length);
-    };
-
-    /** The bytes of the file a program's path names, or null. @param {string} path */
-    const readPath = async path=>{
-        const full = resolvePath(path);
-        return full === null ? null : readFile(host.files, full);
     };
 
     /**
@@ -2961,7 +2955,7 @@ export function createMsiFunctions(host){
                 {
                     host.files.mkdir(folderOf);
                 }
-                if (!writeFile(host.files, at(stream.path), stream.bytes))
+                if (!await copyStream(host.files, opened.db, stream.stream, at(stream.path)))
                 {
                     return ERROR_FUNCTION_FAILED;
                 }
@@ -3025,13 +3019,16 @@ export function createMsiFunctions(host){
             {
                 return ERROR_INVALID_PARAMETER;
             }
-            const bytes = await readPath(name);
-            if (!bytes)
+            const made = await withPath(name, bytes=>createTransformSummary(bytes, opened.db,
+                base.db, conditions | 0, validation | 0));
+            if (made === NO_ROOM)
+            {
+                return ERROR_OUTOFMEMORY;
+            }
+            if (made === null)
             {
                 return ERROR_OPEN_FAILED;
             }
-            const made = createTransformSummary(bytes, opened.db, base.db, conditions | 0,
-                validation | 0);
             if (made.code !== ERROR_SUCCESS || !made.bytes)
             {
                 return made.code;

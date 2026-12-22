@@ -45,14 +45,9 @@ const TAG = {
 };
 
 /**
- * What a place in a call -- an argument of one method, a member of one, an
- * element of one -- was given the last time: the keys of the structure, in
- * order, and the shape's number on the wire. A structure in the same place
- * with the same keys goes as that number and its values, the keys unsent;
- * the call sites of a program pass the same structures every time. One whose
- * every member is a number, or such a structure itself -- a light, a
- * material, a viewport -- goes flat: the number and the members' values as
- * doubles, depth first, with no tag between them.
+ * The same argument, member or array element often has the same keys.
+ * Its shape number saves sending them again. A flat shape also fixes the
+ * nested layout, so its numbers can go as doubles without tags.
  *
  * @typedef {{ keys: string[] | null, id: number, members: (Site | undefined)[],
  *     element?: Site, flat: boolean, leaves: number }} Site
@@ -104,16 +99,14 @@ const encoder = new TextEncoder();
  * @typedef {Object} WriterSink
  * @property {Uint8Array} bytes  the ring's bytes, which every reservation is an offset of
  * @property {Pick<import('@bottlify/cellar').Ring['record'],
- *     'hold' | 'length' | 'granted' | 'wrote' | 'truncate' | 'abandon'>} record
+ *     'hold' | 'length' | 'granted' | 'maxField' | 'wrote' | 'abandon'>} record
  * @property {(least: number) => number} room  where `least` bytes or more lie at its end
  * @property {(run: Uint8Array) => void} run  all of `run` at the record's end, across parts
  */
 
 /**
- * The writing end: each batch is one record of a ring, held (Cellar's `hold`) so what is taken
- * back is still the writer's, built where it is read. The writer takes the room the part has
- * at once and writes its fields in its own loop; a place in the batch is a count from the
- * record's start, as a reservation may move what the record holds.
+ * The writer fills each reservation in place. A new reservation may move the record
+ * or publish the part just written, so only the current reservation can be revised.
  *
  * @param {WriterSink} sink
  * @param {Object} [options]
@@ -135,10 +128,7 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
     let begun = false;
     /** @type {Map<string, number>} */
     const strings = new Map();
-    /** The strings by number, to forget those defined in what is taken back. @type {string[]} */
-    const defined = [];
-    /** The places whose shapes were sent, by the shape's number. @type {Site[]} */
-    const shaped = [];
+    let shapes = 0;
 
     /** Where the batch's end is, counted from its start. */
     const length = ()=>done + at - from;
@@ -206,42 +196,12 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
         if (numbered)
         {
             strings.set(text, strings.size);
-            defined.push(text);
         }
         const encoded = encoder.encode(text);
-        room(8 + encoded.length);
-        view.setUint32(at, numbered ? NEW_STRING : INLINE_STRING, true);
-        view.setUint32(at + 4, encoded.length, true);
-        at += 8;
-        bytes.set(encoded, at);
-        at += encoded.length;
+        emit32(numbered ? NEW_STRING : INLINE_STRING);
+        emit32(encoded.length);
+        carry(encoded, 0, encoded.length);
         return numbered ? strings.size - 1 : -1;
-    };
-    /**
-     * What was written from `start` is taken back, and the strings and
-     * shapes it defined with it.
-     *
-     * @param {number} start @param {number} knownStrings @param {number} knownShapes
-     */
-    const takeBack = (start, knownStrings, knownShapes)=>{
-        if (start >= done)
-        {
-            at = from + start - done;
-        }
-        else
-        {
-            record.truncate(start);
-            done = start;
-            from = at = end = 0;
-        }
-        while (defined.length > knownStrings)
-        {
-            strings.delete(/** @type {string} */ (defined.pop()));
-        }
-        while (shaped.length > knownShapes)
-        {
-            /** @type {Site} */ (shaped.pop()).keys = null;
-        }
     };
     /** @param {ArrayBufferView | GuestSpan} array */
     const typed = array=>{
@@ -434,12 +394,10 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             }
             return false;
         }
-        const start = length();
-        const knownStrings = defined.length;
-        const knownShapes = shaped.length;
         if (site?.keys && site.flat)
         {
             room(5 + site.leaves * 8);
+            const start = at;
             bytes[at++] = TAG.FLAT;
             view.setUint32(at, site.id, true);
             at += 4;
@@ -447,39 +405,11 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             {
                 return false;
             }
-            takeBack(start, knownStrings, knownShapes);
+            at = start;
         }
-        if (site?.keys)
-        {
-            const keys = site.keys;
-            room(5);
-            bytes[at++] = TAG.SHAPE;
-            view.setUint32(at, site.id, true);
-            at += 4;
-            let index = 0;
-            let fits = true;
-            for (const key in item)
-            {
-                const member = item[key];
-                if (index >= keys.length || key !== keys[index] || typeof member === 'function')
-                {
-                    fits = false;
-                    break;
-                }
-                value(member, refOf, depth + 1, memberSite(site, index));
-                index++;
-            }
-            // A member that took a new shape is defined again with its owner:
-            // the reader reads a flat owner by the shapes its members had when
-            // the owner was defined.
-            if (fits && index === keys.length && shaped.length === knownShapes)
-            {
-                return false;
-            }
-            takeBack(start, knownStrings, knownShapes);
-        }
-        // Its members counted before any is written, so the count goes first and nothing of
-        // an object with methods - another device's - is written at all.
+        // A late key change or a method can change the tag after the first part
+        // has already gone. Check both before writing any member.
+        let previous = site?.keys;
         let count = 0;
         for (const key in item)
         {
@@ -488,9 +418,31 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
                 emit8(depth === 0 ? TAG.SERVICE : TAG.NULL);
                 return depth === 0;
             }
+            if (previous && key !== previous[count])
+            {
+                previous = null;
+            }
             count++;
         }
+        const knownShapes = shapes;
         room(5);
+        if (site && previous?.length === count)
+        {
+            bytes[at++] = TAG.SHAPE;
+            view.setUint32(at, site.id, true);
+            at += 4;
+            for (let index = 0; index < count; index++)
+            {
+                value(item[previous[index]], refOf, depth + 1, memberSite(site, index));
+            }
+            // SHAPE tags each member. FLAT relies on the original child shapes,
+            // so a changed child needs a fresh definition before the next FLAT.
+            if (site.flat && shapes !== knownShapes)
+            {
+                site.keys = null;
+            }
+            return false;
+        }
         bytes[at++] = site ? TAG.NEW_SHAPE : TAG.OBJECT;
         view.setUint32(at, count, true);
         at += 4;
@@ -530,11 +482,11 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
                     flatAll = false;
                 }
             }
-            site.flat = flatAll;
+            // A flat write can fail partway through and must fit one reservation.
+            site.flat = flatAll && 5 + leaves * 8 <= record.maxField;
             site.leaves = leaves;
             site.keys = keys;
-            site.id = shaped.length;
-            shaped.push(site);
+            site.id = shapes++;
         }
         return false;
     };

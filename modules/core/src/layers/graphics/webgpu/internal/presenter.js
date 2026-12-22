@@ -24,13 +24,13 @@ import { writeTextureFrom } from './uploadable.js';
  * It is a service of the run, not of the machine. A process is the program
  * being executed: its textures, its buffers and its pipelines are the
  * backend's and die with it. What is on the screen is not the process's: the
- * canvas, the format it was configured in, the pacer that decides when a
- * burst is delivered and the texture the primary is copied into outlive the
- * process that first needed them. So this object is made once, above the
- * machines, and handed to each machine's graphics layer, which attaches its
- * own backend to it -- see `attach`. A replacement then draws into the same
- * texture, and the last frame the parent presented stays on the canvas until
- * the child presents its first rather than being cleared.
+ * canvas, the format it was configured in and the pacer that decides when a
+ * burst is delivered outlive the process that first needed them. So this
+ * object is made once, above the machines, and handed to each machine's
+ * graphics layer, which attaches its own backend to it -- see `attach`. A
+ * replacement then draws into the same canvas, and the last frame the parent
+ * presented stays on it until the child presents its first rather than being
+ * cleared.
  *
  * Two details decide whether the picture is right or merely plausible:
  *
@@ -455,7 +455,9 @@ export function createPresenter(options = {}){
      * @typedef {{ backend: (() => any) | null,
      *     readMemory: (address: number, length: number) => Uint8Array,
      *     windowMemory?: (address: number, length: number) => Uint8Array,
-     *     claims: Map<number, () => unknown>, live: boolean, source?: number }} Attachment
+     *     claims: Map<number, () => unknown>, live: boolean, source?: number,
+     *     texture?: any }} Attachment  `texture`: what its guest surfaces are uploaded into,
+     *     its own backend's and gone with it
      */
     /** @type {Attachment[]} the construction's own first, the newest last */
     const attachments = [{
@@ -467,7 +469,7 @@ export function createPresenter(options = {}){
     }];
     const newest = ()=>attachments[attachments.length - 1];
 
-    /** @type {any} the backend surface, remade when the primary changes shape */
+    /** @type {any} the backend surface a guest surface was last uploaded into */
     let texture = null;
     /** What the texture holds: the label of the guest surface last uploaded into it. */
     let uploadedLabel = 'guest bytes';
@@ -559,6 +561,7 @@ export function createPresenter(options = {}){
     const drawThroughRamp = (encoder, surface, canvasTexture)=>{
         if (!gammaPass || gammaPass.format !== surface.format)
         {
+            gammaPass?.table.destroy();
             const layout = gpu.createBindGroupLayout({
                 label: 'present-gamma',
                 entries: [
@@ -621,12 +624,17 @@ export function createPresenter(options = {}){
         render.end();
     };
 
-    /** @param {any} using @param {PresentableSurface} surface */
-    const textureFor = (using, surface)=>{
-        if (!texture || texture.width !== surface.width || texture.height !== surface.height)
+    /** @param {any} using @param {Attachment} from @param {PresentableSurface} surface */
+    const textureFor = (using, from, surface)=>{
+        const held = from.texture;
+        if (!held || held.width !== surface.width || held.height !== surface.height)
         {
+            if (held)
+            {
+                using.destroySurface(held);
+            }
             const usage = using.TextureUsage;
-            texture = using.createSurface({
+            from.texture = using.createSurface({
                 width: surface.width,
                 height: surface.height,
                 format: FORMAT,
@@ -635,6 +643,7 @@ export function createPresenter(options = {}){
                     | usage.COPY_DST,
             });
         }
+        texture = from.texture;
         return texture;
     };
 
@@ -745,7 +754,7 @@ export function createPresenter(options = {}){
             }
             return undefined;
         }
-        const target = textureFor(using, surface);
+        const target = textureFor(using, from, surface);
         uploadedLabel = surface.label ?? 'guest bytes';
         const needed = surface.width * 4 * surface.height;
         const pixels = /** @type {NonNullable<typeof converted>} */ (converted).bytes(needed);
@@ -904,8 +913,7 @@ export function createPresenter(options = {}){
 
     /**
      * Each process's newest picture, by process, kept in a texture of its own:
-     * what it drew into is drawn over again by its next frame, and the texture
-     * a picture of guest bytes is uploaded into is every machine's.
+     * what it drew into is drawn over again by its next frame.
      *
      * @type {Map<number, { texture: any, width: number, height: number, format: string }>}
      */
@@ -928,6 +936,15 @@ export function createPresenter(options = {}){
     const veils = new Map();
     /** @type {Map<number, { texture: any, width: number, height: number }>} */
     const veiled = new Map();
+
+    /** Lets go of what is laid over a process's picture. @param {number} source */
+    const unveil = source=>{
+        for (const held of [veils, veiled])
+        {
+            held.get(source)?.texture.destroy();
+            held.delete(source);
+        }
+    };
 
     /**
      * A process's picture as it is to be seen: its layer, with its veil laid
@@ -1205,8 +1222,9 @@ export function createPresenter(options = {}){
             const source = from.source >>> 0;
             if (!desktop || rects.length === 0)
             {
-                if (veils.delete(source))
+                if (veils.has(source))
                 {
+                    unveil(source);
                     reshow();
                 }
                 return;
@@ -1294,11 +1312,7 @@ export function createPresenter(options = {}){
          * @param {number} source
          */
         forget(source){
-            for (const held of [veils, veiled])
-            {
-                held.get(source >>> 0)?.texture.destroy?.();
-                held.delete(source >>> 0);
-            }
+            unveil(source >>> 0);
             const layer = layers.get(source >>> 0);
             if (!layer)
             {
@@ -1391,7 +1405,7 @@ export function createPresenter(options = {}){
         /**
          * Releases what belongs to the run. Called when the whole run is over,
          * never per machine: the process that replaces this one draws into the
-         * same texture.
+         * same canvas.
          */
         dispose(){
             disposed = true;
@@ -1419,6 +1433,7 @@ export function createPresenter(options = {}){
             }
             ramps.clear();
             gammaInEffect = null;
+            gammaPass?.table.destroy();
             gammaPass = null;
         },
     };

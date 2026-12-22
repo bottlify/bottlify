@@ -92,7 +92,16 @@ function memoryVolume(){
             entry.bytes = grown;
             return bytes.length;
         },
+        /** @param {{ path: string }} node @param {number} size */
+        truncate(node, size){
+            const entry = /** @type {any} */ (names.get(node.path));
+            entry.bytes = entry.bytes.slice(0, size);
+        },
         close: ()=>{},
+        /** @param {string} path */
+        remove: path=>names.delete(path),
+        /** Every file here is at hand, so no save moves one. */
+        rename: ()=>assert.fail('a file moved'),
     };
 }
 

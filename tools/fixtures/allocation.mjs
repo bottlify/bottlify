@@ -278,6 +278,13 @@ async function measured(body, empty, calls, awaited, withBuffers = true){
             await body();
             await empty();
         }
+        // Awaited, one round each unread: the engine compiles the loop again as it is read,
+        // and a promise its last tier drops would be missing on one side alone.
+        if (awaited)
+        {
+            await sampled(session, empty, calls, awaited);
+            await sampled(session, body, calls, awaited);
+        }
         // The least of three: the sampler counts every allocation of the
         // thread, and work another test left running only ever adds to it.
         let around = Infinity;

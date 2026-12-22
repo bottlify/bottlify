@@ -237,6 +237,8 @@ export function serveGraphics(scope, deps){
     let heldBy = null;
     /** What the backend's bind-group cache holds (`bindGroups`). @type {(() => any) | null} */
     let groupsBy = null;
+    /** What its other caches of GPU objects hold (`cached`). @type {(() => any) | null} */
+    let cachedBy = null;
     /**
      * The backend's names in the run's cache, once the run hands them
      * (`backend`): an owner of its own, numbered by the keeper, for as long
@@ -339,6 +341,7 @@ export function serveGraphics(scope, deps){
      */
     const drawingFor = (backend, source)=>Object.create(backend, {
         beginFrame: {
+            writable: true,
             value: (/** @type {any[]} */ ...args)=>{
                 const frame = backend.beginFrame(...args);
                 return Object.create(frame, {
@@ -671,7 +674,8 @@ export function serveGraphics(scope, deps){
             return readBack.buffer;
         }
         readBack?.buffer.destroy();
-        const buffer = device.createBuffer({ size, usage: BUFFER_MAP_READ | BUFFER_COPY_DST });
+        const buffer = device.createBuffer({ label: 'graphics-worker-readback', size,
+            usage: BUFFER_MAP_READ | BUFFER_COPY_DST });
         readBack = { device, size, buffer };
         return buffer;
     };
@@ -730,6 +734,7 @@ export function serveGraphics(scope, deps){
             scratches: name=>backendRooms.scratch(name) });
         heldBy = ()=>backend.dynamicHeld();
         groupsBy = ()=>backend.bindGroups();
+        cachedBy = ()=>backend.cached();
         return { device, backend, adapter: {
             vendor: adapter.info?.vendor ?? '',
             architecture: adapter.info?.architecture ?? '',
@@ -781,7 +786,8 @@ export function serveGraphics(scope, deps){
         // Direct3D 7 root's frames are counted and timed under no bound.
         const latency = createFrameLatency({ queue: device.queue, lost: device.lost,
             limit: api === 'd3d7' ? 0 : frameLatency });
-        const backend = source === undefined ? shared : drawingFor(shared, source);
+        // A process may end with its devices held: what they made goes with the root.
+        const backend = (source === undefined ? shared : drawingFor(shared, source)).scope();
         if (source !== undefined)
         {
             rootsOf.set(source, (rootsOf.get(source) ?? 0) + 1);
@@ -904,7 +910,6 @@ export function serveGraphics(scope, deps){
                 liveDump,
                 backend,
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
-                createTexture: (/** @type {any} */ descriptor)=>device.createTexture(descriptor),
                 depthClipControl: options.depthClipControl === true
                     && device.features?.has?.('depth-clip-control') === true,
                 writeBack: wrote,
@@ -966,6 +971,7 @@ export function serveGraphics(scope, deps){
             latency: ()=>latency.diagnostics(),
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
+                cached: cachedBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures() } : null),
             times: ()=>latency.times(),
             // A batch sent after the guest's memory grew may use what it gained:
@@ -1021,6 +1027,7 @@ export function serveGraphics(scope, deps){
             {
                 played.root.close();
             }
+            backend.giveBack();
             texelCache?.close();
             // The engine's lender closed before the rings did: the lending goes back to the run.
             borrower.close();
@@ -1388,6 +1395,12 @@ export function serveGraphics(scope, deps){
         /** Lets go of the showing thread's bell: a wait on it holds a node thread alive. */
         close(){
             clearInterval(frozen);
+            // The device outlives this thread only where a test made it.
+            opened?.then(({ backend })=>backend.dispose(), ()=>{});
+            newest.forEach(slot=>slot.texture.destroy());
+            newest.clear();
+            readBack?.buffer.destroy();
+            readBack = null;
             backendRooms.releaseAll();
             const before = shownBy;
             shownBy = null;

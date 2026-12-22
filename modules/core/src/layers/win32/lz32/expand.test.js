@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createExpander, expand, expandedName, readHeader } from './expand.js';
+import { createExpander, expandedName, readHeader } from './expand.js';
 
 /** @param {number} length @param {number} lastCharacter @param {number[]} body */
 const compressed = (length, lastCharacter, body)=>Uint8Array.from([
@@ -14,6 +14,19 @@ const compressed = (length, lastCharacter, body)=>Uint8Array.from([
     length & 0xff, length >>> 8 & 0xff, length >>> 16 & 0xff, length >>> 24 & 0xff,
     ...body,
 ]);
+
+/** What `bytes` expand to, pushed `step` at a time. @param {Uint8Array} bytes @param {number} [step] */
+const expand = (bytes, step = bytes.length)=>{
+    /** @type {number[]} */
+    const out = [];
+    const expander = createExpander(piece=>piece.forEach(byte=>out.push(byte)));
+    for (let at = 0; at < bytes.length; at += step)
+    {
+        expander.push(bytes.subarray(at, at + step));
+    }
+    assert.equal(expander.end(), out.length);
+    return Uint8Array.from(out);
+};
 
 test('a compressed file expands through a ring that overlaps its own output', ()=>{
     // Two literals, then a reference back to them eight bytes long: the copy
@@ -36,7 +49,7 @@ test('the ring starts full of spaces, and the header length bounds the output', 
 
 test('a file with no header is its own expansion', ()=>{
     const plain = Uint8Array.from([0x4d, 0x5a, 0x90, 0x00]);
-    assert.equal(expand(plain), plain);
+    assert.deepEqual(expand(plain), plain);
     assert.equal(readHeader(plain), null);
     assert.equal(expandedName('x.ex_', null), 'x.ex_');
 });

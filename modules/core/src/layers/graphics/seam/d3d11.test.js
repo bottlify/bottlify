@@ -34,7 +34,7 @@ import { createDirect3D10 } from '../d3d10/root.js';
 import { playedAtOnce } from '../remote/direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from '../remote/d3d10.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { sharedGuest } from '../remote/lending.fixture.js';
 import { stagingRun } from './staging.fixture.js';
@@ -129,7 +129,6 @@ function seamed(options = {}){
                 factoryOptions, backend,
                 createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
                     descriptor }),
-                createTexture: gpu.device.createTexture,
                 divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
                     divergences.push(`${api}: ${detail}`),
             };

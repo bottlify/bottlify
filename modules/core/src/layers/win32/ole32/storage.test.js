@@ -132,9 +132,14 @@ function fakeFiles(){
             files.set(node.key, grown);
             return bytes.length;
         },
+        /** @param {{ key: string }} node @param {number} size */
+        truncate: (node, size)=>void files.set(node.key,
+            /** @type {Uint8Array} */ (files.get(node.key)).slice(0, size)),
         close: ()=>{},
         /** @param {string} path */
         remove: path=>files.delete(path.toUpperCase()),
+        /** Every file here is at hand, so no save moves one. */
+        rename: ()=>assert.fail('a file moved'),
     };
 }
 
@@ -1515,4 +1520,22 @@ test('a 64-bit program\'s storages and streams are handed out whole, both halves
     assert.equal(g.u32(OUT2 + 4), 0, 'the IStream\'s');
     assert.equal(call(g.ptr(OUT2), 'Clone', [dirty(OUT3)]), S_OK);
     assert.equal(g.u32(OUT3 + 4), 0, 'the clone\'s');
+});
+
+test('a commit on a full disk is STG_E_MEDIUMFULL, the file as the last commit left it', ()=>{
+    const { host, call, createDocfile, createStream, write } = setup();
+    const root = createDocfile();
+    write(createStream(root, 'First'), Uint8Array.of(1, 2, 3));
+    assert.equal(call(root, 'Commit', [0]), S_OK);
+    const committed = host.files.files.get(PATH.toUpperCase());
+    write(createStream(root, 'Second'), new Uint8Array(9000).fill(7));
+    const whole = host.files.write;
+    host.files.write = ()=>{
+        throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+    };
+    assert.equal(call(root, 'Commit', [0]), 0x80030070 | 0);
+    assert.deepEqual(host.files.files.get(PATH.toUpperCase()), committed);
+    host.files.write = whole;
+    assert.equal(call(root, 'Commit', [0]), S_OK, 'and once there is room it is kept');
+    assert.equal(host.document()?.children.get('SECOND')?.data.length, 9000);
 });

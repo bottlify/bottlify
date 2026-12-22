@@ -566,17 +566,18 @@ function copySource(source, at, into){
  * @param {PatchInput | null} old  Null or empty when no old file is needed.
  * @param {PatchInput} patch
  * @param {number} [flags]  APPLY_OPTION_*.
- * @param {{ headerOnly?: boolean, capacity?: number }} [options]
+ * @param {{ headerOnly?: boolean, capacity?: number,
+ *     output?: import('../../../system/byte-range.js').ByteRange }} [options]
  * @returns {PatchResult}
  */
-export function applyPatch(old, patch, flags = 0, { headerOnly = false, capacity } = {}){
+export function applyPatch(old, patch, flags = 0, { headerOnly = false, capacity, output } = {}){
     const match = matchPatch(old, patch, flags, capacity);
     if (!('file' in match))
     {
         return match;
     }
     const { size, timestamp } = match;
-    return headerOnly ? { code: 0, size, timestamp } : finishPatch(match, flags);
+    return headerOnly ? { code: 0, size, timestamp } : finishPatch(match, flags, output);
 }
 
 /**

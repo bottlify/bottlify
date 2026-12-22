@@ -870,6 +870,15 @@ function createSwapChain(requested, device, factory, services){
 
     /** @type {any} */
     let parked = null;
+    /** The buffers are no longer the chain's: a program's own references and views keep theirs. */
+    const leaveBuffers = ()=>{
+        for (const buffer of [...buffers.values(), parked])
+        {
+            buffer?.leaveSwapChain();
+        }
+        buffers = new Map();
+        parked = null;
+    };
     /**
      * After a present the buffers move down one, the shown one to the end:
      * buffer 1 is the new buffer 0, buffer 0 the last (test_swapchain_flip).
@@ -1025,8 +1034,7 @@ function createSwapChain(requested, device, factory, services){
             // Every buffer is rebuilt, so the ones handed out before this call
             // are no longer the swap chain's -- which is exactly why the call
             // refuses to run while one is still held.
-            buffers = new Map();
-            parked = null;
+            leaveBuffers();
             currentBuffer = 0;
             return S_OK;
         },
@@ -1328,6 +1336,7 @@ function createSwapChain(requested, device, factory, services){
             device.addRef();
         },
         onLastRef: ()=>{
+            leaveBuffers();
             factory.release();
             device.release();
         },

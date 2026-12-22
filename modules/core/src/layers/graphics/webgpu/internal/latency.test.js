@@ -12,7 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createFakeDevice } from './fake-device.js';
+import { createFakeDevice } from './checked-device.js';
 import { DEFAULT_MAX_FRAME_LATENCY, createFrameLatency } from './latency.js';
 
 /** Lets every settled promise's reactions run, and a few rounds of theirs. */

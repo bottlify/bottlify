@@ -6,44 +6,49 @@
 
 /**
  * What a WebGPU device holds: every buffer and texture made on it and not yet
- * let go, counted and weighed, by the label it was made with.
+ * let go, counted and weighed, by what holds it and by the label it was made with.
  *
  * The GPU process's memory is the one part of a run nothing else in the
  * engine accounts for, and a run whose GPU process grows by gigabytes is either
  * a game streaming its art in or resources made and never destroyed; the two
- * look the same from outside. Here each one is weighed when it is made and
- * taken off when it is destroyed -- or, for one dropped without destroy(),
- * when the collector takes its wrapper, which is when the browser frees it,
- * and counted apart: memory held until a collection the engine does not
- * control.
+ * look the same from outside. Each object is weighed as it is made and taken
+ * off when it is destroyed - or, one dropped without destroy(), when the
+ * collector takes it, which is when the browser frees it, and named apart.
  *
- * A texture's weight is its texels at every level and layer at the format's
- * size, times its samples; a compressed format by its block's bytes. A format
- * not listed is weighed at four bytes a texel and said so (`unweighed`).
+ * The weight is what the object's texels or bytes come to; a driver's padding
+ * and its own copies are not seen. The canvas's own textures are the browser's.
  */
 
-/** Bytes a texel, or a block's bytes over its texels for a compressed format. */
-const FORMAT_BYTES = Object.freeze({
-    r8unorm: 1, r8snorm: 1, r8uint: 1, r8sint: 1, stencil8: 1,
-    r16uint: 2, r16sint: 2, r16float: 2, rg8unorm: 2, rg8snorm: 2, rg8uint: 2, rg8sint: 2,
-    depth16unorm: 2,
-    r32uint: 4, r32sint: 4, r32float: 4, rg16uint: 4, rg16sint: 4, rg16float: 4,
-    rgba8unorm: 4, 'rgba8unorm-srgb': 4, rgba8snorm: 4, rgba8uint: 4, rgba8sint: 4,
-    bgra8unorm: 4, 'bgra8unorm-srgb': 4, rgb10a2unorm: 4, rgb10a2uint: 4, rg11b10ufloat: 4,
-    rgb9e5ufloat: 4, depth24plus: 4, 'depth24plus-stencil8': 4, depth32float: 4,
+import { blockInfo } from './internal/textures.js';
+
+/** Bytes a texel of the formats no copy lays out, which `blockInfo` does not know. */
+const DEPTH_BYTES = /** @type {Record<string, number>} */ ({
+    stencil8: 1, depth16unorm: 2, depth24plus: 4, 'depth24plus-stencil8': 4, depth32float: 4,
     'depth32float-stencil8': 5,
-    rg32uint: 8, rg32sint: 8, rg32float: 8, rgba16uint: 8, rgba16sint: 8, rgba16float: 8,
-    rgba32uint: 16, rgba32sint: 16, rgba32float: 16,
-    'bc1-rgba-unorm': 0.5, 'bc1-rgba-unorm-srgb': 0.5, 'bc4-r-unorm': 0.5, 'bc4-r-snorm': 0.5,
-    'bc2-rgba-unorm': 1, 'bc2-rgba-unorm-srgb': 1, 'bc3-rgba-unorm': 1, 'bc3-rgba-unorm-srgb': 1,
-    'bc5-rg-unorm': 1, 'bc5-rg-snorm': 1, 'bc6h-rgb-ufloat': 1, 'bc6h-rgb-float': 1,
-    'bc7-rgba-unorm': 1, 'bc7-rgba-unorm-srgb': 1,
-    'astc-4x4-unorm': 1, 'astc-4x4-unorm-srgb': 1,
 });
 
 /**
  * @typedef {{ count: number, bytes: number }} Weight
+ * @typedef {'guest texture' | 'render target' | 'swap chain' | 'buffer' | 'staging'
+ *     | 'uniform ring' | 'stand-in'} Holder
  */
+
+/** What may hold an object. @type {readonly Holder[]} */
+export const GPU_HOLDERS = Object.freeze(['guest texture', 'render target', 'swap chain',
+    'buffer', 'staging', 'uniform ring', 'stand-in']);
+
+/** The labels that say more than the usage does, the first that fits. @type {[RegExp, Holder][]} */
+const LABELLED = [
+    [/stand-in|placeholder|unbound|:blind|spare|zero|:twin:|depth-floats/, 'stand-in'],
+    [/^uniforms#/, 'uniform ring'],
+    [/^swapchain|back-buffer|:presented|^gl-(colour|shown)|^(layer|desktop|windows) .*process|^composed|^ddraw-primary|^graphics-worker-(frame|newest)/,
+        'swap chain'],
+    // A GL texture may always be copied into by a draw: its usage says nothing.
+    [/^gl-texture:/, 'guest texture'],
+];
+const RENDER_ATTACHMENT = 0x10;
+/** Buffer usages that only carry bytes: a map, a copy, a query's resolve. */
+const CARRIES = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0200;
 
 /** How many of the last things made are kept, of each kind. */
 const RECENT = 12;
@@ -51,50 +56,143 @@ const RECENT = 12;
 const LARGE = 1 << 20;
 
 /**
- * The texture's bytes, every level and layer.
+ * What holds an object made by `descriptor`.
  *
- * @param {any} descriptor
- * @returns {{ bytes: number, weighed: boolean }}
+ * @param {any} descriptor @returns {Holder}
  */
-export function textureBytes(descriptor){
-    const size = descriptor?.size ?? {};
-    const width = Number(Array.isArray(size) ? size[0] : size.width) || 1;
-    const height = Number(Array.isArray(size) ? size[1] : size.height) || 1;
-    const layers = Number(Array.isArray(size) ? size[2] : size.depthOrArrayLayers) || 1;
-    const levels = Number(descriptor?.mipLevelCount) || 1;
-    const samples = Number(descriptor?.sampleCount) || 1;
-    const perTexel = FORMAT_BYTES[/** @type {keyof typeof FORMAT_BYTES} */ (descriptor?.format)];
-    const compressed = perTexel !== undefined && perTexel < 1 || /^(bc|etc2|eac|astc)/.test(
-        String(descriptor?.format ?? ''));
-    let texels = 0;
-    for (let level = 0; level < levels; level++)
+export function holderOf(descriptor){
+    const label = descriptor.label ?? '';
+    for (const [pattern, holder] of LABELLED)
     {
-        const w = Math.max(1, width >> level);
-        const h = Math.max(1, height >> level);
-        // A compressed level is whole 4x4 blocks however small it gets.
-        texels += compressed ? Math.ceil(w / 4) * 4 * Math.ceil(h / 4) * 4 : w * h;
+        if (pattern.test(label))
+        {
+            return holder;
+        }
     }
-    const depth = descriptor?.dimension === '3d' ? layers : 1;
-    const arrays = descriptor?.dimension === '3d' ? 1 : layers;
-    // A 3d texture's depth halves with each level as its sides do; counted
-    // whole at every level, which overstates a mipmapped volume and nothing else.
-    return { bytes: texels * depth * arrays * samples * (perTexel ?? 4),
-        weighed: perTexel !== undefined };
+    const usage = descriptor.usage ?? 0;
+    if (descriptor.format !== undefined)
+    {
+        return (usage & RENDER_ATTACHMENT) !== 0 ? 'render target' : 'guest texture';
+    }
+    return (usage & ~CARRIES) === 0 ? 'staging' : 'buffer';
 }
 
 /**
- * Starts weighing what the device makes. The device's own createBuffer and
- * createTexture are wrapped on the instance; nothing else about it changes.
+ * The texture's bytes, every level, layer and sample; a format it does not
+ * know throws, as weighing it at a guess would hide it.
+ *
+ * @param {any} descriptor @returns {number}
+ */
+export function textureBytes(descriptor){
+    const { size, format } = descriptor;
+    const list = Array.isArray(size);
+    const width = (list ? size[0] : size.width) || 1;
+    const height = (list ? size[1] : size.height) || 1;
+    const layers = (list ? size[2] : size.depthOrArrayLayers) || 1;
+    const depthBytes = DEPTH_BYTES[format];
+    const block = depthBytes === undefined ? blockInfo(format) : null;
+    const volume = descriptor.dimension === '3d';
+    let bytes = 0;
+    for (let level = 0; level < (descriptor.mipLevelCount || 1); level++)
+    {
+        const w = Math.max(1, width >> level);
+        const h = Math.max(1, height >> level);
+        const image = block === null ? w * h * depthBytes
+            : Math.ceil(w / block.blockWidth) * Math.ceil(h / block.blockHeight)
+                * block.bytesPerBlock;
+        bytes += image * (volume ? Math.max(1, layers >> level) : layers);
+    }
+    return bytes * (descriptor.sampleCount || 1);
+}
+
+/** Each device's ledger. @type {WeakMap<object, ReturnType<typeof openLedger>>} */
+const ledgers = new WeakMap();
+
+/**
+ * The device's ledger, which counts what is made from the first asking on: one,
+ * however many machines of a run share the device.
  *
  * @param {any} device
  */
 export function trackDevice(device){
+    let ledger = ledgers.get(device);
+    if (ledger === undefined)
+    {
+        ledger = openLedger(device);
+        ledgers.set(device, ledger);
+    }
+    return ledger;
+}
+
+/** @param {Map<string, Weight>} into @param {string} label @param {number} bytes @param {number} sign */
+const weigh = (into, label, bytes, sign)=>{
+    let held = into.get(label);
+    if (held === undefined)
+    {
+        held = { count: 0, bytes: 0 };
+        into.set(label, held);
+    }
+    held.count += sign;
+    held.bytes += sign * bytes;
+    if (held.count === 0)
+    {
+        into.delete(label);
+    }
+};
+
+/** @param {Iterable<Weight>} from @returns {Weight} */
+const total = from=>{
+    const sum = { count: 0, bytes: 0 };
+    for (const held of from)
+    {
+        sum.count += held.count;
+        sum.bytes += held.bytes;
+    }
+    return sum;
+};
+
+/** @param {Map<string, Weight>} from */
+const heaviest = from=>[...from].sort((a, b)=>b[1].bytes - a[1].bytes).slice(0, 12)
+    .map(([label, held])=>`${label}: ${held.count} ${(held.bytes / 2 ** 20).toFixed(1)} MB`);
+
+/**
+ * The heaviest kinds: labels with their numbers after `#` taken out, so a thousand
+ * buffers each labelled by its own size are weighed as the one kind they are.
+ *
+ * @param {Map<string, Weight>} from
+ */
+const heaviestKinds = from=>{
+    /** @type {Map<string, Weight>} */
+    const kinds = new Map();
+    for (const [label, held] of from)
+    {
+        const kind = label.replace(/#\d+/g, '#N');
+        const sum = kinds.get(kind) ?? { count: 0, bytes: 0 };
+        sum.count += held.count;
+        sum.bytes += held.bytes;
+        kinds.set(kind, sum);
+    }
+    return heaviest(kinds);
+};
+
+/**
+ * Wraps the device's own createBuffer and createTexture on the instance: every
+ * object made on it goes through them, whoever makes it.
+ *
+ * @param {any} device
+ */
+function openLedger(device){
     /** @type {Map<string, Weight>} */
     const buffers = new Map();
     /** @type {Map<string, Weight>} */
     const textures = new Map();
-    const dropped = { buffers: 0, bufferBytes: 0, textures: 0, textureBytes: 0 };
-    const made = { buffers: 0, textures: 0, unweighed: 0 };
+    /** Dropped without destroy() and collected since. @type {Map<string, Weight>} */
+    const dropped = new Map();
+    const holders = /** @type {Record<Holder, Weight & { peakBytes: number }>} */ (
+        Object.fromEntries(GPU_HOLDERS.map(name=>[name, { count: 0, bytes: 0, peakBytes: 0 }])));
+    let liveBytes = 0;
+    let peakBytes = 0;
+    const made = { buffers: 0, bufferBytes: 0, textures: 0, textureBytes: 0 };
     /**
      * The last things made, oldest first, in two rings: shaders and pipelines,
      * and allocations of a megabyte or more. A frame's own small buffers come
@@ -116,51 +214,44 @@ export function trackDevice(device){
         }
     };
 
-    /** @param {Map<string, Weight>} into @param {string} label @param {number} bytes @param {number} sign */
-    const weigh = (into, label, bytes, sign)=>{
-        const held = into.get(label) ?? { count: 0, bytes: 0 };
-        held.count += sign;
-        held.bytes += sign * bytes;
-        if (held.count <= 0)
-        {
-            into.delete(label);
-        }
-        else
-        {
-            into.set(label, held);
-        }
-    };
-
-    /** @typedef {{ kind: 'buffer' | 'texture', label: string, bytes: number, gone: boolean }} Held */
-    const collected = new FinalizationRegistry((/** @type {Held} */ held)=>{
-        if (held.gone)
-        {
-            return;
-        }
+    /** @typedef {{ labels: Map<string, Weight>, holder: Holder, label: string, bytes: number, gone: boolean }} Held */
+    /** @param {Held} held */
+    const letGo = held=>{
         held.gone = true;
-        weigh(held.kind === 'buffer' ? buffers : textures, held.label, held.bytes, -1);
-        if (held.kind === 'buffer')
+        weigh(held.labels, held.label, held.bytes, -1);
+        holders[held.holder].count--;
+        holders[held.holder].bytes -= held.bytes;
+        liveBytes -= held.bytes;
+    };
+    const collected = new FinalizationRegistry((/** @type {Held} */ held)=>{
+        if (!held.gone)
         {
-            dropped.buffers++;
-            dropped.bufferBytes += held.bytes;
-        }
-        else
-        {
-            dropped.textures++;
-            dropped.textureBytes += held.bytes;
+            letGo(held);
+            weigh(dropped, held.label, held.bytes, 1);
         }
     });
 
-    /** @param {any} resource @param {Held} held */
-    const follow = (resource, held)=>{
-        weigh(held.kind === 'buffer' ? buffers : textures, held.label, held.bytes, 1);
-        collected.register(resource, held);
+    /**
+     * @param {any} resource @param {Map<string, Weight>} labels @param {any} descriptor
+     * @param {string} label @param {number} bytes
+     */
+    const follow = (resource, labels, descriptor, label, bytes)=>{
+        /** @type {Held} */
+        const held = { labels, holder: holderOf(descriptor), label, bytes, gone: false };
+        weigh(labels, label, bytes, 1);
+        const holder = holders[held.holder];
+        holder.count++;
+        holder.bytes += bytes;
+        holder.peakBytes = Math.max(holder.peakBytes, holder.bytes);
+        liveBytes += bytes;
+        peakBytes = Math.max(peakBytes, liveBytes);
+        collected.register(resource, held, held);
         const destroy = resource.destroy;
         resource.destroy = function(){
             if (!held.gone)
             {
-                held.gone = true;
-                weigh(held.kind === 'buffer' ? buffers : textures, held.label, held.bytes, -1);
+                letGo(held);
+                collected.unregister(held);
             }
             return destroy.call(this);
         };
@@ -169,30 +260,28 @@ export function trackDevice(device){
 
     const createBuffer = device.createBuffer.bind(device);
     device.createBuffer = (/** @type {any} */ descriptor)=>{
+        const bytes = descriptor.size;
+        const buffer = createBuffer(descriptor);
         made.buffers++;
-        if ((Number(descriptor?.size) || 0) >= LARGE)
+        made.bufferBytes += bytes;
+        if (bytes >= LARGE)
         {
-            note('allocated', 'buffer', descriptor, `${Number(descriptor?.size) || 0} bytes`);
+            note('allocated', 'buffer', descriptor, `${bytes} bytes`);
         }
-        return follow(createBuffer(descriptor), { kind: 'buffer',
-            label: String(descriptor?.label || `usage 0x${(descriptor?.usage ?? 0).toString(16)}`),
-            bytes: Number(descriptor?.size) || 0, gone: false });
+        return follow(buffer, buffers, descriptor,
+            descriptor.label || `usage 0x${(descriptor.usage ?? 0).toString(16)}`, bytes);
     };
     const createTexture = device.createTexture.bind(device);
     device.createTexture = (/** @type {any} */ descriptor)=>{
+        const bytes = textureBytes(descriptor);
+        const texture = createTexture(descriptor);
         made.textures++;
-        const { bytes, weighed } = textureBytes(descriptor);
-        if (!weighed)
-        {
-            made.unweighed++;
-        }
+        made.textureBytes += bytes;
         if (bytes >= LARGE)
         {
-            note('allocated', 'texture', descriptor, `${descriptor?.format} ${bytes} bytes`);
+            note('allocated', 'texture', descriptor, `${descriptor.format} ${bytes} bytes`);
         }
-        return follow(createTexture(descriptor), { kind: 'texture',
-            label: String(descriptor?.label || descriptor?.format || 'texture'), bytes,
-            gone: false });
+        return follow(texture, textures, descriptor, descriptor.label || descriptor.format, bytes);
     };
 
     // What the device was last asked to make, shaders and pipelines among
@@ -212,33 +301,6 @@ export function trackDevice(device){
         }
     }
 
-    /** @param {Map<string, Weight>} from */
-    const total = from=>[...from.values()].reduce((sum, held)=>({
-        count: sum.count + held.count, bytes: sum.bytes + held.bytes }), { count: 0, bytes: 0 });
-    /** @param {Map<string, Weight>} from */
-    const heaviest = from=>[...from].sort((a, b)=>b[1].bytes - a[1].bytes).slice(0, 12)
-        .map(([label, held])=>`${label}: ${held.count} ${(held.bytes / 2 ** 20).toFixed(1)} MB`);
-
-    /**
-     * The heaviest kinds: labels with their numbers after `#` taken out, so a thousand
-     * buffers each labelled by its own size are weighed as the one kind they are.
-     *
-     * @param {Map<string, Weight>} from
-     */
-    const heaviestKinds = from=>{
-        /** @type {Map<string, Weight>} */
-        const kinds = new Map();
-        for (const [label, held] of from)
-        {
-            const kind = label.replace(/#\d+/g, '#N');
-            const sum = kinds.get(kind) ?? { count: 0, bytes: 0 };
-            sum.count += held.count;
-            sum.bytes += held.bytes;
-            kinds.set(kind, sum);
-        }
-        return heaviest(kinds);
-    };
-
     return {
         device,
         /**
@@ -247,18 +309,23 @@ export function trackDevice(device){
          */
         recent: ()=>[...recent.compiled, ...recent.allocated],
         /**
-         * Live buffers and textures by count and bytes, the heaviest labels and
-         * kinds, and what was dropped.
+         * What is alive now, in all, by kind and by what holds it, the heaviest
+         * labels and kinds; the most it came to; what was made since the ledger
+         * was opened; and what was dropped without destroy() and has been collected.
          */
         diagnostics: ()=>({
-            buffers: total(buffers),
-            textures: total(textures),
+            live: total(Object.values(holders)),
+            peakBytes,
+            holders: Object.fromEntries(Object.entries(holders).map(([name, held])=>
+                [name, { ...held }])),
+            buffers: total(buffers.values()),
+            textures: total(textures.values()),
             heaviestBuffers: heaviest(buffers),
             heaviestTextures: heaviest(textures),
             heaviestBufferKinds: heaviestKinds(buffers),
             heaviestTextureKinds: heaviestKinds(textures),
             made: { ...made },
-            droppedWithoutDestroy: { ...dropped },
+            droppedWithoutDestroy: { ...total(dropped.values()), kinds: heaviestKinds(dropped) },
         }),
     };
 }

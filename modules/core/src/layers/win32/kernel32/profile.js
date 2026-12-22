@@ -39,7 +39,8 @@ import { decodeAnsi, encodeAnsi } from './locale.js';
 import { createIniMapping } from './ini-mapping.js';
 import { wholeAddress } from '../common/pointers.js';
 import { decoderFor, utf8 } from '../../../system/text.js';
-import { NO_ROOM, withBytes } from './vfs.js';
+import { ERROR_DISK_FULL, NO_ROOM, withBytes } from './vfs.js';
+import { saveFile } from '../common/save-file.js';
 
 /** Where a profile file with no directory of its own is. */
 const WINDOWS_DIRECTORY = 'C:\\WINDOWS';
@@ -78,10 +79,7 @@ const ERROR_INVALID_PARAMETER = 87;
  * written, and one that shares less sees the call refused with
  * ERROR_SHARING_VIOLATION, as Windows answers it.
  */
-const READING = Object.freeze({ read: true, shareRead: true, shareWrite: true });
-const WRITING = Object.freeze({
-    read: true, write: true, create: true, truncate: true, shareRead: true, shareWrite: true,
-});
+const SHARED = Object.freeze({ read: true, shareRead: true, shareWrite: true });
 
 /** @param {string} left @param {string} right */
 const sameName = (left, right)=>left.toLowerCase() === right.toLowerCase();
@@ -283,7 +281,7 @@ export function createProfileFunctions(host){
         {
             return [];
         }
-        const node = files.open(path, READING);
+        const node = files.open(path, SHARED);
         if (!node)
         {
             host.setLastError?.(openError(path));
@@ -337,15 +335,14 @@ export function createProfileFunctions(host){
 
     /** @param {string} path @param {ProfileLine[]} lines */
     const store = (path, lines)=>{
-        const node = files.open(path, WRITING);
-        if (!node)
+        const body = lines.map(line=>`${line.text}\r\n`).join('');
+        const saved = saveFile(files, path,
+            encodeIn(encodings.get(path.toLowerCase()) ?? 'ansi', body), SHARED);
+        if (!saved)
         {
-            host.setLastError?.(openError(path));
+            host.setLastError?.(saved === null ? openError(path) : ERROR_DISK_FULL);
             return false;
         }
-        const body = lines.map(line=>`${line.text}\r\n`).join('');
-        files.write(node, 0, encodeIn(encodings.get(path.toLowerCase()) ?? 'ansi', body));
-        files.close(node);
         return true;
     };
 

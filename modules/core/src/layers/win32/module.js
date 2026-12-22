@@ -72,6 +72,7 @@ import { createIoCompletionPorts } from './kernel32/iocp.js';
 import { createFileTimeFunctions, msToFileTime } from './kernel32/filetime.js';
 import { createConsoleIoFunctions } from './kernel32/consoleio.js';
 import { createVolume, readIntoHeap, withFile, withHeldFile } from './kernel32/vfs.js';
+import { saveFile } from './common/save-file.js';
 import { createMsvcrtFunctions } from './msvcrt/functions.js';
 import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
@@ -3824,22 +3825,7 @@ export function createWin32Module(){
                     use),
                 readIntoHeap: path=>readIntoHeap(volume, { heap, guest }, path),
                 withFile: withVolumeFile,
-                writeFile: (path, bytes)=>{
-                    const node = volume.open(path,
-                        { read: false, write: true, create: true, truncate: true });
-                    if (!node)
-                    {
-                        return false;
-                    }
-                    try
-                    {
-                        return volume.write(node, 0, bytes) === bytes.length;
-                    }
-                    finally
-                    {
-                        volume.close(node);
-                    }
-                },
+                writeFile: (path, bytes)=>saveFile(volume, path, bytes) === true,
                 resource: (module, name, type)=>{
                     const entry = modules.findResource?.(module, type, name) ?? null;
                     const base = modules.moduleBase?.(module) ?? 0;
@@ -5148,22 +5134,7 @@ export function createWin32Module(){
                     allocate: bytes=>allocator.allocate(bytes),
                     free: address=>allocator.free(wholeAddress(address)),
                     withFile: withVolumeFile,
-                    writeFile: (path, bytes)=>{
-                        const node = volume.open(path,
-                            { read: false, write: true, create: true, truncate: true });
-                        if (!node)
-                        {
-                            return false;
-                        }
-                        try
-                        {
-                            return volume.write(node, 0, bytes) === bytes.length;
-                        }
-                        finally
-                        {
-                            volume.close(node);
-                        }
-                    },
+                    writeFile: (path, bytes)=>saveFile(volume, path, bytes) === true,
                     gdi32: (name, args)=>libraries['GDI32.dll'][name].handler(args) >>> 0,
                     user32: (name, args)=>libraries['USER32.dll'][name].handler(args) >>> 0,
                     // A program's IStream, called on the thread that called GDI+.

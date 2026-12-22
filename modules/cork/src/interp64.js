@@ -20,6 +20,7 @@
  */
 
 import { MODE_64, decodeScratch } from './decode/decoder.js';
+import { storeVector } from './ir-simd.js';
 import { eflagsOf } from './emit/flags.js';
 import { blockMemoryOf } from './interp.js';
 
@@ -446,11 +447,12 @@ class BlockState64 {
     }
 }
 
+BlockState64.prototype.storeVector = storeVector;
+
 /**
- * A long-mode state over cork's 64-bit state block (`blockState` for 64 bits).
- *
  * @param {{ memory: WebAssembly.Memory,
  *     layout: import('../../core/src/layers/cpu/engine.js').StateLayout,
+ *     writeTrace?: import('./runtime/write-trace.js').WriteTrace,
  *     onCodeWrite?: (address: number, size: number) => void,
  *     rdtsc?: () => number, ports?: import('./ir64.js').State64['ports'],
  *     readThrough?: [number, number][], atomic?: boolean }} what
@@ -461,6 +463,19 @@ export function blockState64(what){
     const state = new BlockState64(memory, layout, onCodeWrite ?? null, rdtsc, ports);
     state.blockMemory.atomic = atomic;
     state.blockMemory.readThrough = readThrough;
+    const trace = what.writeTrace;
+    if (trace)
+    {
+        trace.observe(state, state, 'storeVector');
+        trace.observe(state.memory, state, 'write');
+        trace.swaps(state.blockMemory, state);
+        const make = state.memory.makeBlock;
+        state.memory.makeBlock = high=>{
+            const block = make(high);
+            trace.swaps(block, state);
+            return block;
+        };
+    }
     return state;
 }
 

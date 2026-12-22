@@ -51,9 +51,14 @@ function setup(){
                     size: /** @type {Uint8Array} */ (files.get(path)).length } : null),
             open: (/** @type {string} */ path)=>({ path }),
             read: (/** @type {any} */ node)=>/** @type {Uint8Array} */ (files.get(node.path)),
-            write: (/** @type {any} */ node, /** @type {number} */ _offset,
-                /** @type {Uint8Array} */ bytes)=>files.set(node.path, bytes.slice()),
+            /** @param {any} node @param {number} _offset @param {Uint8Array} bytes */
+            write: (node, _offset, bytes)=>{
+                files.set(node.path, bytes.slice());
+                return bytes.length;
+            },
+            truncate: ()=>{},
             close: ()=>{},
+            remove: (/** @type {string} */ path)=>files.delete(path),
         },
     };
     const object = createInternetShortcut(/** @type {any} */ (host))();

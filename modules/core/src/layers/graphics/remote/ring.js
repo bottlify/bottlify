@@ -232,8 +232,10 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
         {
             pending.dispose();
             pending = null;
+            sink.bytes = ring.bytes;
         }
-        else
+        // A queued record owns the ring until its suffix drains.
+        if (!queue.length)
         {
             record.abandon();
         }
@@ -242,6 +244,7 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
     const sink = {
         bytes: ring.bytes,
         record: !replies ? record : {
+            maxField: record.maxField,
             hold(){
                 if (!queue.length)
                 {
@@ -257,17 +260,6 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
                     return;
                 }
                 record.wrote(n);
-            },
-            truncate(at){
-                if (pending && at >= prefix)
-                {
-                    pending.used = at - prefix;
-                    return;
-                }
-                pending?.dispose();
-                pending = null;
-                sink.bytes = ring.bytes;
-                record.truncate(at);
             },
             abandon,
         },
@@ -444,6 +436,19 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
             const length = writer.finish();
             end(kind, 0, time);
             return length;
+        },
+
+        /**
+         * The last message after a failure must stand alone. The discarded record
+         * may have numbered strings and shapes the reader will never see.
+         * @param {object} message @param {number} time
+         */
+        fail(message, time){
+            writer.drop();
+            const last = createWriter(sink, { strings: 0 });
+            last.value(message, ()=>undefined);
+            last.finish();
+            end(KIND.VALUE, 0, time);
         },
 
         /**

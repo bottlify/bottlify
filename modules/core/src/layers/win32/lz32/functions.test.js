@@ -6,7 +6,6 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isDeepStrictEqual } from 'node:util';
 import { heapGuest, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { createLzFunctions } from './functions.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -15,7 +14,6 @@ const OF_READ = 0x0000;
 const OF_CREATE = 0x1000;
 const OF_EXIST = 0x4000;
 const LZERROR_BADINHANDLE = -1;
-const LZERROR_GLOBALLOC = -5;
 
 /**
  * "abcabcabc" the way COMPRESS.EXE writes it: a header naming the expanded
@@ -38,6 +36,8 @@ function setup(initial, size = 0x4000, full = false){
         Object.entries(initial).map(([path, bytes])=>[path.toLowerCase(), bytes]));
     const memory = new Uint8Array(size);
     const heap = heapOver(0x2000, size);
+    /** The longest run of bytes one write carried. */
+    const writes = { largest: 0 };
     const fns = createLzFunctions({
         guest: heapGuest(memory),
         heap,
@@ -70,7 +70,12 @@ function setup(initial, size = 0x4000, full = false){
                 {
                     throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
                 }
-                store.set(node.key, bytes.slice());
+                writes.largest = Math.max(writes.largest, bytes.length);
+                const held = /** @type {Uint8Array} */ (store.get(node.key));
+                const grown = new Uint8Array(Math.max(held.length, offset + bytes.length));
+                grown.set(held);
+                grown.set(bytes, offset);
+                store.set(node.key, grown);
                 return bytes.length;
             },
             close(){},
@@ -90,7 +95,7 @@ function setup(initial, size = 0x4000, full = false){
         next = at + text.length + 1;
         return at;
     };
-    return { fns, memory, store, plant, heap };
+    return { fns, memory, store, plant, heap, writes };
 }
 
 test('a compressed source is copied expanded into a created destination', ()=>{
@@ -110,9 +115,9 @@ test('a compressed source is copied expanded into a created destination', ()=>{
         'a closed handle is no handle');
 });
 
-test('a source past a mebibyte is expanded in the program heap and let go once written', ()=>{
-    // Windows' LZ state is the process's: a source read whole and its
-    // expansion kept as arrays beside the guest's memory were two copies.
+test('LZCopy expands a source as it reads it and writes it as it expands, holding neither', ()=>{
+    // A reader of the whole source and its whole expansion took both sizes of
+    // the program's memory, and failed where a bottle had no room for them.
     const text = Uint8Array.from({ length: (1 << 20) + 5000 }, (_, at)=>0x41 + at % 26);
     const packed = new Uint8Array(14 + Math.ceil(text.length / 8) * 9);
     packed.set(PACKED.subarray(0, 10));
@@ -124,29 +129,18 @@ test('a source past a mebibyte is expanded in the program heap and let go once w
         packed.set(text.subarray(from, from + 8), at);
         at += 8;
     }
-    const { fns, memory, store, plant, heap } = setup({ 'C:\\BIG.DA_': packed.subarray(0, at) },
-        8 << 20);
+    const { fns, store, plant, heap, writes } = setup({ 'C:\\BIG.DA_': packed.subarray(0, at),
+        'C:\\RAW.DAT': text });
+    heap.allocate = ()=>assert.fail('a block of the program heap');
     const OFSTRUCT = 0x1000;
-    const source = fns.LZOpenFileA.handler([plant('C:\\BIG.DA_'), OFSTRUCT, OF_READ]);
-    const destination = fns.LZOpenFileA.handler([plant('C:\\BIG.DAT'), OFSTRUCT, OF_CREATE]);
-    /** @type {number[]} */
-    const blocks = [];
-    const { allocate } = heap;
-    heap.allocate = bytes=>{
-        blocks.push(allocate(bytes));
-        return blocks[blocks.length - 1];
-    };
-    assert.equal(fns.LZCopy.handler([source, destination]), text.length);
-    assert.deepEqual(store.get('c:\\big.dat'), text);
-    assert.ok(isDeepStrictEqual(memory.subarray(blocks[0], blocks[0] + at),
-        packed.subarray(0, at)), 'the source was read into the heap');
-    assert.deepEqual(memory.subarray(blocks[1], blocks[1] + text.length), text,
-        'and expanded there');
-    assert.equal(heap.live.size, 0, 'both let go once written');
-
-    heap.allocate = ()=>0;
-    assert.equal(fns.LZCopy.handler([source, destination]), LZERROR_GLOBALLOC >>> 0,
-        'no room in the heap');
+    for (const name of ['C:\\BIG.DA_', 'C:\\RAW.DAT'])
+    {
+        const source = fns.LZOpenFileA.handler([plant(name), OFSTRUCT, OF_READ]);
+        const target = fns.LZOpenFileA.handler([plant('C:\\BIG.OUT'), OFSTRUCT, OF_CREATE]);
+        assert.equal(fns.LZCopy.handler([source, target]), text.length, name);
+        assert.ok(Buffer.from(/** @type {Uint8Array} */ (store.get('c:\\big.out'))).equals(text));
+        assert.ok(writes.largest <= 0x10000, `${writes.largest} bytes written at once`);
+    }
 });
 
 test('a name that is not there is tried with an underscore; an existence check says which', ()=>{
@@ -206,7 +200,7 @@ test('every function declares the stack its arguments occupy', ()=>{
         { LZOpenFileA: 12, LZOpenFileW: 12, LZCopy: 8, LZClose: 4, GetExpandedNameA: 8 });
 });
 
-test('LZCopy reports LZERROR_WRITE on a full disk and releases the expanded block', ()=>{
+test('LZCopy reports LZERROR_WRITE on a full disk and takes no memory of the program', ()=>{
     const { fns, plant, heap } = setup({ 'C:\\setup.dl_': PACKED }, undefined, true);
     const source = fns.LZOpenFileA.handler([plant('C:\\setup.dl_'), 0x1000, OF_READ]);
     const target = fns.LZOpenFileA.handler([plant('C:\\setup.dll'), 0x1000, OF_CREATE]);
