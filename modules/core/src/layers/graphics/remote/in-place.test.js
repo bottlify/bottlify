@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { createInPlace } from './in-place.js';
-import { bytesAllocatedBy } from '../opengl/allocation.fixture.js';
+import { bytesAllocatedBy, settledBytes } from '../opengl/allocation.fixture.js';
 import { createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { createWriteStamps } from './write-stamps.js';
@@ -723,6 +723,7 @@ test('a draw\'s indices read in place on the played side make no view of their p
     indices.forEach((_, at)=>void (indices[at] = 3 + at % 100));
     const bytes = new GuestSpan(createPort(memory), 0x1002, 0x1800);
     const bounds = { min: 0, max: 0, format: /** @type {'uint16' | 'uint32'} */ ('uint16') };
+    let right = 0;
     const calls = ()=>{
         for (let n = 0; n < 2000; n++)
         {
@@ -732,7 +733,8 @@ test('a draw\'s indices read in place on the played side make no view of their p
                 memory.take(lender.lend(0x1002, 0x1800), 0x1002, 0x1800);
             }
             indexBounds(bytes, GL.UNSIGNED_SHORT, 0xc00, 0, bounds);
-            assert.ok(bounds.min === 3 && bounds.max === 102);
+            // Counted, for `assert` makes 25 bytes a call of its own.
+            right += bounds.min === 3 && bounds.max === 102 ? 1 : 0;
             memory.unlend();
         }
     };
@@ -740,14 +742,15 @@ test('a draw\'s indices read in place on the played side make no view of their p
     {
         calls();
     }
+    assert.equal(right, 10_000);
     // Built-in functions' own bytes, `subarray`'s, count too: a view a page was 420 KB here.
-    const made = await bytesAllocatedBy(calls, { windows: 5 })
-        - await bytesAllocatedBy(()=>{
-            for (let n = 1; n < 2000; n += 2)
-            {
-                memory.take(lender.lend(0x1002, 0x1800), 0x1002, 0x1800);
-                memory.unlend();
-            }
-        }, { windows: 5 });
-    assert.ok(made < 65536, `${made} bytes for 2000 draws`);
+    const lends = await bytesAllocatedBy(()=>{
+        for (let n = 1; n < 2000; n += 2)
+        {
+            memory.take(lender.lend(0x1002, 0x1800), 0x1002, 0x1800);
+            memory.unlend();
+        }
+    }, { windows: 5 });
+    const made = await settledBytes(calls, lends + 16384) - lends;
+    assert.ok(made <= 16384, `${made} bytes for 2000 draws`);
 });

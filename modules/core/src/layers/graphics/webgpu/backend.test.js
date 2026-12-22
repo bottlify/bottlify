@@ -6,10 +6,17 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setFlagsFromString } from 'node:v8';
 import { createBackend } from './backend.js';
 import { createFakeDevice } from './internal/checked-device.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { bytesAllocatedBy, settledBytes } from '../opengl/allocation.fixture.js';
+
+// The clock's numbers, which only a build with diagnostics makes, are V8's own where `now`
+// is not taken into its callers. And in the last compiler's code the sampling profiler misses
+// most of what a pass makes: a closure at each went unseen here while the heap grew by it.
+setFlagsFromString('--no-turbofan');
+setFlagsFromString('--no-maglev-inlining');
 
 /** @param {any} [options] */
 function harness(options = {}){
@@ -1213,9 +1220,9 @@ test('a frame and its passes leave a bounded few bytes of the backend\'s own', a
         }
     };
     frames();
-    const bytes = await settledBytes(frames, FRAMES * 1000, { within: '/webgpu/backend.js' });
-    // An object of twenty calls a frame and one of lists a pass came to 6 KB.
-    assert.ok(bytes <= FRAMES * 1000, `${bytes / FRAMES} bytes a frame of ${PASSES} passes`);
+    const bytes = await settledBytes(frames, FRAMES * 500, { within: '/webgpu/backend.js' });
+    // An object of twenty calls a frame and one of lists a pass came to 6 KB; now 250 to 380.
+    assert.ok(bytes <= FRAMES * 500, `${bytes / FRAMES} bytes a frame of ${PASSES} passes`);
 });
 
 test('a report says what a frame writes into the copies dynamic buffers keep', async()=>{
