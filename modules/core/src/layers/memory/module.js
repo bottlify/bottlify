@@ -342,11 +342,12 @@ export function createMemoryModule(){
                     }
                 }
             };
-            // A memory that grows as the guest is given more: these views end where
-            // it ended, and are taken again.
+            // A memory that grows as the guest is given more, or is seen from elsewhere:
+            // these views are over it as it was, and are taken again.
             /** @type {any} */ (cpu).onGrow(()=>{
                 ramWords = undefined;
                 ramQuads = undefined;
+                state.reader.data = null;
             });
 
             current = state;

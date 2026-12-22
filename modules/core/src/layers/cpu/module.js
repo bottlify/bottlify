@@ -1564,7 +1564,7 @@ export function createCpuModule(){
                 ramStart: ()=>started().ramStart?.() ?? 0,
                 /** @param {number} at @param {number} length @param {unknown} [other] */
                 shareFrames: (at, length, other)=>
-                    state.host?.frames?.()?.share(at, length, other) ?? null,
+                    state.host?.shareFrames?.(at, length, other) ?? null,
                 /**
                  * @param {number} at @param {number} length @param {unknown} pages
                  * @param {(reason: string) => void} [refused]

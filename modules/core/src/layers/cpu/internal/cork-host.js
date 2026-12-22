@@ -959,9 +959,18 @@ export function createCorkHost(config){
         {
             return false;
         }
+        seeRam(now);
+        return true;
+    };
+    /**
+     * The views made over `now` bytes from `ramFrom`: a space's memory grew with the frames
+     * given, or is seen from elsewhere, and whoever holds views of it is told.
+     *
+     * @param {number} now
+     */
+    const seeRam = now=>{
         held = now;
         viewRam();
-        // A space's memory grew with the frames given: whoever holds views of it is told.
         if (spaced)
         {
             for (const listener of growListeners)
@@ -969,7 +978,6 @@ export function createCorkHost(config){
                 listener(held);
             }
         }
-        return true;
     };
     // The process's own executor's interrupt word (`layout.interrupt`), where
     // the process has others: they store it when they need its answer, and its
@@ -1105,9 +1113,12 @@ export function createCorkHost(config){
      * and so is what a division of one leaves, until it is made whole.
      */
     const runFrames = spaceRun === null ? -1 : spaceRun.at / 0x10000 >>> 0;
+    /** The delta of a frame that lies in the views at its own address: the run's, 0 without. */
+    let ramInFrames = 0;
     if (spaceRun !== null)
     {
         ramFrom = spaceRun.at;
+        ramInFrames = runFrames;
         held = heldNow();
         viewRam();
     }
@@ -1929,29 +1940,46 @@ export function createCorkHost(config){
     };
     /** Where the bytes of `address` lie in the RAM. @param {number} address */
     const placed = address=>{
-        if (spaceRun !== null)
+        if (ramInFrames !== 0)
         {
-            const apart = entryOf(address) - runFrames;
-            return apart === 0 ? address : placedApart(address, apart);
+            const entry = entryOf(address);
+            return entry === ramInFrames ? address : placedApart(address, entry);
         }
         return mmuWord < 0 ? address : entryWords === 2
             ? address + entryOf(address) * 0x10000
             : (address + entryOf(address) * 0x10000) >>> 0;
     };
     /**
-     * Where the bytes of an address not at its place in the space's run lie: past the RAM
-     * where its frame is not backed, which reads as zeros there. The run given up, a frame lies
-     * before the RAM as this host sees it, and nothing it holds would be read right.
+     * The code byte at `address` for a report, 0 where none is backed: no frame is brought
+     * back for it.
      *
-     * @param {number} address @param {number} apart  its delta less the run's, in frames
+     * @param {number} address
      */
-    const placedApart = (address, apart)=>{
+    const codeByte = address=>{
+        const frame = frameOf(address);
+        return mapped && (frame >= spaceFrames || !isBacked(frame)
+            || (ramWords[entryWord(frame)] & FRAME_AWAY) !== 0) ? 0 : ram[placed(address)] ?? 0;
+    };
+    /**
+     * Where the bytes of an address not at its place in the space's run lie: past the RAM
+     * where its frame is not backed, which reads as zeros there. A page the space shares may
+     * lie before its run; the RAM is seen whole from then on, each place a number made.
+     *
+     * @param {number} address @param {number} entry  its delta, in frames
+     */
+    const placedApart = (address, entry)=>{
         if (!isBacked(frameOf(address)))
         {
             return held;
         }
-        throw new Error(`cpu: 0x${address.toString(16)} lies ${apart} frames from its place in`
-            + ' the space\'s one run, which no share of a page may end');
+        const at = (address + entry * 0x10000) >>> 0;
+        if (at < ramFrom)
+        {
+            ramFrom = layout.ramBase;
+            ramInFrames = 0;
+            seeRam(heldNow());
+        }
+        return at - ramFrom;
     };
     /**
      * Whether `[address, address + length)` lies in frames apart in the RAM: one
@@ -3032,14 +3060,15 @@ export function createCorkHost(config){
      * taken as it is.
      *
      * @param {number} vector
+     * @returns {number}  the instructions run
      */
     const takeTieredFault = vector=>{
         if (vector !== GENERAL_PROTECTION)
         {
             takeFault(vector);
-            return;
+            return 0;
         }
-        interpretJs(eip(), 1, true, false, false);
+        return interpretJs(eip(), 1, true, false, false);
     };
 
     // Where the last run the interpreter stepped began, so a no-tier answer
@@ -3069,7 +3098,7 @@ export function createCorkHost(config){
             // Neither the park loop nor a slide through zero-filled memory
             // (add [eax], al, twice a step) is a path: the ring keeps the code
             // that led there.
-            if (((at - parkBase) >>> 0) > 2 && (ram[at] !== 0 || ram[at + 1] !== 0))
+            if (((at - parkBase) >>> 0) > 2 && (codeByte(at) !== 0 || codeByte(at + 1) !== 0))
             {
                 noteStart(at);
             }
@@ -3541,7 +3570,7 @@ export function createCorkHost(config){
                 const at = eip();
                 if (untiered.length < UNTIERED_KEPT)
                 {
-                    untiered.push(`0x${hex(ram[at] ?? 0, 2)} (${fault.op}) at 0x${hex(at)}`);
+                    untiered.push(`0x${hex(codeByte(at), 2)} (${fault.op}) at 0x${hex(at)}`);
                 }
                 takeFault(INVALID_OPCODE);
                 return retired;
@@ -3641,8 +3670,16 @@ export function createCorkHost(config){
         let putOff = false;
         // Each slice's first rdtsc reads the clocks (`readTsc`).
         tscLooks = 0;
+        // Set where an access a tier left at was made here: a fault raised halts instead. It
+        // counts as one, so the slice ends, and no longer than a slice may take.
+        let retried = false;
         while (remaining > 0 && !isHalted() && !isStopped() && !isFeedDue())
         {
+            if (retried && now() - wallAt >= sliceMs)
+            {
+                break;
+            }
+            retried = false;
             if (!putOff && interrupted())
             {
                 // Cleared before it is answered: a store after the answer
@@ -3710,8 +3747,10 @@ export function createCorkHost(config){
                     }
                     if (code === WasmExit.FAULT)
                     {
-                        takeTieredFault(wasmTier.exitValue());
-                        break;
+                        ran += takeTieredFault(wasmTier.exitValue());
+                        remaining--;
+                        retried = true;
+                        continue;
                     }
                     if (code === WasmExit.HOT)
                     {
@@ -3745,8 +3784,10 @@ export function createCorkHost(config){
                 }
                 if (exit.kind === 'fault')
                 {
-                    takeTieredFault(exit.vector);
-                    break;
+                    ran += takeTieredFault(exit.vector);
+                    remaining--;
+                    retried = true;
+                    continue;
                 }
                 if (exit.kind === 'trap')
                 {
@@ -4873,6 +4914,29 @@ export function createCorkHost(config){
                 : frames.takeResident(at, length, account, refused);
         },
         /**
+         * Cellar's `share`, asked outside the section where only the call that asks is in it:
+         * it waits until every thread inside one knows that a page may lie past its place in
+         * the run, and this one does - the call ends its turn (`followRun`).
+         *
+         * @param {number} at @param {number} length @param {any} [other]
+         */
+        shareFrames(at, length, other){
+            if (!frames)
+            {
+                return null;
+            }
+            const bound = trapDepth === 1 && section?.single()
+                ? section.outside(()=>frames.share(at, length, other))
+                : frames.share(at, length, other);
+            // A page before the run is seen now: no access is between its place and its bytes.
+            const end = bound === null ? at : at + length;
+            for (let from = at; from < end; from += 0x10000)
+            {
+                placed(from);
+            }
+            return bound;
+        },
+        /**
          * A process answering a synchronous request may need to evict a
          * frame from this slice. Rejoin even when the answer throws.
          * @template T
@@ -5072,7 +5136,7 @@ export function createCorkHost(config){
                     let bytes = '';
                     for (let n = 0; n < 8; n++)
                     {
-                        bytes += hex(ram[at + n] ?? 0, 2);
+                        bytes += hex(codeByte(at + n), 2);
                     }
                     parts.push(`${hex(at)}:${bytes}`);
                 }

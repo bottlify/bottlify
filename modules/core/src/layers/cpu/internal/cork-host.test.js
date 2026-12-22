@@ -1276,7 +1276,10 @@ async function flatHost(code){
     assert.ok(h.back(0x400000, 0x420000));
     h.writePhysical(0x20000, Uint8Array.from(code));
     h.writeReg32('eip', 0x20000);
-    h.writeReg32('ebx', 0x400000);
+    for (const pointer of /** @type {const} */ (['ebx', 'esi', 'edi']))
+    {
+        h.writeReg32(pointer, 0x400000);
+    }
     h.runSlice(1);
     h.cork().noteHot(0x20000, 0);
     assert.ok(await h.cork().translatePending() >= 1);
@@ -1287,7 +1290,7 @@ async function flatHost(code){
         faulted = fault.address;
         return true;
     });
-    return { h,
+    return { h, run,
         /** What the read left in eax, or the address it faulted at. @param {number} ebx */
         from(ebx){
             faulted = null;
@@ -1349,6 +1352,49 @@ test('a page closed by a host call faults the read right after it, in the loop t
         assert.equal(calls, 10);
         assert.deepEqual(from(0x410000), { faulted: 0x410000 });
         assert.equal(calls, 15, 'not one turn more');
+    });
+
+test('a page shared at a second address of a space in one run is one page to code and host alike',
+    async()=>{
+        // L: mov [esi], ecx; add eax, [edi]; dec ecx; jnz L; hlt
+        const { h, run } = await flatHost([0x89, 0x0e, 0x03, 0x07, 0x49, 0x75, 0xf9, 0xf4]);
+        const beside = spaceHost({ run });
+        assert.ok(beside.back(0x500000, 0x510000));
+        const kept = h.ramView().byteOffset;
+        /** What the loop sums through the page's two addresses, and what the host reads there. */
+        const agree = (/** @type {number} */ one, /** @type {number} */ other)=>{
+            const registers = { eax: 0, ecx: 1000, esi: one, edi: other, eip: 0x20000 };
+            for (const [name, value] of Object.entries(registers))
+            {
+                h.writeReg32(/** @type {'eax'} */ (name), value);
+            }
+            for (let slices = 0; slices < 1000 && h.readReg32('ecx') !== 0; slices++)
+            {
+                h.runSlice(100_000);
+            }
+            assert.equal(h.readReg32('eax'), 500_500);
+            h.writeU32Data(one + 8, one);
+            assert.equal(h.readU32(other + 8), one);
+            h.writeData(other + 12, Uint8Array.of(1, 2, 3, 4));
+            assert.equal(h.readU32(one + 12), 0x04030201);
+        };
+        const own = h.shareFrames(0x400000, 0x10000);
+        assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+        agree(0x400000, 0x410000);
+        agree(0x410000, 0x400000);
+        assert.equal(h.ramView().byteOffset, kept, 'its own page lies in the run');
+
+        // The page of a space by the table, which lies before this one's run.
+        assert.ok(h.back(0x600000, 0x610000));
+        const theirs = beside.shareFrames(0x500000, 0x10000);
+        assert.ok(theirs !== null && h.shareFrames(0x600000, 0x10000, theirs) !== null);
+        beside.writeU32Data(0x500000, 77);
+        assert.equal(h.readU32(0x600000), 77);
+        h.writeU32Data(0x600004, 78);
+        assert.equal(beside.readU32(0x500004), 78);
+        agree(0x600000, 0x600000);
+        agree(0x400000, 0x410000);
+        assert.ok(h.ramView().byteOffset < kept, 'the RAM is seen whole');
     });
 
 // An allocation backed over a frame given back and the held frame beside it (a heap's

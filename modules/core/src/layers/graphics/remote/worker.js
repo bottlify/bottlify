@@ -853,7 +853,8 @@ export function serveGraphics(scope, deps){
         const entryBytes = lending?.entryBytes ?? 4;
         const frameCount = lending?.frameCount;
         /** How far past where it counts from the guest's memory begins (a space's one run). */
-        const ramStart = lending?.base ?? 0;
+        let ramStart = lending?.base ?? 0;
+        const countedFrom = (memory?.byteOffset ?? 0) - ramStart;
         /**
          * Where a span of guest memory lies in the shared RAM, whole and in bounds, or -1:
          * a guest address goes through the frame table (`roadmap/mmu.md`).
@@ -1093,10 +1094,11 @@ export function serveGraphics(scope, deps){
         // Driven, a root's rings are read by `take`, its close found there.
         receiver.served().then(()=>(driven ? undefined : end()), end);
         control({
-            // The guest's memory grew: the longer view, which the batches after
+            // The guest's memory grew, or is seen from elsewhere: the view which the batches after
             // the mark the sender placed wait for.
             memory: (grown, number)=>{
                 memory = grown ?? memory;
+                ramStart = memory === null ? 0 : memory.byteOffset - countedFrom;
                 memoryNumber = Math.max(memoryNumber, number);
                 words = memory
                     ? new Int32Array(memory.buffer, memory.byteOffset,
