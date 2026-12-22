@@ -1453,6 +1453,44 @@ test('a parameter block records values and applies them again', async()=>{
         D3DERR_INVALIDCALL, 'an empty block');
 });
 
+test('a string set again leaves the one a parameter block recorded', async()=>{
+    // The block kept the address alone: SetString let that memory go, and applying it gave
+    // the parameter whatever the heap had put there since.
+    const g = guest();
+    const free = g.heap.free;
+    g.heap.free = (/** @type {number} */ at)=>{
+        assert.ok(at !== 0 && !g.freed.includes(at), `${at} freed once`);
+        g.memory.fill(0xdd, at, at + 4);
+        return free(at);
+    };
+    const fx = await g.effect('string s = "first"; struct N { float w; string t; }; N n; '
+        + 'technique t0 { pass p { } }');
+    const out = g.out(8);
+    const text = async(/** @type {string} */ name)=>{
+        assert.equal(await g.call(fx, 'GetString', await g.handle(fx, name), out), D3D_OK);
+        return g.text(g.u32(out));
+    };
+    const s = await g.handle(fx, 's');
+    const n = await g.handle(fx, 'n');
+    await g.call(fx, 'SetString', await g.handle(fx, 'n.t'), g.put('within'));
+    await g.call(fx, 'BeginParameterBlock');
+    await g.call(fx, 'SetString', s, g.put('recorded'));
+    await g.call(fx, 'GetValue', n, out, 8);
+    await g.call(fx, 'SetValue', n, out, 8);
+    const block = await g.call(fx, 'EndParameterBlock');
+    for (let i = 0; i < 2; i++)
+    {
+        await g.call(fx, 'SetString', s, g.put(`second ${i}`));
+        await g.call(fx, 'SetString', await g.handle(fx, 'n.t'), g.put(`other ${i}`));
+        assert.deepEqual([await text('s'), await text('n.t')], [`second ${i}`, `other ${i}`]);
+        assert.equal(await g.call(fx, 'ApplyParameterBlock', block), D3D_OK);
+        assert.deepEqual([await text('s'), await text('n.t')], ['recorded', 'within']);
+    }
+    assert.equal(await g.call(fx, 'DeleteParameterBlock', block), D3D_OK);
+    assert.deepEqual([await text('s'), await text('n.t')], ['recorded', 'within'],
+        'the parameter\'s own, whatever becomes of the block');
+});
+
 test('SetRawValue writes bytes into a numeric parameter at an offset', async()=>{
     const g = guest();
     const fx = await g.effect('float4 v = {1, 2, 3, 4}; texture t; technique t0 { pass p { } }');

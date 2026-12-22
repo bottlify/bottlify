@@ -711,14 +711,20 @@ export function createEffects(host, helpers, options = {}){
         });
     };
 
+    /** A string in a block of the heap, 0 where there is no room. @param {string} text */
+    const textBlock = text=>{
+        const at = heap().allocate(text.length + 1);
+        if (at !== 0)
+        {
+            guest.setBytes(at, encode(text));
+        }
+        return at;
+    };
+
     /** @param {Store} store @param {number} at @param {string} text */
     const storeString = (store, at, text)=>{
         const old = store.strings.get(at);
-        const copy = heap().allocate(text.length + 1);
-        if (copy !== 0)
-        {
-            guest.setBytes(copy, encode(text));
-        }
+        const copy = textBlock(text);
         store.strings.set(at, copy);
         guest.set32(store.at + 4 + at, copy);
         if (old)
@@ -745,10 +751,21 @@ export function createEffects(host, helpers, options = {}){
         touched(p);
     };
 
-    /** A parameter block's values go back to the heap. @param {{ at: number }[]} block */
+    /** Where the strings of a parameter's data are in it. @param {ParamModel} model */
+    const stringsOf = model=>model.init.flatMap((slot, i)=>('string' in slot ? [i * 4] : []));
+
+    /** A parameter block's values go back to the heap. @param {{ param: Param, at: number }[]} block */
     const forgetBlock = block=>{
-        for (const { at } of block)
+        for (const { param, at } of block)
         {
+            for (const slot of stringsOf(param.model))
+            {
+                const text = guest.u32(at + slot);
+                if (text !== 0)
+                {
+                    heap().free(text);
+                }
+            }
             heap().free(at);
         }
     };
@@ -764,6 +781,11 @@ export function createEffects(host, helpers, options = {}){
             const at = keepBlock(guest, heap(), dataAt(p), p.model.bytes);
             if (at !== 0)
             {
+                // Strings of its own: the parameter's are let go of when it is set again.
+                for (const slot of stringsOf(p.model))
+                {
+                    guest.set32(at + slot, textBlock(cString(guest.u32(at + slot))));
+                }
                 recording.push({ param: p, at });
             }
         }
@@ -3418,6 +3440,11 @@ export function createEffects(host, helpers, options = {}){
                 for (const { param, at } of block)
                 {
                     setValueWords(param, words(at, param.model.bytes >>> 2));
+                    for (const slot of stringsOf(param.model))
+                    {
+                        storeString(param.store, param.offset + slot,
+                            cString(guest.u32(at + slot)));
+                    }
                 }
                 return D3D_OK;
             } },
