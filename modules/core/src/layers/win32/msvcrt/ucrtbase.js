@@ -819,7 +819,7 @@ export function createUcrtbaseFunctions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([callback])=>{
-                threadLocalExit = callback >>> 0;
+                threadLocalExit = callback;
                 return 0;
             },
         },
