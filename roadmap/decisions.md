@@ -2253,6 +2253,18 @@ allocator it lists - the compiled modules' code. Past the idle tab's 357 MiB tha
 the 266 MB of module bytes the translation kind charged, so a byte of a module costs 14, not 4
 (`TRANSLATION_WEIGHT`). *2026-11-15.* Since the owner's ruling of 2026-12-03 these costs are
 charged to the tab's account (`tabMemory`), not the machine's (A243, three memories, below).
+*2026-12-22:* the 14 was all the tab had grown by, divided by the module bytes: it charged every
+other cost to the translation too. Measured by part, a byte of wasm held costs 5:
+
+| part | bytes a byte of wasm | measured |
+| --- | --- | --- |
+| the engine's copy of the bytes and its records | 1.15 | headless Chromium, private memory of the renderer, 3 runs |
+| the module itself, 16 KiB each | 0.1 | the same, at 170 KB a module |
+| compiled code | 1.3-2.5 | node 24, executable pages after 400 iterations of `load` and `lua`, 32 and 64 bits, 2 runs each |
+| records of the regions, and what else the JavaScript heap grew by | 0.9-2.3 | the same runs, after a collection |
+
+Together 3.5 to 6. Doom 3 agrees: 162 MB of wasm held where V8's heaps, malloc and code together
+were about 660 MB, 4.1 a byte at most.
 
 **A246. lodctr and unlodctr succeed and register nothing.** Windows keeps performance counters in
 Perflib, which `lodctr.exe` fills from a program's counter definitions and `unlodctr.exe` empties;

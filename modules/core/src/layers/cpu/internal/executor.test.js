@@ -1301,7 +1301,7 @@ async function runFull(memoryBudget, given, fill){
         const remoteReport = await remote.diagnostics();
         const there = remoteReport?.translationMemory;
         assert.equal(local.privateWasmBytes, 0, 'only the worker ran guest instructions');
-        assert.equal(there.weight, 14);
+        assert.equal(there.weight, 5);
         assert.ok(there.privateWasmBytes > 0);
         const unit = there.accountUnitBytes;
         assert.equal(there.privateChargedBytes,
