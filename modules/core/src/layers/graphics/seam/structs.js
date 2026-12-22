@@ -20,6 +20,7 @@
  * is a boolean that happens to be true.
  */
 
+import { blankLight, blankMaterial } from '../d3d8/state-values.js';
 import { GUID, POINT as POINT_LAYOUT, RECT as RECT_LAYOUT, fieldOf, highOf, struct, union }
     from '../../../system/layout.js';
 import { wholeAddress } from '../../../system/address.js';
@@ -489,7 +490,7 @@ export function createLightReader(fields){
         {
             return last.light;
         }
-        const light = lightOf(floats, words);
+        const light = lightFromDwords(floats, words);
         if (last !== undefined)
         {
             last.words.set(words);
@@ -521,42 +522,53 @@ function sameDwords(a, b){
  * Neither is kept.
  *
  * @param {Float32Array} floats @param {Uint32Array} dwords
+ * @param {import('../d3d8/state-values.js').Light} [light]  written over, a new one without
  */
-export function lightFromDwords(floats, dwords){
-    return lightOf(floats, dwords);
+export function lightFromDwords(floats, dwords, light = blankLight()){
+    light.Type = dwords[D3DLIGHT7.dltType >>> 2];
+    readColour(light.Diffuse, floats, D3DLIGHT7.dcvDiffuse >>> 2);
+    readColour(light.Specular, floats, D3DLIGHT7.dcvSpecular >>> 2);
+    readColour(light.Ambient, floats, D3DLIGHT7.dcvAmbient >>> 2);
+    readVector(light.Position, floats, D3DLIGHT7.dvPosition >>> 2);
+    readVector(light.Direction, floats, D3DLIGHT7.dvDirection >>> 2);
+    light.Range = floats[D3DLIGHT7.dvRange >>> 2];
+    light.Falloff = floats[D3DLIGHT7.dvFalloff >>> 2];
+    light.Attenuation0 = floats[D3DLIGHT7.dvAttenuation0 >>> 2];
+    light.Attenuation1 = floats[D3DLIGHT7.dvAttenuation1 >>> 2];
+    light.Attenuation2 = floats[D3DLIGHT7.dvAttenuation2 >>> 2];
+    light.Theta = floats[D3DLIGHT7.dvTheta >>> 2];
+    light.Phi = floats[D3DLIGHT7.dvPhi >>> 2];
+    return light;
 }
 
 /**
- * A light out of its dwords, as `putLight` lays one out.
+ * A D3DMATERIAL out of its seventeen floats: four colours, then the power.
  *
- * @param {Float32Array} floats @param {Uint32Array} dwords
+ * @param {Float32Array} floats
+ * @param {import('../d3d8/state-values.js').Material} [material]  written over, a new one without
  */
-function lightOf(floats, dwords){
-    /** @param {number} offset */
-    const colour = offset=>{
-        const at = offset >>> 2;
-        return { r: floats[at], g: floats[at + 1], b: floats[at + 2], a: floats[at + 3] };
-    };
-    /** @param {number} offset */
-    const vector = offset=>{
-        const at = offset >>> 2;
-        return { x: floats[at], y: floats[at + 1], z: floats[at + 2] };
-    };
-    return {
-        Type: dwords[D3DLIGHT7.dltType >>> 2],
-        Diffuse: colour(D3DLIGHT7.dcvDiffuse),
-        Specular: colour(D3DLIGHT7.dcvSpecular),
-        Ambient: colour(D3DLIGHT7.dcvAmbient),
-        Position: vector(D3DLIGHT7.dvPosition),
-        Direction: vector(D3DLIGHT7.dvDirection),
-        Range: floats[D3DLIGHT7.dvRange >>> 2],
-        Falloff: floats[D3DLIGHT7.dvFalloff >>> 2],
-        Attenuation0: floats[D3DLIGHT7.dvAttenuation0 >>> 2],
-        Attenuation1: floats[D3DLIGHT7.dvAttenuation1 >>> 2],
-        Attenuation2: floats[D3DLIGHT7.dvAttenuation2 >>> 2],
-        Theta: floats[D3DLIGHT7.dvTheta >>> 2],
-        Phi: floats[D3DLIGHT7.dvPhi >>> 2],
-    };
+export function materialOf(floats, material = blankMaterial()){
+    readColour(material.Diffuse, floats, 0);
+    readColour(material.Ambient, floats, 4);
+    readColour(material.Specular, floats, 8);
+    readColour(material.Emissive, floats, 12);
+    material.Power = floats[16];
+    return material;
+}
+
+/** @param {Colour} colour @param {Float32Array} floats @param {number} at */
+function readColour(colour, floats, at){
+    colour.r = floats[at];
+    colour.g = floats[at + 1];
+    colour.b = floats[at + 2];
+    colour.a = floats[at + 3];
+}
+
+/** @param {import('../d3d8/state-values.js').Vector} vector @param {Float32Array} floats @param {number} at */
+function readVector(vector, floats, at){
+    vector.x = floats[at];
+    vector.y = floats[at + 1];
+    vector.z = floats[at + 2];
 }
 
 /** @param {Float32Array} floats @param {number} at @param {Colour} colour */

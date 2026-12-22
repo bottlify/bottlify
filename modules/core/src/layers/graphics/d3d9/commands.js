@@ -15,6 +15,7 @@
 import { IDIRECT3DDEVICE9_SLOTS } from './interfaces.js';
 import {
     BUFFER_COMMANDS, BUFFER_SLOTS, SHARED_COMMANDS, TEXTURE_COMMANDS, TEXTURE_SLOTS, commandSet,
+    rectIn,
 } from '../d3d8/commands.js';
 import { DRAW } from '../seam/block.js';
 import { D3DERR_INVALIDCALL } from './constants.js';
@@ -35,16 +36,6 @@ const constants = (name, kind, width, most)=>({
     args: 3, pointer: 1, count: { arg: 2, shift: width === 1 ? 2 : 4, most }, span: 0,
     make: (d, c)=>d[name](c.arg(0), c.first(kind, c.arg(2) * width), c.arg(2)),
 });
-
-/**
- * A rectangle a record carries (`rects`): the one copied at word `from`, or
- * null where the argument was.
- *
- * @param {import('../d3d8/commands.js').CommandArgs} c @param {number} arg
- * @param {number} from
- */
-const rectIn = (c, arg, from)=>(c.arg(arg) === 0 ? null : { left: c.words[from],
-    top: c.words[from + 1], right: c.words[from + 2], bottom: c.words[from + 3] });
 
 /**
  * A state block's own methods, which the device's ring carries with the
@@ -93,8 +84,8 @@ const set = commandSet([...IDIRECT3DDEVICE9_SLOTS, ...STATE_BLOCK_SLOTS, ...TEXT
     // stretch the GPU makes.
     StretchRect: { args: 5, objects: [0, 2], within: [{ arg: 4, ranges: [[0, 3]] }],
         rects: [1, 3],
-        make: (d, c)=>d.StretchRect(c.object(), rectIn(c, 1, 0), c.object(), rectIn(c, 3, 4),
-            c.arg(4)) },
+        make: (d, c)=>d.StretchRect(c.object(), c.arg(1) === 0 ? null : rectIn(c, 0, 0),
+            c.object(), c.arg(3) === 0 ? null : rectIn(c, 4, 1), c.arg(4)) },
     SetVertexDeclaration: { args: 1, objects: [0],
         make: (d, c)=>d.SetVertexDeclaration(c.object()) },
     SetVertexShader: { args: 1, objects: [0], make: (d, c)=>d.SetVertexShader(c.object()) },
@@ -103,8 +94,7 @@ const set = commandSet([...IDIRECT3DDEVICE9_SLOTS, ...STATE_BLOCK_SLOTS, ...TEXT
     SetFVF: { args: 1, validated: { arg: 0, when: 0xffffffff },
         make: (d, c)=>d.SetFVF(c.arg(0)) },
     SetScissorRect: { args: 1, pointer: 0, bytes: 16,
-        make: (d, c)=>d.SetScissorRect({ left: c.words[0], top: c.words[1], right: c.words[2],
-            bottom: c.words[3] }) },
+        make: (d, c)=>d.SetScissorRect(rectIn(c)) },
     // Off is what every device takes; on is the host's, a mixed device's only.
     SetSoftwareVertexProcessing: { args: 1, within: [{ arg: 0, ranges: [[0, 0]] }],
         make: (d, c)=>d.SetSoftwareVertexProcessing(c.arg(0) !== 0) },

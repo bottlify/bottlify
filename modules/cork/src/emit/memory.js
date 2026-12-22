@@ -395,11 +395,8 @@ function takeFrameEntry(e, size, counted, testPages, whole){
     loadEntry(e).localTee(entry);
     entryLow(e).i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
     e.openAccessGuard('frameBits', EMPTY);
-    // Whether the access may leave, in one test inline: its frame away, its bytes past a
-    // seam, or (for a read) its pages' flags up as `checkAccess` reads them, its next page
-    // too. Which exit it takes, rare, is the shared helper's (`addFrameHitHelper`): inline
-    // it was most of the bytes of every access, and a call in place of this test cost a
-    // load chase in a frame with SEAM a fifth of its time.
+    // Whether the access may leave: its frame away, its bytes past the frame's end or, for a
+    // read under CHECK, its page or the next one closed.
     entryOf(e, entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and);
     if (size > 1)
     {
@@ -416,11 +413,20 @@ function takeFrameEntry(e, size, counted, testPages, whole){
             .op(I32.and);
         b.else().i32const(0).end().op(I32.or);
     }
-    e.openGuard('frameHit', EMPTY);
-    const code = e.lazyLocal(ValType.i32, 'frameCode');
-    helperAddress(e, whole);
-    entryOf(e, entry).i32const(size).i32const(testPages ? 1 : 0)
-        .call(e.context.frameHit).localTee(code);
+    // Then whether it does: not where the next page alone is closed and the bytes end before
+    // it. Nothing is called to decide it: what a call inside a loop needs saved took the
+    // loop's registers on every turn, the call never made (lz 0.84 of the time without it).
+    const nextPage = testPages && size > 1;
+    if (nextPage)
+    {
+        // The next page's flag is the test's second byte; every other reason is in its first.
+        const why = e.lazyLocal(ValType.i32, 'frameWhy');
+        b.localTee(why);
+        e.openGuard('frameHit', EMPTY);
+        b.localGet(why).i32const(0xff).op(I32.and);
+        crossesPage(e, size);
+        b.op(I32.or);
+    }
     e.openGuard('frameExit', EMPTY);
     const eip = e.current.eip;
     if (counted)
@@ -429,13 +435,27 @@ function takeFrameEntry(e, size, counted, testPages, whole){
     }
     e.charge();
     b.i32const(guestOf(eip)).localSet(Local.eip);
-    e.exitWithKind(Exit.FAULT, 0, e.flagsLiveAt(eip), ()=>b.localGet(code));
+    // Bytes past a page's end are held, for the interpreter to make or fault byte by byte;
+    // an access inside one page faults.
+    e.exitWithKind(Exit.FAULT, 0, e.flagsLiveAt(eip), ()=>{
+        if (size === 1)
+        {
+            b.i32const(Exit.FAULT | 13 << 8);
+            return;
+        }
+        b.i32const(Exit.UNTRANSLATED | HELD << 8).i32const(Exit.FAULT | 13 << 8);
+        crossesPage(e, size);
+        b.select();
+    });
     if (counted)
     {
         e.blockRetired++;
     }
     e.close();
-    e.close();
+    if (nextPage)
+    {
+        e.close();
+    }
     maskEntry(e, entry);
     e.close();
     // Either way its delta now: a memory64's, the address's high half added.
@@ -455,30 +475,14 @@ function crossesFrame(e, width){
 }
 
 /**
- * Pushes the access's address as the page helpers take it: in a space its whole i64
- * one (`pageIndex`'s), below 4 GiB `addr`.
+ * Pushes whether `width` bytes at `addr`, 4096 at most, run past the end of its page
+ * (`crossesFrame`).
  *
- * @param {E} e @param {boolean | number} whole  where the address is held (`pageIndex`)
+ * @param {E} e @param {number} width
  */
-function helperAddress(e, whole){
-    const { b } = e;
-    if (e.space === null)
-    {
-        b.localGet(Local.addr);
-    }
-    else if (typeof whole === 'number')
-    {
-        b.i64const(whole);
-    }
-    else if (whole)
-    {
-        b.localGet(e.space.whole);
-    }
-    else
-    {
-        b.localGet(e.space.whole).i64const(HIGH_HALF).op(I64.and)
-            .localGet(Local.addr).op(I64.extendU).op(I64.or);
-    }
+function crossesPage(e, width){
+    e.b.localGet(Local.addr).i32const(20).op(I32.shl).i32const((0x1000 - width) << 20)
+        .op(I32.gtU);
 }
 
 /**
@@ -876,76 +880,6 @@ export function addWindowHitHelper(m, layout, spanHit){
     past(2);
     past(3);
     b.call(spanHit);
-    return m.function(type, locals, b);
-}
-
-/**
- * Adds the helper an access calls where its frame's entry may make it leave
- * (`takeFrameEntry`), given its address (`helperAddress`), the entry's low 32 bits, the
- * size and whether to test the pages (a read's). It answers 0 where the access goes on
- * through the entry's delta, else the exit's code: #GP for an inaccessible page (tested)
- * or a frame out or trimmed, held to the host where the bytes run past a seam's frame end.
- * @param {import('../wasm/encoder.js').ModuleBuilder} m
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @returns {number} the function index
- */
-export function addFrameHitHelper(m, layout){
-    const i32 = ValType.i32;
-    // A space's address is its i64 one (`helperAddress`).
-    const wide = layout.space !== undefined;
-    const type = m.type({ params: [wide ? ValType.i64 : i32, i32, i32, i32], results: [i32] });
-    const b = new Body();
-    /** @type {number[]} */
-    const locals = [];
-    b.memory64 = helperMemory(layout, locals, 4);
-    const flags = pageFlagsAt(layout);
-    const fault = Exit.FAULT | 13 << 8;
-    /** The page of the access's first byte, or of its last. @param {boolean} last */
-    const page = last=>{
-        b.localGet(0);
-        if (last)
-        {
-            b.localGet(2).i32const(1).op(I32.sub);
-            if (wide)
-            {
-                b.op(I64.extendU);
-            }
-            b.op(wide ? I64.add : I32.add);
-        }
-        if (wide)
-        {
-            b.i64const(12n).op(I64.shrU).op(I64.wrap).i32const(spacePagesMask(layout)).op(I32.and);
-        }
-        else
-        {
-            b.i32const(12).op(I32.shrU);
-        }
-        b.loadAt('i32_8u', flags);
-    };
-    b.localGet(3);
-    b.if(EMPTY);
-    b.localGet(1).i32const(FRAME_CHECK).op(I32.and);
-    b.if(EMPTY);
-    page(false);
-    page(true);
-    b.op(I32.or).i32const(PageFlag.INACCESSIBLE).op(I32.and);
-    b.localGet(1).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and).op(I32.or);
-    b.if(EMPTY).i32const(fault).op(0x0f).end();
-    b.end();
-    b.else();
-    b.localGet(1).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and);
-    b.if(EMPTY).i32const(fault).op(0x0f).end();
-    b.end();
-    b.localGet(1).i32const(FRAME_SEAM).op(I32.and).i32const(0).op(I32.ne);
-    b.localGet(0);
-    if (wide)
-    {
-        b.op(I64.wrap);
-    }
-    b.i32const(0xffff).op(I32.and).i32const(0x10000).localGet(2).op(I32.sub)
-        .op(I32.gtU).op(I32.and);
-    b.if(EMPTY).i32const(Exit.UNTRANSLATED | HELD << 8).op(0x0f).end();
-    b.i32const(0);
     return m.function(type, locals, b);
 }
 
@@ -3196,9 +3130,9 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         }
         // The next page's flag matters only to a window that reaches it: a stack's last
         // page lies before a closed one, and each store there made the call below.
-        b.localGet(Local.pflags).i32const(bits).op(I32.and)
-            .localGet(Local.addr).i32const(20).op(I32.shl)
-            .i32const((0x1000 - width) << 20).op(I32.gtU).op(I32.or);
+        b.localGet(Local.pflags).i32const(bits).op(I32.and);
+        crossesPage(e, width);
+        b.op(I32.or);
         e.openGuard('windowPages', EMPTY);
         e.countMechanism(Mechanism.WINDOW_HIT);
         b.localGet(Local.addr).widenGuest().i32const(width - 1);

@@ -90,8 +90,9 @@ export function laterEntryPoints(h){
      */
     const specializeShader = ([shader, entry, count, indices, values])=>call(context=>{
         const n = Math.max(0, count >>> 0);
-        context.glSpecializeShader(shader >>> 0, (entry >>> 0) !== 0 ? h.readName(entry >>> 0) : '',
-            readTyped('ui', indices, n), readTyped('ui', values, n));
+        const name = wholeAddress(entry) !== 0 ? h.readName(wholeAddress(entry)) : '';
+        context.glSpecializeShader(shader >>> 0, name, readTyped('ui', indices, n),
+            readTyped('ui', values, n));
     });
 
     /**
@@ -197,7 +198,7 @@ export function laterEntryPoints(h){
      * @param {number} address @param {number[] | null} values
      */
     const writeInt64s = (address, values)=>{
-        if (!values || (address >>> 0) === 0)
+        if (!values || wholeAddress(address) === 0)
         {
             return;
         }
@@ -238,11 +239,11 @@ export function laterEntryPoints(h){
         {
             bytes[k] = text.charCodeAt(k) & 0xff;
         }
-        if ((size | 0) > 0 && (out >>> 0) !== 0)
+        if ((size | 0) > 0 && wholeAddress(out) !== 0)
         {
             guest.setBytes(wholeAddress(out), bytes);
         }
-        if ((lengthOut >>> 0) !== 0)
+        if (wholeAddress(lengthOut) !== 0)
         {
             guest.set32s(wholeAddress(lengthOut), [(size | 0) > 0 ? bytes.length - 1 : 0]);
         }
@@ -255,14 +256,14 @@ export function laterEntryPoints(h){
      */
     const generator = gen=>(/** @type {number[]} */ [count, out])=>call(context=>{
         const names = gen(context, count | 0);
-        if (names.length > 0 && (out >>> 0) !== 0)
+        if (names.length > 0 && wholeAddress(out) !== 0)
         {
             guest.set32s(wholeAddress(out), names);
         }
     });
     /** @param {(context: any, names: number[]) => void} remove */
     const deleter = remove=>(/** @type {number[]} */ [count, list])=>call(context=>remove(context,
-        (count | 0) > 0 && (list >>> 0) !== 0 ? readTyped('ui', list, count | 0) : []));
+        (count | 0) > 0 && wholeAddress(list) !== 0 ? readTyped('ui', list, count | 0) : []));
 
     /** glGetAttachedShaders and its handle spelling: the names written out, and their count. */
     const attached = (/** @type {number[]} */ [program, most, countOut, out])=>call(context=>{
@@ -272,11 +273,11 @@ export function laterEntryPoints(h){
             return;
         }
         const kept = names.slice(0, Math.max(0, most | 0));
-        if (kept.length > 0 && (out >>> 0) !== 0)
+        if (kept.length > 0 && wholeAddress(out) !== 0)
         {
             guest.set32s(wholeAddress(out), kept);
         }
-        if ((countOut >>> 0) !== 0)
+        if (wholeAddress(countOut) !== 0)
         {
             guest.set32s(wholeAddress(countOut), [kept.length]);
         }
@@ -296,7 +297,7 @@ export function laterEntryPoints(h){
             return null;
         }
         const pointers = addressList(strings, count | 0);
-        const sizes = (lengths >>> 0) !== 0 ? readTyped('i', lengths, count | 0) : null;
+        const sizes = wholeAddress(lengths) !== 0 ? readTyped('i', lengths, count | 0) : null;
         return pointers.map((pointer, k)=>{
             const size = sizes ? sizes[k] : -1;
             if (size < 0)
@@ -439,7 +440,7 @@ export function laterEntryPoints(h){
                 programInterface >>> 0, index >>> 0, size | 0), size, length, out)),
         glGetProgramResourceiv: ([program, programInterface, index, count, props, size, length,
             out])=>call(context=>{
-            const asked = (count | 0) > 0 && (props >>> 0) !== 0
+            const asked = (count | 0) > 0 && wholeAddress(props) !== 0
                 ? Array.from(readTyped('ui', props, count | 0), v=>v >>> 0) : [];
             const values = context.glGetProgramResourceiv(program >>> 0, programInterface >>> 0,
                 index >>> 0, asked, size | 0);
@@ -447,11 +448,11 @@ export function laterEntryPoints(h){
             {
                 return;
             }
-            if (values.length > 0 && (out >>> 0) !== 0)
+            if (values.length > 0 && wholeAddress(out) !== 0)
             {
                 writeQuery(out, values, 'word');
             }
-            if ((length >>> 0) !== 0)
+            if (wholeAddress(length) !== 0)
             {
                 guest.set32s(wholeAddress(length), [values.length]);
             }
@@ -467,7 +468,7 @@ export function laterEntryPoints(h){
         glPatchParameteri: ([pname, value])=>answer(current()?.glPatchParameteri(pname >>> 0,
             value | 0)),
         glPatchParameterfv: ([pname, values])=>answer(current()?.glPatchParameterfv(pname >>> 0,
-            (values >>> 0) === 0 ? [] : readTyped('f', values,
+            wholeAddress(values) === 0 ? [] : readTyped('f', values,
                 (pname >>> 0) === TESS.PATCH_DEFAULT_INNER_LEVEL ? 2 : 4))),
         glGetInternalformativ: ([target, internal, pname, size, out])=>call(context=>{
             const values = context.glGetInternalformativ(target >>> 0, internal >>> 0,
@@ -481,23 +482,24 @@ export function laterEntryPoints(h){
         // --- 4.4's binding of many at once, 4.5's named and sized forms ---
 
         glBindTextures: ([first, count, list])=>call(context=>context.glBindTextures(
-            first >>> 0, count | 0, (list >>> 0) !== 0 && (count | 0) > 0
+            first >>> 0, count | 0, wholeAddress(list) !== 0 && (count | 0) > 0
                 ? readTyped('ui', list, count | 0) : null)),
         glBindSamplers: ([first, count, list])=>call(context=>context.glBindSamplers(
-            first >>> 0, count | 0, (list >>> 0) !== 0 && (count | 0) > 0
+            first >>> 0, count | 0, wholeAddress(list) !== 0 && (count | 0) > 0
                 ? readTyped('ui', list, count | 0) : null)),
         glBindImageTextures: ([first, count, list])=>call(context=>context.glBindImageTextures(
-            first >>> 0, count | 0, (list >>> 0) !== 0 && (count | 0) > 0
+            first >>> 0, count | 0, wholeAddress(list) !== 0 && (count | 0) > 0
                 ? readTyped('ui', list, count | 0) : null)),
         glBindBuffersBase: ([target, first, count, list])=>call(context=>context.glBindBuffers(
-            target >>> 0, first >>> 0, count | 0, (list >>> 0) !== 0 && (count | 0) > 0
+            target >>> 0, first >>> 0, count | 0, wholeAddress(list) !== 0 && (count | 0) > 0
                 ? readTyped('ui', list, count | 0) : null, null)),
         glBindBuffersRange: ([target, first, count, list, offsets, sizes])=>call(context=>{
             const n = Math.max(0, count | 0);
             context.glBindBuffers(target >>> 0, first >>> 0, count | 0,
-                (list >>> 0) !== 0 && n > 0 ? readTyped('ui', list, n) : null,
-                (list >>> 0) !== 0 && n > 0 ? { offsets: pointersAt(guest, offsets, n, guest.iptr),
-                    sizes: pointersAt(guest, sizes, n, guest.iptr) } : null);
+                wholeAddress(list) !== 0 && n > 0 ? readTyped('ui', list, n) : null,
+                wholeAddress(list) !== 0 && n > 0 ? { offsets: pointersAt(guest, offsets, n,
+                    guest.iptr),
+                sizes: pointersAt(guest, sizes, n, guest.iptr) } : null);
         }),
         glTextureBuffer: ([texture, internal, buffer])=>answer(current()?.glTextureBuffer(
             texture >>> 0, internal >>> 0, buffer >>> 0, null)),
@@ -511,7 +513,7 @@ export function laterEntryPoints(h){
             a[0] >>> 0, a[1] | 0, a[2] >>> 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] & 0xff)),
         glGetnCompressedTexImage: ([target, level, size, out])=>call(context=>{
             const bytes = context.getnTexImage(true, target >>> 0, level | 0, 0, 0, size | 0);
-            if (bytes && (out >>> 0) !== 0)
+            if (bytes && wholeAddress(out) !== 0)
             {
                 guest.setBytes(wholeAddress(out), bytes);
             }
@@ -526,13 +528,13 @@ export function laterEntryPoints(h){
         }),
 
         glBufferStorage: ([target, size, data, flags])=>answer(current()?.glBufferStorage(
-            target >>> 0, size | 0, (data >>> 0) || null, flags >>> 0)),
+            target >>> 0, size | 0, wholeAddress(data) || null, flags >>> 0)),
         glClearBufferData: ([target, internal, format, type, data])=>answer(
             current()?.clearBufferData('glClearBufferData', target >>> 0, internal >>> 0, null, 0,
-                format >>> 0, type >>> 0, data >>> 0)),
+                format >>> 0, type >>> 0, wholeAddress(data))),
         glClearBufferSubData: ([target, internal, offset, size, format, type, data])=>answer(
             current()?.clearBufferData('glClearBufferSubData', target >>> 0, internal >>> 0,
-                offset | 0, size | 0, format >>> 0, type >>> 0, data >>> 0)),
+                offset | 0, size | 0, format >>> 0, type >>> 0, wholeAddress(data))),
         glCopyBufferSubData: ([read, write, readOffset, writeOffset, size])=>answer(
             current()?.glCopyBufferSubData(read >>> 0, write >>> 0, readOffset | 0,
                 writeOffset | 0, size | 0)),
@@ -616,14 +618,14 @@ export function laterEntryPoints(h){
 
         glFenceSync: ([condition, flags])=>current()?.glFenceSync(condition >>> 0, flags >>> 0)
             ?? 0,
-        glIsSync: ([sync])=>current()?.glIsSync(sync >>> 0) ?? GL.FALSE,
-        glDeleteSync: ([sync])=>answer(current()?.glDeleteSync(sync >>> 0)),
-        glWaitSync: ([sync, flags, low, high])=>answer(current()?.glWaitSync(sync >>> 0,
+        glIsSync: ([sync])=>current()?.glIsSync(wholeAddress(sync)) ?? GL.FALSE,
+        glDeleteSync: ([sync])=>answer(current()?.glDeleteSync(wholeAddress(sync))),
+        glWaitSync: ([sync, flags, low, high])=>answer(current()?.glWaitSync(wholeAddress(sync),
             flags >>> 0, timeoutOf(low, high))),
         glGetSynciv: ([sync, pname, size, length, out])=>call(context=>{
-            const values = (context.glGetSynciv(sync >>> 0, pname >>> 0) ?? [])
+            const values = (context.glGetSynciv(wholeAddress(sync), pname >>> 0) ?? [])
                 .slice(0, Math.max(0, size | 0));
-            if ((length >>> 0) !== 0)
+            if (wholeAddress(length) !== 0)
             {
                 guest.set32s(wholeAddress(length), [values.length]);
             }
@@ -639,7 +641,7 @@ export function laterEntryPoints(h){
         ...integerAttributes(),
         glVertexAttribIPointer: ([index, size, type, stride, pointer])=>answer(current()
             ?.glVertexAttribIPointer(index >>> 0, size | 0, type >>> 0, stride | 0,
-                pointer >>> 0)),
+                wholeAddress(pointer))),
         glGetVertexAttribIiv: ([index, pname, out])=>call(context=>writeQuery(out,
             context.getVertexAttribI(index >>> 0, pname >>> 0, 'int'), 'word')),
         glGetVertexAttribIuiv: ([index, pname, out])=>call(context=>writeQuery(out,
@@ -799,7 +801,7 @@ export function laterEntryPoints(h){
         glStencilMaskSeparate: ([face, mask])=>answer(
             current()?.glStencilMaskSeparate(face >>> 0, mask >>> 0)),
         glDrawBuffers: ([count, list])=>call(context=>context.glDrawBuffers(
-            (count | 0) > 0 && (list >>> 0) !== 0 ? readTyped('ui', list, count | 0)
+            (count | 0) > 0 && wholeAddress(list) !== 0 ? readTyped('ui', list, count | 0)
                 : new Array(Math.max(0, count | 0)).fill(GL.NONE))),
 
         // --- points, samples, matrices, the window raster position ---
@@ -855,39 +857,41 @@ export function laterEntryPoints(h){
             answer(current()?.glDrawArraysInstancedBaseInstance(mode >>> 0, first | 0, count | 0,
                 instances | 0, baseInstance >>> 0)),
         glDrawElementsInstanced: ([mode, count, type, indices, instances])=>answer(
-            current()?.glDrawElementsInstanced(mode >>> 0, count | 0, type >>> 0, indices >>> 0,
+            current()?.glDrawElementsInstanced(mode >>> 0, count | 0, type >>> 0,
+                wholeAddress(indices),
                 instances | 0)),
         glDrawElementsBaseVertex: ([mode, count, type, indices, baseVertex])=>answer(
-            current()?.glDrawElementsBaseVertex(mode >>> 0, count | 0, type >>> 0, indices >>> 0,
+            current()?.glDrawElementsBaseVertex(mode >>> 0, count | 0, type >>> 0,
+                wholeAddress(indices),
                 baseVertex | 0)),
         glDrawRangeElementsBaseVertex: ([mode, start, end, count, type, indices, baseVertex])=>
             answer(current()?.glDrawRangeElementsBaseVertex(mode >>> 0, start >>> 0, end >>> 0,
-                count | 0, type >>> 0, indices >>> 0, baseVertex | 0)),
+                count | 0, type >>> 0, wholeAddress(indices), baseVertex | 0)),
         glDrawElementsInstancedBaseVertex: ([mode, count, type, indices, instances, baseVertex])=>
             answer(current()?.glDrawElementsInstancedBaseVertex(mode >>> 0, count | 0,
-                type >>> 0, indices >>> 0, instances | 0, baseVertex | 0)),
+                type >>> 0, wholeAddress(indices), instances | 0, baseVertex | 0)),
         glDrawElementsInstancedBaseInstance: a=>answer(
             current()?.glDrawElementsInstancedBaseInstance(a[0] >>> 0, a[1] | 0, a[2] >>> 0,
-                a[3] >>> 0, a[4] | 0, a[5] >>> 0)),
+                wholeAddress(a[3]), a[4] | 0, a[5] >>> 0)),
         glDrawElementsInstancedBaseVertexBaseInstance: a=>answer(
             current()?.glDrawElementsInstancedBaseVertexBaseInstance(a[0] >>> 0, a[1] | 0,
-                a[2] >>> 0, a[3] >>> 0, a[4] | 0, a[5] | 0, a[6] >>> 0)),
+                a[2] >>> 0, wholeAddress(a[3]), a[4] | 0, a[5] | 0, a[6] >>> 0)),
         glDrawArraysIndirect: ([mode, indirect])=>answer(
-            current()?.glDrawArraysIndirect(mode >>> 0, indirect >>> 0)),
+            current()?.glDrawArraysIndirect(mode >>> 0, wholeAddress(indirect))),
         glDrawElementsIndirect: ([mode, type, indirect])=>answer(
-            current()?.glDrawElementsIndirect(mode >>> 0, type >>> 0, indirect >>> 0)),
+            current()?.glDrawElementsIndirect(mode >>> 0, type >>> 0, wholeAddress(indirect))),
         glMultiDrawArraysIndirect: ([mode, indirect, drawcount, stride])=>answer(
-            current()?.glMultiDrawArraysIndirect(mode >>> 0, indirect >>> 0, drawcount | 0,
+            current()?.glMultiDrawArraysIndirect(mode >>> 0, wholeAddress(indirect), drawcount | 0,
                 stride | 0)),
         glMultiDrawElementsIndirect: ([mode, type, indirect, drawcount, stride])=>answer(
-            current()?.glMultiDrawElementsIndirect(mode >>> 0, type >>> 0, indirect >>> 0,
+            current()?.glMultiDrawElementsIndirect(mode >>> 0, type >>> 0, wholeAddress(indirect),
                 drawcount | 0, stride | 0)),
         glMultiDrawArraysIndirectCount: ([mode, indirect, drawcount, most, stride])=>answer(
-            current()?.glMultiDrawArraysIndirectCount(mode >>> 0, indirect >>> 0,
+            current()?.glMultiDrawArraysIndirectCount(mode >>> 0, wholeAddress(indirect),
                 drawcount >>> 0, most | 0, stride | 0)),
         glMultiDrawElementsIndirectCount: ([mode, type, indirect, drawcount, most, stride])=>
             answer(current()?.glMultiDrawElementsIndirectCount(mode >>> 0, type >>> 0,
-                indirect >>> 0, drawcount >>> 0, most | 0, stride | 0)),
+                wholeAddress(indirect), drawcount >>> 0, most | 0, stride | 0)),
         glMultiDrawElementsBaseVertex: ([mode, counts, type, indices, drawcount, bases])=>
             call(context=>{
                 const n = Math.max(0, drawcount | 0);
@@ -978,10 +982,10 @@ export function laterEntryPoints(h){
         // --- 3D textures and texture arrays ---
 
         glTexImage3D: a=>answer(current()?.glTexImage3D(a[0] >>> 0, a[1] | 0, a[2] | 0,
-            a[3] | 0, a[4] | 0, a[5] | 0, a[6] | 0, a[7] >>> 0, a[8] >>> 0, a[9] >>> 0)),
+            a[3] | 0, a[4] | 0, a[5] | 0, a[6] | 0, a[7] >>> 0, a[8] >>> 0, wholeAddress(a[9]))),
         glTexSubImage3D: a=>answer(current()?.glTexSubImage3D(a[0] >>> 0, a[1] | 0, a[2] | 0,
             a[3] | 0, a[4] | 0, a[5] | 0, a[6] | 0, a[7] | 0, a[8] >>> 0, a[9] >>> 0,
-            a[10] >>> 0)),
+            wholeAddress(a[10]))),
         glCopyTexSubImage3D: a=>answer(current()?.glCopyTexSubImage3D(a[0] >>> 0, a[1] | 0,
             a[2] | 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] | 0, a[7] | 0, a[8] | 0)),
 
@@ -1086,16 +1090,16 @@ export function laterEntryPoints(h){
         glGetUniformIndices: ([program, count, names, out])=>call(context=>{
             const indices = context.glGetUniformIndices(program >>> 0,
                 addressList(names, count | 0).map(pointer=>h.readName(pointer)));
-            if (indices && indices.length > 0 && (out >>> 0) !== 0)
+            if (indices && indices.length > 0 && wholeAddress(out) !== 0)
             {
                 guest.set32s(wholeAddress(out), indices);
             }
         }),
         glGetActiveUniformsiv: ([program, count, indices, pname, out])=>call(context=>{
-            const list = (count | 0) > 0 && (indices >>> 0) !== 0
+            const list = (count | 0) > 0 && wholeAddress(indices) !== 0
                 ? readTyped('ui', indices, count | 0).map(v=>v >>> 0) : [];
             const values = context.glGetActiveUniformsiv(program >>> 0, list, pname >>> 0);
-            if (values && values.length > 0 && (out >>> 0) !== 0)
+            if (values && values.length > 0 && wholeAddress(out) !== 0)
             {
                 guest.set32s(wholeAddress(out), values);
             }
@@ -1119,11 +1123,11 @@ export function laterEntryPoints(h){
                 return;
             }
             answerString(entry.name, size, lengthOut, out);
-            if ((sizeOut >>> 0) !== 0)
+            if (wholeAddress(sizeOut) !== 0)
             {
                 guest.set32s(wholeAddress(sizeOut), [entry.size]);
             }
-            if ((typeOut >>> 0) !== 0)
+            if (wholeAddress(typeOut) !== 0)
             {
                 guest.set32s(wholeAddress(typeOut), [entry.type]);
             }
@@ -1240,7 +1244,7 @@ function storageAndNamedEntryPoints(h){
 
     /** @param {number} address @param {Uint8Array | null} bytes */
     const deliver = (address, bytes)=>{
-        if (bytes && (address >>> 0) !== 0)
+        if (bytes && wholeAddress(address) !== 0)
         {
             guest.setBytes(wholeAddress(address), bytes);
         }
@@ -1257,7 +1261,7 @@ function storageAndNamedEntryPoints(h){
     /** @param {(context: any, count: number) => number[]} make */
     const creator = make=>(/** @type {number[]} */ [count, out])=>call(context=>{
         const names = make(context, count | 0);
-        if (names.length > 0 && (out >>> 0) !== 0)
+        if (names.length > 0 && wholeAddress(out) !== 0)
         {
             guest.set32s(wholeAddress(out), names);
         }
@@ -1287,7 +1291,7 @@ function storageAndNamedEntryPoints(h){
      * @param {number} address @param {number[] | null} values
      */
     const writeInt64s = (address, values)=>{
-        if (!values || (address >>> 0) === 0)
+        if (!values || wholeAddress(address) === 0)
         {
             return;
         }
@@ -1333,9 +1337,9 @@ function storageAndNamedEntryPoints(h){
             a[10] | 0, a[11] | 0, a[12] | 0, a[13] | 0, a[14] | 0)),
         glClearTexImage: ([texture, level, format, type, data])=>answer(current()?.clearTexImage(
             'glClearTexImage', texture >>> 0, level | 0, null, format >>> 0, type >>> 0,
-            (data >>> 0) || null)),
+            wholeAddress(data) || null)),
         glClearTexSubImage: a=>answer(current()?.clearTexImage('glClearTexSubImage', a[0] >>> 0,
-            a[1] | 0, boxAt(a, 2), a[8] >>> 0, a[9] >>> 0, (a[10] >>> 0) || null)),
+            a[1] | 0, boxAt(a, 2), a[8] >>> 0, a[9] >>> 0, wholeAddress(a[10]) || null)),
 
         // --- GL_ARB_get_texture_sub_image (4.5) ---
 
@@ -1346,7 +1350,7 @@ function storageAndNamedEntryPoints(h){
 
         glCreateTextures: ([target, count, out])=>call(context=>{
             const names = context.glCreateTextures(target >>> 0, count | 0);
-            if (names.length > 0 && (out >>> 0) !== 0)
+            if (names.length > 0 && wholeAddress(out) !== 0)
             {
                 guest.set32s(wholeAddress(out), names);
             }
@@ -1359,20 +1363,20 @@ function storageAndNamedEntryPoints(h){
             a[2] >>> 0, a[3] | 0, a[4] | 0, a[5] | 0)),
         glTextureSubImage1D: a=>answer(current()?.textureSubImage(1, a[0] >>> 0, a[1] | 0,
             { x: a[2] | 0, y: 0, z: 0, width: a[3] | 0, height: 1, depth: 1 }, a[4] >>> 0,
-            a[5] >>> 0, a[6] >>> 0)),
+            a[5] >>> 0, wholeAddress(a[6]))),
         glTextureSubImage2D: a=>answer(current()?.textureSubImage(2, a[0] >>> 0, a[1] | 0,
             { x: a[2] | 0, y: a[3] | 0, z: 0, width: a[4] | 0, height: a[5] | 0, depth: 1 },
-            a[6] >>> 0, a[7] >>> 0, a[8] >>> 0)),
+            a[6] >>> 0, a[7] >>> 0, wholeAddress(a[8]))),
         glTextureSubImage3D: a=>answer(current()?.textureSubImage(3, a[0] >>> 0, a[1] | 0,
-            boxAt(a, 2), a[8] >>> 0, a[9] >>> 0, a[10] >>> 0)),
+            boxAt(a, 2), a[8] >>> 0, a[9] >>> 0, wholeAddress(a[10]))),
         glCompressedTextureSubImage1D: a=>answer(current()?.compressedTextureSubImage(1,
             a[0] >>> 0, a[1] | 0, { x: a[2] | 0, y: 0, z: 0, width: a[3] | 0, height: 1,
-                depth: 1 }, a[4] >>> 0, a[5] | 0, a[6] >>> 0)),
+                depth: 1 }, a[4] >>> 0, a[5] | 0, wholeAddress(a[6]))),
         glCompressedTextureSubImage2D: a=>answer(current()?.compressedTextureSubImage(2,
             a[0] >>> 0, a[1] | 0, { x: a[2] | 0, y: a[3] | 0, z: 0, width: a[4] | 0,
-                height: a[5] | 0, depth: 1 }, a[6] >>> 0, a[7] | 0, a[8] >>> 0)),
+                height: a[5] | 0, depth: 1 }, a[6] >>> 0, a[7] | 0, wholeAddress(a[8]))),
         glCompressedTextureSubImage3D: a=>answer(current()?.compressedTextureSubImage(3,
-            a[0] >>> 0, a[1] | 0, boxAt(a, 2), a[8] >>> 0, a[9] | 0, a[10] >>> 0)),
+            a[0] >>> 0, a[1] | 0, boxAt(a, 2), a[8] >>> 0, a[9] | 0, wholeAddress(a[10]))),
         glCopyTextureSubImage1D: a=>answer(current()?.copyTextureSubImage(1, a[0] >>> 0,
             a[1] | 0, a[2] | 0, 0, 0, a[3] | 0, a[4] | 0, a[5] | 0, 1)),
         glCopyTextureSubImage2D: a=>answer(current()?.copyTextureSubImage(2, a[0] >>> 0,
@@ -1419,24 +1423,24 @@ function storageAndNamedEntryPoints(h){
 
         glCreateBuffers: creator((context, count)=>context.glCreateBuffers(count)),
         glNamedBufferData: ([buffer, size, data, usage])=>answer(current()?.namedBuffer(
-            'glBufferDataARB', buffer >>> 0, [size | 0, (data >>> 0) || null, usage >>> 0])),
+            'glBufferDataARB', buffer >>> 0, [size | 0, wholeAddress(data) || null, usage >>> 0])),
         glNamedBufferSubData: ([buffer, offset, size, data])=>answer(current()?.namedBuffer(
-            'glBufferSubDataARB', buffer >>> 0, [offset | 0, size | 0, data >>> 0])),
+            'glBufferSubDataARB', buffer >>> 0, [offset | 0, size | 0, wholeAddress(data)])),
         glNamedBufferStorage: ([buffer, size, data, flags])=>answer(current()?.namedBuffer(
-            'glBufferStorage', buffer >>> 0, [size | 0, (data >>> 0) || null, flags >>> 0])),
+            'glBufferStorage', buffer >>> 0, [size | 0, wholeAddress(data) || null, flags >>> 0])),
         glClearNamedBufferData: ([buffer, internal, format, type, data])=>answer(
             current()?.namedBuffer('glClearBufferData', buffer >>> 0, [internal >>> 0,
-                format >>> 0, type >>> 0, data >>> 0])),
+                format >>> 0, type >>> 0, wholeAddress(data)])),
         glClearNamedBufferSubData: ([buffer, internal, offset, size, format, type, data])=>
             answer(current()?.namedBuffer('glClearBufferSubData', buffer >>> 0, [internal >>> 0,
-                offset | 0, size | 0, format >>> 0, type >>> 0, data >>> 0])),
+                offset | 0, size | 0, format >>> 0, type >>> 0, wholeAddress(data)])),
         // --- vertex attribute bindings (4.3, 4.4) and vertex array objects by name (4.5) ---
 
         glBindVertexBuffer: ([point, buffer, offset, stride])=>answer(current()
             ?.glBindVertexBuffer(point >>> 0, buffer >>> 0, offset | 0, stride | 0)),
         glBindVertexBuffers: ([first, count, buffers, offsets, strides])=>call(context=>{
             const n = Math.max(0, count | 0);
-            const given = (buffers >>> 0) !== 0;
+            const given = wholeAddress(buffers) !== 0;
             context.glBindVertexBuffers(first >>> 0, count | 0,
                 given ? readTyped('ui', buffers, n) : null,
                 given ? readOffsets(offsets, n) : [], given ? readTyped('i', strides, n) : []);
@@ -1448,7 +1452,7 @@ function storageAndNamedEntryPoints(h){
             ?.vertexAttribFormat(index >>> 0, size | 0, type >>> 0, 0, relative >>> 0, 'int')),
         glVertexAttribLPointer: ([index, size, type, stride, pointer])=>answer(current()
             ?.glVertexAttribLPointer(index >>> 0, size | 0, type >>> 0, stride | 0,
-                pointer >>> 0)),
+                wholeAddress(pointer))),
         glGetVertexAttribLdv: ([index, pname, out])=>call(context=>writeQuery(out,
             context.glGetVertexAttribfvARB(index >>> 0, pname >>> 0), 'double')),
         // The current value of a double input (4.1), as the shader carries it
@@ -1482,7 +1486,7 @@ function storageAndNamedEntryPoints(h){
         glVertexArrayVertexBuffers: ([vao, first, count, buffers, offsets, strides])=>
             call(context=>{
                 const n = Math.max(0, count | 0);
-                const given = (buffers >>> 0) !== 0;
+                const given = wholeAddress(buffers) !== 0;
                 context.namedVertexArray('glBindVertexBuffers', vao >>> 0, [first >>> 0,
                     count | 0, given ? readTyped('ui', buffers, n) : null,
                     given ? readOffsets(offsets, n) : [],
@@ -1549,7 +1553,7 @@ function storageAndNamedEntryPoints(h){
             'glDrawBuffer', name >>> 0, false, false, [mode >>> 0])),
         glNamedFramebufferDrawBuffers: ([name, count, list])=>call(context=>
             context.namedFramebuffer('glDrawBuffers', name >>> 0, false, false, [(count | 0) > 0
-                && (list >>> 0) !== 0 ? readTyped('ui', list, count | 0)
+                && wholeAddress(list) !== 0 ? readTyped('ui', list, count | 0)
                 : new Array(Math.max(0, count | 0)).fill(GL.NONE)])),
         glNamedFramebufferReadBuffer: ([name, mode])=>answer(current()?.namedFramebuffer(
             'glReadBuffer', name >>> 0, true, false, [mode >>> 0])),

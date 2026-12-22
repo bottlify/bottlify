@@ -23,7 +23,7 @@ import { DDERR_OUTOFMEMORY } from '../ddraw/constants.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { D3DVOP, processVertices } from './process.js';
 import { loadTexture } from './load.js';
-import { multiplyMatrices } from '../d3d8/render.js';
+import { multiplyMatrices } from '../d3d8/matrix.js';
 import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { bufferPort, guestFields, verifyGuestRange } from '../../../system/port.js';
 

@@ -63,7 +63,7 @@ import {
     GAMMA_RAMP_ENTRIES,
 } from '../d3d8/structs.js';
 import { D3DFMT_INDEX, D3DFMT, D3DPOOL, D3DRTYPE, PRIMARY_MONITOR } from '../d3d8/constants.js';
-import { vertexCountOf } from '../d3d8/render.js';
+import { vertexCountOf } from '../d3d8/primitives.js';
 import { drawArray } from '../internal/guest-records.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { createCursorTeller } from './cursor.js';
@@ -3625,8 +3625,8 @@ export function createDirect3D9Seam(
         parametersOf.set(held.device, wanted);
         if (allocate)
         {
-            /** The objects each run names, a list the device's runs share (`commandObjects`). */
-            const runObjects = /** @type {any[]} */ ([]);
+            /** The lists the objects each run names go into, the device's own (`commandObjects`). */
+            const runObjects = /** @type {any[][]} */ ([]);
             // Made before the interface is published, because publishing is
             // when the block's address is written one word past `this`.
             /** @type {ReturnType<typeof createShadow>} */

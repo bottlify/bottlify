@@ -16,9 +16,6 @@
  * rather than an average: an average hides the frame that stalled.
  */
 
-/** Ends a phase that was never timed. */
-const NOTHING = ()=>{};
-
 /**
  * The profiler a production bundle has in its place: every call answered,
  * nothing measured, nothing kept.
@@ -27,7 +24,8 @@ const NOTHING = ()=>{};
  */
 export const ABSENT_PROFILER = Object.freeze({
     beginFrame(){},
-    phase: ()=>NOTHING,
+    phaseBegin(){},
+    phaseEnd(){},
     bufferUpload(){},
     textureUpload(){},
     endFrame(){},
@@ -71,6 +69,8 @@ export function createProfiler(options){
     const recent = [];
     /** @type {any} */
     let frame = null;
+    /** When each phase was opened last. @type {Record<string, number>} */
+    const begun = {};
 
     /** @returns {any} */
     const blankFrame = ()=>({
@@ -89,6 +89,25 @@ export function createProfiler(options){
         phases: {},
     });
 
+    /** What a phase that did not run in a frame reads as. */
+    const NOT_RUN = -1;
+    /** @param {any} entry  a frame's record, as `blankFrame` makes one but for its phases */
+    const blank = entry=>{
+        const { phases } = entry;
+        for (const name of Object.keys(entry))
+        {
+            entry[name] = 0;
+        }
+        for (const name of Object.keys(phases))
+        {
+            phases[name] = NOT_RUN;
+        }
+        entry.phases = phases;
+        entry.index = counters.frames;
+        entry.startedAt = options.now();
+        return entry;
+    };
+
     /**
      * @param {string} name
      * @param {number} [amount]
@@ -103,7 +122,8 @@ export function createProfiler(options){
 
     return {
         beginFrame(){
-            frame = blankFrame();
+            // The oldest frame of a full history is filled again.
+            frame = recent.length < historySize ? blankFrame() : blank(recent.shift());
         },
 
         // What every draw counts, by name in the code rather than in a
@@ -143,23 +163,22 @@ export function createProfiler(options){
         },
 
         /**
-         * Opens a named phase; the returned function closes it. Phases nest by
+         * Opens a named phase, which `phaseEnd` of the name closes. Phases nest by
          * name rather than by stack, so an unclosed one shows up as a missing
          * row instead of corrupting its parent.
          *
          * @param {string} name
-         * @returns {()=>void}
          */
-        phase(name){
-            const startedAt = options.now();
-            return ()=>{
-                if (!frame)
-                {
-                    return;
-                }
-                const elapsed = options.now() - startedAt;
-                frame.phases[name] = (frame.phases[name] || 0) + elapsed;
-            };
+        phaseBegin(name){
+            begun[name] = options.now();
+        },
+        /** @param {string} name */
+        phaseEnd(name){
+            if (frame)
+            {
+                const { phases } = frame;
+                phases[name] = Math.max(0, phases[name] ?? 0) + options.now() - begun[name];
+            }
         },
 
         count,
@@ -220,7 +239,8 @@ export function createProfiler(options){
                 frames: counters.frames,
                 counters: { ...counters },
                 uploadsByLabel: JSON.parse(JSON.stringify(uploadsByLabel)),
-                recentFrames: recent.map(entry=>({ ...entry, phases: { ...entry.phases } })),
+                recentFrames: recent.map(entry=>({ ...entry, phases: Object.fromEntries(
+                    Object.entries(entry.phases).filter(([, ms])=>ms !== NOT_RUN)) })),
             };
         },
     };

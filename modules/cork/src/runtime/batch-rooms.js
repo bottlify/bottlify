@@ -223,10 +223,14 @@ export function createBatchRooms(run, refused, clock = ()=>0){
         /** A put reads `bytes` until `done` settles. @param {Uint8Array} bytes
          * @param {Promise<unknown>} done */
         readUntil(bytes, done){
+            if (typeof SharedArrayBuffer !== 'function'
+                || !(bytes.buffer instanceof SharedArrayBuffer))
+            {
+                return;
+            }
             for (const [at, { end, reads }] of lent)
             {
-                if (bytes.buffer instanceof SharedArrayBuffer
-                    && bytes.byteOffset >= at && bytes.byteOffset < end)
+                if (bytes.byteOffset >= at && bytes.byteOffset < end)
                 {
                     reads.push(done);
                 }

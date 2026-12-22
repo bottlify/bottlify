@@ -93,6 +93,7 @@
  * and it moves between the two GPU devices without its bytes being read back.
  */
 
+import { bufferTotals } from '../buffer-totals.js';
 import { PLAYED_APIS } from './apis.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
@@ -259,6 +260,8 @@ export function serveGraphics(scope, deps){
     let groupsBy = null;
     /** What its other caches of GPU objects hold (`cached`). @type {(() => any) | null} */
     let cachedBy = null;
+    /** What its dynamic buffers uploaded (`bufferTotals`). @type {(() => any) | null} */
+    let uploadsBy = null;
     /**
      * The backend's names in the run's cache, once the run hands them
      * (`backend`): an owner of its own, numbered by the keeper, for as long
@@ -359,12 +362,19 @@ export function serveGraphics(scope, deps){
      *
      * @param {any} backend @param {number | undefined} source
      */
-    const drawingFor = (backend, source)=>Object.create(backend, {
-        beginFrame: {
-            writable: true,
-            value: (/** @type {any[]} */ ...args)=>{
-                const frame = backend.beginFrame(...args);
-                return Object.create(frame, {
+    const drawingFor = (backend, source)=>{
+        // The backend's frame is one object, each begun in it, and so is the view of it.
+        /** @type {any} */
+        let begun = null;
+        /** @type {any} */
+        let view = null;
+        /** @param {any} [options] @param {any} [owner] */
+        const beginFrame = (options, owner)=>{
+            const frame = backend.beginFrame(options, owner);
+            if (frame !== begun)
+            {
+                begun = frame;
+                view = Object.create(frame, {
                     end: {
                         value: ()=>{
                             const before = playing;
@@ -380,9 +390,11 @@ export function serveGraphics(scope, deps){
                         },
                     },
                 });
-            },
-        },
-    });
+            }
+            return view;
+        };
+        return Object.create(backend, { beginFrame: { writable: true, value: beginFrame } });
+    };
     /** Whether a frame sent has not yet been shown by the program's thread. */
     let sending = false;
     /** The frames sent so far: each goes with its number, which its showing answers with. */
@@ -755,6 +767,7 @@ export function serveGraphics(scope, deps){
         heldBy = ()=>backend.dynamicHeld();
         groupsBy = ()=>backend.bindGroups();
         cachedBy = ()=>backend.cached();
+        uploadsBy = ()=>bufferTotals(backend);
         return { device, backend, adapter: {
             vendor: adapter.info?.vendor ?? '',
             architecture: adapter.info?.architecture ?? '',
@@ -767,7 +780,7 @@ export function serveGraphics(scope, deps){
      * @param {import('./channel.js').RootRings} rings
      * @param {Uint8Array | null} given  the guest's RAM, where it is shared
      * @param {{ lending: import('@bottlify/cellar').LendingMemory, frames?: number,
-     *     entryBytes?: number } | null}
+     *     entryBytes?: number, frameCount?: number } | null}
      *     lending  where the engine lends guest memory rather than copying it: the lending
      *     placed in the run's memory (`lending.js`) and the frame table's place in it
      * @param {number | undefined} source  the process it draws for
@@ -838,6 +851,7 @@ export function serveGraphics(scope, deps){
         const table = lending?.frames ?? -1;
         /** Its entries' bytes, a memory64's 8. */
         const entryBytes = lending?.entryBytes ?? 4;
+        const frameCount = lending?.frameCount;
         /**
          * Where a span of guest memory lies in the shared RAM, whole and in bounds, or -1:
          * a guest address goes through the frame table (`roadmap/mmu.md`).
@@ -849,7 +863,7 @@ export function serveGraphics(scope, deps){
             {
                 return -1;
             }
-            const at = placeOf(memory, table, 0, address, length, entryBytes);
+            const at = placeOf(memory, table, 0, address, length, entryBytes, frameCount);
             return at >= 0 && at + length <= memory.length ? at : -1;
         };
         // What the engine lends, read where it lies: the borrower reaches a grown memory
@@ -859,7 +873,8 @@ export function serveGraphics(scope, deps){
         const borrower = driven ? driven.borrow() : createBorrower(
             /** @type {NonNullable<typeof lending>} */ (lending).lending,
             (address, length)=>placeOf(/** @type {Uint8Array} */ (memory), table, 0, address,
-                length, entryBytes), here);
+                length, entryBytes, frameCount), here,
+            detail=>post({ type: 'divergence', api, detail, severity: 'loss' }));
         /**
          * A read-back may finish after a page was lent or remapped. Its
          * owner must settle holds before writing and translate the destination
@@ -993,7 +1008,7 @@ export function serveGraphics(scope, deps){
             latency: ()=>latency.diagnostics(),
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
-                cached: cachedBy?.() ?? null,
+                cached: cachedBy?.() ?? null, uploads: uploadsBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures() } : null),
             times: ()=>latency.times(),
             // A batch sent after the guest's memory grew may use what it gained:
@@ -1185,6 +1200,7 @@ export function serveGraphics(scope, deps){
             const loan = data.lending;
             takeRoot({ ...data, memory: data.memory && rangeAt(data.memory),
                 lending: loan && { frames: loan.frames, entryBytes: loan.entryBytes,
+                    frameCount: loan.frameCount,
                     lending: { memory: runMemory, at: loan.at, slots: loan.slots,
                         stash: loan.stash } },
                 cache: data.cache && cacheAt(data.cache) }, group);
