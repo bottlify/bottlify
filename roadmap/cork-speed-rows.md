@@ -1,7 +1,6 @@
-# cork's speed, kept for later
+# cork's speed against its tree of 14 November
 
-Status: measurements, 2026-12-22, set aside: smoothness, memory and density come first. Kept so
-that they need not be taken again when speed is taken up.
+Status: measurements, 2026-12-22.
 
 Share of the processor's speed, %, median of 5 rounds; the last column is the time of "page"
 over cork's in the same round, median and range.
@@ -35,9 +34,9 @@ over cork's in the same round, median and range.
 | `spread`, x64 | 556 | 15.0 | 7.1 | 7.3 | 7.2 | 1.01 (0.99-1.03) |
 | `api`, x64 (1 round) | 140 | 5.2 | 6.6 | 6.9 | 7.6 | 0.91 (0.91-0.91) |
 
-"page" is cork 9691e2d05 with the change on `cloud/cork-next-page`: a window of stores that ends
+"page" is cork 9691e2d05 with the change of 8cbf42372: a window of stores that ends
 before a flagged next page no longer calls its helper. It costs 1.6 % more wasm at 32 bits and
-1.1 % at 64 on the emit corpus, so it waits.
+1.1 % at 64 on the emit corpus.
 
 ## Conditions
 
@@ -61,6 +60,20 @@ before a flagged next page no longer calls its helper. It costs 1.6 % more wasm 
 - CoreMark lost it in two steps, by single runs: the frame table on every access at `2f198a5b`
   (4.4 to 6.5 s), and about twice again when a 32-bit process took a scattered space by default,
   between `cf14cb881` and `077cbe263`. "page" takes back part of the second.
-- `vm` is not explained: "page" gives nothing there. A bisect was prepared and not run: the first
-  parents of `42c066d5..5ab11da`, each interval split whose ends differ by more than 10 %, `lz`
-  then checked on the commits it names.
+- `vm`, x87, by a bisect of the first parents of `42c066d5..5ab11da` (time over the processor's,
+  median of 3 a step, steps of 10 % and more; 2.56 to 5.55):
+
+  | commit | date | `vm` | `lz` |
+  | --- | --- | ---: | ---: |
+  | `c9461d1b`, a call in a loop takes its own copy of a callee | 11-17 | 1.49 | 1.03 |
+  | `2f198a5b`, the frame table on every access | 12-01 | 1.24 | 1.25 |
+  | `fef9b674`, CHECK in the frame table and in every reader | 12-02 | 1.13 | 1.31 |
+
+  The three make 2.08 of `vm`'s 2.17, 95 % on a log scale. Of `lz`'s 2.35 they make 1.68: the
+  rest was not bisected.
+- Undoing the first does not help today: with no copies `vm` runs at 0.98-1.00 of its time at
+  each build, and `sort` and `lua` on the stand move by no more than their noise at 32 bits, `sort`
+  8 % slower at 64. What it cost then, something later costs now.
+- What `vm` spends today, by samples of its hot function's machine code: 38 % in moves between
+  registers and the stack, against 23 % in `42c066d5`. The loop has more values to keep than the
+  processor has registers. One region from the function's start does not change it.
