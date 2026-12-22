@@ -87,8 +87,10 @@ const first = (kind, length)=>{
  *     reused by the next record
  * @property {(bytes: number, from?: number) => ByteSource} view  the copied bytes in place,
  *     `from` bytes into the copy, for a method that copies what it reads before it returns
- * @property {(bytes: number, from?: number) => ByteWindow} window  the same part as `view`
- *     names it, in the run's one window filled again by the next call
+ * @property {(bytes: number, from?: number, part?: ByteWindow) => ByteWindow} window
+ *     the same part as `view` names it, in the run's one window filled again by the next call
+ * @property {(bytes: number) => ByteWindow} indices  the copy's first bytes, in a window of
+ *     their own beside the vertices' (`window`)
  * @property {number} bytes  how many bytes the record copied, whole dwords
  */
 
@@ -439,8 +441,9 @@ export function commandSet(slots, table){
             argWords: new Uint32Array(args),
             /** @type {CommandArgs} */
             call: /** @type {any} */ (null),
-            /** What `window` answers, filled again by each call. */
+            /** What `window` and `indices` answer, filled again by each call. */
             part: new ByteWindow(EMPTY_BYTES, 0, 0),
+            order: new ByteWindow(EMPTY_BYTES, 0, 0),
         };
         run.call = {
             bytes: 0,
@@ -458,13 +461,13 @@ export function commandSet(slots, table){
                 const end = run.data * 4 + run.call.bytes;
                 return run.records.subarray(start, Math.min(end, start + bytes));
             },
-            window: (bytes, offset = 0)=>{
-                const part = run.part;
+            window: (bytes, offset = 0, part = run.part)=>{
                 part.source = run.records;
                 part.from = run.data * 4 + offset;
                 part.length = Math.max(0, Math.min(run.call.bytes - offset, bytes));
                 return part;
             },
+            indices: bytes=>run.call.window(bytes, 0, run.order),
         };
         return run;
     };
@@ -711,7 +714,7 @@ export const SHARED_COMMANDS = {
         vertices: { type: 0, count: 1, stride: 3, most: UP_BYTES },
         needs: DRAW.SCENE | DRAW.DECLARED, fresh: true,
         make: (d, c)=>d.DrawPrimitiveUP(c.arg(0), c.arg(1),
-            c.view(vertexCountOf(c.arg(0), c.arg(1)) * c.arg(3)), c.arg(3)) },
+            c.window(vertexCountOf(c.arg(0), c.arg(1)) * c.arg(3)), c.arg(3)) },
     // The occlusion boxes and the quads a game draws by the thousand a second: a crossing
     // each held the drawing thread for the engine thread's answer.
     DrawIndexedPrimitiveUP: { args: 8, kept: true, draws: true,
@@ -726,7 +729,8 @@ export const SHARED_COMMANDS = {
                 return D3DERR_INVALIDCALL;
             }
             return d.DrawIndexedPrimitiveUP(c.arg(0), c.arg(1), c.arg(2), c.arg(3),
-                c.view(copied.indices), c.arg(5), c.view(copied.vertices, copied.at), c.arg(7));
+                c.indices(copied.indices), c.arg(5), c.window(copied.vertices, copied.at),
+                c.arg(7));
         } },
 };
 

@@ -29,6 +29,7 @@ export class GuestSpan {
 }
 
 /** @typedef {GuestSpan | Uint8Array} ByteSource */
+/** What a call hands on as bytes: whole, or a part. @typedef {ByteSource | ByteWindow} ByteData */
 
 /**
  * A part of a source: `length` bytes from `from`. A call that hands a part of what it holds
@@ -43,6 +44,10 @@ export class ByteWindow {
         this.length = length;
     }
 }
+
+/** A view of a part, for one who keeps it or reads it whole. @param {ByteData} data */
+export const viewOf = data=>(data instanceof ByteWindow
+    ? data.source.subarray(data.from, data.from + data.length) : data);
 
 /**
  * One source cut into pieces, each marked: piece `k` is `records`' bytes from

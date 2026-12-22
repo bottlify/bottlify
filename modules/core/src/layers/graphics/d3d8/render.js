@@ -35,7 +35,7 @@
  * upload, in integer arithmetic that is the same on every machine.
  */
 
-import { GuestSpan, putBytes, sourceFields } from '../internal/guest-span.js';
+import { ByteWindow, GuestSpan, putBytes, sourceFields, viewOf } from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { writeRange } from '../../../system/port.js';
 import { createFrameHistory } from './frame-history.js';
@@ -256,6 +256,7 @@ export function transformPosition(m, point){
 }
 
 /** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
+/** @typedef {import('../internal/guest-span.js').ByteData} ByteData */
 
 /** Indices at an arbitrary byte alignment, used only while the draw is consumed. */
 class GuestIndices {
@@ -529,6 +530,18 @@ export function indicesFrom(bytes, elementBytes){
     return elementBytes === 2
         ? new Uint16Array(aligned.buffer, aligned.byteOffset, aligned.byteLength >>> 1)
         : new Uint32Array(aligned.buffer, aligned.byteOffset, aligned.byteLength >>> 2);
+}
+
+/**
+ * The first `count` indices a draw was handed.
+ *
+ * @param {ByteData} data @param {number} count @param {number} size  an index's
+ *     bytes @param {boolean} [whole]  as `guestOrder`'s: points and dumps read vertices between
+ * @returns {IndexOrder}
+ */
+function userOrder(data, count, size, whole = false){
+    const bytes = viewOf(data).subarray(0, count * size);
+    return bytes instanceof GuestSpan ? guestOrder(bytes, size, whole) : indicesFrom(bytes, size);
 }
 
 /**
@@ -6410,59 +6423,81 @@ export function createRenderer(options){
         let fresh = true;
         /** Where the last write lies: a draw's binding, which `record` copies. */
         const written = { gpu: /** @type {any} */ (null), offset: 0, format: '' };
+        /** The room of the next `length` bytes, locked. @param {number} length */
+        const open = length=>{
+            const aligned = alignUp(length);
+            if (aligned > buffer.size)
+            {
+                backend.releaseDynamicBuffer?.(buffer);
+                buffer = backend.createDynamicBuffer({ size: aligned * 2, usage, label,
+                    keep: false });
+                cursor = 0;
+                fresh = true;
+            }
+            if (cursor + aligned > buffer.size)
+            {
+                cursor = 0;
+            }
+            const lock = buffer.lock(cursor, length,
+                cursor === 0 && !fresh ? LockFlags.DISCARD : LockFlags.NOOVERWRITE);
+            fresh = false;
+            return lock;
+        };
+        /** It written, and where it lies. @param {number} length */
+        const close = length=>{
+            written.gpu = buffer.gpu;
+            written.offset = cursor;
+            cursor += alignUp(length);
+            return written;
+        };
         return {
             /**
-             * @param {ArrayBufferView | GuestSpan} view
-             * @param {IndexOrder} [order]  point sprites gather straight into the ring
-             * @param {number} [stride] @param {number} [base]
+             * The first `length` bytes of what a draw was handed, copied where they lie.
+             *
+             * @param {ByteData} data @param {number} length
              */
-            write(view, order, stride = 0, base = 0){
-                const bytes = view instanceof GuestSpan || view instanceof Uint8Array
-                    ? view : new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-                const length = order ? order.length * stride : bytes.length;
-                const aligned = alignUp(length);
-                if (aligned > buffer.size)
-                {
-                    backend.releaseDynamicBuffer?.(buffer);
-                    buffer = backend.createDynamicBuffer({ size: aligned * 2, usage, label,
-                        keep: false });
-                    cursor = 0;
-                    fresh = true;
-                }
-                if (cursor + aligned > buffer.size)
-                {
-                    cursor = 0;
-                }
-                const lock = buffer.lock(cursor, length,
-                    cursor === 0 && !fresh ? LockFlags.DISCARD : LockFlags.NOOVERWRITE);
-                fresh = false;
+            take(data, length){
+                const source = data instanceof ByteWindow ? data.source : data;
+                const from = data instanceof ByteWindow ? data.from : 0;
+                const lock = open(length);
                 try
                 {
-                    if (order)
+                    putBytes(lock.bytes, lock.offset, source, from,
+                        Math.min(length, data.length));
+                }
+                finally
+                {
+                    buffer.unlock(lock);
+                }
+                return close(length);
+            },
+            /**
+             * The vertices `order` names, one after another; zeros for one past the bytes.
+             *
+             * @param {ByteSource} bytes @param {IndexOrder} order @param {number} stride
+             * @param {number} [base]
+             */
+            gather(bytes, order, stride, base = 0){
+                const length = order.length * stride;
+                const lock = open(length);
+                try
+                {
+                    for (let i = 0; i < order.length; i++)
                     {
-                        for (let i = 0; i < order.length; i++)
+                        const at = (indexAt(order, i) - base) * stride;
+                        const to = lock.offset + i * stride;
+                        if (at + stride > bytes.length)
                         {
-                            const at = (indexAt(order, i) - base) * stride;
-                            if (at + stride > bytes.length)
-                            {
-                                lock.data.fill(0, i * stride, (i + 1) * stride);
-                            }
-                            putBytes(lock.data, i * stride, bytes, at, stride);
+                            lock.bytes.fill(0, to, to + stride);
                         }
-                    }
-                    else
-                    {
-                        putBytes(lock.data, 0, bytes);
+                        putBytes(lock.bytes, to, bytes, at, stride);
                     }
                 }
                 finally
                 {
                     buffer.unlock(lock);
                 }
-                written.gpu = buffer.gpu;
-                written.offset = cursor;
-                cursor += aligned;
-                return written;
+                return close(length);
             },
         };
     };
@@ -10664,7 +10699,7 @@ export function createRenderer(options){
         const range = !(to > from) ? new Uint8Array(0)
             : entry.system ? systemBytes(source, from, to).subarray(from, to)
                 : entry.gpu.bytes(from, to - from);
-        return scratchVertices.write(range, order, stride, lowest);
+        return scratchVertices.gather(range, order, stride, lowest);
     };
 
     /**
@@ -10723,7 +10758,8 @@ export function createRenderer(options){
      * @param {number} baseVertex
      */
     const listGeometry = (vertices, expanded, baseVertex)=>{
-        const indices = scratchIndices.write(expanded);
+        const bytes = new Uint8Array(expanded.buffer, expanded.byteOffset, expanded.byteLength);
+        const indices = scratchIndices.take(bytes, bytes.length);
         indices.format = expanded.BYTES_PER_ELEMENT === 2 ? 'uint16' : 'uint32';
         return geometryOf(vertices, indices, expanded.length, 0, baseVertex);
     };
@@ -11794,7 +11830,8 @@ export function createRenderer(options){
                     x: area.x1, y: area.y1, width: area.x2 - area.x1, height: area.y2 - area.y1,
                 } });
                 record(drawn, prepared, geometryOf(
-                    scratchVertices.write(new Uint8Array(vertices.buffer)), null, 6), false);
+                    scratchVertices.take(new Uint8Array(vertices.buffer), vertices.byteLength),
+                    null, 6), false);
             }
             frame.commands.push({ kind: 'scissor', rect: {
                 x: rect.x, y: rect.y, width: rect.width, height: rect.height,
@@ -12024,7 +12061,7 @@ export function createRenderer(options){
          * @param {RenderModel} model
          * @param {number} type
          * @param {number} primitiveCount
-         * @param {ByteSource} vertexData
+         * @param {ByteData} vertexData
          * @param {number} stride
          */
         drawPrimitiveUp(model, type, primitiveCount, vertexData, stride){
@@ -12038,7 +12075,7 @@ export function createRenderer(options){
             {
                 return;
             }
-            const vertices = scratchVertices.write(vertexData.subarray(0, count * stride));
+            const vertices = scratchVertices.take(vertexData, count * stride);
             record(model, prepared, rewrite
                 ? ascendingGeometry(vertices, type, count, 0, fill)
                 : geometryOf(vertices, null, count));
@@ -12048,8 +12085,9 @@ export function createRenderer(options){
             }
             else if (dumping())
             {
-                dumpDraw(model, prepared, vertexData.subarray(0, count * stride), stride, null);
-                noteDumpVertices(prepared, vertexData.subarray(0, count * stride), 0, stride);
+                const bytes = viewOf(vertexData).subarray(0, count * stride);
+                dumpDraw(model, prepared, bytes, stride, null);
+                noteDumpVertices(prepared, bytes, 0, stride);
             }
         },
 
@@ -12058,9 +12096,9 @@ export function createRenderer(options){
          * @param {number} type
          * @param {number} numVertices
          * @param {number} primitiveCount
-         * @param {ByteSource} indexData
+         * @param {ByteData} indexData
          * @param {number} indexFormat D3DFMT_INDEX
-         * @param {ByteSource} vertexData
+         * @param {ByteData} vertexData
          * @param {number} stride
          */
         drawIndexedPrimitiveUp(
@@ -12082,27 +12120,24 @@ export function createRenderer(options){
             {
                 return;
             }
-            const bytes = indexData.subarray(0, count * format.bytes);
-            // Only list expansion consumes the whole order before the next
-            // guest access. Points and diagnostic dumps interleave vertex reads.
-            const order = (expand = false)=>(bytes instanceof GuestSpan
-                ? guestOrder(bytes, format.bytes, expand) : indicesFrom(bytes, format.bytes));
             if (prepared.state.points)
             {
                 record(model, prepared, geometryOf(
-                    scratchVertices.write(vertexData, order(), stride), null, count));
+                    scratchVertices.gather(viewOf(vertexData),
+                        userOrder(indexData, count, format.bytes), stride), null, count));
                 return;
             }
-            const vertices = scratchVertices.write(vertexData.subarray(0, numVertices * stride));
+            const vertices = scratchVertices.take(vertexData, numVertices * stride);
             if (list === undefined)
             {
-                const indices = scratchIndices.write(bytes);
+                const indices = scratchIndices.take(indexData, count * format.bytes);
                 indices.format = format.gpu;
                 record(model, prepared, geometryOf(vertices, indices, count));
             }
             else
             {
-                record(model, prepared, expandedGeometry(vertices, type, order(true), 0, fill));
+                record(model, prepared, expandedGeometry(vertices, type,
+                    userOrder(indexData, count, format.bytes, true), 0, fill));
             }
             if (dumping() && prepared.program)
             {
@@ -12110,9 +12145,10 @@ export function createRenderer(options){
             }
             else if (dumping())
             {
-                dumpDraw(model, prepared, vertexData.subarray(0, numVertices * stride),
-                    stride, order());
-                noteDumpVertices(prepared, vertexData.subarray(0, numVertices * stride), 0, stride);
+                dumpDraw(model, prepared, viewOf(vertexData).subarray(0, numVertices * stride),
+                    stride, userOrder(indexData, count, format.bytes));
+                noteDumpVertices(prepared, viewOf(vertexData).subarray(0, numVertices * stride), 0,
+                    stride);
             }
         },
 

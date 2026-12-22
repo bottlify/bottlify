@@ -3983,7 +3983,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          *
          * @param {number} type
          * @param {number} primitiveCount
-         * @param {import('../internal/guest-span.js').ByteSource} vertexData
+         * @param {import('../internal/guest-span.js').ByteData} vertexData
          * @param {number} stride
          */
         DrawPrimitiveUP(type, primitiveCount, vertexData, stride){
@@ -4006,9 +4006,9 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {number} minIndex
          * @param {number} numVertices  How many vertices `vertexData` holds.
          * @param {number} primitiveCount
-         * @param {import('../internal/guest-span.js').ByteSource} indexData
+         * @param {import('../internal/guest-span.js').ByteData} indexData
          * @param {number} indexFormat  D3DFMT_INDEX
-         * @param {import('../internal/guest-span.js').ByteSource} vertexData
+         * @param {import('../internal/guest-span.js').ByteData} vertexData
          * @param {number} stride
          */
         DrawIndexedPrimitiveUP(
