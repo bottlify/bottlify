@@ -89,6 +89,15 @@ the start in all but "today". Other tests ran beside it, so its times are not re
 
 The runs last 16 to 30 seconds, so 3 s is a tenth of one or more. Transfers do not change.
 
+**What was tried before and is near this.** Stopping at code another region holds was measured on
+2026-12-03 and 2026-12-18 ([negative results](negative-results.md)): a stop at every held address
+ran `switch` 3.8 times slower, one at held loops `sort` twice slower, and one at held code on no
+loop of the region was lost in that machine's noise (7 % of Lua's wasm). A stop is a transfer by
+the entry hash. The rule here is narrower than all three - the same function, and on no loop of the
+function, not of the region - and adds 0 to 3 % transfers on SQLite and none on Lua. It is judged
+as they were not: by machine instructions, whole programs, three windows each, both widths
+(`pe-count.mjs`), before the forming rules are written.
+
 **Not known yet.**
 - A second start: the scan at once, the store filled by a run whose scan came late.
 - The 16 regions, and whether a game's many libraries reach them.
