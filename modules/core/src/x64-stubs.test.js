@@ -210,6 +210,15 @@ function step({ memory, rip, r, routines, stops, gsBase = 0 }){
 /** @returns {bigint[]} */
 const registers = ()=>new Array(16).fill(0n);
 
+/**
+ * Images' routines as the trap lists them: a routine and its image's base, a quadword each, as
+ * a program with no relocations lies past 4 GiB; then zero.
+ *
+ * @param {Memory} memory @param {number} at @param {[number, number][]} pairs
+ */
+const listed = (memory, at, pairs)=>[...pairs.flat(), 0]
+    .forEach((address, i)=>memory.write(at + 8 * i, 8, BigInt(address)));
+
 test('a 64-bit process starts up in the x64 convention, and enters the program as it came', ()=>{
     const memory = new Memory();
     const at = 0x10000;
@@ -269,12 +278,7 @@ test('a 64-bit thread tells the libraries of its start, then runs as it was made
     const trap = 0x2000100;
     const lock = { address: 0x600000, enter: 0x2000030, leave: 0x2000040 };
     const table = 0x700000;
-    // Two images' routines, as the trap lists them: [routine, base]..., 0.
-    memory.write(table, 4, 0x3001000n);
-    memory.write(table + 4, 4, 0x3000000n);
-    memory.write(table + 8, 4, 0x3101000n);
-    memory.write(table + 12, 4, 0x3100000n);
-    memory.write(table + 16, 4, 0n);
+    listed(memory, table, [[0x3001000, 0x3000000], [0x140001000, 0x140000000]]);
     memory.place(at, longThreadCallsCode({ at, trap, lock }));
 
     /** @type {string[]} */
@@ -291,7 +295,7 @@ test('a 64-bit thread tells the libraries of its start, then runs as it was made
         [lock.leave, ()=>(calls.push('leave'), 0)],
         [trap, ({ rcx })=>(calls.push(`list ${rcx}`), table)],
         [0x3001000, told],
-        [0x3101000, told],
+        [0x140001000, told],
     ]);
     // The kernel's x64 frame: the return address, home space above it.
     const r = registers();
@@ -307,7 +311,7 @@ test('a 64-bit thread tells the libraries of its start, then runs as it was made
     assert.equal(Number(r[RSP]), top, 'and the stack the thread was made with');
     assert.equal(Number(memory.read(top, 8)), 0x100000, 'its return address untouched');
     assert.deepEqual(calls, ['enter', `list ${DLL_THREAD_ATTACH}`,
-        `0x3000000 ${DLL_THREAD_ATTACH} 0`, `0x3100000 ${DLL_THREAD_ATTACH} 0`, 'leave']);
+        `0x3000000 ${DLL_THREAD_ATTACH} 0`, `0x140000000 ${DLL_THREAD_ATTACH} 0`, 'leave']);
 });
 
 test('a 64-bit thread\'s end walks the list and keeps the registers a callee keeps', ()=>{
@@ -315,9 +319,7 @@ test('a 64-bit thread\'s end walks the list and keeps the registers a callee kee
     const at = 0x20000;
     const trap = 0x2000100;
     const table = 0x700000;
-    memory.write(table, 4, 0x3001000n);
-    memory.write(table + 4, 4, 0x3000000n);
-    memory.write(table + 8, 4, 0n);
+    listed(memory, table, [[0x3001000, 0x3000000]]);
     memory.place(at, longThreadCallsCode({ at, trap, lock: null }));
 
     /** @type {string[]} */
