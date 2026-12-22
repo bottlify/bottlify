@@ -729,10 +729,15 @@ export function createSlimSync(host, enterCritical, enterSection){
     const publishOnce = (address, value)=>{
         if (address !== 0)
         {
-            // Below 4 GiB, as every address is.
-            guest.setPtr(address, value >>> 0);
+            guest.setPtr(address, value);
         }
     };
+    /**
+     * The context in an INIT_ONCE's word: the pointer whole, its state bits clear.
+     *
+     * @param {number} word
+     */
+    const contextOf = word=>word - word % 4;
     /**
      * A BOOL: fPending.
      *
@@ -771,11 +776,11 @@ export function createSlimSync(host, enterCritical, enterSection){
         const waiters = onceWaiters.get(once) ?? [];
         if (succeeded)
         {
-            publishOnce(once, (context & ~3) | ONCE_DONE);
+            publishOnce(once, contextOf(context) + ONCE_DONE);
             onceWaiters.delete(once);
             for (const waiter of waiters)
             {
-                publishOnce(waiter.context, context & ~3);
+                publishOnce(waiter.context, contextOf(context));
                 if (!waiter.execute)
                 {
                     writeBool(waiter.pending, 0);
@@ -817,18 +822,18 @@ export function createSlimSync(host, enterCritical, enterSection){
             /** @param {number[]} args */
             handler: ([pointer, context])=>{
                 const once = wholeAddress(pointer);
-                const word = guest.u32(once);
+                const word = guest.ptr(once);
                 switch (word & 3)
                 {
                     case ONCE_DONE:
-                        publishOnce(wholeAddress(context), word & ~3);
+                        publishOnce(wholeAddress(context), contextOf(word));
                         return 0;
                     case ONCE_FRESH:
                         publishOnce(once, ONCE_RUNNING);
                         return 1;
                     case ONCE_RUNNING:
                         return awaitOnce(once,
-                            { execute: true, pending: 0, context: context >>> 0 });
+                            { execute: true, pending: 0, context: wholeAddress(context) });
                     default:
                         // Begun without waiting by someone who will finish it
                         // the same way; a caller that waits has no part in it.
@@ -841,8 +846,8 @@ export function createSlimSync(host, enterCritical, enterSection){
             sig: 'BOOL End(PINIT_ONCE once, BOOL succeeded, LPVOID *context)',
             /** @param {number[]} args */
             handler: ([pointer, succeeded, context])=>{
-                const value = (context >>> 0) === 0 ? 0 : guest.u32(wholeAddress(context));
-                settle(wholeAddress(pointer), succeeded !== 0, value);
+                const from = wholeAddress(context);
+                settle(wholeAddress(pointer), succeeded !== 0, from === 0 ? 0 : guest.ptr(from));
                 return succeeded !== 0 ? 1 : 0;
             },
         },
@@ -990,12 +995,12 @@ export function createSlimSync(host, enterCritical, enterSection){
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
                 const async = (asked & INIT_ONCE_ASYNC) !== 0;
-                const word = guest.u32(once);
+                const word = guest.ptr(once);
                 const state = word & 3;
                 if (state === ONCE_DONE)
                 {
                     writeBool(wholeAddress(pending), 0);
-                    publishOnce(wholeAddress(context), word & ~3);
+                    publishOnce(wholeAddress(context), contextOf(word));
                     return 1;
                 }
                 if ((asked & INIT_ONCE_CHECK_ONLY) !== 0)

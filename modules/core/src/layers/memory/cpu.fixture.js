@@ -30,6 +30,8 @@ export const cpuForMemory = raw=>({
     backsByFrame: ()=>false,
     ramView: ()=>null,
     watchWrites: ()=>null,
+    // One executor: nobody runs beside it.
+    executorBell: ()=>null,
     /** A dword of the guest's bytes, little-endian, as the cpu reads one. @param {number} at */
     readU32: at=>{
         const bytes = raw.readPhysical(at, 4);

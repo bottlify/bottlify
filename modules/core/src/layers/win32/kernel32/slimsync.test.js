@@ -28,8 +28,10 @@ const SECTION = 0x180;
 /**
  * A kernel that records what blocks and what wakes, with a timeout the test
  * delivers itself, and a guest memory the words live in.
+ *
+ * @param {4 | 8} [pointerSize]
  */
-function setup(){
+function setup(pointerSize = 4){
     const bytes = new Uint8Array(0x1000);
     /** @type {any[]} */
     const blocked = [];
@@ -70,7 +72,7 @@ function setup(){
     };
     const fns = createSlimSync({
         kernel,
-        guest: guestOver(bytes),
+        guest: guestOver(bytes, pointerSize),
         compareExchangeU32: (/** @type {number} */ address, /** @type {number} */ expected,
             /** @type {number} */ value)=>
         {
@@ -403,6 +405,33 @@ test('a caller that finds initialisation under way waits for it, and is told how
     assert.deepEqual(woken.at(-1), { thread: threads.c, result: 1 });
     assert.equal(word(PENDING + 8), 0, 'done: not pending');
     assert.equal(word(CONTEXT + 8), 0x5550, 'and here is the context');
+});
+
+test('a 64-bit program has its context back whole, past 4 GiB as below it', ()=>{
+    const { fns, threads, run, builder, trap, bytes } = setup(8);
+    const view = new DataView(bytes.buffer);
+    /** @param {number} address */
+    const quad = address=>Number(view.getBigUint64(address, true));
+    const HIGH = 0x7ff6_dead_bee0;
+
+    assert.equal(fns.InitOnceBeginInitialize.handler([ONCE, 0, PENDING, CONTEXT]), 1);
+    assert.equal(fns.InitOnceComplete.handler([ONCE, 0, HIGH]), 1);
+    assert.equal(quad(ONCE), HIGH + 2, 'done, with its context above the state');
+    assert.equal(fns.InitOnceBeginInitialize.handler([ONCE, 0, PENDING, CONTEXT]), 1);
+    assert.equal(quad(CONTEXT), HIGH);
+
+    fns.InitOnceInitialize.handler([ONCE]);
+    fns.InitOnceExecuteOnce.guest(builder);
+    const begin = trap('<init-once-begin>');
+    assert.equal(begin.handler([ONCE, CONTEXT]), 1);
+    run(threads.b);
+    assert.equal(begin.handler([ONCE, CONTEXT + 8]), PARKED);
+    run(threads.a);
+    view.setBigUint64(CONTEXT, BigInt(HIGH), true);
+    assert.equal(trap('<init-once-end>').handler([ONCE, 1, CONTEXT]), 1);
+    assert.equal(quad(CONTEXT + 8), HIGH, 'the one that waited');
+    assert.equal(begin.handler([ONCE, CONTEXT + 16]), 0);
+    assert.equal(quad(CONTEXT + 16), HIGH, 'and the one that came after');
 });
 
 test('ExecuteOnce runs the function in the first caller only, and hands out its context', ()=>{
