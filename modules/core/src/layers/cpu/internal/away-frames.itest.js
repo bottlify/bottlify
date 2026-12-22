@@ -282,14 +282,12 @@ function runShort(h, memory){
 /** @typedef {'in its file' | 'paged out' | 'trimmed' | null} Away  null: in memory */
 
 /**
- * A process of `bits` that runs a program at a time (`run`), its data as `away` says as it
- * starts and the code translated before its first instruction; with null, interpreted.
+ * A process with the programs of `cases` in it, and what runs one from its start to its halt.
  *
- * @param {32 | 64} bits @param {Case[]} cases @param {Away} away
- * @param {boolean} [oneRun]  its memory in one run (`flatSpace`), the RAM once short, from
- *     when a frame of it may be away
+ * @param {32 | 64} bits @param {{ at: number, code: number[] }[]} cases
+ * @param {boolean} translated @param {boolean} oneRun
  */
-async function processOf(bits, cases, away, oneRun = false){
+async function hostOf(bits, cases, translated, oneRun){
     const pageFile = pageFileOf();
     const memory = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM,
         ...oneRun ? { window: 2 ** 31 } : {} } });
@@ -297,8 +295,10 @@ async function processOf(bits, cases, away, oneRun = false){
         run: memory,
         memorySize: SPACE_RAM, space: bits === 64 ? 2 ** 34 : 2 ** 31, trapPort: 0x1234,
         entryVector: 0x7000, initialStack: STACK_TOP,
+        // As the kernel names a thread's: stores through esp go untested on it.
+        stack: [CODE + 15 * FRAME, STACK_TOP + 0x8000],
         cork: { sliceMs: Infinity, flatSpace: oneRun, hashSlots: 1 << 16, wasmInterpreter: false,
-            hotThreshold: away === null ? 1e9 : 1,
+            hotThreshold: translated ? 1 : 1e9,
             helpersAlso: Object.entries(ROUTINES[bits]).map(([name, code])=>
                 ({ name, does: name, code, bits })) } });
     assert.ok(h.back(CODE, STACK_TOP + FRAME));
@@ -323,6 +323,19 @@ async function processOf(bits, cases, away, oneRun = false){
         }
         assert.ok(h.halted(), `${name}: ran to its end`);
     };
+    return { h, frames, pageFile, run };
+}
+
+/**
+ * A process of `bits` that runs a program at a time (`run`), its data as `away` says as it
+ * starts and the code translated before its first instruction; with null, interpreted.
+ *
+ * @param {32 | 64} bits @param {Case[]} cases @param {Away} away
+ * @param {boolean} [oneRun]  its memory in one run (`flatSpace`), the RAM once short, from
+ *     when a frame of it may be away
+ */
+async function processOf(bits, cases, away, oneRun = false){
+    const { h, frames, pageFile, run } = await hostOf(bits, cases, away !== null, oneRun);
     return async(/** @type {Case} */ { name, at, calls })=>{
         for (const [base, span] of [[FROM, 2 * SPAN], [TO, SPAN]])
         {
@@ -410,4 +423,50 @@ for (const bits of /** @type {const} */ ([32, 64]))
             assert.deepEqual(wrong, []);
         });
     }
+}
+
+for (const [bits, oneRun] of /** @type {[32 | 64, boolean][]} */ ([[32, false], [32, true],
+    [64, false]]))
+{
+    test(`a ${bits}-bit program's stack in memory of its own is paged out between two pushes and`
+        + ` comes back${oneRun ? ', in one run' : ''}`, async()=>{
+        const top = FROM + 0x8000;
+        const long = bits === 64;
+        // mov ecx, k; push rcx for k from 1 to 8 - and the sum of what is popped again. No
+        // loop, whose window is tested ahead of its turns.
+        const turns = [1, 2, 3, 4, 5, 6, 7, 8];
+        const push = [...turns.flatMap(k=>[...mov(ECX, k), 0x51]), HLT];
+        const pop = [0x31, 0xc0, ...turns.flatMap(()=>[0x5a, 0x01, 0xd0]), HLT];
+        const cases = [push, pop].map((code, k)=>({ at: CODE + k * CODE_ROOM, code }));
+        const { h, frames, pageFile } = await hostOf(bits, cases, true, oneRun);
+        assert.ok(h.back(FROM, FROM + FRAME));
+        h.writePhysical(FROM, new Uint8Array(FRAME));
+        /** @param {number} at */
+        const resume = async at=>{
+            pageFile.out.clear();
+            frames.evictNow(FROM, FRAME);
+            frames.settle();
+            assert.equal(pageFile.out.size, 1, 'the stack put out');
+            h.cork().noteHot(at);
+            await h.cork().translatePending();
+            assert.ok(h.cork().entryOf(at) >= 0, 'translated before it runs');
+            h.writeReg32('eip', at);
+            for (let slice = 0, done = false; !done && slice < 2000; slice++)
+            {
+                h.runSlice(100_000);
+                assert.equal(h.fault(), null);
+                done = h.halted();
+            }
+        };
+        h.writeReg32('esp', top);
+        await resume(cases[0].at);
+        assert.equal(h.readReg32('esp'), top - 8 * (long ? 8 : 4));
+        await resume(cases[1].at);
+        assert.equal(h.readReg32('eax'), 36, 'what was pushed');
+        assert.equal(h.readReg32('esp'), top);
+        // Pushed again where nothing was read first.
+        h.writePhysical(FROM, new Uint8Array(FRAME));
+        await resume(cases[0].at);
+        assert.equal(h.readPhysical(top - (long ? 8 : 4), 1)[0], 1);
+    });
 }

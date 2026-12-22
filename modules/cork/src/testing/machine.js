@@ -92,7 +92,8 @@ export function createTestMachine(given = {}){
     };
     const memory = new WebAssembly.Memory({
         initial: Math.max(firstPages + executor * executorBytes(first) / PAGE,
-            runAt === undefined ? 0 : Math.ceil((runAt + ramSize) / PAGE)) });
+            // A frame past the run for one put aside (`putAside`).
+            runAt === undefined ? 0 : Math.ceil((runAt + ramSize) / PAGE) + 1) });
     const pages = createPageTable(memory, layout);
     // The frames past the RAM to the null frame, their pages closed, as an engine's are.
     closeFramesPastRam(memory, layout);
@@ -194,6 +195,22 @@ export function createTestMachine(given = {}){
         /** @param {number} value */
         setFsBase(value){
             view().setUint32(layout.fsBase, value >>> 0, true);
+        },
+        /**
+         * With `runAt`: the frame of `address` lies past the run from now on, its pages
+         * flagged to flat code as a host flags them, and `poison` where it lay.
+         * @param {number} address @param {number} poison
+         * @returns {{ at: number, home: Uint8Array }}  at: where it lies
+         */
+        putAside(address, poison){
+            const frame = Math.floor(address / PAGE);
+            const home = bytes().subarray(layout.ramBase + place(frame * PAGE)).subarray(0, PAGE);
+            const at = /** @type {number} */ (runAt) + ramSize;
+            bytes().set(home, at);
+            home.fill(poison);
+            mapFrame(frameTableOf(memory, layout), nullFrameOf(layout), frame, at - layout.ramBase);
+            pages.markRange(frame * PAGE, PAGE, PageFlag.AWAY);
+            return { at, home };
         },
         /** The function a miss of the hash calls under `resume`: the interpreter tier's
          * entry, or a stand-in. @param {Function} entry */

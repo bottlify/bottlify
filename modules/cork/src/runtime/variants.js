@@ -264,6 +264,7 @@ export function createVariants(state, onStackChecks){
     /**
      * Whether a page of the space's run may have nothing under it (`inRun`): flat code tests
      * its reads until the host says none has (`runWhole`), then compares with the run's ends.
+     * Its stores through esp too: a stack may lie in any memory of the program's.
      */
     let holed = layout.runBase !== undefined;
     const flatPageClosed = ()=>{
@@ -302,16 +303,16 @@ export function createVariants(state, onStackChecks){
         }
     };
     /** Everything mapped in the run has its memory, and will: the regions that test their
-     * reads for it go. */
+     * reads or the stack for it go. */
     const runWhole = ()=>{
         if (!holed)
         {
             return;
         }
         holed = false;
-        if (!mapped && !readsChecked)
+        if (!mapped)
         {
-            dropWhere(record=>!record.wrapped);
+            dropWhere(record=>!readsChecked && !record.wrapped || record.loose !== loose);
         }
     };
     /** One may be from now on, until the host says none is again. */
@@ -321,10 +322,10 @@ export function createVariants(state, onStackChecks){
             return;
         }
         holed = true;
-        if (!mapped && !readsChecked)
+        if (!mapped)
         {
             counts.readSwitches++;
-            dropWrapped();
+            dropWhere(record=>record.wrapped === true || record.loose === true);
         }
     };
     /** Where and when flat addressing ended, for the report.
@@ -582,7 +583,7 @@ export function createVariants(state, onStackChecks){
         flatPageClosed,
         runWhole,
         runHoled,
-        get loose(){ return loose; },
+        get loose(){ return loose && (mapped || !holed); },
         stackPages,
         watchable,
         bringsIn,

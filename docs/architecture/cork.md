@@ -268,7 +268,8 @@ for the access keeps testing one window for several (`closedReached`).
   precise mode reads of a mapped frame are not checked until the program first touches a page it
   cannot reach; from that fault on, every region tests the pages it reads. Every write checks the page's flag byte (the accesses a block makes off one register once
   for all of them, as one window). A store through `esp` alone goes unchecked while no translated
-  code lies on a thread's stack (`looseStacks`); once code is translated there, every region checks
+  code lies on a thread's stack (`looseStacks`), and in one run while no frame may lie elsewhere,
+  since a program's stack may lie in any memory of its own; once code is translated there, every region checks
   those too, and the diagnostics say which code it was (`stacksTestedFor`). A region takes in no
   code on a stack from outside one, so only code that has run there does that. Meanwhile no page of a stack is held for another thread's read (`storesTested`): a
   hold would not stop such a store. In long mode such an access through rsp takes rsp's low half, without the test of
