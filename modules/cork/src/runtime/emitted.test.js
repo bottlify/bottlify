@@ -258,7 +258,7 @@ const EMITTED = {
     // A loop of more than 32 blocks takes the dispatch: the digest's code has none.
     231: '253fdf3112b87e32',
     // A region kept held by a window tests each access by itself.
-    232: '253fdf3112b87e32',
+    232: 'e9dd876dd714ad18',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -376,6 +376,29 @@ function digest(){
         finishModule(loopsContext, [atLoop.functionIndex]);
         loops.exportFunction('region', atLoop.functionIndex);
         hash.update(`${name}:`).update(loops.toBytes());
+    }
+    // A row read and written in a loop of one block and in one of several, by windows of the row
+    // and with each access tested by itself (`ownWindows`), as a region kept held by a window
+    // is made again. L: add bl, [esi]; mov [edi], bl; (test cl, 1; jz +2; add edx, ecx;)
+    // add bl, [esi+1]; mov [edi+1], bl; dec ecx; jnz L; hlt
+    const store = [0x02, 0x1e, 0x88, 0x1f, 0x02, 0x5e, 1, 0x88, 0x5f, 1];
+    for (const [name, middle] of /** @type {[string, number[]][]} */ ([['row', []],
+        ['row of blocks', [0xf6, 0xc1, 1, 0x74, 2, 0x01, 0xca]]]))
+    {
+        const row = [...store.slice(0, 4), ...middle, ...store.slice(4), 0x49, 0x75,
+            256 - 13 - middle.length, 0xf4];
+        for (const ownWindows of [false, true])
+        {
+            const loop = formRegion(address=>row[address - 0x1000] ?? 0, 0x1000, {});
+            const rows = new ModuleBuilder();
+            const rowsContext = prepareModule(rows, layout, FEATURES, {}, { hash: true,
+                trapPort: 0xb077, resume: true, callReturn: true });
+            const atRow = emitRegion(rowsContext, loop,
+                { entryTop: 0, checked: false, ownWindows });
+            finishModule(rowsContext, [atRow.functionIndex]);
+            rows.exportFunction('region', atRow.functionIndex);
+            hash.update(`${name}:${ownWindows ? 'own:' : ''}`).update(rows.toBytes());
+        }
     }
     return hash.digest('hex').slice(0, 16);
 }
