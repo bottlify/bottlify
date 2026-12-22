@@ -93,7 +93,7 @@ export function settled(windows){
  * @param {string} site @param {number} bytes  listed
  * @param {Map<string, Made>} sites @param {number} grain
  */
-const gone = (site, bytes, sites, grain)=>!sites.has(site) && bytes > GONE * grain;
+const gone = (site, bytes, sites, grain)=>!sites.get(site)?.bytes && bytes > GONE * grain;
 
 const shown = (/** @type {number} */ bytes)=>String(Number(bytes.toPrecision(3)));
 
@@ -183,7 +183,7 @@ export function shrink(measured, listed){
                     const made = now.sites.get(site);
                     // Within what a run varies by, the larger stays: the least of many
                     // runs would accuse the next one.
-                    return [site, made?.steady && bytes > GROWN * made.bytes
+                    return [site, made && bytes > Math.max(GROWN * made.bytes, GONE * now.grain)
                         ? Number(shown(made.bytes)) : bytes];
                 })),
             numbers: list.numbers > GROWN * now.numbers ? Number(shown(now.numbers))

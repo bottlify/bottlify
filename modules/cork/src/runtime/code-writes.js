@@ -286,6 +286,14 @@ export function createCodeWrites(state){
     const sourcesOf = record=>
         /** @type {{ start: number, bytes: Uint8Array }[]} */ (record.sources);
     /**
+     * Of `records`, those a byte they were made from differs in. Its closure is here and not
+     * in `storedInto`: a variable a closure holds costs a context at every host write.
+     * @param {any[]} records @param {number} address @param {number} end
+     */
+    const changedOf = (records, address, end)=>
+        records.filter(record=>sourcesChanged(sourcesOf(record), address, end));
+
+    /**
      * Bytes at `[address, address + size)` were written while code stood on
      * their pages. A region goes when a byte it was made from now differs:
      * a program that writes its code over with the bytes already there -- a
@@ -380,7 +388,7 @@ export function createCodeWrites(state){
                 // Kept up to date for the next store into none of them.
                 pageChanged(page, address, end);
             }
-            const changed = met?.filter(record=>sourcesChanged(sourcesOf(record), address, end));
+            const changed = met && changedOf(met, address, end);
             if (changed === undefined || changed.length > 0)
             {
                 // Code hot enough to have been translated runs on as it is now,

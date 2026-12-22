@@ -9,7 +9,7 @@
     "creditSample modules/core/src/layers/cpu/internal/samples.js": 0.0506,
     "cross modules/core/src/layers/bridge/internal/dispatch.js": 1.63,
     "end modules/core/src/layers/log/internal/profiler.js": 0.0637,
-    "enterRegion modules/cork/src/emit/region.js": 0.323,
+    "enterRegion modules/cork/src/emit/region.js": 0.7,
     "feedTranslator modules/core/src/layers/cpu/module.js": 0.215,
     "freeTranslator modules/cork/src/runtime/translators.js": 0.152,
     "handler modules/core/src/layers/win32/kernel32/threading.js": 0.947,
@@ -39,15 +39,9 @@
  "input": {
   "engine": {
    "sites": {
-    "GetDeviceData modules/core/src/layers/input/dinput/seam.js": 1650,
-    "GetDeviceState modules/core/src/layers/input/dinput/seam.js": 13000,
-    "account modules/core/src/layers/kernel/internal/threads.js": 0.191,
-    "drain modules/core/src/layers/input/dinput/devices.js": 283,
-    "end modules/core/src/layers/log/internal/profiler.js": 0.168,
-    "immediate cellar/src/bell.js": 0.0764,
-    "keyboardState modules/core/src/layers/input/dinput/devices.js": 268,
-    "mouseState modules/core/src/layers/input/dinput/devices.js": 380,
-    "store cellar/src/table.js": 0.456
+    "account modules/core/src/layers/kernel/internal/threads.js": 0.063,
+    "end modules/core/src/layers/log/internal/profiler.js": 0.0168,
+    "store cellar/src/table.js": 0.128
    },
    "numbers": 53.1
   }

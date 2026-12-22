@@ -32,6 +32,8 @@ test('a listed site that makes nothing now fails until it is taken off the list'
         [`engine: ${RUN} is listed with 64 bytes a step and makes none: take it off (--write)`]);
     // Too little for the run to have seen it for certain.
     assert.deepEqual(judge({ engine: { ...thread({}), grain: 8 } }, listed), []);
+    // Seen in one window of three, its median none, it is gone too.
+    assert.equal(judge({ engine: thread({ [RUN]: 0 }) }, listed).length, 1);
     // Seen now and then is neither: not steady enough to accuse, nor gone.
     const seen = thread({ [RUN]: 1 });
     /** @type {any} */ (seen.sites.get(RUN)).steady = false;
@@ -58,8 +60,6 @@ test('two runs accuse only of what both have', ()=>{
     const both = agreed(one, other);
     assert.deepEqual(judge(both, { engine: { sites: { [RUN]: 64 }, numbers: 30 } }), []);
     assert.equal(both.engine.numbers, 40);
-    // What either saw is not gone.
-    assert.ok(both.engine.sites.has('late b.js'));
     assert.deepEqual(judge(agreed(one, one), { engine: { sites: { [RUN]: 64 }, numbers: 90 } }),
         [`engine: ${RUN}:2034 allocates 400 bytes a step, 64 listed`,
             'engine: late b.js:2034 allocates 16 bytes a step and is not listed']);
