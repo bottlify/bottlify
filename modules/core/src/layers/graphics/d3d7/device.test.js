@@ -1180,6 +1180,77 @@ test('recorded: a texture goes up once, and again only after the program wrote i
     assert.ok(root.destroyed);
 });
 
+/** The frame drawn last: the texture of each pass, and of each draw's first stage. */
+const drawnFrame = (/** @type {any} */ device)=>{
+    const commands = device.diagnostics().lastFrame;
+    const of = (/** @type {string} */ kind)=>commands.filter((/** @type {any} */ one)=>
+        one.kind === kind);
+    return { passes: of('pass').map((/** @type {any} */ one)=>one.target),
+        sampled: of('draw').map((/** @type {any} */ one)=>one.stageBindings[0]?.view.texture) };
+};
+const ON_TARGET = vertices([[0, 0, 0, 0], [8, 0, 1, 0], [0, 8, 0, 1], [8, 8, 1, 1]], true);
+
+test('recorded: a texture drawn into and then sampled reads what was drawn', async()=>{
+    // Wine's ddraw visual offscreen_test: a surface with DDSCAPS_TEXTURE and
+    // DDSCAPS_3DDEVICE is the target, then the texture, in one scene.
+    const f = recorded();
+    const { device, gpu, root, ram, target } = f;
+    const texture = surface(root, { caps: DDSCAPS_TEXTURE | DDSCAPS_3DDEVICE, width: 2, height: 2,
+        pixelFormat: ARGB32 });
+    ram.fill(0x77, texture.buffer, texture.buffer + 16);
+    assert.equal(device.SetTextureStageState(0, D3DTSS.COLOROP, D3DTOP.SELECTARG1), D3D_OK);
+    assert.equal(device.SetTextureStageState(0, D3DTSS.COLORARG1, D3DTA.TEXTURE), D3D_OK);
+    const frame = async()=>{
+        assert.equal(device.BeginScene(), D3D_OK);
+        assert.equal(device.SetTexture(0, null), D3D_OK);
+        assert.equal(device.SetRenderTarget(texture), D3D_OK);
+        assert.equal(device.Clear(0, null, 1, 0xffff00ff, 0, 0), D3D_OK);
+        assert.equal(device.SetRenderTarget(target), D3D_OK);
+        assert.equal(device.SetTexture(0, texture), D3D_OK);
+        assert.equal(device.DrawPrimitive(D3DPT.TRIANGLESTRIP, FVF_TL_TEX, ON_TARGET, 4), D3D_OK);
+        assert.equal(device.EndScene(), D3D_OK);
+        device.present(target.buffer);
+        await device.idle();
+        const { passes, sampled } = drawnFrame(device);
+        assert.equal(sampled[0], passes[0].texture, 'one texture for both');
+        assert.notEqual(passes[1].texture, passes[0].texture);
+    };
+    await frame();
+    // What the program had put there goes up before the first draw into it, and once.
+    assert.equal(gpu.count('writeTexture') + gpu.count('copyBufferToTexture'), 1);
+    await frame();
+    assert.equal(gpu.count('writeTexture') + gpu.count('copyBufferToTexture'), 1,
+        'nothing goes up over what was drawn');
+
+    // The program's own write after it is what the next draw samples.
+    assert.equal(texture.lock(null).hr, D3D_OK);
+    assert.equal(texture.unlock(null), D3D_OK);
+    assert.equal(device.BeginScene(), D3D_OK);
+    assert.equal(device.DrawPrimitive(D3DPT.TRIANGLESTRIP, FVF_TL_TEX, ON_TARGET, 4), D3D_OK);
+    assert.equal(device.EndScene(), D3D_OK);
+    device.present(target.buffer);
+    await device.idle();
+    assert.equal(gpu.count('writeTexture') + gpu.count('copyBufferToTexture'), 2);
+});
+
+test('recorded: a texture sampled first and drawn into later is one texture too', async()=>{
+    const f = recorded();
+    const { device, root, target } = f;
+    const texture = surface(root, { caps: DDSCAPS_TEXTURE | DDSCAPS_3DDEVICE, width: 2, height: 2,
+        pixelFormat: ARGB32 });
+    assert.equal(device.BeginScene(), D3D_OK);
+    assert.equal(device.SetTexture(0, texture), D3D_OK);
+    assert.equal(device.DrawPrimitive(D3DPT.TRIANGLESTRIP, FVF_TL_TEX, ON_TARGET, 4), D3D_OK);
+    assert.equal(device.SetTexture(0, null), D3D_OK);
+    assert.equal(device.SetRenderTarget(texture), D3D_OK);
+    assert.equal(device.Clear(0, null, 1, 0xffff00ff, 0, 0), D3D_OK);
+    assert.equal(device.EndScene(), D3D_OK);
+    device.present(target.buffer);
+    await device.idle();
+    const { passes, sampled } = drawnFrame(device);
+    assert.equal(passes.at(-1).texture, sampled[0]);
+});
+
 test('recorded: COLORKEYENABLE discards the texels of the texture\'s source colour key', async()=>{
     // Wine's ddraw7 test_ck_default: a texture filled with its own
     // DDCKEY_SRCBLT colour draws that colour with the state off, its

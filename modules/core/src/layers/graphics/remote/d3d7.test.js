@@ -126,8 +126,9 @@ function corners(/** @type {number[][]} */ points, /** @type {boolean} */ textur
  * @param {boolean} [ring]
  * @param {unknown[] | null} [queued]  every frame the device counts, as a graphics worker
  *     counts them (`frameQueued`)
+ * @param {boolean} [legacy]  the device as an interface before Direct3D 7 asks for it
  */
-async function framesThrough(make, ring = false, queued = null){
+async function framesThrough(make, ring = false, queued = null, legacy = false){
     const gpu = createFakeDevice();
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
@@ -191,7 +192,13 @@ async function framesThrough(make, ring = false, queued = null){
     ram.fill(0x7f, keyed.buffer, keyed.buffer + 16);
     assert.equal(keyed.setColorKey(DDCKEY_SRCBLT, { low: 0x7f7f7f7f, high: 0x7f7f7f7f }), D3D_OK);
 
-    const created = d3d.createDevice(DEVICE_IDS.TNLHAL, target);
+    // Drawn into and sampled in one frame, its top and its second level.
+    const drawn = made({ flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT
+        | DDSD_MIPMAPCOUNT, caps: DDSCAPS_TEXTURE | DDSCAPS_MIPMAP | DDSCAPS_COMPLEX
+        | DDSCAPS_3DDEVICE, width: 4, height: 4, mipMapCount: 2, pixelFormat: ARGB32 });
+    ram.fill(0x55, drawn.buffer, drawn.buffer + drawn.pitch * 4);
+
+    const created = d3d.createDevice(DEVICE_IDS.TNLHAL, target, { legacy });
     assert.equal(created.hr, D3D_OK);
     const device = created.device;
     const vb = d3d.createVertexBuffer({ caps: 0, fvf: FVF_TL, numVertices: 4 });
@@ -239,6 +246,15 @@ async function framesThrough(make, ring = false, queued = null){
         return D3D_OK;
     };
     const ONE = 0x3f800000;
+    const NONE = { r: 0, g: 0, b: 0, a: 0 };
+    const WHITE = { r: 1, g: 1, b: 1, a: 1 };
+    ok(device.SetLight(0, { Type: 3, Diffuse: WHITE, Specular: NONE, Ambient: NONE,
+        Position: { x: 0, y: 0, z: 0 }, Direction: { x: 0, y: 0.6, z: 0.8 }, Range: 0, Falloff: 0,
+        Attenuation0: 0, Attenuation1: 0, Attenuation2: 0, Theta: 0, Phi: 0 }));
+    ok(device.LightEnable(0, true));
+    ok(device.SetTransform(1, [1, 0, 0, 0, 0, 4, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]));
+    const LIT = new Uint8Array(Float32Array.from([0, 0, 0, 0, 0, -1, 1, 0, 0, 0, 0, -1,
+        0, 1, 0, 0, 0, -1]).buffer);
     ok(device.SetTextureStageState(0, D3DTSS.COLOROP, D3DTOP.MODULATE));
     ok(device.SetTextureStageState(0, D3DTSS.COLORARG1, D3DTA.TEXTURE));
 
@@ -308,6 +324,17 @@ async function framesThrough(make, ring = false, queued = null){
         {
             ok(device.DrawPrimitiveVB(D3DPT.TRIANGLESTRIP, vb.buffer, 0, 4, frame & 1));
         }
+        ok(device.SetTexture(0, null));
+        for (const level of [drawn, drawn.mipNext])
+        {
+            ok(device.SetRenderTarget(level));
+            ok(device.Clear(0, null, D3DCLEAR.TARGET, 0xff800000 + frame, 0, 0));
+        }
+        ok(device.SetRenderTarget(target));
+        ok(device.SetTexture(0, drawn));
+        ok(device.DrawPrimitive(D3DPT.TRIANGLESTRIP, FVF_TL_TEX, strip, 4));
+        // Lit under a world that scales, which an older interface's device takes otherwise.
+        ok(device.DrawPrimitive(D3DPT.TRIANGLELIST, FVF.XYZ | FVF.NORMAL, LIT, 3));
         if (frame === 1)
         {
             depth.depthFilled(null, 0x8000);
@@ -393,6 +420,15 @@ test('Direct3D 7 frames played from a record ask of the GPU what the device itse
             'and the depths read back alike');
         assert.equal(played.claims.size, 0, 'and the addresses drawn into went with the device');
     });
+
+test('a device of an interface before Direct3D 7 is played as one', async()=>{
+    const direct = await framesThrough(createDirect3D7, false, null, true);
+    const played = await framesThrough(loopback, false, null, true);
+    assert.deepEqual(played.frames.map((frame, at)=>frame === direct.frames[at]),
+        [true, true, true]);
+    assert.notEqual(direct.frames[0], (await framesThrough(createDirect3D7)).frames[0],
+        'which draws otherwise');
+});
 
 /**
  * Two frames whose draws read bytes sent batches before them: a vertex

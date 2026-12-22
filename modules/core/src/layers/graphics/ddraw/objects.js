@@ -340,6 +340,7 @@ export function depthFormatForDepth(bitDepth){
  * @property {number} backBufferCount
  * @property {number} mipMapCount     Levels from this one down; zero off a mip chain.
  * @property {Surface | null} mipNext The next smaller level.
+ * @property {Surface | null} mipAbove The level it is the next smaller of.
  * @property {(next: Surface | null) => void} setMipNext
  * @property {(faces: Surface[]) => void} setFaces  A cube map's other faces, on its first.
  * @property {number} buffer          The pixels this surface currently shows.
@@ -1450,9 +1451,14 @@ export function createDirectDraw(options = {}){
             get mipNext(){
                 return mipNext;
             },
+            mipAbove: /** @type {Surface | null} */ (null),
             /** @param {Surface | null} next */
             setMipNext(next){
                 mipNext = next;
+                if (next)
+                {
+                    next.mipAbove = /** @type {Surface} */ (surface);
+                }
             },
             /** @param {Surface[]} list */
             setFaces(list){
