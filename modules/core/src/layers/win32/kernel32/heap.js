@@ -1410,8 +1410,9 @@ const viewPageProtection = (view, page)=>{
  * @property {(kind: 'discard' | 'offer' | 'reclaim' | 'pageIn', from: number, to: number)
  *     => boolean} [hint]  The program's word about [from, to) said to the memory's frames
  *           (the memory layer's `hint`): false only where a reclaim found contents gone.
- * @property {(from: number, to: number) => void} [own]  An image's pages of [from, to) made
- *           writable are the program's own copy (the memory layer's `own`).
+ * @property {(from: number, to: number) => boolean | void} [own]  An image's pages of
+ *           [from, to) made writable are the program's own copy (the memory layer's `own`):
+ *           false where there is no commit for them.
  * @property {number} [pointerSize]  8 in a 64-bit process, whose
  *           MEMORY_BASIC_INFORMATION and MEM_ADDRESS_REQUIREMENTS are wider.
  * @property {any} [allocator]  An allocator over that arena, when one is shared.
@@ -4271,13 +4272,22 @@ export function createHeapFunctions(host){
                             ? ERROR_INVALID_ADDRESS : ERROR_INVALID_PARAMETER);
                         return 0;
                     }
+                    // A page made writable is the program's private copy from now on: its
+                    // frame is kept, not filled again from the file (the memory's `own`).
+                    // Refused here where there is no commit for it, as a write to it
+                    // could not be.
+                    const given = imageWriteCopy(protect >>> 0);
+                    if (copyOnWrite(given) && host.own?.(first, end) === false)
+                    {
+                        host.setLastError(ERROR_COMMITMENT_LIMIT);
+                        return 0;
+                    }
                     // What was written under the old protection is settled
                     // first, and a page already copied asked to be
                     // copy-on-write again is read-write, as a view's is.
                     takeImageCopies(image, first, end);
                     guest.set32(wholeAddress(oldProtect), imagePageProtection(image, first));
                     const record = imageRecord(image);
-                    const given = imageWriteCopy(protect >>> 0);
                     for (let page = first; page < end; page += PAGE_SIZE)
                     {
                         record.pages.set(page,
@@ -4286,12 +4296,6 @@ export function createHeapFunctions(host){
                     if (copyOnWrite(given) && record.watch === undefined)
                     {
                         record.watch = host.watchWrites?.(image.base, image.layout.size) ?? null;
-                    }
-                    // A page made writable is the program's private copy from now on: its
-                    // frame is kept, not filled again from the file (the memory's `own`).
-                    if (copyOnWrite(given))
-                    {
-                        host.own?.(first, end);
                     }
                     return 1;
                 }
