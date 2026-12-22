@@ -102,11 +102,16 @@ export function reportProcessorReads(reads, states, type, stream, first, count, 
     if (!points && fill !== D3DFILL.WIREFRAME && type !== D3DPT.TRIANGLEFAN
         && !(type === D3DPT.TRIANGLESTRIP && states.get(D3DRS.SHADEMODE) === D3DSHADE.FLAT))
     {
+        if (indices.pool === D3DPOOL.MANAGED
+            && (type === D3DPT.TRIANGLESTRIP || type === D3DPT.LINESTRIP))
+        {
+            noteStrip(reads, indices, startIndex, indexCount);
+        }
         return;
     }
     if (indices.pool === D3DPOOL.MANAGED)
     {
-        const size = indices.format === D3DFMT_INDEX.INDEX32 ? 4 : 2;
+        const size = indexBytes(indices);
         reportRange(reads, indices, startIndex * size, (startIndex + indexCount) * size);
     }
     if (points && stream.buffer?.pool === D3DPOOL.MANAGED)
@@ -127,6 +132,78 @@ const reportRange = (reads, buffer, from, to)=>{
     {
         reads(buffer.base + start, end - start);
     }
+};
+
+/** @param {{ format?: number }} indices */
+const indexBytes = indices=>(indices.format === D3DFMT_INDEX.INDEX32 ? 4 : 2);
+
+/**
+ * A strip the GPU draws as it is, unless WebGPU's restart value is among its indices: whether
+ * one is, is looked for when the program next locks the buffer (`namesRestart`), or never.
+ *
+ * @param {(address: number, length: number) => void} reads
+ * @param {any} indices @param {number} startIndex @param {number} indexCount
+ */
+const noteStrip = (reads, indices, startIndex, indexCount)=>{
+    const size = indexBytes(indices);
+    const from = startIndex * size;
+    const to = from + indexCount * size;
+    if (indices.locks.count > 0)
+    {
+        // Its bytes may change with no lock to come.
+        reportRange(reads, indices, from, to);
+        return;
+    }
+    const { strips } = indices;
+    strips.from = strips.to > strips.from ? Math.min(strips.from, from) : from;
+    strips.to = Math.max(strips.to, Math.min(to, indices.length));
+};
+
+/**
+ * Whether WebGPU's restart value is among the indices of the strips drawn from a buffer since
+ * it was last looked for, asked where a lock lets the program write any of them: a strip that
+ * names it is rewritten whole from guest memory where it is played, so the program may write
+ * there only after that.
+ *
+ * @param {import('../../../system/port.js').Port | undefined} guest  none where no strip is
+ *     noted: a device that draws elsewhere has one
+ * @param {any} buffer @param {number} offset @param {number} size  of the lock, 0 to the end
+ */
+export function namesRestart(guest, buffer, offset, size){
+    const { strips } = buffer;
+    const { from, to } = strips;
+    if (!guest || offset >= to || (size !== 0 && offset + size <= from))
+    {
+        return false;
+    }
+    strips.from = 0;
+    strips.to = 0;
+    const bytes = indexBytes(buffer);
+    return guest.foldRuns(buffer.base + from, Math.floor((to - from) / bytes) * bytes,
+        bytes === 2 ? restartIn16 : restartIn32, false);
+}
+
+/**
+ * @param {boolean} found @param {number} at @param {Uint8Array} bytes  the piece, or what it
+ *     lies in from `from`
+ * @param {number} [from] @param {number} [length]
+ */
+const restartIn16 = (found, at, bytes, from = 0, length = bytes.length)=>{
+    for (let k = from; !found && k < from + length; k += 2)
+    {
+        found = bytes[k] === 0xff && bytes[k + 1] === 0xff;
+    }
+    return found;
+};
+
+/** The same of 32-bit indices. @type {typeof restartIn16} */
+const restartIn32 = (found, at, bytes, from = 0, length = bytes.length)=>{
+    for (let k = from; !found && k < from + length; k += 4)
+    {
+        found = bytes[k] === 0xff && bytes[k + 1] === 0xff && bytes[k + 2] === 0xff
+            && bytes[k + 3] === 0xff;
+    }
+    return found;
 };
 
 /** Index bytes read for each byte of vertices the scan would spare comparing, at most. */

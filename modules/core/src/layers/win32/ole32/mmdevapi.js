@@ -178,8 +178,6 @@ const deviceFormat = ()=>endpointFormat(16, SUBTYPE_PCM);
  * @property {4 | 8} [pointerSize]  8 in a 64-bit process, whose pointers and
  *     PROPVARIANT are wider
  * @property {(api: string, detail: string) => void} [divergence]
- * @property {{ major: number }} [windows]  The Windows the machine says it is:
- *     MMDevAPI came with Vista, and an XP has no such class to make
  * @property {() => number} [now]  The guest's clock, in milliseconds, which a stream plays
  *     against where nothing is listening.
  * @property {() => any} [output]  The machine's mixer, when anything is listening.
@@ -200,17 +198,9 @@ const deviceFormat = ()=>endpointFormat(16, SUBTYPE_PCM);
 
 /**
  * @param {MmDevApiHost} host
- * @returns {{ streams: () => any[] } | undefined}  the WASAPI streams' account, where
- *     there is an endpoint
+ * @returns {{ streams: () => any[] }}  the WASAPI streams' account
  */
 export function registerMmDevApiClasses(host){
-    // On an XP CoCreateInstance answers REGDB_E_CLASSNOTREG, and a program
-    // that would play to an endpoint plays through DirectSound instead, as
-    // it does on Windows XP.
-    if (host.windows !== undefined && host.windows.major < 6)
-    {
-        return;
-    }
     const pointerSize = host.pointerSize ?? 4;
     const { guest } = host;
     /** A string in task memory, its terminator after it; 0 when none is left. @param {string} text */

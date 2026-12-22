@@ -1082,7 +1082,7 @@ export function createDirect3D7Seam(
                 {
                     const at = scratchBlock();
                     writePixelFormat(memory.guest, at, format);
-                    const answer = await call({ entry: callback >>> 0,
+                    const answer = await call({ entry: callback,
                         args: [at, context >>> 0], thread: asked });
                     if ((answer >>> 0) === DDENUMRET_CANCEL)
                     {
@@ -1538,7 +1538,7 @@ export function createDirect3D7Seam(
                     writeDeviceDescription(at, device.caps);
                     nameField(description, device.text);
                     nameField(name, device.name);
-                    const answer = await call({ entry: callback >>> 0,
+                    const answer = await call({ entry: callback,
                         args: [description, name, at, context >>> 0], thread: asked });
                     if ((answer >>> 0) === DDENUMRET_CANCEL)
                     {
@@ -1639,7 +1639,7 @@ export function createDirect3D7Seam(
                 {
                     const at = scratchBlock();
                     writePixelFormat(memory.guest, at, depthFormatForDepth(depth));
-                    const answer = await call({ entry: callback >>> 0,
+                    const answer = await call({ entry: callback,
                         args: [at, context >>> 0], thread: asked });
                     if ((answer >>> 0) === DDENUMRET_CANCEL)
                     {

@@ -153,14 +153,15 @@ const vectored = (count, method, defaults)=>({
 });
 
 /**
- * The first `count` of `floats`, the rest of the four `defaults`, in `NUMBERS`.
+ * `count` of `floats` from `at`, the rest of the four `defaults`, in `NUMBERS`.
  *
  * @param {Float32Array} floats @param {number} count @param {readonly number[]} defaults
+ * @param {number} [at]
  */
-const completed = (floats, count, defaults)=>{
+const completed = (floats, count, defaults, at = 0)=>{
     for (let i = 0; i < defaults.length; i++)
     {
-        NUMBERS[i] = i < count ? floats[i] : defaults[i];
+        NUMBERS[i] = i < count ? floats[at + i] : defaults[i];
     }
     return NUMBERS;
 };
@@ -527,8 +528,7 @@ Object.assign(TABLE, {
     glStencilMaskSeparate: same('uu', 'glStencilMaskSeparate'),
     glUseProgram: same('u', 'glUseProgram'),
 });
-TABLE.glBlendColor = { args: 4, make: (context, c)=>context.glBlendColor(c.argFloats[0],
-    c.argFloats[1], c.argFloats[2], c.argFloats[3]) };
+TABLE.glBlendColor = listed(4, 'glBlendColorv');
 TABLE.glBindFramebuffer = { args: 2,
     make: (context, c)=>context.bindFramebuffer(c.arg(0) >>> 0, c.arg(1) >>> 0, false) };
 TABLE.glBindFramebufferEXT = { args: 2,
@@ -602,8 +602,8 @@ TABLE.glUniformMatrix4x2fv = {
 for (const count of [2, 3, 4])
 {
     /** @param {any} context @param {number} unit @param {Float32Array} from @param {number} at */
-    const coordinates = (context, unit, from, at)=>context.glMultiTexCoord4fARB(unit, from[at],
-        from[at + 1], count > 2 ? from[at + 2] : 0, count > 3 ? from[at + 3] : 1);
+    const coordinates = (context, unit, from, at)=>
+        context.glMultiTexCoord4fvARB(unit, completed(from, count, VERTEX, at));
     /** @type {import('../d3d8/commands.js').CommandEntry} */
     const given = { args: 1 + count,
         make: (context, c)=>coordinates(context, c.arg(0) >>> 0, c.argFloats, 1) };

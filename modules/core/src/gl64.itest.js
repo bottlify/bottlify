@@ -18,6 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createApp } from './app.js';
+import { fixedPastFourGiB } from './fixed-base.fixture.js';
 import { runInGraphicsThread } from './host/graphics-thread.fixture.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
 
@@ -38,23 +39,9 @@ const holds = (bytes, part)=>{
     return false;
 };
 
-/**
- * The program with no relocations, as its header says it: it runs at its own base alone.
- *
- * @param {Uint8Array} image
- */
-const heldAtItsBase = image=>{
-    const view = new DataView(image.buffer, image.byteOffset);
-    const header = view.getUint32(0x3c, true);
-    // IMAGE_FILE_RELOCS_STRIPPED, in the file header's characteristics.
-    view.setUint16(header + 22, view.getUint16(header + 22, true) | 1, true);
-    assert.ok(view.getBigUint64(header + 48, true) >= 2n ** 32n, 'its base is past 4 GiB');
-    return image;
-};
-
 for (const [where, placed] of /** @type {const} */ ([
     ['moved below 4 GiB', (/** @type {Uint8Array} */ image)=>image],
-    ['at its base past 4 GiB', heldAtItsBase],
+    ['at its base past 4 GiB', fixedPastFourGiB],
 ]))
 {
     test(`a 64-bit program ${where} draws with OpenGL: a clear and two triangles, swapped`,

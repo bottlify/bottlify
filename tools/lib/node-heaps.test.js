@@ -37,22 +37,21 @@ test('each worker\'s allocations between two readings are read apart, by its nam
     {
         busy.postMessage('');
         await once(busy, 'message');
-        const before = await heaps.begin();
+        await heaps.begin();
         busy.postMessage('');
         await once(busy, 'message');
         const after = await heaps.end();
         assert.deepEqual(after.map(({ name })=>name).sort(), ['busy', 'idle', 'main']);
         const bytesOf = (/** @type {string} */ name)=>{
-            const profile = (/** @type {any[]} */ from)=>
-                from.find(one=>one.name === name).profile;
-            return heapSites(profile(after), profile(before)).sites
+            const { profile } = /** @type {any} */ (after.find(one=>one.name === name));
+            return heapSites(profile).sites
                 .filter(({ site })=>site.startsWith('makes '))
                 .reduce((sum, { bytes })=>sum + bytes, 0);
         };
         assert.ok(Math.abs(bytesOf('busy') / MADE - 1) < 0.25, `${bytesOf('busy')} of ${MADE}`);
         assert.equal(bytesOf('idle'), 0);
         assert.equal(bytesOf('main'), 0);
-        const { total } = heapSites(after[0].profile, before[0].profile);
+        const { total } = heapSites(after[0].profile);
         assert.ok(total < 65536, `reading the workers counted ${total} bytes as this thread's`);
     }
     finally
@@ -67,6 +66,7 @@ test('a worker that ended before it was read is named, not left out', async()=>{
     const gone = await open('gone');
     try
     {
+        await heaps.begin();
         await gone.terminate();
         await assert.rejects(heaps.end(), /not measured: gone ended before it was read/);
     }
@@ -82,9 +82,12 @@ test('a worker that does not answer is an error, not an empty profile', async()=
     const asleep = new Worker(`const { parentPort } = require('node:worker_threads');
         const { spawnSync } = require('node:child_process');
         parentPort.postMessage('ready');
-        spawnSync(process.execPath, ['-e', 'setTimeout(()=>{}, 1500)']);`,
+        parentPort.once('message', ()=>
+            spawnSync(process.execPath, ['-e', 'setTimeout(()=>{}, 1500)']));`,
     { eval: true, name: 'asleep' });
     await once(asleep, 'message');
+    await heaps.begin();
+    asleep.postMessage('');
     await setTimeout(200);
     try
     {

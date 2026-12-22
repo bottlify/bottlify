@@ -53,7 +53,7 @@ import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, refreshRatesOf }
 import { ADAPTER_STRING_LENGTH, D3DADAPTER_IDENTIFIER8, D3DADAPTER_IDENTIFIER8_FIELDS,
     D3DCLIPSTATUS8, D3DDEVICE_CREATION_PARAMETERS, D3DGAMMARAMP, D3DRASTER_STATUS,
     GAMMA_RAMP_ENTRIES } from '../d3d8/structs.js';
-import { vertexCountOf } from '../d3d8/render.js';
+import { vertexCountOf } from '../d3d8/primitives.js';
 import { PALETTE_BYTES } from '../d3d9/device.js';
 import { drawArray } from '../internal/guest-records.js';
 import { GuestSpan } from '../internal/guest-span.js';

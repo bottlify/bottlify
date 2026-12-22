@@ -826,9 +826,9 @@ export function createDriveFunctions(host){
                 }
                 guest.setText(wholeAddress(systemName), system, wide);
             }
-            writeDwordIf(serial >>> 0, number);
-            writeDwordIf(componentLength >>> 0, component);
-            writeDwordIf(flags >>> 0, kept);
+            writeDwordIf(wholeAddress(serial), number);
+            writeDwordIf(wholeAddress(componentLength), component);
+            writeDwordIf(wholeAddress(flags), kept);
             return 1;
         },
     });

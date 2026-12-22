@@ -383,9 +383,6 @@ async function garbageOf(context, span){
     return await settledBytes(play, 4 * ROUNDS * RECORDS) / (ROUNDS * RECORDS);
 }
 
-/** Calls whose context methods still take fractions one by one, each a number on the heap. */
-const ONE_BY_ONE = /^gl(BlendColor|MultiTexCoord)/;
-
 test('no call the ring carries leaves anything for the collector on its way to the context',
     async()=>{
         const bytes = new Uint8Array(new SharedArrayBuffer(0x80000));
@@ -413,7 +410,7 @@ test('no call the ring carries leaves anything for the collector on its way to t
             }
         }
         const left = [];
-        for (const name of names.filter(entry=>!ONE_BY_ONE.test(entry)))
+        for (const name of names)
         {
             const made = await garbageOf(context, runOf(bytes, guest, name,
                 heads.get(name) ?? []));

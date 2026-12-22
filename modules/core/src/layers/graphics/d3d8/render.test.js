@@ -36,17 +36,15 @@ import {
     D3DUSAGE, D3D_OK, D3DERR_INVALIDCALL,
 } from './constants.js';
 import { createDirect3D8 } from './device.js';
+import { IDENTITY, multiplyMatrices } from './matrix.js';
+import { vertexCountOf } from './primitives.js';
 import {
-    IDENTITY, LIGHT_FLOATS, UNIFORM_AT, UNIFORM_FLOATS, colorToFloats, expandTexels, eyePosition,
-    gpuFormatOf,
-    normalMatrixFor, normalMatrixOf, viewerDirection,
-    HARDWARE_SAMPLER, filledIndices, indicesFrom, listIndices, multiplyMatrices, packLight,
-    pipelineStateOf,
-    samplerFlagsOf,
-    screenExtent, transformPosition, uniformBlock, uniformsOf, pixelUniformsOf, fogModeOf, fogOf,
-    addressVariantOf, clipMaskOf, clipPlanesOf, isAffine, lodBiasOf, samplerDescriptorOf,
-    stageCascade,
-    vertexCountOf, describeConstants, describeDeclaration,
+    LIGHT_FLOATS, UNIFORM_AT, UNIFORM_FLOATS, colorToFloats, expandTexels, eyePosition,
+    gpuFormatOf, normalMatrixFor, normalMatrixOf, viewerDirection, HARDWARE_SAMPLER,
+    filledIndices, indicesFrom, listIndices, packLight, pipelineStateOf, samplerFlagsOf,
+    screenExtent, transformPosition, uniformBlock, uniformsOf, pixelUniformsOf, fogModeOf,
+    fogOf, addressVariantOf, clipMaskOf, clipPlanesOf, isAffine, lodBiasOf, samplerDescriptorOf,
+    stageCascade, describeConstants, describeDeclaration,
 } from './render.js';
 import { parseShader } from '../d3d9/shader.js';
 import { createBackend } from '../webgpu/backend.js';

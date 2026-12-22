@@ -8,8 +8,9 @@
  * Views of files that agree with their file, the one copy Windows keeps of its pages. A
  * view's written pages go to it as they are flushed, unmapped or read by a handle, and at
  * the edges of a turn where another view of the file stands; what is written to it goes
- * into every view. Another view's store is so seen from the next turn on, by the processes
- * of one engine thread (`roadmap/decisions.md` A303).
+ * into every view (`roadmap/decisions.md` A303). Promised to the processes of one engine
+ * thread, from the next turn on. Not promised: agreement within a turn, nor of processes in
+ * workers of their own before one flushes, unmaps or maps anew (`roadmap/file-frames.md`).
  */
 
 import { copyOnWrite, writtenCopy } from './view-rights.js';
@@ -312,6 +313,11 @@ export function createFileViews(){
         return waits.length === 0 ? null : Promise.all(waits).then(()=>{});
     };
 
+    /** `settle` of the crowded views that are the process's own, or of those that are not.
+     * @param {number} process @param {boolean} own */
+    const settleOf = (process, own)=>settle(
+        view=>(view.process === process) === own && crowded(view));
+
     return {
         /** @param {FileView} view */
         attach(view){
@@ -361,9 +367,10 @@ export function createFileViews(){
          * @param {number} process @param {boolean} own
          */
         agree(process, own){
+            // Apart: a closure here would make its context at every turn, with no view too.
             if (views.size > 1)
             {
-                settle(view=>(view.process === process) === own && crowded(view));
+                settleOf(process, own);
             }
         },
 

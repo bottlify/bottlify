@@ -1155,6 +1155,7 @@ export function createSeh(host){
         raise,
         unwind,
         chain,
+        vectored,
 
         /**
          * A guest access a host call made for the program and memory refused,

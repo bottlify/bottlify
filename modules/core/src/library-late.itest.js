@@ -14,6 +14,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import { createApp } from './app.js';
 import { libraryPlaces } from './process/library-layout.js';
 import { parsePe, rvaToFileOffset } from './layers/loader/internal/pe.js';
@@ -167,3 +168,55 @@ for (const bits of /** @type {const} */ ([32, 64]))
             assert.match(lost[0].detail, /d3dx9_30\.dll.*the network is gone/);
         });
 }
+
+const REGDB_E_CLASSNOTREG = 0x80040154;
+/** CLSID_MMDeviceEnumerator and IID_IUnknown, as they lie in memory. */
+const ENUMERATOR = [0x95, 0x03, 0xde, 0xbc, 0x2f, 0xe5, 0x7c, 0x46, 0x8e, 0x3d, 0xc4, 0x57,
+    0x92, 0x91, 0x69, 0x2e];
+const UNKNOWN = [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+
+/** A program that exits with what CoCreateInstance of MMDevAPI's enumerator answers. */
+const enumerates = ()=>buildExe({
+    imports: { 'KERNEL32.dll': ['ExitProcess'], 'ole32.dll': ['CoInitialize', 'CoCreateInstance'] },
+    data: { clsid: ENUMERATOR, iid: UNKNOWN, out: new Array(8).fill(0) },
+    code: ({ iat, at })=>[
+        0x6a, 0, 0xff, 0x15, ...u32(iat('CoInitialize')),
+        0x68, ...u32(at('out')), 0x68, ...u32(at('iid')), 0x6a, 1, 0x6a, 0,
+        0x68, ...u32(at('clsid')), 0xff, 0x15, ...u32(iat('CoCreateInstance')),
+        0x50, 0xff, 0x15, ...u32(iat('ExitProcess')),
+    ],
+});
+
+test('a class of a later Windows is not registered, and its server is not asked for', async()=>{
+    /** @type {string[]} */
+    const loaded = [];
+    const hooks = registerHooks({ load(url, context, next){
+        loaded.push(url);
+        return next(url, context);
+    } });
+    try
+    {
+        for (const [windows, answer, servers] of /** @type {const} */ ([
+            ['winxp', REGDB_E_CLASSNOTREG, 0], ['win7', 0, 1]]))
+        {
+            const app = await createApp(/** @type {any} */ ({ executable: enumerates(), windows }));
+            /** @type {any[]} */
+            const lost = [];
+            app.on('loss', (/** @type {any} */ payload)=>lost.push(payload));
+            try
+            {
+                assert.equal(await app.run({ timeoutMs: 30000 }) >>> 0, answer, windows);
+            }
+            finally
+            {
+                await app.dispose();
+            }
+            assert.deepEqual(lost, [], windows);
+            assert.equal(loaded.filter(url=>url.endsWith('/mmdevapi.js')).length, servers, windows);
+        }
+    }
+    finally
+    {
+        hooks.deregister();
+    }
+});

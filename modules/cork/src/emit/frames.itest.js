@@ -26,14 +26,14 @@ import { MODE_64 } from '../decode/decoder.js';
 import { emitRegion, enterRegion, Exit, finishModule, mathImports, prepareModule }
     from './region.js';
 import { createTestMachine } from '../testing/machine.js';
-import { FIXED_FRAME_MISS, STACK_FRAME_MISS, registerValues, stackWindow } from './memory.js';
+import { FIXED_FRAME_MISS, HELD, STACK_FRAME_MISS, registerValues, stackWindow } from './memory.js';
 import { closeTables, f64Table, openTables } from './workspace.js';
 import { buildHelpersModule } from './helpers.js';
 import { BlockMemory } from '../interp.js';
 import { Tables, mmuAt, nullFrameOf, ownLayout, pagesFor, pageFlagsAt, tablesSize,
     writeStackBounds } from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
-import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, mapFrame, markSeams }
+import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED, mapFrame, markSeams }
     from '@bottlify/cellar';
 import { createMachine } from '../machine.js';
 import { placeFrames, scrambleFrames, scrambleFramesMoving, writePlaced }
@@ -277,7 +277,7 @@ function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap, at = 
     { env: { memory } }).exports;
     const compiled = new WebAssembly.Instance(new WebAssembly.Module(builder.toBytes()),
         { env: { memory, ...helpers, ...mathImports(), rdtsc: ()=>0, trap: trap ?? (()=>0) } });
-    const label = unit.labels.get(at);
+    const label = new Map(unit.labels).get(at);
     assert.notEqual(label, undefined);
     return ()=>enterRegion(/** @type {Function} */ (compiled.exports.region),
         /** @type {number} */ (label), 10, view, layout);
@@ -285,6 +285,38 @@ function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap, at = 
 
 for (const bits of /** @type {const} */ ([32, 64]))
 {
+    test(`a read held at its frame's end hands over the flags the code after it reads (${bits})`,
+        ()=>{
+            for (const [left, below] of [[1, 1], [3, 0]])
+            {
+                const layout = ownLayout({ ramSize: 1 << 20, bits });
+                const area = layout.tables + tablesSize(layout);
+                const memory = new WebAssembly.Memory({ initial: pagesFor(layout,
+                    tablesSize(layout) + WASM_INTERPRETER_AREA) });
+                const bytes = new Uint8Array(memory.buffer);
+                const view = new DataView(memory.buffer);
+                const pc = 0x10000;
+                // mov ecx, 3fffeh; mov eax, left; mov edx, 2; cmp eax, edx; mov eax, [ecx];
+                // setb bl; hlt
+                bytes.set([0xb9, ...le(0x3fffe), 0xb8, ...le(left), 0xba, ...le(2), 0x39, 0xd0,
+                    0x8b, 0x01, 0x0f, 0x92, 0xc3, 0xf4], layout.ramBase + pc);
+                view.setUint32(layout.eip, pc, true);
+                view.setUint32(mmuAt(layout) + 3 * 4, FRAME_SEAM, true);
+                bytes.set([0x11, 0x22, 0x33, 0x44], layout.ramBase + 0x3fffe);
+                assert.equal(translatedRead(memory, layout, bits, pc)(),
+                    Exit.UNTRANSLATED | HELD << 8);
+                assert.equal(view.getUint32(layout.eip, true), pc + 17, 'at the read');
+                // The interpreter makes the read and goes on.
+                const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: 2,
+                    statics: layout.regs + WASM_INTERPRETER_STATICS_AT, parkBase: 0 });
+                assert.ok(tier);
+                assert.equal(tier.run(10), WasmExit.HALT);
+                const reg = (/** @type {number} */ r)=>view.getUint32(
+                    layout.regs + r * (bits === 64 ? 8 : 4), true);
+                assert.deepEqual([reg(0), reg(3) & 0xff], [0x44332211, below]);
+            }
+        });
+
     test(`a JS read on a mixed frame uses its untagged delta (${bits})`, ()=>{
         const layout = ownLayout({ ramSize: 1 << 20, bits });
         const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
@@ -671,8 +703,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const unit = emitRegion(ctx, region, {});
         finishModule(ctx, [unit.functionIndex]);
         const weight = builder.toBytes().length / code.length;
-        // Each load's rare exits one test and one call of the shared helper (`frameHit`):
-        // 50.5 wasm bytes a guest byte (32-bit) and 51.4 (64-bit), 87.0 and 87.9 inline.
+        // Each load's rare exits one test and one way out (`takeFrameEntry`).
         assert.ok(weight < 60, `${weight.toFixed(1)} wasm bytes a guest byte`);
     });
 
@@ -1106,7 +1137,7 @@ function sumRegion(bits, order, start, count, stride){
     const compiled = new WebAssembly.Instance(new WebAssembly.Module(builder.toBytes()),
         { env: { memory, ...helpers, ...mathImports(), rdtsc: ()=>0, trap: ()=>0 } });
     const exit = enterRegion(/** @type {Function} */ (compiled.exports.region),
-        /** @type {number} */ (unit.labels.get(pc)), 50_000_000, view, layout);
+        /** @type {number} */ (new Map(unit.labels).get(pc)), 50_000_000, view, layout);
     return { exit: exit & 0xff, eax: view.getUint32(layout.regs, true),
         esi: view.getUint32(layout.regs + 6 * (bits / 8), true) };
 }

@@ -27,7 +27,7 @@ import { DRAW, SHADOW } from '../seam/block.js';
 import { D3DERR_INVALIDCALL, D3DFMT_INDEX, D3DFVF_RESERVED0, D3DUSAGE } from './constants.js';
 import { lightFromDwords, materialOf } from '../seam/structs.js';
 import { blankLight, blankMaterial } from './state-values.js';
-import { vertexCountOf } from './render.js';
+import { vertexCountOf } from './primitives.js';
 import { sizedList } from '../internal/sized-list.js';
 
 /** Where a record's arguments start, in dwords. */

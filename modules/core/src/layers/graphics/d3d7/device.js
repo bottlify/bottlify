@@ -49,10 +49,11 @@ import { D3D7_COMMANDS } from './commands.js';
 import { DRAW } from '../seam/block.js';
 import { D3DCLEAR, D3DLOCK, D3DFMT_INDEX, D3DTSS } from '../d3d8/constants.js';
 import { createDefaultRenderStates } from '../d3d8/renderstates.js';
+import { createStageProcessing } from '../d3d8/stage-processing.js';
 import { createDefaultStageStates } from '../d3d8/stagestates.js';
-import {
-    IDENTITY, STAGE_COUNT, createRenderer, multiplyMatrices, vertexCountOf,
-} from '../d3d8/render.js';
+import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
+import { vertexCountOf } from '../d3d8/primitives.js';
+import { STAGE_COUNT, createRenderer } from '../d3d8/render.js';
 import { fullTarget } from '../webgpu/internal/viewport.js';
 import { copyLight, copyMaterial, createViewports, writeLight, writeMaterial }
     from '../d3d8/state-values.js';
@@ -698,6 +699,8 @@ export function createDirect3D7(ddraw, services = {}){
         /** @type {Map<number, { light: Light, enabled: boolean }>} */
         const lights = new Map();
         const material = defaultMaterial();
+        /** Moved each time `material` is written over: the object stays the same. */
+        let materialVersion = 0;
         const viewportOf = createViewports();
         /**
          * The last power SetMaterial gave that was not zero, which is what
@@ -976,6 +979,7 @@ export function createDirect3D7(ddraw, services = {}){
         };
         let baseVertexIndex = 0;
         let drawFvf = 0;
+        const { answer: stages } = createStageProcessing();
         // Whether the buffer being drawn was transformed with D3DVOP_CLIP,
         // which the runtime clips when it draws it (decisions.md A45).
         let clipsTransformed = false;
@@ -1017,11 +1021,15 @@ export function createDirect3D7(ddraw, services = {}){
             get material(){
                 return material;
             },
+            get materialVersion(){
+                return materialVersion;
+            },
             get backBuffer(){
                 return targetAdapters.get(presenting) ?? targetAdapterFor(renderTarget);
             },
             get stageProcessing(){
-                return { vertexShader: 0, fvf: drawFvf, pixelShader: 0 };
+                stages.fvf = drawFvf;
+                return stages;
             },
             get clipsTransformed(){
                 return clipsTransformed;
@@ -1566,6 +1574,7 @@ export function createDirect3D7(ddraw, services = {}){
                     return DDERR_INVALIDPARAMS;
                 }
                 writeMaterial(material, value);
+                materialVersion++;
                 if (material.Power !== 0)
                 {
                     processedPower = material.Power;

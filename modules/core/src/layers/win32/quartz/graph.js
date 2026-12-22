@@ -743,7 +743,17 @@ function createQuartz(host){
      *             sampleRate: number, channels: number,
      *             positionMs: number, film: number } | null}
      */
-    const tick = (nowMs, soundOwedMs = null, play = undefined)=>{
+    const tick = (nowMs, soundOwedMs = null, play = undefined)=>(
+        playing.size === 0 ? null : playFilms(nowMs, soundOwedMs, play));
+
+    /**
+     * `tick` where a film plays. Apart from it, as its closures hold what it is given and that
+     * costs a context at every call: asked at every turn, and most programs play no film.
+     *
+     * @param {number} nowMs @param {number | null} soundOwedMs
+     * @param {import('./clip.js').FilmAudio} [play]
+     */
+    const playFilms = (nowMs, soundOwedMs, play)=>{
         /** @type {ReturnType<typeof tick>} */
         let shown = null;
         for (const graph of [...playing])

@@ -38,6 +38,9 @@
 import { GuestSpan, putBytes, sourceFields } from '../internal/guest-span.js';
 import { visitRecords } from '../internal/guest-records.js';
 import { writeRange } from '../../../system/port.js';
+import { createFrameHistory } from './frame-history.js';
+import { IDENTITY, multiplyMatrices } from './matrix.js';
+import { vertexCountOf } from './primitives.js';
 import { HashedStates } from './statehash.js';
 import { createDynamicVerify } from './verify-dynamic.js';
 import {
@@ -234,45 +237,6 @@ const TRUNCATION_SAMPLES = 8;
 export const STAGE_COUNT = 8;
 
 // --- pure arithmetic, exported so the byte-exact tests can hold it to account ---
-
-/** @type {readonly number[]} */
-export const IDENTITY = Object.freeze([
-    1, 0, 0, 0,
-    0, 1, 0, 0,
-    0, 0, 1, 0,
-    0, 0, 0, 1,
-]);
-
-/**
- * `a * b` for two row-major matrices, in the row-vector convention Direct3D
- * uses: a point goes through `a` first and then `b`, and the world, view and
- * projection matrices combine in that order.
- *
- * The product is uploaded in memory order and read by WGSL as column-major,
- * which hands the shader the transpose -- and a column-vector multiply by the
- * transpose is exactly a row-vector multiply by the original. No transpose is
- * ever done explicitly, and doing one would be the error.
- *
- * @param {ArrayLike<number>} a
- * @param {ArrayLike<number>} b
- * @param {Float32Array} [out]  Where the product goes; fresh when not given.
- * @returns {Float32Array}
- */
-export function multiplyMatrices(a, b, out = new Float32Array(16)){
-    for (let row = 0; row < 4; row++)
-    {
-        for (let column = 0; column < 4; column++)
-        {
-            let sum = 0;
-            for (let k = 0; k < 4; k++)
-            {
-                sum += a[row * 4 + k] * b[k * 4 + column];
-            }
-            out[row * 4 + column] = sum;
-        }
-    }
-    return out;
-}
 
 /**
  * A point as a row vector through a matrix, homogeneous coordinate included.
@@ -511,37 +475,6 @@ export function colorToFloats(dword){
         b: (dword & 0xff) / 255,
         a: (dword >>> 24) / 255,
     };
-}
-
-/**
- * How many vertices a primitive count spans, or zero for a type that is not
- * one -- which is what makes a zero count and an unknown type the same refusal.
- *
- * @param {number} type       D3DPRIMITIVETYPE
- * @param {number} primitiveCount
- * @returns {number}
- */
-export function vertexCountOf(type, primitiveCount){
-    if (!(primitiveCount > 0))
-    {
-        return 0;
-    }
-    switch (type)
-    {
-        case D3DPT.POINTLIST:
-            return primitiveCount;
-        case D3DPT.LINELIST:
-            return primitiveCount * 2;
-        case D3DPT.LINESTRIP:
-            return primitiveCount + 1;
-        case D3DPT.TRIANGLELIST:
-            return primitiveCount * 3;
-        case D3DPT.TRIANGLESTRIP:
-        case D3DPT.TRIANGLEFAN:
-            return primitiveCount + 2;
-        default:
-            return 0;
-    }
 }
 
 /**
@@ -4377,7 +4310,6 @@ export function createRenderer(options){
             : 0;
         if (fogMode !== 0)
         {
-            frameStats.fogged++;
             // Read every fogged draw, kept as one short string per frame. The
             // sampled sets below stop at the first few hundred draws of a run,
             // so they describe how a program started and cannot show a setting
@@ -4390,12 +4322,11 @@ export function createRenderer(options){
             {
                 prepared.fogSetting = fogSettingOf(model) + (layout ? '' : shaderFogOf(model));
             }
-            frameStats.fog = prepared.fogSetting;
             // And how many draws ran under each setting: a program fogs its
             // sky, its ground and its interface differently, and a frame that
             // goes wrong is one where a draw ran under another draw's fog --
             // which only a count per setting can show.
-            frameStats.fogs.set(frameStats.fog, (frameStats.fogs.get(frameStats.fog) ?? 0) + 1);
+            frameStats.foggedBy(prepared.fogSetting);
         }
         if (!layout)
         {
@@ -6778,6 +6709,23 @@ export function createRenderer(options){
 
     // --- recording ---
 
+    /** When the frame whose end on the GPU is waited for was handed over, or -1 (`askBehind`). */
+    let behindSince = -1;
+    const toldBehind = ()=>{
+        const behind = clock() - behindSince;
+        behindSince = -1;
+        timing.gpuFrames++;
+        timing.gpuMs += behind;
+        timing.worstGpuMs = Math.max(timing.worstGpuMs, behind);
+    };
+    const notTold = ()=>{
+        behindSince = -1;
+    };
+    /** What each pipeline came to, by its promise. @type {WeakMap<any, PromiseSettledResult<any>>} */
+    const settledPipelines = new WeakMap();
+    /** `outcomesOf`'s answer. @type {any[]} */
+    const outcomes = [];
+
     /** Arenas of frames already replayed, for the next recording to take. @type {any[]} */
     const arenas = [];
     /** Every arena made, for their memory to go with the device. @type {any[]} */
@@ -6802,27 +6750,14 @@ export function createRenderer(options){
         }
         recorded.texels.length = 0;
     };
-    /**
-     * What one frame drew, as it is being recorded: closed out at present.
-     *
-     * `textures` counts the textures sampled, each once (`countedIn`), and a
-     * target's `offscreen` says a draw went into it while it was not the back
-     * buffer.
-     *
-     * @returns {{ draws: number, placeholder: number, truncated: number, fogged: number,
-     *             fog: string, fogs: Map<string, number>,
-     *     uploads: number, textures: number, clears: number, clearColor: number,
-     *     offscreenDraws: number, drawMs: number, heldDraws: number,
-     *     targets: Map<any, { draws: number, views: number[], offscreen: boolean }> }}
-     */
-    const blankFrameStats = ()=>({
-        draws: 0, placeholder: 0, truncated: 0, uploads: 0, fogged: 0, fog: '',
-        fogs: new Map(), textures: 0, clears: 0, clearColor: -1, offscreenDraws: 0,
-        drawMs: 0, heldDraws: 0, targets: new Map(),
-    });
-    let frameStats = blankFrameStats();
-    /** The viewports counted for one target, past which a frame says only that there were more. */
-    const VIEWS_COUNTED = 8;
+    /** What each frame drew, the one being recorded among them (`frame-history.js`). */
+    const frameHistory = createFrameHistory(240, import.meta.BOTTLIFY_DIAGNOSTICS !== false);
+    let frameStats = frameHistory.current();
+    /** @param {any} surface  drawn into for the first time in the frame, or none */
+    const newTarget = surface=>{
+        const desc = surface ? describe(surface) : null;
+        return frameStats.addTarget(surface, desc ? desc.Width : -1, desc ? desc.Height : -1);
+    };
     /**
      * A draw into its target, and through which viewport: a frame drawing
      * four times as much after a small turn of the camera says by these
@@ -6830,75 +6765,15 @@ export function createRenderer(options){
      * through a viewport a cascade) or a pass of its own.
      *
      * @param {RenderModel} model
-     * @returns {{ draws: number, views: number[], offscreen: boolean }} the target's count
      */
     const countTarget = model=>{
-        let into = frameStats.targets.get(model.renderTarget);
-        if (into === undefined)
-        {
-            into = { draws: 0, views: [], offscreen: false };
-            frameStats.targets.set(model.renderTarget, into);
-        }
+        const surface = model.renderTarget;
+        const into = frameStats.targetOf(surface) ?? newTarget(surface);
         into.draws++;
         const { x, y, width, height } = model.viewport.rect;
-        const views = into.views;
-        for (let at = 0; at < views.length; at += 4)
-        {
-            if (views[at] === x && views[at + 1] === y && views[at + 2] === width
-                && views[at + 3] === height)
-            {
-                return into;
-            }
-        }
-        if (views.length < VIEWS_COUNTED * 4)
-        {
-            views.push(x, y, width, height);
-        }
+        into.through(x, y, width, height);
         return into;
     };
-    /**
-     * The targets a frame drew into while they were not the back buffer.
-     *
-     * @param {Map<any, { offscreen: boolean }>} targets
-     */
-    const offscreenTargetsOf = targets=>{
-        let count = 0;
-        for (const into of targets.values())
-        {
-            count += into.offscreen ? 1 : 0;
-        }
-        return count;
-    };
-    /**
-     * A frame's draws by the target they went into, in the order it first
-     * drew into each: `back` for the one presented, the target's size, its
-     * draws and, past one, the viewports they were drawn through.
-     *
-     * @param {Map<any, { draws: number, views: number[] }>} targets @param {any} backBuffer
-     */
-    const targetsOf = (targets, backBuffer)=>[...targets].map(([target, into])=>{
-        const desc = target ? describe(target) : null;
-        const views = into.views.length / 4;
-        return `${target === backBuffer ? 'back ' : ''}`
-            + `${desc ? `${desc.Width}x${desc.Height}` : 'none'} x${into.draws}`
-            + `${views > 1 ? ` in ${views}${views === VIEWS_COUNTED ? '+' : ''} views` : ''}`;
-    }).join(', ');
-    /**
-     * `drawMs` is what the frame's draws took this side as the program made
-     * them, one in `DRAWS_A_TIMING` timed for them all, `replayMs` what its
-     * replay onto the device took once presented,
-     * and `heldDraws` the draws that found bytes the program had written
-     * since the last to send first (`readHeld`): a diagnostics build's
-     * account of a draw's cost on the machine it ran on, frame by frame.
-     * `targets` is where the draws went (`targetsOf`).
-     *
-     * @type {{ index: number, draws: number, placeholder: number, truncated: number,
-     *     uploads: number, textures: number, fogged: number, fog: string, fogs: string,
-     *     lights: string, clears: number, clearColor: string, offscreenDraws: number,
-     *     offscreenTargets: number, targets: string, viewport: string, target: string,
-     *     drawMs?: number, heldDraws?: number, replayMs?: number }[]} */
-    const frameHistory = [];
-    const FRAME_HISTORY = 240;
     /**
      * The last frame presented, in numbers only (`FrameFigures`): what a live
      * view reads once a frame, where `frameHistory` is a report's.
@@ -11171,9 +11046,6 @@ export function createRenderer(options){
                 // The frame whose draws counted it (`frameStats.textures`).
                 countedIn: -1,
                 ones: sampledOnes(desc.format),
-                // A per-texture generation of its contents, so a preparation
-                // key can say which bytes it was built against without a
-                // global counter that would invalidate every other texture's.
                 ...desc,
             };
             textures.set(texture, entry);
@@ -12308,63 +12180,23 @@ export function createRenderer(options){
             kept = 0;
             const shown = describe(model.backBuffer);
             const rect = model.viewport.rect;
-            /** @type {(typeof frameHistory)[number]} */
-            const told = {
-                index: counters.frames,
-                draws: frameStats.draws,
-                placeholder: frameStats.placeholder,
-                truncated: frameStats.truncated,
-                uploads: frameStats.uploads,
-                textures: frameStats.textures,
-                // What decides a black or a frozen picture: a frame that only
-                // cleared, or drew only into targets that are not the one
-                // shown, or a viewport that was not the back buffer at all.
-                clears: frameStats.clears,
-                clearColor: frameStats.clearColor < 0
-                    ? '' : `#${frameStats.clearColor.toString(16).padStart(8, '0')}`,
-                offscreenDraws: frameStats.offscreenDraws,
-                offscreenTargets: offscreenTargetsOf(frameStats.targets),
-                targets: targetsOf(frameStats.targets, model.backBuffer),
-                viewport: `${rect.x},${rect.y} ${rect.width}x${rect.height}`,
-                target: `${shown.Width}x${shown.Height}`,
-                fogged: frameStats.fogged,
-                fog: frameStats.fog,
-                fogs: [...frameStats.fogs].map(([setting, draws])=>`${setting}x${draws}`)
-                    .join(' '),
-                // The lights as the frame ended, colour and position each. A
-                // scene that brightens and darkens on its own is either lit
-                // differently frame to frame or drawn differently, and this
-                // is what separates the two.
-                lights: enabledLights(model).map(light=>
-                    `${round(light.Diffuse.r)},${round(light.Diffuse.g)},${round(light.Diffuse.b)}`
-                    + `@${Math.round(light.Position.x)},${Math.round(light.Position.y)}`
-                    + `,${Math.round(light.Position.z)}`).join(' '),
-            };
-            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
-            {
-                told.drawMs = Math.round(frameStats.drawMs * 100) / 100;
-                told.heldDraws = frameStats.heldDraws;
-                // Its replay comes later, and says how long it took then.
-                recorded.told = told;
-            }
+            const told = frameHistory.close(counters.frames, model.backBuffer, shown.Width,
+                shown.Height, rect, enabledLights(model));
+            // Its replay comes later, and says how long it took then.
+            recorded.told = told;
             presentedFrame.index = told.index;
             presentedFrame.draws = told.draws;
             presentedFrame.offscreenDraws = told.offscreenDraws;
             presentedFrame.offscreenTargets = told.offscreenTargets;
             presentedFrame.clears = told.clears;
-            presentedFrame.clearColor = frameStats.clearColor;
+            presentedFrame.clearColor = told.clearColor;
             presentedFrame.viewportX = rect.x;
             presentedFrame.viewportY = rect.y;
             presentedFrame.viewportWidth = rect.width;
             presentedFrame.viewportHeight = rect.height;
             presentedFrame.targetWidth = shown.Width;
             presentedFrame.targetHeight = shown.Height;
-            frameHistory.push(told);
-            if (frameHistory.length > FRAME_HISTORY)
-            {
-                frameHistory.shift();
-            }
-            frameStats = blankFrameStats();
+            frameStats = frameHistory.current();
             const replayed = ++counters.frames;
             const shotAsked = liveDump?.snapshot ? snapshotAsked(liveDump) : null;
             chain = chain.then(()=>replay(recorded, surface,
@@ -12592,7 +12424,7 @@ export function createRenderer(options){
                 // fifty can be found: a draw that sampled the placeholder, a
                 // cascade cut short, a texture uploaded, how many textures
                 // the frame drew with.
-                recentFrames: frameHistory.slice(),
+                recentFrames: frameHistory.told(),
                 timing: { ...timing },
                 occlusionTrace: occlusionTrace.slice(),
                 // Empty unless the build asked for it; see `dumpDraws`.
@@ -12708,6 +12540,85 @@ export function createRenderer(options){
     }
 
     /**
+     * Settles once each of `pipelines` has, or null where all have: a frame's were built
+     * frames before, and `Promise.allSettled` made several objects of each every time.
+     *
+     * @param {any[]} pipelines  promises of them
+     * @returns {Promise<any> | null}
+     */
+    function unsettled(pipelines){
+        /** @type {Set<any> | null} */
+        let owed = null;
+        for (let index = 0; index < pipelines.length; index++)
+        {
+            if (!settledPipelines.has(pipelines[index]))
+            {
+                (owed ??= new Set()).add(pipelines[index]);
+            }
+        }
+        return owed && Promise.all([...owed].map(async pipeline=>{
+            const [outcome] = await Promise.allSettled([pipeline]);
+            settledPipelines.set(pipeline, outcome);
+        }));
+    }
+
+    /**
+     * What each of a frame's pipelines came to, in a list filled again for the next frame.
+     *
+     * @param {any[]} pipelines
+     */
+    function outcomesOf(pipelines){
+        while (outcomes.length > pipelines.length)
+        {
+            outcomes.pop();
+        }
+        for (let index = 0; index < pipelines.length; index++)
+        {
+            outcomes[index] = settledPipelines.get(pipelines[index]);
+        }
+        return outcomes;
+    }
+
+    /**
+     * Adds what a frame's occlusion passes counted once it comes back. Not waited for: the
+     * next frame replays meanwhile, and a count is settled once every frame it counted in has.
+     *
+     * @param {() => Promise<number[]>} counted
+     * @param {{ slots: any[], areas: number[], touched: Set<any> }} occlusion
+     */
+    function countLater(counted, { slots, areas, touched }){
+        counted().then(samples=>{
+            samples.forEach((value, slot)=>{
+                if (slots[slot])
+                {
+                    slots[slot].total += countedSamples(value, areas[slot] ?? 0);
+                }
+            });
+            for (const count of touched)
+            {
+                count.outstanding--;
+                if (count.ended && count.outstanding === 0)
+                {
+                    settleOcclusion(count);
+                }
+            }
+        }).catch(failure);
+    }
+
+    /**
+     * Times how far the GPU runs behind what was handed to it: an answer that needs the GPU -
+     * a count, a read back - waits that long. One frame at a time, the next once it is told.
+     */
+    function askBehind(){
+        const done = behindSince < 0 ? backend.workDone?.() : null;
+        if (done)
+        {
+            behindSince = clock();
+            done.then(toldBehind, notTold);
+        }
+    }
+
+    /**
      * @param {any} recorded
      * @param {any} surface what to present, or null for a flush
      * @param {any} [snapshot] a backend surface to read back after the replay
@@ -12719,7 +12630,7 @@ export function createRenderer(options){
      */
     async function replay(recorded, surface, snapshot = null, again = null){
         const waitFrom = clock();
-        const pipelines = await Promise.allSettled(recorded.pipelines);
+        await unsettled(recorded.pipelines);
         // A read of depths (`readDepth`) through the pipelines of its format.
         const depthRead = snapshot?.depthOf
             ? await Promise.allSettled([snapshot.built]).then(([made])=>made)
@@ -12754,7 +12665,8 @@ export function createRenderer(options){
         let shot = null;
         try
         {
-            replayInto(frame, pipelines, recorded, surface, again?.cut ?? -1);
+            replayInto(frame, outcomesOf(recorded.pipelines), recorded, surface,
+                again?.cut ?? -1);
             if (occlusion && occlusion.touched.size > 0)
             {
                 counted = frame.occlusionResults();
@@ -12848,42 +12760,16 @@ export function createRenderer(options){
             timing.replays++;
             timing.replayMs += took;
             timing.worstReplayMs = Math.max(timing.worstReplayMs, took);
-            if (recorded.told && again === null)
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && recorded.told && again === null)
             {
-                recorded.told.replayMs = Math.round(took * 100) / 100;
+                recorded.told.replayMs = took;
             }
-            // How far the GPU runs behind what was handed to it: an answer
-            // that needs the GPU -- a count, a read back -- waits that long.
-            const submitted = clock();
-            backend.workDone?.()?.then(()=>{
-                const behind = clock() - submitted;
-                timing.gpuFrames++;
-                timing.gpuMs += behind;
-                timing.worstGpuMs = Math.max(timing.worstGpuMs, behind);
-            }, ()=>{});
+            askBehind();
         }
         lastFrame = recorded.commands;
         if (counted && occlusion)
         {
-            // Not waited for: the next frame replays while these come back,
-            // and a count is settled once every frame it counted in has.
-            const { slots, areas, touched } = occlusion;
-            counted().then(samples=>{
-                samples.forEach((value, slot)=>{
-                    if (slots[slot])
-                    {
-                        slots[slot].total += countedSamples(value, areas[slot] ?? 0);
-                    }
-                });
-                for (const count of touched)
-                {
-                    count.outstanding--;
-                    if (count.ended && count.outstanding === 0)
-                    {
-                        settleOcclusion(count);
-                    }
-                }
-            }).catch(failure);
+            countLater(counted, occlusion);
         }
         const pixels = shot ? await shot() : undefined;
         if (read)

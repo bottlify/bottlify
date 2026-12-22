@@ -42,18 +42,23 @@
 
 import {
     D3DCLEAR, D3DCREATE, D3DDEVTYPE, D3DERR_DEVICELOST, D3DERR_DEVICENOTRESET,
-    D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, D3DERR_NOTFOUND, D3DFMT, D3DLIGHTTYPE, D3DPOOL,
-    D3DFMT_VERTEXDATA, D3DPRESENTFLAG, D3DRTYPE, D3DSBT, D3DTS, D3DUSAGE, D3D_OK, FORMAT_INFO,
-    blockAligned, isCompressed, isShaderHandle,
+    D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE, D3DERR_NOTFOUND, D3DFMT, D3DLIGHTTYPE,
+    D3DLOCK, D3DPOOL, D3DFMT_VERTEXDATA, D3DPRESENTFLAG, D3DRTYPE, D3DSBT, D3DTS, D3DUSAGE,
+    D3D_OK, FORMAT_INFO, blockAligned, isCompressed, isShaderHandle,
     surfaceBytes, surfacePitch,
 } from './constants.js';
 import { GAMMA_RAMP_ENTRIES } from './structs.js';
 import { DEFAULT_RENDER_STATES, createDefaultRenderStates } from './renderstates.js';
+import { createStageProcessing } from './stage-processing.js';
 import { createDefaultStageStates } from './stagestates.js';
-import { IDENTITY, STAGE_COUNT, createRenderer, vertexCountOf } from './render.js';
+import { IDENTITY } from './matrix.js';
+import { vertexCountOf } from './primitives.js';
+import { STAGE_COUNT, createRenderer } from './render.js';
 import { copyLight, copyMaterial, createViewports, sameLight, sameMaterial, writeLight,
     writeMaterial } from './state-values.js';
-import { createIndexRanges, reportDynamicReads, reportProcessorReads } from './drawn.js';
+import {
+    createIndexRanges, namesRestart, reportDynamicReads, reportProcessorReads,
+} from './drawn.js';
 import { storageCalls } from './storages.js';
 import { applyBlock, captureBlock, emptyBlock, fillBlock } from './stateblock.js';
 import { processStreams } from './process.js';
@@ -323,6 +328,8 @@ function isTransformType(type){
  *     Told of every frame a present queues; what it answers is what the
  *     present waits on before it answers the program. Absent, a present never
  *     waits.
+ * @property {() => void} [playedFirst]  a device that draws elsewhere's: the call being made
+ *     returns once every draw before it is played
  * @property {(address: number, length: number) => void} [drawReads]  what the processor of a
  *     device that draws elsewhere reads to make a draw (`drawn.js` reportProcessorReads)
  * @property {(buffer: any, from: number, to: number) => void} [drawsFrom]
@@ -450,7 +457,7 @@ export function createDirect3D8(options = {}){
         backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
-        drawReads, occlusionCounted, leftStorage,
+        drawReads, playedFirst, occlusionCounted, leftStorage,
         rectangleBump, renderedElsewhere, watchWrites, tookIn, verifyDynamic, texelCache,
         scratches, holds,
         ...caps
@@ -462,7 +469,7 @@ export function createDirect3D8(options = {}){
         backend, guest, createSampler, allocate: guestMemory,
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
-        drawReads, occlusionCounted, leftStorage,
+        drawReads, playedFirst, occlusionCounted, leftStorage,
         rectangleBump, renderedElsewhere, watchWrites, tookIn, verifyDynamic, texelCache,
         scratches, holds,
     };
@@ -852,10 +859,11 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
      * bound the same way are the same answer.
      *
      * @type {{ vertexShader: number, pixelShader: number, shader: unknown, pixel: unknown,
-     *     answer: any }}
+     *     known: boolean }}
      */
     const heldProcessing = { vertexShader: 0, pixelShader: 0, shader: null, pixel: null,
-        answer: null };
+        known: false };
+    const stages = createStageProcessing(vertexConstants, pixelConstants);
     let nextStateBlock = 1;
 
     // Whoever lets the last reference go -- the program, or a resource or
@@ -1416,6 +1424,11 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 {
                     return D3DERR_INVALIDCALL;
                 }
+                if (buffer.strips.to > 0 && (flags & D3DLOCK.READONLY) === 0
+                    && namesRestart(services.guest, buffer, offset, size))
+                {
+                    services.playedFirst?.();
+                }
                 // The storage it is on now: a move in the guest changes it.
                 out.pBits = buffer.base + offset;
                 return D3D_OK;
@@ -1427,6 +1440,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
 
             /** How many locks are held, which nest (`createBufferLocks`): its `lockCount`. */
             locks,
+            /** The bytes strips were drawn from since the last lock (`namesRestart`). */
+            strips: { from: 0, to: 0 },
         });
         Object.assign(buffer, storageCalls(buffer, storages,
             { allocate, renderer, left: services.leftStorage }));
@@ -3898,11 +3913,12 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             // Asked for by every draw: the answer is kept while the bindings
             // and the shader objects they name are the ones it was made from.
             const held = heldProcessing;
-            if (held.answer !== null && held.vertexShader === boundVertexShader
+            const { answer, program } = stages;
+            if (held.known && held.vertexShader === boundVertexShader
                 && held.pixelShader === boundPixelShader && held.shader === shader
                 && held.pixel === pixel)
             {
-                return held.answer;
+                return answer;
             }
             // A handle naming no live shader -- a block applied after a
             // delete -- is a stage nothing can draw, so it has no program.
@@ -3911,33 +3927,28 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             held.pixelShader = boundPixelShader;
             held.shader = shader;
             held.pixel = pixel;
-            held.answer = {
-                vertexShader: programmed || (handle && !shader) ? boundVertexShader : 0,
-                fvf: handle ? 0 : boundVertexShader,
-                fixedFunctionLayout: shader && !programmed ? shader.layout : null,
-                fixedFunctionVertex: !programmed,
-                pixelShader: fvfAlone ? 0 : boundPixelShader,
-                program: drawable && (programmed || pixel)
-                    ? {
-                        vertex: programmed?.parsed ?? null,
-                        vertexShader: programmed,
-                        vertexId: programmed?.handle ?? 0,
-                        pixel: pixel?.parsed ?? null,
-                        pixelShader: pixel,
-                        pixelId: pixel?.handle ?? 0,
-                        // The declaration a handle carries, or the one its
-                        // vertex format spells; a format is never odd, so its
-                        // number is never a handle's.
-                        declaration: shader
-                            ? shader.declaration.elements
-                            : elementsOfFormat(boundVertexShader),
-                        declarationId: shader ? shader.handle : boundVertexShader,
-                        vertexConstants,
-                        pixelConstants,
-                    }
-                    : null,
-            };
-            return held.answer;
+            held.known = true;
+            answer.vertexShader = programmed || (handle && !shader) ? boundVertexShader : 0;
+            answer.fvf = handle ? 0 : boundVertexShader;
+            answer.fixedFunctionLayout = shader && !programmed ? shader.layout : null;
+            answer.fixedFunctionVertex = !programmed;
+            answer.pixelShader = fvfAlone ? 0 : boundPixelShader;
+            answer.program = drawable && (programmed || pixel) ? program : null;
+            if (answer.program)
+            {
+                program.vertex = programmed?.parsed ?? null;
+                program.vertexShader = programmed;
+                program.vertexId = programmed?.handle ?? 0;
+                program.pixel = pixel?.parsed ?? null;
+                program.pixelShader = pixel;
+                program.pixelId = pixel?.handle ?? 0;
+                // The declaration a handle carries, or the one its vertex format
+                // spells; a format is never odd, so its number is never a handle's.
+                program.declaration = shader ? shader.declaration.elements
+                    : elementsOfFormat(boundVertexShader);
+                program.declarationId = shader ? shader.handle : boundVertexShader;
+            }
+            return answer;
         },
     };
 

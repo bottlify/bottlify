@@ -2735,7 +2735,7 @@ export function createGdiFunctions(host){
                     guest.setBytes(block, bytes);
                     guest.fill(block + enumSize, 0, metricSize);
                     (wide ? writeTextMetricsW : writeTextMetrics)(guest, block + enumSize, metrics);
-                    answer = (await call(proc >>> 0,
+                    answer = (await call(proc,
                         [block, block + enumSize, strike ? RASTER_FONTTYPE : ENUMERATED_FONTTYPE,
                             /** @type {number} */ (lParam)], thread)) | 0;
                     if (answer === 0)

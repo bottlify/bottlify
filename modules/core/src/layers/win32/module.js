@@ -100,8 +100,8 @@ import {
 } from './advapi32/registry.js';
 import { createGdiFunctions } from './gdi32/functions.js';
 import { createSteamStart } from './steamclient/steam-start.js';
-import { STEAM_PATH, announceSteamClient, createSteamclientFunctions, steamClientDll,
-    steamFilesOf, steamLaunchEnvironment } from './steamclient/functions.js';
+import { STEAM_PATH, announceSteamClient, steamClientDll, steamLaunchEnvironment }
+    from './steamclient/client.js';
 import { createSocketRegistry } from './wsock32/sockets.js';
 import { createLoopbackAdapter } from './wsock32/loopback.js';
 import { createWinmmFunctions, WINMM_ORDINALS } from './winmm/functions.js';
@@ -877,7 +877,7 @@ export function createWin32Module(){
             // Told apart from the classes of the libraries a making makes on its way.
             /** @type {Set<string>} */
             const servedInside = new Set();
-            const lazyLibraries = createLazyLibraries({ code: LIBRARY_CODE,
+            const lazyLibraries = createLazyLibraries({ code: LIBRARY_CODE, windows: windows.major,
                 brought: ()=>loadGuestCode(pointerSize === 8 ? 64 : 32),
                 around: (name, make)=>{
                     const before = new Set(com.registered());
@@ -2398,6 +2398,9 @@ export function createWin32Module(){
                 block: (thread, reason)=>kernel.block(thread, reason),
                 /** @param {any} thread @param {number} [result] */
                 wake: (thread, result)=>kernel.wake(thread, result),
+                /** @param {any} thread @param {string} reason */
+                rewait: (thread, reason)=>kernel.rewait(thread, reason),
+                now: ()=>kernel.clock.virtualTime(),
                 /** @param {any} thread */
                 park: thread=>bridge.park(thread),
                 /** @param {number} bytes */
@@ -2749,6 +2752,7 @@ export function createWin32Module(){
                     guest,
                     unwinder,
                     longState: ()=>cpuRegisters.long(),
+                    vectored: seh.vectored,
                     /** @param {any} call */
                     callFunclet: ({ entry, rcx = 0, rdx = 0, r8 = 0, r9 = 0, stack, thread })=>
                         raxOf(bridge.callGuest({ entry, args: [rcx, rdx, r8, r9], thread,
@@ -3089,7 +3093,7 @@ export function createWin32Module(){
             lazyLibraries.serve('MMDevAPI.dll', ({ registerMmDevApiClasses })=>{
                 mmDevApi = registerMmDevApiClasses({
                     registry: com, vtables: comVtables, heap, guest,
-                    pointerSize, windows, divergence: config?.divergence,
+                    pointerSize, divergence: config?.divergence,
                     // A stream plays into the mixer waveOut writes to, against the
                     // guest's clock where nothing listens, and an event-driven one is
                     // woken by the multimedia timers.
@@ -3347,7 +3351,6 @@ export function createWin32Module(){
             const threadPool = createThreadPool({
                 guest,
                 kernel,
-                pointerSize,
                 // A timer's due time and a wait's time-out are read
                 // from the caller's FILETIME, against the wall clock.
                 register: (name, fn)=>bridge.register(name, fn),
@@ -5871,17 +5874,19 @@ export function createWin32Module(){
                 // The Steam client's side of a game's Steamworks calls, for the
                 // account the launcher signed in with (steamclient/): the
                 // library of the process's width, as the client installs both.
-                [steamClientDll(pointerSize)]: ()=>createSteamclientFunctions({ guest,
-                    account: config?.steam ?? null,
-                    allocate: displayHost.allocate,
-                    register: (name, fn)=>bridge.register(name, fn),
-                    answerHigh: high=>bridge.answerHigh(high),
-                    environment: name=>Object.entries(/** @type {any} */ (
-                        libraries['KERNEL32.dll'])?.[ENVIRONMENT_NOW]?.() ?? {})
-                        .find(([variable])=>variable.toUpperCase() === name.toUpperCase())?.[1]
+                [steamClientDll(pointerSize)]: (/** @type {import('./library-code.js')
+                    .CodeOf<'steamclient.dll'>} */ { createSteamclientFunctions, steamFilesOf })=>
+                    createSteamclientFunctions({ guest,
+                        account: config?.steam ?? null,
+                        allocate: displayHost.allocate,
+                        register: (name, fn)=>bridge.register(name, fn),
+                        answerHigh: high=>bridge.answerHigh(high),
+                        environment: name=>Object.entries(/** @type {any} */ (
+                            libraries['KERNEL32.dll'])?.[ENVIRONMENT_NOW]?.() ?? {})
+                            .find(([variable])=>variable.toUpperCase() === name.toUpperCase())?.[1]
                         ?? null,
-                    files: steamFilesOf(filesystem, volume),
-                    divergence: config?.divergence, log: text=>trace(`steamclient: ${text}`) }),
+                        files: steamFilesOf(filesystem, volume),
+                        divergence: config?.divergence, log: text=>trace(`steamclient: ${text}`) }),
                 // Chromium's embedding API, answered by the host's own browser
                 // rather than by the framework a program ships (libcef/).
                 'libcef.dll': ({ createLibcefFunctions })=>createLibcefFunctions({ guest,

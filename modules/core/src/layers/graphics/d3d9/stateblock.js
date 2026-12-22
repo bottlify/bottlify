@@ -28,7 +28,7 @@
 import { copyLight } from '../d3d8/state-values.js';
 import { D3DRS } from './constants.js';
 import { MAX_STREAMS } from './declaration.js';
-import { IDENTITY } from '../d3d8/render.js';
+import { IDENTITY } from '../d3d8/matrix.js';
 import { captureInto } from '../d3d8/stateblock.js';
 import { D3DSAMP, D3DTSS9, SAMPLER_STATE_KEY } from './samplerstates.js';
 

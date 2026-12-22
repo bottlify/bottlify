@@ -62,8 +62,10 @@ const LONG_FRAME_SLOTS = 10;
  * @param {any} deps.memory
  * @param {(name: string, popBytes: number, options?: object) => { id: number, address: number }}
  *        deps.reserveTrap
+ * @param {(address: number) => { name: string, kind: string } | undefined} [deps.regionAt]
+ *        What the process has at an address: a routine is not called where it has nothing.
  */
-export function createCallbacks({ cpu, kernel, memory, reserveTrap }){
+export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = undefined }){
     /** The stub every guest callback returns to. Taken on first use, once. */
     /** @type {number | null} */
     let sentinelId = null;
@@ -287,7 +289,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap }){
         quad(frameBase + 32, sentinelAddress);
         // The routine, popped first (`LONG_CALL_CODE`): below the frame, so the
         // stack the routine starts on is the frame's alone.
-        quad(frameBase - 8, BigInt(wholeAddress(entry)));
+        quad(frameBase - 8, BigInt(entry));
         return { frameBase, extent: frameBase + slots * 8, start: frameBase - 8 };
     }
 
@@ -318,6 +320,18 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap }){
         if (entry === 0)
         {
             throw new Error(`bridge: ${by} asked to run guest code at address zero`);
+        }
+        // Nor is one where the process has nothing: a routine's address cut to its low half
+        // ran zeros to the end of their page, and faulted there with nobody's name on it.
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && regionAt)
+        {
+            const held = regionAt(entry);
+            if (!held || held.kind === 'reserved')
+            {
+                throw new Error(`bridge: ${by} asked to run guest code at 0x${entry.toString(16)},`
+                    + ' in no image and no memory of the process'
+                    + ` (${held?.name ?? 'nothing there'})`);
+            }
         }
 
         // The call in flight decides where the frame goes, and the callback
@@ -409,12 +423,12 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap }){
         const frames = callbackFrames(thread);
         calls++;
         deepest = Math.max(deepest, frames.length + 1);
-        started.push({ entry: wholeAddress(entry), by, thread: thread.name });
+        started.push({ entry, by, thread: thread.name });
         if (started.length > STARTED_RING)
         {
             started.shift();
         }
-        frames.push({ frameBase, extent, settle, epoch, now, entry: wholeAddress(entry), by,
+        frames.push({ frameBase, extent, settle, epoch, now, entry, by,
             since: Date.now() });
         // Off to run guest code, whatever it was doing before.
         awaitHost(thread, false);
@@ -597,7 +611,9 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap }){
          * @returns {Promise<number> & { high?: number }}  `high`, once resolved: the
          *     high half of a 64-bit routine's RAX
          */
-        call({ thread, entry, args = [], stackAtRest, by = 'somewhere', registers }){
+        call({ thread, entry: given, args = [], stackAtRest, by = 'somewhere', registers }){
+            // The routine's address made whole once, here: who hands it passes on what it has.
+            const entry = wholeAddress(given);
             /** @type {(value: number) => void} */
             let resolved = ()=>{};
             /** @type {Promise<number> & { high?: number }} */
@@ -633,7 +649,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap }){
          * @param {string} [call.by]
          * @param {(value: number) => void} call.onReturn
          */
-        callNow({ thread, entry, args = [], stackAtRest, by = 'somewhere', onReturn }){
+        callNow({ thread, entry: given, args = [], stackAtRest, by = 'somewhere', onReturn }){
+            const entry = wholeAddress(given);
             const frameBase = enter({ thread, entry, args, stackAtRest, by, settle: onReturn,
                 now: true });
             const start = startOf(entry);

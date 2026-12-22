@@ -182,8 +182,9 @@ What step 2 does without the contract above, and must not:
    of a call that leaves the region (esp as the callee left it: `ret 8` pops its arguments), and
    a block one proof brings at two offsets (`boundedStack`, `stackProofs`). A block several
    proofs reach takes each one's offset and is no proof itself; every proof proves the window of
-   every offset the region reaches from any of them. A miss leaves for the variant without the stack's
-   delta. Only `[esp + disp]` takes the delta: an index's offset is not in the window.
+   every offset the region reaches from any of them. After a wasm call esp is compared with the
+   bounds the function kept beside its delta (`holdStackBounds`), so neither is loaded again. A miss
+   leaves for the variant without the stack's delta. Only `[esp + disp]` takes the delta: an index's offset is not in the window.
 5. **Tests.** `emit/frames.itest.js`: frames with CHECK (unmapped, mixed), whose reads fault
    precisely, translated as interpreted; two equal CHECK entries side by side; a fiber's stack
    (esp moved into ordinary memory across a frame's end, the push read back by its address) and a

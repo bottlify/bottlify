@@ -500,6 +500,7 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  *     wrote: (address: number, length: number) => void,
  *     read: (address: number, length: number) => void, outward: (value: any) => any,
  *     drawsFrom: (buffer: any, from: number, to: number) => void,
+ *     playedFirst: () => void,
  *     moved: (buffer: any) => void,
  *     claim: (address: number, length: number) => void,
  *     twin: (work: () => void) => void,
@@ -512,7 +513,8 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  *     asked for so far has come, null when none is outstanding;
  *     and `read` -- by a device that reads the program's memory at the call
  *     rather than through its locks -- every read, whose bytes the played
- *     device is sent ahead of the call; `drawsFrom` the bytes of a dynamic
+ *     device is sent ahead of the call; `playedFirst` has the call being made
+ *     return only once it is played; `drawsFrom` the bytes of a dynamic
  *     buffer a draw reads, of which what the program wrote since they were
  *     last sent goes ahead of the call; `moved` a buffer put on another of its storages;
  *     `twin` runs `work`, writes the call makes that its played twin makes in its own
@@ -2605,6 +2607,9 @@ export function createRecording(options){
         },
         moved(buffer){
             moved.add(buffer);
+        },
+        playedFirst(){
+            fenceDue = true;
         },
         read(address, length){
             // Written into the record when the call is finished, before the

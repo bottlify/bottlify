@@ -41,6 +41,7 @@ import {
 import { parseGuid } from '../../../system/guid.js';
 import { GUID, struct } from '../../../system/layout.js';
 import { wholeAddress } from '../../../system/address.js';
+import { noteRing } from '../../../system/note-ring.js';
 import {
     FORMAT_WaveFormatEx, IID_IMediaObject, IID_IMediaObjectInPlace, MEDIASUBTYPE_IEEE_FLOAT,
     MEDIASUBTYPE_PCM, MEDIATYPE_Audio,
@@ -556,6 +557,17 @@ export function createPublisher({ publishInterface }){
 }
 
 /**
+ * The calls a streaming program makes many times a second, as the report's trace says them:
+ * by the buffer's number and the call's own.
+ * @type {Record<string, (buffer: number, first: number, second: number, third: number) => string>}
+ */
+const CALL_TEXT = {
+    GetPos: (buffer, play, write, status)=>`b${buffer} GetPos p=${play} w=${write} st=${status}`,
+    Lock: (buffer, offset, bytes)=>`b${buffer} Lock off=${offset} bytes=${bytes}`,
+    Unlock: buffer=>`b${buffer} Unlock`,
+};
+
+/**
  * The DirectSound library and everything behind it.
  *
  * @param {Object} deps
@@ -671,19 +683,12 @@ export function createDirectSound({
     // dies: Play's loop flag, what GetCurrentPosition handed back, where Stop
     // left the cursor. Totals cannot show a sequence, and the sequence is what
     // a program's own sound engine decided.
-    /** @type {string[]} */
-    const events = [];
+    const events = noteRing(48);
     /** Every buffer asked for, with its flags and the answer; kept whole. */
     /** @type {string[]} */
     const creations = [];
-    /** @param {string} line */
-    const record = line=>{
-        events.push(line);
-        if (events.length > 48)
-        {
-            events.shift();
-        }
-    };
+    /** A call of `CALL_TEXT`, with its buffer and numbers, or a line as it is. */
+    const record = events.note;
     /**
      * The last level a program asked for. DSSCL_NORMAL is 1, and the levels
      * above it are what Windows requires before the primary format may be set.
@@ -701,9 +706,10 @@ export function createDirectSound({
      * @param {any} buffer
      */
     const deliver = buffer=>{
-        for (const event of buffer.drainNotifications())
+        const passed = buffer.drainNotifications();
+        for (let at = 0; at < passed.length; at++)
         {
-            signal?.(event);
+            signal?.(passed[at]);
         }
     };
 
@@ -1175,7 +1181,7 @@ export function createDirectSound({
             const { play: at, write: ahead } = buffer.cursors();
             answer32(play, at);
             answer32(write, ahead);
-            record(`b${buffers.indexOf(buffer)} GetPos p=${at} w=${ahead} st=${buffer.status()}`);
+            record('GetPos', '', buffers.indexOf(buffer), at, ahead, buffer.status());
             return DS_OK;
         },
 
@@ -1250,7 +1256,7 @@ export function createDirectSound({
          */
         Lock(buffer, [offset, bytes, p1, n1, p2, n2, flags]){
             calls.Lock = (calls.Lock || 0) + 1;
-            record(`b${buffers.indexOf(buffer)} Lock off=${offset >>> 0} bytes=${bytes >>> 0}`);
+            record('Lock', '', buffers.indexOf(buffer), offset >>> 0, bytes >>> 0);
             if ((p1 >>> 0) === 0)
             {
                 return DSERR_INVALIDPARAM;
@@ -1277,7 +1283,7 @@ export function createDirectSound({
 
         /** HRESULT Unlock(LPVOID p1, DWORD n1, LPVOID p2, DWORD n2) */
         Unlock(buffer, [p1, n1, p2, n2]){
-            record(`b${buffers.indexOf(buffer)} Unlock`);
+            record('Unlock', '', buffers.indexOf(buffer));
             // A range is named by its pointer; the sizes are not looked at,
             // save by the effects, which run over what was written.
             if (!buffer.unlock([p1 >>> 0, p2 >>> 0].filter(at=>at !== 0)))
@@ -2140,7 +2146,7 @@ export function createDirectSound({
         return (async()=>{
             for (const args of entries)
             {
-                if ((await callGuest(callback >>> 0, args, thread) | 0) === 0)
+                if ((await callGuest(callback, args, thread) | 0) === 0)
                 {
                     break;
                 }
@@ -2302,9 +2308,12 @@ export function createDirectSound({
 
         /**
          * The buffers a look has something to do with (`awake` above). Each is
-         * let back to sleep by `rest` once a look found it idle and still held.
+         * let back to sleep by `rest` once a look found it idle and still held: the walk's
+         * own set, which may lose the buffer it stands at.
+         *
+         * @returns {ReadonlySet<any>}
          */
-        awakeBuffers: ()=>[...awake],
+        awakeBuffers: ()=>awake,
 
         /** @param {any} buffer  idle and reachable: nothing to do until it is called */
         rest: buffer=>{
@@ -2321,7 +2330,7 @@ export function createDirectSound({
          */
         pruneReleased(){
             // A buffer's references move only by a call that wakes it.
-            for (const buffer of [...awake])
+            for (const buffer of awake)
             {
                 if (!buffer.reachable() && !activeEffects.has(buffer))
                 {
@@ -2440,13 +2449,13 @@ export function createDirectSound({
                 },
                 /** There is none. */
                 DirectSoundCaptureEnumerateA: {
-                    sig: 'HRESULT DirectSoundCaptureEnumerateA/W(callback, '
-                        + 'context)',
+                    sig: 'HRESULT DirectSoundCaptureEnumerateA/W('
+                        + 'LPDSENUMCALLBACK lpDSEnumCallback, LPVOID lpContext)',
                     handler: ()=>DS_OK,
                 },
                 DirectSoundCaptureEnumerateW: {
-                    sig: 'HRESULT DirectSoundCaptureEnumerateA/W(callback, '
-                        + 'context)',
+                    sig: 'HRESULT DirectSoundCaptureEnumerateA/W('
+                        + 'LPDSENUMCALLBACK lpDSEnumCallback, LPVOID lpContext)',
                     handler: ()=>DS_OK,
                 },
                 /**
@@ -2493,7 +2502,8 @@ export function createDirectSound({
         diagnostics: ()=>({
             buffers: buffers.length,
             calls,
-            events: [...events],
+            events: events.read((what, who, buffer, first, second, third)=>
+                CALL_TEXT[what]?.(buffer, first, second, third) ?? what),
             refusedInterfaces: publisher.refused(),
             creations: [...creations],
             cooperativeLevel,
