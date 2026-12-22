@@ -34,6 +34,7 @@
 import { encodeAnsi } from '../kernel32/locale.js';
 import { after } from '../common/after.js';
 import { wholeAddress } from '../common/pointers.js';
+import { dialogTemplate } from '../common/dialog-template.js';
 import { utf16z } from '../common/utf16.js';
 import { userLayouts } from '../user32/structs.js';
 import { NMHDR } from './notify.js';
@@ -616,26 +617,6 @@ export function createPropertySheetFunctions(host){
      * @param {number} flags @param {string} caption
      */
     const sheetTemplate = (flags, caption)=>{
-        /** @type {number[]} */
-        const words = [];
-        const pushWord = (/** @type {number} */ value)=>words.push(value & 0xffff);
-        const pushDword = (/** @type {number} */ value)=>{
-            pushWord(value);
-            pushWord(value >>> 16);
-        };
-        const text = (/** @type {string} */ value)=>{
-            for (let index = 0; index < value.length; index++)
-            {
-                pushWord(value.charCodeAt(index));
-            }
-            pushWord(0);
-        };
-        const align = ()=>{
-            if (words.length % 2 !== 0)
-            {
-                pushWord(0);
-            }
-        };
         const shown = (/** @type {boolean} */ on)=>(on ? WS_VISIBLE : 0);
         // A Wizard97 header, shown for the pages that have one: the band,
         // its title and subtitle, and the line under it.
@@ -673,39 +654,9 @@ export function createPropertySheetFunctions(host){
                     shown((flags & PSH_HASHELP) !== 0) | WS_TABSTOP | BS_PUSHBUTTON],
             ];
         const style = (flags & PSH_MODELESS) !== 0 ? SHEET_STYLE | WS_VISIBLE : SHEET_STYLE;
-        pushDword(style);
-        pushDword(0);
-        pushWord(controls.length);
-        [0, 0, 212, 188].forEach(pushWord);
-        pushWord(0);
-        pushWord(0);
-        text(caption);
-        pushWord(SHEET_FONT.points);
-        text(SHEET_FONT.face);
-        for (const [id, cls, label, controlStyle] of controls)
-        {
-            align();
-            pushDword((WS_CHILD | controlStyle) >>> 0);
-            pushDword(0);
-            [0, 0, BUTTON.width, BUTTON.height, id].forEach(pushWord);
-            if (typeof cls === 'number')
-            {
-                pushWord(0xffff);
-                pushWord(cls);
-            }
-            else
-            {
-                text(cls);
-            }
-            text(label);
-            pushWord(0);
-        }
-        const bytes = new Uint8Array(words.length * 2);
-        words.forEach((value, index)=>{
-            bytes[index * 2] = value & 0xff;
-            bytes[index * 2 + 1] = value >>> 8;
-        });
-        return bytes;
+        return dialogTemplate({ style, title: caption, font: SHEET_FONT, box: [0, 0, 212, 188],
+            items: controls.map(([id, type, text, itemStyle])=>({ id, type, text,
+                style: itemStyle, box: [0, 0, BUTTON.width, BUTTON.height] })) });
     };
 
     /**
