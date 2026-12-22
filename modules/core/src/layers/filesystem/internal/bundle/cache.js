@@ -274,12 +274,12 @@ export function createBlockCache(options){
 
         /** The block written into its `room` made readable; false where it came too late. @param {number} index */
         commit(index){
-            const kept = blocks.commit(nameOf(index));
-            if (kept)
+            const readable = blocks.commit(nameOf(index));
+            if (readable)
             {
                 used(index);
             }
-            return kept;
+            return readable;
         },
 
         /** Its `room` let go, nothing kept. @param {number} index */
