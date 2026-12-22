@@ -51,6 +51,7 @@
  *                      { type: 'failed', message }     a call could not be played
  */
 
+import { deadlineOf } from '@bottlify/cellar';
 import { timerAt } from '@bottlify/cellar/advanced';
 import { OP, WAIT, createReader, createSite, readWriteBack } from './wire.js';
 import { createLender } from './lending.js';
@@ -87,6 +88,8 @@ const LENT_GAP_MS = 0.25;
 
 /** How long a fence waits for the played side: a claim's limit (`openLender`). */
 const FENCE_MS = 10_000;
+/** How long a process that ends waits for its last frames to be drawn. */
+const LEAVE_MS = 2000;
 
 /**
  * Where the played side's thread spent its time, cumulative since it started:
@@ -227,10 +230,11 @@ function ownViews(value){
  *     has no room, or a fence waits, in a test driving both sides in one thread
  * @param {import('./ring.js').GatherRun | null} [options.run]  the run's memory, where what
  *     comes back in parts is gathered
+ * @param {number} [options.leaveMs]  how long `finish` waits for the played side
  */
 export function createSender({ rings, serve = true, framesAhead = 2, later = queueMicrotask,
     on = {}, now = ()=>performance.now(), gapMs = 0, timer = (send, ms)=>setTimeout(send, ms),
-    lending = null, whileFull = undefined, run = null })
+    lending = null, whileFull = undefined, run = null, leaveMs = LEAVE_MS })
 {
     const grants = rings.write && on.openWrite
         ? grantWrites(rings.write, on.openWrite, n=>on.shared?.(n), run?.identity) : null;
@@ -307,6 +311,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     let presents = 0;
     /** Closed by this side (`close`): nothing it is told is handed on after. */
     let ended = false;
+    /** Looks again whether `finish` waits any longer. @type {(() => void) | null} */
+    let leaving = null;
     let presented = 0;
     /** @type {{ count: number, release: () => void }[]} */
     const held = [];
@@ -468,6 +474,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             }
             case 'fenced':
                 fenced = Math.max(fenced, message.serial);
+                leaving?.();
                 break;
             // Said once, as the played side is made.
             case 'blockCompression':
@@ -546,6 +553,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             grants?.finish();
         }
         failure ??= message;
+        leaving?.();
         hear();
         on.failed?.(failure);
         const error = new Error(`remote: the played device stopped: ${failure}`);
@@ -584,6 +592,14 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             }
         }, e=>stop(`what it said back could not be read: ${e?.message ?? e}`));
     }
+    /** Asks the played side to say once it has played everything so far. */
+    const askFence = ()=>{
+        const number = ++fences;
+        writer.u8(OP.FENCE);
+        writer.u32(number);
+        flush();
+        return number;
+    };
 
     // Each promise is made apart from `called`: a closure there has every call, waited for or
     // not, make a context for it.
@@ -689,10 +705,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
          * for on this thread, a loss said past `FENCE_MS`. Never inside a record.
          */
         fence(){
-            const number = ++fences;
-            writer.u8(OP.FENCE);
-            writer.u32(number);
-            flush();
+            const number = askFence();
             const started = now();
             const deadline = started + FENCE_MS;
             sent.fences++;
@@ -793,6 +806,38 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
         /** Takes what the played side has said and not been read yet. */
         take: ()=>back.drain(),
+
+        /**
+         * Ends both rings once the played side has played everything recorded: what it plays
+         * with - this process's cache, its memory - has to outlive that. One that does not in
+         * `leaveMs` is left, and said.
+         *
+         * @returns {Promise<void>}
+         */
+        async finish(){
+            if (serve && !ended && !failure)
+            {
+                const number = askFence();
+                const late = await new Promise(resolve=>{
+                    const limit = timerAt(deadlineOf(leaveMs), ()=>resolve(true));
+                    leaving = ()=>{
+                        if (fenced >= number || failure || ended)
+                        {
+                            limit.clear();
+                            resolve(false);
+                        }
+                    };
+                    leaving();
+                });
+                leaving = null;
+                if (late)
+                {
+                    on.divergence?.('graphics', 'the graphics worker did not finish what the'
+                        + ' process drew before it ended: its last frames may be lost', 'loss');
+                }
+            }
+            this.close();
+        },
 
         /** Ends both rings: the played side ends the root, and nothing more comes back. */
         close(){

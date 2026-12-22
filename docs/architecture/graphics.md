@@ -28,7 +28,9 @@ flowchart TB
 - **How calls travel.** Each call is written into a binary batch as it is made (`remote/wire.js`),
   in place in the root's ring of calls, placed in the run's memory, where the graphics thread
   reads it (`remote/ring.js`); answers come back through a second ring there, and the graphics
-  thread gives both back to the run when the root ends. A batch is published at most once
+  thread gives both back to the run when the root ends. A process that ends first waits, two
+  seconds at most, until the graphics thread has played everything it recorded, its last frame
+  too; past that the frames are reported as lost. A batch is published at most once
   a millisecond while no call waits on it (a timer sends what the turns left behind, and a long
   turn sends its own), and at once when a call waits for an answer, which parks the program's
   thread, never the engine's. A batch is one record held in the ring (Cellar's `hold`): nothing of

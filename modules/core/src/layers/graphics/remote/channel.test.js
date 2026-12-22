@@ -556,6 +556,40 @@ test('a sender closes its lender before its rings', async()=>{
     assert.throws(()=>lender.lend(0x1000, 0x4000), 'closed');
 });
 
+test('a process that ends waits until its last batch is played, and no longer than its limit',
+    async()=>{
+        for (const plays of [true, false])
+        {
+            const rings = ownRings();
+            /** @type {string[][]} */
+            const lost = [];
+            const sending = createSender({ rings, leaveMs: 50, on: {
+                divergence: (/** @type {any} */ api, /** @type {any} */ _detail,
+                    /** @type {any} */ severity)=>lost.push([api, severity]) } });
+            let gone = false;
+            sending.writer.u8(0x55);
+            sending.called(WAIT.NONE, 'Clear');
+            const finished = sending.finish().then(()=>{
+                gone = true;
+            });
+            let batches = 0;
+            const calls = openRingIn(rings.calls, kind=>{
+                batches += Number(kind === KIND.BATCH);
+            });
+            calls.drain();
+            assert.equal(batches, 1, 'sent at once, with the asking after it');
+            assert.equal(gone, false);
+            if (plays)
+            {
+                const back = openRingOut(rings.replies, { strings: SAID_STRINGS });
+                back.writer.value({ type: 'fenced', serial: 1 }, NONE);
+                back.publish(KIND.VALUE, 0);
+            }
+            await finished;
+            assert.deepEqual(lost, plays ? [] : [['graphics', 'loss']]);
+        }
+    });
+
 test('losing the graphics worker rejects a pending call and releases paced frames', {
     timeout: 3000,
 }, async t=>{

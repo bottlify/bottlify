@@ -4946,8 +4946,8 @@ async function startApp(options, onFailure){
                     ? Promise.resolve(translationStore?.close?.()) : Promise.resolve();
                 return storeClosed.finally(()=>runCache?.close());
             })
-            .finally(()=>{
-                shownHere?.dispose();
+            .finally(async()=>{
+                await shownHere?.dispose();
                 presenter?.dispose?.();
                 return translationPool?.dispose();
             }),
