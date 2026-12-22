@@ -881,7 +881,7 @@ export function createStringOperations(host){
                 // A va_list is a pointer to the first argument, passed by
                 // address; an array is passed as itself.
                 const slots = list === 0 ? 0 : asked(isArray) ? wholeAddress(list)
-                    : guest.u32(wholeAddress(list));
+                    : guest.ptr(wholeAddress(list));
                 const total = Math.floor((size >>> 0) / 2);
                 const room = total - 1;
                 const { text, error, reads, piece } = formatMessageText(format, {
@@ -889,7 +889,8 @@ export function createStringOperations(host){
                     ignoreInserts: asked(ignoreInserts),
                     width: width >>> 0,
                     args: list === 0 ? null
-                        : { array: asked(isArray), read: slot=>guest.u32(slots + slot * 4) },
+                        : { array: asked(isArray),
+                            read: slot=>guest.ptr(slots + slot * guest.pointerSize) },
                     readString: (address, wide)=>(address === 0 ? '(null)' : wide
                         ? guest.wstr(wholeAddress(address), 0x20000)
                         : guest.cstr(wholeAddress(address), 0x10000)),
@@ -898,7 +899,7 @@ export function createStringOperations(host){
                 // A va_list is used up as far as it was read, as va_arg leaves it.
                 if (list !== 0 && !asked(isArray) && reads > 0)
                 {
-                    guest.set32(wholeAddress(list), slots + reads * 4);
+                    guest.setPtr(wholeAddress(list), slots + reads * guest.pointerSize);
                 }
                 if (error === 87)
                 {

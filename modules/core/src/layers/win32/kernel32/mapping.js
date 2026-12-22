@@ -47,7 +47,6 @@ const ERROR_NOT_ENOUGH_MEMORY = 8;
 /** What a read that failed after the caller was parked answers. */
 const ERROR_IO_DEVICE = 1117;
 const ERROR_INVALID_ADDRESS = 487;
-const ERROR_MAPPED_ALIGNMENT = 1132;
 /** Where a view asked for at an address may start: on a 64 KB granule. */
 const ALLOCATION_GRANULARITY = 0x10000;
 /** What the engine backs memory by: a view at least as long can be frames of its file. */
@@ -459,6 +458,9 @@ export function imageSections(image){
 const settle = (value, then)=>(typeof (/** @type {any} */ (value))?.then === 'function'
     ? /** @type {Promise<T>} */ (value).then(then) : then(/** @type {T} */ (value)));
 
+/** A size or an offset in a file, handed in halves. @param {number} low @param {number} high */
+const fileOffset = (low, high)=>(high >>> 0) * 2 ** 32 + (low >>> 0);
+
 /** @param {number} bytes */
 const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
 
@@ -743,20 +745,19 @@ export function createMappingFunctions(host){
         {
             return { status: STATUS.INVALID_PARAMETER };
         }
-        if (sizeHigh !== 0)
-        {
-            // A mapping larger than 4 GiB has nowhere to go: a view of it
-            // would not fit in the address space it is mapped into.
-            return { status: STATUS.SECTION_TOO_BIG };
-        }
         if (!SECTION_PAGES.includes(page))
         {
             return { status: STATUS.INVALID_PAGE_PROTECTION };
         }
         const writable = WRITABLE_PAGES.includes(page);
-        const asked = wholeAddress(sizeLow);
+        const asked = fileOffset(sizeLow, sizeHigh);
         if (!node)
         {
+            if (sizeHigh !== 0)
+            {
+                // One of the page file's is memory, and the machine has less than that.
+                return { status: STATUS.SECTION_TOO_BIG };
+            }
             // A mapping with no file must be told how big it is; there is
             // nothing else to derive a size from.
             return (flags & SEC_IMAGE) !== 0 ? { status: STATUS.INVALID_FILE_FOR_SECTION }
@@ -805,6 +806,19 @@ export function createMappingFunctions(host){
         }
         host.files.retain(section.node);
         return section.node;
+    };
+
+    /**
+     * The part of a section a view asks for: `asked` bytes from `offset`, the rest where
+     * none are named. On a granule of the section and within it, else why not.
+     *
+     * @param {Section} section @param {number} offset @param {number} asked
+     */
+    const windowOf = (section, offset, asked)=>{
+        const length = asked || section.size - offset;
+        return { length, status: offset % ALLOCATION_GRANULARITY !== 0 ? STATUS.MAPPED_ALIGNMENT
+            : length <= 0 || offset + length > section.size ? STATUS.INVALID_VIEW_SIZE
+                : STATUS.SUCCESS };
     };
 
     /** @param {Section} section */
@@ -1059,7 +1073,7 @@ export function createMappingFunctions(host){
                 + 'ULONG AllocationAttributes, HANDLE FileHandle)',
             /** @param {number[]} args */
             handler: ([out, , attributes, maximum, page, flags, file])=>{
-                if ((out >>> 0) === 0)
+                if (wholeAddress(out) === 0)
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
@@ -1068,12 +1082,14 @@ export function createMappingFunctions(host){
                 {
                     return STATUS.INVALID_HANDLE;
                 }
-                if ((attributes >>> 0) !== 0 && guest.u32(wholeAddress(attributes) + 8) !== 0)
+                // OBJECT_ATTRIBUTES.ObjectName, its third field of a pointer's width.
+                if (wholeAddress(attributes) !== 0
+                    && guest.ptr(wholeAddress(attributes) + 2 * (host.pointerSize ?? 4)) !== 0)
                 {
                     host.divergence?.('NtCreateSection',
                         'a named section is made without its name');
                 }
-                const size = (maximum >>> 0) === 0 ? [0, 0]
+                const size = wholeAddress(maximum) === 0 ? [0, 0]
                     : [guest.u32(wholeAddress(maximum) + 4), guest.u32(wholeAddress(maximum))];
                 return settle(makeSection(opened ? opened.node : null, page & PAGE_MASK,
                     flags || SEC_COMMIT, size[0], size[1]), made=>{
@@ -1081,7 +1097,7 @@ export function createMappingFunctions(host){
                     {
                         return made.status;
                     }
-                    guest.set32(wholeAddress(out), openSection(made));
+                    guest.setPtr(wholeAddress(out), openSection(made));
                     return STATUS.SUCCESS;
                 });
             },
@@ -1129,7 +1145,7 @@ export function createMappingFunctions(host){
                     }
                     if (found)
                     {
-                        guest.set32(wholeAddress(out), openNamed(found));
+                        guest.setPtr(wholeAddress(out), openNamed(found));
                         return STATUS.SUCCESS;
                     }
                 }
@@ -1233,13 +1249,15 @@ export function createMappingFunctions(host){
                     host.divergence?.('NtMapViewOfSection',
                         'a view goes where there is room, not at the address asked for');
                 }
-                const offset = wholeAddress(offsetAt) === 0 ? 0 : guest.u32(wholeAddress(offsetAt));
-                const length = guest.ptr(wholeAddress(sizeAt)) || section.size - offset;
-                if (length <= 0 || offset + length > section.size)
+                const from = wholeAddress(offsetAt);
+                const [low, high] = from === 0 ? [0, 0] : [guest.u32(from), guest.u32(from + 4)];
+                const { status, length } = windowOf(section, fileOffset(low, high),
+                    guest.ptr(wholeAddress(sizeAt)));
+                if (status !== STATUS.SUCCESS)
                 {
-                    return STATUS.INVALID_VIEW_SIZE;
+                    return status;
                 }
-                return settle(table.MapViewOfFile.handler([handle, accessFor(page), 0, offset,
+                return settle(table.MapViewOfFile.handler([handle, accessFor(page), high, low,
                     length]),
                 /** @param {number} address */
                 address=>{
@@ -1324,14 +1342,10 @@ export function createMappingFunctions(host){
                 + 'DWORD dwFileOffsetHigh, DWORD dwFileOffsetLow, SIZE_T dwNumberOfBytesToMap)',
             /** @param {number[]} args */
             handler: ([handle, access, offsetHigh, offsetLow, length, base = 0])=>{
-                if (offsetHigh !== 0)
-                {
-                    return fail(ERROR_INVALID_PARAMETER);
-                }
                 const placed = wholeAddress(base);
                 if (placed % ALLOCATION_GRANULARITY !== 0)
                 {
-                    return fail(ERROR_MAPPED_ALIGNMENT);
+                    return fail(toDosError(STATUS.MAPPED_ALIGNMENT));
                 }
                 const mapping = object(handle, 'mapping');
                 if (!mapping)
@@ -1348,11 +1362,11 @@ export function createMappingFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
-                const offset = wholeAddress(offsetLow);
-                const wanted = (length >>> 0) || Math.max(mapping.size - offset, 0);
-                if (wanted === 0)
+                const offset = fileOffset(offsetLow, offsetHigh);
+                const { status, length: wanted } = windowOf(mapping, offset, wholeAddress(length));
+                if (status !== STATUS.SUCCESS)
                 {
-                    return fail(ERROR_INVALID_PARAMETER);
+                    return fail(toDosError(status));
                 }
 
                 // At the address asked for, when one is and all of the view

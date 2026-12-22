@@ -59,3 +59,23 @@ test('a count, a structure\'s address and a write past the spec are left', ()=>{
     ].join('\n');
     assert.deepEqual(dwordOuts(code), []);
 });
+
+test('a signature said as the spec\'s text is read, and a handle or a size through a pointer', ()=>{
+    const code = [
+        'NtMake: { sig: \'NTSTATUS NtMake(PHANDLE Made, ACCESS_MASK, \'',
+        '    + \'PSIZE_T Size, PULONG Length)\',',
+        '    handler: ([out, , size, length])=>{',
+        '        const asked = guest.u32(size);',
+        '        guest.set32(wholeAddress(out), made);',
+        '        guest.set32(length, 4);',
+        '        guest.set32(size + 4, 0);',
+        '    } },',
+        'TpAllocPool: signed(\'NTSTATUS TpAllocPool(TP_POOL **out, PVOID reserved)\',',
+        '    fn(8, ([out])=>{',
+        '        guest.set32(wholeAddress(out), pool);',
+        '    })),',
+        'TpRelease: signed(\'VOID TpRelease(TP_POOL *)\', act(4, ([out])=>guest.set32(out, 0))),',
+    ].join('\n');
+    assert.deepEqual(dwordOuts(`const table = {\n${code}\n};`).map(one=>[one.name, one.line]),
+        [['NtMake', 5], ['NtMake', 6], ['TpAllocPool', 12]]);
+});

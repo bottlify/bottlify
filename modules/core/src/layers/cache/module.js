@@ -540,7 +540,7 @@ export function createCacheModule(){
          *     serve?: Serve | null, own?: Own | null,
          *     room?: ((bytes: number) => boolean) | null,
          *     pageFile?: import('@bottlify/cellar').PageFile | null,
-         *     bring?: ((space: string, name: string) => string | null | void) | null,
+         *     bring?: ((space: string, name: string) => string | Promise<void> | null) | null,
          *     bringNow?: ((space: string, name: string) => boolean) | null } | null} config
          *     `join`: how another thread of this process (an executor) is joined to
          *     the run's cache, to read it in place too; `serve`: a channel a worker
@@ -554,7 +554,8 @@ export function createCacheModule(){
          *     keeper's over the guest memory (`RunCache.pageFile`); none, no frame goes out;
          *     `bring`: a body a thread found no longer in the run's cache made again as it
          *     was first made (a bundle's block fetched again), not waited for: why it
-         *     cannot be, where it was asked for before and refused;
+         *     cannot be, where it was asked for before and refused, else a promise settled
+         *     once it is here or refused;
          *     `bringNow`: the same, waited for on this thread where another makes it, what
          *     the thread is asked answered meanwhile: false where only this thread's
          *     event loop makes it, and nothing was asked
@@ -567,7 +568,7 @@ export function createCacheModule(){
          *     hold: (name: string, length: number) => Held,
          *     room: ((bytes: number) => boolean) | null,
          *     pageFile: import('@bottlify/cellar').PageFile | null,
-         *     bring: (space: string, name: string) => string | null,
+         *     bring: (space: string, name: string) => string | Promise<void> | null,
          *     bringNow: (space: string, name: string) => boolean }>}
          *     `scratch`: memory a layer keeps between calls, held in the run's cache
          *     (`scratch.js`); `hold`: memory of one length an object keeps for its

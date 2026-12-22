@@ -66,7 +66,7 @@ export function createDirectoryNatives(host){
             return STATUS.ACCESS_VIOLATION;
         }
         guest.setPtr(out, 0);
-        const given = readObjectAttributes(guest, attributes, width);
+        const given = readObjectAttributes(guest, attributes);
         const walked = nameToWalk(given, false);
         if ('status' in walked)
         {
@@ -118,7 +118,7 @@ export function createDirectoryNatives(host){
             return STATUS.ACCESS_VIOLATION;
         }
         guest.setPtr(out, 0);
-        const given = readObjectAttributes(guest, attributes, width);
+        const given = readObjectAttributes(guest, attributes);
         const walked = nameToWalk(given, true);
         if ('status' in walked || given === null)
         {
@@ -282,7 +282,7 @@ export function createDirectoryNatives(host){
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                const text = readObjectName(guest, wholeAddress(target), width);
+                const text = readObjectName(guest, wholeAddress(target));
                 if (typeof text === 'number')
                 {
                     return text;

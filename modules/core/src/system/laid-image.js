@@ -371,7 +371,8 @@ const BODY_WAIT_MS = 5000;
  * missing is asked back (`warm`), and waited for by name where another thread fetches it
  * (`waits`), or fetched and waited for here (`bring`: here now; null, it cannot be).
  * @param {BodiesReader} reader  the place's space @param {BodiesPlace} place
- * @param {(name: string) => boolean | string} [warm]  why, where it cannot be had
+ * @param {(name: string) => boolean | string | Promise<void>} [warm]  asked back: true here now,
+ *     why where it cannot be had, a promise settled once it is here or refused
  * @param {boolean} [waits]
  * @param {(name: string) => boolean | null} [bring] @returns {FileReader}
  */
@@ -421,7 +422,7 @@ export function bodiesFile(reader, place, warm, waits = false, bring = undefined
                 return brought || `block ${name} was not fetched again`;
             }
             const warmed = warm?.(name) ?? false;
-            if (warmed !== false)
+            if (warmed === true || typeof warmed === 'string')
             {
                 return warmed;
             }
@@ -443,7 +444,13 @@ export function bodiesFile(reader, place, warm, waits = false, bring = undefined
                 return null;
             }
             missing = null;
-            return warm(name) || reader.waitForAsync(name, BODY_WAIT_MS);
+            const warmed = warm(name);
+            if (warmed === true || typeof warmed === 'string')
+            {
+                return warmed;
+            }
+            const commit = reader.waitForAsync(name, BODY_WAIT_MS);
+            return warmed === false ? commit : Promise.race([commit, warmed.then(()=>false)]);
         },
     };
 }

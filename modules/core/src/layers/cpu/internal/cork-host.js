@@ -394,7 +394,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     waitForAsync?: (key: string, timeoutMs: number) => Promise<boolean> }) | null}
  *     [cacheSpace]  A space of the run's cache by its name, read in place: where an image
  *     mapped from a file is read (`mapFile`)
- * @property {(space: string, key: string) => boolean | string} [warmBody]  A body of a space an
+ * @property {(space: string, key: string) => boolean | string | Promise<void>}
+ *     [warmBody]  A body of a space an
  *     image's frame is filled from, brought back by the thread that can (an executor's,
  *     across its link to the process): true where it is here now; false where it was
  *     asked for and comes later, its access's thread parked on it (`frameComing`)

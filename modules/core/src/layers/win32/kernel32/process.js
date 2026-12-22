@@ -1914,11 +1914,11 @@ export function createProcessFunctions(host){
             handler: ([, minimum, maximum])=>{
                 if (wholeAddress(minimum) !== 0)
                 {
-                    guest.set32(wholeAddress(minimum), 50 * 4096);
+                    guest.setPtr(wholeAddress(minimum), 50 * 4096);
                 }
                 if (wholeAddress(maximum) !== 0)
                 {
-                    guest.set32(wholeAddress(maximum), 345 * 4096);
+                    guest.setPtr(wholeAddress(maximum), 345 * 4096);
                 }
                 return 1;
             },

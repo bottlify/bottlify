@@ -1079,8 +1079,8 @@ export function createSpawnFunctions(host){
                     return 0;
                 }
                 const needed = ATTRIBUTE_LIST_HEADER + (count >>> 0) * ATTRIBUTE_ENTRY;
-                const room = guest.u32(wholeAddress(size));
-                guest.set32(wholeAddress(size), needed);
+                const room = guest.ptr(wholeAddress(size));
+                guest.setPtr(wholeAddress(size), needed);
                 if (wholeAddress(list) === 0 || room < needed)
                 {
                     host.setLastError(ERROR_INSUFFICIENT_BUFFER);

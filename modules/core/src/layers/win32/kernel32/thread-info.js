@@ -16,9 +16,11 @@
  */
 
 import { guestFields, verifyGuestRange } from '../../../system/port.js';
-import { TEB, TEB64 } from './teb.js';
+import { blockLayouts } from './teb.js';
 import { THREAD_QUERY_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION, allows } from './access.js';
+import { countedString } from '../ntdll/strings.js';
 import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 
 /** THREADINFOCLASS values answered here. */
 export const THREAD_INFO = Object.freeze({
@@ -56,14 +58,13 @@ const ERROR_INVALID_PARAMETER = 87;
 const PAGE = 0x1000;
 const ERROR_NOACCESS = 998;
 
-/** THREAD_BASIC_INFORMATION, 32-bit. */
-const BASIC_SIZE = 28;
+/** THREAD_BASIC_INFORMATION. */
+export const threadBasic = struct([['EXIT_STATUS', 'i32'], ['TEB', 'ptr'], ['PROCESS', 'ptr'],
+    ['THREAD', 'ptr'], ['AFFINITY', 'ptr'], ['PRIORITY', 'i32'], ['BASE_PRIORITY', 'i32']]);
 /** KERNEL_USER_TIMES: four LARGE_INTEGERs. */
 const TIMES_SIZE = 32;
-/** GROUP_AFFINITY, 32-bit: KAFFINITY Mask, WORD Group, WORD Reserved[3]. */
-const GROUP_AFFINITY_SIZE = 12;
-/** THREAD_NAME_INFORMATION, 32-bit: a UNICODE_STRING. */
-const NAME_SIZE = 8;
+/** GROUP_AFFINITY. */
+const groupAffinity = struct([['MASK', 'ptr'], ['GROUP', 'u16'], [null, 'u16', 3]]);
 /** What a normal-class process's threads are based at. */
 const NORMAL_BASE_PRIORITY = 8;
 
@@ -112,6 +113,11 @@ const errorOf = status=>(status === STATUS_INVALID_HANDLE ? ERROR_INVALID_HANDLE
 export function createThreadInfoFunctions(host){
     const { guest } = host;
     const { kernel, processors } = host;
+    const BASIC = threadBasic.at(guest.pointerSize);
+    const GROUP = groupAffinity.at(guest.pointerSize);
+    // THREAD_NAME_INFORMATION is a UNICODE_STRING.
+    const NAME = countedString.at(guest.pointerSize);
+    const BLOCK = blockLayouts(guest.pointerSize).teb;
 
     /** @param {number} handle */
     const threadOf = handle=>{
@@ -150,8 +156,12 @@ export function createThreadInfoFunctions(host){
         }
     };
 
-    /** @param {number} address @param {number | string} value */
-    const write = (address, value)=>{
+    /**
+     * `put` at an address, where there is one and the program can write it: whether it was.
+     *
+     * @param {number} address @param {(at: number) => void} put
+     */
+    const written = (address, put)=>{
         const at = wholeAddress(address);
         if (!at)
         {
@@ -159,14 +169,7 @@ export function createThreadInfoFunctions(host){
         }
         try
         {
-            if (typeof value === 'string')
-            {
-                guest.writeWide(at, value);
-            }
-            else
-            {
-                guest.set32(at, value);
-            }
+            put(at);
             return true;
         }
         catch (e){
@@ -174,6 +177,10 @@ export function createThreadInfoFunctions(host){
             return false;
         }
     };
+    /** @param {number} address @param {number} value */
+    const write = (address, value)=>written(address, at=>guest.set32(at, value));
+    /** @param {number} address @param {number} value */
+    const answerPointer = (address, value)=>written(address, at=>guest.setPtr(at, value));
 
     /** @param {any} thread */
     const ended = thread=>thread.state === 'terminated';
@@ -185,9 +192,9 @@ export function createThreadInfoFunctions(host){
     };
 
     /** @type {Map<number, number>} */
-    const sizes = new Map([[THREAD_INFO.BASIC, BASIC_SIZE], [THREAD_INFO.TIMES, TIMES_SIZE],
+    const sizes = new Map([[THREAD_INFO.BASIC, BASIC.SIZE], [THREAD_INFO.TIMES, TIMES_SIZE],
         [THREAD_INFO.AM_I_LAST_THREAD, 4], [THREAD_INFO.PRIORITY_BOOST, 4],
-        [THREAD_INFO.GROUP, GROUP_AFFINITY_SIZE], [THREAD_INFO.HIDE_FROM_DEBUGGER, 1]]);
+        [THREAD_INFO.GROUP, GROUP.SIZE], [THREAD_INFO.HIDE_FROM_DEBUGGER, 1]]);
 
     /** All fields written after the complete destination was checked.
      * @param {any} thread @param {number} infoClass @param {number} at */
@@ -196,15 +203,17 @@ export function createThreadInfoFunctions(host){
         {
             case THREAD_INFO.BASIC: {
                 // Capture the process ID before any output can alias the TEB.
-                const process = tebDword(thread, TEB.PROCESS_ID);
+                const process = tebDword(thread, BLOCK.PROCESS_ID);
                 const mask = processors.threadMask(thread);
-                guest.set32(at, ended(thread) ? thread.exitCode ?? 0 : STATUS_PENDING);
-                guest.set32(at + 4, thread.tebAddress ?? 0);
-                guest.set32(at + 8, process);
-                guest.set32(at + 12, thread.id);
-                guest.set32(at + 16, mask);
-                guest.set32(at + 20, NORMAL_BASE_PRIORITY + (thread.priority ?? 0));
-                guest.set32(at + 24, thread.priority ?? 0);
+                guest.fill(at, 0, BASIC.SIZE);
+                guest.set32(at + BASIC.EXIT_STATUS,
+                    ended(thread) ? thread.exitCode ?? 0 : STATUS_PENDING);
+                guest.setPtr(at + BASIC.TEB, thread.tebAddress ?? 0);
+                guest.setPtr(at + BASIC.PROCESS, process);
+                guest.setPtr(at + BASIC.THREAD, thread.id);
+                guest.setPtr(at + BASIC.AFFINITY, mask);
+                guest.set32(at + BASIC.PRIORITY, NORMAL_BASE_PRIORITY + (thread.priority ?? 0));
+                guest.set32(at + BASIC.BASE_PRIORITY, thread.priority ?? 0);
                 break;
             }
             case THREAD_INFO.AM_I_LAST_THREAD:
@@ -225,8 +234,8 @@ export function createThreadInfoFunctions(host){
                 guest.set8(at, thread.hiddenFromDebugger ? 1 : 0);
                 break;
             case THREAD_INFO.GROUP:
-                guest.set32(at, processors.threadMask(thread));
-                guest.fill(at + 4, 0, GROUP_AFFINITY_SIZE - 4);
+                guest.fill(at, 0, GROUP.SIZE);
+                guest.setPtr(at + GROUP.MASK, processors.threadMask(thread));
                 break;
         }
     };
@@ -239,7 +248,7 @@ export function createThreadInfoFunctions(host){
      */
     const queryName = (thread, at, length, returned)=>{
         const name = String(thread.description ?? '');
-        const needed = NAME_SIZE + name.length * 2;
+        const needed = NAME.SIZE + name.length * 2;
         write(returned, needed);
         if (length < needed)
         {
@@ -254,8 +263,8 @@ export function createThreadInfoFunctions(host){
             verifyGuestRange(guest, at, needed, 'write');
             guest.set16(at, name.length * 2);
             guest.set16(at + 2, name.length * 2);
-            guest.set32(at + 4, at + NAME_SIZE);
-            guest.setText(at + NAME_SIZE, name, true, name.length, false);
+            guest.setPtr(at + NAME.BUFFER, at + NAME.SIZE);
+            guest.setText(at + NAME.SIZE, name, true, name.length, false);
             return STATUS_SUCCESS;
         }
         catch (e){
@@ -367,13 +376,13 @@ export function createThreadInfoFunctions(host){
      * @returns {{ mask: number } | { status: number }}
      */
     const groupMask = at=>{
-        const bytes = read(at, GROUP_AFFINITY_SIZE);
+        const bytes = read(at, GROUP.SIZE);
         if (!bytes)
         {
             return { status: STATUS_ACCESS_VIOLATION };
         }
         const mask = bytes.getUint32(0, true);
-        return bytes.getUint16(4, true) !== 0 || (mask & ~processors.systemMask()) !== 0
+        return bytes.getUint16(GROUP.GROUP, true) !== 0 || (mask & ~processors.systemMask()) !== 0
             ? { status: STATUS_INVALID_PARAMETER }
             : { mask };
     };
@@ -388,11 +397,11 @@ export function createThreadInfoFunctions(host){
         switch (infoClass >>> 0)
         {
             case THREAD_INFO.AFFINITY_MASK: {
-                if ((length >>> 0) !== 4)
+                if ((length >>> 0) !== guest.pointerSize)
                 {
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
-                const bytes = read(at, 4);
+                const bytes = read(at, guest.pointerSize);
                 if (!bytes)
                 {
                     return STATUS_ACCESS_VIOLATION;
@@ -405,7 +414,7 @@ export function createThreadInfoFunctions(host){
                     : setAffinity(thread, wanted, STATUS_SUCCESS);
             }
             case THREAD_INFO.GROUP: {
-                if ((length >>> 0) !== GROUP_AFFINITY_SIZE)
+                if ((length >>> 0) !== GROUP.SIZE)
                 {
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
@@ -423,17 +432,17 @@ export function createThreadInfoFunctions(host){
                 thread.hiddenFromDebugger = true;
                 return STATUS_SUCCESS;
             case THREAD_INFO.NAME: {
-                if ((length >>> 0) !== NAME_SIZE)
+                if ((length >>> 0) !== NAME.SIZE)
                 {
                     return STATUS_INFO_LENGTH_MISMATCH;
                 }
-                const header = read(at, NAME_SIZE);
+                const header = read(at, NAME.SIZE);
                 if (!header)
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
                 const bytes = header.getUint16(0, true) & ~1;
-                const from = header.getUint32(4, true);
+                const from = guest.ptr(wholeAddress(at) + NAME.BUFFER);
                 if (bytes && !from)
                 {
                     return STATUS_ACCESS_VIOLATION;
@@ -471,7 +480,7 @@ export function createThreadInfoFunctions(host){
             /** @param {number[]} args */
             handler: ([pointer])=>{
                 const thread = host.currentThread();
-                const fields = host.pointerSize === 8 ? TEB64 : TEB;
+                const fields = BLOCK;
                 const teb = thread?.tebAddress ?? 0;
                 const asked = guest.u32(wholeAddress(pointer));
                 const had = teb === 0 ? 0 : tebDword(thread, fields.GUARANTEED_STACK_BYTES);
@@ -519,7 +528,7 @@ export function createThreadInfoFunctions(host){
                 {
                     try
                     {
-                        verifyGuestRange(guest, at, GROUP_AFFINITY_SIZE, 'write');
+                        verifyGuestRange(guest, at, GROUP.SIZE, 'write');
                         answer(thread, THREAD_INFO.GROUP, at);
                     }
                     catch (e){
@@ -544,12 +553,13 @@ export function createThreadInfoFunctions(host){
                 const thread = threadOf(handle);
                 if (!thread)
                 {
-                    write(out, 0);
+                    answerPointer(out, 0);
                     return hresultFromNt(STATUS_INVALID_HANDLE);
                 }
                 const name = String(thread.description ?? '');
                 const block = host.allocate((name.length + 1) * 2);
-                if (block === 0 || !write(block, name) || !write(out, block))
+                if (block === 0 || !written(block, at=>guest.writeWide(at, name))
+                    || !answerPointer(out, block))
                 {
                     return hresultFromNt(STATUS_ACCESS_VIOLATION);
                 }

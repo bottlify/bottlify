@@ -3836,9 +3836,8 @@ export function createNamedPipes(host){
                 readMode, completion, maxInstances, inbound, outbound, timeout])=>{
                 // The handle's place is written before anything is made: a call
                 // that cannot answer makes no instance.
-                guest.set32(out, 0);
-                const given = readObjectAttributes(guest, attributes,
-                    host.pointerSize === 8 ? 8 : 4);
+                guest.setPtr(out, 0);
+                const given = readObjectAttributes(guest, attributes);
                 if (given === null)
                 {
                     return STATUS.OBJECT_NAME_INVALID;
@@ -3927,7 +3926,7 @@ export function createNamedPipes(host){
                 {
                     return NATIVE_REFUSALS.get(made.error) ?? STATUS.UNSUCCESSFUL;
                 }
-                guest.set32(out, made.handle);
+                guest.setPtr(out, made.handle);
                 if (wholeAddress(status) !== 0)
                 {
                     guest.set32(status, STATUS.SUCCESS);

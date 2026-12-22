@@ -351,6 +351,8 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  * @property {(thread: any) => number} callbackFrame  Where the frame of the last call made on
  *     the thread by `callGuest` begins.
  * @property {() => any} currentThread
+ * @property {{ exception: { entry: number }[], continue: { entry: number }[] }} [vectored]
+ *     The process's vectored handlers, first in line first (`createSeh`'s).
  * @property {(address: number) => boolean} [isMapped]  Whether an address is the process's.
  * @property {(rsp: number) => void} [stackOverflowed]  The running thread's stack overflowed
  *     at `rsp`: an exception has no stack left to be dispatched on (the kernel's).
@@ -802,6 +804,45 @@ export function createSeh64(host){
     };
 
     /**
+     * The process's vectored handlers in `list` offered an exception in order, over a copy as
+     * one may add or remove another, up to the first that answers
+     * EXCEPTION_CONTINUE_EXECUTION: the context it left then, null where none does.
+     *
+     * @param {{ entry: number }[]} list
+     * @param {ExceptionRecord} record @param {UnwindContext} context @param {any} thread
+     * @returns {Promise<UnwindContext | null>}
+     */
+    const offered = async(list, record, context, thread)=>{
+        if (list.length === 0)
+        {
+            return null;
+        }
+        const scratch = scratchBelow(floorBelow(stackOf(context)));
+        writeRecord(scratch.record, record);
+        writeContext(scratch.context, context);
+        guest.setPtr(scratch.pointers, scratch.record);
+        guest.setPtr(scratch.pointers + 8, scratch.context);
+        for (const { entry } of [...list])
+        {
+            const answer = await host.callFunclet({ entry, rcx: scratch.pointers,
+                stack: scratch.top, thread }).then(eaxOf);
+            if (answer === EXCEPTION_CONTINUE_EXECUTION)
+            {
+                return readContext(scratch.context, context);
+            }
+        }
+        return null;
+    };
+
+    /**
+     * On from `context`, its own, once the vectored continue handlers were told.
+     *
+     * @param {ExceptionRecord} record @param {UnwindContext} context @param {any} thread
+     */
+    const goOn = async(record, context, thread)=>resumeOwned(
+        await offered(host.vectored?.continue ?? [], record, context, thread) ?? context);
+
+    /**
      * A dispatch's pass object, from the record and the registers at the raise.
      *
      * @param {ExceptionRecord} record @param {UnwindContext} faultContext @param {any} thread
@@ -926,7 +967,7 @@ export function createSeh64(host){
                 }
                 if (answer === EXCEPTION_CONTINUE_EXECUTION)
                 {
-                    return pass.continueAt(pass.faultContext);
+                    return goOn(pass.record, copyContext(pass.faultContext), pass.thread);
                 }
                 // Accepted: unwind the frames below the __except to it and jump in.
                 const targetIp = visit.fn.imageBase + scope.target;
@@ -1054,6 +1095,12 @@ export function createSeh64(host){
             }
         }
         const context = copyContext(faultContext);
+        // The vectored handlers before any frame, and before it is known there is one.
+        const fixed = await offered(host.vectored?.exception ?? [], record, context, thread);
+        if (fixed)
+        {
+            return { handled: true, continuation: await goOn(record, fixed, thread) };
+        }
         /** @type {Map<string, any>} */
         const memo = new Map();
         // An error's frames, traced before any handler runs -- a filter may
@@ -1113,8 +1160,8 @@ export function createSeh64(host){
                     if (answer === Disposition.CONTINUE_EXECUTION
                         && (record.flags & EXCEPTION_NONCONTINUABLE) === 0)
                     {
-                        return { handled: true,
-                            continuation: resumeOwned(readContext(written, context)) };
+                        return { handled: true, continuation: await goOn(record,
+                            readContext(written, context), thread) };
                     }
                 }
             }

@@ -19,6 +19,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
+import { JOURNAL, programOf, wordsOf } from '../../../tools/fixtures/file-programs.mjs';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
 /** @param {number} value */
@@ -489,3 +490,37 @@ test('an exception a TIMERPROC leaves ends DispatchMessage\'s call to it answeri
         assert.equal(code, 0x5a, '0x77: DispatchMessage answered nonzero; 0x66: the procedure'
             + ' ran another number of times; anything else: the exception ended the process');
     });
+
+// An exception as the program's filter or vectored handler is shown it, from its own code, from
+// a host call given a pointer to nowhere, raised by the program, and raised by a host call.
+for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
+{
+    for (const catches of /** @type {('filter' | 'vectored')[]} */ (['filter', 'vectored']))
+    {
+        test(`what a ${bits}-bit program's ${catches} handler is shown of each kind of exception`,
+            { timeout: 60000 }, async t=>{
+                /** @type {[string, any[], number[]][]} */
+                const kinds = [
+                    ['its own read', [{ peek: 'zero', at: 0x40 }], [0xc0000005, 2, 0, 0x40]],
+                    ['its own write', [{ poke: 'zero', at: 0x44, value: 1 }],
+                        [0xc0000005, 2, 1, 0x44]],
+                    ['a host call\'s read', [{ call: 'MultiByteToWideChar',
+                        with: [0, 0, 0x48, 4, { to: 'v:wide' }, 8] }], [0xc0000005, 2, 0, 0x48]],
+                    ['one it raises', [{ call: 'RaiseException',
+                        with: [0x20001234, 0, 0, 0] }], [0x20001234, 0, 0, 0]],
+                    ['one a host call raises', [{ call: 'div', dll: 'MSVCRT.dll',
+                        with: [7, 0] }], [0xc0000094, 0, 0, 0]],
+                ];
+                for (const [what, steps, sees] of kinds)
+                {
+                    const app = await createApp({ ...bits === 64 ? { machine: 'amd64' } : {},
+                        executable: programOf(bits, [{ call: 'MulDiv', with: [0, 1, 1],
+                            into: 'zero' }, { catches }, ...steps]) });
+                    t.after(()=>app.dispose());
+                    assert.equal(await app.run({ timeoutMs: 30000 }), 0, what);
+                    const journal = wordsOf(await app.files.read(JOURNAL));
+                    assert.deepEqual(journal?.slice(0, 4), sees, what);
+                }
+            });
+    }
+}
