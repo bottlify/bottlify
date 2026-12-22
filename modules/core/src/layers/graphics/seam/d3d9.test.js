@@ -57,6 +57,7 @@ import { D3DDECLTYPE, D3DDECLUSAGE } from '../d3d9/declaration.js';
 import { END_TOKEN, SHADER_KIND, versionToken } from '../d3d9/shader.js';
 import { displayModes, refreshOf } from '../../win32/user32/display.js';
 import { createSystemFunctions } from '../../win32/user32/system.js';
+import { guestOver } from '../../win32/common/guest.fixture.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { stagingRun } from './staging.fixture.js';
 
@@ -755,7 +756,8 @@ test('the adapter lists its modes per format, bounded by the display and not the
     // The monitor is the one user32 names for every window, so the handle
     // goes straight into GetMonitorInfo (Wine's d3d9 device.c requires
     // !!monitor); an adapter that does not exist has none.
-    const user32 = createSystemFunctions({ host: {}, live: ()=>null, windows: new Map() });
+    const user32 = createSystemFunctions({ host: { guest: guestOver(new Uint8Array(64)) },
+        live: ()=>null, windows: new Map() });
     assert.equal(ask('GetAdapterMonitor', [0]), user32.MonitorFromWindow.handler([0, 1]));
     assert.notEqual(ask('GetAdapterMonitor', [0]), 0);
     assert.equal(ask('GetAdapterMonitor', [1]), 0);
