@@ -297,6 +297,10 @@ export const SETTINGS = {
             + ' `entered` in the diagnostics says what of the held code was last entered how many'
             + ' windows ago, and how many entries came back after how many without one (0: only'
             + ' whether a region ever was).' },
+    copyCauses: { kind: 'debug', value: false,
+        doc: '`copies` in the diagnostics: the guest code live regions hold more than once, by'
+            + ' what brought each copy. Every region is formed again for it, seconds of a game\'s'
+            + ' run each time the diagnostics are asked.' },
     // So a profile holds a steady state and not the load.
     blockProfileFrom: { kind: 'debug', value: 0,
         doc: 'With `blockProfile`: seconds after the runtime is made at which the counts start'

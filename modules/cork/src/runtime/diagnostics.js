@@ -14,6 +14,7 @@
  * none of the journals.
  */
 
+import { copiesOf } from './copies.js';
 import { createTransferChecks } from './transfer-checks.js';
 import { formRegion, formedWith } from '../region.js';
 import { decode } from '../decode/decoder.js';
@@ -815,6 +816,9 @@ export function createDiagnostics(state){
             unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
             ...spanned ? { overlap: overlapOf(spanned) } : {},
+            ...spanned && settings.copyCauses ? { copies: copiesOf([...rt.regions].map(
+                ({ entry, targets, stops, bases })=>rt.formAt(entry, { targets, stops, bases }))) }
+                : {},
             queueEvictions: counts.queueEvictions,
             // Times a page was left to the other executor, and the pages left now.
             volatilePages: counts.volatilePages,

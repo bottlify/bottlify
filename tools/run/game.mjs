@@ -1001,6 +1001,16 @@ function describeCork(cork, say){
             + ` ${cork.formedHeld?.held ?? 0} of the ${cork.formedHeld?.blocks ?? 0} blocks`
             + ' formed first another region held already');
     }
+    if (cork.copies)
+    {
+        // What brought each copy (`copyCauses`, `copies.js` in cork).
+        const { bytes, distinct, copies, within } = cork.copies;
+        const brought = Object.entries(copies).map(([why, one])=>
+            `${why} ${one.bytes} (${one.blocks} blocks)`).join(', ');
+        const starts = Object.entries(within).map(([why, n])=>`${why} ${n}`).join(', ');
+        say(`    copies: ${bytes - distinct} of ${bytes} bytes, by what brought them: ${brought};`
+            + ` regions that start inside another: ${starts}`);
+    }
     if (cork.framesMapped !== undefined)
     {
         // Flat addressing (no frame-table read) holds until a host maps a frame elsewhere.
