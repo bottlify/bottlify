@@ -4044,8 +4044,9 @@ export function createWin32Module(){
                         reschedule: (reason, result)=>kernel.block(kernel.currentThread(), reason,
                             { deadline: kernel.clock.virtualTime(), result }),
                         // Sleep(0): the rest of the turn to another thread ready to
-                        // run at the caller's priority or above, the caller behind
-                        // it; false, and nothing given, when there is none. The
+                        // run, the caller behind it; false, and nothing given, when
+                        // there is none. One of lower priority has it too, on every
+                        // Windows here (decisions.md A314). The
                         // caller sits out a millisecond of guest time, as
                         // SwitchToThread does beside lower threads: the guest's
                         // clock moves with what runs, and two threads handing
@@ -4060,11 +4061,10 @@ export function createWin32Module(){
                             {
                                 return false;
                             }
-                            const mine = self.priority ?? 0;
                             for (const thread of kernel.threads('walk'))
                             {
                                 if (thread !== self && thread.state === 'ready'
-                                    && !thread.awaitingHost && (thread.priority ?? 0) >= mine)
+                                    && !thread.awaitingHost)
                                 {
                                     kernel.block(self, 'Sleep', {
                                         deadline: kernel.timeNow() + SLEEP_ZERO_ASIDE_MS,
