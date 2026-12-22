@@ -12,7 +12,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { testAtWidths } from '../common/guest.fixture.js';
 import { mfMachine } from './machine.fixture.js';
 
 const S_OK = 0;
@@ -91,9 +91,9 @@ function fakeFiles(){
 }
 
 /** A machine whose mfplat reads files from `fakeFiles`. */
-function machine(){
+function machine(/** @type {4 | 8} */ width){
     const { files, handles } = fakeFiles();
-    const m = mfMachine({ files });
+    const m = mfMachine({ width, files });
     return { ...m, handles };
 }
 
@@ -104,51 +104,54 @@ function machine(){
 async function create(m, access, open, path){
     const out = m.out(4);
     const hr = await m.mf.table.MFCreateFile.handler([access, open, 0, m.wide(path), out]);
-    return { hr, stream: m.u32(out) };
+    return { hr, stream: m.ptr(out) };
 }
 
-test('a stream over a file: its capabilities, its length, a position past the end kept', async()=>{
-    const m = machine();
-    const { hr, stream } = await create(m, READ, FAIL_IF_NOT_EXIST, 'C:\\test.mp4');
-    assert.equal(hr, S_OK);
-    const out = m.out(8);
-    assert.equal(await m.call(stream, 'GetCapabilities', out), S_OK);
-    assert.equal(m.u32(out), 0x1 | 0x4, 'readable and seekable');
-    assert.equal(await m.call(stream, 'GetLength', 0), E_INVALIDARG);
-    assert.equal(await m.call(stream, 'GetLength', out), S_OK);
-    assert.equal(m.u32(out), 8);
-    assert.equal(await m.call(stream, 'SetCurrentPosition', 8, 0), S_OK);
-    assert.equal(await m.call(stream, 'IsEndOfStream', out), S_OK);
-    assert.equal(m.u32(out), 1);
-    assert.equal(await m.call(stream, 'SetCurrentPosition', 16, 0), S_OK);
-    assert.equal(await m.call(stream, 'GetCurrentPosition', 0), E_INVALIDARG);
-    assert.equal(await m.call(stream, 'GetCurrentPosition', out), S_OK);
-    assert.equal(m.u32(out), 16);
-});
+testAtWidths('a stream over a file: its capabilities, its length, a position past the end kept',
+    async width=>{
+        const m = machine(width);
+        const { hr, stream } = await create(m, READ, FAIL_IF_NOT_EXIST, 'C:\\test.mp4');
+        assert.equal(hr, S_OK);
+        const out = m.out(8);
+        assert.equal(await m.call(stream, 'GetCapabilities', out), S_OK);
+        assert.equal(m.u32(out), 0x1 | 0x4, 'readable and seekable');
+        assert.equal(await m.call(stream, 'GetLength', 0), E_INVALIDARG);
+        assert.equal(await m.call(stream, 'GetLength', out), S_OK);
+        assert.equal(m.u32(out), 8);
+        assert.equal(await m.call(stream, 'SetCurrentPosition', 8, 0), S_OK);
+        assert.equal(await m.call(stream, 'IsEndOfStream', out), S_OK);
+        assert.equal(m.u32(out), 1);
+        assert.equal(await m.call(stream, 'SetCurrentPosition', 16, 0), S_OK);
+        assert.equal(await m.call(stream, 'GetCurrentPosition', 0), E_INVALIDARG);
+        assert.equal(await m.call(stream, 'GetCurrentPosition', out), S_OK);
+        assert.equal(m.u32(out), 16);
+    });
 
-test('the stream\'s attributes are the file\'s name and modification time; no service', async()=>{
-    const m = machine();
-    const { stream } = await create(m, READ, FAIL_IF_NOT_EXIST, 'C:\\test.mp4');
-    const attributes = m.out(4);
-    assert.equal(await m.call(stream, 'QueryInterface', m.guid(IID_IMFATTRIBUTES), attributes),
-        S_OK);
-    const store = m.u32(attributes);
-    const out = m.out(8);
-    assert.equal(await m.call(store, 'GetCount', out), S_OK);
-    assert.equal(m.u32(out), 2);
-    assert.equal(await m.call(store, 'GetStringLength', m.guid(ORIGIN_NAME), out), S_OK);
-    assert.equal(m.u32(out), 'C:\\test.mp4'.length);
-    assert.equal(await m.call(store, 'GetItemType', m.guid(LAST_MODIFIED), out), S_OK);
-    assert.equal(m.u32(out), 0x1011, 'a blob');
-    const service = m.out(4);
-    assert.equal(await m.call(stream, 'QueryInterface', m.guid(IID_IMFGETSERVICE), service), S_OK);
-    assert.equal(await m.call(m.u32(service), 'GetService', m.guid(ORIGIN_NAME),
-        m.guid(IID_IMFATTRIBUTES), out), MF_E_UNSUPPORTED_SERVICE);
-});
+testAtWidths('the stream\'s attributes are the file\'s name and modification time; no service',
+    async width=>{
+        const m = machine(width);
+        const { stream } = await create(m, READ, FAIL_IF_NOT_EXIST, 'C:\\test.mp4');
+        const attributes = m.out(4);
+        assert.equal(await m.call(stream, 'QueryInterface', m.guid(IID_IMFATTRIBUTES), attributes),
+            S_OK);
+        const store = m.ptr(attributes);
+        const out = m.out(8);
+        assert.equal(await m.call(store, 'GetCount', out), S_OK);
+        assert.equal(m.u32(out), 2);
+        assert.equal(await m.call(store, 'GetStringLength', m.guid(ORIGIN_NAME), out), S_OK);
+        assert.equal(m.u32(out), 'C:\\test.mp4'.length);
+        assert.equal(await m.call(store, 'GetItemType', m.guid(LAST_MODIFIED), out), S_OK);
+        assert.equal(m.u32(out), 0x1011, 'a blob');
+        const service = m.out(4);
+        assert.equal(await m.call(stream, 'QueryInterface', m.guid(IID_IMFGETSERVICE), service),
+            S_OK);
+        assert.equal(await m.call(m.ptr(service), 'GetService', m.guid(ORIGIN_NAME),
+            m.guid(IID_IMFATTRIBUTES), out), MF_E_UNSUPPORTED_SERVICE);
+    });
 
-test('a reader shares reading only, a writer nothing; missing and existing files refused',
-    async()=>{
-        const m = machine();
+testAtWidths('a reader shares reading only, a writer nothing; missing and existing files refused',
+    async width=>{
+        const m = machine(width);
         const first = await create(m, READ, FAIL_IF_NOT_EXIST, 'C:\\test.mp4');
         assert.equal((await create(m, READ, FAIL_IF_NOT_EXIST, 'C:\\test.mp4')).hr, S_OK);
         assert.equal((await create(m, WRITE, FAIL_IF_NOT_EXIST, 'C:\\test.mp4')).hr,

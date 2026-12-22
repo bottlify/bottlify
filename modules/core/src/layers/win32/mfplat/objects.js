@@ -27,7 +27,9 @@ import { ATTRIBUTES_SLOT, IID_IMFATTRIBUTES, MATCH, MF_E_ATTRIBUTENOTFOUND, MF_E
     createAttributes, matches, sameItem } from './attributes.js';
 import { E_INVALIDARG, E_OUTOFMEMORY, E_POINTER, E_UNEXPECTED, S_FALSE, S_OK, drive }
     from './kit.js';
+import { mediaTypes } from '../common/media-type.js';
 import { wholeAddress } from '../common/pointers.js';
+import { VARIANT } from '../common/variant.js';
 
 const MF_E_BUFFERTOOSMALL = 0xc00d36b1 | 0;
 const MF_E_UNSUPPORTED_REPRESENTATION = 0xc00d36b7 | 0;
@@ -91,9 +93,6 @@ const FORMAT_TAG_TAIL = '-0000-0010-8000-00AA00389B71}';
 const WAVE_FORMAT_EXTENSIBLE = 0xfffe;
 const WAVEFORMATEX_SIZE = 18;
 const EXTENSIBLE_EXTRA = 22;
-
-/** AM_MEDIA_TYPE's bytes: majortype, subtype, three words, formattype, pUnk, cbFormat, pbFormat. */
-const AM_MEDIA_TYPE_SIZE = 72;
 
 /** IMFMediaBuffer's slots, as a foreign buffer is called. */
 const BUFFER_SLOT = Object.freeze({ Lock: 3, Unlock: 4, GetCurrentLength: 5, SetCurrentLength: 6,
@@ -184,6 +183,10 @@ function equalFlags(ours, theirs){
 export function createMfObjects(kit, host){
     const attributes = createAttributes(kit, host);
     const { putU32s, u32, putGuid } = kit;
+    const { guest } = host;
+    const mediaType = mediaTypes(guest, host.heap);
+    /** A PROPVARIANT's bytes. */
+    const VALUE_BYTES = VARIANT.at(guest.pointerSize).SIZE;
 
     const attributesInterface = { id: IID.ATTRIBUTES, methods: attributes.methods };
 
@@ -251,28 +254,23 @@ export function createMfObjects(kit, host){
                     `an audio subtype ${subtype.value} with no wave format tag is not represented`);
                 return MF_E_UNSUPPORTED_REPRESENTATION;
             }
-            const record = wholeAddress(host.heap.allocate(AM_MEDIA_TYPE_SIZE));
-            const block = kit.taskCopy(format);
-            if (record === 0 || block === 0)
-            {
-                host.heap.free(record);
-                host.heap.free(block);
-                return E_OUTOFMEMORY;
-            }
             /** A UINT32 attribute's value, or null. @param {string} key */
             const number = key=>{
                 const item = object.state.items.get(key);
                 return item?.vt === TYPE.UINT32 ? item.value : null;
             };
             const blockAlign = new DataView(format.buffer).getUint16(12, true);
-            host.guest.fill(record, 0, AM_MEDIA_TYPE_SIZE);
-            putGuid(record, MAJOR.AUDIO);
-            putGuid(record + 16, subtype.value);
-            putU32s(record + 32, [number(KEY.FIXED_SIZE_SAMPLES) ?? 1,
-                number(KEY.ALL_SAMPLES_INDEPENDENT) ? 0 : 1,
-                number(KEY.SAMPLE_SIZE) ?? blockAlign]);
-            putGuid(record + 44, REPRESENTATION.WAVE_FORMAT_EX);
-            putU32s(record + 60, [0, format.length, block]);
+            const record = wholeAddress(host.heap.allocate(mediaType.SIZE));
+            if (record === 0 || !mediaType.write(record, {
+                major: MAJOR.AUDIO, sub: subtype.value,
+                fixed: (number(KEY.FIXED_SIZE_SAMPLES) ?? 1) !== 0,
+                temporal: !number(KEY.ALL_SAMPLES_INDEPENDENT),
+                sampleSize: number(KEY.SAMPLE_SIZE) ?? blockAlign,
+                formatType: REPRESENTATION.WAVE_FORMAT_EX, format }))
+            {
+                host.heap.free(record);
+                return E_OUTOFMEMORY;
+            }
             return record;
         }
         if (major.value === MAJOR.VIDEO)
@@ -299,7 +297,7 @@ export function createMfObjects(kit, host){
         {
             return made;
         }
-        putU32s(out, [made]);
+        guest.setPtr(out, made);
         return S_OK;
     };
 
@@ -364,8 +362,8 @@ export function createMfObjects(kit, host){
             name: 'FreeRepresentation', invoke: (object, [, , , , record])=>{
                 if ((record >>> 0) !== 0)
                 {
-                    host.heap.free(u32(record + 68));
-                    host.heap.free(record >>> 0);
+                    mediaType.freeFormat(wholeAddress(record));
+                    host.heap.free(wholeAddress(record));
                 }
                 return S_OK;
             } },
@@ -420,7 +418,7 @@ export function createMfObjects(kit, host){
                 {
                     return E_INVALIDARG;
                 }
-                putU32s(data, [object.state.data]);
+                guest.setPtr(data, object.state.data);
                 if ((max >>> 0) !== 0)
                 {
                     putU32s(max, [object.state.max]);
@@ -513,10 +511,10 @@ export function createMfObjects(kit, host){
             const scratch = wholeAddress(host.heap.allocate(8));
             try
             {
-                host.guest.setPtr(scratch, 0);
+                guest.setPtr(scratch, 0);
                 yield kit.guest(thread, pointer, slot, slot === BUFFER_SLOT.Lock
                     ? [scratch, 0, 0] : [scratch]);
-                return slot === BUFFER_SLOT.Lock ? host.guest.ptr(scratch) : u32(scratch);
+                return slot === BUFFER_SLOT.Lock ? guest.ptr(scratch) : u32(scratch);
             }
             finally
             {
@@ -564,7 +562,7 @@ export function createMfObjects(kit, host){
             const data = yield ops.lock();
             if (length > 0)
             {
-                host.guest.copy(at, data, length);
+                guest.copy(at, data, length);
             }
             yield ops.unlock();
             at += length;
@@ -636,7 +634,7 @@ export function createMfObjects(kit, host){
                 const thread = host.callerThread?.();
                 return drive((function* (){
                     yield kit.addRef(pointer, thread);
-                    putU32s(out, [pointer]);
+                    guest.setPtr(out, pointer);
                     return S_OK;
                 })());
             } },
@@ -674,7 +672,7 @@ export function createMfObjects(kit, host){
                     if ((out >>> 0) !== 0)
                     {
                         yield kit.addRef(buffers[0], thread);
-                        putU32s(out, [buffers[0]]);
+                        guest.setPtr(out, buffers[0]);
                     }
                     return yield kit.settle(S_OK, thread);
                 })());
@@ -807,7 +805,7 @@ export function createMfObjects(kit, host){
                 }
                 if (!host.propVariant)
                 {
-                    host.guest.fill(wholeAddress(out), 0, 16);
+                    guest.fill(wholeAddress(out), 0, VALUE_BYTES);
                     return S_OK;
                 }
                 return host.propVariant.copy(out >>> 0, object.state.value);
@@ -823,12 +821,12 @@ export function createMfObjects(kit, host){
      * @returns {{ object: any, copied: number | Promise<number> } | null}
      */
     const createEvent = (type, extended, status, value)=>{
-        const held = wholeAddress(host.heap.allocate(16));
+        const held = wholeAddress(host.heap.allocate(VALUE_BYTES));
         if (held === 0)
         {
             return null;
         }
-        host.guest.fill(held, 0, 16);
+        guest.fill(held, 0, VALUE_BYTES);
         const copied = (value >>> 0) !== 0 && host.propVariant
             ? host.propVariant.copy(held, value >>> 0) : S_OK;
         const state = storeState({ type: type >>> 0, extended, status: status >>> 0, value: held });

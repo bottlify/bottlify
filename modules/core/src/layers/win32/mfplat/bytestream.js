@@ -236,7 +236,7 @@ export function createByteStreams(kit, host, attributes, files){
                     {
                         return E_POINTER;
                     }
-                    putU32s(out, [0]);
+                    host.guest.setPtr(out, 0);
                     return MF_E_UNSUPPORTED_SERVICE;
                 } },
         ]),

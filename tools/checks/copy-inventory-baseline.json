@@ -1306,7 +1306,7 @@
   "src/layers/win32/mfplat/attributes.js": {
    "guest -> host (readMemory)": 2,
    "guest read use": 2,
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/mfplat/blob.js": {
    "block copied (.slice)": 1,
