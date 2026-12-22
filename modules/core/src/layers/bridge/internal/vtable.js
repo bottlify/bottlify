@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { unsignedAddress } from './arguments.js';
 import { isDriven } from './drive.js';
 import { Convention } from './conventions.js';
 import { formatGuid } from '../../../system/guid.js';
@@ -460,7 +461,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                             given[addresses[k] - 1] = wholeAddress(args[addresses[k]]);
                         }
                         const answer = dispatch(owner.object, owner.interfaceId, index,
-                            owner.methods[index] ?? method, given);
+                            owner.methods[index] ?? method, given, declared.returns !== undefined);
                         if (typeof answer?.then === 'function')
                         {
                             rest = new Array(given.length);
@@ -677,13 +678,11 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
      * Runs one method: IUnknown's three are ours, everything else belongs to
      * whoever described the interface.
      *
-     * @param {any} object
-     * @param {string} interfaceId
-     * @param {number} index
-     * @param {InterfaceMethod} method
-     * @param {number[]} args
+     * @param {any} object @param {string} interfaceId @param {number} index
+     * @param {InterfaceMethod} method @param {number[]} args
+     * @param {boolean} [address]  the answer is an address
      */
-    function dispatch(object, interfaceId, index, method, args){
+    function dispatch(object, interfaceId, index, method, args, address){
         void index;
         switch (method.builtin){
             case 'queryInterface':
@@ -720,7 +719,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 // settles, or with steps the bridge runs. Coercing either here
                 // would hand the guest a zero -- which is S_OK -- while the
                 // work it was waiting for had not started.
-                return thenableOrDword(method.invoke(object, args));
+                return thenableOrAnswer(method.invoke(object, args), address);
         }
     }
 
@@ -742,13 +741,14 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
     }
 
     /**
-     * A result on its way to the guest: a dword, or a promise the dispatcher
-     * will park the caller on until it settles.
+     * A result on its way to the guest: a dword, an address whole, or a promise the
+     * dispatcher will park the caller on until it settles.
      *
-     * @param {any} answer
+     * @param {any} answer @param {boolean} [address]
      */
-    const thenableOrDword = answer=>(
-        typeof answer?.then === 'function' || isDriven(answer) ? answer : answer | 0);
+    const thenableOrAnswer = (answer, address)=>(
+        typeof answer?.then === 'function' || isDriven(answer) ? answer
+            : address ? unsignedAddress(answer) : answer | 0);
 
     /**
      * QueryInterface, which is where identity is decided: the guest hands us a

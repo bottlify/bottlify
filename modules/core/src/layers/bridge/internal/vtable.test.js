@@ -820,18 +820,20 @@ test('a 64-bit process\'s interfaces have eight-byte slots, traps for the i386 c
 });
 
 /**
- * What a method declared by `sig` is handed of a call in a process of `bits`.
+ * A method declared by `sig`, called in a process of `bits`: what it was handed, and RAX (or the
+ * handler's answer, in a 32-bit process) once it answered `answer`.
  *
  * @param {string} sig @param {(pointer: number) => (number | bigint)[]} given  its slots
- * @param {32 | 64} [bits]
+ * @param {32 | 64} bits @param {number} answer
+ * @returns {{ args: any, rax: bigint }}
  */
-function handed(sig, given, bits = 64){
+function callOf(sig, given, bits, answer){
     /** @type {any[]} */
     const seen = [];
     const methods = [...METHODS.slice(0, 3), { name: 'Put', sig,
         invoke: (/** @type {any} */ _, /** @type {number[]} */ args)=>{
             seen.push([...args]);
-            return 0;
+            return answer;
         } }];
     /** @type {any[]} */
     const registered = [];
@@ -852,8 +854,8 @@ function handed(sig, given, bits = 64){
     const fn = registered[3];
     if (bits === 32)
     {
-        assert.equal(fn.handler(slots.map(Number)), 0);
-        return seen[0];
+        const rax = fn.handler(slots.map(Number));
+        return { args: seen[0], rax: BigInt(rax) };
     }
     const [rcx, r11, r8, r9, ...stack] = slots.map(BigInt);
     const words = new Map(stack.flatMap((slot, at)=>[
@@ -863,8 +865,14 @@ function handed(sig, given, bits = 64){
         r9: r9 ?? 0n }, words });
     dispatcher.register(1, { name: 'X!Put', ...fn });
     dispatcher.dispatch(1);
-    return seen[0] ?? Number(BigInt.asUintN(32, /** @type {bigint} */ (r.get('rax'))));
+    return { args: seen[0], rax: /** @type {bigint} */ (r.get('rax')) };
 }
+
+/** @param {string} sig @param {(pointer: number) => (number | bigint)[]} given @param {32 | 64} [bits] */
+const handed = (sig, given, bits = 64)=>{
+    const { args, rax } = callOf(sig, given, bits, 0);
+    return args ?? Number(BigInt.asUintN(32, rax));
+};
 
 test('a method is handed each address of its signature whole, past 4 GiB as below it', ()=>{
     const SIG = 'HRESULT Put(DWORD count, const void *bytes, LPCSTR name, REFIID riid, SIZE_T size,'
@@ -880,6 +888,19 @@ test('a method is handed each address of its signature whole, past 4 GiB as belo
         [5, 0x1000, 0, 0x90000000, 16, 0x2000]);
     assert.deepEqual(handed(SIG, pointer=>[pointer, -1, 0x1000, 0, 0x90000000 | 0, 16, 0x2000], 32),
         [-1, 0x1000, 0, 0x90000000, 16, 0x2000]);
+});
+
+test('a method\'s answer is an address whole where its signature says so, and a dword else', ()=>{
+    const answered = (/** @type {string} */ sig, /** @type {number} */ answer,
+        /** @type {32 | 64} */ bits = 64)=>callOf(sig, pointer=>[pointer], bits, answer).rax;
+    const FAR = 2 ** 32 + 0x44;
+    assert.equal(answered('LPVOID Put(void)', FAR), BigInt(FAR));
+    assert.equal(answered('IUnknown *Put(void)', 2 ** 33), 2n ** 33n);
+    assert.equal(answered('LPVOID Put(void)', 0x90000000), 0x90000000n);
+    assert.equal(answered('LPVOID Put(void)', 0x90000000 | 0), 0x90000000n);
+    assert.equal(answered('LPVOID Put(void)', 0x90000000, 32), 0x90000000n);
+    // An HRESULT is a signed dword: a failure stays one, sign-extended.
+    assert.equal(answered('HRESULT Put(void)', 0x80004005), 0xffffffff80004005n);
 });
 
 test('an interface is found by its whole pointer, not by one 4 GiB past it', ()=>{
