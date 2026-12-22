@@ -123,12 +123,13 @@ export function processAt(pointerSize, base){
  * @typedef {Object} WideInterface
  * @property {string} name
  * @property {readonly [name: string, words: number, sig?: string][]} slots  after IUnknown's
- * @property {(process: WideProcess) => number} make  its pointer, in a process just made
+ * @property {(process: WideProcess) => number | Promise<number>} make  its pointer, in a
+ *     process just made
  * @property {Record<string, Argument[][]>} [given]  What a method is called with where ones
  *     and zeros do not get it to its pointers, some ways each.
  * @property {Record<string, (process: WideProcess, pointer: number,
- *     part: (word: number) => number) => void>} [before]  What a method needs done first, and
- *     the memory its arguments are to lie in, by the argument's word.
+ *     part: (word: number) => number) => void | Promise<void>>} [before]  What a method needs
+ *     done first, and the memory its arguments are to lie in, by the argument's word.
  * @property {number} [first]  The slot of its first method: 0 for one that is no IUnknown.
  * @property {readonly string[]} [only]  The methods to call, of those of `slots`.
  */
@@ -177,8 +178,8 @@ export async function wrongAddresses(interfaces, unread, size, base){
                 for (const way of ways)
                 {
                     const process = processAt(size, at);
-                    const object = make(process);
-                    before[method]?.(process, object, word=>at + (word + 1) * PART);
+                    const object = await make(process);
+                    await before[method]?.(process, object, word=>at + (word + 1) * PART);
                     // One wider than a dword is its low dword, the rest zeros.
                     const args = way.flatMap((value, word)=>[typeof value === 'function'
                         ? value(process, object) : value ?? at + (word + 1) * PART,
