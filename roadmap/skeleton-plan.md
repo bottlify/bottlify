@@ -114,6 +114,12 @@ output equal to the processor's, regions of the usual 128 blocks; today is cork 
 
 ### The rules apart, and their speed
 
+**Invalidated 2026-12-22, the "loops whole" and "cut anywhere" columns.** The prototype's scan took
+a block that only returns for one of the loop before it (SQLite x86 27 339 blocks on a loop, 19 753
+rightly), so "loops whole" stopped at fewer places than its rule says. To be measured again with
+the scan of the product (`modules/cork/src/scan.js`). "Dispatch" is not touched by it; the rule that
+went in is another, a loop of more than 32 blocks.
+
 2026-12-22, over cork 8cbf42372, so the next-page fix is in every arm. Node 24.24, 4-core Xeon at
 2.10 GHz, seven rounds, the arms alternating, each program's output the same in every arm. Time is
 the median of each round's ratio to today, the range in brackets.

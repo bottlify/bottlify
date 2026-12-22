@@ -77,6 +77,10 @@ the first relink that touches it, and no start pays for all of them at once.
 
 ### A late scan
 
+**Invalidated 2026-12-22** as figures of the rule, for the same error of the prototype's loops
+([the plan](skeleton-plan.md#the-rules-apart-and-their-speed)); that a late answer keeps the gain is
+to be seen again.
+
 2026-12-22, the prototype on SQLite and Lua, its answer held back from the first hot block of each
 image; three rounds, the median, output the same in every arm; dispatch and jump tables on from
 the start in all but "today". Other tests ran beside it, so its times are not read.
@@ -99,6 +103,8 @@ as they were not: by machine instructions, whole programs, three windows each, b
 (`pe-count.mjs`), before the forming rules are written.
 
 **Not known yet.**
+- Whether forming 6 to 8 callees in pays at a call with no main callee (Lua's call of its C
+  functions): their bytes against the exits saved, one measurement, with the forming rules.
 - A second start: the scan at once, the store filled by a run whose scan came late.
 - The 16 regions, and whether a game's many libraries reach them.
 - How the scan's reading of data words raises blocks of a large file, and for how long.
