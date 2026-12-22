@@ -48,6 +48,7 @@ import {
 } from './structs-legacy.js';
 import { readGuid } from '../../../system/guid.js';
 import { SURFACE_DESC, writeSurfaceDesc } from '../ddraw/structs.js';
+import { createEnumerations } from './enumerations.js';
 import { guidBytes } from '../../../system/guid.js';
 import {
     D3DCOLOR_MONO, D3DCOLOR_RGB, D3DDD, D3DDEVCAPS_FLOATTLVERTEX,
@@ -79,7 +80,6 @@ const D3DCLIP_FRONT = 0x10;
 const D3DCLIP_BACK = 0x20;
 
 /** What an enumeration callback answers to stop. */
-const D3DENUMRET_CANCEL = 0;
 
 /** The three sizes a D3DDEVICEDESC has had, oldest first. */
 const DESC_SIZES = /** @type {readonly number[]} */ (
@@ -172,17 +172,7 @@ export function createLegacyDirect3DSeam(
         return made;
     };
 
-    /** Guest memory for what an enumeration callback is shown, taken once. */
-    let block = 0;
-    const scratchBlock = ()=>{
-        if (block === 0 && scratch)
-        {
-            // A GUID, two strings and two descriptions of the largest size.
-            block = scratch.allocate(0x400);
-        }
-        return block;
-    };
-    const canEnumerate = ()=>callGuest !== undefined && scratchBlock() !== 0;
+    const enumerations = createEnumerations({ callGuest, currentThread, scratch });
 
     /** @param {number} pointer @param {any} object @param {any[]} interfaces @param {string} id */
     const handBack = (pointer, object, interfaces, id)=>{
@@ -405,19 +395,9 @@ export function createLegacyDirect3DSeam(
         {
             return DDERR_INVALIDPARAMS;
         }
-        if (!canEnumerate())
-        {
-            return D3D_OK;
-        }
-        const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-        // Whose call this is, before the loop awaits anything: only the first
-        // callback of an enumeration runs on the thread standing here.
-        const asked = currentThread?.();
-        const devices = devicesOf(root, size);
-        return (async()=>{
-            for (const device of devices)
-            {
-                const at = scratchBlock();
+        // A GUID, two strings and two descriptions of the largest size.
+        return enumerations.run(callback, 0x80 + 2 * D3DDEVICEDESC.SIZE, devicesOf(root, size),
+            (device, at)=>{
                 const text = at + 0x10;
                 const name = at + 0x60;
                 const hal = at + 0x80;
@@ -426,15 +406,8 @@ export function createLegacyDirect3DSeam(
                 d3d7.writeString(text, device.text);
                 d3d7.writeString(name, device.name);
                 writeDescriptions(device, hal, size, hel, size, size);
-                const answer = await call({ entry: callback,
-                    args: [at, text, name, hal, hel, context], thread: asked });
-                if ((answer >>> 0) === D3DENUMRET_CANCEL)
-                {
-                    break;
-                }
-            }
-            return D3D_OK;
-        })();
+                return [at, text, name, hal, hel, context];
+            });
     };
 
     /**
@@ -1208,32 +1181,15 @@ export function createLegacyDirect3DSeam(
         {
             return DDERR_INVALIDPARAMS;
         }
-        if (!canEnumerate())
-        {
-            return D3D_OK;
-        }
-        const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-        // Whose call this is, before the loop awaits anything.
-        const asked = currentThread?.();
-        return (async()=>{
-            for (const format of d3d7.textureFormats)
-            {
-                const at = scratchBlock();
-                memory.writeMemory(at, new Uint8Array(DDSURFACEDESC.SIZE));
-                writeSurfaceDesc(memory.guest, at, DDSURFACEDESC, {
-                    flags: DDSD_CAPS | DDSD_PIXELFORMAT, width: 0, height: 0, pitch: 0,
-                    backBufferCount: 0, mipMapCount: 0, caps: DDSCAPS_TEXTURE, caps2: 0,
-                    pixelFormat: format,
-                });
-                const answer = await call({ entry: callback, args: [at, context],
-                    thread: asked });
-                if ((answer >>> 0) === D3DENUMRET_CANCEL)
-                {
-                    break;
-                }
-            }
-            return D3D_OK;
-        })();
+        return enumerations.run(callback, DDSURFACEDESC.SIZE, d3d7.textureFormats, (format, at)=>{
+            memory.writeMemory(at, new Uint8Array(DDSURFACEDESC.SIZE));
+            writeSurfaceDesc(memory.guest, at, DDSURFACEDESC, {
+                flags: DDSD_CAPS | DDSD_PIXELFORMAT, width: 0, height: 0, pitch: 0,
+                backBufferCount: 0, mipMapCount: 0, caps: DDSCAPS_TEXTURE, caps2: 0,
+                pixelFormat: format,
+            });
+            return [at, context];
+        });
     };
 
     const device3Methods = {

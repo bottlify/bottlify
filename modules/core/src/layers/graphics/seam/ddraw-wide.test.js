@@ -91,6 +91,9 @@ const guidIn = (process, guid)=>{
     return at;
 };
 
+/** What a process's callbacks answer, given their arguments: 0, that it stops, where none is here.
+ * @type {WeakMap<WideProcess, (args: number[]) => number | Promise<number>>} */
+const answers = new WeakMap();
 /** An IDirectDraw at a cooperative level. @param {WideProcess} process */
 const draw1 = process=>{
     const { memory, publisher, allocate, seen } = process;
@@ -103,7 +106,7 @@ const draw1 = process=>{
         // The program's own: where it lies and what it is handed are noted, and it stops.
         callGuest: async(/** @type {{ entry: number, args: number[] }} */ { entry, args })=>{
             [entry, ...args].forEach(value=>seen.add(value));
-            return 0;
+            return answers.get(process)?.(args) ?? 0;
         },
         scratch: { allocate },
     });
@@ -479,3 +482,62 @@ test('a strided stream past 4 GiB is read there', ()=>{
         [4, FVF.XYZ, strided, 3, 0]);
     assert.ok(process.seen.has(ONE));
 });
+
+/** Each enumeration: the object it is of, its method, its arguments, and the bytes shown. */
+const ENUMERATIONS = /** @type {[string, (process: WideProcess) => number,
+    WideInterface['slots'], string, (callback: number, context: number) => number[],
+    number][]} */ ([
+        ['the display modes', draw7, IDIRECTDRAW7_SLOTS, 'EnumDisplayModes', (at, context)=>
+            [0, 0, context, at], 124],
+        ['the surfaces there are', process=>{
+            const ddraw = draw7(process);
+            surfaceOf(process, ddraw);
+            surfaceOf(process, ddraw, DDSCAPS_TEXTURE);
+            return ddraw;
+        }, IDIRECTDRAW7_SLOTS, 'EnumSurfaces', (at, context)=>[0x11, 0, context, at], 124],
+        ['Direct3D 7 devices', d3d7, IDIRECT3D7_SLOTS, 'EnumDevices',
+            (at, context)=>[at, context], 32],
+        ['depth formats', d3d7, IDIRECT3D7_SLOTS, 'EnumZBufferFormats', (at, context)=>
+            [0x1000, at, context], 32],
+        ['texture formats', device7, IDIRECT3DDEVICE7_SLOTS, 'EnumTextureFormats', (at, context)=>
+            [at, context], 32],
+        ['Direct3D 1 devices', d3d1, IDIRECT3D_SLOTS, 'EnumDevices',
+            (at, context)=>[at, context], 16],
+        ['Direct3D 3 devices', d3d3, IDIRECT3D3_SLOTS, 'EnumDevices',
+            (at, context)=>[at, context], 16],
+        ['Direct3D 1 texture formats', device1, IDIRECT3DDEVICE_SLOTS, 'EnumTextureFormats',
+            (at, context)=>[at, context], 108],
+    ]);
+
+for (const [what, make, slots, method, argumentsOf, bytes] of ENUMERATIONS)
+{
+    test(`an enumeration of ${what} shows what it showed still, after one made in its callback`,
+        async()=>{
+            const process = processAt(4, 0x100000);
+            const object = make(process);
+            const [OUTER, INNER] = [1, 2];
+            const enumerate = (/** @type {number} */ context)=>process.call(object,
+                slotOf(slots, method), argumentsOf(0x1230, context));
+            const { guest } = process.memory;
+            /** The bytes at each address a callback is handed, its context apart. @param {number[]} args */
+            const shown = args=>args.filter(at=>at >= 0x1000 && at < 0x100000)
+                .map(at=>[...guest.snapshot(at, bytes)]);
+            let outer = 0;
+            let inner = 0;
+            answers.set(process, async args=>{
+                if (args.includes(INNER))
+                {
+                    inner++;
+                    return 1;
+                }
+                outer++;
+                const before = shown(args);
+                assert.equal(await enumerate(INNER), 0);
+                assert.deepEqual(shown(args), before, `callback ${outer}`);
+                return 1;
+            });
+            assert.equal(await enumerate(OUTER), 0);
+            assert.ok(outer > 1, `${outer} callbacks`);
+            assert.equal(inner, outer * outer, 'each inner one is whole');
+        });
+}

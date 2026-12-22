@@ -98,6 +98,7 @@ import { textureFormatOffered } from './texture-formats.js';
 import { DISPLAY_DRIVER, REFRESH_HZ, displayModes, registryMode } from '../../win32/user32/display.js';
 import { readGuid } from '../../../system/guid.js';
 import { wholeAddress } from '../../../system/address.js';
+import { createEnumerations } from './enumerations.js';
 import { slotsOf } from '../../../system/signature.js';
 import { WNDCLASSA, write } from '../../../system/layout.js';
 
@@ -165,7 +166,6 @@ const HEL_SURFACE_CAPS = (DDSCAPS_FLIP | DDSCAPS_OFFSCREENPLAIN | DDSCAPS_PALETT
     | DDSCAPS_PRIMARYSURFACE | DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER | DDSCAPS_MIPMAP) >>> 0;
 
 /** What an enumeration callback answers to go on, and to stop. */
-const DDENUMRET_CANCEL = 0;
 
 /** DirectDrawEnumerateEx flags: which devices besides the primary to name. */
 const DDENUM_KNOWN = 0x00000007;
@@ -527,17 +527,9 @@ export function createDirectDrawSeam(
         now, refresh, height: ()=>root.displayMode.height,
     });
 
-    /** @type {number} the descriptor block, taken on the first enumeration */
-    let descriptorBlock = 0;
-    const descriptorScratch = ()=>{
-        if (descriptorBlock === 0 && scratch)
-        {
-            descriptorBlock = scratch.allocate(SURFACE_DESC2.sizeOf(guest.pointerSize));
-        }
-        return descriptorBlock;
-    };
-    /** Whether an enumeration can reach the program at all. */
-    const canEnumerate = ()=>callGuest !== undefined && descriptorScratch() !== 0;
+    const enumerations = createEnumerations({ callGuest, currentThread, scratch });
+    /** What a surface or a mode is described in, of either generation. */
+    const DESCRIPTOR_BYTES = SURFACE_DESC2.sizeOf(guest.pointerSize);
 
     /** One facade per model, so one object is one identity. */
     /** @type {WeakMap<object, any>} */
@@ -1466,10 +1458,6 @@ export function createDirectDrawSeam(
                 {
                     return DDERR_INVALIDPARAMS;
                 }
-                if (!canEnumerate())
-                {
-                    return DD_OK;
-                }
                 return enumerateSurfaces(surface.enumAttachedSurfaces(), generation,
                     callback, context);
             },
@@ -1805,7 +1793,7 @@ export function createDirectDrawSeam(
         },
     });
 
-    /** Every surface generation, so a QueryInterface across them succeeds. */
+    /** Every surface generation, so a QueryInterface across them succeeds. @type {any[]} */
     const surfaceInterfaces = [
         ...SURFACE_GENERATIONS.map(generation=>
             describe(generation.id, generation.slots, afterDevices(surfaceMethods(generation)), {},
@@ -1821,30 +1809,17 @@ export function createDirectDrawSeam(
      * @param {{ id: string, layout: any }} generation  Which interface and descriptor to show.
      * @param {number} callback
      * @param {number} context
+     * @returns {number | Promise<number>}
      */
-    async function enumerateSurfaces(list, generation, callback, context){
-        const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-        // Whose call this is, before the loop awaits anything: only the first
-        // callback of an enumeration runs on the thread standing here.
-        const asked = currentThread?.();
-        for (const surface of list)
-        {
+    function enumerateSurfaces(list, generation, callback, context){
+        return enumerations.run(callback, DESCRIPTOR_BYTES, list, (surface, desc)=>{
             surface.addRef();
             surface.handedAs(generation.id);
             settlesDevices(surface);
-            const pointer = publisher.publish(surface, surfaceInterfaces, generation.id);
-            const desc = descriptorScratch();
-            writeSurfaceDesc(memory.guest, desc, generation.layout.at(guest.pointerSize),
+            writeSurfaceDesc(guest, desc, generation.layout.at(guest.pointerSize),
                 descriptorOf(surface));
-            const answer = await call({
-                entry: callback, args: [pointer, desc, context], thread: asked,
-            });
-            if ((answer >>> 0) === DDENUMRET_CANCEL)
-            {
-                break;
-            }
-        }
-        return DD_OK;
+            return [publisher.publish(surface, surfaceInterfaces, generation.id), desc, context];
+        });
     }
 
     /**
@@ -1890,9 +1865,7 @@ export function createDirectDrawSeam(
      * @param {import('../../../system/layout.js').Table} layout
      * @param {number} callback @param {number} context
      */
-    async function enumerateCreatable(root, asked, layout, callback, context){
-        const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-        const askedBy = currentThread?.();
+    function enumerateCreatable(root, asked, layout, callback, context){
         const named = asked && (asked.flags & DDSD_PIXELFORMAT) !== 0;
         const pixelFormat = named
             ? /** @type {import('../ddraw/structs.js').SurfaceDescFields} */ (asked).pixelFormat
@@ -1909,10 +1882,8 @@ export function createDirectDrawSeam(
             ? [[(asked).width, /** @type {any} */ (asked).height]]
             : [...new Map(displayModes(screen()).map(mode=>[`${mode.width}x${mode.height}`,
                 [mode.width, mode.height]])).values()];
-        for (const [width, height] of sizes)
-        {
-            const desc = descriptorScratch();
-            writeSurfaceDesc(memory.guest, desc, layout, {
+        return enumerations.run(callback, DESCRIPTOR_BYTES, sizes, ([width, height], desc)=>{
+            writeSurfaceDesc(guest, desc, layout, {
                 flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT,
                 width,
                 height,
@@ -1923,14 +1894,8 @@ export function createDirectDrawSeam(
                 caps2: asked?.caps2 ?? 0,
                 pixelFormat,
             });
-            const answer = await call({ entry: callback, args: [0, desc, context],
-                thread: askedBy });
-            if ((answer >>> 0) === DDENUMRET_CANCEL)
-            {
-                break;
-            }
-        }
-        return DD_OK;
+            return [0, desc, context];
+        });
     }
 
     // --- the ddraw object ---
@@ -2157,55 +2122,32 @@ export function createDirectDrawSeam(
             {
                 return DDERR_INVALIDPARAMS;
             }
-            if (!canEnumerate())
-            {
-                return DD_OK;
-            }
-            const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-            // Whose call this is, before the loop awaits anything: only the
-            // first callback of an enumeration runs on the thread standing here.
-            const asked = currentThread?.();
             // The same sizes user32 and Direct3D list, each once whatever the
             // rates it is listed at there.
             const sizes = [...new Map(displayModes(screen())
                 .map(mode=>[`${mode.width}x${mode.height}`, [mode.width, mode.height]])).values()];
             // A descriptor names the modes wanted by the fields it flags.
             const wanted = describedMode(filter, layout);
-            return (async()=>{
-                for (const [width, height] of sizes)
-                {
-                    for (const depth of DEPTHS)
-                    {
-                        if (!wanted(width, height, depth))
-                        {
-                            continue;
-                        }
-                        const pixelFormat =
-                            /** @type {import('../ddraw/structs.js').PixelFormatFields} */ (
-                                pixelFormatForDepth(depth));
-                        const desc = descriptorScratch();
-                        writeSurfaceDesc(memory.guest, desc, layout, {
-                            flags: DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT
-                                | DDSD_REFRESHRATE,
-                            width,
-                            height,
-                            pitch: width * bytesPerPixel(pixelFormat),
-                            backBufferCount: 0,
-                            mipMapCount: 0,
-                            caps: 0,
-                            caps2: 0,
-                            pixelFormat,
-                        });
-                        const answer = await call({ entry: callback,
-                            args: [desc, context], thread: asked });
-                        if ((answer >>> 0) === DDENUMRET_CANCEL)
-                        {
-                            return DD_OK;
-                        }
-                    }
-                }
-                return DD_OK;
-            })();
+            const modes = sizes.flatMap(([width, height])=>DEPTHS
+                .filter(depth=>wanted(width, height, depth))
+                .map(depth=>({ width, height, depth })));
+            return enumerations.run(callback, DESCRIPTOR_BYTES, modes, (mode, desc)=>{
+                const pixelFormat = /** @type {import('../ddraw/structs.js').PixelFormatFields} */ (
+                    pixelFormatForDepth(mode.depth));
+                writeSurfaceDesc(guest, desc, layout, {
+                    flags: DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT
+                        | DDSD_REFRESHRATE,
+                    width: mode.width,
+                    height: mode.height,
+                    pitch: mode.width * bytesPerPixel(pixelFormat),
+                    backBufferCount: 0,
+                    mipMapCount: 0,
+                    caps: 0,
+                    caps2: 0,
+                    pixelFormat,
+                });
+                return [desc, context];
+            });
         },
 
         /**
@@ -2228,10 +2170,6 @@ export function createDirectDrawSeam(
                 || (desc === 0 && how !== DDENUMSURFACES_ALL))
             {
                 return DDERR_INVALIDPARAMS;
-            }
-            if (!canEnumerate())
-            {
-                return DD_OK;
             }
             const asked = desc === 0 ? null
                 : readSurfaceDesc(memory.guest, desc, layout);
@@ -2548,26 +2486,12 @@ export function createDirectDrawSeam(
      * @param {number} callback @param {number} context @param {boolean} withMonitor
      * @returns {number | Promise<number>}
      */
-    const enumerateDevices = (callback, context, withMonitor)=>{
-        if (!canEnumerate())
-        {
-            return DD_OK;
-        }
-        const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-        const at = descriptorScratch();
-        const name = at + 0x40;
-        for (const [where, text] of /** @type {const} */ ([
-            [at, 'Primary Display Driver'], [name, 'display'],
-        ]))
-        {
-            memory.writeMemory(where, Uint8Array.from([...text, '\0'], c=>c.charCodeAt(0)));
-        }
-        return call({
-            entry: callback,
-            args: [0, at, name, context, ...(withMonitor ? [0] : [])],
-            thread: currentThread?.(),
-        }).then(()=>DD_OK);
-    };
+    const enumerateDevices = (callback, context, withMonitor)=>
+        enumerations.run(callback, 0x80, [['Primary Display Driver', 'display']], (texts, at)=>{
+            texts.forEach((text, index)=>memory.writeMemory(at + index * 0x40,
+                Uint8Array.from([...text, '\0'], c=>c.charCodeAt(0))));
+            return [0, at, at + 0x40, context, ...(withMonitor ? [0] : [])];
+        });
 
     /** Every generation, so a QueryInterface across them succeeds. */
     const ddrawInterfaces = [

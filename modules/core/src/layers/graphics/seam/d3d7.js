@@ -38,7 +38,8 @@ import {
 import { readGuid } from '../../../system/guid.js';
 import { struct } from '../../../system/layout.js';
 import { TEXTURE_FORMATS } from './texture-formats.js';
-import { writePixelFormat } from '../ddraw/structs.js';
+import { DDPIXELFORMAT, writePixelFormat } from '../ddraw/structs.js';
+import { createEnumerations } from './enumerations.js';
 import { depthFormatForDepth } from '../ddraw/objects.js';
 import {
     D3DVBCAPS_DONOTCLIP, DDERR_INVALIDPARAMS, D3D_OK,
@@ -158,7 +159,6 @@ import { decodeFvf } from '../webgpu/internal/vertexformat.js';
 import { guidBytes } from '../../../system/guid.js';
 
 /** What an enumeration callback answers to stop. */
-const DDENUMRET_CANCEL = 0;
 
 /** Succeeded, and answered nothing -- which is what GetInfo does outside a debug runtime. */
 const S_FALSE = 1;
@@ -558,18 +558,28 @@ export function createDirect3D7Seam(
         return made;
     };
 
-    /** Guest memory for what a callback is shown, taken once. */
-    let block = 0;
-    const scratchBlock = ()=>{
-        if (block === 0 && scratch)
+    const enumerations = createEnumerations({ callGuest, currentThread, scratch });
+    /**
+     * A device's description and name, which a program may keep: written once each and handed
+     * out by every enumeration, whatever the program wrote over them (Wine's d3d
+     * D3D7EnumLifetimeTest).
+     *
+     * @type {Map<string, { description: number, name: number }>}
+     */
+    const deviceTexts = new Map();
+    /** @param {{ id: string, text: string, name: string }} device */
+    const textsOf = device=>{
+        let texts = deviceTexts.get(device.id);
+        if (!texts)
         {
-            // Two strings, a description and a pixel format share the block;
-            // nothing outlives the callback it was written for.
-            block = scratch.allocate(0x200);
+            const description = scratch?.allocate(0xa0) ?? 0;
+            texts = { description, name: description + 0x80 };
+            nameField(description, device.text);
+            nameField(texts.name, device.name);
+            deviceTexts.set(device.id, texts);
         }
-        return block;
+        return texts;
     };
-    const canEnumerate = ()=>callGuest !== undefined && scratchBlock() !== 0;
 
     /** @param {number} pointer @returns {import('../d3d7/device.js').Material} */
     const readMaterial = pointer=>{
@@ -1071,28 +1081,10 @@ export function createDirect3D7Seam(
             {
                 return DDERR_INVALIDPARAMS;
             }
-            if (!canEnumerate())
-            {
-                return D3D_OK;
-            }
-            const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-            // Whose call this is, before the loop awaits anything: only the
-            // first callback of an enumeration runs on the thread standing here.
-            const asked = currentThread?.();
-            return (async()=>{
-                for (const format of TEXTURE_FORMATS)
-                {
-                    const at = scratchBlock();
-                    writePixelFormat(memory.guest, at, format);
-                    const answer = await call({ entry: callback,
-                        args: [at, context], thread: asked });
-                    if ((answer >>> 0) === DDENUMRET_CANCEL)
-                    {
-                        break;
-                    }
-                }
-                return D3D_OK;
-            })();
+            return enumerations.run(callback, DDPIXELFORMAT.SIZE, TEXTURE_FORMATS, (format, at)=>{
+                writePixelFormat(memory.guest, at, format);
+                return [at, context];
+            });
         },
 
         /** @param {any} device */
@@ -1511,9 +1503,8 @@ export function createDirect3D7Seam(
 
     const d3dMethods = {
         /**
-         * Each device is named to the callback with its description and
-         * name written into the scratch block and its capabilities beside
-         * them; the callback gets pointers to all three.
+         * Each device is named to the callback with its description, its
+         * name and its capabilities, a pointer to each.
          *
          * @param {any} root @param {number[]} args
          */
@@ -1522,33 +1513,13 @@ export function createDirect3D7Seam(
             {
                 return DDERR_INVALIDPARAMS;
             }
-            if (!canEnumerate())
-            {
-                return D3D_OK;
-            }
-            const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-            // Whose call this is, before the loop awaits anything: only the
-            // first callback of an enumeration runs on the thread standing here.
-            const asked = currentThread?.();
-            const d3d = d3dFor(root);
-            return (async()=>{
-                for (const device of d3d.enumDevices())
-                {
-                    const at = scratchBlock();
-                    const description = at + D3DDEVICEDESC7.SIZE;
-                    const name = description + 0x80;
+            // Any answer but DDENUMRET_OK ends this one (Wine's d3d D3D7EnumTest).
+            return enumerations.run(callback, D3DDEVICEDESC7.SIZE, d3dFor(root).enumDevices(),
+                (/** @type {any} */ device, at)=>{
                     writeDeviceDescription(at, device.caps);
-                    nameField(description, device.text);
-                    nameField(name, device.name);
-                    const answer = await call({ entry: callback,
-                        args: [description, name, at, context], thread: asked });
-                    if ((answer >>> 0) === DDENUMRET_CANCEL)
-                    {
-                        break;
-                    }
-                }
-                return D3D_OK;
-            })();
+                    const { description, name } = textsOf(device);
+                    return [description, name, at, context];
+                }, { onlyOk: true });
         },
 
         /** @param {any} root @param {number[]} args */
@@ -1628,28 +1599,10 @@ export function createDirect3D7Seam(
             {
                 return DDERR_INVALIDPARAMS;
             }
-            if (!canEnumerate())
-            {
-                return D3D_OK;
-            }
-            const call = /** @type {NonNullable<typeof callGuest>} */ (callGuest);
-            // Whose call this is, before the loop awaits anything: only the
-            // first callback of an enumeration runs on the thread standing here.
-            const asked = currentThread?.();
-            return (async()=>{
-                for (const depth of [16, 32])
-                {
-                    const at = scratchBlock();
-                    writePixelFormat(memory.guest, at, depthFormatForDepth(depth));
-                    const answer = await call({ entry: callback,
-                        args: [at, context], thread: asked });
-                    if ((answer >>> 0) === DDENUMRET_CANCEL)
-                    {
-                        break;
-                    }
-                }
-                return D3D_OK;
-            })();
+            return enumerations.run(callback, DDPIXELFORMAT.SIZE, [16, 32], (depth, at)=>{
+                writePixelFormat(memory.guest, at, depthFormatForDepth(depth));
+                return [at, context];
+            });
         },
 
         EvictManagedTextures: ()=>D3D_OK,
