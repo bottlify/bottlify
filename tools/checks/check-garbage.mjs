@@ -25,15 +25,16 @@
  * runs had is on the list, so that a rare steady reading of it accuses nobody.
  *
  * The list only shrinks: `--write` lowers a site or takes it off, by the median of five runs,
- * and never adds one.
+ * and never adds one. `--anew` makes it anew by five runs, for a merge of others' code.
  * The amounts are held loosely, as the turns a machine idles through a step vary, and what a
  * run is accused of has to stand in a second one.
  *
- *     node tools/checks/check-garbage.mjs [scenario...] [--write] [--list]
+ *     node tools/checks/check-garbage.mjs [scenario...] [--write | --anew] [--list]
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
@@ -50,6 +51,8 @@ const GROWN = 4;
 const WEIGHS = 0.02;
 /** Runs `--write` takes the median of. */
 const WRITTEN_BY = 5;
+/** The share of them that have a site for `--anew` to list it. */
+const MOST = 0.8;
 /** Samples in every window for a site to be a step's: fewer is chance. */
 const STEADY = 4;
 /**
@@ -249,6 +252,27 @@ export function shrink(measured, listed){
 }
 
 /**
+ * The list made anew (`--anew`): what most of several runs have, a site at the median of those
+ * that have it. A merge brings others' code, whose garbage was no part of the list before;
+ * from the new one on it only shrinks again.
+ * @param {Record<string, Measured>[]} runs @returns {Record<string, Listed>}
+ */
+export function anew(runs){
+    return Object.fromEntries(Object.entries(medianOf(runs)).map(([thread, { sites, numbers }])=>{
+        const kept = [...sites.keys()].map(site=>{
+            const seen = runs.filter(run=>run[thread].sites.has(site));
+            const read = seen.map(run=>/** @type {Made} */ (run[thread].sites.get(site)).bytes)
+                .filter(bytes=>bytes > 0).sort((a, b)=>a - b);
+            return { site, often: seen.length >= runs.length * MOST,
+                bytes: read[read.length >> 1] ?? 0 };
+        }).filter(({ often, bytes })=>often && bytes > 0)
+            .sort((a, b)=>(a.site < b.site ? -1 : 1));
+        return [thread, { sites: Object.fromEntries(kept.map(({ site, bytes })=>
+            [site, Number(shown(bytes))])), numbers: Number(shown(numbers)) }];
+    }));
+}
+
+/**
  * Whether a run died in Node's own timer queue, no frame of ours on the stack: a list in it
  * is undefined, once in some thirty runs. That run measured nothing; any other death fails.
  * @param {{ stderr?: string }} error
@@ -308,21 +332,42 @@ export async function check(scenario, listed){
 
 /** What `--write` goes by. @param {string} scenario */
 async function rewritten(scenario){
+    /** @type {Record<string, Measured>[]} */
     const runs = [];
     for (let run = 0; run < WRITTEN_BY; run++)
     {
         runs.push(await measure(scenario));
     }
-    return { measured: medianOf(runs), found: /** @type {string[]} */ ([]) };
+    return { measured: medianOf(runs), runs, found: /** @type {string[]} */ ([]) };
 }
 
 /** @returns {Record<string, Record<string, Listed>>} */
-export const baseline = ()=>JSON.parse(readFileSync(BASELINE, 'utf8'));
+export const baseline = ()=>JSON.parse(readFileSync(BASELINE, 'utf8')).scenarios;
+
+/**
+ * What the list is written on: the waits in it are Cellar's, and its version says less than the
+ * commit of the tree linked in, where it is one.
+ */
+function madeOn(){
+    const at = dirname(fileURLToPath(import.meta.resolve('@bottlify/cellar')));
+    const { version } = JSON.parse(readFileSync(join(at, '../package.json'), 'utf8'));
+    let commit = 'not recorded';
+    try
+    {
+        commit = execFileSync('git', ['-C', at, 'rev-parse', '--short=9', 'HEAD'],
+            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    }
+    catch {
+        // Installed from npm: the version is its name.
+    }
+    return { cellar: version, commit, node: process.version };
+}
 
 if (isMain(import.meta.url))
 {
     const argv = process.argv.slice(2);
     const listed = baseline();
+    const writes = argv.includes('--write') || argv.includes('--anew');
     const named = argv.filter(arg=>!arg.startsWith('--'));
     for (const scenario of named.length > 0 ? named : Object.keys(listed))
     {
@@ -330,13 +375,14 @@ if (isMain(import.meta.url))
         {
             throw new Error(`no scenario ${scenario}: one of ${Object.keys(listed).join(', ')}`);
         }
-        const { measured, found: accused } = argv.includes('--write') ? await rewritten(scenario)
-            : await check(scenario, listed[scenario]);
-        if (argv.includes('--write'))
+        const { measured, runs, found: accused } = writes ? await rewritten(scenario)
+            : { runs: [], ...await check(scenario, listed[scenario]) };
+        if (writes)
         {
-            listed[scenario] = shrink(measured, listed[scenario]);
+            listed[scenario] = argv.includes('--anew') ? anew(runs)
+                : shrink(measured, listed[scenario]);
         }
-        const found = argv.includes('--write') ? judge(measured, listed[scenario]) : accused;
+        const found = writes ? judge(measured, listed[scenario]) : accused;
         process.exitCode = found.length > 0 ? 1 : process.exitCode;
         const sums = Object.entries(measured).map(([thread, { sites, numbers }])=>`${thread} ${
             shown([...sites.values()].reduce((sum, { bytes })=>sum + bytes, 0))} + ${
@@ -359,8 +405,9 @@ if (isMain(import.meta.url))
             console.error(`  ${line}`);
         }
     }
-    if (argv.includes('--write'))
+    if (writes)
     {
-        writeFileSync(BASELINE, `${JSON.stringify(listed, null, 1)}\n`);
+        const list = { on: madeOn(), scenarios: listed };
+        writeFileSync(BASELINE, `${JSON.stringify(list, null, 1)}\n`);
     }
 }

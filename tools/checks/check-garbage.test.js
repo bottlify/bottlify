@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { agreed, judge, medianOf, nodesOwn, seesWhatItMade, settled, shrink }
+import { agreed, anew, judge, medianOf, nodesOwn, seesWhatItMade, settled, shrink }
     from './check-garbage.mjs';
 
 const RUN = 'runHere modules/core/src/threads.js';
@@ -93,6 +93,13 @@ test('the list is written by the median of several runs, not by one low reading'
     const once = medianOf([...runs, { engine: thread({ 'gone a.js': 50 }) },
         { engine: thread({}) }]);
     assert.equal(shrink(once, listed).engine.sites['gone a.js'], 80);
+});
+
+test('a list made anew has what most of the runs have, at its median', ()=>{
+    const runs = [40, 60, 0, 50, 55].map((bytes, at)=>({ engine: thread({ [RUN]: bytes,
+        ...at < 3 ? { 'seldom b.js': 9 } : {} }, 10 + at) }));
+    assert.deepEqual(anew(runs), { engine: { sites: { [RUN]: 55 }, numbers: 12 } });
+    assert.deepEqual(judge(medianOf(runs), anew(runs)), []);
 });
 
 test('a step\'s garbage is in every window, a lump in one', ()=>{
