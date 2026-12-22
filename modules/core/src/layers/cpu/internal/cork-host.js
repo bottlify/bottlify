@@ -215,6 +215,8 @@ const CLEAN_WORD = IMAGE_SLOT_BYTES / 4 - 1;
 /** How a frame about to be written is made its program's: the write is made whatever is
  * answered, so past the commit limit where it must be. */
 const WRITTEN = Object.freeze({ past: true });
+/** How one that may be written later is: refused where there is no commit for it. */
+const REFUSABLE = Object.freeze({ past: false });
 /** A range's clean frames once it is unmapped: far below 0, whoever subtracts from it late. */
 const UNMAPPED = -(2 ** 30);
 
@@ -1300,7 +1302,7 @@ export function createCorkHost(config){
      *
      * @param {number} from @param {number} to
      */
-    const owning = (from, to)=>{
+    const owning = (from, to, how = /** @type {typeof WRITTEN | {}} */ (WRITTEN))=>{
         // Cellar checks just the affected frames and rechecks under its
         // lock before taking ownership. Every executor sees the same bits.
         if (to <= from || frames === null)
@@ -1311,7 +1313,7 @@ export function createCorkHost(config){
         const end = frameOf(to - 1);
         for (let frame = frameOf(from); frame <= end; frame++)
         {
-            if (frames.own(frame * 0x10000, 1, WRITTEN) > 0)
+            if (frames.own(frame * 0x10000, 1, how) > 0)
             {
                 syncImages();
                 owns(rangeAt(frame));
@@ -4455,11 +4457,20 @@ export function createCorkHost(config){
         /**
          * Makes a source's frames touching [from, to) their program's own (`owning`): a
          * page of an image made writable (VirtualProtect) is the program's private copy.
+         * False where there is no commit for them, unless `written`: a write under way,
+         * which cannot be refused.
          *
-         * @param {number} from @param {number} to
+         * @param {number} from @param {number} to @param {boolean} [written]
          */
-        own: (from, to)=>{
-            owning(from, to);
+        own(from, to, written = false){
+            if (written || frames === null)
+            {
+                owning(from, to);
+                return true;
+            }
+            const { overCommit } = frames.figures();
+            owning(from, to, REFUSABLE);
+            return frames.figures().overCommit === overCommit;
         },
         /**
          * Gives back the RAM's frames under the whole frames of [from, to), which

@@ -582,10 +582,10 @@ for (const bits of [32, 64])
 // is not refused for want of it, and what it wrote is not lost: it goes past the limit, said.
 for (const bits of [32, 64])
 {
-    for (const by of ['a host call', 'the program', 'the program on another executor'])
+    for (const by of ['a host call', 'a host call on another executor'])
     {
-        test(`a clean frame written by ${by} with no commit left keeps what was written`
-            + ` (${bits}-bit)`, async()=>{
+        test(`a clean frame written by ${by} with no commit left keeps what was written, and is`
+            + ` not made writable (${bits}-bit)`, async()=>{
             const size = 0x20000;
             const base = 0x20000000;
             const hot = 64 << 20;
@@ -602,10 +602,6 @@ for (const bits of [32, 64])
                 firstBlock: 0, blockSize: BLOCK, size }, layout: { base, size,
                 runs: [[0, 0, size]], delta: 0, relocations: null, imageBaseAt: -1, width: 4,
                 writable: [] } }), true);
-            assert.equal(first.back(0x20000, 0x30000), true, 'the code frame');
-            // mov byte [0x20000005], 0x5a; hlt
-            first.writePhysical(0x20000,
-                Uint8Array.of(0xc6, 0x04, 0x25, 5, 0, 0, 0x20, 0x5a, 0xf4));
             assert.equal(first.readPhysical(base, 1)[0], 7, 'here and clean');
             // Promised and not touched, so the RAM has pages and only the commit is out.
             let full = 0x30000000;
@@ -613,24 +609,16 @@ for (const bits of [32, 64])
             {
                 full += 0x10000;
             }
-            if (by === 'a host call')
-            {
-                first.writePhysical(base + 5, Uint8Array.of(0x5a));
-            }
-            else
-            {
-                const on = by === 'the program' ? first : other;
-                // As VirtualProtect does before it opens the page.
-                first.own(base, base + 0x1000);
-                bits === 64 ? on.writeReg64('rip', 0x20000n) : on.writeReg32('eip', 0x20000);
-                on.runSlice(100);
-                assert.equal(on.fault(), null);
-            }
+            // What can be refused is: VirtualProtect's, before the page is opened.
+            assert.equal(first.own(base + 0x10000, base + 0x11000), false);
+            (by === 'a host call' ? first : other).writePhysical(base + 5, Uint8Array.of(0x5a));
             assert.equal(first.readPhysical(base + 5, 1)[0], 0x5a, 'written');
             first.frames().evictNow(base, 0x10000);
             first.frames().settle();
             assert.equal(first.readPhysical(base + 5, 1)[0], 0x5a, 'still there once let go of');
             assert.equal(first.readPhysical(base + 6, 1)[0], 7);
+            assert.equal(first.frames().unmap(0x30000000, full - 0x30000000), true);
+            assert.equal(first.own(base + 0x10000, base + 0x11000), true, 'with commit again');
             assert.deepEqual(losses, []);
         });
     }

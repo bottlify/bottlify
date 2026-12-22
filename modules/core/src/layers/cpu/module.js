@@ -1581,13 +1581,11 @@ export function createCpuModule(){
                 mapFile: (from, to, image)=>state.host?.mapFile?.(from, to, image) === true,
                 /**
                  * A source's frames touching [from, to) made the program's own
-                 * (`CorkHost.own`).
+                 * (`CorkHost.own`): false where there is no commit for them.
                  *
-                 * @param {number} from @param {number} to
+                 * @param {number} from @param {number} to @param {boolean} [written]
                  */
-                own: (from, to)=>{
-                    state.host?.own?.(from, to);
-                },
+                own: (from, to, written)=>state.host?.own?.(from, to, written) !== false,
                 /**
                  * Bytes the guest was given -- a heap's reach, a commit, an image, a
                  * stack -- taken from the machine's memory (`machineMemory`); false
