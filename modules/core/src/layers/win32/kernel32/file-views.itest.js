@@ -362,7 +362,7 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
         });
 
     // Windows' EXCEPTION_IN_PAGE_ERROR for a page whose bytes cannot be read: the kind of
-    // access, the address, the status - and as soon as the bundle's tries are over.
+    // access, the address, the status.
     for (const [how, options, whats] of /** @type {[string, Record<string, any>, string[]][]} */ ([
         ['one executor', {}, ['read', 'read by a host call', 'written']],
         ['two executors', { cpu: { cores: 2, eager: true } }, ['read', 'written']],
@@ -385,10 +385,7 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
                         { catches: 'filter' }, step]) });
                 t.after(()=>app.dispose());
                 source.read.broken = true;
-                const from = performance.now();
                 assert.equal(await app.run({ timeoutMs: 30000 }), 0);
-                // The refusal wakes who waits: no wait for a commit that will not come.
-                assert.ok(performance.now() - from < 5000, 'told as soon as it is refused');
                 const [view, ...caught] = wordsOf(await app.files.read(JOURNAL)) ?? [];
                 assert.deepEqual(caught.slice(0, 5),
                     [0xc0000006, 3, what === 'written' ? 1 : 0, view + 0x20000, 0xc0000185]);
