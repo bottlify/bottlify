@@ -2600,11 +2600,13 @@ test('a stored region names the module its code is in, the relinked one once rel
         m.runtime.noteHot(CODE + 0x104);
         await m.runtime.translatePending();
         await settle();
-        // Whitespace makes a parse and rewrite visible in the replacement record.
+        // Other words show that the replacement record is made of the live ones.
         const { unpackRegion } = await import('./cache.js');
         const live = /** @type {any} */ (m.runtime).recordOf(m.runtime.entryOf(CODE + 0x104));
-        const text = ` ${live.summaryText} `;
-        live.summaryText = text;
+        const summary = live.summary.slice();
+        // Its count of code bytes.
+        summary[10]++;
+        live.summary = summary;
         m.runtime.noteHot(CODE + 0x100, 0, 64);
         await m.runtime.translatePending();
         await settle();
@@ -2613,7 +2615,7 @@ test('a stored region names the module its code is in, the relinked one once rel
         assert.ok((m.runtime.diagnostics().relinked ?? 0) >= 2, 'relinked');
         assert.ok(puts.some(put=>{
             const record = unpackRegion(put.bytes);
-            return record?.linked && record.shape?.summaryText === text;
+            return record?.linked && record.shape?.summary?.join() === summary.join();
         }), 'the relink passed the live summary through unchanged');
         const modules = new Set(puts.filter(put=>put.key.includes('/module/')).map(put=>put.key));
         /** The module each region's last record names. @type {Map<string, string | undefined>} */
@@ -5125,7 +5127,7 @@ for (const answers of ['later', 'now', 'linked'])
 }
 
 test('a running region\'s record holds no list of its own but its entries, and its summary as'
-    + ' text: no small array a block for as long as it runs', async()=>{
+    + ' words: no small array a block for as long as it runs', async()=>{
     // Doom 3's second executor held 305 726 two-element arrays (17.8 MB) for 4 094
     // running regions: their spans, by the record and its summary.
     const m = machine({ leafCalls: false });
@@ -5139,11 +5141,9 @@ test('a running region\'s record holds no list of its own but its entries, and i
     }
     const record = /** @type {any} */ (m.runtime).recordOf(m.runtime.entryOf(CODE));
     assert.deepEqual(Object.keys(record).filter(name=>typeof record[name] === 'object'
-        && !['module', 'held'].includes(name)), ['slots']);
+        && !['module', 'held'].includes(name)).sort(), ['slots', 'summary']);
     assert.ok(Number.isInteger(record.facts));
-    assert.equal(record.summary, undefined, 'no summary of objects');
-    assert.equal(typeof record.summaryText, 'string');
-    assert.equal(JSON.parse(record.summaryText).plan.spans[0][0], CODE);
+    assert.ok(record.summary instanceof Uint32Array);
 });
 
 test('closing a runtime gives back idle encoder storage on this thread', async()=>{

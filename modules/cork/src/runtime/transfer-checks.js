@@ -5,7 +5,9 @@
  */
 
 import { NO_FACTS } from './region-facts.js';
-import { hashOfPlan, hashPlan } from '../region.js';
+import { planOf } from './region-words.js';
+import { SUMMARY_PARTS } from './summary.js';
+import { hashOfPlan } from '../region.js';
 import { ANY_TOP, TransferPath, slotOf } from './entries.js';
 import { Tables, hashSlotsOf } from './layout.js';
 import { PageFlag } from './pages.js';
@@ -211,12 +213,11 @@ export function createTransferChecks(state){
         bind(fn, start){
             starts.set(fn, start);
         },
-        /** @param {RegionRecord} record @param {import('../region.js').Region} region
-         * @param {import('./summary.js').RegionSummary | null} summary
+        /** @param {RegionRecord} record @param {import('./summary.js').RegionSummary} summary
          * @param {Pick<import('./cache.js').CachedRegion, 'labels' | 'privateLabels'>} built */
-        publish(record, region, summary, built){
+        publish(record, summary, built){
             published.set(record, { stamp: rt.stamp(rt.facts.pages(record.facts)),
-                plan: summary?.plan ?? hashPlan(region), labels: new Map(built.labels),
+                plan: planOf(summary, 0, SUMMARY_PARTS), labels: new Map(built.labels),
                 privateLabels: built.privateLabels && new Map(built.privateLabels) });
         },
         /** A relink must keep public labels but can renumber private copies.

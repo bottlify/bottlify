@@ -243,6 +243,8 @@ const EMITTED = {
     215: '15fbcd2528646ad3',
     // A bulk run takes its frame's entry once: away it goes an element at a time.
     216: 'b9abbf08b941317d',
+    // The same code: a region's record holds its summary as words.
+    225: 'b9abbf08b941317d',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { stateBytesOf } from './diagnostics.js';
 
-const SUMMARY = JSON.stringify({ pages: [0x401], reads: [0x401, 0x402], read: [[0, 1]] });
+const SUMMARY = new Uint32Array(30);
 
 /** A region's record with what the estimate counts, of known sizes. */
 const record = (/** @type {any} */ more = {})=>({
@@ -21,7 +21,7 @@ test('a runtime\'s state is weighed by kind from its counts; the bytes it keeps 
     const kept = record({
         sources: [{ start: 0x401000, bytes: new Uint8Array(100) },
             { start: 0x402000, bytes: new Uint8Array(28) }],
-        summaryText: SUMMARY,
+        summary: SUMMARY,
     });
     const pageBytes = new Map([[0x401, new Uint8Array(4096)]]);
     const figures = stateBytesOf({ regions: new Set([plain, kept]), entries: 10, entryBytes: 640,
@@ -31,11 +31,11 @@ test('a runtime\'s state is weighed by kind from its counts; the bytes it keeps 
     assert.deepEqual(figures, {
         regions: 160 + 2 * one,
         sources: 2 * 260 + 128,
-        summaries: 24 + SUMMARY.length,
+        summaries: 260 + 120,
         entries: 640 + 10 * 8,
         queue: 5 * 40,
         codePages: 260 + 4096,
-        total: 160 + one * 2 + 648 + 24 + SUMMARY.length + 720 + 200 + 4356,
+        total: 160 + one * 2 + 648 + 380 + 720 + 200 + 4356,
     });
     assert.deepEqual(stateBytesOf({ regions: [], entries: 0, entryBytes: 0, factBytes: 0,
         remembered: 0, pageBytes: new Map() }),

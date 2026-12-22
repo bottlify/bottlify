@@ -8,8 +8,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     CACHE_VERSION, RECORD_ROOM, cacheKeys, memoryTranslationStore, moduleKey, packRegion,
-    seedRecords, summaryOfShape, unpackRegion,
+    seedRecords, unpackRegion,
 } from './cache.js';
+import { summaryOfLists } from '../testing/summary-lists.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 
 test('a record round-trips, and bytes of another version or shape are a miss', ()=>{
@@ -35,20 +36,22 @@ test('a record round-trips, and bytes of another version or shape are a miss', (
         narrow: true, checked: true };
     assert.deepEqual(unpackRegion(packRegion({ ...region, shape }))?.shape, shape,
         'what forming made of the region, to form it again so');
-    // A summary comes back as its text, parsed only when asked for; the module after it whole.
-    const summary = /** @type {any} */ ({ plan: { spans: [[0x1000, 0x1010]] }, bytes: 16 });
-    const summed = unpackRegion(packRegion({ ...region, shape: { ...shape, summary } }));
-    assert.equal(summed?.shape?.summary, undefined, 'not parsed by a lookup');
-    assert.deepEqual(summaryOfShape(/** @type {any} */ (summed?.shape)), summary);
-    assert.deepEqual([...summed?.module ?? []], [...region.module]);
-    const original = ' { "bytes": 16, "plan": { "spans": [] } } ';
-    const saved = packRegion({ ...region, shape: { ...shape, summaryText: original } });
-    const parsed = summaryOfShape(/** @type {any} */ (unpackRegion(saved)?.shape));
-    assert.deepEqual(packRegion({ ...region, shape: { ...shape, summary: parsed } }), saved,
-        'the lazy view carries the original text through publication');
-    const cutShort = packRegion({ ...region, shape: { ...shape, summary } });
-    assert.equal(unpackRegion(cutShort.subarray(0, cutShort.length - region.module.length - 4)),
-        null, 'a summary past the end');
+    // A summary comes back as its words, at whatever byte they lay; the module after it whole.
+    const summary = summaryOfLists({ pages: new Set([1]), plan: { spans: [[0x1000, 0x1010]],
+        named: [7], tables: [], helpers: [] } });
+    for (const exportName of ['r', 'r0', 'r00', 'r000'])
+    {
+        const summed = packRegion({ ...region, exportName, shape: { ...shape, summary } });
+        const read = unpackRegion(summed);
+        assert.deepEqual(read?.shape, { ...shape, summary });
+        assert.deepEqual([...read?.module ?? []], [...region.module]);
+        assert.equal(unpackRegion(summed.subarray(0, summed.length - region.module.length - 4)),
+            null, 'a summary past the end');
+        const wrong = summed.slice();
+        // Its first word, how many blocks it says.
+        wrong[summed.length - region.module.length - summary.byteLength]++;
+        assert.equal(unpackRegion(wrong), null, 'words that are no whole summary');
+    }
     const other = new Uint8Array(bytes);
     new DataView(other.buffer).setUint32(4, CACHE_VERSION + 1, true);
     assert.equal(unpackRegion(other), null, 'another version');

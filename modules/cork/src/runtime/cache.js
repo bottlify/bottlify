@@ -26,6 +26,7 @@
  */
 
 import { FNV_OFFSET, POSITION_OFFSET, fnv1aStep, positionStep } from '../hash.js';
+import { wholeSummary } from './summary.js';
 import { decodeText } from './text.js';
 
 const encoder = new TextEncoder();
@@ -34,7 +35,7 @@ const encoder = new TextEncoder();
  * Bumped whenever the emitter changes what it emits for the same bytes, or
  * the record's format changes: a record of another version is a miss.
  */
-export const CACHE_VERSION = 216;
+export const CACHE_VERSION = 225;
 
 /** Only checked functions need the private labels and the live MMX top. */
 export const TRANSFER_CHECKS_VARIANT = 'V2';
@@ -113,46 +114,14 @@ export function moduleKey(of, bytes, digest = moduleDigest(bytes)){
  * not), whether each block tests its own windows (`ownWindows`: a region that kept
  * leaving held for a window it does not reach), whether its loops' blocks have
  * entries of their own (`copies`), and
- * what publishing asks of the formed region (`summary`, `summary.js`), with
- * which a later run takes it without forming the region. Read back, the summary is
- * its text (`summaryText`), parsed only for the record taken (`summaryOfShape`): a
- * lookup reads many records it does not take.
+ * what publishing asks of the formed region (`summary`, the words of `summary.js`), with
+ * which a later run takes it without forming the region.
  *
  * @typedef {{ hash: string, targets?: [number, number[]][], stops?: number[],
  *     bases?: [number, number][], wide?: boolean, narrow?: boolean, floats?: boolean,
  *     moved?: boolean, checked?: boolean, frameFallback?: number, ownWindows?: boolean,
- *     copies?: boolean, summary?: import('./summary.js').RegionSummary,
- *     summaryText?: string }} RegionShape
+ *     copies?: boolean, summary?: import('./summary.js').RegionSummary }} RegionShape
  */
-
-/** A summary is immutable. Its text lives only as long as its view or a live record.
- * @type {WeakMap<import('./summary.js').RegionSummary, string>} */
-const serialized = new WeakMap();
-
-/** @param {import('./summary.js').RegionSummary} summary */
-export function textOfSummary(summary){
-    let text = serialized.get(summary);
-    if (text === undefined)
-    {
-        text = JSON.stringify(summary);
-        serialized.set(summary, text);
-    }
-    return text;
-}
-
-/**
- * A shape's summary, parsed from its text the first time it is asked for.
- * @param {RegionShape} shape @returns {import('./summary.js').RegionSummary | undefined}
- */
-export function summaryOfShape(shape){
-    if (shape.summary === undefined && shape.summaryText !== undefined)
-    {
-        const summary = JSON.parse(shape.summaryText);
-        serialized.set(summary, shape.summaryText);
-        shape.summary = summary;
-    }
-    return shape.summary;
-}
 
 /**
  * @typedef {Object} CachedRegion
@@ -174,20 +143,17 @@ export function summaryOfShape(shape){
 /** The room a module leaves before its bytes for its record's header (`toBytes(RECORD_ROOM)`). */
 export const RECORD_ROOM = 128;
 
-/** Where a record's texts are encoded, to be copied once into the record. */
+/** Where a record's header is encoded, to be copied once into the record. */
 let texts = new Uint8Array(1 << 12);
 
-/** `text` encoded into `texts` from `at` on, answering where it ends.
- * @param {string} text @param {number} at */
-function encodeAt(text, at){
+/** `text` encoded into `texts`, answering its length there. @param {string} text */
+function encode(text){
     // A UTF-16 unit is three bytes at most.
-    if (texts.length < at + 3 * text.length)
+    if (texts.length < 3 * text.length)
     {
-        const grown = new Uint8Array(2 * (at + 3 * text.length));
-        grown.set(texts.subarray(0, at));
-        texts = grown;
+        texts = new Uint8Array(6 * text.length);
     }
-    return at + encoder.encodeInto(text, texts.subarray(at)).written;
+    return encoder.encodeInto(text, texts).written;
 }
 
 /**
@@ -199,11 +165,10 @@ function encodeAt(text, at){
  * @returns {Uint8Array}
  */
 export function packRegion(region, version = CACHE_VERSION, inPlace = false){
-    const { summary, summaryText, ...shape } = region.shape ?? {};
-    // The summary apart, after the header: a lookup reads it as text, unparsed.
-    const summed = summaryText ?? (summary === undefined ? undefined : textOfSummary(summary));
-    const summaryBytes = summed === undefined ? 0 : encodeAt(summed, 0);
-    const encoded = encodeAt(JSON.stringify({
+    const { summary, ...shape } = region.shape ?? {};
+    // The summary apart, after the header: its words as they are.
+    const summaryBytes = summary?.byteLength ?? 0;
+    const headerBytes = encode(JSON.stringify({
         labels: region.labels, cut: region.cut, entryTop: region.entryTop,
         instructions: region.instructions,
         ...(region.privateLabels ? { privateLabels: region.privateLabels } : {}),
@@ -213,9 +178,8 @@ export function packRegion(region, version = CACHE_VERSION, inPlace = false){
         ...(region.closed?.length ? { closed: region.closed } : {}),
         ...(region.shape === undefined ? {} : { shape }),
         ...(summaryBytes === 0 ? {} : { summaryBytes }),
-    }), summaryBytes);
-    const headerBytes = encoded - summaryBytes;
-    const head = 12 + encoded;
+    }));
+    const head = 12 + headerBytes + summaryBytes;
     const { module } = region;
     const laid = inPlace && head <= Math.min(RECORD_ROOM, module.byteOffset);
     const out = laid
@@ -225,8 +189,12 @@ export function packRegion(region, version = CACHE_VERSION, inPlace = false){
     view.setUint32(0, MAGIC, true);
     view.setUint32(4, version, true);
     view.setUint32(8, headerBytes, true);
-    out.set(texts.subarray(summaryBytes, encoded), 12);
-    out.set(texts.subarray(0, summaryBytes), 12 + headerBytes);
+    out.set(texts.subarray(0, headerBytes), 12);
+    if (summary !== undefined)
+    {
+        out.set(new Uint8Array(summary.buffer, summary.byteOffset, summaryBytes),
+            12 + headerBytes);
+    }
     if (!laid)
     {
         out.set(module, head);
@@ -267,7 +235,13 @@ export function unpackRegion(bytes, version = CACHE_VERSION){
         }
         if (summaryEnd > summaryAt && typeof header.shape?.hash === 'string')
         {
-            header.shape.summaryText = decodeText(bytes.subarray(summaryAt, summaryEnd));
+            // Copied out of the store's memory, and to where words can be read.
+            const words = new Uint32Array(bytes.slice(summaryAt, summaryEnd).buffer);
+            if (!wholeSummary(words))
+            {
+                return null;
+            }
+            header.shape.summary = words;
         }
         return {
             module: bytes.subarray(summaryEnd), labels: header.labels, cut: header.cut,

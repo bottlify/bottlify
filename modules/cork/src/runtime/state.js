@@ -276,7 +276,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     `NO_FACTS` once it is taken out
  * @property {number[]} slots   entry indices
  * @property {number} table     the function's index in the table, or -1
- * @property {string} [summaryText]  what forming found (`RegionSummary`), as text, where no
+ * @property {import('./summary.js').RegionSummary} [summary]  what forming found, where no
  *     store keeps it: else it is read from the region's record there (`summaryKept`)
  * @property {{ start: number, bytes: Uint8Array }[]} [sources]  every byte forming read,
  *     as it read them, kept where a store into code reached one of its pages before: a

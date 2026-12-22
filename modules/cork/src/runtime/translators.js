@@ -16,7 +16,6 @@ import { keptEmitCache, putAll } from './kept.js';
 import { createKeptTally } from './kept-tally.js';
 import { createModuleTally } from './module-tally.js';
 import { ANY_TOP, keyOf } from './entries.js';
-import { spansOf } from './summary.js';
 import { openTranslationWorker } from './translator.js';
 import { usesX87 } from './variants.js';
 
@@ -89,7 +88,7 @@ export function createTranslators(state){
      */
     const coverKeys = one=>{
         const top = usesX87(one.region) ? one.entryTop : ANY_TOP;
-        return spansOf(one.region).map(([start])=>keyOf(start, top));
+        return one.region.entries.map(start=>keyOf(start, top));
     };
     /** @param {number[]} keys @returns {number[]} the keys */
     const cover = keys=>{

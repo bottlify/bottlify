@@ -46,18 +46,18 @@ const FORCED_KEPT = 256;
  * counts, not a measure. A region's record with its list of entries and its
  * hash; a number in an array; a kept typed array
  * beside its bytes; an entry's function, past its row (`entries.js`); a queued or remembered
- * address; a one-byte string beside its characters (a summary's text).
+ * address.
  */
 const STATE_BYTES = Object.freeze({
     record: 290, number: 14, bytesBeside: 260, entry: 8,
-    remembered: 40, text: 24,
+    remembered: 40,
 });
 
 /**
  * What a runtime's state holds of the JS heap, estimated by kind from what it
  * counts (`STATE_BYTES`): its regions' records with those
  * of their facts (`factBytes`) that lie in no page of the run's, the code bytes some of them
- * keep (`sources`, counted whole), their summaries' text, the entries with those of their
+ * keep (`sources`, counted whole), their summaries, the entries with those of their
  * rows (`entryBytes`) that lie in no page of the run's, the queue and
  * the addresses it remembers, and the code pages it keeps copies of (counted
  * whole).
@@ -81,7 +81,8 @@ export function stateBytesOf(kept){
         {
             sources += B.bytesBeside + source.bytes.length;
         }
-        summaries += record.summaryText === undefined ? 0 : B.text + record.summaryText.length;
+        summaries += record.summary === undefined ? 0
+            : B.bytesBeside + record.summary.byteLength;
     }
     let codePages = 0;
     for (const bytes of pageBytes.values())

@@ -21,10 +21,10 @@ import { emitBatch, inputsOf, relinkJob } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
 import { valueBytes } from './values.js';
-import { packRegion, textOfSummary } from './cache.js';
-import { codeSpansOf, crtOf, emptiesOf, summaryOf } from './summary.js';
+import { packRegion } from './cache.js';
+import { SUMMARY_PARTS, crtOf, emptyAt, outside, summaryOf, throughStack } from './summary.js';
+import { eachPiece } from './region-words.js';
 import { usesX87 } from './variants.js';
-import { hashPlan } from '../region.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 /** @typedef {import('./state.js').Pending} Pending */
@@ -63,7 +63,7 @@ export function createPublish(state){
         inFlight, instantiate, joinHeld, noteTaken, keepBatch, noteWay, ownKeys,
         precisionFlags, precisionJob, precisionOf, recordOf, refused, refusedWhy,
         regions, relaxedFlagReads, roundedKeys, shapeOf, share, sourcesChanged, stackCodeSeen,
-        stackPages, stamp, storeKey, storedOf, storeModule, throughStack, trace,
+        stackPages, stamp, storeKey, storedOf, storeModule, trace,
         uncoverKeys, unpublish, watch } = rt;
     // The milliseconds emitted on this thread, read on every build: what a
     // host's pool takes as a want for a worker (`translatedHere`). The
@@ -107,14 +107,10 @@ export function createPublish(state){
         return false;
     };
 
-    /** @param {ReturnType<typeof codeSpansOf>} code */
-    const markCode = code=>{
-        for (let i = 0; i < code.length; i++)
-        {
-            const start = code[i][0];
-            codePages.markCode(start, code[i][1] - start);
-        }
-    };
+    /** @param {number} start @param {number} end */
+    const markPiece = (start, end)=>codePages.markCode(start, end - start);
+    /** @param {import('./summary.js').RegionSummary} summary */
+    const markCode = summary=>eachPiece(summary, 0, SUMMARY_PARTS, markPiece);
 
     /**
      * Stamps a built or stored region and publishes every block start as an
@@ -193,30 +189,19 @@ export function createPublish(state){
             return 0;
         }
         // Kept for the record a relink stores this region under again.
-        const summary = settings.summaries === false ? null
-            : summaryOf(region, one.entryTop);
-        const code = codeSpansOf(region, summary);
-        for (let i = 0; i < code.length; i++)
+        const summary = summaryOf(region, one.entryTop);
+        if (outside(summary))
         {
-            const start = code[i][0];
-            const end = code[i][1];
-            // A helper or a stored plan also has to fit. No entry, page
-            // or holder has been published at this point.
-            if (start < 0 || start >= 2 ** 32 || end < start || end > 2 ** 32)
-            {
-                counts.publishMs += clock() - publishAt;
-                barrenAdd(eip, top, 'code outside the translation block');
-                return 0;
-            }
+            // No entry, page or holder has been published at this point.
+            counts.publishMs += clock() - publishAt;
+            barrenAdd(eip, top, 'code outside the translation block');
+            return 0;
         }
         /** @type {RegionRecord} */
         const record = {
             entry: region.entry, slots: [], table: -1,
-            facts: rt.facts.put({ pages: region.pages, reads: region.reads,
-                formable: region.formable, labels: built.labels, closed,
-                plan: summary?.plan ?? hashPlan(region) }),
-            ...(summary === null || rt.summaryStored() ? {}
-                : { summaryText: textOfSummary(summary) }),
+            facts: rt.facts.put(summary, built.labels, closed),
+            ...settings.summaries === false || rt.summaryStored() ? {} : { summary },
             entryTop: one.entryTop, hash: region.hash,
             linked: built.linked === true, wide: one.wide === true, loose: one.loose === true,
             wrapped: one.wrapped === true, flat: one.flat === true,
@@ -256,7 +241,6 @@ export function createPublish(state){
             }
         }
         const fn = bindFunction(record, instance, built.exportName ?? 'r0');
-        const empties = settings.emptyCalls !== false ? emptiesOf(region) : null;
         for (let i = 0; i < starts.length; i++)
         {
             const start = starts[i][0];
@@ -275,7 +259,7 @@ export function createPublish(state){
             // a copy of a block inside a loop (a label past twice its blocks,
             // `emitCopies`) and here it is not: a run entered there goes on in
             // this region's loops rather than in a flat dispatch.
-            const empty = empties?.get(start) ?? 0;
+            const empty = settings.emptyCalls !== false ? emptyAt(summary, start) : 0;
             noteWay(start, 'published');
             let slot = entries.add(start, fn, label, top, record.table, empty);
             const holder = recordOf.get(slot);
@@ -330,7 +314,7 @@ export function createPublish(state){
             }
             holders.add(record);
         }
-        markCode(code);
+        markCode(summary);
         // Only a low code page can coincide with an unchecked stack store.
         if (codeBase === 0 && rt.loose && (stackPages.size > 0 || codeShared !== null))
         {
@@ -340,7 +324,7 @@ export function createPublish(state){
                 {
                     stackCodeSeen();
                     // Dropping loose neighbours can clear pages this region just marked.
-                    markCode(code);
+                    markCode(summary);
                     break;
                 }
             }
@@ -358,8 +342,8 @@ export function createPublish(state){
         }
         countExtents(record, 1);
         regions.add(record);
-        addCounts(crtFormed, crtOf(region));
-        if (record.loose && !rt.loose && throughStack(region))
+        addCounts(crtFormed, crtOf(summary));
+        if (record.loose && !rt.loose && throughStack(summary))
         {
             // Its own code lies on a stack (`stackCodeSeen` above, which ran before
             // it was among the regions): its stores through esp, untested, could
@@ -383,7 +367,7 @@ export function createPublish(state){
             counts.publishMs += clock() - publishAt;
             return 0;
         }
-        rt.transferChecks?.publish(record, region, summary, built);
+        rt.transferChecks?.publish(record, summary, built);
         joinHeld(record, instance);
         const bounced = evictedKeys.get(keyOf(region.entry, one.entryTop));
         if (bounced !== undefined && record.held !== undefined)
@@ -649,10 +633,10 @@ export function createPublish(state){
         if (store !== null)
         {
             const one = storedOf(record);
-            /** @param {string | null} summaryText */
-            const again = summaryText=>store.put(storeKey(one), packRegion({ ...region,
+            /** @param {import('./summary.js').RegionSummary | null} kept */
+            const again = kept=>store.put(storeKey(one), packRegion({ ...region,
                 module: new Uint8Array(0), moduleKey: key, linked: true,
-                shape: shapeOf({ ...one, summaryText }) },
+                shape: shapeOf({ ...one, summary: kept }) },
             cacheVersion), key === undefined ? undefined : { needs: key });
             // Read before the record is put over.
             const summary = rt.summaryKept(one);
@@ -964,17 +948,13 @@ export function createPublish(state){
                 // Publication reads the summary. Only a retry needs blocks, replayed from
                 // the original sources so writes during the wait still invalidate the job.
                 const region = one.region;
-                const summary = settings.summaries === false ? null
-                    : summaryOf(region, one.entryTop);
-                if (summary)
-                {
-                    const { entry, hash, pages, reads, formable, sources, stops, bases,
-                        bytes } = region;
-                    one.region = { entry, hash, entries: region.entries, pages, reads, formable,
-                        sources, stops, bases, bytes, summary };
-                    one.formedRegion = undefined;
-                    releaseBlocks(region);
-                }
+                const summary = summaryOf(region, one.entryTop);
+                const { entry, hash, entries: starts, pages, reads, formable, sources, stops,
+                    bases, bytes } = region;
+                one.region = { entry, hash, entries: starts, pages, reads, formable, sources,
+                    stops, bases, bytes, summary };
+                one.formedRegion = undefined;
+                releaseBlocks(region);
                 // By its block starts: a region a record stands for answers them unformed.
                 for (const start of one.region.entries)
                 {

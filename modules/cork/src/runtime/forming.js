@@ -18,7 +18,7 @@
 
 import { formShared, hashRegion, instructionCount } from '../region.js';
 import { keyOf } from './entries.js';
-import { callsOf, summaryOf } from './summary.js';
+import { eachCall, summaryOf } from './summary.js';
 import { reachesOf } from './block-profile.js';
 
 /**
@@ -509,9 +509,7 @@ export function createForming(state){
             // and whose loop, hot first, became a region of its own
             // headed there rather than at the function's start.
             const asked = batch.length;
-            for (const [callee, top] of callsOf(region, entryTop,
-                settings.summaries === false ? null : summaryOf(region, entryTop)))
-            {
+            eachCall(summaryOf(region, entryTop), entryTop, (callee, top)=>{
                 // A callee that never ran is no more than a stop's code (`unrunStops`).
                 if (batch.length < ceiling && (seen === null || seen(callee))
                     && entries.entryOf(callee, top) < 0 && translatable(callee)
@@ -523,7 +521,7 @@ export function createForming(state){
                         calleesBatched.add(callee);
                     }
                 }
-            }
+            });
             if (batch.length > asked && store !== null && typeof store.getManyNow === 'function')
             {
                 prefetch(step, store, asked);
