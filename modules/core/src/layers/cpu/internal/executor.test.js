@@ -1516,7 +1516,12 @@ test('closing two executors while one holds the frames lock', { timeout: 30_000 
     try
     {
         await holder.close();
-        assert.equal(run.figures().workers, 0);
+        // A link still being read as it is closed is let go of, and its worker counted off, a
+        // turn after the close: waited for, the test's own limit the bound.
+        while (run.figures().workers > 0)
+        {
+            await settle();
+        }
     }
     finally
     {

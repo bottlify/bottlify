@@ -1726,12 +1726,14 @@ export function createCorkHost(config){
     /**
      * Gives the process's own range back - its pages to the run, its bytes to the
      * machine - where its first executor took one; once, its executors gone. The space
-     * ends first: its frames' pages, and the pages under its head, go back with it.
+     * ends first: its frames' pages, and the pages under its head, go back with it. False
+     * while it has not ended - a thread that may not block is not waited for, nor one of
+     * another space that holds its leave - and nothing is given yet: asked again, it goes on.
      */
     const giveSlotBack = ()=>{
         if (executor !== 0 || stateAt === undefined || spacePages === null)
         {
-            return;
+            return true;
         }
         // A space ends with no pin on it (Cellar refuses it): the stacks', the held
         // pages' and a lend's, whoever took them - the process holds them all now.
@@ -1741,7 +1743,10 @@ export function createCorkHost(config){
         {
             spacesHere.get(framesMemory)?.delete(frames);
         }
-        frames?.close({ end: true });
+        if (frames?.close({ end: true }) === false)
+        {
+            return false;
+        }
         section?.close();
         for (let page = stateAt / 65536; page < (stateAt + slotBytes) / 65536; page++)
         {
@@ -1752,6 +1757,7 @@ export function createCorkHost(config){
         }
         machineBudget.give(slotBytes);
         stateAt = undefined;
+        return true;
     };
     /**
      * Unmaps every frame of the space the process holds, its executors gone so no one
@@ -4548,6 +4554,8 @@ export function createCorkHost(config){
             giveSlotBack();
             return unmapped;
         },
+        /** Goes on with that range's give; false while the space has not ended. */
+        endSpace: giveSlotBack,
         /** Where a space's process's own range begins, for its other executors; -1 elsewhere. */
         slotAt: ()=>stateAt ?? -1,
         /** The run's free frames of the RAM, where the memory is a space; null elsewhere. */
