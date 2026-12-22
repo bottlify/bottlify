@@ -1324,6 +1324,31 @@ export function createCorkHost(config){
         }
     };
     /**
+     * `faultIn` for an access the wasm tier has begun, whose instruction's bytes it reads on
+     * where they lie: their frame `code` is pinned meanwhile, as a wait for bytes leaves the
+     * section.
+     *
+     * @param {number} frame @param {number} code
+     */
+    const bringBeside = (frame, code)=>{
+        if (frames === null)
+        {
+            return false;
+        }
+        const pinned = frames.pin(code * 0x10000, 0x10000) === 'ok';
+        try
+        {
+            return faultIn(frame);
+        }
+        finally
+        {
+            if (pinned)
+            {
+                frames.release(code * 0x10000, 0x10000);
+            }
+        }
+    };
+    /**
      * `fault(frame)` of the space's frames, its `later` told apart: `filling` where the
      * frame's source answered its fill `later` (`fillLater` counted), its bytes on their
      * way; `later` where it is room.
@@ -2170,6 +2195,7 @@ export function createCorkHost(config){
             statics: stateBase + WASM_INTERPRETER_STATICS_AT,
             hotThreshold: hotThresholdOf(corkConfig), trapPort, parkBase,
             precise: corkConfig?.precise === true, atomic: corkConfig?.atomic === true,
+            bring: bringBeside,
             ...lowLayout === null ? {} : { lowHash: lowLayout.tables + Tables.HASH } })
         : null;
     /** The last run starts the interpreter ran, a ring: the path a run took
