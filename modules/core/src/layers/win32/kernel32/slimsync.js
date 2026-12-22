@@ -592,7 +592,7 @@ export function createSlimSync(host, enterCritical, enterSection){
     /**
      * Takes a lock for the running thread back from those it was handed on to,
      * none of whom has run since, as a section is (`critical.js`,
-     * `roadmap/decisions.md` A303): they wait on, first in the queue.
+     * `roadmap/decisions.md` A304): they wait on, first in the queue.
      *
      * @param {number} address @param {number} word @param {boolean} exclusive
      */

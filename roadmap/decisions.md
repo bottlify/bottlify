@@ -3001,7 +3001,7 @@ worker plays that draw, its points stand where the new vertices are. Index buffe
 a strip is looked through for WebGPU's restart value and a fan rewritten as a list from what the
 unlock sent. *2026-12-21.*
 
-**A303. A critical section is not first come, first served, on every Windows this machine can be.**
+**A304. A critical section is not first come, first served, on every Windows this machine can be.**
 Windows XP handed a section left to its first waiter; since Server 2003 SP1 a thread that enters
 before the waiter has run takes it. Handing it over made a pattern that keeps itself going where
 threads take turns on one processor: the thread that left finds the section taken at its next entry
