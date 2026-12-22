@@ -1188,7 +1188,8 @@ function describeCork(cork, say){
             .filter(([, count])=>count > 0).map(([why, count])=>`${why}=${count}`).join(' ')}` : '')
         + `  reads tested: ${cork.readSwitches ?? 'not measured'}`
         + `  stack code: ${cork.stackCode ?? 'not measured'}`
-        + `  held entries: ${cork.heldEntries ?? 'not measured'}`);
+        + `  held entries: ${cork.heldEntries ?? 'not measured'}`
+        + `  regions without windows: ${cork.windowsOwn ?? 'not measured'}`);
     if (typeof cork.translateMs === 'number')
     {
         say(`    translate ms: ${cork.translateMs.toFixed(1)}`

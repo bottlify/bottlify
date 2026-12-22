@@ -846,6 +846,8 @@ export function engineContractProblem(engineModule, url){
  *     sampler, with the x87 top a region there is compiled for.
  * @property {() => void} [readsFaulted]  The program faulted on a page it cannot reach: translated
  *     reads test their pages from now on (`checkReads` left unset).
+ * @property {() => void} [closedReached]  The host's interpreter met a closed page, held for
+ *     another thread or the program's own: what a region last left to it was no false alarm.
  * @property {() => boolean} [readsChecked]  Whether translated reads test their pages now.
  * @property {(from?: number, to?: number) => void} [framesWritten]  The host wrote the frame
  *     table's entries of frames [from, to) (all of them unsaid), as it tells page flags:

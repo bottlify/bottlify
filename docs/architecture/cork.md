@@ -74,7 +74,8 @@ held already staying as it is), closed with `INACCESSIBLE` too. An access the in
 claim it and opens the page, and the instruction is made again - even where another thread has held the page
 again since, whose hold the next try waits out in turn - as it is wherever the page is open by the time
 the fault is looked at, a hold another thread let go meanwhile: no fault reaches the program, and translated
-reads, which do not test their page, are not made to test from then on.
+reads, which do not test their page, are not made to test from then on, and a region that left
+for the access keeps testing one window for several (`closedReached`).
 
 ## Translation in Bottlify
 

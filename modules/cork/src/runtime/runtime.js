@@ -440,6 +440,13 @@ export function createCorkRuntime(env){
          * from now on (`checkReads` left unset).
          */
         readsFaulted,
+        /**
+         * The host's interpreter met a closed page: the window a region just left held for
+         * was reached, and without it the same access would leave too (`heldMissed`).
+         */
+        closedReached(){
+            heldAt = -1;
+        },
         /** Whether translated reads test their pages now. */
         readsChecked: ()=>rt.readsChecked,
         /**
