@@ -14,6 +14,8 @@
  * header of a few hundred bytes - read as the growth of
  * `process.memoryUsage().arrayBuffers` across each call between forced
  * collections, less the same around the empty function, the least of three.
+ * Node's own bytes are left out of `heap`: up to 24.22 its test runner hooks every promise, 700
+ * bytes of a request that made 1970, and a budget then held on one build and not on the next.
  * Both are estimates: a test bounds them with room for noise, never
  * asks for an exact zero. A figure that cannot be read is an error, not 0.
  */
@@ -23,17 +25,10 @@ import { PerformanceObserver } from 'node:perf_hooks';
 import { setTimeout } from 'node:timers/promises';
 import v8 from 'node:v8';
 import vm from 'node:vm';
+import { heapSites } from '../lib/heap-sites.mjs';
 
 /** Bytes between two samples: small, so a few bytes a call still show. */
 const INTERVAL = 64;
-
-/**
- * Sum of the sampled bytes of `profile`'s tree.
- * @param {any} node
- * @returns {number}
- */
-const total = node=>node.selfSize
-    + node.children.reduce((/** @type {number} */ sum, /** @type {any} */ child)=>sum + total(child), 0);
 
 /**
  * @param {Session} session @param {() => void | Promise<unknown>} body @param {number} calls
@@ -55,7 +50,7 @@ async function sampled(session, body, calls, awaited){
         }
     }
     const { profile } = await session.post('HeapProfiler.stopSampling');
-    return total(profile.head);
+    return heapSites(profile, { host: false }).total;
 }
 
 /** The buffer bytes are read over this many calls at most. */

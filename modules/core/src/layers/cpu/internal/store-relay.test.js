@@ -578,7 +578,7 @@ test('allocation for requesting an inflation room', async t=>{
         assert.equal(await client.store.readCurrent?.('compressed', ()=>0), null);
     }, { calls: 1000 });
     assert.ok(last);
-    assert.ok(heap < 2350, `${heap} B/request`);
+    assert.ok(heap < 2150, `${heap} B/request`);
 });
 
 test('a kept function crosses a full link arena through its final cache body', async t=>{

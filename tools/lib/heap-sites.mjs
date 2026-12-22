@@ -115,7 +115,8 @@ const largest = by=>[...by].sort((a, b)=>b[1] - a[1]);
  * @param {{ without?: RegExp, host?: boolean, interval?: number }} [options]
  *     `without`: scripts, by URL, whose own and whose callees' bytes are left out: a
  *     stand-in's, not the engine's; `host` false: so are the bytes node's own modules made
- *     (its timers, its clock), which a browser has none of; `interval`: the sampling's,
+ *     (its timers, its clock, the test runner's hooks) and built-ins for them, which a
+ *     browser has none of; `interval`: the sampling's,
  *     without which numbers are not told from objects
  * @returns {{ total: number, samples: number, sites: Site[] }}
  */
@@ -137,15 +138,20 @@ export function heapSites(profile, { without, host = true, interval = 0 } = {}){
     const sites = new Map();
     let total = 0;
     let samples = 0;
-    /** @param {any} node */
-    const walk = node=>{
+    /** @param {any} node @param {boolean} forNode  under a function of node's own */
+    const walk = (node, forNode)=>{
         const { site, via, caller } = /** @type {any} */ (at.get(node.id));
         if (without?.test(node.callFrame.url))
         {
             return;
         }
-        node.children.forEach(walk);
-        if (!host && node.callFrame.url.startsWith('node:'))
+        const { url } = node.callFrame;
+        const nodes = url === '' ? forNode : url.startsWith('node:');
+        for (const child of node.children)
+        {
+            walk(child, nodes);
+        }
+        if (!host && nodes)
         {
             return;
         }
@@ -171,7 +177,7 @@ export function heapSites(profile, { without, host = true, interval = 0 } = {}){
             row.callers.set(caller, (row.callers.get(caller) ?? 0) + node.selfSize);
         }
     };
-    walk(profile.head);
+    walk(profile.head, false);
     return { total, samples, sites: [...sites].map(([site, row])=>({ ...row, site,
         numbers: number === null ? null : row.numbers,
         via: largest(row.via), callers: largest(row.callers) }))

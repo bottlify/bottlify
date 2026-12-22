@@ -123,9 +123,10 @@ test('a stand-in\'s bytes and those of what it called are left out when asked', 
 test('node\'s own bytes are left out when asked, not those of what it called', ()=>{
     const { sites } = heapSites(profileOf(node('(root)', '', 0, 0, [
         node('processImmediate', 'node:internal/timers', 5, 64, [node('turn', FILE, 3, 100,
-            [node('now', 'node:internal/perf/performance', 137, 16)])])])), { host: false });
+            [node('promiseInitHook', 'node:internal/async_hooks', 137, 16, [
+                node('set', '', 0, 400)]), node('push', '', 0, 24)])])])), { host: false });
     assert.deepEqual(sites.map(({ site, bytes })=>[site, bytes]),
-        [['turn modules/core/src/a.js:3', 100]]);
+        [['turn modules/core/src/a.js:3', 124]], 'nor what a built-in made for node');
 });
 
 test('bytes a second and a frame come from the window, and are not measured without one', ()=>{
