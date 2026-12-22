@@ -266,7 +266,7 @@ export function createCodeWrites(state){
     /**
      * Whether a region's bytes read otherwise now than when it was formed: by every
      * byte forming read where it keeps them, else by the hash of its record's
-     * summary; one with neither has changed.
+     * summary; one with neither to be had now has changed.
      *
      * @param {RegionRecord} record
      */
@@ -275,11 +275,9 @@ export function createCodeWrites(state){
         {
             return sourcesChanged(record.sources, 0, 0x100000000);
         }
-        if (record.summaryText === undefined)
-        {
-            return true;
-        }
-        return hashOfPlan(read, JSON.parse(record.summaryText).plan) !== record.hash;
+        const summary = rt.summaryKept(rt.storedOf(record));
+        return typeof summary !== 'string'
+            || hashOfPlan(read, JSON.parse(summary).plan) !== record.hash;
     };
 
     /** @param {any} record */

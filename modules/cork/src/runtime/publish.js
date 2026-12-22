@@ -242,7 +242,8 @@ export function createPublish(state){
             entry: region.entry, pages: region.pages, reads: region.reads,
             formable: region.formable, slots: [], table: -1,
             spans: flatSpans(summary?.plan.spans ?? spansOf(region)), extents,
-            ...(summary === null ? {} : { summaryText: textOfSummary(summary) }),
+            ...(summary === null || rt.summaryStored() ? {}
+                : { summaryText: textOfSummary(summary) }),
             entryTop: one.entryTop, hash: region.hash, labels: JSON.stringify(built.labels),
             linked: built.linked === true, wide: one.wide === true, loose: one.loose === true,
             wrapped: one.wrapped === true, flat: one.flat === true,
@@ -675,9 +676,15 @@ export function createPublish(state){
         if (store !== null)
         {
             const one = storedOf(record);
-            const put = store.put(storeKey(one), packRegion({ ...region,
-                module: new Uint8Array(0), moduleKey: key, linked: true, shape: shapeOf(one) },
-            cacheVersion), key === undefined ? undefined : { needs: key }).catch(()=>{});
+            /** @param {string | null} summaryText */
+            const again = summaryText=>store.put(storeKey(one), packRegion({ ...region,
+                module: new Uint8Array(0), moduleKey: key, linked: true,
+                shape: shapeOf({ ...one, summaryText }) },
+            cacheVersion), key === undefined ? undefined : { needs: key });
+            // Read before the record is put over.
+            const summary = rt.summaryKept(one);
+            const put = (summary instanceof Promise ? summary.then(again) : again(summary))
+                .catch(()=>{});
             if (codeShared !== null)
             {
                 relinkPuts.push(put);
