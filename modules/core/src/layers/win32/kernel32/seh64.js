@@ -1295,11 +1295,13 @@ export function createSeh64(host){
      * 32-bit process (`dllentry.js`): what it raises and does not handle ends it, and its
      * caller is answered `failed`.
      *
-     * @param {{ entry: number, args: (number | bigint)[], thread: any, failed: number,
+     * @param {{ entry: number, args: (number | bigint)[], thread?: any, failed: number,
      *     report?: (code: string, address: string) => void }} call
      * @returns {Promise<number>}
      */
-    const guarded = ({ entry, args, thread, failed, report })=>{
+    const guarded = ({ entry, args, thread: given, failed, report })=>{
+        // Named by none, a call is made on the thread that is running, as the bridge has it.
+        const thread = given ?? host.currentThread();
         const called = host.callGuest({ entry, args, thread,
             stackAtRest: floorBelow(host.stackPointer(thread)) });
         // Built by now: the bridge writes the frame before the call is sent.

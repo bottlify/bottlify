@@ -67,6 +67,7 @@ test('a walk stops at an address no image holds', async()=>{
 
 test('what a guarded routine raises ends it, and an unwind past it takes its guard along',
     async()=>{
+        // The call names no thread, as a window timer's does not: the running one's.
         const [stack, sentinel] = [0x8000, 0x100];
         /** @type {any[]} */
         const log = [];
@@ -85,7 +86,7 @@ test('what a guarded routine raises ends it, and an unwind past it takes its gua
             mxcsr: 0x1f80, eflags: 0x202 };
         const fault = { code: 0xc0000005, address: 0x401000 };
         const raise = ()=>seh.raiseOn(fault, /** @type {any} */ ({ ...at, gpr: at.gpr.slice() }));
-        const guard = ()=>void seh.guarded({ entry: 0x401000, args: [], thread, failed: 7,
+        const guard = ()=>void seh.guarded({ entry: 0x401000, args: [], failed: 7,
             report: (...what)=>log.push(what) });
 
         guard();
