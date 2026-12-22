@@ -21,6 +21,7 @@
 
 import { NO_FACTS } from './region-facts.js';
 import { formRegion, formationOf, formedWith, releaseBlocks } from '../region.js';
+import { stopKinds } from './block-profile.js';
 import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion, summaryOfShape, textOfSummary,
@@ -367,8 +368,10 @@ export function createStore(state){
      * | null} */
     let seen = null;
     /** A profiling run's regions formed with stops of code that never ran: the span of
-     * their own function (`ownSpan`), and those stops (`formedPast` in forming.js).
-     * @type {{ entry: number, from: number, to: number, stops: Set<number> }[]} */
+     * their own function (`ownSpan`), and those stops (`formedPast` in forming.js), what lies
+     * past each and which lie in the function's span before it was stopped (`stopRows`).
+     * @type {{ entry: number, from: number, to: number, stops: Map<number, string>,
+     *     own: Set<number> }[]} */
     const unrunHulls = [];
     /** A profiling run's block starts past those stops, as forming at each reaches them
      * before the region that stopped (`formedPast`). @type {Set<number>} */
@@ -395,6 +398,9 @@ export function createStore(state){
         // A stop can break a loop or leave room under the caps for another path.
         // Judge copies on the blocks forming actually takes.
         const unrun = seen === null ? [] : unrunStops(region, seen);
+        const stoppedAt = import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling
+            && unrun.length > 0 ? stopKinds(region, unrun) : null;
+        const whole = stoppedAt === null ? [0, 0] : ownSpan(region);
         const reachable = unrun.length === 0 ? region : formAt(eip, {
             stops: region.stops === undefined ? unrun : [...unrun, ...region.stops],
             bases: region.bases }, shared);
@@ -412,10 +418,11 @@ export function createStore(state){
         {
             releaseBlocks(reachable);
         }
-        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && unrun.length > 0)
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && stoppedAt !== null)
         {
             const [from, to] = ownSpan(stopped);
-            unrunHulls.push({ entry: eip, from, to, stops: new Set(unrun) });
+            unrunHulls.push({ entry: eip, from, to, stops: stoppedAt,
+                own: new Set(unrun.filter(at=>at >= whole[0] && at < whole[1])) });
             // The code each stop leads to before it comes back into the region: what a
             // region formed there would hold.
             for (const stop of unrun)

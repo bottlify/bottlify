@@ -21,7 +21,7 @@ import { emitBatch } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
 import { Tables, frameRuns } from './layout.js';
-import { blockCounts, mechanismCounts, reachRows, topBlocks, transferTargets }
+import { blockCounts, mechanismCounts, reachRows, stopRows, topBlocks, transferTargets }
     from './block-profile.js';
 import { profileForms } from './profile-forms.js';
 import { NanRecord } from '../emit/x87.js';
@@ -589,7 +589,9 @@ export function createDiagnostics(state){
                     transferTargets: transferTargets(view(), layout),
                     ...rt.seen === null ? {} : { formedReach: reachRows(rt.formedReach,
                         new Map(blocks.map(([address, count])=>[address, count])), rt.seen),
-                    formedPast: rt.formedPast } }
+                    formedPast: rt.formedPast,
+                    stopRows: stopRows(rt.unrunHulls,
+                        new Map(blocks.map(([address, count])=>[address, count]))) } }
                 : {}),
             regions: rt.regions.size,
             crtFormed: { ...rt.crtFormed },

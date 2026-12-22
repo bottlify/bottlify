@@ -765,6 +765,10 @@ export function engineContractProblem(engineModule, url){
  * @property {Record<string, { regions: number, blocks: number, bytes: number }>} [formedPast]
  *     With `blockProfile`: the regions formed first by where their entry lies - at a stop of
  *     code that never ran another region made, inside that region's span, or outside.
+ * @property {[address: number, runs: number, regions: number, own: boolean, kind: string][]}
+ *     [stopRows]  With `blockProfile`: where regions stopped at code that had not run, how often
+ *     it ran since, the regions that stopped there, whether it lies in their own function, and
+ *     whether a way from it comes back to it (`loop`), `rejoins` the region or `ends`.
  * @property {number} invalidations    Regions discarded by a write.
  * @property {number} volatilePages    Times a page written so often was left to the interpreter.
  * @property {number} [volatileNow]     The pages left to the interpreter now.
