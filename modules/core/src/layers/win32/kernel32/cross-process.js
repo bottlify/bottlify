@@ -131,7 +131,7 @@ export function serveCall(request, host){
         {
             if (typeof arg === 'number')
             {
-                values.push(arg >>> 0);
+                values.push(wholeAddress(arg));
                 places.push(null);
                 continue;
             }
@@ -171,7 +171,7 @@ export function serveCall(request, host){
                 outs[index] = host.guest.snapshot(place, size(arg));
             }
         });
-        return { result: result >>> 0, error, outs };
+        return { result: wholeAddress(result), error, outs };
     }
     finally
     {
@@ -209,7 +209,7 @@ export function takeAnswer(answer, into, host){
     {
         host.setLastError(answer.error >>> 0);
     }
-    return answer.result >>> 0;
+    return wholeAddress(answer.result);
 }
 
 /** What a call answers when the child it names is not one the run has. */
@@ -250,7 +250,7 @@ export function askChild(host, record, call, into, adopt){
             guest: host.guest,
             setLastError: code=>host.setLastErrorFor(thread, code),
         });
-        return adopt ? adopt(answer, result) >>> 0 : result;
+        return adopt ? wholeAddress(adopt(answer, result)) : result;
     });
 }
 

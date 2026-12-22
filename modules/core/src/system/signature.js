@@ -750,7 +750,11 @@ function applyFields(derived, spec){
  * whether the function answers an address (`answersAddress`). A thiscall's
  * `this`, its first dword, is an address.
  *
- * @param {{ sig?: string } & Partial<Shape>} spec
+ * `wholeSizes`: a function whose size may be past 4 GiB (a reservation's, a view's) is handed it
+ * whole, as any pointer-sized integer. Any other is handed the largest dword for such a size,
+ * which it refuses as it refuses that many bytes.
+ *
+ * @param {{ sig?: string, wholeSizes?: boolean } & Partial<Shape>} spec
  * @param {{ method?: boolean, thiscall?: boolean, name?: string }} [form]
  * @returns {Partial<Shape>}
  */
@@ -788,6 +792,12 @@ export function shapeOf(spec, form){
             .filter(([at])=>Number(at) < words));
     }
     applyFields(derived, spec);
+    if (spec.wholeSizes && derived.sizes)
+    {
+        derived.numbers = { ...derived.numbers,
+            ...Object.fromEntries(derived.sizes.map(at=>[at, 'uptr'])) };
+        derived.sizes = [];
+    }
     return derived;
 }
 

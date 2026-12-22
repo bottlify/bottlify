@@ -26,7 +26,7 @@ import { verifyGuestRange } from '../../../system/port.js';
 import { PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE }
     from './process-target.js';
 import { VIRTUAL_READ, VIRTUAL_WRITE, askChild } from './cross-process.js';
-import { wholeAddress } from '../common/pointers.js';
+import { sizeOf, wholeAddress } from '../common/pointers.js';
 
 const STATUS_SUCCESS = 0;
 const STATUS_PARTIAL_COPY = 0x8000000d;
@@ -129,9 +129,7 @@ export function createProcessMemory(host){
     const writeCount = (address, value)=>{
         if (address !== 0)
         {
-            const bytes = new Uint8Array(host.pointerSize === 8 ? 8 : 4);
-            new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
-            guest.setBytes(address, bytes);
+            guest.setPtr(address, value);
         }
     };
 
@@ -267,29 +265,36 @@ export function createProcessMemory(host){
         return asked ?? STATUS_ACCESS_DENIED;
     };
 
+    /** Room for the SIZE_T a child of either width counts in, zero past a 32-bit one's. */
+    const COUNT_BYTES = 8;
+    /** @param {Uint8Array | null} bytes */
+    const countIn = bytes=>Number(new DataView(/** @type {Uint8Array} */ (bytes).slice().buffer)
+        .getBigUint64(0, true));
+
     /**
      * NtReadVirtualMemory's work.
      *
      * @param {number[]} args
      */
     const nativeRead = ([handle, base, buffer, size, read])=>{
-        const count = size >>> 0;
+        const count = sizeOf(size);
         const to = wholeAddress(buffer);
         // No more is asked of a child than the caller has room for.
         const room = count === 0 ? 0 : accessibleSpan(host.pageState, to, count, true);
-        return onTarget(handle, PROCESS_VM_READ, ()=>readHere(base >>> 0, to, count, read >>> 0),
-            { call: VIRTUAL_READ, args: [base >>> 0, { out: room }, room, { out: 4 }] },
-            answer=>{
-                const got = new DataView(/** @type {Uint8Array} */ (answer.outs[3])
-                    .slice().buffer).getUint32(0, true);
-                if (got > 0)
-                {
-                    guest.setBytes(to, /** @type {Uint8Array} */ (answer.outs[1])
-                        .subarray(0, got));
-                }
-                writeCount(read >>> 0, got);
-                return got === count ? STATUS_SUCCESS : STATUS_PARTIAL_COPY;
-            });
+        return onTarget(handle, PROCESS_VM_READ, ()=>readHere(wholeAddress(base), to, count,
+            wholeAddress(read)),
+        { call: VIRTUAL_READ, args: [wholeAddress(base), { out: room }, room,
+            { out: COUNT_BYTES }] },
+        answer=>{
+            const got = countIn(answer.outs[3]);
+            if (got > 0)
+            {
+                guest.setBytes(to, /** @type {Uint8Array} */ (answer.outs[1])
+                    .subarray(0, got));
+            }
+            writeCount(wholeAddress(read), got);
+            return got === count ? STATUS_SUCCESS : STATUS_PARTIAL_COPY;
+        });
     };
 
     /**
@@ -299,18 +304,18 @@ export function createProcessMemory(host){
      * @param {number[]} args @param {number} lift
      */
     const write = ([handle, base, buffer, size, written], lift)=>{
-        const count = size >>> 0;
-        const bytes = readable(buffer >>> 0, count);
+        const count = sizeOf(size);
+        const bytes = readable(wholeAddress(buffer), count);
         return onTarget(handle, lift ? PROCESS_VM_WRITE | PROCESS_VM_OPERATION : PROCESS_VM_WRITE,
-            ()=>writeHere(base >>> 0, buffer >>> 0, bytes.length, count, lift, written >>> 0),
-            { call: VIRTUAL_WRITE, args: [base >>> 0, { in: bytes }, bytes.length, count, lift,
-                { out: 4 }] },
+            ()=>writeHere(wholeAddress(base), wholeAddress(buffer), bytes.length, count, lift,
+                wholeAddress(written)),
+            { call: VIRTUAL_WRITE, args: [wholeAddress(base), { in: bytes }, bytes.length, count,
+                lift, { out: COUNT_BYTES }] },
             answer=>{
                 const status = answer.result >>> 0;
                 if (status !== STATUS_ACCESS_VIOLATION)
                 {
-                    writeCount(written >>> 0, new DataView(/** @type {Uint8Array} */ (
-                        answer.outs[5]).slice().buffer).getUint32(0, true));
+                    writeCount(wholeAddress(written), countIn(answer.outs[5]));
                 }
                 return status;
             });
@@ -356,6 +361,7 @@ export function createProcessMemory(host){
          * through here needs.
          */
         ReadProcessMemory: {
+            wholeSizes: true,
             sig: 'BOOL ReadProcessMemory(HANDLE hProcess, LPCVOID lpBaseAddress, '
                 + 'LPVOID lpBuffer, SIZE_T nSize, SIZE_T *lpNumberOfBytesRead)',
             /** @param {number[]} args */
@@ -368,6 +374,7 @@ export function createProcessMemory(host){
         },
 
         WriteProcessMemory: {
+            wholeSizes: true,
             sig: 'BOOL WriteProcessMemory(HANDLE hProcess, LPVOID lpBaseAddress, '
                 + 'LPCVOID lpBuffer, SIZE_T nSize, SIZE_T *lpNumberOfBytesWritten)',
             /** @param {number[]} args */
@@ -386,13 +393,14 @@ export function createProcessMemory(host){
             served: {
                 [VIRTUAL_READ]: {
                     /** @param {number[]} args */
-                    handler: ([base, buffer, count, read])=>readHere(base >>> 0, buffer >>> 0,
-                        count >>> 0, read >>> 0),
+                    handler: ([base, buffer, count, read])=>readHere(wholeAddress(base),
+                        wholeAddress(buffer), sizeOf(count), wholeAddress(read)),
                 },
                 [VIRTUAL_WRITE]: {
                     /** @param {number[]} args */
-                    handler: ([base, buffer, have, count, lift, written])=>writeHere(base >>> 0,
-                        buffer >>> 0, have >>> 0, count >>> 0, lift, written >>> 0),
+                    handler: ([base, buffer, have, count, lift, written])=>writeHere(
+                        wholeAddress(base), wholeAddress(buffer), have >>> 0, sizeOf(count), lift,
+                        wholeAddress(written)),
                 },
             },
         },

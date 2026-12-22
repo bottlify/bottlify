@@ -9,6 +9,7 @@ import { createMemory, framesBytes, mapFrame, openFrames, openQuiet, placeOf,
 import { createSharedViews } from './shared-views.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { longCall } from '../common/long-call.fixture.js';
 import { guestOver, recordingGuest, splitGuestOver, testAtWidths } from '../common/guest.fixture.js';
 import { createMappingFunctions, imageRefusal, imageSections } from './mapping.js';
 import { writeImageInformation } from './section-information.js';
@@ -1425,6 +1426,19 @@ test('invalid images and failed cold reads return section reservations', async()
     assert.ok(said.some(line=>line.startsWith('NtCreateSection:')));
     run.close();
 });
+
+test('a 64-bit view of more than 4 GiB of a small section is refused, not mapped short',
+    async()=>{
+        const memory = recordingGuest({ pointerSize: 8 });
+        memory.use(new Uint8Array(0x20000));
+        const { fns, fileHandle } = setup({}, { guest: memory.guest, pointerSize: 8 });
+        const mapping = fns.CreateFileMappingA.handler(
+            [fileHandle, 0, PAGE_READONLY, 0, 0x2000, 0]);
+        assert.equal(await longCall(fns.MapViewOfFile,
+            [mapping, FILE_MAP_READ, 0, 0, 2 ** 32 + 0x1000]), 0n);
+        assert.equal(await longCall(fns.MapViewOfFileEx,
+            [mapping, FILE_MAP_READ, 0, 0, 2 ** 32 + 0x1000, 0]), 0n);
+    });
 
 test('NtQuerySection uses the caller width for the record and SIZE_T even for a PE32 file', ()=>{
     const memory = recordingGuest({ pointerSize: 8 });

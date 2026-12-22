@@ -131,9 +131,16 @@ const pastDword = value=>typeof value === 'bigint' || Math.abs(value) >= 2 ** 32
 export const countOf = value=>(pastDword(value) ? 0xffffffff : lowDword(value));
 
 /**
+ * A size the bridge hands whole (`wholeSizes`), as a number: unsigned, one past 2^53 near enough.
+ *
+ * @param {number | bigint} value
+ */
+export const sizeOf = value=>wholeAddress(Number(value));
+
+/**
  * A pointer-sized integer of the program's own at `at`, unsigned and whole.
  *
- * @param {import('./guest.js').Guest} guest @param {number} at
+ * @param {import('../../../system/port.js').Port} guest @param {number} at
  */
 export const numberAt = (guest, at)=>(guest.pointerSize === 8 ? guest.u64(at) : guest.u32(at));
 
