@@ -126,14 +126,14 @@ export function createSharedCode(memory, at, index, identity){
             tally = new Uint32Array(4 * CODE_WRITE_SLOTS);
         }
         const key = Math.floor(address / 4096) + 1;
-        let at = Math.imul(key, 0x9e3779b1) >>> 19;
-        while (tally[2 * at] !== 0 && tally[2 * at] !== key)
+        let slot = Math.imul(key, 0x9e3779b1) >>> 19;
+        while (tally[2 * slot] !== 0 && tally[2 * slot] !== key)
         {
-            at = at + 1 & 2 * CODE_WRITE_SLOTS - 1;
+            slot = slot + 1 & 2 * CODE_WRITE_SLOTS - 1;
         }
-        pagesNow += tally[2 * at] === 0 ? 1 : 0;
-        tally[2 * at] = key;
-        busiestNow = Math.max(busiestNow, ++tally[2 * at + 1]);
+        pagesNow += tally[2 * slot] === 0 ? 1 : 0;
+        tally[2 * slot] = key;
+        busiestNow = Math.max(busiestNow, ++tally[2 * slot + 1]);
         if (++seen.writes % CODE_WRITE_SLOTS === 0)
         {
             seen.windows++;
