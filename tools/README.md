@@ -917,6 +917,19 @@ From `node tools/checks/unused-code.mjs on this repository, 2026-11-26, before t
 
 From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-26 (copies cut to three a cluster)`. Each cluster is one body, its names renamed to the order they appear in and its literals kept, found in more than one file: the first line is the lines one shared function would save (a copy's lines times the copies past the first), then where each copy is and what it is called. A copy inside a larger listed copy is left to it. Two copies kept apart on purpose say so where they are (mix.js and worklet.js: the build checks that the worklet's copy is the mixer's); the rest are candidates for one mechanism. Alike but not equal is not seen.
 
+### Which test files end with no finalizer running in their process any more?
+
+[`checks/finalizers.preload.mjs`](checks/finalizers.preload.mjs): `FINALIZERS_SAID=said.txt node --import ../cork/src/testing/workspace.preload.js --import ../../tools/checks/finalizers.preload.mjs --test <files>`
+
+```
+starts src/layers/filesystem/internal/page-file.old.test.js
+none src/layers/filesystem/internal/page-file.old.test.js
+starts src/layers/filesystem/internal/page-file.test.js
+runs src/layers/filesystem/internal/page-file.test.js
+```
+
+From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840, Node 24.22.3, 2026-12-22`. Two lines a file, as it starts and as it ends. `none`: a registry with a dead target was dropped in it, and any finalizer's test after that tests nothing or fails; end what holds the registry instead of dropping it. A file with only `starts` exited by itself and was not measured.
+
 ## Everything else
 
 ### `run/`
@@ -1045,6 +1058,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 - [`fixtures/d3d8-frames-program.mjs`](fixtures/d3d8-frames-program.mjs) - A Direct3D 8 program shaped like a game's frame: a dynamic vertex buffer filled, transforms, states, textures and draws from a buffer and from memory, then a present (`node tools/fixtures/d3d8-frames-program.mjs OUT.exe [FRAMES] [DRAWS]`)
 - [`fixtures/gl-frames-program.mjs`](fixtures/gl-frames-program.mjs) - An OpenGL 1.x program shaped like a game's frame: a matrix, a colour, a texture, an immediate-mode triangle and a client-array draw a draw, then SwapBuffers (`node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [vsync]`)
 - [`fixtures/gl-arb-program.mjs`](fixtures/gl-arb-program.mjs) - An OpenGL program shaped like the start of Doom 3: a context, one ARB vertex program loaded by glProgramStringARB from the guest's memory, then a clear and a swap every frame without end (`node tools/fixtures/gl-arb-program.mjs OUT.exe`)
+- [`fixtures/file-programs.mjs`](fixtures/file-programs.mjs) - Programs over files and their views at either width, written as a list of calls, reads and writes, each leaving a journal of what it saw; a bundle that counts the bytes read of it
 - [`fixtures/threads-program.mjs`](fixtures/threads-program.mjs) - A program of worker threads calling the host while the main thread waits on them a millisecond at a time: a process waiting on and answering its other executors (`node tools/fixtures/threads-program.mjs OUT.exe [ROUNDS] [THREADS]`)
 - [`fixtures/big-library.mjs`](fixtures/big-library.mjs) - A library of so many megabytes mapped and nothing on disk, as a big DLL's data is
 - [`fixtures/gl-program.mjs`](fixtures/gl-program.mjs) - The pieces of an OpenGL test program

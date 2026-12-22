@@ -337,7 +337,8 @@ export async function buildSystemHost(deps){
         filesystem, registry: system.registry, inherited: false, system });
     // Cork's own decoder reads the bundle's blocks: no processor is asked.
     const blocks = await furnishVolume({ options, events, filesystem,
-        blocks: await mountBundle({ options, events, translationStore, home }), seeded, reader,
+        blocks: await mountBundle({ options, events, translationStore, home,
+            framesOf: ()=>recordFramesOf(options.cork) }), seeded, reader,
         registry: system.registry });
     system.bundle = blocks;
     // The output every process plays into, each placing its voices' mirrors in

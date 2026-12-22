@@ -38,7 +38,7 @@ export const ENGINE_CONTRACT = 1;
 export function engineContractProblem(engineModule, url){
     if (engineModule.contract === ENGINE_CONTRACT)
     {
-        return typeof engineModule.recordFrames?.framing === 'function' ? null
+        return typeof engineModule.recordFrames?.inflateRaw === 'function' ? null
             : `cpu: the engine at ${url} has no recordFrames, which the translation store keeps`
                 + ' its records by: install the @bottlify/cork version core depends on';
     }
@@ -473,14 +473,14 @@ export function engineContractProblem(engineModule, url){
  * @typedef {{ length: number, write: (into: Uint8Array) => void }} Framed */
 
 /**
- * How the engine's records are kept: as they are, or compressed. `compressedLength` answers
- * -1 for a body `unframe` reads whole, which answers null where it is no record.
- *
+ * How the engine's records are kept, as they are or compressed. `compressedLength` is -1
+ * for a body `unframe` reads whole, null where it is no record; `inflateRaw` reads any bytes.
  * @typedef {{ framing: (bytes: Uint8Array) => Framed,
  *     unframe: (body: Uint8Array, room?: Uint8Array) => Uint8Array | null,
  *     unframeLater: (body: Uint8Array) => Promise<Uint8Array | null>,
  *     compressedLength: (body: Uint8Array) => number,
- *     inflateInto: (body: Uint8Array, into: Uint8Array) => void }} RecordFrames
+ *     inflateInto: (body: Uint8Array, into: Uint8Array) => void,
+ *     inflateRaw: (deflated: Uint8Array, into?: Uint8Array) => Uint8Array }} RecordFrames
  */
 
 /**

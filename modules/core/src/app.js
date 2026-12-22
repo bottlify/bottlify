@@ -2320,7 +2320,8 @@ async function buildApp(options){
     mountedBlocks = !options.system?.bundle;
     blocks = options.system?.bundle
         ?? await mountBundle({ options, events, translationStore,
-            home: /** @type {any} */ (options.cache).home });
+            home: /** @type {any} */ (options.cache).home,
+            framesOf: ()=>recordFramesOf(options.cork) });
     if (options.system && blocks)
     {
         options.system.bundle = blocks;

@@ -33,6 +33,7 @@ import { memoryRefused } from '../process/memories.js';
 import { createApp } from '../app.js';
 import { bufferReaching, joined } from '@bottlify/cellar';
 import { askSystem, remoteSystem } from '../system-link.js';
+import { createSharedViews } from '../layers/win32/kernel32/shared-views.js';
 import { linkSide } from '../system/run-link.js';
 import { translatorInbox } from '../system/translator-loans.js';
 import { remoteStore } from '../layers/cpu/internal/store-link.js';
@@ -273,7 +274,10 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     // place by every process standing on the drive.
     const volumeKept = volume ? { revisions: volume.revisions, sharing: volume.sharing,
         identity: here.identity, chunks: cacheSpace(cacheReader, 'volume') } : null;
-    const system = remoteSystem(ask, handlers, link, volumeKept, windowCells, start.objectNames);
+    const system = { ...remoteSystem(ask, handlers, link, volumeKept, windowCells,
+        start.objectNames),
+    // Views of one section or file agree among the processes on this thread.
+    sharedViews: createSharedViews(here) };
     // A wait on another process's object ended there: its word comes in
     // with whatever else the link carries, at a turn's end or while idle.
     handlers.kernel = { wake: (/** @type {number} */ token, /** @type {number} */ result)=>

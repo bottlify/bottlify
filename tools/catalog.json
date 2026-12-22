@@ -643,7 +643,9 @@
    "browser": false,
    "question": "Pack, verify, list, size, prune or extract a bottle, or unpack a zip of any size",
    "command": "node tools/bundles/make-btl.mjs pack|verify|list|translations|extract|tree|prune|zip ...",
-   "tests": [],
+   "tests": [
+    "tools/bundles/make-btl.test.js"
+   ],
    "parts": [
     "tools/bundles/zip-extract.mjs"
    ],
@@ -1291,6 +1293,20 @@
    ]
   },
   {
+   "path": "tools/checks/finalizers.preload.mjs",
+   "category": "checks",
+   "kind": "instrument",
+   "browser": false,
+   "question": "Which test files end with no finalizer running in their process any more?",
+   "command": "FINALIZERS_SAID=said.txt node --import ../cork/src/testing/workspace.preload.js --import ../../tools/checks/finalizers.preload.mjs --test <files>",
+   "tests": [
+    "tools/checks/finalizers.preload.test.js"
+   ],
+   "sample": "starts src/layers/filesystem/internal/page-file.old.test.js\nnone src/layers/filesystem/internal/page-file.old.test.js\nstarts src/layers/filesystem/internal/page-file.test.js\nruns src/layers/filesystem/internal/page-file.test.js",
+   "source": "page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840, Node 24.22.3, 2026-12-22",
+   "read": "Two lines a file, as it starts and as it ends. `none`: a registry with a dead target was dropped in it, and any finalizer's test after that tests nothing or fails; end what holds the registry instead of dropping it. A file with only `starts` exited by itself and was not measured."
+  },
+  {
    "path": "tools/generators/x86-corpus.mjs",
    "category": "generators",
    "kind": "generator",
@@ -1786,6 +1802,18 @@
    "browser": false,
    "question": "An OpenGL program shaped like the start of Doom 3: a context, one ARB vertex program loaded by glProgramStringARB from the guest's memory, then a clear and a swap every frame without end",
    "command": "node tools/fixtures/gl-arb-program.mjs OUT.exe",
+   "tests": []
+  },
+  {
+   "path": "tools/fixtures/file-programs.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "Programs over files and their views at either width, written as a list of calls, reads and writes, each leaving a journal of what it saw; a bundle that counts the bytes read of it",
+   "command": "",
+   "parts": [
+    "tools/fixtures/random-views.mjs"
+   ],
    "tests": []
   },
   {

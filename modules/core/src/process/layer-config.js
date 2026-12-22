@@ -634,7 +634,12 @@ export async function layerConfig(deps){
             // A bundle's block found gone by a thread reading it in place, fetched again;
             // waited for here only where the bundle is fetched on another thread.
             bring: (/** @type {string} */ space, /** @type {string} */ name)=>{
-                void blocks()?.bring?.(space, name);
+                const why = blocks()?.refusal?.(space, name) ?? null;
+                if (why === null)
+                {
+                    void blocks()?.bring?.(space, name);
+                }
+                return why;
             },
             bringNow: (/** @type {string} */ space, /** @type {string} */ name)=>{
                 const bundle = blocks();
