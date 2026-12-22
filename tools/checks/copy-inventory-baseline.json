@@ -536,11 +536,11 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/input/dinput/devices.js": {
-   "block copied (.slice)": 3
+   "block into block (.set)": 2
   },
   "src/layers/input/dinput/seam.js": {
    "block into block (.set)": 6,
-   "host -> guest (writeMemory)": 8
+   "host -> guest (writeMemory)": 7
   },
   "src/system/deadlines.js": {
    "block into block (.set)": 1
@@ -664,7 +664,6 @@
    "guest -> host, string": 2
   },
   "src/layers/win32/kernel32/debug-events.js": {
-   "block into a JS array ([...])": 1,
    "host -> guest (writeMemory)": 3
   },
   "src/layers/win32/kernel32/guest-heap.js": {

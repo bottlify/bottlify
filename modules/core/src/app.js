@@ -728,11 +728,12 @@ export function filmSoundOwed(ledger, played){
  *     and says how much; a limit of its own for a wait that was asked for in full
  */
 export function clockCredit(source, clock, cap){
-    let creditedTo = source();
+    // In an array: a variable a closure moves is a number boxed at every credit.
+    const creditedTo = new Float64Array([source()]);
     return (limit = cap)=>{
         const now = source();
-        const credit = Math.min(limit, Math.max(0, now - creditedTo));
-        creditedTo = now;
+        const credit = Math.min(limit, Math.max(0, now - creditedTo[0]));
+        creditedTo[0] = now;
         clock.advance(credit);
         return credit;
     };

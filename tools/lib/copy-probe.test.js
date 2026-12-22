@@ -105,3 +105,33 @@ test('an unavailable walk is reported and releases its temporary references', as
         await probe.collect();
     }
 });
+
+test('a message cloned is counted by its sender, what it hands over is not', async()=>{
+    const realm = createContext({ performance, setInterval, clearInterval, Buffer });
+    runInContext(`
+        globalThis.sent = [];
+        globalThis.MessagePort = class MessagePort {
+            postMessage(message, moved) { sent.push([message, moved]); }
+        };
+        globalThis.TextEncoder = class TextEncoder { encode() { return new Uint8Array(0); } };`,
+    realm);
+    const probe = await watchCopies(/** @type {any} */ ({ on(){},
+        send: async(/** @type {string} */ method, /** @type {any} */ params)=>(
+            method === 'Runtime.evaluate'
+                ? { result: { value: runInContext(params.expression, realm) } } : {}) }), 'page');
+    runInContext(`function says(port){
+            const moved = new ArrayBuffer(4096);
+            port.postMessage({ type: 'regions', text: 'abcd', bytes: new Uint8Array(1000),
+                shared: new Uint8Array(new SharedArrayBuffer(65536)), moved }, [moved]);
+            port.postMessage({ type: 'regions', bytes: new Uint8Array(3000) },
+                { transfer: [] });
+        }
+        says(new MessagePort());`, realm, 'sender.js');
+    const [{ sites }] = await probe.collect();
+    const posted = sites.filter(site=>site.kind === 'posted');
+    assert.equal(posted.length, 2, 'a line each');
+    assert.match(posted[0].at, /^regions says .*sender\.js/);
+    assert.ok(posted[0].bytes >= 1008 && posted[0].bytes < 1200, `${posted[0].bytes}`);
+    assert.ok(posted[1].bytes >= 3000 && posted[1].bytes < 3200, `${posted[1].bytes}`);
+    assert.equal(runInContext('sent.length', realm), 2, 'and went on as it was');
+});

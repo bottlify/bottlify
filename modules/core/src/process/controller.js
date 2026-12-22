@@ -191,16 +191,16 @@ export function processController(deps){
                     // sound is pumped so that a cursor read there is current.
                     creditClock();
 
-                    // One yield per turn, so a host function suspended on a
-                    // guest callback can make progress between them. Without it
-                    // the loop never returns to the event loop on its normal
-                    // path and such a handler would be resumed exactly never.
-                    //
-                    // Bracketed because that handler runs here: whatever a
-                    // resumed host call then does is this turn's cost, and it is
-                    // charged to nothing if nobody opened a phase around it.
+                    // So that a host function suspended on a guest callback goes on
+                    // between turns. Only while a call is suspended: an await is some
+                    // 270 bytes a turn, and what else waits on a promise has the next
+                    // yield, a few milliseconds off. A phase of its own, as what the
+                    // resumed call does is this turn's cost.
                     journal.begin('microtasks', journal.PhaseKind.HOST);
-                    await SETTLED;
+                    if (bridge.suspended() > 0 || idlers.value.length > 0)
+                    {
+                        await SETTLED;
+                    }
                     journal.end('microtasks');
 
                     // And a real one when the host says so, because that one
@@ -419,14 +419,14 @@ export function processController(deps){
                         // from expiring. In full: a wait this long was asked
                         // for, and a cap here would make it end early.
                         creditClock(Infinity);
-                        const waitedMs = journal.end(wait.phase);
+                        journal.end(wait.phase);
                         // The frame's idle time by what it waited on: a call on
                         // the host by name, the process's other executors.
                         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                         {
                             journal.note(noteName(wait.phase,
                                 onHost > 0 ? bridge.lastSuspended() : '',
-                                othersRung !== null), waitedMs);
+                                othersRung !== null), journal.measured());
                         }
                     }
 
@@ -591,11 +591,11 @@ export function processController(deps){
                             until.sleep = true;
                             until.deadlineMs = nextDeadlineMs();
                             await pacing.wait(until);
-                            const waitedMs = journal.end('idle-deadline');
+                            journal.end('idle-deadline');
                             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
                             {
                                 journal.note(`idle-deadline ${kernel.nextDeadlineOn?.()
-                                    ?? 'timer'}`, waitedMs);
+                                    ?? 'timer'}`, journal.measured());
                             }
                             continue;
                         }
@@ -619,8 +619,9 @@ export function processController(deps){
                             until.sleep = true;
                             until.deadlineMs = null;
                             await pacing.wait(until);
+                            journal.end('idle-host-wait');
                             journal.note(nested ? 'idle-host-wait inside a call'
-                                : 'idle-host-wait other process', journal.end('idle-host-wait'));
+                                : 'idle-host-wait other process', journal.measured());
                             continue;
                         }
                         if (coming !== null)

@@ -6,9 +6,9 @@
 
 /**
  * V8's sampling heap profiler on every thread of a node run - this one and each worker,
- * caught before its first instruction - garbage included, read while they run: what
- * was allocated between `begin` and `end` is `heapSites(end, begin)` (`heap-sites.mjs`).
- * The workers are reached through this thread's inspector and are not changed.
+ * caught before its first instruction - garbage included, over windows of the run: what
+ * each thread allocated between `begin` and `end`. The workers are reached through this
+ * thread's inspector and are not changed.
  */
 
 import { Session } from 'node:inspector/promises';
@@ -17,18 +17,19 @@ import { Session } from 'node:inspector/promises';
 export const MAIN = 'main';
 
 /**
- * Samples this thread and every worker made from here on.
+ * Follows every worker made from here on; nothing is sampled before `begin`.
  * @param {{ interval?: number, answerMs?: number }} [options]  `interval`: the bytes between
- *     two samples; `answerMs`: how long a worker may take to answer - one in a native call
- *     answers once that returns
+ *     two samples, 1064 telling boxed numbers from objects; `answerMs`: how long a worker may
+ *     take to answer - one in a native call answers once that returns
  */
-export async function sampleHeaps({ interval = 512, answerMs = 5000 } = {}){
+export async function sampleHeaps({ interval = 1064, answerMs = 5000 } = {}){
     const session = new Session();
     session.connect();
     /** @type {Map<string, string>} */
     const workers = new Map();
-    /** Workers that ended with what they allocated since the start unread. @type {string[]} */
+    /** Workers that ended in the window, what they allocated unread. @type {string[]} */
     const ended = [];
+    let open = false;
     /** @type {Map<number, (answer: any) => void>} */
     const asked = new Map();
     let last = 0;
@@ -61,45 +62,54 @@ export async function sampleHeaps({ interval = 512, answerMs = 5000 } = {}){
     });
     session.on('NodeWorker.attachedToWorker', ({ params })=>{
         const { sessionId, workerInfo } = params;
-        workers.set(sessionId, workerInfo.title.replace(/^\[worker \d+\] ?/, '') || workerInfo.url);
+        // One opened without a name is titled WorkerThread, and known by its script.
+        const title = workerInfo.title.replace(/^\[worker \d+\] ?/, '');
+        workers.set(sessionId, title === '' || title === 'WorkerThread'
+            ? workerInfo.url.replace(/^.*\//, '') : title);
         // Handled in the order sent; one that failed fails its reading too.
-        ask(sessionId, 'HeapProfiler.enable').catch(()=>{});
-        ask(sessionId, 'HeapProfiler.startSampling', sampling).catch(()=>{});
+        if (open)
+        {
+            ask(sessionId, 'HeapProfiler.startSampling', sampling).catch(()=>{});
+        }
         ask(sessionId, 'Runtime.runIfWaitingForDebugger').catch(()=>{});
     });
     session.on('NodeWorker.detachedFromWorker', ({ params })=>{
-        ended.push(workers.get(params.sessionId) ?? params.sessionId);
+        if (open)
+        {
+            ended.push(workers.get(params.sessionId) ?? params.sessionId);
+        }
         workers.delete(params.sessionId);
     });
     await session.post('NodeWorker.enable', { waitForDebuggerOnStart: true });
-    await session.post('HeapProfiler.enable');
-    await session.post('HeapProfiler.startSampling', sampling);
-    const mine = async()=>({ name: MAIN,
-        profile: (await session.post('HeapProfiler.getSamplingProfile')).profile });
-    const theirs = ()=>{
-        if (ended.length > 0)
-        {
-            throw new Error(`not measured: ${ended.join(', ')} ended before it was read`);
-        }
-        return Promise.all([...workers].map(async([worker, name])=>({ name,
-            profile: (await ask(worker, 'HeapProfiler.getSamplingProfile')).profile })));
-    };
+    /** @param {string} method @param {any} [params] */
+    const askAll = (method, params)=>Promise.all([...workers].map(async([worker, name])=>
+        ({ name, answer: await ask(worker, method, params) })));
+    // This thread's sampler starts last and stops first, so that what handing over the
+    // workers' profiles allocates here is in no window.
     return {
+        /** Opens a window: every thread sampled from here. */
+        async begin(){
+            ended.length = 0;
+            open = true;
+            await askAll('HeapProfiler.startSampling', sampling);
+            await session.post('HeapProfiler.startSampling', sampling);
+        },
         /**
-         * Every thread's profile so far, the samplers left running: a window's beginning.
-         * This thread's is taken last, what reading the workers' allocated here before it.
+         * Closes it: what each thread allocated since `begin`.
          * @returns {Promise<{ name: string, profile: any }[]>}
          */
-        async begin(){
-            const of = await theirs();
-            return [await mine(), ...of];
-        },
-        /** The same at a window's end, this thread's taken first for the same reason. */
         async end(){
-            const own = await mine();
-            return [own, ...await theirs()];
+            const { profile } = await session.post('HeapProfiler.stopSampling');
+            open = false;
+            if (ended.length > 0)
+            {
+                throw new Error(`not measured: ${ended.join(', ')} ended before it was read`);
+            }
+            const of = await askAll('HeapProfiler.stopSampling');
+            return [{ name: MAIN, profile },
+                ...of.map(({ name, answer })=>({ name, profile: answer.profile }))];
         },
-        /** Ends the sampling and lets the workers go. */
+        /** Lets the workers go. */
         stop: ()=>session.disconnect(),
     };
 }

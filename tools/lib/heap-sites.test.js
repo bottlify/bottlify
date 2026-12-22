@@ -5,8 +5,9 @@
  */
 
 import assert from 'node:assert/strict';
+import { Session } from 'node:inspector/promises';
 import test from 'node:test';
-import { heapSites, siteLines } from './heap-sites.mjs';
+import { heapSites, sampledAs, siteLines } from './heap-sites.mjs';
 
 let ids = 0;
 /**
@@ -49,6 +50,14 @@ test('a built-in\'s bytes, and those a built-in it called made, are its JS calle
     assert.deepEqual(sites[0].via, [['filter', 40], ['now', 16], ['slice', 5]]);
 });
 
+test('a linked package is named by its folder, wherever it was linked from', ()=>{
+    const sites = (/** @type {string} */ folder)=>heapSites(profileOf(node('(root)', '', 0, 0, [
+        node('wait', new URL(folder, import.meta.url).href, 9, 8)]))).sites.map(one=>one.site);
+    const named = ['wait cellar/src/bell.js:9'];
+    assert.deepEqual(sites('../../../elsewhere/cellar/src/bell.js'), named);
+    assert.deepEqual(sites('../../node_modules/@bottlify/cellar/src/bell.js'), named);
+});
+
 test('one function reached from two callers is one site, its callers apart', ()=>{
     const { sites } = heapSites(profileOf(node('(root)', '', 0, 0, [
         node('one', FILE, 1, 0, [node('make', FILE, 20, 30)]),
@@ -67,21 +76,63 @@ test('what no JS function reached is said so, not given to one', ()=>{
     assert.deepEqual(sites[0].via, [['(V8 API)', 64]]);
 });
 
-test('a window is what the later profile holds past the earlier', ()=>{
-    const head = node('(root)', '', 0, 0, [node('step', FILE, 7, 100), node('once', FILE, 9, 50)]);
-    const later = structuredClone(head);
-    later.children[0].selfSize = 260;
-    const { total, sites } = heapSites(profileOf(later), profileOf(head));
-    assert.equal(total, 160);
+test('boxed numbers are told from objects where the interval says them apart', ()=>{
+    const numbers = (/** @type {number[]} */ sizes, /** @type {number} */ interval)=>
+        heapSites(profileOf(node('(root)', '', 0, 0, sizes.map(size=>
+            node(`made${size}`, FILE, 7, sampledAs(size, interval))))), { interval })
+            .sites.filter(one=>one.numbers !== 0)
+            .map(one=>[one.site.split(' ')[0], one.numbers === null ? null : 'numbers']);
+    assert.deepEqual(numbers([16, 24, 40, 536], 1064), [['made16', 'numbers']]);
+    // Compressed pointers: 16 bytes are an object of one field.
+    assert.deepEqual(numbers([12, 16, 28], 32768), [['made12', 'numbers']]);
+    // At 512 an object of 24 bytes says the same as a number, 528.
+    assert.deepEqual(numbers([16, 40], 512), [['made16', null], ['made40', null]]);
+});
+
+test('V8 says a boxed number\'s size as sampledAs has it', async()=>{
+    const session = new Session();
+    session.connect();
+    const kept = [0, {}];
+    const boxes = (/** @type {number} */ n)=>{
+        for (let i = 0; i < n; i++)
+        {
+            kept[i & 1] = Math.sqrt(i + 0.5);
+        }
+    };
+    boxes(1000);
+    await session.post('HeapProfiler.startSampling', { samplingInterval: 1064,
+        includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+    boxes(200000);
+    const { profile } = await session.post('HeapProfiler.stopSampling');
+    session.disconnect();
+    const site = heapSites(profile, { interval: 1064 }).sites
+        .find(one=>one.site.startsWith('boxes '));
+    assert.ok(site?.numbers && site.numbers > 0.95 * site.bytes,
+        `${site?.numbers} of ${site?.bytes} bytes`);
+});
+
+test('a stand-in\'s bytes and those of what it called are left out when asked', ()=>{
+    const { total, sites } = heapSites(profileOf(node('(root)', '', 0, 0, [
+        node('draw', FILE, 3, 100, [node('record', 'http://h/fake-device.js', 5, 400,
+            [node('push', '', 0, 30), node('back', FILE, 9, 20)])])])),
+    { without: /fake-device\.js$/ });
+    assert.equal(total, 100);
+    assert.deepEqual(sites.map(({ site })=>site), ['draw modules/core/src/a.js:3']);
+});
+
+test('node\'s own bytes are left out when asked, not those of what it called', ()=>{
+    const { sites } = heapSites(profileOf(node('(root)', '', 0, 0, [
+        node('processImmediate', 'node:internal/timers', 5, 64, [node('turn', FILE, 3, 100,
+            [node('now', 'node:internal/perf/performance', 137, 16)])])])), { host: false });
     assert.deepEqual(sites.map(({ site, bytes })=>[site, bytes]),
-        [['step modules/core/src/a.js:7', 160]]);
+        [['turn modules/core/src/a.js:3', 100]]);
 });
 
 test('bytes a second and a frame come from the window, and are not measured without one', ()=>{
     const found = heapSites(profileOf(node('(root)', '', 0, 0, [node('step', FILE, 7, 4096)])));
     const measured = siteLines(found, { seconds: 2, frames: 4 }).join('\n');
     assert.match(measured, /4096 bytes, 2048 a second, 1024 a frame/);
-    assert.match(measured, /100\.0% +1024 +1 +step modules\/core\/src\/a\.js:7/);
+    assert.match(measured, /100\.0% +1024 +\? +1 +step modules\/core\/src\/a\.js:7/);
     const unknown = siteLines(found, {}).join('\n');
     assert.match(unknown, /a second not measured.*a frame not measured/);
     // No frame was presented in the window: a division by it says nothing.

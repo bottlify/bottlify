@@ -257,6 +257,11 @@ export function createPlayer({ now, output, onVoice }){
 
         /** Moves every voice to where the guest's clock now stands. */
         tick(){
+            // Asked at every pump, and most programs play no segment.
+            if (voices.size === 0)
+            {
+                return;
+            }
             for (const voice of [...voices])
             {
                 this.advance(voice, output());
