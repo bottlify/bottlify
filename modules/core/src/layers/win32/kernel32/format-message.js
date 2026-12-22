@@ -236,13 +236,13 @@ function insertText(spec, take, options){
     }
     const slots = take(stars, long && !wide ? 2 : 1);
     /** @param {bigint} slot */
-    const dword = slot=>Number(BigInt.asIntN(32, slot));
+    const lowInt = slot=>Number(BigInt.asIntN(32, slot));
     let at = 0;
-    const width = widthText === '*' ? dword(slots[at++]) : Number(widthText || 0);
+    const width = widthText === '*' ? lowInt(slots[at++]) : Number(widthText || 0);
     const precision = precisionText === undefined ? -1
-        : precisionText === '*' ? dword(slots[at++]) : Number(precisionText || 0);
+        : precisionText === '*' ? lowInt(slots[at++]) : Number(precisionText || 0);
     const short = size === 'h' && 'diuxXo'.includes(conversion);
-    const value = short ? dword(slots[at]) & 0xffff : dword(slots[at]) >>> 0;
+    const value = short ? lowInt(slots[at]) & 0xffff : lowInt(slots[at]) >>> 0;
     const big = long && !wide ? slots[at + 1] << 32n | slots[at] : slots[at];
 
     let body;
