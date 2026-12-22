@@ -30,8 +30,8 @@ test('a forwarded export answers what its target does, called with what it was g
     + ' the stack of the wrapper', ()=>{
     /** @type {number[][]} */
     const seen = [];
-    const functions = createForwards(home=>(home === 'KERNEL32.dll' ? {
-        FindResourceW: { handler: args=>{
+    const functions = createForwards((home, use)=>use(home === 'KERNEL32.dll' ? {
+        FindResourceW: { handler: (/** @type {number[]} */ args)=>{
             seen.push(args);
             return 0x1234;
         } },
@@ -46,7 +46,7 @@ test('a forwarded export answers what its target does, called with what it was g
 test('a forwarded export whose target is not implemented says so and answers nothing', ()=>{
     /** @type {string[]} */
     const said = [];
-    const functions = createForwards(()=>undefined, (api, detail)=>{
+    const functions = createForwards((_, use)=>use(undefined), (api, detail)=>{
         said.push(`${api}: ${detail}`);
     });
     assert.equal(functions.FindResourceWrapW.handler([0, 0, 0]), 0);
@@ -59,7 +59,7 @@ test('the COM wrappers reach ole32 by the key its table has', ()=>{
     // for no ProgID - a wrapper that found no ole32 answered 0 there.
     /** @type {string[]} */
     const asked = [];
-    const functions = createForwards(home=>(home === 'ole32.dll' ? {
+    const functions = createForwards((home, use)=>use(home === 'ole32.dll' ? {
         CLSIDFromProgID: { handler: ()=>{
             asked.push('CLSIDFromProgID');
             return 0x80070057;

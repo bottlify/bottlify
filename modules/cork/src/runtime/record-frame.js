@@ -65,6 +65,7 @@ export function framing(bytes){
         {
             into[i] = packed.output[i - HEAD];
         }
+        packed.rest();
     } };
 }
 
@@ -624,6 +625,11 @@ function indices(bases, max){
     return table;
 }
 
+/** Room for one full stored block before a larger body needs to grow. */
+const OUTPUT_LEAST = 65535 + 5;
+/** The largest output buffer a thread keeps between records. */
+const OUTPUT_KEPT = 1 << 20;
+
 class Deflater {
     heads = new Int32Array(WINDOW);
     previous = new Int32Array(WINDOW);
@@ -639,14 +645,22 @@ class Deflater {
     runs = new Uint16Array(316);
     runCount = 0;
     headerSize = 0;
-    // Room for one full stored block before a larger body needs to grow.
-    output = new Uint8Array(65535 + 5);
-    bound = 0;
+    output = new Uint8Array(OUTPUT_LEAST);
     generation = 0;
     length = 0;
     buffer = 0;
     bits = 0;
     distance = 0;
+
+    /** Lets a large record's output go once it is written: the next is as often a small one. */
+    rest(){
+        if (this.output.length > OUTPUT_KEPT)
+        {
+            this.output = new Uint8Array(OUTPUT_LEAST);
+            // Another write of this record compresses it again.
+            this.generation++;
+        }
+    }
 
     /** @param {number} value @param {number} width */
     put(value, width){
@@ -819,12 +833,12 @@ class Deflater {
         const padding = (8 - ((this.bits + 2) & 7)) & 7;
         const stored = 32 + padding + bytes * 8;
         const coded = Math.min(dynamic, fixedCost) + extra;
-        // A large record can still have a tiny body. Grow once, only if the
-        // chosen blocks actually exceed the room left by earlier records.
+        // A large record can still have a tiny body: grow by what the chosen
+        // blocks need, not by what the record could come to.
         const needed = this.length + Math.ceil((this.bits + 2 + Math.min(stored, coded)) / 8);
         if (needed > this.output.length)
         {
-            const grown = new Uint8Array(2 ** Math.ceil(Math.log2(this.bound)));
+            const grown = new Uint8Array(2 ** Math.ceil(Math.log2(needed)));
             grown.set(this.output);
             this.output = grown;
         }
@@ -865,8 +879,6 @@ class Deflater {
 
     /** @param {Uint8Array} input */
     encode(input){
-        // Stored blocks bound the expansion to five bytes per block.
-        this.bound = input.length + 5 * (1 + Math.floor(input.length / TOKENS));
         this.generation++;
         this.bits = this.buffer = this.length = 0;
         this.heads.fill(-1);

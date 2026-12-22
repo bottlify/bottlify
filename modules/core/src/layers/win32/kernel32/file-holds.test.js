@@ -81,6 +81,7 @@ async function setup(){
             nextAddress += size + 16;
             return address;
         },
+        mapFile: ()=>false, back: ()=>true, own: ()=>{},
         release: ()=>{},
         handles,
         // Wired as the module wires it: the volume for the bytes, the
@@ -95,6 +96,8 @@ async function setup(){
             readInto: (node, offset, length, put)=>volume.readInto(node, offset, length, put),
             /** @param {any} node @param {number} offset @param {Uint8Array} data */
             write: (node, offset, data)=>volume.write(node, offset, data),
+            placeOf: node=>volume.placeOf(node),
+            whenHere: action=>volume.whenHere(action),
             /** @param {any} node */
             size: node=>fs.size(node),
             /** @param {any} node */

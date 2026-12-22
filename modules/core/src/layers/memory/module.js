@@ -448,6 +448,17 @@ export function createMemoryModule(){
                  */
                 back: (from, to, caller)=>live() && machine.back(from, to, caller) === true,
                 /**
+                 * Backs [from, to), whole frames none backed yet, by a file where it lies
+                 * in the run's cache (the cpu layer's `mapFile`): false where it cannot,
+                 * and nothing is backed.
+                 *
+                 * @param {number} from @param {number} to
+                 * @param {import('../../system/laid-image.js').MappedFile} image
+                 * @returns {boolean}
+                 */
+                mapFile: (from, to, image)=>live()
+                    && /** @type {any} */ (cpu).mapFile(from, to, image) === true,
+                /**
                  * Makes the pages of a region backed by a source touching [from, to) the
                  * program's own (the cpu layer's `own`): an image's page made writable,
                  * kept from then on as the program's private copy.
@@ -792,6 +803,8 @@ export function createMemoryModule(){
                  * there is none.
                  */
                 framesAt: ()=>/** @type {any} */ (cpu).framesAt(),
+                /** How many frames that table has. */
+                frameCount: ()=>/** @type {any} */ (cpu).frameCount(),
                 /**
                  * Whether the RAM lies in the run's memory, as a process in a space has
                  * it, rather than in a memory of the process's own.

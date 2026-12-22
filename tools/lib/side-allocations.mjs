@@ -13,6 +13,7 @@
  * What the fake GPU makes, and what it calls makes, is the bench's stand-in, no side's.
  */
 
+import { nodeSites } from './heap-sites.mjs';
 import { makeOne } from
     '../../modules/core/src/layers/graphics/opengl/allocation-control.fixture.js';
 
@@ -107,38 +108,37 @@ export function createMarks(){
 export function allocatedBySide(profile){
     /** @type {Map<number, number>} */
     const selfBytes = new Map();
-    /** @type {Map<number, string>} */
-    const siteOf = new Map();
     /** The control's garbage: on its own function, and on the one that calls it. */
     let booked = 0;
     let strayed = 0;
     /** What the fake device made, and what it called made: the bench's GPU, not ours. */
     const device = new Set();
-    /** @param {any} frame */
-    const named = frame=>`${frame.functionName || '(anonymous)'} `
-        + `${frame.url.slice(frame.url.lastIndexOf('/') + 1)}:${frame.lineNumber + 1}`;
-    /**
-     * A built-in's site is named with its caller's (`next :0 <- uniformsOf gpu.js:3470`).
-     * @param {any} node @param {boolean} inDevice @param {string} caller
-     */
-    const walk = (node, inDevice, caller)=>{
+    /** @param {any} node @param {boolean} inDevice */
+    const walk = (node, inDevice)=>{
         selfBytes.set(node.id, node.selfSize);
-        const frame = node.callFrame;
-        booked += frame.url.endsWith('/allocation-control.fixture.js') ? node.selfSize : 0;
-        strayed += frame.functionName === 'control' ? node.selfSize : 0;
-        const here = inDevice || frame.url.endsWith('/fake-device.js');
+        booked += node.callFrame.url.endsWith('/allocation-control.fixture.js') ? node.selfSize : 0;
+        strayed += node.callFrame.functionName === 'control' ? node.selfSize : 0;
+        const here = inDevice || node.callFrame.url.endsWith('/fake-device.js');
         if (here)
         {
             device.add(node.id);
         }
-        const name = named(frame);
-        siteOf.set(node.id, frame.url === '' && caller ? `${name} <- ${caller}` : name);
         for (const child of node.children)
         {
-            walk(child, here, name);
+            walk(child, here);
         }
     };
-    walk(profile.head, false, '');
+    walk(profile.head, false);
+    const places = nodeSites(profile);
+    /**
+     * A site by its file's name; a built-in's with its JS caller's
+     * (`next :0 <- uniformsOf gpu.js:3470`). @param {number} id
+     */
+    const siteOf = id=>{
+        const { site, via } = /** @type {any} */ (places.get(id));
+        const short = site.replace(/ [^ ]*\//, ' ');
+        return via ? `${via} :0 <- ${short}` : short;
+    };
     /** @type {Map<number, number>} */
     const sampled = new Map();
     for (const sample of profile.samples)
@@ -167,7 +167,7 @@ export function allocatedBySide(profile){
             const size = sample.size * /** @type {number} */ (selfBytes.get(sample.nodeId))
                 / /** @type {number} */ (sampled.get(sample.nodeId));
             sides[side] += size;
-            const site = siteOf.get(sample.nodeId);
+            const site = siteOf(sample.nodeId);
             sites[side].set(site, (sites[side].get(site) ?? 0) + size);
         }
     }

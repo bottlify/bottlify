@@ -18,7 +18,7 @@ import { imageWriteCopy, protectionWithin, sectionRights, viewProtection }
     from './view-rights.js';
 import { createNamedObjects } from './named-objects.js';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
-import { readIntoBy } from './vfs.js';
+import { readIntoBy, writeAt } from './vfs.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -36,8 +36,20 @@ const FILE_MAP_READ = 0x0004;
  *   the tests that are about named mappings. Every other test passes nothing
  *   and every pointer reads as the empty name, which is no name at all.
  */
+/** A volume whose files are the program's own and all here. @type {any} */
+const hereAlready = {
+    placeOf: ()=>null,
+    /** @param {(files: any) => any} action */
+    whenHere(action){
+        return action({ readInto: this.readInto.bind(this),
+            write: (/** @type {any} */ node, /** @type {number} */ offset,
+                /** @type {Uint8Array} */ data)=>writeAt(this, node, offset, data) });
+    },
+};
+
 /** @param {Record<number, string>} [names] @param {Record<string, any>} [extra] */
 function setup(names = {}, extra = {}){
+    const { files: given, ...others } = extra;
     const bytes = new Uint8Array(0x100000);
     /** Where a view was placed by address, so a second one there is refused. */
     const placed = new Set();
@@ -81,6 +93,7 @@ function setup(names = {}, extra = {}){
             placed.add(address);
             return true;
         },
+        mapFile: ()=>false, back: ()=>true, own: ()=>{},
         release: address=>void placed.delete(address),
         zero: (address, length)=>void bytes.fill(0, address, address + length),
         handles: {
@@ -106,6 +119,7 @@ function setup(names = {}, extra = {}){
             errorsFor.push([thread, code]);
         },
         files: {
+            ...hereAlready,
             /**
              * Through `read` as it is when called: a test may put another in its place.
              *
@@ -144,7 +158,7 @@ function setup(names = {}, extra = {}){
                 holds--;
             },
         },
-        ...extra,
+        ...others, ...given ? { files: { ...hereAlready, ...given } } : {},
     });
 
     const fileHandle = nextHandle;
@@ -1492,3 +1506,10 @@ test('a refused flush or unmap keeps the writable view held for a retry', ()=>{
     assert.equal(holds, before - 1);
     assert.equal(file.data[1], 0x99);
 });
+
+for (const name of ['mapFile', 'back', 'own'])
+{
+    test(`a system without ${name} is not built, rather than one that reads every view whole`, ()=>{
+        assert.throws(()=>setup({}, { [name]: undefined }), { message: new RegExp(`no ${name}`) });
+    });
+}

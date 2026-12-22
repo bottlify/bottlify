@@ -29,19 +29,22 @@ async function inPlaceOver(base, length = 1 << 16){
     const { run, ram, lending, borrowing } = await lendingOver(length);
     /** @type {[number, number[]][]} */
     const forwarded = [];
+    /** @type {string[]} */
+    const lost = [];
     const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
         ramBytes: length, base, lost: detail=>assert.fail(detail) });
     const borrower = createBorrower(lending, (address, bytes)=>(address >= base
-        && address + bytes <= base + length ? ram.byteOffset + address - base : -1), borrowing);
+        && address + bytes <= base + length ? ram.byteOffset + address - base : -1), borrowing,
+    detail=>void lost.push(detail));
     const memory = createInPlace({ borrower,
         forward: (address, bytes)=>void forwarded.push([address, [...bytes]]) });
-    return { ram, memory, forwarded, lender, borrower };
+    return { ram, memory, forwarded, lender, borrower, lost };
 }
 
 test('the played memory is the RAM itself to the port: every width read where it lies and across'
     + ' a page\'s edge, past 4 GiB too', async()=>{
     const base = 2 ** 32 + 0x10000;
-    const { ram, memory } = await inPlaceOver(base);
+    const { ram, memory, lost } = await inPlaceOver(base);
     const port = createPort(memory, 8);
     const edge = base + 0x7ffe;
     ram.set([1, 2, 3, 4, 5, 6, 7, 8], edge - 2 - base);
@@ -54,11 +57,15 @@ test('the played memory is the RAM itself to the port: every width read where it
     // Copied into a caller's array where it says, from where the bytes lie.
     assert.deepEqual([...port.snapshot(edge - 2, 4, new Uint8Array(8), 3)],
         [0, 0, 0, 1, 2, 3, 4, 0]);
-    // Past the RAM's end, zeros: no byte the caller held before is left.
+    assert.deepEqual(lost, []);
+    // Past the RAM's end, zeros, and said: no byte the caller held before is left.
     const past = new Uint8Array(8).fill(0xee);
     ram.set([5, 6], 0xfffe);
     assert.deepEqual([...port.snapshot(base + 0xfffe, 4, past, 2)], [0xee, 0xee, 5, 6, 0, 0, 0xee,
         0xee]);
+    port.snapshot(base + 0x20000, 2);
+    assert.equal(lost.length, 1, 'once');
+    assert.match(lost[0], /2 bytes at 0x100020000 .* read as zeros/);
     ram[edge - base] = 9;
     assert.equal(port.u8(edge), 9, 'what the RAM holds now');
 });
