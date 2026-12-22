@@ -39,7 +39,7 @@ import { WM_CREATE, WM_SETFOCUS, WM_KILLFOCUS, WM_SETFONT, WM_KEYDOWN, WM_GETTEX
 import { NMHDR, notifyWindow, sendNotify } from './notify.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { readText as readString, writeText as writeString } from './strings.js';
-import { wholeAddress } from '../common/pointers.js';
+import { messageAddress, wholeAddress } from '../common/pointers.js';
 
 /** The class name a program creates the control by. */
 export const COMBOBOXEX_CLASS = 'ComboBoxEx32';
@@ -856,7 +856,7 @@ export function createComboBoxExProcedure(host, tk, images, subclassing){
         const held = state(record);
         const id = message.message >>> 0;
         const wParam = message.wParam >>> 0;
-        const lParam = message.lParam >>> 0;
+        const lParam = messageAddress(message);
         switch (id){
             case WM_CREATE: {
                 const to = notifyWindow(record);

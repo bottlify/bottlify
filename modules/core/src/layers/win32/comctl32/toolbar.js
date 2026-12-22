@@ -43,6 +43,7 @@
  * comctl32's standard bitmaps, whose images are left blank.
  */
 
+import { messageAddress } from '../common/pointers.js';
 import { guestFields } from '../../../system/port.js';
 import {
     WM_PAINT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CAPTURECHANGED, WM_COMMAND,
@@ -993,7 +994,7 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
     return (record, message, thread)=>{
         const held = state(record);
         const wParam = message.wParam >>> 0;
-        const lParam = message.lParam >>> 0;
+        const lParam = messageAddress(message);
         const id = message.message >>> 0;
         if (id in STATE_SETTERS)
         {

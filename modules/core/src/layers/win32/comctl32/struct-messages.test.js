@@ -32,8 +32,9 @@ const CONTROLS = [
     ['SysTreeView32', TREEVIEW_STRUCTURES, createTreeViewProcedure],
 ];
 
-/** Where the structure lies, and a string of no characters for its text fields. */
-const [AT, EMPTY] = [0x2000_0000, 0x2100_0000];
+/** Where the structure lies - past 4 GiB in a 64-bit process - and an empty string. */
+const PLACE = { 4: 0x2000_0000, 8: 0x3_2000_0000 };
+const EMPTY = 0x2100_0000;
 /** How far from the structure's start a touch is looked for. */
 const PAST = 0x1000;
 
@@ -65,6 +66,7 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
     {
         test(`${name}'s messages touch the structures they are declared to take, ${width * 8}-bit`,
             async()=>{
+                const AT = PLACE[width];
                 /** @type {{ offset: number, size: number }[]} */
                 const touched = [];
                 const control = wideControl(build, undefined, {}, { width,

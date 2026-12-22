@@ -46,7 +46,7 @@ import {
     NMTREEVIEW, NMTVDISPINFO, NMTVITEMCHANGE, TVHITTESTINFO, TVINSERTSTRUCT, TVITEM, TVSORTCB,
     fieldsIn,
 } from './structs.js';
-import { wholeAddress } from '../common/pointers.js';
+import { messageAddress } from '../common/pointers.js';
 import { stableSort } from './stable-sort.js';
 
 /** The class name a program creates the control by. */
@@ -1114,7 +1114,7 @@ export function createTreeViewProcedure(host, tk){
                 return held.unicode ? 1 : 0;
             case TVM_INSERTITEMA:
             case TVM_INSERTITEMW: {
-                const at = wholeAddress(message.lParam);
+                const at = messageAddress(message);
                 if (at === 0)
                 {
                     return 0;
@@ -1149,7 +1149,7 @@ export function createTreeViewProcedure(host, tk){
             case TVM_SORTCHILDRENCB: {
                 // TVSORTCB: the parent, the program's comparison and its word;
                 // the comparison is handed the two items' lParams.
-                const at = wholeAddress(message.lParam);
+                const at = messageAddress(message);
                 const compare = at === 0 ? 0 : get(at, SORT, 'lpfnCompare');
                 if (compare === 0 || !host.call)
                 {
@@ -1262,7 +1262,7 @@ export function createTreeViewProcedure(host, tk){
                     ? select(record, message.lParam, thread) : 0;
             case TVM_GETITEMA:
             case TVM_GETITEMW: {
-                const at = wholeAddress(message.lParam);
+                const at = messageAddress(message);
                 if (at === 0)
                 {
                     return 0;
@@ -1308,7 +1308,7 @@ export function createTreeViewProcedure(host, tk){
             }
             case TVM_SETITEMA:
             case TVM_SETITEMW: {
-                const at = wholeAddress(message.lParam);
+                const at = messageAddress(message);
                 if (at === 0)
                 {
                     return 0;
@@ -1325,7 +1325,7 @@ export function createTreeViewProcedure(host, tk){
             case TVM_GETVISIBLECOUNT:
                 return fitting(record);
             case TVM_HITTEST: {
-                const at = wholeAddress(message.lParam);
+                const at = messageAddress(message);
                 if (at === 0)
                 {
                     return 0;
