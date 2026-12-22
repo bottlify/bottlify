@@ -152,6 +152,13 @@ const UNTIERED_KEPT = 16;
  */
 const WASM_AFTER = 8192;
 /**
+ * How long one access is asked again for a page other threads change each time, no
+ * instruction run between: past it the access is the program's fault, and a loss said.
+ */
+const AGAIN_MS = 10_000;
+/** Asked again later than this is another access's wait, not the same one going round. */
+const AGAIN_GAP_MS = 1000;
+/**
  * The longest host write into the RAM made a dword at a time (`copyIn`): the
  * structures a call fills in, past which a byte copy is faster and has no
  * thread reading it as it is written.
@@ -1235,6 +1242,26 @@ export function createCorkHost(config){
         unbrought = -1;
         return { inPage: IN_PAGE_STATUS };
     };
+    /** The access asked again: for which frame, or page (below 0), at which instruction,
+     * since when and last when, and what the machine had retired as it last was. */
+    const again = { what: 0, eip: 0, since: -Infinity, last: -Infinity, retired: 0 };
+    /** Whether the access to `what` may be asked again still (`AGAIN_MS`). @param {number} what */
+    const goesOn = what=>{
+        const at = performance.now();
+        const retired = blockView.getUint32(inBlock.counter, true);
+        const here = eip();
+        // An instruction refused counts as one retired: a second is one that ran.
+        if (what !== again.what || here !== again.eip || retired - again.retired >>> 0 > 1
+            || at - again.last > AGAIN_GAP_MS)
+        {
+            again.what = what;
+            again.eip = here;
+            again.since = at;
+        }
+        again.retired = retired;
+        again.last = at;
+        return at - again.since < AGAIN_MS;
+    };
     /**
      * Brings frame `frame` back where it is paged out or trimmed: true once mapped, false
      * for the access's fault; `failed`, or bytes its source cannot bring here, a loss.
@@ -1257,6 +1284,12 @@ export function createCorkHost(config){
             return false;
         }
         unbrought = -1;
+        if (!goesOn(frame))
+        {
+            lose(`frame 0x${frame.toString(16)} of the space was put out as often as it was`
+                + ` brought back, for ${AGAIN_MS} ms`);
+            return false;
+        }
         for (let waited = false; ; waited = true)
         {
             const answer = faultOf(opened, frame);
@@ -1309,6 +1342,8 @@ export function createCorkHost(config){
                 {
                     coming = arrival === true ? null : arrival;
                     frameLater = true;
+                    // Its bytes take the time they take.
+                    again.last = -Infinity;
                     return false;
                 }
             }
@@ -3278,6 +3313,12 @@ export function createCorkHost(config){
         if ((found & PAGE_HELD) === 0)
         {
             return (found & PAGE_INACCESSIBLE) === 0;
+        }
+        if (!goesOn(-1 - pageOf(address)))
+        {
+            lose(`page 0x${address.toString(16)} was held again each time it was let go of,`
+                + ` for ${AGAIN_MS} ms`);
+            return false;
         }
         if (heldPageHandler?.(address) === true)
         {
