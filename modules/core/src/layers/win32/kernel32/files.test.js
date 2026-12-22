@@ -1720,6 +1720,35 @@ test('a wide directory listing writes twice as wide a name, at the same offset',
     fns.FindClose.handler([search]);
 });
 
+test('a file\'s one stream is its data, and its compressed size its size', ()=>{
+    const { memory, files, fns, error } = setup();
+    files.put('C:\\GAME\\ONE.DAT', 'four');
+    const name = putWide(memory, NAME, 'C:\\GAME\\ONE.DAT');
+    memory.bytes.fill(0xee, FIND_DATA, FIND_DATA + 602);
+    const search = fns.FindFirstStreamW.handler([name, 0, FIND_DATA, 0]);
+    assert.notEqual(search, INVALID_HANDLE_VALUE);
+    assert.deepEqual([...memory.bytes.subarray(FIND_DATA, FIND_DATA + 8)],
+        [4, 0, 0, 0, 0, 0, 0, 0]);
+    assert.equal(memory.guest.wstr(FIND_DATA + 8, 40), '::$DATA');
+    assert.deepEqual([...memory.bytes.subarray(FIND_DATA + 599, FIND_DATA + 601)], [0, 0xee]);
+    assert.equal(fns.FindNextStreamW.handler([search, FIND_DATA]), 0);
+    assert.equal(error.code, 38, 'ERROR_HANDLE_EOF: there is no other');
+    assert.equal(fns.FindClose.handler([search]), 1);
+    assert.equal(fns.FindNextStreamW.handler([search, FIND_DATA]), 0);
+    assert.equal(error.code, 6);
+    assert.equal(fns.FindFirstStreamW.handler([name, 1, FIND_DATA, 0]), INVALID_HANDLE_VALUE);
+    assert.equal(error.code, 87, 'one level of detail there is');
+
+    memory.guest.set32(OUT_HIGH, 0xeeeeeeee);
+    assert.equal(fns.GetCompressedFileSizeW.handler([name, OUT_HIGH]), 4);
+    assert.deepEqual([memory.guest.u32(OUT_HIGH), error.code], [0, 0]);
+    const none = putWide(memory, NAME, 'C:\\GAME\\TWO.DAT');
+    assert.equal(fns.GetCompressedFileSizeW.handler([none, 0]), 0xffffffff);
+    assert.equal(error.code, 2);
+    assert.equal(fns.FindFirstStreamW.handler([none, 0, FIND_DATA, 0]), INVALID_HANDLE_VALUE);
+    assert.equal(error.code, 2);
+});
+
 test('both FindFirstFile forms put a reparse point\'s tag in dwReserved0', ()=>{
     const { memory, files, fns, at } = setup();
     files.put('C:\\GAME\\LINK.DAT', '');

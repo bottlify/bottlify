@@ -54,6 +54,7 @@ import { readSecurityAttributes } from '../common/security-attributes.js';
 import { roomDenied } from '../../../system/byte-range.js';
 import { foldName } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
+import { struct } from '../../../system/layout.js';
 
 /** @param {string} text @param {number} offset @param {Uint8Array} part */
 function appendOem(text, offset, part){
@@ -132,6 +133,9 @@ const INVALID_HANDLE_VALUE = 0xffffffff;
 const HANDLE_FLAG_INHERIT = 0x1;
 const INVALID_SET_FILE_POINTER = 0xffffffff;
 const INVALID_FILE_SIZE = 0xffffffff;
+/** FindFirstStreamW's one level of detail, and its WIN32_FIND_STREAM_DATA. */
+const FIND_STREAM_INFO_STANDARD = 0;
+const FIND_STREAM_DATA = struct([['STREAM_SIZE', 'i64'], ['NAME', 'u16', 296]]).at(4);
 const INVALID_FILE_ATTRIBUTES = 0xffffffff;
 
 /**
@@ -2757,6 +2761,48 @@ export function createFileFunctions(host){
         writeFindHead(wholeAddress(out), entry);
         return 1;
     });
+
+    /** What a file takes on the volume: its size, as nothing here is compressed or sparse. */
+    const getCompressedFileSize = oneName(8, ([name, highPointer], text)=>{
+        const path = text.path(name);
+        const entry = files.stat(path);
+        if (!entry?.exists)
+        {
+            return fail(missing(path), INVALID_FILE_SIZE);
+        }
+        const size = entry.isDirectory ? 0 : entry.size ?? 0;
+        writeDwordIf(wholeAddress(highPointer), high(size));
+        host.setLastError(ERROR_SUCCESS);
+        return low(size);
+    }, INVALID_FILE_SIZE);
+
+    /**
+     * A search of a file's streams: its data, the one stream a file has here; a folder has
+     * none.
+     */
+    const findFirstStream = oneName(16, ([name, level, data, flags], text)=>{
+        if ((level >>> 0) !== FIND_STREAM_INFO_STANDARD || (flags >>> 0) !== 0
+            || wholeAddress(data) === 0)
+        {
+            return fail(ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE);
+        }
+        const path = text.path(name);
+        const entry = files.stat(path);
+        if (!entry?.exists)
+        {
+            return fail(missing(path), INVALID_HANDLE_VALUE);
+        }
+        if (entry.isDirectory)
+        {
+            return fail(ERROR_HANDLE_EOF, INVALID_HANDLE_VALUE);
+        }
+        const at = wholeAddress(data);
+        guest.fill(at, 0, FIND_STREAM_DATA.SIZE);
+        guest.set64(at + FIND_STREAM_DATA.STREAM_SIZE, entry.size ?? 0);
+        guest.writeWide(at + FIND_STREAM_DATA.NAME, '::$DATA');
+        host.setLastError(ERROR_SUCCESS);
+        return host.handles.open('find', { entries: [], index: 0 });
+    }, INVALID_HANDLE_VALUE);
 
     const setFileAttributes = oneName(8, ([name, attributes], text)=>{
         const path = text.path(name);
@@ -6566,6 +6612,21 @@ export function createFileFunctions(host){
         /** One body, both spellings. */
         FindNextFileA: signed('BOOL FindNextFile(HANDLE, LPWIN32_FIND_DATA)', findNextFile.ansi),
         FindNextFileW: signed('BOOL FindNextFileW(HANDLE, LPWIN32_FIND_DATA)', findNextFile.wide),
+
+        GetCompressedFileSizeA: signed('DWORD GetCompressedFileSizeA(LPCSTR, LPDWORD)',
+            getCompressedFileSize.ansi),
+        GetCompressedFileSizeW: signed('DWORD GetCompressedFileSizeW(LPCWSTR, LPDWORD)',
+            getCompressedFileSize.wide),
+
+        FindFirstStreamW: signed(
+            'HANDLE FindFirstStreamW(LPCWSTR, STREAM_INFO_LEVELS, LPVOID, DWORD dwFlags)',
+            findFirstStream.wide),
+        FindNextStreamW: {
+            sig: 'BOOL FindNextStreamW(HANDLE, LPVOID lpFindStreamData)',
+            /** @param {number[]} args */
+            handler: ([handle])=>fail(object(handle, 'find') ? ERROR_HANDLE_EOF
+                : ERROR_INVALID_HANDLE),
+        },
 
         /**
          * A search handle is not a file handle: it names no open file, and

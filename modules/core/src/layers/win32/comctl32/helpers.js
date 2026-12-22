@@ -19,6 +19,7 @@ import { TBADDBITMAP, TB_ADDBITMAP, TB_ADDBUTTONSA, TB_BUTTONSTRUCTSIZE, TB_SETB
     TOOLBAR_CLASS } from './toolbar.js';
 import { createRefusals } from '../common/refusal.js';
 import { after } from '../user32/controls.js';
+import { STATUSBAR_CLASS } from './statusbar.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
@@ -114,6 +115,23 @@ export function createHelperFunctions(host){
         });
     };
 
+    /**
+     * A status bar in the parent, its first part's text given; it places itself.
+     *
+     * @param {'A' | 'W'} width
+     */
+    const createStatusWindow = width=>({
+        sig: `HWND CreateStatusWindow${width}(LONG style, LPC${width === 'W' ? 'W' : ''}STR `
+            + 'lpszText, HWND hwndParent, UINT wID)',
+        /** @param {number[]} args */
+        handler: ([style, text, parent, id])=>
+            withBlock((STATUSBAR_CLASS.length + 1) * 2, name=>{
+                guest[width === 'W' ? 'writeWide' : 'writeAnsi'](name, STATUSBAR_CLASS);
+                return api('user32', `CreateWindowEx${width}`, [0, name, wholeAddress(text),
+                    style >>> 0, 0, 0, 0, 0, parent, id, 0, 0]);
+            }, 0),
+    });
+
     /** When a drag list last scrolled. */
     let lastScroll = -Infinity;
 
@@ -183,6 +201,9 @@ export function createHelperFunctions(host){
                 }, 0);
             },
         },
+
+        ...Object.fromEntries(/** @type {const} */ (['A', 'W']).map(width=>
+            [`CreateStatusWindow${width}`, createStatusWindow(width)])),
 
         /**
          * Ordinal 8. A module's bitmap resource with each colour a map names

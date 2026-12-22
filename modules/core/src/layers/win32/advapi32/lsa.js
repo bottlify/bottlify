@@ -41,21 +41,32 @@ const PolicyPrimaryDomainInformation = 3;
 const PolicyAccountDomainInformation = 5;
 const PolicyDnsDomainInformation = 12;
 
-/** Where Windows keeps the LSA's secrets, a key each, its value under CurrVal. */
-const SECRETS_KEY = 'SECURITY\\Policy\\Secrets';
+/**
+ * Where Windows keeps the LSA's secrets and its accounts, a key each: a secret's value under
+ * CurrVal; an account's rights here as the names it was given, a zero after each.
+ */
+const SECRETS = { key: 'SECURITY\\Policy\\Secrets', value: 'CurrVal' };
+const ACCOUNTS = { key: 'SECURITY\\Policy\\Accounts', value: 'Rights' };
+/** The rights that are no privileges: how an account may log on. */
+const LOGON_RIGHTS = ['Interactive', 'Network', 'Batch', 'Service', 'RemoteInteractive']
+    .flatMap(how=>[`Se${how}LogonRight`, `SeDeny${how}LogonRight`]);
+/** Each right's own spelling, by its name in lower case. */
+const RIGHTS = new Map([...PRIVILEGES.keys(), ...LOGON_RIGHTS]
+    .map(name=>[name.toLowerCase(), name]));
 const HKEY_LOCAL_MACHINE = 0x80000002;
 const REG_BINARY = 3;
 
 /**
- * The machine's LSA secrets: in its registry where there is one (every
- * process of the run reaching the same ones, as the one LSA of a machine is),
- * else in this process alone.
+ * What the machine's LSA keeps under a key: in its registry where there is
+ * one (every process of the run reaching the same, as the one LSA of a machine
+ * is), else in this process alone.
  *
+ * @param {{ key: string, value: string }} place
  * @param {any} [hive]  The registry service.
  * @returns {{ get: (name: string) => Uint8Array | null,
  *     set: (name: string, bytes: Uint8Array) => void, remove: (name: string) => boolean }}
  */
-function secretStore(hive){
+function policyStore(place, hive){
     if (!hive)
     {
         /** @type {Map<string, Uint8Array>} */
@@ -68,24 +79,24 @@ function secretStore(hive){
     }
     const machine = hive.root(HKEY_LOCAL_MACHINE);
     /** @param {string} name */
-    const valueKey = name=>hive.open(machine, `${SECRETS_KEY}\\${name}\\CurrVal`);
+    const valueKey = name=>hive.open(machine, `${place.key}\\${name}\\${place.value}`);
     return {
         get: name=>{
             const key = valueKey(name);
             return key ? hive.getValue(key, '')?.data ?? new Uint8Array(0) : null;
         },
         set: (name, bytes)=>{
-            const { key } = hive.create(machine, `${SECRETS_KEY}\\${name}\\CurrVal`);
+            const { key } = hive.create(machine, `${place.key}\\${name}\\${place.value}`);
             hive.setValue(key, '', REG_BINARY, bytes);
         },
         remove: name=>{
-            const secret = hive.open(machine, `${SECRETS_KEY}\\${name}`);
-            if (!secret)
+            const entry = hive.open(machine, `${place.key}\\${name}`);
+            if (!entry)
             {
                 return false;
             }
-            hive.remove(secret, 'CurrVal');
-            return hive.remove(hive.open(machine, SECRETS_KEY), name) === 'deleted';
+            hive.remove(entry, place.value);
+            return hive.remove(hive.open(machine, place.key), name) === 'deleted';
         },
     };
 }
@@ -207,7 +218,20 @@ export function createLsaFunctions(host){
     const width = guest.pointerSize;
     const DOMAINS = domainListLayout.at(width);
     const DOMAIN = domainLayout.at(width);
-    const secrets = secretStore(host.hive);
+    const secrets = policyStore(SECRETS, host.hive);
+    const accounts = policyStore(ACCOUNTS, host.hive);
+    /** The rights an account was given by name. @param {string} account  Its SID's text. */
+    const rightsOf = account=>new TextDecoder('utf-16le').decode(accounts.get(account)
+        ?? new Uint8Array(0)).split('\0').filter(Boolean);
+    /** An account with no right left has no entry. @param {string} account @param {string[]} rights */
+    const keepRights = (account, rights)=>{
+        if (rights.length === 0)
+        {
+            accounts.remove(account);
+            return;
+        }
+        accounts.set(account, utf16z(rights.join('\0')));
+    };
     /** The policy handles open, by the address that names each. */
     const policies = new Set();
 
@@ -230,6 +254,18 @@ export function createLsaFunctions(host){
         const count = guest.u8(at + 1);
         // Read before the guest runs again: the lookups take it in the call.
         return guest.u8(at) === 1 && count <= 15 ? guestFields(guest, at, 8 + 4 * count) : null;
+    };
+
+    /**
+     * The rights an array of LSA_UNICODE_STRINGs names, spelled as Windows spells them; null
+     * where one is no right there is.
+     *
+     * @param {number} names @param {number} count @returns {string[] | null}
+     */
+    const rightsNamed = (names, count)=>{
+        const found = Array.from({ length: count >>> 0 }, (_, at)=>
+            RIGHTS.get((unicodeAt(wholeAddress(names) + at * 2 * width) ?? '').toLowerCase()));
+        return found.includes(undefined) ? null : /** @type {string[]} */ (found);
     };
 
     /**
@@ -519,8 +555,69 @@ export function createLsaFunctions(host){
         },
 
         /**
-         * No account here was granted a right by name: the account has its
-         * rights through its groups, so its own entry is not found.
+         * The account's entry is made with its first right. The rights are kept and told; a
+         * token already made has the privileges its user logged on with, as in Windows.
+         */
+        LsaAddAccountRights: {
+            sig: 'NTSTATUS LsaAddAccountRights(LSA_HANDLE, PSID AccountSid, '
+                + 'PLSA_UNICODE_STRING UserRights, ULONG CountOfRights)',
+            /** @param {number[]} args */
+            handler: ([policy, sid, names, count])=>{
+                if (!isPolicy(policy))
+                {
+                    return STATUS_INVALID_HANDLE;
+                }
+                const account = sidAt(sid);
+                if (account === null || (wholeAddress(names) === 0 && (count >>> 0) !== 0))
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+                const given = rightsNamed(names, count);
+                if (given === null)
+                {
+                    return STATUS_NO_SUCH_PRIVILEGE;
+                }
+                const text = sidText(account);
+                keepRights(text, [...new Set([...rightsOf(text), ...given])]);
+                return STATUS_SUCCESS;
+            },
+        },
+
+        LsaRemoveAccountRights: {
+            sig: 'NTSTATUS LsaRemoveAccountRights(LSA_HANDLE, PSID AccountSid, '
+                + 'BOOLEAN AllRights, PLSA_UNICODE_STRING UserRights, ULONG CountOfRights)',
+            /** @param {number[]} args */
+            handler: ([policy, sid, all, names, count])=>{
+                if (!isPolicy(policy))
+                {
+                    return STATUS_INVALID_HANDLE;
+                }
+                const account = sidAt(sid);
+                const every = (all & 0xff) !== 0;
+                if (account === null
+                    || (!every && wholeAddress(names) === 0 && (count >>> 0) !== 0))
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+                const text = sidText(account);
+                const taken = every ? [] : rightsNamed(names, count);
+                if (taken === null)
+                {
+                    return STATUS_NO_SUCH_PRIVILEGE;
+                }
+                const held = rightsOf(text);
+                if (held.length === 0)
+                {
+                    return STATUS_OBJECT_NAME_NOT_FOUND;
+                }
+                keepRights(text, every ? [] : held.filter(right=>!taken.includes(right)));
+                return STATUS_SUCCESS;
+            },
+        },
+
+        /**
+         * The rights the account was given by name, not those of its groups: one given none
+         * has no entry to find.
          */
         LsaEnumerateAccountRights: {
             sig: 'NTSTATUS LsaEnumerateAccountRights(LSA_HANDLE, PSID AccountSid, '
@@ -531,13 +628,22 @@ export function createLsaFunctions(host){
                 {
                     return STATUS_INVALID_HANDLE;
                 }
-                if (sidAt(sid) === null || wholeAddress(rights) === 0 || wholeAddress(count) === 0)
+                const account = sidAt(sid);
+                if (account === null || wholeAddress(rights) === 0 || wholeAddress(count) === 0)
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                guest.setPtr(rights, 0);
-                guest.set32(count, 0);
-                return STATUS_OBJECT_NAME_NOT_FOUND;
+                const held = rightsOf(sidText(account));
+                guest.set32(count, held.length);
+                if (held.length === 0)
+                {
+                    guest.setPtr(rights, 0);
+                    return STATUS_OBJECT_NAME_NOT_FOUND;
+                }
+                const block = new Block(held.length * 2 * width, width);
+                held.forEach((name, at)=>block.string(at * 2 * width, name));
+                guest.setPtr(rights, block.write(host));
+                return STATUS_SUCCESS;
             },
         },
 

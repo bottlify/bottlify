@@ -126,6 +126,30 @@ test('in a 64-bit process CreateToolbarEx hands TBADDBITMAP at the width, a modu
     assert.deepEqual(given, [0x1_4000_0000, 0x65, 0]);
 });
 
+test('CreateStatusWindow makes a status bar in the parent, with its text and id', ()=>{
+    /** @type {any} */
+    let m = null;
+    /** @type {[string, string, number[]][]} */
+    const made = [];
+    /** @param {string} name @param {(at: number) => string} text */
+    const create = (name, text)=>(/** @type {number[]} */ args)=>{
+        made.push([name, text(args[1]), args]);
+        return 0x1234;
+    };
+    m = machine({
+        CreateWindowExA: create('A', at=>m.ascii(at)),
+        CreateWindowExW: create('W', at=>m.host.guest.wstr(at, 100)),
+    });
+    for (const width of ['A', 'W'])
+    {
+        assert.equal(m.fns[`CreateStatusWindow${width}`].handler([0x50000000, 0x8000, 0x100, 9]),
+            0x1234);
+    }
+    assert.deepEqual(made.map(([name, text, args])=>[name, text, args[2], args[3], args[8],
+        args[9]]), ['A', 'W'].map(width=>[width, 'msctls_statusbar32', 0x8000, 0x50000000,
+        0x100, 9]));
+});
+
 test('CreateToolbarEx answers NULL when the window could not be made', async()=>{
     const m = machine({ CreateWindowExA: ()=>Promise.resolve(0), SendMessageA: ()=>1 });
     assert.equal(await m.fns.CreateToolbarEx.handler([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20]),
