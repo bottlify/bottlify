@@ -443,11 +443,9 @@ export function createTextureHandles(){
 
 /**
  * A viewport, which a program makes on the Direct3D object and adds to one
- * device. Its data is kept as a D3DVIEWPORT2; the first generation's scale
- * form is converted each way the way Wine's ddraw4.c test_viewport_object
- * pins it: a scale is the rectangle over the clip extent, the volume is
- * centred, and the depth range read or written through it is always zero
- * to one.
+ * device. Its data is kept as a D3DVIEWPORT2; the first generation's form is
+ * converted as Wine's ddraw4.c test_viewport_object pins it: a scale is the
+ * rectangle over the clip extent, the volume centred, the depths zero to one.
  *
  * @param {(handle: number) => any} materialOf  The Direct3D object's material handles.
  * @param {CopyRect} [copyRect]
@@ -606,9 +604,8 @@ function createViewport(materialOf, copyRect){
         },
 
         /**
-         * Clear with the background: the background material's diffuse
-         * colour, or black without one; depth to the picture of depths set for
-         * it (SetBackgroundDepth), or the far plane without one.
+         * Clear with the background: its material's diffuse colour, or black; depth to the
+         * picture set for it (SetBackgroundDepth), or the far plane.
          *
          * @param {readonly any[] | null} rects D3DRECTs
          * @param {number} flags D3DCLEAR
@@ -786,9 +783,8 @@ function createLight(){
 }
 
 /**
- * The Direct3D object of the older versions, over one Direct3D 7 object.
- * Its materials' handles are small numbers a program passes back in a light
- * state, a background or an execute buffer, from the process's table.
+ * The Direct3D object of the older versions, over one Direct3D 7 object. Its materials'
+ * handles are small numbers a program passes back, from the process's table.
  *
  * @param {any} d3d7  What createDirect3D7 made for the same DirectDraw object.
  * @param {ReturnType<typeof createTextureHandles>} textures  The process's handles:
