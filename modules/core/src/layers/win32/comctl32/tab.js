@@ -276,8 +276,8 @@ export function createTabProcedure(host, tk, images){
             }
             else if (extra < WORD)
             {
-                item.param = guest.snapshot(from, extra)
-                    .reduceRight((value, byte)=>value * 256 + byte, 0);
+                item.param = guest.foldBytes(from, extra, (value, at, bytes)=>bytes.reduce(
+                    (sum, byte, index)=>sum + byte * 256 ** (at + index), value), 0);
             }
             else if (item.param !== 0)
             {
