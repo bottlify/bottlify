@@ -75,6 +75,33 @@ const EXECUTOR_BYTES = 12 << 20;
 const executorRoom = settings=>openAccount(settings.memoryBudget.tab,
     { holder: settings.memoryHolder }).take(EXECUTOR_BYTES, 'engine');
 
+/** How long a process gone waits for its space to end, and how often it asks. */
+const SPACE_END_MS = 10_000;
+const SPACE_LOOK_MS = 4;
+
+/**
+ * Waits for a process's space to end, asked at later turns: a page's thread may not block,
+ * and a leave another space holds is over in its own time. Asked, as nobody tells: a thread
+ * leaves its section by one store that wakes no one, and no one of the process is left to
+ * settle. One that never ends keeps its range, which would be another process's while the
+ * space still wrote it: a loss, said.
+ *
+ * @param {{ endSpace: () => boolean }} host @param {(detail: string) => void} loss
+ * @param {number} [withinMs]
+ */
+export async function spaceEnded(host, loss, withinMs = SPACE_END_MS){
+    const from = performance.now();
+    while (!host.endSpace())
+    {
+        if (performance.now() - from >= withinMs)
+        {
+            loss(`a process gone keeps its memory: its space had not ended in ${withinMs} ms`);
+            return;
+        }
+        await new Promise(done=>setTimeout(done, SPACE_LOOK_MS));
+    }
+}
+
 /**
  * How a process says what it made that did not happen (`loss`): a divergence
  * of kind loss where the run takes them, else an error in its journal; and a
@@ -497,6 +524,7 @@ export function createCpuModule(){
              *          remoteFigures: Map<number, any>, remoteUnanswered: Map<number, string>,
              *          executorsRefused: string | null,
              *          executorsLost: string[], executorsUnopened: string[], lostRemotes: any[],
+             *          loss: (detail: string) => void,
              *          writes: { host: any, clock: ReturnType<typeof createWriteClock> } | null,
              *          learned: { store: any, opened: number } | null, ranAtOnce: number,
              *          closing: Map<number, Promise<void>>, retiredClosed: number,
@@ -561,6 +589,7 @@ export function createCpuModule(){
                 // turns on the others, and a reading of the cpu says so.
                 executorsUnopened: [],
                 lostRemotes: [],
+                loss,
                 // The store the executors this bundle's threads ran on at once are
                 // kept in, and what it holds, once read: none in a run that opens
                 // them all. And the most this run's threads ran on at once.
@@ -2534,7 +2563,11 @@ export function createCpuModule(){
                 current.lostRemotes = [];
                 // The RAM's frames it held go back to the run's account, its executors gone.
                 current.contexts.close();
-                current.host?.giveBackAll?.();
+                if (current.host)
+                {
+                    current.host.giveBackAll();
+                    await spaceEnded(current.host, current.loss);
+                }
                 for (const { run, at } of current.placed.splice(0))
                 {
                     run.give(at);

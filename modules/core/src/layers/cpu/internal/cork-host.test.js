@@ -20,6 +20,7 @@ import { CORK_TSC_MHZ, cacheShare, createCorkHost, halveCounts } from './cork-ho
 import { freshThreadFpu } from './context.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testLog } from '../../log/testing.fixture.js';
+import { spaceEnded } from '../module.js';
 import { backDisjoint, testAccount, testRun } from '../testing.fixture.js';
 import { staleMemory } from '../../../system/memory-reach.fixture.js';
 import { readPlaced, placeFrames, scrambleFrames }
@@ -1350,6 +1351,50 @@ test('a process gone with a frame another opening pinned still gives its range b
     assert.equal(child.frames().pin(0x40000000, 4096), 'ok');
     child.giveBackAll();
     assert.equal(first.framesFree(), free, 'every page given back');
+});
+
+// Its space ends once no thread is inside a section of it. A thread that may not block - a
+// page's - is told that it has not yet; its pages given then were another process's while
+// the space still wrote them.
+test('a process whose space has not ended keeps its range until it has', async t=>{
+    const run = await spaceRun();
+    const memoryBudget = testAccount();
+    const first = spaceHost({ run, memoryBudget });
+    const free = first.framesFree();
+    const used = first.machineMemory().used;
+    const child = spaceHost({ run, memoryBudget });
+    const [from, pages] = [child.slotAt() / 65536, /** @type {any} */ (run).pages];
+    assert.equal(child.back(0x10000, 0x20000), true);
+    // mov dx, 0x1234; out dx, eax; hlt
+    child.writePhysical(0x11000, Uint8Array.of(0x66, 0xba, 0x34, 0x12, 0xef, 0xf4));
+    child.writeReg32('eip', 0x11000);
+    const wait = t.mock.method(Atomics, 'wait', ()=>{
+        throw new TypeError('Atomics.wait cannot be called in this context');
+    });
+    /** @type {any} */
+    let inside = null;
+    child.onTrap(()=>{
+        child.stop();
+        child.giveBackAll();
+        inside = { ended: child.endSpace(), taken: pages.taken(from),
+            used: first.machineMemory().used };
+    });
+    child.wake?.();
+    child.runSlice(100);
+    assert.deepEqual([inside.ended, inside.taken], [false, true], 'its pages are its own yet');
+    assert.ok(inside.used > used, 'and charged');
+    /** @type {string[]} */
+    const lost = [];
+    await spaceEnded({ endSpace: ()=>false }, detail=>lost.push(detail), 1);
+    assert.match(lost.join(), /keeps its memory/, 'one that never ends is said');
+    let asked = 0;
+    await spaceEnded({ endSpace: ()=>++asked > 1 && child.endSpace() }, detail=>lost.push(detail));
+    assert.deepEqual([asked, lost.length], [2, 1], 'the thread out of its section, it ends');
+    assert.equal(first.framesFree(), free, 'every page given back');
+    assert.equal(first.machineMemory().used, used);
+    assert.equal(child.endSpace(), true, 'once');
+    assert.equal(first.framesFree(), free);
+    wait.mock.restore();
 });
 
 // V8 hands a thread the buffer it saw before another thread grew the memory: an executor
