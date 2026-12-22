@@ -59,6 +59,11 @@ export const LVHITTESTINFO = struct([['pt', POINT], ['flags', 'u32'], ['iItem', 
 export const NMLISTVIEW = struct([['hdr', NMHDR], ['iItem', 'i32'], ['iSubItem', 'i32'],
     ['uNewState', 'u32'], ['uOldState', 'u32'], ['uChanged', 'u32'], ['ptAction', POINT],
     ['lParam', 'iptr']]);
+/** What a click or an activation says of itself: an NMLISTVIEW and the keys held. */
+export const NMITEMACTIVATE = struct([[null, NMLISTVIEW], ['uKeyFlags', 'u32']]);
+/** commctrl.h packs this one. */
+export const NMLVKEYDOWN = struct([['hdr', NMHDR], ['wVKey', 'u16'], ['flags', 'u32']],
+    { pack: 1 });
 export const NMLVDISPINFO = struct([['hdr', NMHDR], ['item', LVITEM]]);
 export const NMLVFINDITEM = struct([['hdr', NMHDR], ['iStart', 'i32'], ['lvfi', LVFINDINFO]]);
 export const NMLVODSTATECHANGE = struct([['hdr', NMHDR], ['iFrom', 'i32'], ['iTo', 'i32'],

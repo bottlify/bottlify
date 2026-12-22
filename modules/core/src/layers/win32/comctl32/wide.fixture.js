@@ -59,6 +59,7 @@ export function wideControl(build, answer = ()=>undefined, more = {}, { width = 
         stateOf: (/** @type {any} */ record)=>(record.held ??= {}),
         common: ()=>0,
         painting: ()=>0,
+        keepBar: ()=>{},
         clientRect: ()=>({ left: 0, top: 0, right: 200, bottom: 30 }),
         color: ()=>0,
         /** @param {import('../user32/controls.js').Rect} rect @param {number} x @param {number} y */

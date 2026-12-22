@@ -34,7 +34,9 @@ const LVN_GETDISPINFOW = -177;
  * @param {number} style @param {(code: number) => number} [answer]
  * @param {(hdc: number, mode: number) => number} [setBkMode]
  */
-function listview(style, answer = ()=>0, setBkMode = undefined){
+function listview(style, answer = ()=>0, setBkMode = undefined,
+    keyDown = (/** @type {number} */ key)=>key < 0)
+{
     const bytes = new Uint8Array(0x20000);
     const view = new DataView(bytes.buffer);
     let heap = 0x11000;
@@ -78,13 +80,17 @@ function listview(style, answer = ()=>0, setBkMode = undefined){
             return answer(code);
         },
         draw: { fill: ()=>true },
+        setFocus: ()=>0,
+        keyDown,
     }), { stateOf: (/** @type {any} */ record)=>(record.held ??= {}), common: ()=>0,
         painting: (/** @type {any} */ _record, /** @type {any} */ _message,
             /** @type {any} */ paint)=>paint(0x99,
             { left: 0, top: 0, right: 200, bottom: 100 }),
+        keepBar: (/** @type {any} */ bar, /** @type {boolean} */ shown, /** @type {any} */ rows)=>
+            Object.assign(bar, { bar: { shown, ...rows } }),
         drawText: (/** @type {number} */ _hdc, /** @type {string} */ text)=>drawn.push(text),
     }, setBkMode);
-    const record = { hwnd: 0x50, id: 3, parent: 0x40, style };
+    const record = { hwnd: 0x50, id: 3, parent: 0x40, style, bar: /** @type {any} */ (null) };
     const send = (/** @type {number} */ message, /** @type {number} */ wParam,
         /** @type {number} */ lParam)=>procedure(record, { hwnd: 0x50, message, wParam, lParam });
     /** An ANSI LVITEM. */
@@ -111,7 +117,14 @@ function listview(style, answer = ()=>0, setBkMode = undefined){
         return ITEM;
     };
     const string = (/** @type {number} */ at)=>decodeAnsi(bytes.subarray(at, bytes.indexOf(0, at)));
-    return { send, item, view, bytes, heard, record, string, drawn };
+    /** A column wide enough to click in. */
+    const column = ()=>{
+        bytes.fill(0, ITEM, ITEM + LVCOLUMN.SIZE);
+        view.setUint32(ITEM + LVCOLUMN.mask, LVCF_WIDTH, true);
+        view.setUint32(ITEM + LVCOLUMN.cx, 150, true);
+        return send(LVM.INSERTCOLUMNA, 0, ITEM);
+    };
+    return { send, item, column, view, bytes, heard, record, string, drawn };
 }
 
 test('an inserted item is told after the state it takes; a focus moves from the item that had it',
@@ -424,4 +437,100 @@ test('a 64-bit list reads its columns and items where the program put them, and 
         assert.deepEqual(told.splice(0), [[LVN_GETDISPINFOW, 1, -1]]);
         await wide.send(LVM.DELETEITEM, 0, 0);
         assert.deepEqual(told, [[LVN_DELETEITEM, 0, PARAM]], 'the lParam whole');
+    });
+
+test('the mouse and the keys are told to the parent, a double click and Enter activate', async()=>{
+    const [DOWN, UP, DOUBLE, RIGHT, RIGHT_UP, KEY] = [0x0201, 0x0202, 0x0203, 0x0204, 0x0205,
+        0x0100];
+    const [CLICK, DBLCLK, RCLICK, RETURN, ACTIVATE, KEYDOWN] = [-2, -3, -5, -4, -114, -155];
+    const lv = listview(LVS_REPORT);
+    await lv.column();
+    for (const index of [0, 1, 2, 3])
+    {
+        await lv.send(LVM.INSERTITEMA, index, lv.item(LVIF_TEXT, index, { text: `${index}` }));
+    }
+    /** The middle of a row; none is past the last. @param {number} index */
+    const row = index=>{
+        lv.view.setInt32(BUFFER, 0, true);
+        lv.send(LVM.GETITEMRECT, Math.min(index, 3), BUFFER);
+        const [top, bottom] = [4, 12].map(at=>lv.view.getInt32(BUFFER + at, true));
+        return (((top + bottom) >> 1) + Math.max(0, index - 3) * (bottom - top)) << 16 | 5;
+    };
+    /** What was told, but the changes of state. @param {number} message @param {number} to */
+    const told = async(message, to)=>{
+        lv.heard.length = 0;
+        await (message === KEY ? lv.send(message, to, 0) : lv.send(message, 0, row(to)));
+        return lv.heard.filter(([code])=>code !== LVN_ITEMCHANGING && code !== LVN_ITEMCHANGED)
+            .map(([code, item])=>(code === KEYDOWN ? [code, item & 0xffff] : [code, item]));
+    };
+    assert.deepEqual(await told(DOWN, 1), []);
+    assert.deepEqual(await told(UP, 1), [[CLICK, 1]]);
+    assert.deepEqual(await told(DOUBLE, 1), [[DBLCLK, 1], [ACTIVATE, 1]]);
+    assert.deepEqual(await told(RIGHT_UP, 2), [], 'no press before it');
+    await told(RIGHT, 2);
+    assert.deepEqual(await told(RIGHT_UP, 2), [[RCLICK, 2]]);
+    assert.deepEqual(await told(KEY, 0x0d), [[KEYDOWN, 0x0d], [RETURN, 0], [ACTIVATE, 2]]);
+    assert.deepEqual(await told(KEY, 0x08), [[KEYDOWN, 0x08]]);
+    // Past the last item: the click is told with none, and nothing is activated.
+    await told(DOWN, 6);
+    assert.equal(lv.send(LVM.GETSELECTEDCOUNT, 0, 0), 0, 'and nothing stays selected');
+    assert.deepEqual(await told(UP, 6), [[CLICK, -1]]);
+    assert.deepEqual(await told(DOUBLE, 6), [[DBLCLK, -1]]);
+});
+
+test('Ctrl and a click choose one item more or less, Shift the items from the mark', async()=>{
+    const [SHIFT, CONTROL] = [0x10, 0x11];
+    const down = new Set();
+    const lv = listview(LVS_REPORT, ()=>0, undefined, key=>down.has(key));
+    await lv.column();
+    for (const index of [0, 1, 2, 3])
+    {
+        await lv.send(LVM.INSERTITEMA, index, lv.item(LVIF_TEXT, index, { text: `${index}` }));
+    }
+    /** @param {number} index @param {number[]} keys */
+    const click = async(index, ...keys)=>{
+        down.clear();
+        keys.forEach(key=>down.add(key));
+        lv.view.setInt32(BUFFER, 0, true);
+        lv.send(LVM.GETITEMRECT, index, BUFFER);
+        await lv.send(0x0201, 0, (lv.view.getInt32(BUFFER + 4, true) + 2) << 16 | 5);
+        return [0, 1, 2, 3].filter(at=>lv.send(LVM.GETITEMSTATE, at, LVIS_SELECTED) !== 0);
+    };
+    assert.deepEqual(await click(0), [0]);
+    assert.deepEqual(await click(2, CONTROL), [0, 2]);
+    assert.deepEqual(await click(0, CONTROL), [2]);
+    assert.deepEqual(await click(1), [1]);
+    assert.deepEqual(await click(3, SHIFT), [1, 2, 3]);
+    assert.deepEqual(await click(0, SHIFT), [0, 1]);
+    lv.record.style |= LVS_SINGLESEL;
+    assert.deepEqual(await click(2, CONTROL), [2]);
+});
+
+test('a report longer than its window has a bar, and the keys, the bar and the wheel scroll it',
+    async()=>{
+        const lv = listview(LVS_REPORT);
+        for (let index = 0; index < 40; index++)
+        {
+            await lv.send(LVM.INSERTITEMA, index, lv.item(LVIF_TEXT, index, { text: `${index}` }));
+        }
+        const { page } = lv.record.bar;
+        assert.deepEqual(lv.record.bar, { shown: true, total: 40, page, top: 0 });
+        /** Where a message leaves the first row. @param {number} message @param {number} wParam */
+        const top = async(message, wParam)=>{
+            await lv.send(message, wParam, 0);
+            assert.equal(lv.record.bar.top, lv.send(LVM.GETTOPINDEX, 0, 0));
+            return lv.record.bar.top;
+        };
+        const [KEY, SCROLL, WHEEL] = [0x0100, 0x0115, 0x020a];
+        assert.equal(await top(KEY, 0x23), 40 - page, 'End');
+        assert.equal(await top(KEY, 0x24), 0, 'Home');
+        assert.equal(await top(KEY, 0x22), 1, 'a page on, and it shows');
+        assert.equal(await top(SCROLL, 1), 2);
+        assert.equal(await top(SCROLL, 3), 2 + page);
+        assert.equal(await top(SCROLL, 20 << 16 | 5), 20);
+        assert.equal(await top(SCROLL, 7), 40 - page);
+        assert.equal(await top(WHEEL, 120 << 16), 40 - page - 3);
+        assert.equal(await top(LVM.ENSUREVISIBLE, 5), 5);
+        await lv.send(LVM.DELETEALLITEMS, 0, 0);
+        assert.equal(lv.record.bar.shown, false);
     });

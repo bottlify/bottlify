@@ -34,16 +34,17 @@
 import { after } from '../common/after.js';
 import {
     WM_CREATE, WM_PAINT, WM_PRINTCLIENT,
-    WM_ERASEBKGND, WM_LBUTTONDOWN, WM_KEYDOWN, WM_GETDLGCODE,
-    WM_SETFOCUS, WM_KILLFOCUS, DLGC_WANTARROWS, DLGC_WANTCHARS, pointOf }
+    WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_KEYDOWN, WM_GETDLGCODE,
+    WM_SETFOCUS, WM_KILLFOCUS, WM_VSCROLL, WM_MOUSEWHEEL, DLGC_WANTARROWS, DLGC_WANTCHARS, pointOf,
+    scrolledBy, wheelRows }
     from '../user32/controls.js';
 import {
     CCM_GETUNICODEFORMAT, CCM_SETUNICODEFORMAT, NF_REQUERY, NFR_ANSI, NFR_UNICODE, NMHDR,
     WM_NOTIFYFORMAT, notifiesWide, notifyWindow, sendNotify,
 } from './notify.js';
 import {
-    HDITEM, LVCOLUMN, LVFINDINFO, LVHITTESTINFO, LVITEM, NMHEADER, NMLISTVIEW, NMLVCUSTOMDRAW,
-    NMLVDISPINFO, NMLVFINDITEM, NMLVODSTATECHANGE, fieldsIn,
+    HDITEM, LVCOLUMN, LVFINDINFO, LVHITTESTINFO, LVITEM, NMHEADER, NMITEMACTIVATE, NMLISTVIEW,
+    NMLVCUSTOMDRAW, NMLVDISPINFO, NMLVFINDITEM, NMLVKEYDOWN, NMLVODSTATECHANGE, fieldsIn,
 } from './structs.js';
 import { POINT, RECT } from '../../../system/layout.js';
 import { LPSTR_TEXTCALLBACK, MAX_TEXT, readText, textPointer, writeText } from './strings.js';
@@ -79,6 +80,7 @@ export const LVS_SINGLESEL = 0x0004;
 const LVS_SORTASCENDING = 0x0010;
 const LVS_SORTDESCENDING = 0x0020;
 export const LVS_OWNERDATA = 0x1000;
+const LVS_NOSCROLL = 0x2000;
 const LVS_NOCOLUMNHEADER = 0x4000;
 const LVS_NOSORTHEADER = 0x8000;
 const LVS_EX_HEADERDRAGDROP = 0x0010;
@@ -203,6 +205,20 @@ const LVN_INSERTITEM = -102;
 const LVN_DELETEITEM = -103;
 const LVN_DELETEALLITEMS = -104;
 const LVN_COLUMNCLICK = -108;
+const LVN_ITEMACTIVATE = -114;
+const LVN_KEYDOWN = -155;
+const NM_CLICK = -2;
+const NM_DBLCLK = -3;
+const NM_RETURN = -4;
+const NM_RCLICK = -5;
+const NM_RDBLCLK = -6;
+const NM_SETFOCUS = -7;
+const NM_KILLFOCUS = -8;
+const WM_RBUTTONDOWN = 0x0204;
+const WM_RBUTTONUP = 0x0205;
+const WM_RBUTTONDBLCLK = 0x0206;
+/** NMITEMACTIVATE's keys held. */
+const LVKF_ALT = 1, LVKF_CONTROL = 2, LVKF_SHIFT = 4;
 const LVN_GETDISPINFOA = -150;
 const LVN_GETDISPINFOW = -177;
 const LVN_ODFINDITEMA = -152;
@@ -252,6 +268,10 @@ const DT_RIGHT = 0x0002;
 const DT_VCENTER = 0x0004;
 const DT_SINGLELINE = 0x0020;
 const DT_END_ELLIPSIS = 0x8000;
+const VK_RETURN = 0x0d;
+const VK_MENU = 0x12;
+const VK_PRIOR = 0x21;
+const VK_NEXT = 0x22;
 const VK_UP = 0x26;
 const VK_DOWN = 0x28;
 const VK_HOME = 0x24;
@@ -288,8 +308,10 @@ export function createListViewProcedure(host, tk, setBkMode){
     const { guest } = host;
     const { get, put, getInts, getPoint, putPoint, getRect, putRect } = fieldsIn(guest);
     const [ITEM, COLUMN, FIND, HIT, TOLD, DISPLAY, WANTED, RANGE, DRAWN, HEADER_ITEM, HEADER_TOLD,
-        HEADER] = [LVITEM, LVCOLUMN, LVFINDINFO, LVHITTESTINFO, NMLISTVIEW, NMLVDISPINFO,
-        NMLVFINDITEM, NMLVODSTATECHANGE, NMLVCUSTOMDRAW, HDITEM, NMHEADER, NMHDR]
+        HEADER, ACTIVATED, KEY] = [LVITEM, LVCOLUMN, LVFINDINFO, LVHITTESTINFO, NMLISTVIEW,
+        NMLVDISPINFO,
+        NMLVFINDITEM, NMLVODSTATECHANGE, NMLVCUSTOMDRAW, HDITEM, NMHEADER, NMHDR,
+        NMITEMACTIVATE, NMLVKEYDOWN]
         .map(layout=>layout.at(guest.pointerSize));
     let toldEdit = false;
     /** @param {string} what */
@@ -384,6 +406,25 @@ export function createListViewProcedure(host, tk, setBkMode){
             put(block, TOLD, 'uChanged', what.changed ?? 0);
             put(block, TOLD, 'lParam', what.lParam ?? 0);
         }, thread);
+
+    /**
+     * A click or an activation, told with where it was and the keys held.
+     *
+     * @param {any} record @param {number} code @param {number} index  -1 for no item.
+     * @param {number} lParam  The mouse message's point. @param {unknown} thread
+     */
+    const tellMouse = (record, code, index, lParam, thread)=>notify(record, code, ACTIVATED.SIZE,
+        block=>{
+            put(block, ACTIVATED, 'iItem', index);
+            putPoint(block + ACTIVATED.ptAction, pointOf(lParam));
+            put(block, ACTIVATED, 'uKeyFlags', (host.keyDown(VK_MENU) ? LVKF_ALT : 0)
+                | (host.keyDown(VK_CONTROL) ? LVKF_CONTROL : 0)
+                | (host.keyDown(VK_SHIFT) ? LVKF_SHIFT : 0));
+        }, thread);
+
+    /** @param {any} record @param {number} code @param {unknown} thread */
+    const tellPlain = (record, code, thread)=>notify(record, code, NMHDR.at(guest.pointerSize).SIZE,
+        ()=>{}, thread);
 
     /**
      * Asks the parent for what an item keeps as a callback: LVN_GETDISPINFO
@@ -536,6 +577,35 @@ export function createListViewProcedure(host, tk, setBkMode){
         host.endPaint(record, hdc);
         held.rowHeight = Math.max(font + LABEL_MARGIN, held.images[1] !== 0 ? SMALL_ICON_SIZE : 0);
         return held.rowHeight;
+    };
+
+    /** The rows a report shows whole. @param {any} record */
+    const pageRows = record=>Math.max(1, Math.floor((host.clientSize(record).height
+        - state(record).headerHeight) / rowHeight(record)));
+
+    /**
+     * Scrolls a report so its first row is `top`, as far as it goes.
+     *
+     * @param {any} record @param {number} top
+     */
+    const scrollRows = (record, top)=>{
+        const held = state(record);
+        const wanted = Math.max(0, Math.min(top, count(record) - pageRows(record)));
+        if (wanted !== held.top)
+        {
+            held.top = wanted;
+            host.invalidate(record);
+        }
+    };
+
+    /** Scrolls a report to where an item shows. @param {any} record @param {number} index */
+    const bringIn = (record, index)=>{
+        const { top } = state(record);
+        const page = pageRows(record);
+        if (view(record) === LVS_REPORT && (index < top || index >= top + page))
+        {
+            scrollRows(record, index < top ? index : index - page + 1);
+        }
     };
 
     /** The width of the report's columns together. @param {any} record */
@@ -1686,11 +1756,81 @@ export function createListViewProcedure(host, tk, setBkMode){
     };
 
     /**
+     * Chooses an item and gives it the focus: it alone or, `extend`, all from the selection
+     * mark to it.
+     *
+     * @param {any} record @param {number} to @param {boolean} extend @param {unknown} thread
+     */
+    const selectTo = async(record, to, extend, thread)=>{
+        const held = state(record);
+        const anchor = extend && held.mark >= 0 ? held.mark : to;
+        const low = Math.min(anchor, to);
+        const high = Math.max(anchor, to);
+        if (ownerData(record))
+        {
+            await deselectOthers(record, high > low ? -1 : to, thread);
+            await (high > low ? selectRange(record, low, high, thread) : 0);
+        }
+        else
+        {
+            for (let other = 0; other < count(record); other++)
+            {
+                const inside = other >= low && other <= high;
+                if (other !== to && inside !== ((stateOf(record, other) & LVIS_SELECTED) !== 0))
+                {
+                    await setState(record, other, inside ? LVIS_SELECTED : 0, LVIS_SELECTED,
+                        thread);
+                }
+            }
+        }
+        await setState(record, to, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED,
+            thread);
+        held.mark = anchor;
+        bringIn(record, to);
+    };
+
+    /**
+     * A key: Enter activates, the others move the focus and choose what it lands on - with
+     * Shift all from the mark, with Ctrl nothing.
+     *
+     * @param {any} record @param {number} pressed @param {unknown} thread
+     * @returns {number | Promise<number>}
+     */
+    const pressKey = (record, pressed, thread)=>{
+        const total = count(record);
+        const from = focusedItem(record);
+        if (pressed === VK_RETURN)
+        {
+            return after(tellPlain(record, NM_RETURN, thread), ()=>after(from >= 0
+                && !record.destroyed ? tellMouse(record, LVN_ITEMACTIVATE, from, 0, thread) : 0,
+            ()=>0));
+        }
+        const page = pageRows(record);
+        const wanted = pressed === VK_DOWN ? from + 1 : pressed === VK_UP ? from - 1
+            : pressed === VK_NEXT ? from + page : pressed === VK_PRIOR ? from - page
+                : pressed === VK_HOME ? 0 : pressed === VK_END ? total - 1 : null;
+        const to = Math.max(0, Math.min(total - 1, wanted ?? 0));
+        if (wanted === null || total === 0 || to === from)
+        {
+            return 0;
+        }
+        const extend = host.keyDown(VK_SHIFT) && !(record.style & LVS_SINGLESEL);
+        if (host.keyDown(VK_CONTROL) && !extend)
+        {
+            return after(setState(record, to, LVIS_FOCUSED, LVIS_FOCUSED, thread), ()=>{
+                bringIn(record, to);
+                return 0;
+            });
+        }
+        return after(selectTo(record, to, extend, thread), ()=>0);
+    };
+
+    /**
      * @param {any} record
      * @param {import('../user32/controls.js').ControlMessage} message
      * @param {unknown} [thread]
      */
-    return (record, message, thread)=>{
+    const answerTo = (record, message, thread)=>{
         const held = state(record);
         const { wParam } = message;
         const lParam = messageAddress(message);
@@ -1772,78 +1912,74 @@ export function createListViewProcedure(host, tk, setBkMode){
             case WM_SETFOCUS:
             case WM_KILLFOCUS:
                 host.invalidate(record);
+                return after(tellPlain(record, message.message === WM_SETFOCUS ? NM_SETFOCUS
+                    : NM_KILLFOCUS, thread), ()=>0);
+            case WM_VSCROLL:
+                scrollRows(record, held.top + scrolledBy(wParam, pageRows(record), held.top));
                 return 0;
-            case WM_LBUTTONDOWN: {
+            case WM_MOUSEWHEEL:
+                scrollRows(record, held.top + wheelRows(wParam));
+                return 0;
+            case WM_LBUTTONDOWN:
+            case WM_RBUTTONDOWN: {
                 const point = pointOf(lParam);
-                const hit = hitTest(record, point.x, point.y);
+                const { index } = hitTest(record, point.x, point.y);
+                held.pressed = message.message;
+                const [shift, control] = [VK_SHIFT, VK_CONTROL].map(key=>host.keyDown(key)
+                    && !(record.style & LVS_SINGLESEL));
                 return (async()=>{
                     await host.setFocus(record.hwnd, thread);
-                    if (hit.index < 0)
+                    if (index < 0)
+                    {
+                        await (shift || control ? 0 : deselectOthers(record, -1, thread));
+                        return 0;
+                    }
+                    // The right button on a chosen item leaves what is chosen for its menu.
+                    if (message.message === WM_RBUTTONDOWN
+                        && stateOf(record, index) & LVIS_SELECTED)
                     {
                         return 0;
                     }
-                    await deselectOthers(record, hit.index, thread);
-                    await setState(record, hit.index, LVIS_SELECTED | LVIS_FOCUSED,
+                    if (control && !shift)
+                    {
+                        await setState(record, index, LVIS_FOCUSED
+                            | ~stateOf(record, index) & LVIS_SELECTED,
                         LVIS_SELECTED | LVIS_FOCUSED, thread);
-                    held.mark = hit.index;
+                        held.mark = index;
+                        return 0;
+                    }
+                    await selectTo(record, index, shift, thread);
                     return 0;
                 })();
             }
-            case WM_KEYDOWN: {
-                const total = count(record);
-                const from = focusedItem(record);
-                const to = wParam === VK_DOWN ? Math.min(total - 1, from + 1)
-                    : wParam === VK_UP ? Math.max(0, from - 1)
-                        : wParam === VK_HOME ? 0 : wParam === VK_END ? total - 1 : -2;
-                if (to === -2 || total === 0 || to === from)
+            case WM_LBUTTONUP:
+            case WM_RBUTTONUP: {
+                // A click is told when the button goes up over the list it went down on.
+                const left = message.message === WM_LBUTTONUP;
+                const pressed = held.pressed;
+                held.pressed = 0;
+                if (pressed !== (left ? WM_LBUTTONDOWN : WM_RBUTTONDOWN))
                 {
                     return 0;
                 }
-                // Shift extends the selection from the mark to where the focus
-                // goes, Ctrl moves only the focus, and a plain arrow selects
-                // the one item it lands on - in a single-selection list the
-                // mark is always the item itself.
-                const extend = host.keyDown(VK_SHIFT) && !(record.style & LVS_SINGLESEL);
-                const focusOnly = host.keyDown(VK_CONTROL) && !extend;
-                return (async()=>{
-                    if (focusOnly)
-                    {
-                        await setState(record, to, LVIS_FOCUSED, LVIS_FOCUSED, thread);
-                        return 0;
-                    }
-                    const anchor = extend && held.mark >= 0 ? held.mark : to;
-                    const low = Math.min(anchor, to);
-                    const high = Math.max(anchor, to);
-                    if (ownerData(record))
-                    {
-                        await deselectOthers(record, -1, thread);
-                        if (high > low)
-                        {
-                            await selectRange(record, low, high, thread);
-                        }
-                        await setState(record, to, LVIS_SELECTED | LVIS_FOCUSED,
-                            LVIS_SELECTED | LVIS_FOCUSED, thread);
-                        held.mark = anchor;
-                        return 0;
-                    }
-                    for (let other = 0; other < total; other++)
-                    {
-                        const inside = other >= low && other <= high;
-                        if (!inside && stateOf(record, other) & LVIS_SELECTED)
-                        {
-                            await setState(record, other, 0, LVIS_SELECTED, thread);
-                        }
-                        else if (inside && other !== to)
-                        {
-                            await setState(record, other, LVIS_SELECTED, LVIS_SELECTED, thread);
-                        }
-                    }
-                    await setState(record, to, LVIS_SELECTED | LVIS_FOCUSED,
-                        LVIS_SELECTED | LVIS_FOCUSED, thread);
-                    held.mark = anchor;
-                    return 0;
-                })();
+                const point = pointOf(lParam);
+                return after(tellMouse(record, left ? NM_CLICK : NM_RCLICK,
+                    hitTest(record, point.x, point.y).index, lParam, thread), ()=>(left ? 0
+                    : tk.common(record, message, thread)));
             }
+            case WM_LBUTTONDBLCLK:
+            case WM_RBUTTONDBLCLK: {
+                const left = message.message === WM_LBUTTONDBLCLK;
+                const point = pointOf(lParam);
+                const { index } = hitTest(record, point.x, point.y);
+                return after(tellMouse(record, left ? NM_DBLCLK : NM_RDBLCLK, index, lParam,
+                    thread), ()=>after(left && index >= 0 && !record.destroyed
+                    ? tellMouse(record, LVN_ITEMACTIVATE, index, lParam, thread) : 0, ()=>0));
+            }
+            case WM_KEYDOWN:
+                return after(notify(record, LVN_KEYDOWN, KEY.SIZE,
+                    block=>put(block, KEY, 'wVKey', wParam & 0xffff), thread),
+                ()=>(record.destroyed ? 0 : pressKey(record, wParam & 0xffff, thread)));
             case LVM.GETITEMCOUNT:
                 return count(record);
             case LVM.SETITEMCOUNT:
@@ -2234,21 +2370,7 @@ export function createListViewProcedure(host, tk, setBkMode){
                 {
                     return 0;
                 }
-                if (view(record) === LVS_REPORT)
-                {
-                    const size = host.clientSize(record);
-                    const page = Math.max(1, Math.floor((size.height - held.headerHeight)
-                        / rowHeight(record)));
-                    if (index < held.top)
-                    {
-                        held.top = index;
-                    }
-                    else if (index >= held.top + page)
-                    {
-                        held.top = index - page + 1;
-                    }
-                    host.invalidate(record);
-                }
+                bringIn(record, index);
                 return 1;
             }
             case LVM.SCROLL: {
@@ -2418,4 +2540,27 @@ export function createListViewProcedure(host, tk, setBkMode){
                 return tk.common(record, message, thread);
         }
     };
+
+    /**
+     * A report's vertical bar: there while it has more rows than show, and none of it with
+     * LVS_NOSCROLL. The header is as wide as what the bar leaves.
+     *
+     * @param {any} record @returns {number | Promise<number>}
+     */
+    const syncBar = record=>{
+        if (view(record) !== LVS_REPORT || (record.style & LVS_NOSCROLL) !== 0 || record.destroyed)
+        {
+            return 0;
+        }
+        const [total, page, before] = [count(record), pageRows(record), record.style];
+        tk.keepBar(record, total > page, { total, page, top: state(record).top });
+        return before === record.style ? 0 : placeHeader(record);
+    };
+
+    /**
+     * @param {any} record
+     * @param {import('../user32/controls.js').ControlMessage} message @param {unknown} [thread]
+     */
+    return (record, message, thread)=>after(answerTo(record, message, thread),
+        result=>after(syncBar(record), ()=>result));
 }
