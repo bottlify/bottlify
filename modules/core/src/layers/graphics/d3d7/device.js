@@ -49,6 +49,7 @@ import { D3D7_COMMANDS } from './commands.js';
 import { DRAW } from '../seam/block.js';
 import { D3DCLEAR, D3DLOCK, D3DFMT_INDEX, D3DTSS } from '../d3d8/constants.js';
 import { createDefaultRenderStates } from '../d3d8/renderstates.js';
+import { createStageProcessing } from '../d3d8/stage-processing.js';
 import { createDefaultStageStates } from '../d3d8/stagestates.js';
 import { IDENTITY, multiplyMatrices } from '../d3d8/matrix.js';
 import { vertexCountOf } from '../d3d8/primitives.js';
@@ -972,6 +973,7 @@ export function createDirect3D7(ddraw, services = {}){
         };
         let baseVertexIndex = 0;
         let drawFvf = 0;
+        const { answer: stages } = createStageProcessing();
         // Whether the buffer being drawn was transformed with D3DVOP_CLIP,
         // which the runtime clips when it draws it (decisions.md A45).
         let clipsTransformed = false;
@@ -1017,7 +1019,8 @@ export function createDirect3D7(ddraw, services = {}){
                 return targetAdapters.get(presenting) ?? targetAdapterFor(renderTarget);
             },
             get stageProcessing(){
-                return { vertexShader: 0, fvf: drawFvf, pixelShader: 0 };
+                stages.fvf = drawFvf;
+                return stages;
             },
             get clipsTransformed(){
                 return clipsTransformed;
