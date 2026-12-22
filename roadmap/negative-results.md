@@ -171,6 +171,7 @@ vcall 0.9995).
 | --- | --- | --- | --- | --- |
 | 2026-11-14 | a .NET game's own assembly compiled to a native image (ngen) | clrjit 21.0 vs 17.2 % of block executions | holds | assemblies as files |
 | 2026-12-18 | `HEAP_ZERO_MEMORY` skipping its zeroing where a block lies wholly on frames its own backing mapped (zero already); proving it needs `back` to answer that through the memory and cpu layers and the remote executor | `tools/bench/heap-frames.mjs` sequence with the 16 MiB kept bound: 47 of 40000 blocks (0.12 %), 50 of 5250 MiB | holds | heap frames given back at once again, or a program zeroing most of its blocks |
+| 2026-12-22 | the sound adapter's lead at 40 ms in place of 80 (`DEVICE_LEAD_MS`, A282) | `sound-delivery.itest.js`, four rounds a side, Node 24.24.0, 4 cores: the engine held 40 ms every 250, WASAPI 16 of 23 runs with a gap, 9 over 15 ms, the longest 45 ms, against 0 of 23 at 80; not held 1 of 96 against 0 of 95; waveOut and DirectSound held none at either. Quiet runs alone showed nothing: 0 of 48 at both | not taken | the engine's thread is never held as long as a busy frame |
 
 ## Tooling and other
 
