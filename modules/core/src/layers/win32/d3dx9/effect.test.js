@@ -23,6 +23,8 @@ import * as commitSource from './effect-commit.js';
 import { execute } from './d3d9-machine.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { IUNKNOWN_METHODS } from '../../bridge/com-seam.js';
+import { asDeclared } from '../common/com-declared.fixture.js';
 
 const D3D_OK = 0;
 const S_FALSE = 1;
@@ -443,6 +445,10 @@ test('the vtables are in the header\'s order, each slot popping its own argument
         [m.name, argBytesOf(m, { method: true }) / 4 - 1]);
     const latest = createEffects(host, helpers);
     assert.equal(latest.effectInterface.id, IID_ID3DXEFFECT);
+    for (const { id, methods } of [latest.effectInterface, latest.compilerInterface])
+    {
+        assert.equal(asDeclared(id, [...IUNKNOWN_METHODS, ...methods]), null);
+    }
     assert.deepEqual(slots(latest.effectInterface), [...BASE, ...EFFECT]);
     const v26 = createEffects(host, helpers, { version: 26 });
     assert.equal(v26.effectInterface.id, IID_ID3DXEFFECT_26);
@@ -1445,6 +1451,44 @@ test('a parameter block records values and applies them again', async()=>{
     await g.call(fx, 'BeginParameterBlock');
     assert.equal(await g.call(fx, 'ApplyParameterBlock', await g.call(fx, 'EndParameterBlock')),
         D3DERR_INVALIDCALL, 'an empty block');
+});
+
+test('a string set again leaves the one a parameter block recorded', async()=>{
+    // The block kept the address alone: SetString let that memory go, and applying it gave
+    // the parameter whatever the heap had put there since.
+    const g = guest();
+    const free = g.heap.free;
+    g.heap.free = (/** @type {number} */ at)=>{
+        assert.ok(at !== 0 && !g.freed.includes(at), `${at} freed once`);
+        g.memory.fill(0xdd, at, at + 4);
+        return free(at);
+    };
+    const fx = await g.effect('string s = "first"; struct N { float w; string t; }; N n; '
+        + 'technique t0 { pass p { } }');
+    const out = g.out(8);
+    const text = async(/** @type {string} */ name)=>{
+        assert.equal(await g.call(fx, 'GetString', await g.handle(fx, name), out), D3D_OK);
+        return g.text(g.u32(out));
+    };
+    const s = await g.handle(fx, 's');
+    const n = await g.handle(fx, 'n');
+    await g.call(fx, 'SetString', await g.handle(fx, 'n.t'), g.put('within'));
+    await g.call(fx, 'BeginParameterBlock');
+    await g.call(fx, 'SetString', s, g.put('recorded'));
+    await g.call(fx, 'GetValue', n, out, 8);
+    await g.call(fx, 'SetValue', n, out, 8);
+    const block = await g.call(fx, 'EndParameterBlock');
+    for (let i = 0; i < 2; i++)
+    {
+        await g.call(fx, 'SetString', s, g.put(`second ${i}`));
+        await g.call(fx, 'SetString', await g.handle(fx, 'n.t'), g.put(`other ${i}`));
+        assert.deepEqual([await text('s'), await text('n.t')], [`second ${i}`, `other ${i}`]);
+        assert.equal(await g.call(fx, 'ApplyParameterBlock', block), D3D_OK);
+        assert.deepEqual([await text('s'), await text('n.t')], ['recorded', 'within']);
+    }
+    assert.equal(await g.call(fx, 'DeleteParameterBlock', block), D3D_OK);
+    assert.deepEqual([await text('s'), await text('n.t')], ['recorded', 'within'],
+        'the parameter\'s own, whatever becomes of the block');
 });
 
 test('SetRawValue writes bytes into a numeric parameter at an offset', async()=>{

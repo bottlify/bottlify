@@ -1,0 +1,149 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * ID3DXEffect at both widths, the program's memory past 4 GiB in a 64-bit process: its
+ * descriptions are laid out as d3dx9effect.h has them, a name is found where it lies, and a pass
+ * calls the device's methods by the table's own slots.
+ */
+
+import '../../../../scripts/guest-code/loaded.mjs';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { freshSpace } from '../../cache/testing.fixture.js';
+import { processAt } from '../../graphics/seam/wide.fixture.js';
+import { guestOf, oleEnv } from '../ole32/wide-ole.fixture.js';
+import { IID_ID3DXEFFECT } from './effect.js';
+import { createD3dxFunctions } from './functions.js';
+
+/** @typedef {import('../../graphics/seam/wide.fixture.js').WideProcess} WideProcess */
+
+const WIDTHS = /** @type {[4 | 8, number][]} */ ([[4, 0x90000000], [8, 2 ** 32 + 0x20000000]]);
+/** IDirect3DDevice9's and IDirect3DStateBlock9's slots a pass here calls. */
+const [BEGIN_STATE_BLOCK, END_STATE_BLOCK, SET_RENDER_STATE, CAPTURE] = [60, 61, 57, 4];
+const [D3DRS_ZENABLE, D3DRS_ALPHABLENDENABLE] = [7, 27];
+const SOURCE = `
+    float4 Tint : COLOR0 < string Name = "tint"; > = { 1, 2, 3, 4 };
+    technique Plain { pass Only { ZEnable = 0; AlphaBlendEnable = 1; } }`;
+
+/**
+ * An effect made in a process, over a device of the program's own whose calls are recorded by
+ * object and slot.
+ *
+ * @param {4 | 8} width @param {number} base
+ */
+async function effectAt(width, base){
+    const process = processAt(width, base);
+    const guest = guestOf(process);
+    const { ole } = oleEnv(process);
+    const code = process.allocateFar(128);
+    /** An object of the program's: a table whose slot n is the code at n. */
+    const object = ()=>{
+        const [at, table] = [process.allocateFar(width), process.allocateFar(128 * width)];
+        guest.setPtr(at, table);
+        for (let slot = 0; slot < 128; slot++)
+        {
+            guest.setPtr(table + slot * width, code + slot);
+        }
+        return at;
+    };
+    const [device, stateBlock] = [object(), object()];
+    /** @type {{ on: number, slot: number, args: number[] }[]} */
+    const calls = [];
+    const functions = /** @type {any} */ (createD3dxFunctions(/** @type {any} */ ({
+        // A process's heap is below 4 GiB at either width (A288).
+        guest, heap: { allocate: process.allocate, free: ()=>true }, vtables: ole.vtables,
+        currentThread: ()=>undefined,
+        compiles: freshSpace('d3dx-compiles'), images: freshSpace('d3dx-images'),
+        divergence: ()=>{},
+        callGuest: async(/** @type {any} */ { entry, args: [on, ...args] })=>{
+            calls.push({ on, slot: entry - code, args });
+            if (on === device && entry - code === END_STATE_BLOCK)
+            {
+                guest.setPtr(args[0], stateBlock);
+            }
+            return 0;
+        } }), {}));
+    /** @param {string} value */
+    const text = value=>{
+        const at = process.allocateFar(value.length + 1);
+        guest.writeAnsi(at, value);
+        return at;
+    };
+    const out = process.allocateFar(width);
+    assert.equal(await functions.D3DXCreateEffect.handler([device, text(SOURCE), SOURCE.length, 0,
+        0, 0, 0, out, 0]) >>> 0, 0);
+    const effect = guest.ptr(out);
+    /** The method itself: a slot of it may be guest code, which nothing here runs. */
+    const call = async(/** @type {string} */ name, /** @type {number[]} */ ...args)=>{
+        const target = process.vtables.objectAt(effect);
+        const { invoke } = target.interfaceFor(IID_ID3DXEFFECT).methods.find(
+            (/** @type {any} */ one)=>one.name === name);
+        return await invoke(target, args);
+    };
+    return { process, guest, device, stateBlock, calls, call, text };
+}
+
+for (const [width, base] of WIDTHS)
+{
+    const bits = `${width * 8}-bit`;
+    test(`the effect's descriptions are d3dx9effect.h's, their names whole, ${bits}`, async()=>{
+        const { process, guest, call, text } = await effectAt(width, base);
+        const at = process.allocateFar(64);
+        const words = (/** @type {number} */ from, /** @type {number} */ count)=>
+            Array.from({ length: count }, (_, i)=>guest.u32(at + from + i * 4));
+        const name = (/** @type {number} */ field)=>guest.cstr(guest.ptr(at + field * width), 64);
+
+        assert.equal(await call('GetDesc', at), 0);
+        assert.match(name(0), /D3DX/);
+        assert.deepEqual(words(width, 3), [1, 1, 0], 'parameters, techniques, functions');
+
+        const tint = await call('GetParameterByName', 0, text('Tint'));
+        assert.equal(await call('GetParameterDesc', tint, at), 0);
+        assert.deepEqual([name(0), name(1)], ['Tint', 'COLOR0']);
+        assert.deepEqual(words(2 * width, 9), [1, 3, 1, 4, 0, 1, 0, 0, 16],
+            'class, type, rows, columns, elements, annotations, members, flags, bytes');
+        assert.equal(await call('GetParameterDesc', text('Tint'), at), 0, 'a name for a handle');
+        const value = process.allocateFar(16);
+        [5, 6, 7, 8].forEach((one, i)=>guest.setF32(value + i * 4, one));
+        assert.equal(await call('SetVector', text('Tint'), value), 0, 'and of a setter');
+        const back = process.allocateFar(16);
+        assert.equal(await call('GetVector', text('Tint'), back), 0);
+        assert.deepEqual([0, 4, 8, 12].map(offset=>guest.f32(back + offset)), [5, 6, 7, 8]);
+
+        const technique = await call('GetTechnique', 0);
+        assert.equal(await call('GetTechniqueDesc', technique, at), 0);
+        assert.equal(name(0), 'Plain');
+        assert.deepEqual(words(width, 2), [1, 0]);
+
+        guest.fill(at, 0xcc, 64);
+        assert.equal(await call('GetPassDesc', await call('GetPass', technique, 0), at), 0);
+        assert.equal(name(0), 'Only');
+        assert.equal(guest.u32(at + width), 0);
+        assert.deepEqual([guest.ptr(at + 2 * width), guest.ptr(at + 3 * width)], [0, 0],
+            'no shader of either kind');
+        process.end();
+    });
+
+    test(`a pass calls the device by its table's slots, its state block whole, ${bits}`,
+        async()=>{
+            const { process, device, stateBlock, calls, call, guest } = await effectAt(width, base);
+            const passes = process.allocateFar(4);
+            calls.length = 0;
+            assert.equal(await call('Begin', passes, 0), 0);
+            assert.equal(guest.u32(passes), 1);
+            const states = [[D3DRS_ZENABLE, 0], [D3DRS_ALPHABLENDENABLE, 1]].map(args=>
+                ({ on: device, slot: SET_RENDER_STATE, args }));
+            assert.deepEqual([calls[0].slot, ...calls.slice(1, 3), calls[3].slot, calls[4]],
+                [BEGIN_STATE_BLOCK, ...states, END_STATE_BLOCK,
+                    { on: stateBlock, slot: CAPTURE, args: [] }]);
+            calls.length = 0;
+            assert.equal(await call('BeginPass', 0), 0);
+            assert.deepEqual(calls, states);
+            process.end();
+        });
+}

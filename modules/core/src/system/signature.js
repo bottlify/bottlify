@@ -233,7 +233,8 @@ export const POINTER_RESULTS = new Set(['PVOID', 'PSTR', 'PWSTR', 'PCSTR', 'PCWS
     '_onexit_t', '_se_translator_function', '_tls_callback_type', 'terminate_function',
     'unexpected_function',
     'PRUNTIME_FUNCTION', 'PEXCEPTION_ROUTINE', 'PVECTORED_EXCEPTION_HANDLER', 'va_list',
-    'SNB']);
+    // d3dx9: `typedef const char *D3DXHANDLE`, a name given where a handle is.
+    'SNB', 'D3DXHANDLE']);
 
 /**
  * The types of a routine of the program's by how Windows' headers name them: WNDPROC, an

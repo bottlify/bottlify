@@ -1,0 +1,86 @@
+# How a D3DX effect holds its values
+
+Status: plan, step 1 done. 2026-12-22. The state it describes is `cloud/com-wide`'s (b9ba70644);
+nothing here was measured, and what is not known is said at the end.
+
+ID3DXEffect in a 64-bit process, by the rule for the whole shell: values in the guest's memory, laid
+out at the process's width, read in place, no 32-bit words of our own, no second copy.
+
+## Today
+
+The values are where they should be. Each top-level parameter has one block of the program's heap (a
+store): a dword saying when it was last written, then the data. The setters in the guest
+(`effect-setters.js`) write it, the pass's commit (`effect-commit.js`) and the host read it there. A
+value recorded into a parameter block is a heap block too.
+
+Two things the shell keeps outside the guest's memory: an effect's lights and material (104 bytes a
+light and 68, JavaScript arrays, `effect.lights`, `effect.material`), and the address of each string
+a store owns (`store.strings`, a map beside the slot that already holds it).
+
+What is 32-bit is every pointer:
+
+| Where | The pointers held as dwords | At 64 bits |
+| --- | --- | --- |
+| the data of a texture, string or shader parameter | the value itself, 4 bytes | the program's pointer is cut; `GetValue`, `SetValue` and `Bytes` say 4 where D3DX says 8 |
+| a handle's record (`HANDLE`) | data, version | ours, below 4 GiB: right, but dwords |
+| the effect's block (`EFFECT_BLOCK`) | arena, clock, tables, Walk, Resolve | the same |
+| a pass's table (`COMMIT`), an expression (`CELL`, `EXPRESSION`) | device or state manager, versions, data | the state manager is the program's and may be past 4 GiB |
+| the table of names | the name, the record | ours |
+| a name given for a handle (`h` is a `u32` in the setters) | the argument | a literal of an x64 program lies in its image, by default at 0x140000000: `Resolve` reads the text at its low half |
+| D3DXEFFECT_DESC, PARAMETER, TECHNIQUE, PASS, FUNCTION_DESC | names, semantics, bytecode | written as dwords: every field after the first is misplaced |
+| `SetMatrixPointerArray` | each matrix's address | read as a dword |
+
+The host's own path did not work at 64 bits at all: it took a device's method from `slot * 4` of a
+table whose entries are eight bytes, so a pass called another method than it meant, and gave
+EndStateBlock four bytes for a pointer. Step 1 fixes both.
+
+`Walk` is not placed in a 64-bit process, so there every Begin/BeginPass/CommitChanges that has
+something to set is a crossing. The code says why: SetNPatchMode's FLOAT goes in XMM1, a state
+manager may lie past 4 GiB, and no gate runs over a 64-bit layout.
+
+## The layout
+
+1. **One declaration a record.** `HANDLE`, `EFFECT_BLOCK`, `TECHNIQUE`, `COMMIT`, `CELL`,
+   `EXPRESSION` and a name's slot become `struct(...)` of `system/layout.js`, a pointer of kind
+   `ptr`, taken once `.at(pointerSize)`. Guest code cannot import one; its offsets are arithmetic on
+   `pointerBytes`, which folds to a constant, and a test holds each to the declaration at both widths.
+2. **A parameter's data as D3DX lays it out**: a number 4 bytes, a texture, string or shader a
+   pointer, a structure its members one after another. The model (`effect-model.js`,
+   `effect-binary.js`) is built for a pointer size, so `bytes` and each offset come from it alone.
+   The file of a compiled effect keeps its own 4-byte slots; reading it maps slot to offset.
+3. **The store's head is 8 bytes** at 64 bits (version, padding), so a pointer that starts the data
+   is aligned.
+4. **A handle's record is 64 bytes at 64 bits**, 32 at 32 (decided). The setters tell a handle from a name by
+   `offset & (size - 1)`, and guest code has no integer division, so 40 will not do. An arena holds
+   4096 records there in place of 8192: 256 KiB, as today.
+5. **No host copies.** Lights and material move into the effect's own heap block, where the device's
+   setter reads them in place. `store.strings` goes: the slot is the owner's pointer.
+6. **Pointers walked as pointers** in the guest code: `h`, `Resolve`'s name, the device, its vtable
+   and method, each version and data address are `ptr`. What stays in JavaScript is the model (names,
+   types, passes) and the map from a handle's address to it, used by the host's path alone.
+
+## The order
+
+Each step is a commit with its test, and the 32-bit guest code is the check on all of them: the
+layouts at 4 bytes are today's, so **`effect-setters.x86.js` and `effect-commit.x86.js` must come
+out of the build byte for byte as they are**.
+
+1. Done: the tables of ID3DXEffect and ID3DXEffectCompiler declared by signature and held to
+   `d3dx9effect.h` by `asDeclared`, a D3DXHANDLE an address (`const char *`), the five DESC structures
+   at the width, a method taken from its table's own slot (`effect-wide.test.js`).
+2. The model at a pointer size, the store's head, textures, strings and shaders as pointers.
+3. The records and the setters' pointers. Gate: the setters' differential (host against guest) in a
+   64-bit process whose names, matrices and textures lie past 4 GiB.
+4. `Walk` placed at 64 bits, a table refused for SetNPatchMode. Gate: the same passes committed by
+   the host and by the guest over the 64-bit layout, what the device and a state manager past 4 GiB
+   are given compared call by call.
+5. Lights, material and strings out of JavaScript.
+
+## Not known
+
+- That D3DX at 64 bits gives a texture parameter 8 bytes, and packs a structure's members with no
+  padding, is Wine's reading (`sizeof(void *)`), not measured on Windows. A structure holding a
+  texture is the one case where it matters to a program.
+- That `Resolve` faults on a name past 4 GiB, or finds nothing and goes to the host, was not run;
+  step 3 begins with the test that shows it.
+- What the crossings of step 4 cost: no 64-bit title with effects has been profiled here.

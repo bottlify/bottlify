@@ -387,11 +387,11 @@ export function createConstantTableObjects(host){
      * @returns {Constant | null}
      */
     const resolve = (table, handle)=>{
-        if ((handle >>> 0) === 0)
+        if (handle === 0)
         {
             return null;
         }
-        const known = table.handles.get(handle >>> 0);
+        const known = table.handles.get(handle);
         if (known)
         {
             return known;
@@ -812,11 +812,11 @@ export function createConstantTableObjects(host){
                     {
                         return D3DERR_INVALIDCALL;
                     }
-                    if ((out >>> 0) !== 0)
+                    if (out !== 0)
                     {
                         guest.set32s(out, descOut(constant));
                     }
-                    if ((countAt >>> 0) !== 0)
+                    if (countAt !== 0)
                     {
                         guest.set32(countAt, 1);
                     }
@@ -831,7 +831,7 @@ export function createConstantTableObjects(host){
             { sig: 'D3DXHANDLE GetConstant(D3DXHANDLE hConstant, UINT Index)',
                 name: 'GetConstant', invoke: (object, [parent, index])=>{
                     const table = tableOf(object);
-                    const scope = (parent >>> 0) === 0 ? table.constants
+                    const scope = parent === 0 ? table.constants
                         : resolve(table, parent)?.members ?? [];
                     const constant = scope[index >>> 0];
                     return constant ? handleFor(table, constant) : 0;
@@ -839,12 +839,12 @@ export function createConstantTableObjects(host){
             { sig: 'D3DXHANDLE GetConstantByName(D3DXHANDLE hConstant, LPCSTR pName)',
                 name: 'GetConstantByName', invoke: (object, [parent, name])=>{
                     const table = tableOf(object);
-                    if ((name >>> 0) === 0)
+                    if (name === 0)
                     {
                         return 0;
                     }
                     /** @type {Constant | null} */
-                    const scope = (parent >>> 0) === 0 ? null : resolve(table, parent);
+                    const scope = parent === 0 ? null : resolve(table, parent);
                     const wanted = guest.cstr(name, 256);
                     const constant = scope ? scope.members.find(one=>one.name === wanted) ?? null
                         : resolve(table, name);
