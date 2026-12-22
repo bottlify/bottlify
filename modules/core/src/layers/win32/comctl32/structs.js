@@ -93,6 +93,29 @@ export const PROPSHEETHEADER = struct([['dwSize', 'u32'], ['dwFlags', 'u32'],
     ['hbmWatermark', 'ptr'], ['hplWatermark', 'handle'], ['hbmHeader', 'ptr']]);
 export const PSHNOTIFY = struct([['hdr', NMHDR], ['lParam', 'iptr']]);
 
+/** fsStyle is followed by room up to the pointer; iString an index, a text's address or -1. */
+export const TBBUTTON = struct([['iBitmap', 'i32'], ['idCommand', 'i32'], ['fsState', 'u8'],
+    ['fsStyle', 'u8'], ['dwData', 'iptr'], ['iString', 'iptr']]);
+export const TBBUTTONINFO = struct([['cbSize', 'u32'], ['dwMask', 'u32'], ['idCommand', 'i32'],
+    ['iImage', 'i32'], ['fsState', 'u8'], ['fsStyle', 'u8'], ['cx', 'u16'], ['lParam', 'iptr'],
+    ['pszText', 'ptr'], ['cchText', 'i32']]);
+/** A module - HINST_COMMCTRL, -1, is comctl32's own - or none, and a resource id or a bitmap. */
+export const TBADDBITMAP = struct([['hInst', 'iptr'], ['nID', 'ptr']]);
+/** The bitmap a module gave, and the one it gives instead. */
+export const TBREPLACEBITMAP = struct([['hInstOld', 'iptr'], ['nIDOld', 'ptr'],
+    ['hInstNew', 'iptr'], ['nIDNew', 'ptr'], ['nButtons', 'i32']]);
+/** What WM_STYLECHANGED points at. */
+export const STYLESTRUCT = struct([['styleOld', 'u32'], ['styleNew', 'u32']]);
+export const NMTBHOTITEM = struct([['hdr', NMHDR], ['idOld', 'i32'], ['idNew', 'i32'],
+    ['dwFlags', 'u32']]);
+export const NMTBGETINFOTIP = struct([['hdr', NMHDR], ['pszText', 'ptr'], ['cchTextMax', 'i32'],
+    ['iItem', 'i32'], ['lParam', 'iptr']]);
+/** @param {'u8' | 'u16'} unit  A character of the text's own buffer. */
+const endEdit = unit=>struct([['hdr', NMHDR], ['fChanged', 'i32'], ['iNewSelection', 'i32'],
+    ['szText', unit, 260], ['iWhy', 'i32']]);
+export const NMCBEENDEDITA = endEdit('u8');
+export const NMCBEENDEDITW = endEdit('u16');
+
 export const NMUPDOWN = struct([['hdr', NMHDR], ['iPos', 'i32'], ['iDelta', 'i32']]);
 export const PBRANGE = struct([['iLow', 'i32'], ['iHigh', 'i32']]);
 export const INITCOMMONCONTROLSEX = struct([['dwSize', 'u32'], ['dwICC', 'u32']]);

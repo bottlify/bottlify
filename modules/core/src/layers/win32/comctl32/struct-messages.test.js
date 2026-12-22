@@ -19,15 +19,25 @@ import { HEADER_STRUCTURES, createHeaderProcedure } from './header.js';
 import { LISTVIEW_STRUCTURES, createListViewProcedure } from './listview.js';
 import { STATUSBAR_STRUCTURES, createStatusBarProcedure } from './statusbar.js';
 import { TAB_STRUCTURES, createTabProcedure } from './tab.js';
+import {
+    TB_ADDBUTTONSA, TB_ADDBUTTONSW, TB_GETRECT, TOOLBAR_STRUCTURES, createToolbarProcedure,
+} from './toolbar.js';
 import { TOOLTIPS_STRUCTURES, createTooltipProcedure } from './tooltips.js';
 import { TREEVIEW_STRUCTURES, createTreeViewProcedure } from './treeview.js';
 
-/** @type {[string, Map<number, import('../../../system/layout.js').Layout>, any][]} */
+/**
+ * Each control's messages with a structure, its procedure, and the messages sent with a wParam
+ * of 1, not 0: a count of structures, or the command an item was given.
+ *
+ * @type {[string, Map<number, import('../../../system/layout.js').Layout>, any, number[]?][]}
+ */
 const CONTROLS = [
     ['msctls_statusbar32', STATUSBAR_STRUCTURES, createStatusBarProcedure],
     ['SysHeader32', HEADER_STRUCTURES, createHeaderProcedure],
     ['SysListView32', LISTVIEW_STRUCTURES, createListViewProcedure],
     ['SysTabControl32', TAB_STRUCTURES, createTabProcedure],
+    ['ToolbarWindow32', TOOLBAR_STRUCTURES, createToolbarProcedure,
+        [TB_ADDBUTTONSA, TB_ADDBUTTONSW, TB_GETRECT]],
     ['tooltips_class32', TOOLTIPS_STRUCTURES, createTooltipProcedure],
     ['SysTreeView32', TREEVIEW_STRUCTURES, createTreeViewProcedure],
 ];
@@ -55,14 +65,14 @@ const places = (layout, width, base = 0)=>fieldsOf(layout.at(width)).flatMap(fie
  */
 const planted = (/** @type {{ name: string, kind: string, size: number }} */ { name, kind, size },
     /** @type {import('../../../system/layout.js').Table} */ table)=>
-    Array.from({ length: size }, (_, at)=>(name === 'mask' ? 0xff
+    Array.from({ length: size }, (_, at)=>(/^(dwM|m)ask$/.test(name) ? 0xff
         : name === 'cbSize' ? (at === 0 ? table.lpReserved ?? table.SIZE : 0)
             : ['ptr', 'iptr'].includes(kind) ? Math.floor(EMPTY / 2 ** (8 * at)) & 0xff
                 : at === 0 && name !== 'iSubItem' ? 1 : 0));
 
 for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
 {
-    for (const [name, structures, build] of CONTROLS)
+    for (const [name, structures, build, ones = []] of CONTROLS)
     {
         test(`${name}'s messages touch the structures they are declared to take, ${width * 8}-bit`,
             async()=>{
@@ -83,7 +93,7 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
                     const fields = places(layout, width);
                     fields.forEach(field=>control.plant(AT + field.offset,
                         planted(field, layout.at(width))));
-                    await control.send(message, 0, AT);
+                    await control.send(message, ones.includes(message) ? 1 : 0, AT);
                     assert.notEqual(touched.length, 0, `message 0x${message.toString(16)} read`);
                     /** @param {number} offset */
                     const at = offset=>touched.some(one=>one.offset === offset);

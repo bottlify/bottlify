@@ -61,6 +61,9 @@ export function wideControl(build, answer = ()=>undefined, more = {}, { width = 
         painting: ()=>0,
         clientRect: ()=>({ left: 0, top: 0, right: 200, bottom: 30 }),
         color: ()=>0,
+        /** @param {import('../user32/controls.js').Rect} rect @param {number} x @param {number} y */
+        contains: (rect, x, y)=>
+            x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom,
     };
     const procedure = build(host, tk);
     const record = { hwnd: 0x10010, parent: 0x10020, id: 7, style: 0, held: undefined };

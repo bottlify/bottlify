@@ -1913,7 +1913,7 @@
    "guest -> host, string": 1
   },
   "src/layers/win32/comctl32/toolbar.js": {
-   "host -> guest (writeMemory)": 5
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/comctl32/statusbar.js": {
    "host -> guest (writeMemory)": 1
