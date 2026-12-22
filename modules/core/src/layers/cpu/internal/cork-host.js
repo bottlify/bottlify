@@ -1126,6 +1126,11 @@ export function createCorkHost(config){
             ? { flags: { at: engine.pageFlagsAt(own), bit: PAGE_HELD } } : false });
     /** The space's one run (Cellar's `Frames.window`), null where it has none. */
     const spaceRun = frames?.window ?? null;
+    /** Why a process that asked for one run has none, for the diagnostics. */
+    const noRunFor = corkConfig?.flatSpace !== true || spaceRun !== null ? undefined
+        : long ? 'a 64-bit process' : !mapped || entryWords === 2 ? 'its memory is no 4 GiB space'
+            : runMemory?.window === null ? 'the bottle has too few places for a program\'s memory'
+                : 'another process of the run has the places';
     /**
      * Where it lies, in frames: the delta of each of its own. In bytes it is an object to V8,
      * and so is what a division of one leaves, until it is made whole.
@@ -4139,6 +4144,9 @@ export function createCorkHost(config){
                 : undefined,
             // Entries that read a page not their frame's, or one paged out: none in a sound table.
             frameAudit: frames?.audit(),
+            // Whether its memory lies in one run (`flatSpace`), and why not where it was asked.
+            oneRun: spaceRun !== null,
+            noRunFor,
             translationMemory: translationMemory(),
             // Whether it runs in the run's one memory, its frames from the run's account.
             inRunMemory: spaced,

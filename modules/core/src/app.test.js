@@ -20,7 +20,7 @@ import {
     PAGE_YIELD_MS, PENDING_YIELD_MS, relocatablePrefix, jumpBytes, clockCredit, feedFilmSound,
     createFilmAudio, filmSoundOwed, heapSizeFor, spaceAbove, placeMainStack,
     stackReserveOf, shippedLibraryReader, areaOf, answeredByEngine, mapShippedLibraries, createApp,
-    runProcessId, runMemoryOf,
+    runProcessId, runMemoryOf, flatBytesOf,
     withCpuSetup, withoutFaultingTailCalls, tailCallsFault, mobileOrSafari, automaticCores,
     translatorsBeside,
 } from './app.js';
@@ -2617,6 +2617,46 @@ test('the run backs a non-power-of-two bottle by frames, including its tables an
             bottle.close();
         }
     });
+
+/** @param {number} value */
+const dword = value=>[0, 8, 16, 24].map(by=>value >>> by & 255);
+for (const [mebibytes, homes] of /** @type {[number, number | null][]} */ ([[512, null],
+    [639, null], [640, 512], [768, 640], [1024, 896], [2048, 1920]]))
+{
+    test(`a bottle of ${mebibytes} MiB has places for ${homes ?? 'too little of'} a flat program's`
+        + ' memory', async()=>{
+        const memorySize = mebibytes * 2 ** 20;
+        const executable = buildExe({ imports: { 'KERNEL32.dll': ['ExitProcess', 'VirtualAlloc'] },
+            // VirtualAlloc(0, 1 MiB, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); ExitProcess(eax)
+            code: ({ iat })=>[0x6a, 0x04, 0x68, 0, 0x30, 0, 0, 0x68, 0, 0, 0x10, 0, 0x6a, 0,
+                0xff, 0x15, ...dword(iat('VirtualAlloc')), 0x50, 0xff, 0x15,
+                ...dword(iat('ExitProcess'))] });
+        const options = { executable, memorySize, pageFile: /** @type {false} */ (false),
+            cork: { config: { flatSpace: true } } };
+        const bottle = await runMemoryOf(options);
+        // As many as Cellar gives, which the rule is worked out from.
+        assert.equal(bottle.window?.bytes ?? null, homes === null ? null : homes * 2 ** 20);
+        bottle.close();
+        const app = await createApp(options);
+        try
+        {
+            assert.equal(await app.run() >>> 20, 0x0c0, 'the MiB where allocations begin');
+            const { cork } = app.diagnostics().find((/** @type {any} */ one)=>one.name === 'cpu').metrics;
+            assert.equal(cork.oneRun, homes !== null);
+            assert.equal(cork.noRunFor, homes === null
+                ? 'the bottle has too few places for a program\'s memory' : undefined);
+        }
+        finally
+        {
+            await app.dispose();
+        }
+    });
+}
+
+test('the bottles whose places reach all a program addresses are flat up to 4 GiB', ()=>{
+    assert.deepEqual([2, 3, 4, 5].map(gibibytes=>flatBytesOf(gibibytes * 2 ** 30)),
+        [2 ** 31, 2 ** 31, 2 ** 31, 0]);
+});
 
 test('film audio lends the accepted prefix and queues only its owned tail until played', async()=>{
     const memory = await trackedRun();

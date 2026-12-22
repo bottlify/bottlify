@@ -262,7 +262,9 @@ for the access keeps testing one window for several (`closedReached`).
   as one run of the run's memory (`flatSpace`, off by default): each frame then lies as far past
   its address as the run begins, code adds that constant and reads no entry (`inRun`), and a
   frame with no memory under it, or one outside the run, has a page flag of its own (`AWAY`) that
-  closes it to this code alone, so the access is left to the interpreter. While every frame given
+  closes it to this code alone, so the access is left to the interpreter. The places are the bottle's
+  own RAM, so one of less than 640 MiB has too few for a program's addresses and its processes
+  read the table (`flatBytesOf`; `noRunFor` in the diagnostics says why one has no run). While every frame given
   has its page there, a read is one compare with how far the run's memory reaches, a word each
   executor's state page holds (`runTop`), and tests no page. It tests them once one may
   be away: the program mapped one page at two addresses, mapped a file longer than 16 MiB (a

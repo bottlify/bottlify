@@ -1020,6 +1020,7 @@ function describeCork(cork, say){
                 : at.frame === undefined ? ', the layout has a space: never flat'
                     : `, first at frame 0x${at.frame.toString(16)} after ${at.retired}`
                         + ' instructions'});`
+            + (cork.noRunFor ? ` one run asked for and not had: ${cork.noRunFor};` : '')
             + ` reads ${cork.readSwitches ? 'tested' : 'untested'};`
             + ` stores through esp ${cork.looseStacks ? 'untested' : 'tested'}${
                 cork.stacksTestedFor ? `: ${cork.stacksTestedFor}` : ''}`);
