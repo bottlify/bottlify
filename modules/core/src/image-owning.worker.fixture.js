@@ -10,12 +10,15 @@
  */
 
 import { joined } from '@bottlify/cellar';
-import { host } from './image-frames.fixture.js';
+import { RAM, host } from './image-frames.fixture.js';
+import { loadHostEngine } from './layers/cpu/internal/cork-host.js';
 
 const run = await joined();
 const { config, engineUrl, memory, views, frames, said } = run.extra;
 const words = new Int32Array(said);
-const executor = host(await import(engineUrl), { ...config, memory, run,
+const engine = await import(engineUrl);
+await loadHostEngine({ memorySize: RAM, space: 2 ** 31, ...config, engine, run });
+const executor = host(engine, { ...config, memory, run,
     cacheSpace: ()=>({ with: ()=>undefined }) });
 Atomics.store(words, 0, 1);
 Atomics.notify(words, 0);
