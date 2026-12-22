@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { processAt, wrongAddresses } from '../../graphics/seam/wide.fixture.js';
-import { guestOf, methodsOf, oleEnv, slotOf } from '../ole32/wide-ole.fixture.js';
+import { guestOf, methodsOf, oleEnv, programOf, slotOf } from '../ole32/wide-ole.fixture.js';
 import { registerFileDialogClasses } from './itemdialog.js';
 
 /** @typedef {import('../../graphics/seam/wide.fixture.js').WideProcess} WideProcess */
@@ -39,8 +39,10 @@ const dialog = (iid, clsid = CLSID_OPEN)=>(/** @type {WideProcess} */ process)=>
     const { ole } = oleEnv(process);
     if (!ole.registry.isRegistered(CLSID_OPEN))
     {
-        registerFileDialogClasses(ole.registry, { guest: guestOf(process),
-            allocate: ole.heap.allocate, publish: ole.publish });
+        const { guest, call: callGuest } = programOf(process);
+        registerFileDialogClasses(ole.registry, { guest, allocate: ole.heap.allocate,
+            publish: ole.publish, callMethod: (object, slot, args)=>
+                callGuest(guest.method(object, slot), [object, ...args]) });
     }
     return ole.publish(ole.registry.create(clsid), iid);
 };
@@ -76,7 +78,8 @@ const INTERFACES = [
     interfaceOf('ICommDlgBrowser3', dialog(IID.BROWSER), {
         only: ['GetViewFlags', 'GetCurrentFilter'], given: { GetCurrentFilter: [[null, 8]] } }),
     interfaceOf('IOleWindow', dialog(IID.WINDOW)),
-    interfaceOf('IObjectWithSite', dialog(IID.SITE), { only: ['GetSite'] }),
+    interfaceOf('IObjectWithSite', dialog(IID.SITE), { before: {
+        GetSite: (process, on)=>call(process, on, 'SetSite', process.allocateFar(8)) } }),
     interfaceOf('IServiceProvider', dialog(IID.SERVICES), { before: {
         QueryService: (process, _, part)=>{
             guestOf(process).setGuid(part(0), FRAME_BROWSER);
@@ -94,12 +97,37 @@ const UNREAD = Object.fromEntries([
         [`IFileSaveDialog.${argument}`, 'nothing is saved, so no property is written']),
     ...['SetCancelButtonLabel pszLabel', 'SetNavigationRoot psi'].map(argument=>
         [`IFileDialog2.${argument}`, 'nobody is shown the dialog']),
-    ['IObjectWithSite.GetSite riid', 'no site is handed back'],
 ]);
 
 test('no method of the file dialogs cuts an address past 4 GiB, or takes one for null', async()=>{
     assert.deepEqual((await wrongAddresses(await Promise.all(INTERFACES), UNREAD, 8,
         PAST_4_GIB)).wrong, []);
+});
+
+test('the site a dialog is given is held, handed back, and let go of with the dialog', async()=>{
+    for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, ABOVE_2_GIB],
+        [8, PAST_4_GIB]]))
+    {
+        const process = processAt(width, base);
+        const guest = guestOf(process);
+        const held = dialog(IID.SITE)(process);
+        const [iid, out, site] = [16, 8, 8].map(process.allocateFar);
+        const getSite = async()=>await process.call(held, slotOf(process, held, 'GetSite'),
+            [iid, out]) | 0;
+        assert.equal(await getSite(), 0x80004005 | 0, 'E_FAIL: none yet');
+        await call(process, held, 'SetSite', site);
+        assert.equal(await getSite(), 0);
+        assert.equal(guest.ptr(out), site);
+        await call(process, held, 'SetSite', 0);
+        assert.equal(await getSite(), 0x80004005 | 0);
+        assert.equal(guest.ptr(out), 0);
+        // The last Release lets go of a site still held, before the dialog is gone.
+        await call(process, held, 'SetSite', site);
+        process.seen.clear();
+        assert.equal(await process.call(held, 2, []) | 0, 0);
+        assert.ok(process.seen.has(site));
+        process.end();
+    }
 });
 
 test('IFileDialog2\'s own methods stand after all of IFileDialog\'s, SetFilter the last', ()=>{

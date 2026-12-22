@@ -15,6 +15,7 @@ import { test } from 'node:test';
 import { processAt, wrongAddresses } from '../../graphics/seam/wide.fixture.js';
 import { blockLayouts } from '../kernel32/teb.js';
 import { createOleFunctions } from './functions.js';
+import { createClassTable } from './remote.js';
 import { guestOf, madeBy, methodsOf, oleEnv, programOf, slotOf } from './wide-ole.fixture.js';
 
 /** @typedef {import('../../graphics/seam/wide.fixture.js').WideProcess} WideProcess */
@@ -165,6 +166,71 @@ for (const [width, base, ole, flags] of /** @type {[4 | 8, number, number, numbe
             const out = process.allocateFar(8);
             assert.equal(await call(marshaler, 'UnmarshalInterface', stream, iid, out), 0);
             assert.equal(guest.ptr(out), object);
+            process.end();
+        });
+}
+
+for (const [width, base] of /** @type {[4 | 8, number][]} */ ([[4, ABOVE_2_GIB],
+    [8, PAST_4_GIB]]))
+{
+    test(`a call's security is answered inside of it, its strings pointers, ${width * 8}-bit`,
+        async()=>{
+            const process = processAt(width, base);
+            const guest = guestOf(process);
+            const { ole } = oleEnv(process);
+            const { guest: program, call } = programOf(process);
+            const table = createClassTable();
+            /** What the program's object does of a call on it. @type {() => Promise<void>} */
+            let inside = async()=>{};
+            const thread = { id: THREAD_ID };
+            const functions = createOleFunctions(/** @type {any} */ ({ guest: program,
+                heap: ole.heap, registry: ole.registry, vtables: ole.vtables, pointerSize: width,
+                currentThread: ()=>thread, callerThread: ()=>thread,
+                bstr: { free: ()=>{}, copy: ()=>0 }, com: { process: {}, table },
+                apartmentWindow: {
+                    create: (/** @type {(message: number) => unknown} */ handler)=>{
+                        deliver = handler;
+                        return 7;
+                    },
+                    post: (/** @type {number} */ _, /** @type {number} */ message)=>
+                        void setTimeout(()=>deliver(message), 0),
+                },
+                call: async(/** @type {number} */ entry, /** @type {any[]} */ args)=>{
+                    await inside();
+                    return call(entry, args);
+                } }));
+            /** @type {(message: number) => unknown} */
+            let deliver = ()=>0;
+            assert.equal(await functions.CoInitializeEx.handler([0, COINIT_APARTMENTTHREADED]),
+                0);
+            const CLSID = '{91814EC0-B5F0-11D2-80B9-00104B1F6CEA}';
+            const [out, cookie] = [process.allocateFar(8), process.allocateFar(4)];
+            const wanted = guid(process, '{0000013E-0000-0000-C000-000000000046}');
+            const [CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE] = [4, 1];
+            assert.equal(await functions.CoRegisterClassObject.handler([guid(process, CLSID),
+                process.allocateFar(8), CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE, cookie]), 0);
+            assert.equal(await functions.CoGetCallContext.handler([wanted, out]) >>> 0,
+                0x80010117, 'RPC_E_CALL_COMPLETE outside of a call');
+            const registered = /** @type {any} */ (table.take(CLSID));
+            let asked = 0;
+            inside = async()=>{
+                asked++;
+                assert.equal(await functions.CoGetCallContext.handler([wanted, out]), 0);
+                const security = guest.ptr(out);
+                const outs = Array.from({ length: 7 }, ()=>process.allocateFar(16));
+                outs.forEach(at=>guest.fill(at, 0xee, 16));
+                assert.equal(await process.call(security,
+                    slotOf(process, security, 'QueryBlanket'), outs), 0);
+                // The principal's name and the identity are pointers, null whole; the rest dwords.
+                assert.deepEqual(outs.map((at, index)=>(index === 2 || index === 5
+                    ? guest.ptr(at) : guest.u32(at))), [10, 0, 0, 2, 2, 0, 0]);
+                assert.deepEqual(outs.map((at, index)=>guest.u8(at
+                    + (index === 2 || index === 5 ? width : 4))), Array(7).fill(0xee));
+            };
+            const { hr } = await table.endpoint(registered.endpoint)?.deliver({ kind: 'query',
+                object: registered.object, iid: '{12345678-0000-0000-C000-000000000046}' }) ?? {};
+            assert.equal(hr, 0);
+            assert.ok(asked > 0);
             process.end();
         });
 }

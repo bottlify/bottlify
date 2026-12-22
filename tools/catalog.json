@@ -1345,6 +1345,17 @@
    "read": "Two lines a file, as it starts and as it ends. `none`: a registry with a dead target was dropped in it, and any finalizer's test after that tests nothing or fails; end what holds the registry instead of dropping it. A file with only `starts` exited by itself and was not measured."
   },
   {
+   "path": "tools/generators/com-interfaces.mjs",
+   "category": "generators",
+   "kind": "generator",
+   "browser": false,
+   "question": "Rewrite what the public headers say of each COM interface the engine names (methods in order, how each argument is passed)",
+   "command": "node tools/generators/com-interfaces.mjs <directory of Wine's include files> [--check]",
+   "tests": [
+    "tools/generators/com-interfaces.test.js"
+   ]
+  },
+  {
    "path": "tools/generators/x86-corpus.mjs",
    "category": "generators",
    "kind": "generator",

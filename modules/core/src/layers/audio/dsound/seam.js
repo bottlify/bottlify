@@ -28,7 +28,7 @@
  *   address rather than returning a wrong value.
  */
 
-import { createComPublisher, IID_IUNKNOWN } from '../../bridge/com-seam.js';
+import { createComPublisher, handlersOf, IID_IUNKNOWN, methodsBy } from '../../bridge/com-seam.js';
 import { readGuid, GUID_NULL } from '../../../system/guid.js';
 import { createSoundBuffer, normaliseFormat, DSBSTATUS_PLAYING } from './buffers.js';
 import {
@@ -39,7 +39,6 @@ import {
 } from '../../win32/devices.js';
 import { parseGuid } from '../../../system/guid.js';
 import { GUID, struct } from '../../../system/layout.js';
-import { partsOf } from '../../../system/signature.js';
 import { wholeAddress } from '../../../system/address.js';
 import {
     FORMAT_WaveFormatEx, IID_IMediaObject, IID_IMediaObjectInPlace, MEDIASUBTYPE_IEEE_FLOAT,
@@ -462,12 +461,9 @@ const IDIRECTSOUNDNOTIFY_SLOTS = [
  * @param {Record<string, (target: any, args: number[]) => number | Promise<number>>} [implemented]
  *        A method that calls back into the guest answers with a promise.
  */
-export function describe(id, slots, implemented = {}){
-    return { id, methods: slots.map(sig=>{
-        const { name } = partsOf(sig);
-        return { sig, name, invoke: implemented[name] };
-    }) };
-}
+export const describe = (id, slots, implemented = {})=>({ id,
+    methods: methodsBy(id, slots, implemented).map(({ sig, name, method })=>
+        ({ sig, name, invoke: method })) });
 
 /**
  * DirectSound's counting (`bridge/com-seam.js`). Some interfaces keep counts
@@ -779,7 +775,8 @@ export function createDirectSound({
      *     placed: any } | null} */
     let describedBuffer = null;
     const bufferDescriptors = ()=>describedBuffer ??= {
-        buffer: describe(IID_IDirectSoundBuffer, IDIRECTSOUNDBUFFER_SLOTS, waking(bufferMethods)),
+        buffer: describe(IID_IDirectSoundBuffer, IDIRECTSOUNDBUFFER_SLOTS,
+            waking(handlersOf(IDIRECTSOUNDBUFFER_SLOTS, bufferMethods))),
         buffer8: describe(IID_IDirectSoundBuffer8, IDIRECTSOUNDBUFFER8_SLOTS,
             waking(bufferMethods)),
         notify: describe(IID_IDirectSoundNotify, IDIRECTSOUNDNOTIFY_SLOTS, waking(notifyMethods)),
@@ -1812,7 +1809,8 @@ export function createDirectSound({
         }
     }
 
-    const soundInterfaces = [describe(IID_IDirectSound, IDIRECTSOUND_SLOTS, soundMethods)];
+    const soundInterfaces = [describe(IID_IDirectSound, IDIRECTSOUND_SLOTS,
+        handlersOf(IDIRECTSOUND_SLOTS, soundMethods))];
     const sound8Interfaces = [
         ...soundInterfaces,
         describe(IID_IDirectSound8, IDIRECTSOUND8_SLOTS, soundMethods),

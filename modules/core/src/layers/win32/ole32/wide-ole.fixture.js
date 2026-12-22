@@ -10,9 +10,13 @@
  * pointer a method calls through, or hands on, is one it read.
  */
 
+import assert from 'node:assert/strict';
+import { after } from 'node:test';
+
 import { parametersOf, partsOf } from '../../../system/signature.js';
 import { createAccessors } from '../../memory/internal/accessors.js';
 import { Access, RegionKind, createRegionMap } from '../../memory/internal/regions.js';
+import { asDeclared } from '../common/com-declared.fixture.js';
 import { createGuest } from '../common/guest.js';
 import { oleProcess } from './ole2.fixture.js';
 import { createStorageFunctions } from './storage.js';
@@ -78,6 +82,15 @@ export function guestOf(process){
     return guest;
 }
 
+/**
+ * The tables published that are not as their headers declare them. Said once the file's tests are
+ * done: a method that hands one out is called by a sweep, which takes a throw for a read.
+ *
+ * @type {Set<string>}
+ */
+const undeclared = new Set();
+after(()=>assert.deepEqual([...undeclared], []));
+
 /** @type {WeakMap<object, { ole: any, storage: any }>} */
 const envs = new WeakMap();
 /** The methods behind each pointer published in a process. @type {WeakMap<object, Map<number, any[]>>} */
@@ -120,7 +133,13 @@ export function oleEnv(process){
     const vtables = { ...process.vtables,
         publish: (/** @type {any} */ object, /** @type {string} */ iid)=>{
             const pointer = process.vtables.publish(object, iid);
-            methods.set(pointer, object.interfaceFor(iid)?.methods ?? []);
+            const table = object.interfaceFor(iid)?.methods ?? [];
+            const wrong = asDeclared(iid, table);
+            if (wrong !== null)
+            {
+                undeclared.add(wrong);
+            }
+            methods.set(pointer, table);
             return pointer;
         } };
     /**

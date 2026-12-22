@@ -10,7 +10,10 @@
  */
 
 import { parametersOf, partsOf } from '../../../system/signature.js';
+import { handlersOf, methodsBy } from '../../bridge/com-seam.js';
 import { pointerWidth } from './pointers.js';
+
+export { handlersOf };
 
 /** IPersistFile's methods after IUnknown's three; GetClassID is IPersist's. */
 export const IPERSIST_FILE = Object.freeze([
@@ -37,12 +40,10 @@ export const IPERSIST_FILE = Object.freeze([
  * @returns {import('../ole32/objects.js').ComInterfaceDescriptor}
  */
 export function describe(id, signatures, implemented = {}){
-    return { id, methods: signatures.map(sig=>{
-        const { name } = partsOf(sig);
-        const method = implemented[name];
-        return { sig, name,
-            invoke: method ? (object, args)=>method(object.state, args, object) : undefined };
-    }) };
+    return { id, methods: methodsBy(id, signatures, implemented).map(({ sig, name, method })=>({
+        sig, name,
+        invoke: method ? (object, args)=>method(object.state, args, object) : undefined,
+    })) };
 }
 
 /**

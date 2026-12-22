@@ -24,7 +24,7 @@
 
 import { createComObject } from '../ole32/objects.js';
 import { guidBytes, parseGuid } from '../../../system/guid.js';
-import { describe } from '../common/com-interface.js';
+import { describe, handlersOf } from '../common/com-interface.js';
 import { safeArrayLayout } from '../common/safearray.js';
 import { utf16z } from '../common/utf16.js';
 
@@ -481,8 +481,10 @@ export function createDeviceEnumeration(host, store){
         state: filter,
         interfaces: [
             describe(IID_IMONIKER, IMONIKER_SLOTS, moniker),
-            describe(IID_IPERSIST_STREAM, IMONIKER_SLOTS.slice(0, 5), moniker),
-            describe(IID_IPERSIST, IMONIKER_SLOTS.slice(0, 1), moniker),
+            describe(IID_IPERSIST_STREAM, IMONIKER_SLOTS.slice(0, 5),
+                handlersOf(IMONIKER_SLOTS.slice(0, 5), moniker)),
+            describe(IID_IPERSIST, IMONIKER_SLOTS.slice(0, 1),
+                handlersOf(IMONIKER_SLOTS.slice(0, 1), moniker)),
         ],
     }), IID_IMONIKER);
 

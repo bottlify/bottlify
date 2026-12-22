@@ -1429,8 +1429,7 @@ export function createDirectMusic(host){
                 putGuid(out, ids.CLSID_DIRECTMUSIC_SYNTH);
                 return S_OK;
             }],
-            ['HRESULT SetDirectSound(LPDIRECTSOUND pDirectSound, LPDIRECTSOUNDBUFFER '
-                + 'pDirectSoundBuffer)', ()=>S_OK],
+            ['HRESULT SetDirectSound(LPDIRECTSOUND pDirectSound, HWND hWnd)', ()=>S_OK],
         ]);
         const eight = [...methods, /** @type {ComMethodEntry} */ (
             ['HRESULT SetExternalMasterClock(IReferenceClock *pClock)', ()=>E_NOTIMPL])];

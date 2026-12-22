@@ -27,6 +27,7 @@ function dialogs(width = /** @type {4 | 8} */ (4)){
             classes.set(clsid, factory),
     }), {
         guest: guestOver(bytes, width),
+        callMethod: async()=>0,
         allocate: n=>{
             const at = heap;
             heap += n;

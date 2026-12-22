@@ -786,10 +786,10 @@ export function createOleFunctions(host){
             }
             guest.setGuid(block, clsid);
             guest.setGuid(block + GUID_SIZE, IID_IPSFACTORYBUFFER);
-            guest.set32(block + GUID_SIZE * 2, 0);
+            guest.setPtr(block + GUID_SIZE * 2, 0);
             const hr = (await (fromServer(clsid, block, block + GUID_SIZE, block + GUID_SIZE * 2,
                 thread) ?? REGDB_E_CLASSNOTREG)) | 0;
-            const factory = guest.u32(block + GUID_SIZE * 2);
+            const factory = guest.ptr(block + GUID_SIZE * 2);
             host.heap.free(block);
             return hr < 0 ? 0 : factory;
         },

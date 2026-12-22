@@ -26,11 +26,10 @@
  */
 
 import { verifyGuestRange } from '../../../system/port.js';
-import { createComPublisher, IID_IUNKNOWN } from '../../bridge/com-seam.js';
+import { createComPublisher, handlersOf, IID_IUNKNOWN, methodsBy } from '../../bridge/com-seam.js';
 import { GUID_NULL, readGuid, parseGuid } from '../../../system/guid.js';
 import { wholeAddress } from '../../../system/address.js';
 import { GUID, struct } from '../../../system/layout.js';
-import { partsOf } from '../../../system/signature.js';
 import {
     createInputDevice, objectsOf, KEYBOARD, MOUSE, DIMOUSE_OFS, MOUSE_BUTTONS,
 } from './devices.js';
@@ -572,15 +571,11 @@ export function describe(id, slots, implemented = {}, options = {}){
         /** @type {{ name: string, argBytes?: number, sig?: string, invoke?: (target: any, args: number[]) => any }[]} */
         methods: [],
     };
-    descriptor.methods = slots.map(sig=>{
-        const { name } = partsOf(sig);
-        const invoke = implemented[name];
-        return {
-            sig, name,
-            invoke: invoke && ((/** @type {any} */ target, /** @type {number[]} */ given)=>
-                invoke(target, given, descriptor)),
-        };
-    });
+    descriptor.methods = methodsBy(id, slots, implemented).map(({ sig, name, method })=>({
+        sig, name,
+        invoke: method && ((/** @type {any} */ target, /** @type {number[]} */ given)=>
+            method(target, given, descriptor)),
+    }));
     return descriptor;
 }
 
@@ -1846,17 +1841,23 @@ export function createDirectInput(
     // the roots: they are what GetCapabilities' device type and the string
     // structures are answered in.
     const deviceInterfaces = ()=>[
-        describe(IID_IDirectInputDeviceA, IDIRECTINPUTDEVICE_SLOTS, deviceMethods,
+        describe(IID_IDirectInputDeviceA, IDIRECTINPUTDEVICE_SLOTS,
+            handlersOf(IDIRECTINPUTDEVICE_SLOTS, deviceMethods),
             { legacy: true }),
-        describe(IID_IDirectInputDeviceW, IDIRECTINPUTDEVICE_SLOTS, deviceMethods,
+        describe(IID_IDirectInputDeviceW, IDIRECTINPUTDEVICE_SLOTS,
+            handlersOf(IDIRECTINPUTDEVICE_SLOTS, deviceMethods),
             { legacy: true, wide: true }),
-        describe(IID_IDirectInputDevice2A, IDIRECTINPUTDEVICE2_SLOTS, deviceMethods,
+        describe(IID_IDirectInputDevice2A, IDIRECTINPUTDEVICE2_SLOTS,
+            handlersOf(IDIRECTINPUTDEVICE2_SLOTS, deviceMethods),
             { legacy: true }),
-        describe(IID_IDirectInputDevice2W, IDIRECTINPUTDEVICE2_SLOTS, deviceMethods,
+        describe(IID_IDirectInputDevice2W, IDIRECTINPUTDEVICE2_SLOTS,
+            handlersOf(IDIRECTINPUTDEVICE2_SLOTS, deviceMethods),
             { legacy: true, wide: true }),
-        describe(IID_IDirectInputDevice7A, IDIRECTINPUTDEVICE7_SLOTS, deviceMethods,
+        describe(IID_IDirectInputDevice7A, IDIRECTINPUTDEVICE7_SLOTS,
+            handlersOf(IDIRECTINPUTDEVICE7_SLOTS, deviceMethods),
             { legacy: true }),
-        describe(IID_IDirectInputDevice7W, IDIRECTINPUTDEVICE7_SLOTS, deviceMethods,
+        describe(IID_IDirectInputDevice7W, IDIRECTINPUTDEVICE7_SLOTS,
+            handlersOf(IDIRECTINPUTDEVICE7_SLOTS, deviceMethods),
             { legacy: true, wide: true }),
         describe(IID_IDirectInputDevice8A, IDIRECTINPUTDEVICE8_SLOTS, deviceMethods),
         describe(IID_IDirectInputDevice8W, IDIRECTINPUTDEVICE8_SLOTS, deviceMethods,
@@ -2242,9 +2243,11 @@ export function createDirectInput(
     // A root before 8 is one object with two tables, the ANSI and the wide
     // IDirectInput7; each earlier generation's pointer is the same table, which
     // holds its methods first, and the wide one is the object's IUnknown.
-    const legacyA = describe(IID_IDirectInput7A, IDIRECTINPUT7_SLOTS, rootMethods,
+    const legacyA = describe(IID_IDirectInput7A, IDIRECTINPUT7_SLOTS,
+        handlersOf(IDIRECTINPUT7_SLOTS, rootMethods),
         { legacy: true });
-    const legacyW = describe(IID_IDirectInput7W, IDIRECTINPUT7_SLOTS, rootMethods,
+    const legacyW = describe(IID_IDirectInput7W, IDIRECTINPUT7_SLOTS,
+        handlersOf(IDIRECTINPUT7_SLOTS, rootMethods),
         { legacy: true, wide: true, identity: true });
     /** @param {string} id @param {any} table */
     const sameAs = (id, table)=>({ ...table, id, sharedWith: table.id, identity: false });
@@ -2253,8 +2256,10 @@ export function createDirectInput(
         sameAs(IID_IDirectInputW, legacyW), sameAs(IID_IDirectInput2W, legacyW), legacyW,
     ];
     const rootInterfaces8 = [
-        describe(IID_IDirectInput8A, IDIRECTINPUT8_SLOTS, rootMethods),
-        describe(IID_IDirectInput8W, IDIRECTINPUT8_SLOTS, rootMethods, { wide: true }),
+        describe(IID_IDirectInput8A, IDIRECTINPUT8_SLOTS,
+            handlersOf(IDIRECTINPUT8_SLOTS, rootMethods)),
+        describe(IID_IDirectInput8W, IDIRECTINPUT8_SLOTS,
+            handlersOf(IDIRECTINPUT8_SLOTS, rootMethods), { wide: true }),
     ];
     const isRootOf = (/** @type {string} */ id, /** @type {boolean} */ eight)=>
         (eight ? rootInterfaces8 : legacyRootInterfaces).some(entry=>entry.id === id);

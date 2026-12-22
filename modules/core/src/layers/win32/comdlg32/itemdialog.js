@@ -71,6 +71,10 @@ export const SAVE_OPTIONS = FOS_OVERWRITEPROMPT | FOS_NOREADONLYRETURN | FOS_PAT
 const UNDEFINED_OPTIONS = 0x00000001 | 0x00000010 | 0x00000400 | 0x00080000 | 0x00400000
     | 0x00800000 | 0x01000000 | 0x04000000 | 0x08000000;
 
+/** IUnknown's slots, as a site's are called. */
+const SLOT_QUERY_INTERFACE = 0;
+const SLOT_ADD_REF = 1;
+const SLOT_RELEASE = 2;
 /** How long a dialog's strings may be, in characters. */
 const MAX_TEXT = 32767;
 
@@ -79,9 +83,9 @@ const MAX_TEXT = 32767;
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  CoTaskMemAlloc: what the caller frees.
  * @property {(api: string, detail: string) => void} [divergence]
- * @property {(object: any, interfaceId: string) => number} [publish]
- *           The guest pointer of one of an object's interfaces, as QueryService
- *           hands one out.
+ * @property {(object: number, slot: number, args: number[]) => Promise<number>} callMethod
+ *     a method of the program's object, on the calling thread
+ * @property {(object: any, interfaceId: string) => number} [publish]  one of an object's pointers
  */
 
 /**
@@ -484,24 +488,39 @@ export function registerFileDialogClasses(registry, host){
         { sig: 'HRESULT ContextSensitiveHelp(BOOL fEnterMode)',
             name: 'ContextSensitiveHelp', invoke: ()=>S_OK },
     ];
-    /** IObjectWithSite: a site kept and handed back. */
+    /**
+     * The site let go of, and `site` kept in its place, a reference of its own on it.
+     *
+     * @param {any} state @param {number} site
+     */
+    const keepSite = async(state, site)=>{
+        if (site !== 0)
+        {
+            await host.callMethod(site, SLOT_ADD_REF, []);
+        }
+        const before = state.site;
+        state.site = site;
+        if (before !== 0)
+        {
+            await host.callMethod(before, SLOT_RELEASE, []);
+        }
+    };
+    /** IObjectWithSite: a site kept, and handed back by the interface asked for. */
     const withSite = [
-        { sig: 'HRESULT SetSite(IUnknown *pUnkSite)',
-            name: 'SetSite', invoke: (/** @type {any} */ object,
-            /** @type {number[]} */ [site])=>
-            {
-                object.state.site = site;
+        { sig: 'HRESULT SetSite(IUnknown *pUnkSite)', name: 'SetSite',
+            invoke: async(/** @type {any} */ object, /** @type {number[]} */ [site])=>{
+                await keepSite(object.state, site);
                 return S_OK;
             } },
-        { sig: 'HRESULT GetSite(REFIID riid, void **ppvSite)',
-            name: 'GetSite', invoke: (/** @type {any} */ _object,
-            /** @type {number[]} */ [, out])=>
-            {
-                if (out !== 0)
+        { sig: 'HRESULT GetSite(REFIID riid, void **ppvSite)', name: 'GetSite',
+            invoke: (/** @type {any} */ object, /** @type {number[]} */ [iid, out])=>{
+                if (out === 0)
                 {
-                    guest.setPtr(out, 0);
+                    return E_POINTER;
                 }
-                return E_FAIL;
+                guest.setPtr(out, 0);
+                return object.state.site === 0 ? E_FAIL
+                    : host.callMethod(object.state.site, SLOT_QUERY_INTERFACE, [iid, out]);
             } },
     ];
 
@@ -598,8 +617,13 @@ export function registerFileDialogClasses(registry, host){
             { sig: 'HRESULT SetNavigationRoot(IShellItem *psi)',
                 name: 'SetNavigationRoot', invoke: (/** @type {any} */ _object,
                 /** @type {number[]} */ [item])=>(item === 0 ? E_INVALIDARG : S_OK) }];
-        registry.registerClass(save ? CLSID_FILE_SAVE_DIALOG : CLSID_FILE_OPEN_DIALOG, ()=>({
-            interfaces: [
+        registry.registerClass(save ? CLSID_FILE_SAVE_DIALOG : CLSID_FILE_OPEN_DIALOG, ()=>{
+            const state = { save, types: null, typeIndex: 0,
+                options: save ? SAVE_OPTIONS : OPEN_OPTIONS,
+                fileName: null, title: '', okLabel: '', nameLabel: '', extension: '',
+                client: null, sinks: new Map(), cookies: 0, controls: new Map(), site: 0 };
+            return { state, lastRelease: ()=>(state.site === 0 ? undefined
+                : keepSite(state, 0)), interfaces: [
                 { id: save ? IID_IFILESAVEDIALOG : IID_IFILEOPENDIALOG, methods },
                 { id: IID_IFILEDIALOG, methods: common },
                 { id: IID_IFILEDIALOG2, methods: second },
@@ -612,10 +636,7 @@ export function registerFileDialogClasses(registry, host){
                 { id: IID_IOLEWINDOW, methods: oleWindow },
                 { id: IID_IOBJECTWITHSITE, methods: withSite },
                 { id: IID_ISERVICEPROVIDER, methods: services },
-            ],
-            state: { save, types: null, typeIndex: 0, options: save ? SAVE_OPTIONS : OPEN_OPTIONS,
-                fileName: null, title: '', okLabel: '', nameLabel: '', extension: '',
-                client: null, sinks: new Map(), cookies: 0, controls: new Map(), site: 0 },
-        }));
+            ] };
+        });
     }
 }
