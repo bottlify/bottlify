@@ -3026,7 +3026,7 @@ are documented as neither fair nor first come, first served. A waiter passed ove
 guest's clock keeps the lock it is handed (the bound is chosen, not Windows'). An XP program that
 counts on the order does not get it. *2026-12-22.*
 
-**A306. An object's value in a D3DX effect is a pointer of the process, a structure's members follow
+**A309. An object's value in a D3DX effect is a pointer of the process, a structure's members follow
 one another unpadded (`d3dx9/effect-model.js`).** A texture, a string or a shader takes four bytes of a
 parameter's data at 32 bits and eight at 64, which `D3DXPARAMETER_DESC.Bytes`, GetValue and SetValue
 count, and a structure of a FLOAT and a texture holds the pointer at its fourth byte. That is how
