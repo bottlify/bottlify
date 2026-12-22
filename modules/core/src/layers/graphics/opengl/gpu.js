@@ -970,6 +970,7 @@ export function createGpuRenderer(services){
 
     /**
      * @typedef {Object} Recording
+     * @property {object} context  whose it is
      * @property {UniformRecording} uniforms
      * @property {CommandList} commands
      * @property {any[]} draws  the draw commands it fills, its own until it is replayed
@@ -992,8 +993,20 @@ export function createGpuRenderer(services){
      * @property {number} cut  the number of its cut, had since it was opened
      * @property {number} aside  the backend's count of what was let go of, as it was opened
      */
-    /** By context, those open. @type {Map<object, Recording>} */
-    const recordings = new Map();
+    /** Those open, the one begun first ahead: a context's at most one. A list, as a map
+     * emptied at every frame's end is made anew each time. @type {Recording[]} */
+    const recordings = [];
+    /** @param {object} context @returns {Recording | null}  what it recorded and is not cut off */
+    const openOf = context=>{
+        for (let k = 0; k < recordings.length; k++)
+        {
+            if (recordings[k].context === context)
+            {
+                return recordings[k];
+            }
+        }
+        return null;
+    };
     let nextFrame = 1;
     /** Frames recorded and not yet flushed: what a buffer write may still collide with. */
     /** @type {Set<number>} */
@@ -2006,7 +2019,7 @@ export function createGpuRenderer(services){
         }
         const { rows, layers } = extentOf(texture, image);
         const surfaces = drawables.get(context);
-        const recorded = surfaces && recordings.has(context)
+        const recorded = surfaces && openOf(context)
             ? flush(context, surfaces, null) : chain;
         /** @type {Uint8Array | null} */
         let bytes = null;
@@ -3255,10 +3268,11 @@ export function createGpuRenderer(services){
 
     /** @param {object} context */
     const recordingOf = context=>{
-        let recording = recordings.get(context);
+        let recording = openOf(context);
         if (!recording)
         {
             recording = {
+                context,
                 commands: spareCommands.pop() ?? new CommandList(),
                 draws: spareDraws.pop() ?? [], drawn: 0,
                 pipelines: spareCommands.pop() ?? new CommandList(),
@@ -3279,7 +3293,7 @@ export function createGpuRenderer(services){
                 aside: backend.frames.aside,
             };
             unflushed.add(recording.id);
-            recordings.set(context, recording);
+            recordings.push(recording);
         }
         return recording;
     };
@@ -7889,15 +7903,20 @@ export function createGpuRenderer(services){
 
     /** The cut a recording still open is sent if it was begun before, for `sendLongOpen`. */
     let openSince = 0;
-    /** Apart from `cutOff`: a walk of the map's pairs made one a frame. @param {Recording} open @param {object} context */
-    const sendLongOpen = (open, context)=>{
-        const surfaces = drawables.get(context);
-        if (surfaces && open.cut < openSince)
+    /** Sends each recording begun before `openSince`, the first begun first. */
+    const sendLongOpen = ()=>{
+        for (let k = 0; k < recordings.length; k++)
         {
-            // Sent through `cutOff`, which looks for those older than this one.
-            const since = openSince;
-            void flush(context, surfaces, null);
-            openSince = since;
+            const { context, cut } = recordings[k];
+            const surfaces = drawables.get(context);
+            if (surfaces && cut < openSince)
+            {
+                // Sent through `cutOff`, which looks for those older than this one.
+                const since = openSince;
+                void flush(context, surfaces, null);
+                openSince = since;
+                k = -1;
+            }
         }
     };
 
@@ -7911,9 +7930,13 @@ export function createGpuRenderer(services){
      */
     const cutOff = context=>{
         const recording = recordingOf(context);
-        recordings.delete(context);
+        for (let k = recordings.indexOf(recording) + 1; k < recordings.length; k++)
+        {
+            recordings[k - 1] = recordings[k];
+        }
+        recordings.pop();
         openSince = recording.cut - OPEN_CUTS;
-        recordings.forEach(sendLongOpen);
+        sendLongOpen();
         backend.markPresent(undefined, recording.cut);
         return recording;
     };
@@ -7931,7 +7954,7 @@ export function createGpuRenderer(services){
      */
     const recordingInto = context=>{
         const surfaces = drawables.get(context) ?? null;
-        const open = recordings.get(context);
+        const open = openOf(context);
         if (surfaces && open && open.commands.length * COMMAND_BYTES + open.uniforms.bytes
             + open.bytes + backend.frames.aside - open.aside > RECORDING_BYTES)
         {
@@ -8039,7 +8062,7 @@ export function createGpuRenderer(services){
                 return null;
             }
             const surfaces = drawables.get(context);
-            const recorded = surfaces && recordings.has(context)
+            const recorded = surfaces && openOf(context)
                 ? flush(context, surfaces, null) : chain;
             /** @type {Uint8Array | null} */
             let bytes = null;
@@ -8444,7 +8467,7 @@ export function createGpuRenderer(services){
             }
             conditions.set(context, { query, inverted });
             const surfaces = drawables.get(context);
-            if (!query.available && surfaces && recordings.get(context)?.ending?.includes(query))
+            if (!query.available && surfaces && openOf(context)?.ending?.includes(query))
             {
                 void flush(context, surfaces, null);
             }
@@ -8457,7 +8480,7 @@ export function createGpuRenderer(services){
          */
         flushContext(context){
             const surfaces = drawables.get(context);
-            if (surfaces && recordings.has(context))
+            if (surfaces && openOf(context))
             {
                 void flush(context, surfaces, null);
             }
@@ -8486,7 +8509,7 @@ export function createGpuRenderer(services){
          * @returns {{ signalled: () => boolean, done: Promise<void>, flush: () => void }}
          */
         fence(context){
-            const recording = recordings.get(context);
+            const recording = openOf(context);
             let signalled = false;
             /** @type {Promise<void>} */
             const done = (recording
@@ -8506,7 +8529,7 @@ export function createGpuRenderer(services){
                 // Everything the context recorded so far, as glFlush would.
                 flush: ()=>{
                     const surfaces = drawables.get(context);
-                    if (recordings.has(context) && surfaces)
+                    if (openOf(context) && surfaces)
                     {
                         void flush(context, surfaces, null);
                     }

@@ -20,12 +20,17 @@ const SITES_TOLD = 'sites: each booked on the function that allocated';
 const saidBy = (bench, args, node = [])=>execFileSync(process.execPath, [...node, bench, ...args],
     { encoding: 'utf8' });
 
-/** The KB a frame each side made. @param {string} bench @param {readonly string[]} args */
+/**
+ * The KB a frame each side made, and the draws of it the device had, where the bench says.
+ *
+ * @param {string} bench @param {readonly string[]} args
+ */
 export function garbageOf(bench, args){
     const out = saidBy(bench, [...args, '--sites', '0']);
     const total = /allocated a frame, sampled: engine (\d+) KB, worker (\d+) KB/.exec(out);
     assert.ok(total, `the bench said what each side allocated:\n${out.slice(-2000)}`);
-    return { engine: Number(total[1]), worker: Number(total[2]) };
+    return { engine: Number(total[1]), worker: Number(total[2]),
+        drawn: Number(/the device drew (\d+) a frame/.exec(out)?.[1] ?? 0) };
 }
 
 /**

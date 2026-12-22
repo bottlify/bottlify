@@ -128,6 +128,13 @@ export function playedOpengl(factory, services){
         free: memory.free,
     }), { write: services.writeBack, pointerSize: services.pointerSize,
         borrower: services.borrower });
+    /** Apart from `spent`, which made what this closes over at every batch.
+     * @param {Promise<any>} sent @param {ArrayBufferLike} buffer @param {() => void} give */
+    const spentAfter = (sent, buffer, give)=>{
+        // Whatever became of it: a batch never given back stops the ring for good.
+        const spent = ()=>played.spent(buffer, give);
+        sent.then(spent, spent);
+    };
     return {
         ...played,
         /**
@@ -140,9 +147,7 @@ export function playedOpengl(factory, services){
             const sent = played.root.filled?.();
             if (sent)
             {
-                // Whatever became of it: a batch never given back stops the ring for good.
-                const spent = ()=>played.spent(buffer, give);
-                sent.then(spent, spent);
+                spentAfter(sent, buffer, give);
                 return;
             }
             played.spent(buffer, give);
