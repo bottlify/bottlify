@@ -12,6 +12,7 @@
 import { trackedRun } from './system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Level } from './layers/log/internal/journal.js';
 import { createDoorbell, NoRoom, openDoorbell } from '@bottlify/cellar';
 import { testPageFile } from './process/page-file.fixture.js';
 import {
@@ -1554,9 +1555,9 @@ test('a missing import called a thousand times is announced once and counted a t
         'and the count diagnostics reports');
     assert.equal(written.length, 1000,
         'the journal is a ring that never waits, so it keeps a record a call');
-    assert.deepEqual(written[0], ['warn', 'unimplemented', '{0}',
+    assert.deepEqual(written[0], [Level.WARN, 'unimplemented', '{0}',
         'import=KERNEL32.dll!iswspace origin=system count=1']);
-    assert.deepEqual(written.at(-1), ['warn', 'unimplemented', '{0}',
+    assert.deepEqual(written.at(-1), [Level.WARN, 'unimplemented', '{0}',
         'import=KERNEL32.dll!iswspace origin=system count=1000']);
 });
 
@@ -2366,7 +2367,7 @@ test('a shader that compiled is a journal line only when asked, one that failed 
     const journalled = shaders=>{
         /** @type {any} */
         let watcher = null;
-        /** @type {[string, string, string][]} */
+        /** @type {[number, string, string][]} */
         const written = [];
         journalEvents({ onAny: (/** @type {any} */ w)=>{ watcher = w; } },
             { write: (level, category, _template, text)=>written.push([level, category, text]) },
@@ -2380,10 +2381,10 @@ test('a shader that compiled is a journal line only when asked, one that failed 
     };
     const quiet = journalled(false);
     assert.equal(quiet.length, 1, 'off: only the failure');
-    assert.equal(quiet[0][0], 'warn');
+    assert.equal(quiet[0][0], Level.WARN);
     assert.match(quiet[0][2], /float4 vsh/, 'the failed one with its source');
     const asked = journalled(true);
-    assert.deepEqual(asked[0], ['info', 'shader-compiled',
+    assert.deepEqual(asked[0], [Level.INFO, 'shader-compiled',
         'D3DXCompileShader vs_2_0 vsh defines=[EVA_SM_2_0=1 FOG=]']);
     assert.doesNotMatch(asked[0][2], /float4/, 'no source for one that compiled');
 });

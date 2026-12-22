@@ -1090,7 +1090,9 @@
    "question": "A 64-bit process's handler answers the same call the same wherever its memory lies: RAX whole, what it writes, what it faults on; and none cuts an address it is handed whole back to a dword",
    "command": "node tools/checks/check-wide-addresses.mjs [--list] [--high 0x90100000] [--known FILE] [--write-known] [--trace]",
    "tests": [
-    "tools/checks/check-wide-addresses.test.js"
+    "tools/checks/check-wide-addresses.test.js",
+    "tools/checks/whole-sizes.test.js",
+    "tools/checks/exports-register.test.js"
    ],
    "parts": [
     "tools/checks/wide-addresses-known.json",
@@ -1418,6 +1420,17 @@
    "parts": [
     "tools/checks/garbage-run.mjs",
     "tools/checks/garbage-baseline.json"
+   ]
+  },
+  {
+   "path": "tools/generators/com-interfaces.mjs",
+   "category": "generators",
+   "kind": "generator",
+   "browser": false,
+   "question": "Rewrite what the public headers say of each COM interface the engine names (methods in order, how each argument is passed)",
+   "command": "node tools/generators/com-interfaces.mjs <directory of Wine's include files> [--check]",
+   "tests": [
+    "tools/generators/com-interfaces.test.js"
    ]
   },
   {

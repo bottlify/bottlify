@@ -142,9 +142,16 @@ export function createStreams(host){
     const { guest } = host;
     /** A DWORD answered through an out-parameter the caller may leave NULL. @param {number} address @param {number} value */
     const answerOut = (address, value)=>{
-        if ((address >>> 0) !== 0)
+        if (address !== 0)
         {
             guest.set32(address, value);
+        }
+    };
+    /** An address or a handle, the same way. @param {number} address @param {number} value */
+    const answerPtr = (address, value)=>{
+        if (address !== 0)
+        {
+            guest.setPtr(address, value);
         }
     };
     /** A QWORD answered through an out-parameter the caller may leave NULL. @param {number} address @param {number} value */
@@ -354,7 +361,7 @@ export function createStreams(host){
             name: 'Read', invoke: async(object, [buffer, wanted, countOut])=>{
                 const state = stateOf(object);
                 answerOut(countOut, 0);
-                if ((buffer >>> 0) === 0 && (wanted >>> 0) !== 0)
+                if (buffer === 0 && (wanted >>> 0) !== 0)
                 {
                     return STG_E_INVALIDPOINTER;
                 }
@@ -394,14 +401,14 @@ export function createStreams(host){
                     answerOut(countOut, 0);
                     return S_OK;
                 }
-                if ((buffer >>> 0) === 0)
+                if (buffer === 0)
                 {
                     return STG_E_INVALIDPOINTER;
                 }
                 const { backing, position } = state;
                 const length = count >>> 0;
                 const ok = backing.kind === 'memory'
-                    ? backing.write(position, wholeAddress(buffer), length)
+                    ? backing.write(position, buffer, length)
                     : await scratch(length + 4, async block=>{
                         // Take ownership before the seek can suspend this call.
                         guest.copy(block + 4, buffer, length);
@@ -547,7 +554,9 @@ export function createStreams(host){
                     length: quad(lengthLow, lengthHigh >>> 0) });
                 return S_OK;
             } },
-        { name: 'UnlockRegion', argBytes: 24, quadwords: [1, 3], invoke: (object, words)=>{
+        { sig: 'HRESULT UnlockRegion(ULARGE_INTEGER libOffset, ULARGE_INTEGER cb, DWORD '
+                + 'dwLockType)',
+        name: 'UnlockRegion', invoke: (object, words)=>{
             const [offsetLow, offsetHigh, lengthLow, lengthHigh] = words;
             const { locks } = stateOf(object);
             const offset = quad(offsetLow, offsetHigh >>> 0);
@@ -564,7 +573,7 @@ export function createStreams(host){
         { sig: 'HRESULT Stat(STATSTG *pstatstg, DWORD grfStatFlag)',
             name: 'Stat', invoke: async(object, [out, flags])=>{
                 const state = stateOf(object);
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return STG_E_INVALIDPOINTER;
                 }
@@ -641,7 +650,7 @@ export function createStreams(host){
         {
             return E_INVALIDARG;
         }
-        answerOut(out, 0);
+        answerPtr(out, 0);
         if ((path >>> 0) === 0)
         {
             return (0x80070000 | ERROR_PATH_NOT_FOUND) | 0;
@@ -667,7 +676,7 @@ export function createStreams(host){
             await kernel32('CloseHandle', [handle]);
             return E_OUTOFMEMORY;
         }
-        answerOut(out, stream);
+        answerPtr(out, stream);
         return S_OK;
     };
     /**
@@ -683,7 +692,7 @@ export function createStreams(host){
         handler: ([path, mode, out])=>{
             if (((mode >>> 0) & (STGM_CONVERT | STGM_DELETEONRELEASE | STGM_TRANSACTED)) !== 0)
             {
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 return E_INVALIDARG;
             }
             return openFile(width, path, mode >>> 0, 0, false, out);
@@ -708,7 +717,7 @@ export function createStreams(host){
             handler: ([path, mode, attributes, create, , out])=>{
                 if (((mode >>> 0) & STGM_TRANSACTED) !== 0 && (mode & STGM_ACCESS) === STGM_READ)
                 {
-                    answerOut(out, 0);
+                    answerPtr(out, 0);
                     return E_INVALIDARG;
                 }
                 return openFile('W', path, mode >>> 0, attributes >>> 0, create !== 0, out);

@@ -15,6 +15,8 @@ import { createWindowDirectory } from './directory.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { intersectAreas } from './paint.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { longCall } from '../common/long-call.fixture.js';
+import { paramsOf } from '../common/pointers.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 /**
@@ -6364,12 +6366,12 @@ test('GetWindowLongPtrW and GetClassLongPtrW read a procedure as the wide calls 
     assert.equal(fns.GetWindowLongPtrA.handler([hwnd, GWLP_WNDPROC]), BigInt(WNDPROC));
     assert.equal(Number(fns.GetWindowLongPtrW.handler([hwnd, GWLP_WNDPROC]) & 0xffff0000n),
         0xffff0000, 'an ANSI procedure, read wide: a handle, as GetWindowLongW answers');
-    fns.SetWindowLongPtrW.handler([hwnd, GWLP_WNDPROC, 0x402000, 0]);
+    fns.SetWindowLongPtrW.handler([hwnd, GWLP_WNDPROC, 0x402000]);
     assert.equal(fns.GetWindowLongPtrW.handler([hwnd, GWLP_WNDPROC]), 0x402000n,
         'set wide, read wide: its address');
     assert.equal(fns.GetWindowLongW.handler([hwnd, GWLP_WNDPROC]), 0x402000);
 
-    fns.SetClassLongPtrW.handler([hwnd, GCLP_WNDPROC, 0x403000, 0]);
+    fns.SetClassLongPtrW.handler([hwnd, GCLP_WNDPROC, 0x403000]);
     assert.equal(fns.GetClassLongPtrW.handler([hwnd, GCLP_WNDPROC]), 0x403000n);
     assert.equal(fns.GetClassLongW.handler([hwnd, GCLP_WNDPROC]), 0x403000);
 });
@@ -6393,16 +6395,16 @@ test('a 64-bit window\'s GWLP_ longs: an address zero-extended, USERDATA and ID 
     assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
     const hwnd = createWindow(fns, memory);
     const high = 0x9000_2000;
-    fns.SetWindowLongPtrA.handler([hwnd, GWLP_WNDPROC, high, 0]);
+    fns.SetWindowLongPtrA.handler([hwnd, GWLP_WNDPROC, high]);
     assert.equal(fns.GetWindowLongPtrA.handler([hwnd, GWLP_WNDPROC]), BigInt(high));
-    fns.SetWindowLongPtrA.handler([hwnd, GWLP_HINSTANCE, high, 0]);
+    fns.SetWindowLongPtrA.handler([hwnd, GWLP_HINSTANCE, high]);
     assert.equal(fns.GetWindowLongPtrA.handler([hwnd, GWLP_HINSTANCE]), BigInt(high));
     for (const index of [GWLP_USERDATA, GWLP_ID])
     {
-        assert.equal(fns.SetWindowLongPtrA.handler([hwnd, index, 0x89abcdef, 0x01234567]), 0n);
+        assert.equal(fns.SetWindowLongPtrA.handler([hwnd, index, 0x0123456789abcdefn]), 0n);
         assert.equal(fns.GetWindowLongPtrA.handler([hwnd, index]), 0x0123456789abcdefn,
             'all eight bytes');
-        assert.equal(fns.SetWindowLongPtrA.handler([hwnd, index, high, 0]),
+        assert.equal(fns.SetWindowLongPtrA.handler([hwnd, index, high]),
             0x0123456789abcdefn, 'answers the long it replaced, whole');
         assert.equal(fns.GetWindowLongPtrA.handler([hwnd, index]), BigInt(high),
             'an address past 2 GiB is itself');
@@ -8305,15 +8307,18 @@ test('a 64-bit process\'s low-level hook structures hold dwExtraInfo on an eight
         // winuser.h under _WIN64: MSLLHOOKSTRUCT is 32 bytes with dwExtraInfo at
         // 24, KBDLLHOOKSTRUCT 24 bytes with it at 16; a 32-bit process's are 24
         // and 20 bytes, the fields one after another.
-        const mouse = new Uint8Array(new Uint32Array([10, 20, 0x780000, 1, 99, 0xfeed]).buffer);
-        const keys = new Uint8Array(new Uint32Array([0x41, 0x1e, 0x10, 99, 0xfeed]).buffer);
-        assert.equal(lowLevelLayout(14, mouse, false), mouse);
-        assert.equal(lowLevelLayout(13, keys, false), keys);
+        const mouse = new Uint8Array(new Uint32Array(
+            [10, 20, 0x780000, 1, 99, 0xfeed, 0xbeef]).buffer);
+        const keys = new Uint8Array(new Uint32Array([0x41, 0x1e, 0x10, 99, 0xfeed, 0xbeef]).buffer);
         /** @param {Uint8Array} bytes */
         const dwords = bytes=>[...new Uint32Array(bytes.slice().buffer)];
         assert.deepEqual(dwords(lowLevelLayout(14, mouse, true)),
-            [10, 20, 0x780000, 1, 99, 0, 0xfeed, 0]);
-        assert.deepEqual(dwords(lowLevelLayout(13, keys, true)), [0x41, 0x1e, 0x10, 99, 0xfeed, 0]);
+            [10, 20, 0x780000, 1, 99, 0, 0xfeed, 0xbeef]);
+        assert.deepEqual(dwords(lowLevelLayout(13, keys, true)),
+            [0x41, 0x1e, 0x10, 99, 0xfeed, 0xbeef]);
+        assert.deepEqual(dwords(lowLevelLayout(14, mouse, false)),
+            [10, 20, 0x780000, 1, 99, 0xfeed]);
+        assert.deepEqual(dwords(lowLevelLayout(13, keys, false)), [0x41, 0x1e, 0x10, 99, 0xfeed]);
     });
 
 test('SetWindowPlacement keeps the normal place and shows the window as its showCmd says', ()=>{
@@ -8477,6 +8482,49 @@ test('64-bit MDI uses the same creation layouts for a request, a client and its 
         assert.equal(guest.ptr(asked + 16), HINSTANCE);
         assert.equal(guest.u32(asked + 32), 80);
         assert.equal(guest.u64(asked + 48), 0x200001234n);
+    });
+
+test('a 64-bit program\'s WPARAM and LPARAM reach its procedure whole, by every way there',
+    async()=>{
+        const [W, L] = [0x7ff8123456789abdn, 0x90000001n];
+        const { fns, memory, dispatched, queue } = setup({ heap: true, pointerSize: 8 });
+        memory.putString(CLASS_NAME, 'MainWnd');
+        memory.putU32s(CLASS_STRUCT, [0x0003, 0, WNDPROC, 0, 0, 0, HINSTANCE, 0, 0x11, 0, 0x22, 0,
+            0x33, 0, 0, 0, CLASS_NAME, 0]);
+        assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
+        const hwnd = await createWindow(fns, memory);
+        const [WM_APP, HWND_BROADCAST, WS_POPUP] = [0x8000, 0xffff, 0x80000000];
+        /** @type {Record<string, any>} */
+        const table = fns;
+        const call = (/** @type {string} */ name, /** @type {(number | bigint)[]} */ values)=>
+            longCall(table[name], values);
+        await call('SendMessageA', [hwnd, WM_APP, W, L]);
+        assert.deepEqual(paramsOf(dispatched.at(-1)), [W, L]);
+        for (const to of [hwnd, HWND_BROADCAST])
+        {
+            await call('PostMessageW', [to, WM_APP + 1, W, L]);
+            const posted = queue.peek({ hwnd: null, first: WM_APP + 1,
+                last: WM_APP + 1, remove: true });
+            assert.deepEqual(paramsOf(/** @type {any} */ (posted)), [W, L], `posted to ${to}`);
+        }
+        // A dialog of no control: its parameter in WM_INITDIALOG and in its CREATESTRUCT.
+        const template = 0x10700;
+        memory.putU32s(template, [WS_POPUP, 0, 0, 0x100010, 0, 0]);
+        dispatched.length = 0;
+        const dialog = Number(await call('CreateDialogIndirectParamA',
+            [HINSTANCE, template, 0, WNDPROC, W]));
+        assert.notEqual(dialog, 0);
+        const told = dispatched.find(each=>each.message === 0x0110);
+        assert.equal(paramsOf(told)[1], W, 'WM_INITDIALOG');
+        const child = await createWindow(fns, memory, { style: WS_CHILD, parent: dialog,
+            menu: 42 });
+        await call('SendDlgItemMessageW', [dialog, 42, WM_APP, W, L]);
+        assert.equal(dispatched.at(-1).hwnd, child);
+        assert.deepEqual(paramsOf(dispatched.at(-1)), [W, L]);
+        // Set, and answered as set: past 2 GiB not by the dword's sign.
+        await call('SetMessageExtraInfo', [L]);
+        assert.equal(await call('SetMessageExtraInfo', [W]), L);
+        assert.equal(await call('GetMessageExtraInfo', []), W);
     });
 
 test('window lists reuse a snapshot until a field or the layout changes', ()=>{

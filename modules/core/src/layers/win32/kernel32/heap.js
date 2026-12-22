@@ -19,7 +19,7 @@
  * about.
  */
 
-import { pointerArg, wholeAddress } from '../common/pointers.js';
+import { countOf, pointerArg, sizeOf, wholeAddress } from '../common/pointers.js';
 import { createGlobalMemory, MOVEABLE_USER_FLAGS } from './moveable.js';
 import { IMAGE_ALLOCATION_PROTECT, imageLayout } from './image-protection.js';
 import { askChild } from './cross-process.js';
@@ -1635,8 +1635,8 @@ export function createHeapFunctions(host){
 
     /**
      * A SIZE_T argument whole: in a 64-bit process its high dword comes beside
-     * the low one (`pointerArg`), and a size past 4 GiB is one no request in
-     * this address space meets - refused, not its low half taken.
+     * the low one (`pointerArg`), and a heap's block is below 4 GiB, where the
+     * host reads it by a dword - refused, not its low half taken.
      */
     const wholeSize = pointerArg;
 
@@ -1939,9 +1939,6 @@ export function createHeapFunctions(host){
         return state !== MEM_COMMIT ? 0
             : 1 | (shared ? 1 << 1 : 0) | (protect & 0x7ff) << 4 | (shared ? 1 << 15 : 0);
     };
-
-    /** @type {RegionAnswer<boolean>} */
-    const isCommitted = (out, base, allocation, initial, size, state)=>state === MEM_COMMIT;
 
     /** @type {RegionAnswer<boolean>} */
     const isReadable = (out, base, allocation, initial, size, state, protect)=>
@@ -2403,8 +2400,22 @@ export function createHeapFunctions(host){
         }
         return answer(out, page, page, PAGE_NOACCESS, limit - page, MEM_RESERVE, 0, MEM_PRIVATE);
     };
+    /** Whether every page of [from, to) is committed. @param {number} from @param {number} to */
+    const committedTo = (from, to)=>{
+        for (let page = from; page < to;)
+        {
+            const run = page < spaceTop() ? regionAnswer(page, pageState) : null;
+            if (run?.state !== MEM_COMMIT)
+            {
+                return false;
+            }
+            page = run.end;
+        }
+        return true;
+    };
     /** Whether a range is not whole pages. @param {number} address @param {number} size */
-    const pageOffset = (address, size)=>address % PAGE_SIZE !== 0 || size % PAGE_SIZE !== 0;
+    const pageOffset = (address, size)=>address % PAGE_SIZE !== 0
+        || sizeOf(size) % PAGE_SIZE !== 0;
     /**
      * The program's word about a committed range said to the memory (`hint`): its
      * DWORD answer, ERROR_INVALID_PARAMETER where the range is empty or not committed,
@@ -2414,11 +2425,13 @@ export function createHeapFunctions(host){
      */
     const hinted = (kind, address, size)=>{
         const at = wholeAddress(address);
-        if ((size >>> 0) === 0 || at >= spaceTop() || !regionAnswer(at, isCommitted))
+        const bytes = sizeOf(size);
+        // Committed to its end: past it another's pages would lose what they hold.
+        if (bytes === 0 || !committedTo(at, at + bytes))
         {
             return ERROR_INVALID_PARAMETER;
         }
-        return host.hint?.(kind, at, at + (size >>> 0)) === false ? ERROR_BUSY : ERROR_SUCCESS;
+        return host.hint?.(kind, at, at + bytes) === false ? ERROR_BUSY : ERROR_SUCCESS;
     };
 
     /**
@@ -2830,6 +2843,26 @@ export function createHeapFunctions(host){
     };
 
     /**
+     * A reservation in the lowest free room between two bounds; 0 where there is none.
+     *
+     * @param {number} span
+     * @param {{ alignment: number, lowest: number, highest: number }} where
+     * @returns {number}
+     */
+    const reserveWithin = (span, { alignment, lowest, highest })=>{
+        const unit = Math.max(ALLOCATION_GRANULARITY, alignment);
+        /** @type {{ base: number, size: number }[]} */
+        const spans = allocator.freeSpans();
+        const at = spans
+            .map(free=>({ start: roundUp(Math.max(free.base, lowest), unit),
+                end: Math.min(free.base + free.size, highest + 1) }))
+            .filter(({ start, end })=>start + span <= end)
+            .reduce((least, { start })=>Math.min(least, start), Infinity);
+        return at !== Infinity
+            && allocator.allocateAt(at, span, { owner: VIRTUAL, reserving: true }) ? at : 0;
+    };
+
+    /**
      * VirtualAlloc's body, and VirtualAlloc2's: `where` is the address
      * requirements of a new reservation -- an alignment past the allocation
      * granularity, and the lowest and highest address it may take -- or null.
@@ -2841,12 +2874,7 @@ export function createHeapFunctions(host){
      */
     const virtualAlloc = (pointer, bytes, type, protect, where)=>{
         const kind = type >>> 0;
-        if (bytes > 0xffffffff)
-        {
-            host.setLastError(ERROR_NOT_ENOUGH_MEMORY);
-            return 0;
-        }
-        const size = wholeAddress(bytes);
+        const size = sizeOf(bytes);
         const requested = wholeAddress(pointer);
         const protection = wholeAddress(protect);
         const acting = kind & (MEM_COMMIT | MEM_RESERVE | MEM_RESET);
@@ -3001,22 +3029,10 @@ export function createHeapFunctions(host){
             alignment: Math.max(ALLOCATION_GRANULARITY, where?.alignment ?? 0), past });
         // A large one past the split first, the part below kept for what every heap,
         // stack and frame comes out of (`FAR_FIRST`); one the part below has no room
-        // for past it too. Not one whose bounds are asked (`where`).
-        const pastFirst = where === null && span >= FAR_FIRST;
-        let placed = reserve(pastFirst);
-        if (placed === 0 && where === null)
-        {
-            placed = reserve(!pastFirst);
-        }
-        // Where the span asked for has no room, as there is none above
-        // what the arena reaches: refused, the reservation given back.
-        const outside = placed !== 0 && where !== null
-                && (placed < where.lowest || placed + span - 1 > where.highest);
-        if (outside)
-        {
-            allocator.free(placed);
-        }
-        const address = outside ? 0 : placed;
+        // for past it too.
+        const pastFirst = span >= FAR_FIRST;
+        const address = where && (where.lowest > 0 || where.highest < Infinity)
+            ? reserveWithin(span, where) : reserve(pastFirst) || reserve(!pastFirst);
         if (address !== 0 && (kind & MEM_COMMIT) !== 0 && !roomTo(address, address + rounded))
         {
             allocator.free(address);
@@ -3227,7 +3243,7 @@ export function createHeapFunctions(host){
         const start = wholeAddress(pointer);
         const block = allocator.blockContaining(start);
         if (!block || !placeholders.has(block.address) || block.address !== start
-            || roundUp(bytes >>> 0, PAGE_SIZE) !== block.capacity)
+            || roundUp(sizeOf(bytes), PAGE_SIZE) !== block.capacity)
         {
             host.setLastError(ERROR_INVALID_ADDRESS);
             return 0;
@@ -3339,18 +3355,18 @@ export function createHeapFunctions(host){
      * @returns {{ alignment: number, lowest: number, highest: number } | null}
      */
     const extendedParameters = (list, count)=>{
-        const where = { alignment: 0, lowest: 0, highest: 0xffffffff };
+        const where = { alignment: 0, lowest: 0, highest: Infinity };
         // A count with no list to count is no list.
-        if ((list >>> 0) === 0 && (count >>> 0) !== 0)
+        if (wholeAddress(list) === 0 && (count >>> 0) !== 0)
         {
             return null;
         }
         const pointerSize = host.pointerSize ?? 4;
         /** @param {number} at */
-        const pointerAt = at=>guest.u32(wholeAddress(at));
+        const pointerAt = at=>guest.ptr(at);
         for (let index = 0; index < (count >>> 0); index++)
         {
-            const at = (list >>> 0) + index * MEM_EXTENDED_PARAMETER.SIZE;
+            const at = wholeAddress(list) + index * MEM_EXTENDED_PARAMETER.SIZE;
             const kind = guest.u8(at);
             if (kind === MEM_EXTENDED_PARAMETER.NUMA_NODE)
             {
@@ -3369,7 +3385,7 @@ export function createHeapFunctions(host){
             const highest = pointerAt(requirements + pointerSize);
             const alignment = pointerAt(requirements + 2 * pointerSize);
             if (alignment !== 0 && (alignment < ALLOCATION_GRANULARITY
-                || (alignment & (alignment - 1)) !== 0)
+                || !Number.isInteger(Math.log2(alignment)))
                 || lowest % ALLOCATION_GRANULARITY !== 0
                 || highest !== 0 && (highest + 1) % ALLOCATION_GRANULARITY !== 0)
             {
@@ -3377,7 +3393,7 @@ export function createHeapFunctions(host){
             }
             where.alignment = alignment;
             where.lowest = lowest;
-            where.highest = highest === 0 ? 0xffffffff : highest;
+            where.highest = highest === 0 ? Infinity : highest;
         }
         return where;
     };
@@ -3396,15 +3412,17 @@ export function createHeapFunctions(host){
         },
 
         HeapCreate: {
+            wholeSizes: true,
             sig: 'HANDLE HeapCreate(DWORD flOptions, SIZE_T dwInitialSize, SIZE_T dwMaximumSize)',
             returns: 'pointer',
             /** @param {number[]} [args] */
-            handler: ([options, initial, maximum] = [0, 0, 0])=>{
+            handler: ([options, start, limit] = [0, 0, 0])=>{
+                const [initial, maximum] = [sizeOf(start), sizeOf(limit)];
                 // A heap with a maximum is fixed: it is a handle of its own,
                 // with no control block the guest's small blocks are kept in,
                 // so every allocation from it is the host's and counted.
-                const most = Math.max(maximum >>> 0, initial >>> 0);
-                const heap = (maximum >>> 0) === 0 ? makeHeap()
+                const most = Math.max(maximum, initial);
+                const heap = maximum === 0 ? makeHeap()
                     : allocator.allocate(FIXED_HEAP_HANDLE,
                         { alignment: FIXED_HEAP_ALIGNMENT, owner: FIXED_HEAP });
                 if (heap === 0)
@@ -3412,7 +3430,7 @@ export function createHeapFunctions(host){
                     host.setLastError(ERROR_NOT_ENOUGH_MEMORY);
                     return 0;
                 }
-                if ((maximum >>> 0) !== 0)
+                if (maximum !== 0)
                 {
                     // No word of an earlier heap's control block left in it
                     // to make the guest's routine take it for one.
@@ -3655,10 +3673,12 @@ export function createHeapFunctions(host){
          * is refused, as Windows refuses it.
          */
         VirtualAlloc: {
+            wholeSizes: true,
             sig: 'LPVOID VirtualAlloc(LPVOID lpAddress, SIZE_T dwSize, DWORD flAllocationType, '
                 + 'DWORD flProtect)',
             /** @param {number[]} args */
-            handler: args=>virtualAlloc(args[0], wholeSize(args, 1), args[2], args[3], null),
+            handler: ([pointer, bytes, type, protect])=>
+                virtualAlloc(pointer, bytes, type, protect, null),
         },
 
         /**
@@ -3671,12 +3691,12 @@ export function createHeapFunctions(host){
          * restores them (`placeholderFree`).
          */
         VirtualAlloc2: {
+            wholeSizes: true,
             sig: 'PVOID VirtualAlloc2(HANDLE Process, PVOID BaseAddress, SIZE_T Size, '
                 + 'ULONG AllocationType, ULONG PageProtection, '
                 + 'MEM_EXTENDED_PARAMETER *ExtendedParameters, ULONG ParameterCount)',
             /** @param {number[]} args */
-            handler: args=>{
-                const [process, pointer, , type, protect, list, count] = args;
+            handler: ([process, pointer, size, type, protect, list, count])=>{
                 if ((process >>> 0) !== 0 && (process >>> 0) !== CURRENT_PROCESS)
                 {
                     host.divergence?.('VirtualAlloc2', `process 0x${(process >>> 0)
@@ -3690,7 +3710,6 @@ export function createHeapFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const size = wholeSize(args, 2);
                 return placeholderAlloc(pointer, size, type, protect, where)
                     ?? virtualAlloc(pointer, size, type, protect, where);
             },
@@ -3705,19 +3724,13 @@ export function createHeapFunctions(host){
          * ERROR_INVALID_ADDRESS, a malformed request ERROR_INVALID_PARAMETER.
          */
         VirtualFree: {
+            wholeSizes: true,
             sig: 'BOOL VirtualFree(LPVOID lpAddress, SIZE_T dwSize, DWORD dwFreeType)',
             /** @param {number[]} args */
-            handler: args=>{
-                const [pointer, bytes, type] = args;
+            handler: ([pointer, bytes, type])=>{
                 const address = wholeAddress(pointer);
                 const kind = type >>> 0;
-                const size = wholeAddress(bytes);
-                if (wholeSize(args, 1) !== size)
-                {
-                    // More than the address space holds: no range of a reservation.
-                    host.setLastError(ERROR_INVALID_PARAMETER);
-                    return 0;
-                }
+                const size = sizeOf(bytes);
                 if (kind === (MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)
                     || kind === (MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS))
                 {
@@ -3794,12 +3807,13 @@ export function createHeapFunctions(host){
          * reservation, or no room for an answer, fails with (UINT)-1.
          */
         GetWriteWatch: {
+            wholeSizes: true,
             sig: 'UINT GetWriteWatch(DWORD dwFlags, PVOID lpBaseAddress, SIZE_T dwRegionSize, '
                 + 'PVOID *lpAddresses, ULONG_PTR *lpdwCount, LPDWORD lpdwGranularity)',
             /** @param {number[]} args */
             handler: ([flags, base, bytes, addresses, count, granularity])=>{
                 const address = wholeAddress(base);
-                const block = watchedRegion(address, bytes >>> 0);
+                const block = watchedRegion(address, sizeOf(bytes));
                 if ((flags & ~WRITE_WATCH_FLAG_RESET) !== 0 || !block)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
@@ -3816,7 +3830,7 @@ export function createHeapFunctions(host){
                     host.setLastError(ERROR_NOACCESS);
                     return 0xffffffff;
                 }
-                const end = address + (bytes >>> 0);
+                const end = address + sizeOf(bytes);
                 const tracked = writesIn(block, address, end);
                 if (tracked === null)
                 {
@@ -3857,17 +3871,18 @@ export function createHeapFunctions(host){
 
         /** Starts the watch over the range: its pages count as not written. */
         ResetWriteWatch: {
+            wholeSizes: true,
             sig: 'UINT ResetWriteWatch(LPVOID lpBaseAddress, SIZE_T dwRegionSize)',
             /** @param {number[]} args */
             handler: ([base, bytes])=>{
                 const address = wholeAddress(base);
-                const block = watchedRegion(address, bytes >>> 0);
+                const block = watchedRegion(address, sizeOf(bytes));
                 if (!block)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0xffffffff;
                 }
-                const end = address + (bytes >>> 0);
+                const end = address + sizeOf(bytes);
                 const tracked = writesIn(block, address, end);
                 const last = Math.ceil(end / PAGE_SIZE);
                 for (let page = Math.floor(address / PAGE_SIZE); page < last; page++)
@@ -4214,11 +4229,13 @@ export function createHeapFunctions(host){
          * reads it from there.
          */
         VirtualProtect: {
+            wholeSizes: true,
             sig: 'BOOL VirtualProtect(LPVOID lpAddress, SIZE_T dwSize, DWORD flNewProtect, '
                 + 'PDWORD lpflOldProtect)',
             /** @param {number[]} args */
-            handler: ([address, size, protect, oldProtect])=>{
-                if (address === 0 || (size >>> 0) === 0)
+            handler: ([address, bytes, protect, oldProtect])=>{
+                const size = sizeOf(bytes);
+                if (address === 0 || size === 0)
                 {
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -4241,7 +4258,7 @@ export function createHeapFunctions(host){
                 // that reaches a reserved one is refused whole.
                 if (block?.owner === VIRTUAL)
                 {
-                    const end = roundUp(wholeAddress(address) + (size >>> 0), PAGE_SIZE);
+                    const end = roundUp(wholeAddress(address) + size, PAGE_SIZE);
                     const covered = (committed.get(block.address) ?? [])
                         .some(range=>range.from <= first && range.to >= end);
                     if (!covered)
@@ -4253,7 +4270,7 @@ export function createHeapFunctions(host){
                 const view = block?.owner === VIRTUAL ? null : host.viewAt?.(first) ?? null;
                 if (view)
                 {
-                    return protectView(view, first, wholeAddress(address) + (size >>> 0),
+                    return protectView(view, first, wholeAddress(address) + size,
                         protect >>> 0, wholeAddress(oldProtect)) ? 1 : 0;
                 }
                 const image = block?.owner === VIRTUAL ? null : imageAt(first);
@@ -4264,7 +4281,7 @@ export function createHeapFunctions(host){
                     // image's are (`imageWriteCopy`), read back and handed
                     // back as the old protection; the range stays inside the
                     // image.
-                    const end = roundUp(wholeAddress(address) + (size >>> 0), PAGE_SIZE);
+                    const end = roundUp(wholeAddress(address) + size, PAGE_SIZE);
                     if (end > image.base + image.layout.size || !imageProtection(protect >>> 0))
                     {
                         host.setLastError(end > image.base + image.layout.size
@@ -4303,7 +4320,7 @@ export function createHeapFunctions(host){
                         : block?.owner === TABLES ? PAGE_READWRITE : PAGE_EXECUTE_READWRITE));
                 if (block && block.owner === VIRTUAL)
                 {
-                    const end = Math.min(roundUp(wholeAddress(address) + (size >>> 0), PAGE_SIZE),
+                    const end = Math.min(roundUp(wholeAddress(address) + size, PAGE_SIZE),
                         block.address + block.capacity);
                     noteProtection(block.address, first, end, protect >>> 0);
                     settleAccess(block.address, first, end);
@@ -4407,6 +4424,7 @@ export function createHeapFunctions(host){
          * ERROR_INVALID_PARAMETER.
          */
         DiscardVirtualMemory: {
+            wholeSizes: true,
             sig: 'DWORD DiscardVirtualMemory(PVOID VirtualAddress, SIZE_T Size)',
             /** @param {number[]} args */
             handler: ([address, size])=>hinted('discard', address, size),
@@ -4418,6 +4436,7 @@ export function createHeapFunctions(host){
          * (VMOfferPriorityVeryLow to Normal) answer ERROR_SUCCESS.
          */
         OfferVirtualMemory: {
+            wholeSizes: true,
             sig: 'DWORD OfferVirtualMemory(PVOID VirtualAddress, SIZE_T Size, DWORD Priority)',
             /** @param {number[]} args */
             handler: ([address, size, priority])=>((priority >>> 0) < 1 || (priority >>> 0) > 4
@@ -4430,6 +4449,7 @@ export function createHeapFunctions(host){
          * ERROR_BUSY where they went meanwhile (the pages read zeros).
          */
         ReclaimVirtualMemory: {
+            wholeSizes: true,
             sig: 'DWORD ReclaimVirtualMemory(PVOID VirtualAddress, SIZE_T Size)',
             /** @param {number[]} args */
             handler: ([address, size])=>(pageOffset(address, size) ? ERROR_INVALID_PARAMETER
@@ -4453,7 +4473,7 @@ export function createHeapFunctions(host){
                 }
                 const width = guest.pointerSize;
                 const entries = pointerArg(args, 2);
-                for (let k = 0; k < (count >>> 0); k++)
+                for (let k = 0, entered = countOf(count); k < entered; k++)
                 {
                     const at = entries + k * 2 * width;
                     const from = guest.ptr(at);
@@ -4469,20 +4489,27 @@ export function createHeapFunctions(host){
          * present. The promise therefore already holds, except over a guard
          * page: locking touches it, which takes its guard away and fails the
          * call with STATUS_GUARD_PAGE_VIOLATION as its error, so that a second
-         * call succeeds.
+         * call succeeds. A range not all committed is refused, as its page says.
          */
         VirtualLock: {
+            wholeSizes: true,
             sig: 'BOOL VirtualLock(LPVOID lpAddress, SIZE_T dwSize)',
             /** @param {number[]} args */
-            handler: ([address, size])=>{
-                if (address === 0 || (size >>> 0) === 0)
+            handler: ([address, given])=>{
+                const size = sizeOf(given);
+                if (address === 0 || size === 0)
                 {
                     return 0;
                 }
-                const end = roundUp(wholeAddress(address) + (size >>> 0), PAGE_SIZE);
+                const from = roundDown(wholeAddress(address), PAGE_SIZE);
+                const end = roundUp(wholeAddress(address) + size, PAGE_SIZE);
+                if (!committedTo(from, end))
+                {
+                    host.setLastError(ERROR_NOACCESS);
+                    return 0;
+                }
                 let guarded = false;
-                for (let page = roundDown(address, PAGE_SIZE); page < end;
-                    page += PAGE_SIZE)
+                for (let page = from; page < end; page += PAGE_SIZE)
                 {
                     guarded = touchGuard(page) || guarded;
                 }
@@ -4496,9 +4523,10 @@ export function createHeapFunctions(host){
         },
 
         VirtualUnlock: {
+            wholeSizes: true,
             sig: 'BOOL VirtualUnlock(LPVOID lpAddress, SIZE_T dwSize)',
             /** @param {number[]} args */
-            handler: ([address, size])=>address !== 0 && (size >>> 0) !== 0 ? 1 : 0,
+            handler: ([address, size])=>address !== 0 && sizeOf(size) !== 0 ? 1 : 0,
         },
 
         /**
@@ -4665,12 +4693,12 @@ export function createHeapFunctions(host){
         VirtualFree: args=>({ args, into: [] }),
         VirtualProtect: ([base, size, protect, old])=>({
             args: [base, size, protect, (old >>> 0) === 0 ? 0 : { out: 4 }],
-            into: [null, null, null, old >>> 0],
+            into: [null, null, null, wholeAddress(old)],
         }),
         VirtualQuery: ([address, buffer, length])=>({
             args: [address, (buffer >>> 0) === 0 ? 0
                 : { out: Math.min(length >>> 0, MEMORY_BASIC_INFORMATION.SIZE) }, length],
-            into: [null, buffer >>> 0, null],
+            into: [null, wholeAddress(buffer), null],
         }),
     };
 
@@ -4756,6 +4784,7 @@ export function createHeapFunctions(host){
          */
         [PAGE_STATE]: address=>regionAnswer(address, pageState),
         VirtualAllocEx: {
+            wholeSizes: true,
             sig: 'LPVOID VirtualAllocEx(HANDLE, LPVOID, SIZE_T, DWORD, DWORD)',
             ...inProcess('VirtualAlloc', 20),
         },
@@ -4767,11 +4796,11 @@ export function createHeapFunctions(host){
         VirtualAlloc2FromApp: table.VirtualAlloc2,
         VirtualFreeEx: signed(
             'BOOL VirtualFreeEx(HANDLE, LPVOID, SIZE_T, DWORD)',
-            inProcess('VirtualFree', 16)),
+            { wholeSizes: true, ...inProcess('VirtualFree', 16) }),
         VirtualProtectEx: signed(
             'BOOL VirtualProtectEx(HANDLE, LPVOID, SIZE_T, DWORD, '
                 + 'PDWORD)',
-            inProcess('VirtualProtect', 20)),
+            { wholeSizes: true, ...inProcess('VirtualProtect', 20) }),
         VirtualQueryEx: {
             sig: 'SIZE_T VirtualQueryEx(HANDLE, LPCVOID, '
                 + 'PMEMORY_BASIC_INFORMATION, SIZE_T)',

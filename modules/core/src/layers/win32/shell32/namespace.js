@@ -414,66 +414,73 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
                  * eaten. Attributes go back through the same mask as
                  * GetAttributesOf.
                  */
-        { name: 'ParseDisplayName', argBytes: 28,
-            invoke: (object, [, , name, eaten, out, attributes])=>{
-                // No name, or nowhere to put the item, is refused before
-                // either is touched.
-                if ((name >>> 0) === 0 || (out >>> 0) === 0)
+        { sig: 'HRESULT ParseDisplayName(HWND hwnd, IBindCtx *pbc, LPWSTR pszDisplayName, ULONG '
+                + '*pchEaten, PIDLIST_RELATIVE *ppidl, ULONG *pdwAttributes)',
+        name: 'ParseDisplayName',
+        invoke: (object, [, , name, eaten, out, attributes])=>{
+            // No name, or nowhere to put the item, is refused before
+            // either is touched.
+            if (name === 0 || out === 0)
+            {
+                if (out !== 0)
                 {
-                    if ((out >>> 0) !== 0)
-                    {
-                        guest.setPtr(out, 0);
-                    }
-                    return E_INVALIDARG;
+                    guest.setPtr(out, 0);
                 }
-                const text = guest.wstr(name, MAX_PATH * 2);
-                guest.setPtr(out, 0);
-                // A path in the `\\?\` form is no display name.
-                const item = text.startsWith('\\\\?\\') ? null : itemFor(parsingName(text));
-                if (!item)
-                {
-                    return E_INVALIDARG;
-                }
-                const list = listFor(item.text);
-                guest.setPtr(out, list);
-                // Windows leaves the count it was given as it was
-                // (Wine's shfldr_special, against Windows).
-                void eaten;
-                if ((attributes >>> 0) !== 0)
-                {
-                    const mask = guest.u32(attributes);
-                    guest.set32(attributes, (item.attributes & mask) >>> 0);
-                }
-                return list === 0 ? E_OUTOFMEMORY : S_OK;
-            } },
+                return E_INVALIDARG;
+            }
+            const text = guest.wstr(name, MAX_PATH * 2);
+            guest.setPtr(out, 0);
+            // A path in the `\\?\` form is no display name.
+            const item = text.startsWith('\\\\?\\') ? null : itemFor(parsingName(text));
+            if (!item)
+            {
+                return E_INVALIDARG;
+            }
+            const list = listFor(item.text);
+            guest.setPtr(out, list);
+            // Windows leaves the count it was given as it was
+            // (Wine's shfldr_special, against Windows).
+            void eaten;
+            if (attributes !== 0)
+            {
+                const mask = guest.u32(attributes);
+                guest.set32(attributes, (item.attributes & mask) >>> 0);
+            }
+            return list === 0 ? E_OUTOFMEMORY : S_OK;
+        } },
         /* HRESULT EnumObjects(HWND, SHCONTF flags, IEnumIDList **ppenum) */
-        { name: 'EnumObjects', argBytes: 16,
+        { sig: 'HRESULT EnumObjects(HWND hwnd, SHCONTF grfFlags, IEnumIDList **ppenumIDList)',
+            name: 'EnumObjects',
             invoke: (object, [, flags, out])=>handOut(
                 enumeratorObject(childrenOf(object.state.folder, flags >>> 0), 0),
-                IID_IENUMIDLIST, out >>> 0) },
+                IID_IENUMIDLIST, out) },
         /*
                  * HRESULT BindToObject(PCUIDLIST_RELATIVE pidl, LPBC, REFIID, void **ppv)
                  *
                  * The folder a child is: only a folder binds, and only as
                  * IShellFolder.
                  */
-        { name: 'BindToObject', argBytes: 20,
-            invoke: (object, [pidl, , riid, out])=>{
-                const iid = guest.guid(riid);
-                const item = itemFor(itemsOf(guest, pidl >>> 0).at(-1) ?? '');
-                if (!item || (item.attributes & SFGAO_FOLDER) === 0)
-                {
-                    guest.setPtr(out, 0);
-                    return E_INVALIDARG;
-                }
-                if (iid !== IID_ISHELLFOLDER && iid !== IID_IUNKNOWN)
-                {
-                    guest.setPtr(out, 0);
-                    return E_NOINTERFACE;
-                }
-                return handOut(folderObject(item.text), IID_ISHELLFOLDER, out >>> 0);
-            } },
-        { name: 'BindToStorage', argBytes: 20, invoke: ()=>E_NOTIMPL },
+        { sig: 'HRESULT BindToObject(PCUIDLIST_RELATIVE pidl, IBindCtx *pbc, REFIID riid, void '
+                + '**ppv)',
+        name: 'BindToObject',
+        invoke: (object, [pidl, , riid, out])=>{
+            const iid = guest.guid(riid);
+            const item = itemFor(itemsOf(guest, pidl).at(-1) ?? '');
+            if (!item || (item.attributes & SFGAO_FOLDER) === 0)
+            {
+                guest.setPtr(out, 0);
+                return E_INVALIDARG;
+            }
+            if (iid !== IID_ISHELLFOLDER && iid !== IID_IUNKNOWN)
+            {
+                guest.setPtr(out, 0);
+                return E_NOINTERFACE;
+            }
+            return handOut(folderObject(item.text), IID_ISHELLFOLDER, out);
+        } },
+        { sig: 'HRESULT BindToStorage(PCUIDLIST_RELATIVE pidl, IBindCtx *pbc, REFIID riid, void '
+                + '**ppv)',
+        name: 'BindToStorage', invoke: ()=>E_NOTIMPL },
         /*
                  * HRESULT CompareIDs(LPARAM, PCUIDLIST_RELATIVE, PCUIDLIST_RELATIVE)
                  *
@@ -481,16 +488,19 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
                  * code of a successful HRESULT: the computer before any path,
                  * then by name without regard to case.
                  */
-        { name: 'CompareIDs', argBytes: 16,
-            invoke: (object, [, first, second])=>{
-                const a = itemsOf(guest, first >>> 0).at(-1) ?? '';
-                const b = itemsOf(guest, second >>> 0).at(-1) ?? '';
-                const rank = (/** @type {string} */ text)=>
-                    (text.startsWith('::') ? '\0' : '') + text.toLowerCase();
-                const order = rank(a) < rank(b) ? -1 : rank(a) > rank(b) ? 1 : 0;
-                return order & 0xffff;
-            } },
-        { name: 'CreateViewObject', argBytes: 16, invoke: ()=>E_NOTIMPL },
+        { sig: 'HRESULT CompareIDs(LPARAM lParam, PCUIDLIST_RELATIVE pidl1, PCUIDLIST_RELATIVE '
+                + 'pidl2)',
+        name: 'CompareIDs',
+        invoke: (object, [, first, second])=>{
+            const a = itemsOf(guest, first).at(-1) ?? '';
+            const b = itemsOf(guest, second).at(-1) ?? '';
+            const rank = (/** @type {string} */ text)=>
+                (text.startsWith('::') ? '\0' : '') + text.toLowerCase();
+            const order = rank(a) < rank(b) ? -1 : rank(a) > rank(b) ? 1 : 0;
+            return order & 0xffff;
+        } },
+        { sig: 'HRESULT CreateViewObject(HWND hwndOwner, REFIID riid, void **ppv)',
+            name: 'CreateViewObject', invoke: ()=>E_NOTIMPL },
         /*
                  * HRESULT GetAttributesOf(UINT cidl, PCUITEMID_CHILD_ARRAY apidl,
                  *   SFGAOF *rgfInOut)
@@ -498,26 +508,30 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
                  * The attributes every named item has, within the mask the
                  * caller passed in.
                  */
-        { name: 'GetAttributesOf', argBytes: 16,
-            invoke: (object, [count, lists, inOut])=>{
-                let mask = guest.u32(inOut);
-                let shared = 0xffffffff;
-                for (let n = 0; n < (count >>> 0); n++)
+        { sig: 'HRESULT GetAttributesOf(UINT cidl, PCUITEMID_CHILD_ARRAY apidl, SFGAOF '
+                + '*rgfInOut)',
+        name: 'GetAttributesOf',
+        invoke: (object, [count, lists, inOut])=>{
+            let mask = guest.u32(inOut);
+            let shared = 0xffffffff;
+            for (let n = 0; n < (count >>> 0); n++)
+            {
+                const list = guest.ptr(lists + n * guest.pointerSize);
+                const item = itemFor(itemsOf(guest, list).at(-1) ?? '');
+                if (!item)
                 {
-                    const list = guest.ptr(wholeAddress(lists) + n * guest.pointerSize);
-                    const item = itemFor(itemsOf(guest, list).at(-1) ?? '');
-                    if (!item)
-                    {
-                        guest.set32(inOut, 0);
-                        return E_INVALIDARG;
-                    }
-                    shared = (shared & item.attributes) >>> 0;
+                    guest.set32(inOut, 0);
+                    return E_INVALIDARG;
                 }
-                mask = (mask & shared) >>> 0;
-                guest.set32(inOut, mask);
-                return S_OK;
-            } },
-        { name: 'GetUIObjectOf', argBytes: 28, invoke: ()=>E_NOTIMPL },
+                shared = (shared & item.attributes) >>> 0;
+            }
+            mask = (mask & shared) >>> 0;
+            guest.set32(inOut, mask);
+            return S_OK;
+        } },
+        { sig: 'HRESULT GetUIObjectOf(HWND hwndOwner, UINT cidl, PCUITEMID_CHILD_ARRAY apidl, '
+                + 'REFIID riid, UINT *rgfReserved, void **ppv)',
+        name: 'GetUIObjectOf', invoke: ()=>E_NOTIMPL },
         /*
                  * HRESULT GetDisplayNameOf(PCUITEMID_CHILD pidl, SHGDNF flags,
                  *   STRRET *name)
@@ -526,9 +540,10 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
                  * shows. Answered in place as STRRET_CSTR, which needs no
                  * allocation and no freeing.
                  */
-        { name: 'GetDisplayNameOf', argBytes: 16,
+        { sig: 'HRESULT GetDisplayNameOf(PCUITEMID_CHILD pidl, SHGDNF uFlags, STRRET *pName)',
+            name: 'GetDisplayNameOf',
             invoke: (object, [pidl, flags, out])=>{
-                const item = itemFor(itemsOf(guest, pidl >>> 0).at(-1) ?? '');
+                const item = itemFor(itemsOf(guest, pidl).at(-1) ?? '');
                 if (!item)
                 {
                     return E_INVALIDARG;
@@ -538,11 +553,13 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
                     && !(((flags >>> 0) & SHGDN_FORADDRESSBAR) !== 0 && item.text.startsWith('::'));
                 const text = parsing ? item.text : item.name;
                 guest.set32(out, STRRET_CSTR);
-                guest.setBytes(wholeAddress(out) + STRRET_TEXT,
+                guest.setBytes(out + STRRET_TEXT,
                     sz(text.slice(0, STRRET_CAPACITY - 1)));
                 return S_OK;
             } },
-        { name: 'SetNameOf', argBytes: 24, invoke: ()=>E_NOTIMPL },
+        { sig: 'HRESULT SetNameOf(HWND hwnd, PCUITEMID_CHILD pidl, LPCWSTR pszName, SHGDNF '
+                + 'uFlags, PITEMID_CHILD *ppidlOut)',
+        name: 'SetNameOf', invoke: ()=>E_NOTIMPL },
     ]);
     folderInterfaces = Object.freeze({ [IID_ISHELLFOLDER]: folderMethods });
 
@@ -555,7 +572,8 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
                      * S_FALSE once fewer than asked remain, which is what ends a
                      * caller's loop; each list is the caller's to free.
                      */
-        { name: 'Next', argBytes: 16,
+        { sig: 'HRESULT Next(ULONG celt, PITEMID_CHILD *rgelt, ULONG *pceltFetched)',
+            name: 'Next',
             invoke: (object, [count, out, fetched])=>{
                 let n = 0;
                 while (n < (count >>> 0) && object.state.at < object.state.items.length)
@@ -565,31 +583,34 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
                     {
                         return E_OUTOFMEMORY;
                     }
-                    guest.setPtr(wholeAddress(out) + n * guest.pointerSize, list);
+                    guest.setPtr(out + n * guest.pointerSize, list);
                     object.state.at++;
                     n++;
                 }
-                if ((fetched >>> 0) !== 0)
+                if (fetched !== 0)
                 {
                     guest.set32(fetched, n);
                 }
                 return n === (count >>> 0) ? S_OK : S_FALSE;
             } },
-        { name: 'Skip', argBytes: 8,
+        { sig: 'HRESULT Skip(ULONG celt)',
+            name: 'Skip',
             invoke: (object, [count])=>{
                 object.state.at = Math.min(object.state.items.length,
                     object.state.at + (count >>> 0));
                 return object.state.at < object.state.items.length ? S_OK : S_FALSE;
             } },
-        { name: 'Reset', argBytes: 4,
+        { sig: 'HRESULT Reset(void)',
+            name: 'Reset',
             invoke: object=>{
                 object.state.at = 0;
                 return S_OK;
             } },
-        { name: 'Clone', argBytes: 8,
+        { sig: 'HRESULT Clone(IEnumIDList **ppenum)',
+            name: 'Clone',
             invoke: (object, [out])=>handOut(
                 enumeratorObject(object.state.items, object.state.at),
-                IID_IENUMIDLIST, out >>> 0) },
+                IID_IENUMIDLIST, out) },
     ]);
     enumeratorInterfaces = Object.freeze({ [IID_IENUMIDLIST]: enumeratorMethods });
 
@@ -662,7 +683,7 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
          */
         bind: (list, riid, out)=>{
             const iid = guest.guid(riid);
-            const text = itemsOf(guest, list >>> 0).at(-1);
+            const text = itemsOf(guest, list).at(-1);
             const item = text === undefined ? null : itemFor(text);
             if (text !== undefined && (!item || (item.attributes & SFGAO_FOLDER) === 0))
             {
@@ -674,7 +695,7 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
                 guest.setPtr(out, 0);
                 return E_NOINTERFACE;
             }
-            return handOut(folderObject(item ? item.text : null), IID_ISHELLFOLDER, out >>> 0);
+            return handOut(folderObject(item ? item.text : null), IID_ISHELLFOLDER, out);
         },
         /** @param {string} text @returns {number} */
         listFor,
@@ -707,7 +728,7 @@ export function createShellNamespace({ publish, allocate, guest, volume, documen
          * @returns {string | null | undefined}
          */
         folderAt: pointer=>{
-            const object = folders.get(pointer >>> 0);
+            const object = folders.get(wholeAddress(pointer));
             return object && !object.destroyed
                 ? /** @type {FolderState} */ (object.state).folder : undefined;
         },

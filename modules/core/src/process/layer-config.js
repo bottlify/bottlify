@@ -428,7 +428,7 @@ export async function layerConfig(deps){
                 {
                     return;
                 }
-                journal().write('trace', 'input.press', '{0} {1} at={2} {3}',
+                journal().trace('input.press', '{0} {1} at={2} {3}',
                     press.button, press.down ? 'down' : 'up', `${press.x},${press.y}`,
                     `hwnd=0x${press.hwnd.toString(16)} msg=0x${press.message.toString(16)}`
                     + ` wParam=0x${press.wParam.toString(16)}`

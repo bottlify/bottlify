@@ -16,12 +16,14 @@ import { createVtables } from '../../bridge/internal/vtable.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { stagingRun } from './staging.fixture.js';
 import { guidBytes } from '../../../system/guid.js';
-import { parametersOf, partsOf } from '../../../system/signature.js';
+import { declarationOf, parametersOf, partsOf } from '../../../system/signature.js';
 import { createPublisher } from './com.js';
 
 /** One argument's part of the program's memory, and how many there are. */
 const PART = 0x8000;
 const PARTS = 16;
+/** After them, the program's heap: an object's pointer, and what an answer is allocated in. */
+const HEAP = 1 << 20;
 /** The process's own memory: what a seam allocates, and what a device's resources lie in. */
 const LOW = 2 << 20;
 
@@ -32,10 +34,11 @@ const LOW = 2 << 20;
  */
 export function processAt(pointerSize, base){
     const low = new Uint8Array(LOW);
-    const far = new Uint8Array(PART * PARTS);
+    const far = new Uint8Array(PART * PARTS + HEAP);
     /** Every address asked of the memory or of the publisher. @type {Set<number>} */
     const seen = new Set();
     let next = 0x10000;
+    let farNext = base + PART * PARTS;
     /** @param {number} address @param {number} length */
     const at = (address, length)=>{
         seen.add(address);
@@ -68,6 +71,12 @@ export function processAt(pointerSize, base){
     };
     const memory = withPointers({ ...access }, pointerSize);
     const allocate = (/** @type {number} */ bytes)=>(next += bytes + 15 & ~15) - (bytes + 15 & ~15);
+    /** A block of the program's heap. @param {number} bytes */
+    const allocateFar = bytes=>{
+        const block = farNext;
+        farNext += bytes + 15 & ~15;
+        return block;
+    };
     /** @type {Map<number, any>} */
     const registered = new Map();
     const vtables = createVtables({
@@ -76,7 +85,7 @@ export function processAt(pointerSize, base){
             registered.set(registered.size + 1, fn);
             return registered.size;
         },
-        heap: { allocate },
+        heap: { allocate: allocateFar },
         long: ()=>pointerSize === 8,
     });
     const published = createPublisher({
@@ -89,9 +98,10 @@ export function processAt(pointerSize, base){
         base,
         memory,
         publisher,
-        // For an object that is no seam's: it is published here as it is.
+        /** For an object that is no seam's: published as the engine publishes it. */
         vtables,
         allocate,
+        allocateFar,
         far,
         seen,
         end: ()=>placed.forEach(place=>run.give(place)),
@@ -104,8 +114,8 @@ export function processAt(pointerSize, base){
         call(pointer, slot, args){
             const table = memory.guest.ptr(pointer);
             const fn = registered.get(memory.guest.ptr(table + slot * pointerSize));
-            return fn.handler([pointer, ...args].map((value, word)=>(
-                fn.addresses?.includes(word) && value >= 2 ** 32 ? value : value | 0)));
+            return fn.handler([pointer, ...args].map((value, word)=>(fn.numbers?.[word]
+                || (fn.addresses?.includes(word) && value >= 2 ** 32) ? value : value | 0)));
         },
     };
 }
@@ -128,11 +138,71 @@ export function processAt(pointerSize, base){
  * @property {Record<string, Argument[][]>} [given]  What a method is called with where ones
  *     and zeros do not get it to its pointers, some ways each.
  * @property {Record<string, (process: WideProcess, pointer: number,
- *     part: (word: number) => number) => void | Promise<void>>} [before]  What a method needs
+ *     part: (word: number) => number) => any>} [before]  What a method needs
  *     done first, and the memory its arguments are to lie in, by the argument's word.
  * @property {number} [first]  The slot of its first method: 0 for one that is no IUnknown.
  * @property {readonly string[]} [only]  The methods to call, of those of `slots`.
  */
+
+/**
+ * The dwords one way of calling hands over: a parameter wider than one is its low dword, the
+ * rest zeros.
+ *
+ * @param {Argument[]} way @param {{ words: number }[]} parameters
+ * @param {WideProcess} process @param {number} pointer
+ * @param {(word: number) => number} part  the address of a parameter's own part
+ * @returns {number[]}
+ */
+const argumentsOf = (way, parameters, process, pointer, part)=>way.flatMap((value, word)=>[
+    typeof value === 'function' ? value(process, pointer) : value ?? part(word),
+    ...Array(parameters[word].words - 1).fill(0)]);
+
+/** A pointer-sized integer that is no number JavaScript holds exactly: a hash, a double's bits. */
+const HASH = 0x7ff8_1234_5678_9abdn;
+
+/**
+ * Whether a method cuts a LONG_PTR or a WPARAM it is given to a dword: called with one that only
+ * a bigint holds, `>>> 0` and `| 0` throw.
+ *
+ * @param {number} base @param {string} sig @param {Argument[][]} ways
+ * @param {WideInterface['make']} make
+ * @param {NonNullable<WideInterface['before']>[string] | undefined} before @param {number} slot
+ */
+async function cutsNumber(base, sig, ways, make, before, slot){
+    const { numbers } = declarationOf(sig, { method: true });
+    if (Object.keys(numbers).length === 0)
+    {
+        return false;
+    }
+    const parameters = parametersOf(partsOf(sig).params);
+    for (const way of ways)
+    {
+        const process = processAt(8, base);
+        const object = await make(process);
+        const part = (/** @type {number} */ word)=>base + (word + 1) * PART;
+        await before?.(process, object, part);
+        const args = argumentsOf(way, parameters, process, object, part);
+        for (const at of Object.keys(numbers))
+        {
+            args[Number(at) - 1] = /** @type {any} */ (HASH);
+        }
+        try
+        {
+            await process.call(object, slot, args);
+        }
+        catch (e){
+            if (e instanceof TypeError && /BigInt/.test(e.message))
+            {
+                return true;
+            }
+        }
+        finally
+        {
+            process.end();
+        }
+    }
+    return false;
+}
 
 /**
  * What is wrong with the addresses `interfaces`' methods are given in a process of `size`-byte
@@ -163,12 +233,17 @@ export async function wrongAddresses(interfaces, unread, size, base){
             }
             const parameters = parametersOf(partsOf(sig).params);
             const pointers = parameters.flatMap(({ kind }, word)=>(kind === 'ptr' ? [word] : []));
+            const ways = given[method]
+                ?? [1, 0].map(value=>parameters.map(({ kind })=>(kind === 'ptr' ? null : value)));
+            if (size === 8 && await cutsNumber(base, sig, ways, make, before[method],
+                first + index))
+            {
+                wrong.push(`${name}.${method} takes a pointer-sized number for a dword`);
+            }
             if (pointers.length === 0)
             {
                 continue;
             }
-            const ways = given[method]
-                ?? [1, 0].map(value=>parameters.map(({ kind })=>(kind === 'ptr' ? null : value)));
             /** @param {number} at  the first address of the program's memory */
             const reach = async at=>{
                 /** @type {Set<number>} */
@@ -180,13 +255,12 @@ export async function wrongAddresses(interfaces, unread, size, base){
                     const process = processAt(size, at);
                     const object = await make(process);
                     await before[method]?.(process, object, word=>at + (word + 1) * PART);
-                    // One wider than a dword is its low dword, the rest zeros.
-                    const args = way.flatMap((value, word)=>[typeof value === 'function'
-                        ? value(process, object) : value ?? at + (word + 1) * PART,
-                    ...Array(parameters[word].words - 1).fill(0)]);
+                    const args = argumentsOf(way, parameters, process, object, word=>
+                        at + (word + 1) * PART);
                     process.seen.clear();
                     try
                     {
+                        // A method may read what it was given after a wait.
                         await process.call(object, first + index, args);
                     }
                     catch {

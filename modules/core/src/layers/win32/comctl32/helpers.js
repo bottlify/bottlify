@@ -154,7 +154,7 @@ export function createHelperFunctions(host){
                         const send = (message, wParam, lParam)=>()=>api('user32', 'SendMessageA',
                             [hwnd, message, wParam, lParam]);
                         guest.setPtr(block + name + bitmap.hInst, instance);
-                        guest.setPtr(block + name + bitmap.nID, bitmapId);
+                        guest.setIptr(block + name + bitmap.nID, bitmapId);
                         const steps = [send(TB_BUTTONSTRUCTSIZE, structSize >>> 0, 0)];
                         // Each pair is used when neither side is zero, -1 a
                         // side left as it is; the buttons' pair sizes the
@@ -196,8 +196,8 @@ export function createHelperFunctions(host){
                 + 'LPCOLORMAP lpColorMap, int iNumMaps)',
             /** @param {number[]} args */
             handler: ([instance, id, , map, entries])=>{
-                const bitmap = (api('user32', 'LoadImageA', [instance, id, IMAGE_BITMAP, 0, 0,
-                    0]) ?? 0) >>> 0;
+                const bitmap = (api('user32', 'LoadImageA', [instance,
+                    wholeAddress(Number(id)), IMAGE_BITMAP, 0, 0, 0]) ?? 0) >>> 0;
                 if (bitmap === 0)
                 {
                     return 0;

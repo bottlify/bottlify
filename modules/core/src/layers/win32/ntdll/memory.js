@@ -450,6 +450,7 @@ export function createMemoryFunctions(host){
          * far as both sides' pages allow, STATUS_PARTIAL_COPY short of all.
          */
         NtReadVirtualMemory: {
+            wholeSizes: true,
             sig: 'NTSTATUS NtReadVirtualMemory(HANDLE ProcessHandle, PVOID BaseAddress, '
                 + 'PVOID Buffer, SIZE_T BufferSize, PSIZE_T NumberOfBytesRead)',
             /** @param {number[]} args */
@@ -461,6 +462,7 @@ export function createMemoryFunctions(host){
          * WriteProcessMemory nothing is made writable for it.
          */
         NtWriteVirtualMemory: {
+            wholeSizes: true,
             sig: 'NTSTATUS NtWriteVirtualMemory(HANDLE ProcessHandle, PVOID BaseAddress, '
                 + 'const void *Buffer, SIZE_T BufferSize, PSIZE_T NumberOfBytesWritten)',
             /** @param {number[]} args */
@@ -485,6 +487,7 @@ export function createMemoryFunctions(host){
          *     rather than its (UINT)-1.
          */
         ...(kernel32.GetWriteWatch ? { NtGetWriteWatch: {
+            wholeSizes: true,
             sig: 'NTSTATUS NtGetWriteWatch(HANDLE ProcessHandle, ULONG Flags, PVOID BaseAddress, '
                 + 'SIZE_T RegionSize, PVOID *UserAddressArray, '
                 + 'PULONG_PTR EntriesInUserAddressArray, PULONG Granularity)',
@@ -501,6 +504,7 @@ export function createMemoryFunctions(host){
         } } : {}),
 
         ...(kernel32.ResetWriteWatch ? { NtResetWriteWatch: {
+            wholeSizes: true,
             sig: 'NTSTATUS NtResetWriteWatch(HANDLE ProcessHandle, PVOID BaseAddress, '
                 + 'SIZE_T RegionSize)',
             /** @param {number[]} args */

@@ -33,6 +33,7 @@ import { FORMATETC, STGMEDIUM } from '../ole32/oleutil.js';
 import { SECURITY_ATTRIBUTES } from '../common/security-attributes.js';
 import { statstgLayout } from '../common/statstg.js';
 import { GUID, struct } from '../../../system/layout.js';
+import { partsOf } from '../../../system/signature.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -501,39 +502,44 @@ export function createUrlMonikers(host){
      * @returns {import('../ole32/objects.js').ComMethod[]}
      */
     const monikerMethods = (urlOf, self)=>{
-        /** @type {(name: string, words: number, invoke: (args: number[]) => number
-         *     | Promise<number>) => import('../ole32/objects.js').ComMethod} */
-        const method = (name, words, invoke)=>({ name, argBytes: 4 + words * 4,
+        /** @type {(sig: string, invoke: (args: number[]) => number | Promise<number>)
+         *     => import('../ole32/objects.js').ComMethod} */
+        const method = (sig, invoke)=>({ sig, name: partsOf(sig).name,
             invoke: (_, args)=>invoke(args) });
-        /** @param {string} name @param {number} words @param {number} answer */
-        const refused = (name, words, answer)=>method(name, words, ()=>{
-            diverge(`IMoniker::${name}`, 'a URL moniker does not answer it here');
+        /** @param {string} sig @param {number} answer */
+        const refused = (sig, answer)=>method(sig, ()=>{
+            diverge(`IMoniker::${partsOf(sig).name}`, 'a URL moniker does not answer it here');
             return answer;
         });
         return [
-            method('GetClassID', 1, ([out])=>{
+            method('HRESULT GetClassID(CLSID *pClassID)', ([out])=>{
                 guest.setBytes(out, urlClass);
                 return S_OK;
             }),
-            method('IsDirty', 0, ()=>S_FALSE),
-            refused('Load', 1, E_NOTIMPL),
-            refused('Save', 2, E_NOTIMPL),
-            refused('GetSizeMax', 1, E_NOTIMPL),
-            refused('BindToObject', 4, E_NOTIMPL),
-            method('BindToStorage', 4, args=>bindToStorage(urlOf(), args)),
-            method('Reduce', 4, async([, , , out])=>{
+            method('HRESULT IsDirty(void)', ()=>S_FALSE),
+            refused('HRESULT Load(IStream *pStm)', E_NOTIMPL),
+            refused('HRESULT Save(IStream *pStm, BOOL fClearDirty)', E_NOTIMPL),
+            refused('HRESULT GetSizeMax(ULARGE_INTEGER *pcbSize)', E_NOTIMPL),
+            refused('HRESULT BindToObject(IBindCtx *pbc, IMoniker *pmkToLeft, REFIID '
+                + 'riidResult, void **ppvResult)', E_NOTIMPL),
+            method('HRESULT BindToStorage(IBindCtx *pbc, IMoniker *pmkToLeft, REFIID riid, '
+                + 'void **ppvObj)', args=>bindToStorage(urlOf(), args)),
+            method('HRESULT Reduce(IBindCtx *pbc, DWORD dwReduceHowFar, IMoniker '
+                + '**ppmkToLeft, IMoniker **ppmkReduced)', async([, , , out])=>{
                 await callMethod(self(), SLOT.ADD_REF, [], host.callerThread());
                 pointerOut(out, self());
                 return MK_S_REDUCED_TO_SELF;
             }),
-            refused('ComposeWith', 3, E_NOTIMPL),
-            method('Enum', 2, ([, out])=>{
+            refused('HRESULT ComposeWith(IMoniker *pmkRight, BOOL fOnlyIfNotGeneric, IMoniker '
+                + '**ppmkComposite)', E_NOTIMPL),
+            method('HRESULT Enum(BOOL fForward, IEnumMoniker **ppenumMoniker)', ([, out])=>{
                 pointerOut(out, 0);
                 return S_OK;
             }),
-            method('IsEqual', 1, ([other])=>(urls.get(wholeAddress(other)) === urlOf() ? S_OK
-                : S_FALSE)),
-            method('Hash', 1, ([out])=>{
+            method('HRESULT IsEqual(IMoniker *pmkOtherMoniker)',
+                ([other])=>(urls.get(other) === urlOf() ? S_OK
+                    : S_FALSE)),
+            method('HRESULT Hash(DWORD *pdwHash)', ([out])=>{
                 let hash = 0;
                 for (const unit of urlOf())
                 {
@@ -542,15 +548,20 @@ export function createUrlMonikers(host){
                 guest.set32(out, hash);
                 return S_OK;
             }),
-            method('IsRunning', 3, ()=>S_FALSE),
-            method('GetTimeOfLastChange', 3, ()=>MK_E_UNAVAILABLE),
-            method('Inverse', 1, ([out])=>{
+            method('HRESULT IsRunning(IBindCtx *pbc, IMoniker *pmkToLeft, IMoniker '
+                + '*pmkNewlyRunning)', ()=>S_FALSE),
+            method('HRESULT GetTimeOfLastChange(IBindCtx *pbc, IMoniker *pmkToLeft, FILETIME '
+                + '*pFileTime)', ()=>MK_E_UNAVAILABLE),
+            method('HRESULT Inverse(IMoniker **ppmk)', ([out])=>{
                 pointerOut(out, 0);
                 return MK_E_NOINVERSE;
             }),
-            refused('CommonPrefixWith', 2, E_NOTIMPL),
-            refused('RelativePathTo', 2, E_NOTIMPL),
-            method('GetDisplayName', 3, ([, , out])=>{
+            refused('HRESULT CommonPrefixWith(IMoniker *pmkOther, IMoniker **ppmkPrefix)',
+                E_NOTIMPL),
+            refused('HRESULT RelativePathTo(IMoniker *pmkOther, IMoniker **ppmkRelPath)',
+                E_NOTIMPL),
+            method('HRESULT GetDisplayName(IBindCtx *pbc, IMoniker *pmkToLeft, LPOLESTR '
+                + '*ppszDisplayName)', ([, , out])=>{
                 const text = urlOf();
                 const at = wholeAddress(host.heap.allocate((text.length + 1) * 2));
                 pointerOut(out, at);
@@ -561,8 +572,9 @@ export function createUrlMonikers(host){
                 guest.writeWide(at, text);
                 return S_OK;
             }),
-            refused('ParseDisplayName', 5, E_NOTIMPL),
-            method('IsSystemMoniker', 1, ([out])=>{
+            refused('HRESULT ParseDisplayName(IBindCtx *pbc, IMoniker *pmkToLeft, LPOLESTR '
+                + 'pszDisplayName, ULONG *pchEaten, IMoniker **ppmkOut)', E_NOTIMPL),
+            method('HRESULT IsSystemMoniker(DWORD *pdwMksys)', ([out])=>{
                 guest.set32(out, MKSYS_URLMONIKER);
                 return S_OK;
             }),
@@ -593,18 +605,25 @@ export function createUrlMonikers(host){
 
     createBinding = state=>host.makeObject('{00000000-0000-0000-0000-000000000000}', {
         interfaces: [{ id: IID_IBINDING, methods: [
-            { name: 'Abort', argBytes: 4, invoke: ()=>{
-                state.aborted = true;
-                return S_OK;
-            } },
-            { name: 'Suspend', argBytes: 4, invoke: ()=>E_NOTIMPL },
-            { name: 'Resume', argBytes: 4, invoke: ()=>E_NOTIMPL },
-            { name: 'SetPriority', argBytes: 8, invoke: ()=>S_OK },
-            { name: 'GetPriority', argBytes: 8, invoke: (_, [out])=>{
-                guest.set32(out, 0);
-                return S_OK;
-            } },
-            { name: 'GetBindResult', argBytes: 20, invoke: (_, [clsid, result, text])=>{
+            { sig: 'HRESULT Abort(void)',
+                name: 'Abort', invoke: ()=>{
+                    state.aborted = true;
+                    return S_OK;
+                } },
+            { sig: 'HRESULT Suspend(void)',
+                name: 'Suspend', invoke: ()=>E_NOTIMPL },
+            { sig: 'HRESULT Resume(void)',
+                name: 'Resume', invoke: ()=>E_NOTIMPL },
+            { sig: 'HRESULT SetPriority(LONG nPriority)',
+                name: 'SetPriority', invoke: ()=>S_OK },
+            { sig: 'HRESULT GetPriority(LONG *pnPriority)',
+                name: 'GetPriority', invoke: (_, [out])=>{
+                    guest.set32(out, 0);
+                    return S_OK;
+                } },
+            { sig: 'HRESULT GetBindResult(CLSID *pclsidProtocol, DWORD *pdwResult, LPOLESTR '
+                    + '*pszResult, DWORD *pdwReserved)',
+            name: 'GetBindResult', invoke: (_, [clsid, result, text])=>{
                 if (clsid !== 0)
                 {
                     guest.fill(clsid, 0, 16);

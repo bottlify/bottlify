@@ -447,8 +447,8 @@ export function createDataStructureFunctions(host){
         DPA_GetPtr: {
             sig: 'void *DPA_GetPtr(HDPA hdpa, INT_PTR i)',
             handler: (/** @type {number[]} */ [dpa, index])=>
-                dpa >>> 0 !== 0 && (index | 0) >= 0 && (index | 0) < count(dpa >>> 0)
-                    ? item(dpa >>> 0, index | 0) : 0,
+                dpa >>> 0 !== 0 && index >= 0 && index < count(dpa >>> 0)
+                    ? item(dpa >>> 0, index) : 0,
         },
 
         DPA_GetPtrIndex: {

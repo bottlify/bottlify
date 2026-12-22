@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { signedAnswer, unsignedAddress } from './arguments.js';
 import { isDriven } from './drive.js';
 import { Convention } from './conventions.js';
 import { formatGuid } from '../../../system/guid.js';
@@ -322,7 +323,8 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 declared.structs ? JSON.stringify(declared.structs) : ''}:${
                 declared.returns ?? ''}:${
                 declared.addresses ? declared.addresses.join('.') : ''}:${
-                declared.sizes ? declared.sizes.join('.') : ''}`;
+                declared.sizes ? declared.sizes.join('.') : ''}:${
+                declared.numbers ? Object.entries(declared.numbers).join('.') : ''}`;
         }).join(',')}`);
     /**
      * Which object an interface pointer belongs to, and that object's own
@@ -414,6 +416,8 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 let rest = new Array(((declared.argBytes ?? 0) >>> 2) - 1);
                 // Made once here, so that no method has to at each use of one.
                 const addresses = (declared.addresses ?? []).filter(at=>at > 0);
+                const unsigned = Object.entries(declared.numbers ?? {})
+                    .filter(([, kind])=>kind === 'uptr').map(([at])=>Number(at));
                 const fn = {
                     convention: Convention.STDCALL,
                     argBytes: declared.argBytes,
@@ -426,6 +430,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                     ...declared.returns ? { returns: declared.returns } : {},
                     ...declared.addresses ? { addresses: declared.addresses } : {},
                     ...declared.sizes ? { sizes: declared.sizes } : {},
+                    ...declared.numbers ? { numbers: declared.numbers } : {},
                     /** @param {number[]} args */
                     handler: args=>{
                         // The first argument is the interface pointer the guest
@@ -459,8 +464,14 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                         {
                             given[addresses[k] - 1] = wholeAddress(args[addresses[k]]);
                         }
+                        for (let k = 0; k < unsigned.length; k++)
+                        {
+                            // A 32-bit caller's dword came with a sign.
+                            const value = args[unsigned[k]];
+                            given[unsigned[k] - 1] = value < 0 ? value >>> 0 : value;
+                        }
                         const answer = dispatch(owner.object, owner.interfaceId, index,
-                            owner.methods[index] ?? method, given);
+                            owner.methods[index] ?? method, given, declared.returns !== undefined);
                         if (typeof answer?.then === 'function')
                         {
                             rest = new Array(given.length);
@@ -677,13 +688,11 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
      * Runs one method: IUnknown's three are ours, everything else belongs to
      * whoever described the interface.
      *
-     * @param {any} object
-     * @param {string} interfaceId
-     * @param {number} index
-     * @param {InterfaceMethod} method
-     * @param {number[]} args
+     * @param {any} object @param {string} interfaceId @param {number} index
+     * @param {InterfaceMethod} method @param {number[]} args
+     * @param {boolean} [address]  the answer is an address
      */
-    function dispatch(object, interfaceId, index, method, args){
+    function dispatch(object, interfaceId, index, method, args, address){
         void index;
         switch (method.builtin){
             case 'queryInterface':
@@ -720,7 +729,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 // settles, or with steps the bridge runs. Coercing either here
                 // would hand the guest a zero -- which is S_OK -- while the
                 // work it was waiting for had not started.
-                return thenableOrDword(method.invoke(object, args));
+                return thenableOrAnswer(method.invoke(object, args), address);
         }
     }
 
@@ -742,13 +751,15 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
     }
 
     /**
-     * A result on its way to the guest: a dword, or a promise the dispatcher
-     * will park the caller on until it settles.
+     * A result on its way to the guest: a dword, an address or a LONG_PTR whole, or a
+     * promise the dispatcher will park the caller on until it settles.
      *
-     * @param {any} answer
+     * @param {any} answer @param {boolean} [address]
      */
-    const thenableOrDword = answer=>(
-        typeof answer?.then === 'function' || isDriven(answer) ? answer : answer | 0);
+    const thenableOrAnswer = (answer, address)=>(
+        typeof answer?.then === 'function' || isDriven(answer) ? answer
+            : typeof answer === 'bigint' ? answer
+                : address ? unsignedAddress(answer) : signedAnswer(answer));
 
     /**
      * QueryInterface, which is where identity is decided: the guest hands us a

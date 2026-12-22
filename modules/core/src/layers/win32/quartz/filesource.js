@@ -17,7 +17,7 @@
  * them: a request reads [start / 10^7, stop / 10^7).
  */
 
-import { describe } from './describe.js';
+import { describe } from '../common/com-interface.js';
 import {
     GUID_NULL, MEDIATYPE_STREAM, mediaType, waitForFilter, wakeFilter,
 } from './filter.js';
@@ -39,12 +39,22 @@ const VFW_E_BADALIGN = 0x8004020e | 0;
 export const IID_IFILE_SOURCE_FILTER = '{56A868A6-0AD4-11CE-B03A-0020AF0BA770}';
 export const IID_IASYNC_READER = '{56A868AA-0AD4-11CE-B03A-0020AF0BA770}';
 
-/** IFileSourceFilter. @type {import('./describe.js').Slot[]} */
-const IFILE_SOURCE_FILTER_SLOTS = [['Load', 2], ['GetCurFile', 2]];
-/** IAsyncReader. SyncRead takes a LONGLONG position: two words. @type {import('./describe.js').Slot[]} */
+/** IFileSourceFilter. */
+const IFILE_SOURCE_FILTER_SLOTS = [
+    'HRESULT Load(LPCOLESTR pszFileName, const AM_MEDIA_TYPE *pmt)',
+    'HRESULT GetCurFile(LPOLESTR *ppszFileName, AM_MEDIA_TYPE *pmt)',
+];
+/** IAsyncReader. SyncRead takes a LONGLONG position: two words. */
 const IASYNC_READER_SLOTS = [
-    ['RequestAllocator', 3], ['Request', 2], ['WaitForNext', 3], ['SyncReadAligned', 1],
-    ['SyncRead', 4, { quadwords: [1] }], ['Length', 2], ['BeginFlush', 0], ['EndFlush', 0],
+    'HRESULT RequestAllocator(IMemAllocator *pPreferred, ALLOCATOR_PROPERTIES *pProps, '
+        + 'IMemAllocator **ppActual)',
+    'HRESULT Request(IMediaSample *pSample, DWORD_PTR dwUser)',
+    'HRESULT WaitForNext(DWORD dwTimeout, IMediaSample **ppSample, DWORD_PTR *pdwUser)',
+    'HRESULT SyncReadAligned(IMediaSample *pSample)',
+    'HRESULT SyncRead(LONGLONG llPosition, LONG lLength, BYTE *pBuffer)',
+    'HRESULT Length(LONGLONG *pTotal, LONGLONG *pAvailable)',
+    'HRESULT BeginFlush(void)',
+    'HRESULT EndFlush(void)',
 ];
 
 /** The stream subtypes Windows' check bytes name. */
@@ -151,7 +161,7 @@ export function createFileSource(base, host, files){
      * @property {import('./filter.js').MediaType | null} given
      * @property {string} subtype
      * @property {OpenFile | null} file
-     * @property {{ sample: number, user: number, answer: number }[]} done
+     * @property {{ sample: number, user: number | bigint, answer: number }[]} done
      *           Requests read and not yet collected by WaitForNext.
      * @property {boolean} flushing
      * @property {(() => void)[]} waiting
@@ -250,7 +260,7 @@ export function createFileSource(base, host, files){
          *                          IMemAllocator **ppActual)
          */
         RequestAllocator: async(pin, [preferred, props, out])=>{
-            if ((props >>> 0) === 0 || (out >>> 0) === 0)
+            if (props === 0 || out === 0)
             {
                 return E_POINTER;
             }
@@ -289,7 +299,7 @@ export function createFileSource(base, host, files){
         /** HRESULT Request(IMediaSample *pSample, DWORD_PTR dwUser) */
         Request: async(pin, [sample, user])=>{
             const source = sourceOf(pin);
-            if ((sample >>> 0) === 0)
+            if (sample === 0)
             {
                 return E_POINTER;
             }
@@ -314,7 +324,7 @@ export function createFileSource(base, host, files){
         /** HRESULT WaitForNext(DWORD dwTimeout, IMediaSample **ppSample, DWORD_PTR *pdwUser) */
         WaitForNext: async(pin, [timeout, out, user])=>{
             const source = sourceOf(pin);
-            if ((out >>> 0) === 0 || (user >>> 0) === 0)
+            if (out === 0 || user === 0)
             {
                 return E_POINTER;
             }
@@ -331,18 +341,18 @@ export function createFileSource(base, host, files){
             }
             // The reference the request took goes with the sample handed back.
             guest.setPtr(out, next.sample);
-            guest.setPtr(user, next.user);
+            guest.setIptr(user, next.user);
             await base.release(next.sample);
             return source.flushing ? VFW_E_WRONG_STATE : next.answer;
         },
         /** HRESULT SyncReadAligned(IMediaSample *pSample) */
         SyncReadAligned: (pin, [sample])=>{
             const source = sourceOf(pin);
-            if ((sample >>> 0) === 0)
+            if (sample === 0)
             {
                 return E_POINTER;
             }
-            return source.file ? fill(source.file, sample >>> 0, source.align) : E_UNEXPECTED;
+            return source.file ? fill(source.file, sample, source.align) : E_UNEXPECTED;
         },
         /** HRESULT SyncRead(LONGLONG llPosition, LONG lLength, BYTE *pBuffer) */
         SyncRead: async(pin, [low, high, length, buffer])=>{
@@ -367,7 +377,7 @@ export function createFileSource(base, host, files){
         /** HRESULT Length(LONGLONG *pTotal, LONGLONG *pAvailable) */
         Length: (pin, [total, available])=>{
             const source = sourceOf(pin);
-            if ((total >>> 0) === 0 || (available >>> 0) === 0)
+            if (total === 0 || available === 0)
             {
                 return E_POINTER;
             }
@@ -416,7 +426,7 @@ export function createFileSource(base, host, files){
         Load: async(filter, [name, given])=>{
             /** @type {SourceState} */
             const source = filter.state2;
-            if ((name >>> 0) === 0)
+            if (name === 0)
             {
                 return E_POINTER;
             }
@@ -432,7 +442,7 @@ export function createFileSource(base, host, files){
             }
             source.path = path;
             source.file = file;
-            source.given = (given >>> 0) === 0 ? null : base.readMediaType(given);
+            source.given = given === 0 ? null : base.readMediaType(given);
             source.subtype = streamSubtype(await file.read(0, Math.min(file.size, 16)));
             filter.pins.push(base.makePin(filter, outputPin));
             return S_OK;
@@ -441,7 +451,7 @@ export function createFileSource(base, host, files){
         GetCurFile: (filter, [nameOut, typeOut])=>{
             /** @type {SourceState} */
             const source = filter.state2;
-            if ((nameOut >>> 0) === 0)
+            if (nameOut === 0)
             {
                 return E_POINTER;
             }
@@ -449,7 +459,7 @@ export function createFileSource(base, host, files){
             if (source.path === null)
             {
                 guest.setPtr(nameOut, 0);
-                if ((typeOut >>> 0) !== 0)
+                if (typeOut !== 0)
                 {
                     guest.fill(typeOut, 0, 0x48);
                 }
@@ -459,9 +469,9 @@ export function createFileSource(base, host, files){
             const at = host.allocate(text.length);
             guest.setBytes(at, text);
             guest.setPtr(nameOut, at);
-            if ((typeOut >>> 0) !== 0)
+            if (typeOut !== 0)
             {
-                base.writeMediaType(typeOut >>> 0, offered(source)[0]);
+                base.writeMediaType(typeOut, offered(source)[0]);
             }
             return S_OK;
         },

@@ -21,7 +21,7 @@ import { copyOnWrite, sectionRights, viewProtection } from './view-rights.js';
 import { sectionProtection } from './image-protection.js';
 import { askChild } from './cross-process.js';
 import { PROCESS_VM_OPERATION } from './process-target.js';
-import { wholeAddress } from '../common/pointers.js';
+import { sizeOf, wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
 /**
@@ -1338,6 +1338,7 @@ export function createMappingFunctions(host){
          * whatever is left of it.
          */
         MapViewOfFile: {
+            wholeSizes: true,
             sig: 'LPVOID MapViewOfFile(HANDLE hFileMappingObject, DWORD dwDesiredAccess, '
                 + 'DWORD dwFileOffsetHigh, DWORD dwFileOffsetLow, SIZE_T dwNumberOfBytesToMap)',
             /** @param {number[]} args */
@@ -1363,7 +1364,7 @@ export function createMappingFunctions(host){
                     return fail(ERROR_ACCESS_DENIED);
                 }
                 const offset = fileOffset(offsetLow, offsetHigh);
-                const { status, length: wanted } = windowOf(mapping, offset, wholeAddress(length));
+                const { status, length: wanted } = windowOf(mapping, offset, sizeOf(length));
                 if (status !== STATUS.SUCCESS)
                 {
                     return fail(toDosError(status));
@@ -1607,6 +1608,7 @@ export function createMappingFunctions(host){
          * is anywhere.
          */
         MapViewOfFileEx: {
+            wholeSizes: true,
             sig: 'LPVOID MapViewOfFileEx(HANDLE, DWORD dwDesiredAccess, DWORD dwFileOffsetHigh, '
                 + 'DWORD dwFileOffsetLow, SIZE_T dwNumberOfBytesToMap, LPVOID lpBaseAddress)',
             /** @param {number[]} args */
@@ -1641,19 +1643,20 @@ export function createMappingFunctions(host){
          * cannot be written through, has nothing to write and succeeds.
          */
         FlushViewOfFile: {
+            wholeSizes: true,
             sig: 'BOOL FlushViewOfFile(LPCVOID lpBaseAddress, SIZE_T dwNumberOfBytesToFlush)',
             /** @param {number[]} args */
-            handler: ([address, count])=>{
+            handler: ([address, given])=>{
                 const at = wholeAddress(address);
+                const count = sizeOf(given);
                 for (const [base, view] of views)
                 {
                     if (at < base || at >= base + view.length)
                     {
                         continue;
                     }
-                    const end = (count >>> 0) === 0
-                        ? base + view.length
-                        : Math.min(base + view.length, at + (count >>> 0));
+                    const end = count === 0 ? base + view.length
+                        : Math.min(base + view.length, at + count);
                     return written(view, at, end, (done, tell)=>{
                         if (!done)
                         {

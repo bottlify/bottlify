@@ -8,6 +8,7 @@ import { imageHeaders } from './image-protection.fixture.js';
 import { createWriteClock } from '../../cpu/internal/write-clock.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { longCall } from '../common/long-call.fixture.js';
 import { accessorsOver } from '../common/guest.fixture.js';
 import { createGuest } from '../common/guest.js';
 import {
@@ -2596,30 +2597,90 @@ test('GetWriteWatch in a 64-bit process writes its PVOID array and ULONG_PTR cou
     assert.equal(view.getUint32(0x184, true), 0xaaaaaaaa, 'and only a DWORD');
 });
 
-test('a 64-bit process\'s SIZE_T past 4 GiB is refused whole, not taken by its low half', ()=>{
-    // The bridge hands a 64-bit argument's low dword and its high one beside it (`args.high`):
+test('a 64-bit process\'s SIZE_T past 4 GiB is refused whole where there is no room for it, not'
+    + ' taken by its low half', async()=>{
     // VirtualAlloc(4 GiB + 64 KiB) was a 64 KiB reservation, HeapAlloc of 4 GiB + 16 a block of 16.
     /** @type {number[]} */
     const errors = [];
     const host = { ...fakeHost(RESERVING_ARENA, undefined, 8), pointerSize: 8,
         setLastError: (/** @type {number} */ code)=>errors.push(code) };
-    const fns = createHeapFunctions(host);
-    /** @param {number[]} words @param {number} at @returns {number[] & { high: number[] }} */
-    const wide = (words, at)=>Object.assign(words, { high: words.map((_, i)=>(i === at ? 1 : 0)) });
-    const MEM_RESERVE_COMMIT = 0x3000;
-    assert.equal(fns.VirtualAlloc.handler(wide([0, 0x10000, MEM_RESERVE_COMMIT, 0x04], 1)), 0);
+    const fns = /** @type {Record<string, any>} */ (createHeapFunctions(host));
+    const call = async(/** @type {string} */ name, /** @type {number[]} */ ...values)=>
+        Number(await longCall(fns[name], values));
+    const [PAST, MEM_RESERVE_COMMIT, SELF] = [2 ** 32, 0x3000, 0xffffffff];
+    assert.equal(await call('VirtualAlloc', 0, PAST + 0x10000, MEM_RESERVE_COMMIT, 4), 0);
     assert.equal(errors.at(-1), 8, 'ERROR_NOT_ENOUGH_MEMORY');
+    assert.equal(await call('VirtualAllocEx', SELF, 0, PAST + 0x10000, MEM_RESERVE_COMMIT, 4), 0,
+        'VirtualAllocEx');
     const heap = fns.GetProcessHeap.handler();
-    assert.equal(fns.HeapAlloc.handler(wide([heap, 0, 16], 2)), 0, 'HeapAlloc');
-    const block = fns.HeapAlloc.handler([heap, 0, 16]);
+    assert.equal(await call('HeapAlloc', heap, 0, PAST + 16), 0, 'HeapAlloc');
+    const block = await call('HeapAlloc', heap, 0, 16);
     assert.notEqual(block, 0);
-    assert.equal(fns.HeapReAlloc.handler(wide([heap, 0, block, 32], 3)), 0, 'HeapReAlloc');
-    assert.equal(fns.HeapSize.handler([heap, 0, block]), 16, 'the block left as it was');
-    const base = fns.VirtualAlloc.handler([0, 0x10000, MEM_RESERVE_COMMIT, 0x04]);
+    assert.equal(await call('HeapReAlloc', heap, 0, block, PAST + 32), 0, 'HeapReAlloc');
+    assert.equal(await call('HeapSize', heap, 0, block), 16, 'the block left as it was');
+    const base = await call('VirtualAlloc', 0, 0x10000, MEM_RESERVE_COMMIT, 4);
     assert.notEqual(base, 0);
-    assert.equal(fns.VirtualFree.handler(wide([base, 0x1000, MEM_DECOMMIT], 1)), 0, 'VirtualFree');
-    assert.equal(errors.at(-1), 87, 'ERROR_INVALID_PARAMETER');
+    assert.equal(await call('VirtualFree', base, PAST + 0x1000, MEM_DECOMMIT), 0, 'VirtualFree');
+    assert.equal(errors.at(-1), 487, 'ERROR_INVALID_ADDRESS, as of any range past its end');
+    assert.equal(await call('VirtualProtect', base, PAST + 0x1000, 2, 0x100000), 0,
+        'VirtualProtect');
+    assert.equal(await call('DiscardVirtualMemory', base, PAST), 87, 'whole, it is no empty range');
 });
+
+test('a 64-bit process reserves more than 4 GiB, and commits, protects and frees all through it',
+    async()=>{
+        const arena = { base: 0x200000, size: 2 ** 34 - 0x200000, split: 2 ** 32 };
+        const host = { ...fakeHost(arena, 0x400000, 8), pointerSize: 8, back: ()=>true };
+        const { fill } = host.guest;
+        // Zeroes where no frame is are none, as cork's `fillData` has it.
+        host.guest.fill = (at, value, length)=>{
+            const held = at < host.bytes.length;
+            assert.ok(held || value === 0);
+            return held ? fill(at, value, length) : undefined;
+        };
+        const fns = /** @type {Record<string, any>} */ (createHeapFunctions(host));
+        const call = async(/** @type {string} */ name, /** @type {number[]} */ ...values)=>
+            Number(await longCall(fns[name], values));
+        const [SELF, OUT] = [0xffffffff, 0x100000];
+        const view = new DataView(host.bytes.buffer);
+        const span = 5 * 2 ** 30 + 0x20000;
+        for (const [name, ...before] of /** @type {[string, ...number[]][]} */ ([['VirtualAlloc'],
+            ['VirtualAllocEx', SELF], ['VirtualAlloc2', 0]]))
+        {
+            const rest = name === 'VirtualAlloc2' ? [0, 0] : [];
+            const base = await call(name, ...before, 0, span, MEM_RESERVE, 4, ...rest);
+            assert.equal(base, 2 ** 32, name);
+            const far = base + span - 0x10000;
+            assert.equal(await call('VirtualAlloc', far, 0x10000, MEM_COMMIT, 4), far,
+                'a commit in its last granule');
+            assert.equal(await call('VirtualQuery', base, OUT, 48), 48);
+            assert.equal(Number(view.getBigUint64(OUT + 24, true)), span - 0x10000,
+                'all before it reserved, in one run');
+            assert.equal(await call('VirtualAlloc', base, span, MEM_COMMIT, 4), base);
+            assert.equal(await call('VirtualProtect', base, span, 2, OUT), 1);
+            assert.equal(await call('VirtualQuery', far, OUT, 48), 48);
+            assert.equal(view.getUint32(OUT + 36, true), 2, 'PAGE_READONLY to its end');
+            assert.equal(await call('VirtualFree', base, span - 0x10000, MEM_DECOMMIT), 1);
+            assert.equal(await call('VirtualQuery', far, OUT, 48), 48);
+            assert.equal(view.getUint32(OUT + 32, true), MEM_COMMIT, 'the rest stays');
+            assert.equal(await call('VirtualFree', base, 0, MEM_RELEASE), 1);
+        }
+        // MEM_ADDRESS_REQUIREMENTS: its bounds and alignment are read whole too.
+        const [list, requirements] = [0x101000, 0x102000];
+        view.setBigUint64(list, 1n, true);
+        view.setBigUint64(list + 8, BigInt(requirements), true);
+        for (const [lowest, highest] of [[2 ** 33, 0], [2 ** 32, 2 ** 34 - 1], [0, 2 ** 32 - 1],
+            [0x40000000, 0x4000ffff]])
+        {
+            [lowest, highest, 0].forEach((value, at)=>
+                view.setBigUint64(requirements + at * 8, BigInt(value), true));
+            const at = await call('VirtualAlloc2', 0, 0, 0x10000, MEM_RESERVE, 4, list, 1);
+            assert.ok(at !== 0 && at >= lowest && at + 0xffff <= (highest || 2 ** 34),
+                `0x${at.toString(16)} from 0x${lowest.toString(16)}`);
+        }
+        const heap = await call('HeapCreate', 0, 0, 2 ** 32 + 0x2000);
+        assert.notEqual(await call('HeapAlloc', heap, 0, 0x8000), 0, 'its maximum is whole');
+    });
 
 test('GetWriteWatch over the write clock: every page written since its last report or reset '
     + 'is told, against a model of Windows, in seeded runs', ()=>{

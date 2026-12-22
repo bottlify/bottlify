@@ -15,7 +15,8 @@ import assert from 'node:assert/strict';
 
 import { createVtables } from './internal/vtable.js';
 import {
-    createComPublisher, countedByTheObject, methodTable, IID_IUNKNOWN, IUNKNOWN_METHODS,
+    createComPublisher, countedByTheObject, handlersOf, methodTable, methodsBy, IID_IUNKNOWN,
+    IUNKNOWN_METHODS,
 } from './com-seam.js';
 
 const IID_ONE = '{00000001-0000-0000-C000-000000000046}';
@@ -444,4 +445,15 @@ test('a 64-bit pointer past 4 GiB is found whole, never by its low dword', ()=>{
     assert.equal(seam.count(), 1, 'forgetting the address below forgets nothing of this one');
     seam.adapterFor(api).forgotten(high);
     assert.equal(seam.count(), 0);
+});
+
+test('a method under a name its interface does not have is refused when the table is made', ()=>{
+    const base = ['HRESULT GetTime(LONGLONG *time)'];
+    const derived = [...base, 'HRESULT Unadvise(DWORD cookie)'];
+    const both = { GetTime: ()=>0, Unadvise: ()=>0 };
+    assert.deepEqual(methodsBy('X', derived, both).map(({ name, method })=>[name, method]),
+        [['GetTime', both.GetTime], ['Unadvise', both.Unadvise]]);
+    assert.equal(methodsBy('X', derived, { GetTime: both.GetTime })[1].method, undefined);
+    assert.throws(()=>methodsBy('X', base, both), /X has no Unadvise/);
+    assert.deepEqual(handlersOf(base, both), { GetTime: both.GetTime });
 });

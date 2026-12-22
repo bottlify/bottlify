@@ -1162,7 +1162,7 @@ export function createRemoting(host){
      * @returns {Promise<Reference>}
      */
     const exportInterface = async(pointer, iid, transfer, thread)=>{
-        const proxy = proxyAt.get(pointer >>> 0);
+        const proxy = proxyAt.get(wholeAddress(pointer));
         if (proxy)
         {
             await send(proxy.endpoint, { kind: 'addref', object: proxy.object });
@@ -1175,7 +1175,7 @@ export function createRemoting(host){
         await during(thread, 'apartment window', ensureWindow(thread));
         const identity = await during(thread, 'QueryInterface(IUnknown) in the guest',
             queryGuest(pointer, IID_IUNKNOWN, thread));
-        const unknown = identity.hr < 0 ? pointer >>> 0 : identity.pointer;
+        const unknown = identity.hr < 0 ? wholeAddress(pointer) : identity.pointer;
         let entry = exported.get(byIdentity.get(unknown) ?? 0);
         if (!entry)
         {
@@ -1196,7 +1196,7 @@ export function createRemoting(host){
         }
         if (!entry.interfaces.has(iid))
         {
-            entry.interfaces.set(iid, pointer >>> 0);
+            entry.interfaces.set(iid, wholeAddress(pointer));
             if (!transfer)
             {
                 await callSlot(pointer, SLOT_ADD_REF, [], thread);
@@ -1331,12 +1331,15 @@ export function createRemoting(host){
         }
         /** @type {any[]} */
         const methods = [
-            { name: 'QueryInterface', argBytes: 12, addresses: [1, 2],
+            { sig: 'HRESULT QueryInterface(REFIID riid, void **ppvObject)',
+                name: 'QueryInterface',
                 invoke: (/** @type {Proxy} */ proxy, /** @type {number[]} */ [riid, out])=>
-                    queryProxy(proxy, wholeAddress(riid), wholeAddress(out)) },
-            { name: 'AddRef', argBytes: 4,
+                    queryProxy(proxy, riid, out) },
+            { sig: 'ULONG AddRef(void)',
+                name: 'AddRef',
                 invoke: (/** @type {Proxy} */ proxy)=>++proxy.local },
-            { name: 'Release', argBytes: 4,
+            { sig: 'ULONG Release(void)',
+                name: 'Release',
                 invoke: (/** @type {Proxy} */ proxy)=>releaseProxy(proxy, host.callerThread()) },
         ];
         for (let slot = 3; slot < description.methods.length; slot++)
@@ -1460,9 +1463,8 @@ export function createRemoting(host){
     const channelMethods = Object.freeze([
         ...IUNKNOWN_METHODS,
         {
+            sig: 'HRESULT GetBuffer(RPCOLEMESSAGE *pMessage, REFIID riid)',
             name: 'GetBuffer',
-            argBytes: 12,
-            addresses: [1, 2],
             /** HRESULT GetBuffer(RPCOLEMESSAGE *pMessage, REFIID riid) */
             invoke: (/** @type {any} */ _channel, /** @type {number[]} */ [message])=>{
                 const buffer = host.heap.allocate(
@@ -1477,19 +1479,17 @@ export function createRemoting(host){
             },
         },
         {
+            sig: 'HRESULT SendReceive(RPCOLEMESSAGE *pMessage, ULONG *pStatus)',
             name: 'SendReceive',
-            argBytes: 12,
-            addresses: [1, 2],
             /** HRESULT SendReceive(RPCOLEMESSAGE *pMessage, ULONG *pStatus) */
             invoke: (/** @type {{ side: ChannelSide }} */ channel,
                 /** @type {number[]} */ [message, status])=>channel.side
-                ? sendReceive(channel.side, wholeAddress(message), wholeAddress(status))
+                ? sendReceive(channel.side, message, status)
                 : E_NOTIMPL,
         },
         {
+            sig: 'HRESULT FreeBuffer(RPCOLEMESSAGE *pMessage)',
             name: 'FreeBuffer',
-            argBytes: 8,
-            addresses: [1],
             /** HRESULT FreeBuffer(RPCOLEMESSAGE *pMessage) */
             invoke: (/** @type {any} */ _channel, /** @type {number[]} */ [message])=>{
                 const buffer = guest.ptr(message + MESSAGE.BUFFER);
@@ -1502,16 +1502,15 @@ export function createRemoting(host){
             },
         },
         {
+            sig: 'HRESULT GetDestCtx(DWORD *pdwDestContext, void **ppvDestContext)',
             name: 'GetDestCtx',
-            argBytes: 12,
-            addresses: [1, 2],
             /** HRESULT GetDestCtx(DWORD *pdwDestContext, void **ppvDestContext) */
             invoke: (/** @type {any} */ _channel, /** @type {number[]} */ [context, pointer])=>{
-                if (wholeAddress(context) !== 0)
+                if (context !== 0)
                 {
                     guest.set32(context, MSHCTX_LOCAL);
                 }
-                if (wholeAddress(pointer) !== 0)
+                if (pointer !== 0)
                 {
                     guest.setPtr(pointer, 0);
                 }
@@ -1519,8 +1518,8 @@ export function createRemoting(host){
             },
         },
         {
+            sig: 'HRESULT IsConnected(void)',
             name: 'IsConnected',
-            argBytes: 4,
             /** HRESULT IsConnected(void) */
             invoke: (/** @type {{ side: ChannelSide }} */ channel)=>{
                 const side = channel.side;
@@ -2073,7 +2072,7 @@ export function createRemoting(host){
             // so an idle server holds its class object by the registration's
             // one count, as ole_server.c counts it.
             /** @type {Exported} */
-            const entry = { id: nextObject++, unknown: object >>> 0, interfaces: new Map(),
+            const entry = { id: nextObject++, unknown: wholeAddress(object), interfaces: new Map(),
                 stubs: new Map(), refs: 1, thread, borrowed: true };
             exported.set(entry.id, entry);
             registered.set(cookie, entry.id);
@@ -2116,10 +2115,10 @@ export function createRemoting(host){
         async lockExternal(pointer, lock, lastUnlockReleases, thread = host.callerThread()){
             if (lock)
             {
-                await exportInterface(pointer >>> 0, IID_IUNKNOWN, false, thread);
+                await exportInterface(wholeAddress(pointer), IID_IUNKNOWN, false, thread);
                 return;
             }
-            const entry = await exportedFor(pointer >>> 0, thread);
+            const entry = await exportedFor(wholeAddress(pointer), thread);
             if (!entry)
             {
                 return;
@@ -2141,7 +2140,7 @@ export function createRemoting(host){
          * @param {number} pointer @param {unknown} [thread]
          */
         async disconnect(pointer, thread = host.callerThread()){
-            const entry = await exportedFor(pointer >>> 0, thread);
+            const entry = await exportedFor(wholeAddress(pointer), thread);
             if (entry)
             {
                 await dropExported(entry, entry.refs, thread);
@@ -2184,7 +2183,7 @@ export function createRemoting(host){
         },
 
         /** Whether a pointer is a proxy of this process's for another's object. @param {number} pointer */
-        isProxy: pointer=>proxyAt.has(pointer >>> 0),
+        isProxy: pointer=>proxyAt.has(wholeAddress(pointer)),
 
         /**
          * An object of a class served by another process: registered already,
@@ -2259,7 +2258,7 @@ export function createRemoting(host){
          * @returns {Promise<Reference>}
          */
         exportReference: (pointer, iid, thread = host.callerThread())=>
-            exportInterface(pointer >>> 0, iid, false, thread),
+            exportInterface(wholeAddress(pointer), iid, false, thread),
 
         /**
          * A reference as a pointer of this process, which takes the reference

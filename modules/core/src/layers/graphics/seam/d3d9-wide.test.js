@@ -189,8 +189,7 @@ test('no Direct3D 9 method cuts an address past 4 GiB, or takes one for null', a
     assert.ok(reached > 100, `${reached} arguments`);
 });
 
-test('a 32-bit program\'s addresses above 2 GiB, negative dwords on its stack, are its own',
-    async()=>{
-        const { wrong } = await wrongAddresses(INTERFACES, UNREAD, 4, 0x90000000);
-        assert.deepEqual(wrong, []);
-    });
+test('a 32-bit program\'s addresses above 2 GiB, negative dwords on its stack, are kept', async()=>{
+    const { wrong } = await wrongAddresses(INTERFACES, UNREAD, 4, 0x90000000);
+    assert.deepEqual(wrong, []);
+});

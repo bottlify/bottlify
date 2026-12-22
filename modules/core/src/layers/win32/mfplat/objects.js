@@ -288,7 +288,7 @@ export function createMfObjects(kit, host){
 
     /** @param {any} object @param {number[]} words @param {number} out */
     const representation = (object, words, out)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return E_POINTER;
         }
@@ -315,7 +315,7 @@ export function createMfObjects(kit, host){
                 {
                     return MF_E_INVALIDTYPE;
                 }
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -324,7 +324,7 @@ export function createMfObjects(kit, host){
             } },
         { sig: 'HRESULT IsCompressedFormat(BOOL *compressed)',
             name: 'IsCompressedFormat', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -334,12 +334,12 @@ export function createMfObjects(kit, host){
             } },
         { sig: 'HRESULT IsEqual(IMFMediaType *theirs, DWORD *flags)',
             name: 'IsEqual', invoke: (object, [theirs, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
                 putU32s(out, [0]);
-                if ((theirs >>> 0) === 0)
+                if (theirs === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -360,10 +360,10 @@ export function createMfObjects(kit, host){
         /** Whatever the GUID: GetRepresentation makes only one kind. */
         { sig: 'HRESULT FreeRepresentation(GUID representation, void *record)',
             name: 'FreeRepresentation', invoke: (object, [, , , , record])=>{
-                if ((record >>> 0) !== 0)
+                if (record !== 0)
                 {
-                    mediaType.freeFormat(wholeAddress(record));
-                    host.heap.free(wholeAddress(record));
+                    mediaType.freeFormat(record);
+                    host.heap.free(record);
                 }
                 return S_OK;
             } },
@@ -414,16 +414,16 @@ export function createMfObjects(kit, host){
     const bufferMethods = [
         { sig: 'HRESULT Lock(BYTE **data, DWORD *max, DWORD *current)',
             name: 'Lock', invoke: (object, [data, max, current])=>{
-                if ((data >>> 0) === 0)
+                if (data === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(data, object.state.data);
-                if ((max >>> 0) !== 0)
+                if (max !== 0)
                 {
                     putU32s(max, [object.state.max]);
                 }
-                if ((current >>> 0) !== 0)
+                if (current !== 0)
                 {
                     putU32s(current, [object.state.current]);
                 }
@@ -433,7 +433,7 @@ export function createMfObjects(kit, host){
         { sig: 'HRESULT Unlock(void)', name: 'Unlock', invoke: ()=>S_OK },
         { sig: 'HRESULT GetCurrentLength(DWORD *current)',
             name: 'GetCurrentLength', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -451,7 +451,7 @@ export function createMfObjects(kit, host){
             } },
         { sig: 'HRESULT GetMaxLength(DWORD *max)',
             name: 'GetMaxLength', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -474,7 +474,9 @@ export function createMfObjects(kit, host){
         {
             return null;
         }
-        const data = ((block + (mask >>> 0)) & ~(mask >>> 0)) >>> 0;
+        // By remainder: a mask by bits would cut an address past 4 GiB.
+        const end = block + (mask >>> 0);
+        const data = end - end % ((mask >>> 0) + 1);
         return kit.make({ primary: bufferInterface, state: { data, max: max >>> 0, current: 0 },
             destroy: ()=>host.heap.free(block) });
     };
@@ -577,7 +579,7 @@ export function createMfObjects(kit, host){
         {
             return missing;
         }
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return E_POINTER;
         }
@@ -595,7 +597,7 @@ export function createMfObjects(kit, host){
         ...attributes.methods,
         { sig: 'HRESULT GetSampleFlags(DWORD *flags)',
             name: 'GetSampleFlags', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -617,7 +619,7 @@ export function createMfObjects(kit, host){
             invoke: timeSetter('duration') },
         { sig: 'HRESULT GetBufferCount(DWORD *count)',
             name: 'GetBufferCount', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -627,7 +629,7 @@ export function createMfObjects(kit, host){
         { sig: 'HRESULT GetBufferByIndex(DWORD index, IMFMediaBuffer **buffer)',
             name: 'GetBufferByIndex', invoke: (object, [index, out])=>{
                 const pointer = object.state.buffers[index >>> 0];
-                if (pointer === undefined || (out >>> 0) === 0)
+                if (pointer === undefined || out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -669,7 +671,7 @@ export function createMfObjects(kit, host){
                             yield kit.release(before, thread);
                         }
                     }
-                    if ((out >>> 0) !== 0)
+                    if (out !== 0)
                     {
                         yield kit.addRef(buffers[0], thread);
                         guest.setPtr(out, buffers[0]);
@@ -679,14 +681,14 @@ export function createMfObjects(kit, host){
             } },
         { sig: 'HRESULT AddBuffer(IMFMediaBuffer *buffer)',
             name: 'AddBuffer', invoke: (object, [pointer])=>{
-                if ((pointer >>> 0) === 0)
+                if (pointer === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const thread = host.callerThread?.();
                 return drive((function* (){
                     yield kit.addRef(pointer, thread);
-                    object.state.buffers.push(pointer >>> 0);
+                    object.state.buffers.push(pointer);
                     return S_OK;
                 })());
             } },
@@ -717,7 +719,7 @@ export function createMfObjects(kit, host){
             } },
         { sig: 'HRESULT GetTotalLength(DWORD *length)',
             name: 'GetTotalLength', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -729,7 +731,7 @@ export function createMfObjects(kit, host){
             } },
         { sig: 'HRESULT CopyToBuffer(IMFMediaBuffer *buffer)',
             name: 'CopyToBuffer', invoke: (object, [pointer])=>{
-                if ((pointer >>> 0) === 0)
+                if (pointer === 0)
                 {
                     return E_POINTER;
                 }
@@ -772,7 +774,7 @@ export function createMfObjects(kit, host){
         ...attributes.methods,
         { sig: 'HRESULT GetType(MediaEventType *type)',
             name: 'GetType', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -781,7 +783,7 @@ export function createMfObjects(kit, host){
             } },
         { sig: 'HRESULT GetExtendedType(GUID *type)',
             name: 'GetExtendedType', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -790,7 +792,7 @@ export function createMfObjects(kit, host){
             } },
         { sig: 'HRESULT GetStatus(HRESULT *status)',
             name: 'GetStatus', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -799,16 +801,16 @@ export function createMfObjects(kit, host){
             } },
         { sig: 'HRESULT GetValue(PROPVARIANT *value)',
             name: 'GetValue', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
                 if (!host.propVariant)
                 {
-                    guest.fill(wholeAddress(out), 0, VALUE_BYTES);
+                    guest.fill(out, 0, VALUE_BYTES);
                     return S_OK;
                 }
-                return host.propVariant.copy(out >>> 0, object.state.value);
+                return host.propVariant.copy(out, object.state.value);
             } },
     ];
     const eventInterface = { id: IID.MEDIA_EVENT, methods: eventMethods };
@@ -827,8 +829,8 @@ export function createMfObjects(kit, host){
             return null;
         }
         guest.fill(held, 0, VALUE_BYTES);
-        const copied = (value >>> 0) !== 0 && host.propVariant
-            ? host.propVariant.copy(held, value >>> 0) : S_OK;
+        const copied = wholeAddress(value) !== 0 && host.propVariant
+            ? host.propVariant.copy(held, wholeAddress(value)) : S_OK;
         const state = storeState({ type: type >>> 0, extended, status: status >>> 0, value: held });
         /** @type {any} */
         const object = kit.make({ primary: eventInterface, aliases: [IID.ATTRIBUTES], state,

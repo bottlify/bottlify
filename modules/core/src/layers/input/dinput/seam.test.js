@@ -24,13 +24,13 @@ import {
     IID_IDirectInputDevice8W,
     IDIRECTINPUT_SLOTS, IDIRECTINPUT7_SLOTS, IDIRECTINPUT8_SLOTS,
     IDIRECTINPUTDEVICE_SLOTS, IDIRECTINPUTDEVICE2_SLOTS, IDIRECTINPUTDEVICE7_SLOTS,
-    IDIRECTINPUTDEVICE8_SLOTS,
+    IDIRECTINPUTDEVICE8_SLOTS, IDIRECTINPUTJOYCONFIG8_SLOTS,
     DIDEVICEOBJECTDATA, DIDEVICEINSTANCE, DIDEVICEOBJECTINSTANCE, DIPROPDWORD_DATA,
     DIPROP_BUFFERSIZE, DIDEVCAPS,
 } from './seam.js';
 import { KEY_DOWN, DIMOUSE_OFS } from './devices.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
-import { argBytesOf } from '../../../system/signature.js';
+import { argBytesOf, partsOf } from '../../../system/signature.js';
 
 const DIERR_INVALIDPARAM = 0x80070057 | 0;
 const DIERR_NOTACQUIRED = 0x8007000c | 0;
@@ -358,30 +358,34 @@ function setBufferSize(f, device, size){
     assert.equal(f.bridge.call(device, 'Acquire', []), DI_OK);
 }
 
-test('every declared slot counts `this` in its argument size', ()=>{
-    for (const slots of [IDIRECTINPUT8_SLOTS, IDIRECTINPUTDEVICE8_SLOTS])
+test('every slot pops what dinput.h declares, `this` counted', ()=>{
+    // The arguments of each method in vtable order, counted in the header.
+    for (const [slots, counts] of /** @type {[readonly string[], number[]][]} */ ([
+        [IDIRECTINPUT8_SLOTS, [3, 4, 1, 2, 2, 3, 5, 4]],
+        [IDIRECTINPUT7_SLOTS, [3, 4, 1, 2, 2, 3, 4]],
+        [IDIRECTINPUTDEVICE8_SLOTS, [1, 3, 2, 2, 0, 0, 2, 4, 1, 1, 2, 3, 1, 2, 3,
+            4, 3, 2, 1, 1, 3, 1, 0, 4, 4, 4, 3, 3, 1]],
+        [IDIRECTINPUTJOYCONFIG8_SLOTS, [0, 0, 2, 0, 2, 3, 4, 1, 3, 3, 1, 2, 2, 2, 3, 1]],
+    ]))
     {
-        for (const [name, args] of slots)
-        {
-            const declared = describe('{00000000-0000-0000-0000-000000000000}',
-                [[name, args]]).methods[0];
-            assert.equal(argBytesOf(declared, { method: true }), 4 + args * 4, name);
-        }
+        const { methods } = describe('{00000000-0000-0000-0000-000000000000}', slots);
+        assert.deepEqual(methods.map(method=>argBytesOf(method, { method: true })),
+            counts.map(count=>4 + count * 4));
     }
 });
 
 test('IDirectInput8 is not IDirectInput7 with a different name', ()=>{
     // Deriving one from the other puts ConfigureDevices where CreateDeviceEx
     // belongs, and every call after slot 8 lands in the wrong function.
-    assert.equal(IDIRECTINPUT7_SLOTS[6][0], 'CreateDeviceEx');
-    assert.equal(IDIRECTINPUT8_SLOTS[6][0], 'EnumDevicesBySemantics');
+    assert.equal(partsOf(IDIRECTINPUT7_SLOTS[6]).name, 'CreateDeviceEx');
+    assert.equal(partsOf(IDIRECTINPUT8_SLOTS[6]).name, 'EnumDevicesBySemantics');
     assert.deepEqual(IDIRECTINPUT8_SLOTS.slice(0, 5), IDIRECTINPUT_SLOTS.slice(0, 5));
 });
 
 test('each device generation keeps the previous one\'s slots in place', ()=>{
-    const base = IDIRECTINPUTDEVICE_SLOTS.map(([name])=>name);
-    const two = IDIRECTINPUTDEVICE2_SLOTS.map(([name])=>name);
-    const eight = IDIRECTINPUTDEVICE8_SLOTS.map(([name])=>name);
+    const base = IDIRECTINPUTDEVICE_SLOTS.map(sig=>partsOf(sig).name);
+    const two = IDIRECTINPUTDEVICE2_SLOTS.map(sig=>partsOf(sig).name);
+    const eight = IDIRECTINPUTDEVICE8_SLOTS.map(sig=>partsOf(sig).name);
     assert.deepEqual(two.slice(0, base.length), base);
     assert.deepEqual(eight.slice(0, two.length), two);
     assert.equal(two[base.length], 'CreateEffect');
@@ -399,7 +403,7 @@ test('a published vtable begins with IUnknown\'s three, in order', ()=>{
 test('every device slot is present, including the ones nothing implements', ()=>{
     const f = keyboard();
     const names = f.bridge.methodsOf(f.device).slice(3).map((/** @type {any} */ m)=>m.name);
-    assert.deepEqual(names, IDIRECTINPUTDEVICE_SLOTS.map(([name])=>name));
+    assert.deepEqual(names, IDIRECTINPUTDEVICE_SLOTS.map(sig=>partsOf(sig).name));
     const controlPanel = f.bridge.methodsOf(f.device).find(
         (/** @type {any} */ m)=>m.name === 'RunControlPanel');
     assert.ok(controlPanel, 'a missing slot shifts Initialize and everything after it');
@@ -1774,9 +1778,9 @@ function guestMachine(){
     };
 }
 
-/** @param {[string, number][]} slots @param {string} name */
+/** @param {readonly string[]} slots @param {string} name */
 const slotOf = (slots, name)=>{
-    const index = slots.findIndex(([entry])=>entry === name);
+    const index = slots.findIndex(sig=>partsOf(sig).name === name);
     assert.ok(index >= 0, `${name} is a slot`);
     return 3 + index;
 };
@@ -1850,7 +1854,7 @@ test('QueryInterface finds each device generation by the IID the header defines'
         ['{54D41080-DC15-4833-A41B-748F73A38179}', IDIRECTINPUTDEVICE8_SLOTS],
         ['{54D41081-DC15-4833-A41B-748F73A38179}', IDIRECTINPUTDEVICE8_SLOTS],
     ];
-    for (const [iid, slots] of /** @type {[string, [string, number][]][]} */ (header))
+    for (const [iid, slots] of /** @type {[string, readonly string[]][]} */ (header))
     {
         writeGuid(g.memory, AT.iid, iid);
         g.memory.setU32(AT.state, 0);

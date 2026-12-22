@@ -34,6 +34,7 @@ import {
 import { DISPPARAMS, VARIANT } from '../common/variant.js';
 import { OLEVERB } from '../ole32/oleutil.js';
 import { GUID, RECT, struct } from '../../../system/layout.js';
+import { partsOf } from '../../../system/signature.js';
 
 /** The most of a guest wide string read (bytes). */
 const WIDE_TEXT_BYTES = 0x20000;
@@ -808,8 +809,7 @@ export function createBrowsers(host){
         {
             state.uiActive = true;
             await method(thread, state.inPlaceSite, IN_PLACE_SITE.OnUIActivate, []);
-            const active = host.vtables.publish(object, INTERFACES.IOleInPlaceActiveObject.iid)
-                >>> 0;
+            const active = host.vtables.publish(object, INTERFACES.IOleInPlaceActiveObject.iid);
             for (const window of [state.frame, state.document])
             {
                 if (window !== 0)
@@ -917,10 +917,11 @@ export function createBrowsers(host){
         return createComObject(IID_IENUM_OLEVERB, { interfaces: [{
             id: IID_IENUM_OLEVERB,
             methods: [
-                { name: 'Next', argBytes: 16, invoke: next },
-                { name: 'Skip', argBytes: 8, invoke: ()=>S_OK },
-                { name: 'Reset', argBytes: 4, invoke: ()=>((index = 0), S_OK) },
-                { name: 'Clone', argBytes: 8, invoke: ()=>{
+                { sig: 'HRESULT Next(ULONG celt, LPOLEVERB rgelt, ULONG *pceltFetched)',
+                    name: 'Next', invoke: next },
+                { sig: 'HRESULT Skip(ULONG celt)', name: 'Skip', invoke: ()=>S_OK },
+                { sig: 'HRESULT Reset(void)', name: 'Reset', invoke: ()=>((index = 0), S_OK) },
+                { sig: 'HRESULT Clone(IEnumOLEVERB **ppenum)', name: 'Clone', invoke: ()=>{
                     sayOnce('IEnumOLEVERB::Clone', 'not answered: E_NOTIMPL');
                     return E_NOTIMPL;
                 } },
@@ -1100,7 +1101,7 @@ export function createBrowsers(host){
             SetClientSite: async(object, [site])=>{
                 const thread = host.callerThread();
                 const { state } = object;
-                if ((site >>> 0) === state.clientSite)
+                if (site === state.clientSite)
                 {
                     return S_OK;
                 }
@@ -1118,7 +1119,7 @@ export function createBrowsers(host){
                 {
                     await method(thread, site, SLOT_ADDREF, []);
                 }
-                state.clientSite = site >>> 0;
+                state.clientSite = site;
                 if (state.commandTarget !== 0)
                 {
                     await method(thread, state.commandTarget, SLOT_RELEASE, []);
@@ -1150,7 +1151,7 @@ export function createBrowsers(host){
             Close: object=>deactivate(object, host.callerThread()),
             DoVerb: async(object, [verb, , site, , , rect])=>{
                 const thread = host.callerThread();
-                const given = (site >>> 0) || object.state.clientSite;
+                const given = site || object.state.clientSite;
                 switch (verb | 0){
                     case OLEIVERB_SHOW:
                     case OLEIVERB_PRIMARY:
@@ -1162,7 +1163,7 @@ export function createBrowsers(host){
                         {
                             return E_INVALIDARG;
                         }
-                        return activate(object, given, rect >>> 0,
+                        return activate(object, given, rect,
                             (verb | 0) !== OLEIVERB_INPLACEACTIVATE, thread);
                     }
                     case OLEIVERB_HIDE:
@@ -1222,7 +1223,7 @@ export function createBrowsers(host){
                 }
                 await method(host.callerThread(), sink, SLOT_ADDREF, []);
                 const id = ++object.state.nextCookie;
-                object.state.adviseSinks.set(id, sink >>> 0);
+                object.state.adviseSinks.set(id, sink);
                 guest.set32(cookie, id);
                 return S_OK;
             },
@@ -1284,7 +1285,7 @@ export function createBrowsers(host){
             FreezeEvents: ()=>S_OK,
         },
         IViewObject2: {
-            SetAdvise: (object, [, , sink])=>((object.state.viewAdvise = sink >>> 0), S_OK),
+            SetAdvise: (object, [, , sink])=>((object.state.viewAdvise = sink), S_OK),
             GetAdvise: (object, [aspects, flags, out])=>{
                 // DWORD *pAspects, DWORD *pAdvf, IAdviseSink **ppAdvSink: none.
                 for (const at of [aspects, flags])
@@ -1389,13 +1390,13 @@ export function createBrowsers(host){
      */
     const descriptor = (name, layout, impl)=>({
         id: /** @type {string} */ (canonicalGuid(layout.iid)),
-        methods: layout.methods.map(([methodName, argBytes])=>({
-            name: methodName, argBytes,
-            invoke: impl[methodName] ?? (()=>{
-                sayOnce(`${name}::${methodName}`, 'not answered: E_NOTIMPL');
+        methods: layout.methods.map(sig=>{
+            const { name: own } = partsOf(sig);
+            return { sig, name: own, invoke: impl[own] ?? (()=>{
+                sayOnce(`${name}::${own}`, 'not answered: E_NOTIMPL');
                 return E_NOTIMPL;
-            }),
-        })),
+            }) };
+        }),
     });
     // An alias (IDispatch, IWebBrowser, IWebBrowserApp, IOleWindow, IViewObject,
     // IPersist, IProvideClassInfo) answers with its base's methods: COM asks

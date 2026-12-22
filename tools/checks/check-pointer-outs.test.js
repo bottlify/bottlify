@@ -79,3 +79,24 @@ test('a signature said as the spec\'s text is read, and a handle or a size throu
     assert.deepEqual(dwordOuts(`const table = {\n${code}\n};`).map(one=>[one.name, one.line]),
         [['NtMake', 5], ['NtMake', 6], ['TpAllocPool', 12]]);
 });
+
+test('a helper of the file that writes a dword is a write, one that writes a pointer is not', ()=>{
+    const code = [
+        'const answerOut = (address, value)=>{',
+        '    if (address !== 0)',
+        '    {',
+        '        guest.set32(address, value);',
+        '    }',
+        '};',
+        'const answerPtr = (address, value)=>guest.setPtr(address, value);',
+        'const table = {',
+        '    GetPath: { sig: \'HRESULT GetPath(PWSTR *path, DWORD *flags)\',',
+        '        handler: ([out, flags])=>{',
+        '        answerPtr(out, 0);',
+        '        answerOut(out, text);',
+        '        answerOut(flags, 1);',
+        '    } },',
+        '};',
+    ].join('\n');
+    assert.deepEqual(dwordOuts(code).map(one=>[one.name, one.line]), [['GetPath', 12]]);
+});

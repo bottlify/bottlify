@@ -189,7 +189,6 @@
   "SETUPAPI.dll!SetupDiClassGuidsFromNameExW": "argument 5 a pointer: threw nothing low, GUEST_ACCESS high",
   "SHELL32.dll!DoEnvironmentSubstA": "argument 1 a pointer: threw nothing low, GUEST_ACCESS high",
   "SHELL32.dll!DoEnvironmentSubstW": "argument 1 a pointer: threw nothing low, GUEST_ACCESS high",
-  "SHELL32.dll!GetCurrentProcessExplicitAppUserModelID": "argument 1 a pointer: threw nothing low, GUEST_ACCESS high",
   "SHLWAPI.dll!CLSIDFromProgIDWrap": "argument 2 a pointer: memory differs at window offset 0x10000, 0x10004",
   "SHLWAPI.dll!CLSIDFromStringWrap": "argument 2 a pointer: memory differs at window offset 0x10000, 0x10004",
   "SHLWAPI.dll!CharLowerBuffWrapW": "argument 1 a pointer: threw nothing low, GUEST_ACCESS high",

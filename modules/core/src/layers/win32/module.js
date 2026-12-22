@@ -2960,7 +2960,10 @@ export function createWin32Module(){
             registerShellLinkClasses(com, shortcutHost);
             registerDragDropHelperClass(com);
             registerTaskbarListClass(com);
-            registerFileDialogClasses(com, { ...shortcutHost, publish: comVtables.publish });
+            registerFileDialogClasses(com, { ...shortcutHost, publish: comVtables.publish,
+                callMethod: (object, slot, args)=>bridge.callGuest({
+                    entry: guest.method(object, slot), args: [object, ...args],
+                    thread: bridge.callerThread() }) });
             // The `.url` beside it: a setup's link to its publisher's site.
             registerInternetShortcutClass(com, /** @type {any} */ (shortcutHost));
 
@@ -3059,7 +3062,7 @@ export function createWin32Module(){
             lazyLibraries.serve('MMDevAPI.dll', ({ registerMmDevApiClasses })=>{
                 mmDevApi = registerMmDevApiClasses({
                     registry: com, vtables: comVtables, heap, guest,
-                    pointerSize, divergence: config?.divergence,
+                    divergence: config?.divergence,
                     // A stream plays into the mixer waveOut writes to, against the
                     // guest's clock where nothing listens, and an event-driven one is
                     // woken by the multimedia timers.
@@ -4966,13 +4969,8 @@ export function createWin32Module(){
                     guest, setLastError: setError,
                     // ImmIsUIMessage hands an IME message to the window named,
                     // through user32's SendMessageA, looked up when called.
-                    /**
-                     * @param {number} hwnd @param {number} message
-                     * @param {number} wParam @param {number} lParam
-                     */
-                    sendMessage: (hwnd, message, wParam, lParam)=>
-                        libraries['USER32.dll'].SendMessageA
-                            .handler([hwnd, message, wParam, lParam]),
+                    /** @param {number[]} args */
+                    sendMessage: args=>libraries['USER32.dll'].SendMessageA.handler(args),
                 }),
 
                 'SHLWAPI.dll': ({ createShlwapiFunctions, createUnknownFunctions })=>
@@ -5957,7 +5955,7 @@ export function createWin32Module(){
                         {
                             return;
                         }
-                        journal.write('trace', 'input.message',
+                        journal.trace('input.message',
                             'hwnd=0x{0} msg=0x{1} wParam=0x{2} lParam=0x{3}',
                             message.hwnd.toString(16), message.message.toString(16),
                             message.wParam.toString(16), message.lParam.toString(16));
@@ -5965,7 +5963,7 @@ export function createWin32Module(){
                     traceActivation: text=>{
                         if (journal.enabled('input.activate', journal.Level.TRACE))
                         {
-                            journal.write('trace', 'input.activate', '{0}', text);
+                            journal.trace('input.activate', '{0}', text);
                         }
                     },
                     dispatch: (wndProc, message, thread, guarded)=>{
@@ -6304,7 +6302,7 @@ export function createWin32Module(){
                         handles,
                         // A program's error event in the run's journal, as Event
                         // Viewer would show it: a runtime says there why it stops.
-                        reportError: (source, id, strings)=>journal.write('error', 'eventlog',
+                        reportError: (source, id, strings)=>journal.error('eventlog',
                             '{0} event {1}: {2}', source, id, strings.join(' | ')),
                         // The logs and their sources are named in the registry,
                         // and a backup is a file of the volume.
@@ -6648,7 +6646,7 @@ export function createWin32Module(){
                     files: volume,
                     vtables: comVtables,
                     hive,
-                    /** @param {number} entry @param {number[]} args @param {unknown} [thread] */
+                    /** @param {number} entry @param {(number | bigint)[]} args @param {unknown} [thread] */
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     callerThread: ()=>bridge.callerThread(),
                     // A picture is drawn and made with GDI and user32's calls.

@@ -35,7 +35,7 @@ import { PAINTSTRUCT, RECT, readRect, userLayouts, writeFields, writeRect } from
 import { readText } from './unicode.js';
 import { boundsOf, intersectArea, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
-import { wholeAddress } from '../common/pointers.js';
+import { lowDword, wholeAddress } from '../common/pointers.js';
 
 /** DrawText's flags. */
 const DT_CENTER = 0x0001;
@@ -1259,7 +1259,9 @@ export function createPaintFunctions(options){
      *
      * @param {number[]} args @param {boolean} wide
      */
-    const drawState = ([hdc, brush, proc, data, length, x, y, cx, cy, flags], wide)=>{
+    const drawState = ([hdc, brush, proc, given, length, x, y, cx, cy, flags], wide)=>{
+        // Text, a picture's handle, or a procedure's own value, which nothing here reads.
+        const data = wholeAddress(Number(given));
         void brush;
         void proc;
         const DST_TEXT = 1;
@@ -1278,14 +1280,15 @@ export function createPaintFunctions(options){
         if (kind === DST_TEXT || kind === DST_PREFIXTEXT)
         {
             // No text is a failure, not a read of address zero.
-            if ((data >>> 0) === 0)
+            if (data === 0)
             {
                 return 0;
             }
             // A length of 0 is a terminated string.
-            const string = (length | 0) > 0
-                ? readCounted(data, length | 0, wide)
-                : readText(host, data >>> 0, wide, 0x10000);
+            const units = lowDword(length) | 0;
+            const string = units > 0
+                ? readCounted(data, units, wide)
+                : readText(host, data, wide, 0x10000);
             const sized = (cx | 0) > 0 && (cy | 0) > 0;
             const bounds = { left: x | 0, top: y | 0,
                 right: sized ? (x | 0) + (cx | 0) : 0x7fff,
@@ -1313,7 +1316,7 @@ export function createPaintFunctions(options){
         }
         else if (kind === DST_BITMAP)
         {
-            draw.bitmap(h, x | 0, y | 0, data >>> 0);
+            draw.bitmap(h, x | 0, y | 0, data);
         }
         else
         {
