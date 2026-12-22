@@ -518,6 +518,8 @@ export function recordedDirect3D7(ddraw, services, transport){
                 return count;
             },
         };
+        /** The device's own methods, each run on the recording's proxy. */
+        const bound = new Map();
         return new Proxy(proxy, {
             get(inner, key){
                 if (typeof key === 'string')
@@ -535,7 +537,14 @@ export function recordedDirect3D7(ddraw, services, transport){
                         };
                     }
                 }
-                return Reflect.get(inner, key);
+                const value = Reflect.get(inner, key);
+                if (typeof value !== 'function')
+                {
+                    return value;
+                }
+                const here = bound.get(value) ?? value.bind(inner);
+                bound.set(value, here);
+                return here;
             },
         });
     };

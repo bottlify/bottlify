@@ -821,7 +821,7 @@ test('a method the caller wraps is its own: what it calls through is played once
     let wrapped = 0;
     thing.Unlock = ()=>{
         wrapped++;
-        return unlock();
+        return unlock.call(thing);
     };
     assert.equal(thing.Unlock(), D3D_OK);
     assert.equal(wrapped, 1);

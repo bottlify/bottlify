@@ -106,6 +106,12 @@ const encoder = new TextEncoder();
  */
 
 /**
+ * An object whose methods are its class's, which a walk of its own members does not meet: every
+ * class of a device's objects counts its references, as COM's do. @param {any} value
+ */
+export const isCounted = value=>typeof value.addRef === 'function';
+
+/**
  * The writer fills each reservation in place. A new reservation may move the record
  * or publish the part just written, so only the current reservation can be revised.
  *
@@ -407,6 +413,11 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
                 return false;
             }
             at = start;
+        }
+        if (isCounted(item))
+        {
+            emit8(depth === 0 ? TAG.SERVICE : TAG.NULL);
+            return depth === 0;
         }
         // A late key change or a method can change the tag after the first part
         // has already gone. Check both before writing any member.
