@@ -29,8 +29,8 @@
 
 import { CLOCK_CREDIT_CAP_MS, countForward } from '../../../system/guest-time.js';
 import { writeMade } from '../../../system/port.js';
-import { ACCOUNT_UNIT, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_TRIMMED,
-    framesBytes, isUnmapped, mapFrame,
+import { ACCOUNT_UNIT, FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED,
+    framesBytes, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
     bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
 import { CORK_TSC_MHZ } from '../machine.js';
@@ -144,6 +144,13 @@ const UNTIERED_KEPT = 16;
  * run the whole stretch.
  */
 const WASM_AFTER = 8192;
+/**
+ * How long one access is asked again for a page other threads change each time, no
+ * instruction run between: past it the access is the program's fault, and a loss said.
+ */
+const AGAIN_MS = 10_000;
+/** Asked again later than this is another access's wait, not the same one going round. */
+const AGAIN_GAP_MS = 1000;
 /**
  * The longest host write into the RAM made a dword at a time (`copyIn`): the
  * structures a call fills in, past which a byte copy is faster and has no
@@ -1082,17 +1089,22 @@ export function createCorkHost(config){
     /** Whether the program closed a page of a frame not backed. @param {number} page */
     const keptShut = page=>(/** @type {NonNullable<typeof keptClosed>} */ (keptClosed)
         .load(page >>> 5) & (1 << (page & 31))) !== 0;
-    /** The frame table as words (`mapFrame`, `isUnmapped`), made again only as the RAM's views are. */
+    /** The frame table as words (`mapFrame`), made again only as the RAM's views are. */
     /** @type {Int32Array | BigInt64Array | null} */
     let frameWords = null;
     const frameTable = ()=>(frameWords?.buffer === ramWords.buffer ? frameWords
         : (frameWords = entryWords === 2
             ? new BigInt64Array(ramWords.buffer, mmuWord * 4, spaceFrames)
             : ramWords.subarray(mmuWord, mmuWord + spaceFrames)));
-    /** Whether a frame of the space is backed. @param {number} frame */
-    const isBacked = frame=>{
-        return !isUnmapped(frameTable(), frame, engine.nullFrameOf(layout));
-    };
+    const nullAt = mmuWord < 0 ? 0 : engine.nullFrameOf(layout);
+    /**
+     * Whether a frame of the space is backed, by one look at its entry: put out by another
+     * thread between two, a backed one was the null frame's with nothing kept elsewhere.
+     *
+     * @param {number} frame
+     */
+    const isBacked = frame=>(Atomics.load(ramWords, entryWord(frame)) & ~FRAME_SEAM)
+        !== (nullAt - frame * 0x10000 | FRAME_CHECK);
     /**
      * Raises CHECK on the mapped frames of [from, to) with a page the program or the
      * engine closed, and drops it where none is left (`markFrameClosed`): an entry
@@ -1192,6 +1204,26 @@ export function createCorkHost(config){
         unbrought = -1;
         return { inPage: IN_PAGE_STATUS };
     };
+    /** The access asked again: for which frame, or page (below 0), at which instruction,
+     * since when and last when, and what the machine had retired as it last was. */
+    const again = { what: 0, eip: 0, since: -Infinity, last: -Infinity, retired: 0 };
+    /** Whether the access to `what` may be asked again still (`AGAIN_MS`). @param {number} what */
+    const goesOn = what=>{
+        const at = performance.now();
+        const retired = blockView.getUint32(inBlock.counter, true);
+        const here = eip();
+        // An instruction refused counts as one retired: a second is one that ran.
+        if (what !== again.what || here !== again.eip || retired - again.retired >>> 0 > 1
+            || at - again.last > AGAIN_GAP_MS)
+        {
+            again.what = what;
+            again.eip = here;
+            again.since = at;
+        }
+        again.retired = retired;
+        again.last = at;
+        return at - again.since < AGAIN_MS;
+    };
     /**
      * Brings frame `frame` back where it is paged out or trimmed: true once mapped, false
      * for the access's fault; `failed`, or bytes its source cannot bring here, a loss.
@@ -1214,6 +1246,12 @@ export function createCorkHost(config){
             return false;
         }
         unbrought = -1;
+        if (!goesOn(frame))
+        {
+            lose(`frame 0x${frame.toString(16)} of the space was put out as often as it was`
+                + ` brought back, for ${AGAIN_MS} ms`);
+            return false;
+        }
         for (let waited = false; ; waited = true)
         {
             const answer = faultOf(opened, frame);
@@ -1244,8 +1282,11 @@ export function createCorkHost(config){
                 {
                     unbrought = frame;
                     lose(`frame 0x${frame.toString(16)} of the space could not be brought back`);
+                    return false;
                 }
-                return false;
+                // `real` is also the answer where another thread brought the frame back
+                // before this one asked and a page of it is closed: the access is made again.
+                return isBacked(frame);
             }
             const source = sourceAt(frame);
             if (slice)
@@ -1263,6 +1304,8 @@ export function createCorkHost(config){
                 {
                     coming = arrival === true ? null : arrival;
                     frameLater = true;
+                    // Its bytes take the time they take.
+                    again.last = -Infinity;
                     return false;
                 }
             }
@@ -1274,6 +1317,31 @@ export function createCorkHost(config){
             if (typeof awaited === 'string')
             {
                 return unfilled(frame, awaited);
+            }
+        }
+    };
+    /**
+     * `faultIn` for an access the wasm tier has begun, whose instruction's bytes it reads on
+     * where they lie: their frame `code` is pinned meanwhile, as a wait for bytes leaves the
+     * section.
+     *
+     * @param {number} frame @param {number} code
+     */
+    const bringBeside = (frame, code)=>{
+        if (frames === null)
+        {
+            return false;
+        }
+        const pinned = frames.pin(code * 0x10000, 0x10000) === 'ok';
+        try
+        {
+            return faultIn(frame);
+        }
+        finally
+        {
+            if (pinned)
+            {
+                frames.release(code * 0x10000, 0x10000);
             }
         }
     };
@@ -2130,6 +2198,7 @@ export function createCorkHost(config){
             statics: stateBase + WASM_INTERPRETER_STATICS_AT,
             hotThreshold: hotThresholdOf(corkConfig), trapPort, parkBase,
             precise: corkConfig?.precise === true, atomic: corkConfig?.atomic === true,
+            bring: bringBeside,
             ...lowLayout === null ? {} : { lowHash: lowLayout.tables + Tables.HASH } })
         : null;
     /** The last run starts the interpreter ran, a ring: the path a run took
@@ -3233,10 +3302,21 @@ export function createCorkHost(config){
         {
             return faultIn(frameOf(address), true);
         }
-        // A hold waited out is an access to make again, whatever the flags say by now:
-        // another thread may have held the page again since (the next draw's lend), and
-        // the access then waits that hold out too.
-        if ((flags.get(pageOf(address)) & PAGE_HELD) !== 0 && heldPageHandler?.(address) === true)
+        // One look: a page another thread holds between two, for the next draw's lend, was
+        // the program's own closed one by them. A hold waited out is an access to make
+        // again, whatever the flags say by now: it waits the next one out too.
+        const found = flags.get(pageOf(address));
+        if ((found & PAGE_HELD) === 0)
+        {
+            return (found & PAGE_INACCESSIBLE) === 0;
+        }
+        if (!goesOn(-1 - pageOf(address)))
+        {
+            lose(`page 0x${address.toString(16)} was held again each time it was let go of,`
+                + ` for ${AGAIN_MS} ms`);
+            return false;
+        }
+        if (heldPageHandler?.(address) === true)
         {
             return true;
         }

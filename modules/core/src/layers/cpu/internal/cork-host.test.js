@@ -1519,6 +1519,27 @@ test('guest memory is shared, and regions translate over it',
             'and no batch refused');
     });
 
+test('an access to a page held again each time it is let go of is a fault after 10 s, said', t=>{
+    /** @type {string[]} */
+    const lost = [];
+    const h = host({ onLoss: (/** @type {string} */ detail)=>lost.push(detail) });
+    load(h, 0x11000, [0xa3, 0x00, 0x00, 0x20, 0x00, 0xf4]); // mov [0x200000], eax; hlt
+    assert.equal(h.holdPages(0x200000, 4096, true), true);
+    let ms = 0;
+    let asked = 0;
+    t.mock.method(performance, 'now', ()=>ms);
+    h.onHeldPage(()=>{
+        ms += 500;
+        asked++;
+        return true;
+    });
+    h.writeReg32('eip', 0x11000);
+    h.runSlice(1000);
+    assert.equal(asked, 20);
+    assert.equal(h.fault()?.address, 0x200000);
+    assert.match(lost.join(), /page 0x200000 was held again each time/);
+});
+
 test('an ask of another executor the handler puts off is asked again at the guest\'s next back'
     + ' edge, the guest running on between', async()=>{
     // The process's executor answering inside a routine that holds a lock the

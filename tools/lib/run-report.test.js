@@ -122,11 +122,14 @@ test('frame lines separate the current runs from backing over time', ()=>{
     const runs = { mapped: 3, away: 1, runs: 2, deltas: 2, largest: [{ delta: 65536, frames: 2 }],
         kinds: { own: [2, 1], lent: [1, 1], null: [4, 2] } };
     const line = describeFrames(runs, { mapped: 6, zeroFaults: 2, filled: 3, pagesIn: 4, lent: 1,
-        fallbackPages: 7, alternatePages: 5, pages: { spaces: 2 }, callers: { heap: [3, 2] } });
+        realFaults: 8, later: 9, touched: 10, cancelled: 1, waitTimedOut: 0, restoreFailed: 0,
+        fillFailed: 2, fallbackPages: 7, alternatePages: 5, pages: { spaces: 2 },
+        callers: { heap: [3, 2] } });
     assert.match(line, /3 mapped .*2 runs .*2 at 0x10000/);
     assert.match(line, /own 2\/1, lent 1\/1, null 4\/2/);
     assert.match(line, /map 4, ZERO 2, fill 3, disk 4, lend 1/);
     assert.match(line, /alternate 5, single takes 7, spaces 2/);
+    assert.match(line, /faults: real 8, later 9, brought back 15, timed out 0, failed 2/);
     assert.ok(line.includes('host map/unmap by caller: heap 3/2'));
     assert.match(describeFrames(runs), /backing not measured/);
 });

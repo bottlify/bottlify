@@ -16,7 +16,7 @@
  * Windows process has it closed): the runtime marks nothing there itself.
  */
 
-import { Tables, codeRangesAt, mmuAt, pageFlagsAt } from './layout.js';
+import { Tables, codeRangesAt, laysTables, mmuAt, pageFlagsAt } from './layout.js';
 import { FRAME_CHECK, deltaOf } from '@bottlify/cellar';
 
 /**
@@ -196,7 +196,10 @@ export function createPageTable(memory, layout, shared = null){
     };
     const GRANULE = Tables.CODE_GRANULE_SHIFT;
     const ramPages = Math.ceil(layout.ramSize / GUEST_PAGE);
-    flags().fill(PageFlag.INACCESSIBLE, ramPages);
+    if (laysTables(layout))
+    {
+        flags().fill(PageFlag.INACCESSIBLE, ramPages);
+    }
     // A space's addresses run past 32 bits.
     /** @type {(address: number) => number} */
     const pageOf = layout.space === undefined ? address=>address >>> 12

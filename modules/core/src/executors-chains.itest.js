@@ -273,6 +273,36 @@ test('two threads computing open the executor they want, and run at once on it',
     }
 });
 
+test('memory a program holds past its RAM\'s size stays its own when an executor opens', async()=>{
+    const HELD = 0x30000000;
+    const executable = buildProgram(['VirtualAlloc', 'CreateThread', 'SetThreadAffinityMask',
+        'ResumeThread', 'WaitForSingleObject', 'ExitProcess'], { thread: [0, 0, 0, 0] },
+    ({ call, at, start })=>({
+        main: [
+            // VirtualAlloc(HELD, 64 KiB, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); [HELD] = 9
+            0x6a, 0x04, 0x68, ...u32(0x3000), 0x68, ...u32(0x10000), 0x68, ...u32(HELD),
+            ...call('VirtualAlloc'), 0xc7, 0x05, ...u32(HELD), ...u32(9),
+            // A thread that runs on the second processor alone: its executor opens for it.
+            ...start('thread', CREATE_SUSPENDED), 0x6a, 0x02, 0xff, 0x35, ...u32(at('thread')),
+            ...call('SetThreadAffinityMask'), 0xff, 0x35, ...u32(at('thread')),
+            ...call('ResumeThread'), 0x6a, 0xff, 0xff, 0x35, ...u32(at('thread')),
+            ...call('WaitForSingleObject'),
+            0xff, 0x05, ...u32(HELD), 0xff, 0x35, ...u32(HELD), ...call('ExitProcess'),
+        ],
+        worker: [0xff, 0x05, ...u32(HELD), 0x31, 0xc0, 0xc2, 0x04, 0x00],
+    }));
+    const app = await createApp({ executable, memorySize: 256 * 2 ** 20,
+        cpu: { cores: 3, eager: false } });
+    try
+    {
+        assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 11, 'each thread added one');
+    }
+    finally
+    {
+        await app.dispose();
+    }
+});
+
 test('a process in a worker of its own opens the executors its threads want, as a launcher\'s'
     + ' run with automatic cores does', async()=>{
     // Each thread pinned to a processor past the first: the run cannot end before
@@ -746,9 +776,10 @@ test('a thread on another executor calling into the host is answered at the proc
         const shared = JSON.parse(scheduler?.sharedTime ?? '{}');
         assert.ok(shared.crossings >= CALLS, `${shared.crossings} calls crossed from the worker`);
         assert.ok(byName.cpu?.metrics?.interrupts > 0, 'the process\'s slices were interrupted');
-        // Counted, not timed: the turns a run takes go with how fast the worker
-        // makes its calls, and on a loaded machine 20 000 calls took 4 000.
-        assert.ok(shared.crossingsInTurn * 10 >= shared.crossings * 9,
+        // Counted, not timed. Between two turns a call is answered too, so their part is the
+        // time between turns, 5 to 7 % and more on a loaded machine; where the asks waited
+        // for a turn's end, all of them were.
+        assert.ok(shared.crossingsInTurn * 2 >= shared.crossings,
             `${shared.crossingsInTurn} of ${shared.crossings} crossings answered inside the`
             + ' process\'s own turns');
     }
