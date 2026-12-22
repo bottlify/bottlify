@@ -78,13 +78,12 @@ export const threadIdOf = thread=>{
  */
 
 /**
- * @typedef {Object} MessageFilter
- * @property {number | null} hwnd  A window handle, or ANY_WINDOW.
- * @property {number} first        Lowest message accepted; 0 with `last` means all.
- * @property {number} last
- * @property {boolean} remove      Whether retrieving it takes it out of the queue.
- * @property {number | null} [thread]  Whose queue is looked in; null for every
- *     thread's. Left out, the queue of the thread running.
+ * What a retrieval takes: `hwnd`, a window's or ANY_WINDOW; `first` to `last`, both 0 for all;
+ * `thread`, whose queue, null for every thread's and absent for the one running; `program`, a
+ * program's own call, given a quit whatever else it filters by, where a loop of ours is not.
+ *
+ * @typedef {{ hwnd: number | null, first: number, last: number, remove: boolean,
+ *     thread?: number | null, program?: boolean }} MessageFilter
  */
 
 /** WM_TIMER, which is synthesised rather than queued -- see `timers` below. */
@@ -1505,6 +1504,32 @@ export function createMessageQueue(options = {}){
                     break;
                 }
             }
+            // The quit is the last of the posted messages, as GetQueueStatus counts it
+            // (QS_POSTMESSAGE, msg.c test_queue_status): before the input, a paint and a
+            // timer. A program's own call is given it whatever it filters by (PeekMessage).
+            const quitting = index < 0 || input.has(pending[index]) ? quitFor(asking) : null;
+            if (quitting !== null)
+            {
+                const quit = {
+                    hwnd: 0,
+                    message: WM_QUIT,
+                    wParam: quitting[1] >>> 0,
+                    lParam: 0,
+                    time: 0,
+                    x: 0,
+                    y: 0,
+                };
+                if (filter.program || accepts(quit, filter))
+                {
+                    if (filter.remove)
+                    {
+                        quits.delete(quitting[0]);
+                        retrieved++;
+                        last = quit;
+                    }
+                    return quit;
+                }
+            }
             if (index >= 0)
             {
                 const entry = pending[index];
@@ -1524,35 +1549,6 @@ export function createMessageQueue(options = {}){
                     pumped.set(entry.message, (pumped.get(entry.message) ?? 0) + 1);
                 }
                 return entry;
-            }
-            // Nothing posted: the quit, which is one of the posted messages
-            // as GetQueueStatus counts them (QS_POSTMESSAGE, msg.c
-            // test_queue_status), and so comes before what is made up only
-            // when nothing else waits -- a window's paint, then a due timer.
-            // A window that never validates itself would otherwise keep its
-            // program from ever seeing the quit.
-            const quitting = quitFor(asking);
-            if (quitting !== null)
-            {
-                const quit = {
-                    hwnd: 0,
-                    message: WM_QUIT,
-                    wParam: quitting[1] >>> 0,
-                    lParam: 0,
-                    time: 0,
-                    x: 0,
-                    y: 0,
-                };
-                if (accepts(quit, filter))
-                {
-                    if (filter.remove)
-                    {
-                        quits.delete(quitting[0]);
-                        retrieved++;
-                        last = quit;
-                    }
-                    return quit;
-                }
             }
             // A window with an area to paint is made up now, then a due
             // timer. Not removed, because retrieval does not paint: the area
@@ -1641,8 +1637,17 @@ export function createMessageQueue(options = {}){
         purge(hwnd){
             for (let index = pending.length - 1; index >= 0; index--)
             {
-                if (pending[index].hwnd === (hwnd >>> 0))
+                const entry = pending[index];
+                if (entry.hwnd === (hwnd >>> 0))
                 {
+                    // A key of the keyboard's has no window until it is taken: it waits on for
+                    // the one with the focus then.
+                    if (input.has(entry) && entry.message >= WM_KEYFIRST
+                        && entry.message <= WM_KEYLAST)
+                    {
+                        entry.hwnd = 0;
+                        continue;
+                    }
                     pending.splice(index, 1);
                 }
             }

@@ -6351,6 +6351,22 @@ export function createWindowFunctions(host){
     };
 
     /**
+     * A key of the keyboard's goes to the window with the focus as it is taken, not as it was
+     * pressed: one pressed while the focus was on its way is the new window's. A window of
+     * another thread's has a queue of its own, and the key stays in this one's.
+     *
+     * @param {any} entry
+     */
+    const toFocus = entry=>{
+        const target = focusWindow() || activeWindow();
+        if (target !== 0 && target !== entry.hwnd && (entry.hwnd === 0 || !live(entry.hwnd)
+            || threadIdOf(live(target)?.thread) === threadIdOf(live(entry.hwnd)?.thread)))
+        {
+            entry.hwnd = target;
+        }
+    };
+
+    /**
      * Places the mouse messages a retrieval could take before its filter
      * looks at them, oldest first, up to the first the filter takes: the
      * range and the window a program asks for are those of the message as
@@ -6380,6 +6396,10 @@ export function createWindowFunctions(host){
             for (const entry of host.queue.queued(filter.thread ?? threadIdOf(thread)))
             {
                 const kind = entry.message >>> 0;
+                if (kind >= WM_KEYFIRST && kind <= WM_KEYLAST && host.queue.fromInput(entry))
+                {
+                    toFocus(entry);
+                }
                 const client = kind >= WM_MOUSEMOVE ? kind : kind - WM_NCMOUSEMOVE + WM_MOUSEMOVE;
                 if (!asked.has(entry) && askable(entry)
                     && (inRange(client) || inRange(client + WM_NCMOUSEMOVE - WM_MOUSEMOVE)))
@@ -8420,7 +8440,7 @@ export function createWindowFunctions(host){
         let filter = owner === null ? undefined : lookFilters.get(owner);
         if (filter === undefined || filtersHeld.has(filter))
         {
-            filter = { hwnd: 0, first: 0, last: 0, remove: false, thread: 0 };
+            filter = { hwnd: 0, first: 0, last: 0, remove: false, thread: 0, program: true };
             if (owner !== null)
             {
                 lookFilters.set(owner, filter);
@@ -8552,7 +8572,7 @@ export function createWindowFunctions(host){
         const thread = host.callerThread?.();
         hasQueue(thread);
         const wanted = { hwnd: filter, first: filterMin >>> 0, last: filterMax >>> 0,
-            remove: true, thread: threadIdOf(thread) };
+            remove: true, thread: threadIdOf(thread), program: true };
         const next = ()=>andThen(receiveSent(thread), ()=>takeThrough(wanted, thread));
         /** @param {any} entry */
         const answer = entry=>{

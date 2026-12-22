@@ -8666,3 +8666,108 @@ test('window lists reuse a snapshot until a field or the layout changes', ()=>{
     assert.equal(service.list().length, 1);
     assert.equal(children.length, 2);
 });
+
+// --- What is waiting, in which order, for whom ---
+
+/**
+ * Two windows with everything a queue can hold waiting at once: a key, then a message posted to
+ * each window, a click, a paint owed and the quit. The first window has the focus.
+ */
+function everythingWaiting(){
+    const context = setup({ reply: message=>context.fns.DefWindowProcA.handler([message.hwnd,
+        message.message, message.wParam, message.lParam]) });
+    const { fns, memory, queue } = context;
+    putClass(memory);
+    fns.RegisterClassA.handler([CLASS_STRUCT]);
+    const [first, second] = [0, 1].map(()=>createWindow(fns, memory, { style: WS_VISIBLE }));
+    const take = (/** @type {number[]} */ filter, how = PM_REMOVE)=>(
+        fns.PeekMessageA.handler([MSG_BUFFER, ...filter, how]) === 0 ? null
+            : [memory.u32(MSG_BUFFER + MSG.message), memory.u32(MSG_BUFFER + MSG.hwnd)]);
+    while (take([0, 0, 0]))
+    {
+        fns.ValidateRect.handler([memory.u32(MSG_BUFFER + MSG.hwnd), 0]);
+    }
+    fns.SetFocus.handler([first]);
+    while (take([0, 0, 0]))
+    {
+        fns.ValidateRect.handler([memory.u32(MSG_BUFFER + MSG.hwnd), 0]);
+    }
+    /** @param {number} message @param {number} wParam */
+    const input = (message, wParam, x = 60, y = 80)=>queue.post({ hwnd: 0, message, wParam,
+        lParam: 0, x, y, time: 0 });
+    input(WM_KEYDOWN, 0x41);
+    fns.PostMessageA.handler([first, WM_APP, 1, 0]);
+    fns.PostMessageA.handler([second, WM_APP + 1, 2, 0]);
+    fns.InvalidateRect.handler([first, 0, 0]);
+    fns.PostQuitMessage.handler([5]);
+    return { ...context, first, second, take, input };
+}
+const WM_APP = 0x8000;
+
+test('posted messages, the quit, the input, a paint: in that order by either call', async()=>{
+    for (const call of ['PeekMessageA', 'PeekMessageW', 'GetMessageA', 'GetMessageW'])
+    {
+        const { first, second, take, fns, memory } = everythingWaiting();
+        const order = [[WM_APP, first], [WM_APP + 1, second], [WM_QUIT, 0],
+            [WM_KEYDOWN, first], [WM_PAINT, first]];
+        for (const expected of order)
+        {
+            assert.deepEqual(take([0, 0, 0], PM_NOREMOVE), expected, `${call}: a look`);
+            assert.deepEqual(take([0, 0, 0], PM_NOREMOVE), expected, 'takes nothing');
+            const answer = await (/** @type {any} */ (fns))[call].handler([MSG_BUFFER, 0, 0, 0,
+                PM_REMOVE]);
+            assert.equal(answer, call.startsWith('Get') && expected[0] === WM_QUIT ? 0 : 1);
+            assert.deepEqual([memory.u32(MSG_BUFFER + MSG.message),
+                memory.u32(MSG_BUFFER + MSG.hwnd)], expected, `${call} takes it`);
+        }
+        fns.ValidateRect.handler([first, 0]);
+        assert.equal(take([0, 0, 0]), null);
+    }
+});
+
+test('a filter by window or by range takes the first that passes it, the rest left waiting', ()=>{
+    /** @type {[string, (w: any) => number[], (w: any) => (number[] | null)[]][]} */
+    const cases = [
+        ['the second window', w=>[w.second, 0, 0], w=>[[WM_APP + 1, w.second], [WM_QUIT, 0],
+            null]],
+        ['the first window', w=>[w.first, 0, 0], w=>[[WM_APP, w.first], [WM_QUIT, 0],
+            [WM_KEYDOWN, w.first], [WM_PAINT, w.first]]],
+        ['the keys', ()=>[0, 0x0100, 0x0109], w=>[[WM_QUIT, 0], [WM_KEYDOWN, w.first],
+            null]],
+        ['the paints', ()=>[0, WM_PAINT, WM_PAINT], w=>[[WM_QUIT, 0], [WM_PAINT, w.first]]],
+        ['a range of the second window\'s', w=>[w.second, WM_APP, WM_APP], ()=>[
+            [WM_QUIT, 0], null]],
+    ];
+    for (const [name, filter, expected] of cases)
+    {
+        const w = everythingWaiting();
+        assert.deepEqual(expected(w).map(()=>w.take(filter(w))), expected(w), name);
+    }
+});
+
+test('a key\'s character comes before the next key, and each key has the focus of its time', ()=>{
+    const w = everythingWaiting();
+    const { fns, memory, take, first, second, input } = w;
+    input(WM_KEYDOWN, 0x42);
+    assert.deepEqual([take([0, 0, 0]), take([0, 0, 0]), take([0, 0, 0]), take([0, 0, 0])],
+        [[WM_APP, first], [WM_APP + 1, second], [WM_QUIT, 0], [WM_KEYDOWN, first]]);
+    fns.TranslateMessage.handler([MSG_BUFFER]);
+    assert.deepEqual(take([0, 0, 0]), [WM_CHAR, first]);
+    assert.equal(memory.u32(MSG_BUFFER + MSG.wParam), 0x61);
+    // The focus moved with the second key waiting: it is the new window's.
+    fns.SetFocus.handler([second]);
+    assert.deepEqual(take([first, WM_KEYDOWN, WM_KEYDOWN]), null, 'no longer the first\'s');
+    assert.deepEqual(take([second, WM_KEYDOWN, WM_KEYDOWN]), [WM_KEYDOWN, second]);
+    // Nor is one lost with the window it was pressed over.
+    input(WM_KEYDOWN, 0x44);
+    fns.DestroyWindow.handler([second]);
+    fns.SetFocus.handler([first]);
+    assert.deepEqual(take([0, WM_KEYDOWN, WM_KEYDOWN]), [WM_KEYDOWN, first]);
+    assert.equal(memory.u32(MSG_BUFFER + MSG.wParam), 0x44);
+    // One pressed while nothing had the focus is not lost.
+    fns.SetFocus.handler([0]);
+    fns.SetActiveWindow.handler([0]);
+    input(WM_KEYDOWN, 0x43);
+    fns.SetFocus.handler([first]);
+    assert.deepEqual(take([0, WM_KEYDOWN, WM_KEYDOWN]), [WM_KEYDOWN, first]);
+});
