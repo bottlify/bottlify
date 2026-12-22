@@ -11161,9 +11161,6 @@ export function createRenderer(options){
                 // The frame whose draws counted it (`frameStats.textures`).
                 countedIn: -1,
                 ones: sampledOnes(desc.format),
-                // A per-texture generation of its contents, so a preparation
-                // key can say which bytes it was built against without a
-                // global counter that would invalidate every other texture's.
                 ...desc,
             };
             textures.set(texture, entry);
