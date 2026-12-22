@@ -37,7 +37,7 @@ import { CallStack, Exit, Local, STATE_PARAMS, checkSlot, controlName, keepsFlag
 import {
     addressUnasked, armsKnown, belowFourGiB, checkAccess,
     emitStaleExit, leftUnwritten, looseStackStore, noteStore, plannedDelta, stackAccess,
-    stackLow, windowAddress, placedAddress, placedPointer,
+    stackLow, windowAddress, placedAddress, placedPointer, takeFrame, inFrame, fixedEnd,
     isMm, isXmm, wrapsRead, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
 import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, mechanismAt } from '../runtime/layout.js';
@@ -4628,7 +4628,7 @@ const BULK_UNIT_SHIFT = 4;
  * or -size, in t2: `run` leaves in t0 the elements of a turn -- as many as
  * ecx, the budget and the whole elements on each pointer's current page the
  * way the step goes allow -- and `clear` whether a pointer's page has none of
- * some flags.
+ * some flags and its frame is not away, the frame taken for the turn (`takeFrame`).
  *
  * @param {E} e @param {number} size
  * @param {() => void} [up]  pushes whether the step goes up: the 32-bit step in `t2` is
@@ -4686,7 +4686,9 @@ function bulkTurn(e, size, up = ()=>e.b.localGet(Local.t2).i32const(size).op(I32
         /** @param {number} pointer @param {number} bits */
         clear(pointer, bits){
             b.localGet(pointer).i32const(12).op(I32.shrU)
-                .loadAt('i32_8u', table).i32const(bits).op(I32.and).op(I32.eqz);
+                .loadAt('i32_8u', table).i32const(bits).op(I32.and);
+            takeFrame(e, pointer);
+            b.op(I32.or).op(I32.eqz);
         },
     };
 }
@@ -4767,6 +4769,8 @@ function shortString(e, instruction){
         bulk();
         b.localGet(pointer).i32const(12).op(I32.shrU)
             .loadAt('i32_8u', table).i32const(bits).op(I32.and);
+        takeFrame(e, pointer);
+        b.op(I32.or);
         bulk();
     };
     b.localGet(Local.flags).i32const(DF).op(I32.and);
@@ -4909,7 +4913,7 @@ function bulkString(e, instruction){
         up();
         b.select();
         // The run lies on the pointer's page, so in its frame.
-        placedAddress(e);
+        inFrame(e, pointer, ()=>placedAddress(e));
     };
     if (movs)
     {
@@ -5058,7 +5062,7 @@ function bulkRunLong(e, instruction, step){
         up();
         b.select();
         // The run lies on the pointer's page, so in its frame.
-        placedAddress(e);
+        inFrame(e, pointer, ()=>placedAddress(e));
     };
     lowest(Local.addr);
     if (movs)
@@ -5139,14 +5143,14 @@ function bulkScan(e, instruction){
     e.openLoop('pass');
     if (cmps)
     {
-        b.localGet(Local.addr).localGet(Local.t1).op(I32.add)
-            .load(loadKind(size), ramAt(ramBase));
+        inFrame(e, esi, ()=>b.localGet(Local.addr).localGet(Local.t1).op(I32.add)
+            .load(loadKind(size), ramAt(ramBase)));
     }
     else
     {
         b.localGet(Local.count);
     }
-    b.localGet(Local.addr).load(loadKind(size), ramAt(ramBase));
+    inFrame(e, edi, ()=>b.localGet(Local.addr).load(loadKind(size), ramAt(ramBase)));
     // repe stops on a difference, repne on an equal pair.
     b.op(prefixes.rep ? I32.ne : I32.eq);
     b.brIf(e.depthOf('stops'));
@@ -5421,7 +5425,7 @@ function casesByEntry(e){
     const { b } = e;
     const table = e.region.blocks[e.blockIndex].exit.table;
     if (table === undefined || isLong(e) || !wrapsRead(e, false)
-        || table.address + 4 * table.entries.length > e.layout.ramSize
+        || table.address + 4 * table.entries.length > fixedEnd(e)
         || e.layout.space !== undefined)
     {
         return false;
