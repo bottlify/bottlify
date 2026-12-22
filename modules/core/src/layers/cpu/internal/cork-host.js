@@ -131,6 +131,8 @@ const FLAT_CS = 0x08;
 const INVALID_OPCODE = 6;
 /** #PF. */
 const PAGE_FAULT = 14;
+/** STATUS_IO_DEVICE_ERROR: what an in-page error says the read of the page failed with. */
+const IN_PAGE_STATUS = 0xc0000185;
 /** A Cellar frame no access may read through its entry: paged out or trimmed. */
 const FRAME_AWAY = FRAME_OUT | FRAME_TRIMMED;
 const GENERAL_PROTECTION = 13;
@@ -228,7 +230,7 @@ const UNMAPPED = -(2 ** 30);
  *
  * @typedef {import('@bottlify/cellar').FrameSource & { owned?: Iterable<number>,
  *     wait?: (frame: number) => boolean | string,
- *     arrival?: () => true | Promise<boolean> | null }} RangeSource
+ *     arrival?: () => true | string | Promise<boolean> | null }} RangeSource
  */
 
 /** @typedef {import('../../../system/laid-image.js').MappedFile} MappedFile */
@@ -326,6 +328,7 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  * @typedef {Object} CorkHostConfig
  * @property {any} engine  The cork engine module: `{ createEngine, ownLayout,
  *     pagesFor, Tables, STATE_BLOCK_SIZE }`.
+ * @property {() => string | null} [writer]  Host call charged by the memory layer.
  * @property {number} memorySize   The guest's window: the RAM its address space
  *     reaches.
  * @property {number} [ramLimit]  What the guest may be given of it in all (images,
@@ -396,7 +399,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     waitForAsync?: (key: string, timeoutMs: number) => Promise<boolean> }) | null}
  *     [cacheSpace]  A space of the run's cache by its name, read in place: where an image
  *     mapped from a file is read (`mapFile`)
- * @property {(space: string, key: string) => boolean} [warmBody]  A body of a space an
+ * @property {(space: string, key: string) => boolean | string | Promise<void>}
+ *     [warmBody]  A body of a space an
  *     image's frame is filled from, brought back by the thread that can (an executor's,
  *     across its link to the process): true where it is here now; false where it was
  *     asked for and comes later, its access's thread parked on it (`frameComing`)
@@ -680,6 +684,12 @@ export function createCorkHost(config){
         : null;
     /** The frames of the space's frame table, and the bytes of its bits of pages kept closed. */
     const spaceTop = long && spaced ? space : 2 ** 32;
+    const ranges = corkConfig?.watchWrites;
+    if (ranges !== undefined && typeof engine.writeTraceBytes !== 'function')
+    {
+        throw new Error('cpu: this engine cannot measure watchWrites');
+    }
+    const traceBytes = ranges === undefined ? 0 : engine.writeTraceBytes(ranges, spaceTop);
     const spaceFrames = spaceTop / 0x10000;
     const keptClosedWords = spaceFrames * 16 / 32;
     const keptClosedBytes = wordsBytes({ count: keptClosedWords });
@@ -702,7 +712,7 @@ export function createCorkHost(config){
         && corkConfig?.lowBlock !== false;
     const lowPages = lowWanted ? Math.ceil(tables / 65536) : 0;
     /** The bytes of the process's own range: its first executor's pages, the others', their record. */
-    const slotBytes = !spaced ? 0 : (pagesFor(own, past + keptBytes)
+    const slotBytes = !spaced ? 0 : (pagesFor(own, past + keptBytes + traceBytes)
         + (executors - 1) * executorPages + sharedPages + lowPages + framesPages) * 65536;
     /**
      * Where the process's own range begins: a run of frames its first executor takes.
@@ -765,7 +775,8 @@ export function createCorkHost(config){
      * executor's tables; -1 elsewhere.
      */
     const keptAt = stateAt === undefined ? -1 : own.tables + past;
-    const firstPages = pagesFor(own, past + (keptAt < 0 ? 0 : keptBytes));
+    const traceOffset = past + (keptAt < 0 ? 0 : keptBytes);
+    const firstPages = pagesFor(own, traceOffset + traceBytes);
     /** The memory of its own a process outside a space is made with: every executor's pages. */
     const pages = firstPages + (executors - 1) * executorPages + sharedPages + lowPages;
     const lowLayout = lowWanted
@@ -1040,7 +1051,8 @@ export function createCorkHost(config){
         while (faultIn(frame));
         // The frame table does not say whether the host meant to write: told as a read.
         throw Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
-            { vector: PAGE_FAULT, address, code: 'GUEST_ACCESS', length: 1, mode: 'read' });
+            { vector: PAGE_FAULT, address, code: 'GUEST_ACCESS', length: 1, mode: 'read',
+                ...inPageAt(address) });
     };
     /** A space's memory: every frame of it given its own place in the run's memory. */
     const mapped = spaced && mmuWord >= 0;
@@ -1180,6 +1192,24 @@ export function createCorkHost(config){
      * @type {Promise<boolean> | null}
      */
     let coming = null;
+    /** The frame an access could not have its bytes back for, until its fault says so (an
+     * instruction run again on another tier asks again meanwhile); -1 for none. */
+    let unbrought = -1;
+    /** @param {number} frame @param {string} why */
+    const unfilled = (frame, why)=>{
+        unbrought = frame;
+        lose(`frame 0x${frame.toString(16)} of the space could not be filled: ${why}`);
+        return false;
+    };
+    /** What a fault at `address` says of it beside the address. @param {number} address */
+    const inPageAt = address=>{
+        if (unbrought < 0 || frameOf(address) !== unbrought)
+        {
+            return null;
+        }
+        unbrought = -1;
+        return { inPage: IN_PAGE_STATUS };
+    };
     /**
      * Brings frame `frame` back where it is paged out or trimmed: true once mapped, false
      * for the access's fault; `failed`, or bytes its source cannot bring here, a loss.
@@ -1197,6 +1227,11 @@ export function createCorkHost(config){
         }
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         syncImages();
+        if (frame === unbrought)
+        {
+            return false;
+        }
+        unbrought = -1;
         for (let waited = false; ; waited = true)
         {
             const answer = faultOf(opened, frame);
@@ -1225,6 +1260,7 @@ export function createCorkHost(config){
             {
                 if (answer === 'failed')
                 {
+                    unbrought = frame;
                     lose(`frame 0x${frame.toString(16)} of the space could not be brought back`);
                 }
                 return false;
@@ -1233,6 +1269,10 @@ export function createCorkHost(config){
             if (slice)
             {
                 const arrival = source?.arrival?.() ?? null;
+                if (typeof arrival === 'string')
+                {
+                    return unfilled(frame, arrival);
+                }
                 if (arrival === true && !waited)
                 {
                     continue;
@@ -1251,8 +1291,7 @@ export function createCorkHost(config){
             });
             if (typeof awaited === 'string')
             {
-                lose(`frame 0x${frame.toString(16)} of the space could not be filled: ${awaited}`);
-                return false;
+                return unfilled(frame, awaited);
             }
         }
     };
@@ -1527,7 +1566,7 @@ export function createCorkHost(config){
             ?? spaces.set(named, /** @type {NonNullable<typeof bodies>} */ (bodies)(named))
                 .get(named);
         return laidSource(bodiesFile(/** @type {NonNullable<typeof reader>} */ (reader),
-            image.place, config.warmBody && (key=>config.warmBody?.(named, key) === true),
+            image.place, config.warmBody && (key=>config.warmBody?.(named, key) ?? false),
             config.waitForBodies === true,
             config.bringBody && (key=>config.bringBody?.(named, key) ?? null)),
         image.layout);
@@ -2351,9 +2390,22 @@ export function createCorkHost(config){
     const clock = import.meta.BOTTLIFY_DIAGNOSTICS !== false && timings
         ? ()=>performance.now() : ()=>0;
 
+    // A snapshot must not fault in a neighbouring frame or read the null frame for it.
+    const trace = traceBytes ? engine.createWriteTrace({ memory, layout, ranges,
+        at: own.tables + traceOffset,
+        read: (/** @type {number} */ address)=>{
+            if (mapped && (!isBacked(frameOf(address))
+                || (ramWords[entryWord(frameOf(address))] & FRAME_AWAY) !== 0))
+            {
+                return undefined;
+            }
+            return ram[placed(address)];
+        } }) : undefined;
+
     /** What every runtime of this host is made with: the image's code block's, and the
      * one below 4 GiB of a space (`lowLayout`) with its own layout. */
     const engineEnv = {
+        writeWatch: trace?.report,
         memory,
         layout,
         ...(features === undefined ? {} : { features }),
@@ -2718,7 +2770,8 @@ export function createCorkHost(config){
             // not present, and whether the access wrote.
             // Whole: a far reservation's (`far`) lies past 4 GiB.
             ...page === null ? {} : { errorCode: page.write ? 2 : 0,
-                address: page.address < 0 ? page.address >>> 0 : page.address },
+                address: page.address < 0 ? page.address >>> 0 : page.address,
+                ...inPageAt(page.address < 0 ? page.address >>> 0 : page.address) },
         };
         // A closed page inside RAM, the null range's or one the program closed
         // itself: translated reads that wrap into RAM would read it as zeros,
@@ -2964,7 +3017,7 @@ export function createCorkHost(config){
                     takeTieredFault(tier.exitValue());
                     break;
                 }
-                retired += interpretJs(at, left, false, false, true);
+                retired += tierFallback(at, left, false, false, true);
                 if (halted || stopped || runtime.entryOf(eip(), x87Top()) >= 0)
                 {
                     break;
@@ -3005,6 +3058,7 @@ export function createCorkHost(config){
             return interpretLong(address, budget, force || once, once);
         }
         interpreter ??= blockState({
+            writeTrace: trace,
             memory,
             layout,
             rdtsc: readTsc,
@@ -3057,6 +3111,30 @@ export function createCorkHost(config){
         return settle(state, state.retired - before, thrown);
     };
 
+    // Only the instruction handed back belongs to the tier. With no watch the
+    // ordinary dispatch and fallback stay in place, with no test at each exit.
+    /** @type {typeof interpretJs} */
+    const tierFallback = trace
+        ? at=>trace.runAs('wasm', ()=>interpretJs(at, 1, true, false, true)) : interpretJs;
+    const runner = trace ? {
+        /** @param {number} entry @param {number} budget */
+        run(entry, budget){
+            const exit = runtime.run(entry, budget);
+            if (exit.kind === 'watch')
+            {
+                const stepped = trace.runAs('translated', ()=>interpretJs(eip(), 1, true,
+                    false, true));
+                exit.retired += stepped;
+                if (!stepped)
+                {
+                    // A fault already settled by the interpreter needs no forced step.
+                    exit.kind = 'budget';
+                }
+            }
+            return exit;
+        },
+    } : runtime;
+
     /**
      * The long-mode interpreter over a range, as `interpretJs` runs the 32-bit
      * one: no translator to stop for and no hotness to count, nothing below
@@ -3070,6 +3148,7 @@ export function createCorkHost(config){
      */
     const interpretLong = (address, budget, force, once = false)=>{
         interpreter ??= engine.blockState64({
+            writeTrace: trace,
             memory,
             layout,
             rdtsc: readTsc,
@@ -3351,7 +3430,7 @@ export function createCorkHost(config){
                 const tierWatched = timings && tierInstalled && wasmTier !== null;
                 const tierBefore = tierWatched ? wasmTier?.entered() ?? 0 : 0;
                 const startsBefore = tierWatched ? wasmTier?.startIndex() ?? 0 : 0;
-                const exit = runtime.run(entry, remaining);
+                const exit = runner.run(entry, remaining);
                 if (tierWatched)
                 {
                     const inTier = ((wasmTier?.entered() ?? 0) - tierBefore) >>> 0;
@@ -4828,6 +4907,28 @@ export function createCorkHost(config){
         restoreBlockContext(host, context);
         entered = true;
     };
+    if (trace)
+    {
+        // Install before the frame guards so both snapshots stay inside the section.
+        host.traceWrite = (/** @type {number} */ address, /** @type {number} */ length,
+            /** @type {string} */ name, /** @type {() => boolean} */ store)=>
+            trace.write(hostAt(address), length, 'host', 0, config.writer?.() || name, store,
+                name);
+        host.traced = trace.overlaps;
+        for (const name of ['writePhysical', 'writeData', 'writePhysicalInto', 'writeU32Data',
+            'fillData', 'wrote', 'markWritten'])
+        {
+            const access = host[name];
+            host[name] = (/** @type {any[]} */ ...args)=>{
+                const length = name === 'writeU32Data' ? 4 : name === 'fillData' ? args[2]
+                    : name === 'writePhysical' || name === 'writeData' ? args[1].length : args[1];
+                host.traceWrite(args[0], length, name, ()=>{
+                    access(...args);
+                    return true;
+                });
+            };
+        }
+    }
     // A host access holds this thread's section while it reads the frame table and the
     // bytes: no frame it reads is written out or given back under it.
     if (section !== null)

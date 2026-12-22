@@ -11,13 +11,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     CommitChanges: {
-        convention: 'stdcall',
-        params: ['ptr'],
-        returns: 'u32',
-        uses: [
-            'u32', 'i32', 'f32', 'f64', 'setU32', 'setF32', 'setF64', 'controlWord',
-            'setControlWord', 'callStd', 'host', 'pointerBytes',
-        ],
         host: 339,
         leaf: false,
         code: Uint8Array.of(
@@ -256,13 +249,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     BeginPass: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32'],
-        returns: 'u32',
-        uses: [
-            'u32', 'i32', 'f32', 'f64', 'setU32', 'setF32', 'setF64', 'controlWord',
-            'setControlWord', 'callStd', 'host', 'pointerBytes',
-        ],
         host: 394,
         leaf: false,
         code: Uint8Array.of(
@@ -505,10 +491,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     EndPass: {
-        convention: 'stdcall',
-        params: ['ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'host', 'pointerBytes'],
         host: 47,
         leaf: true,
         code: Uint8Array.of(
@@ -520,10 +502,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     Begin: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 221,
         leaf: false,
         code: Uint8Array.of(
@@ -549,10 +527,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     End: {
-        convention: 'stdcall',
-        params: ['ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 153,
         leaf: false,
         code: Uint8Array.of(
@@ -573,10 +547,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetTechnique: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'host', 'pointerBytes'],
         host: 190,
         leaf: false,
         code: Uint8Array.of(
@@ -600,10 +570,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     GetTechnique: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'host', 'pointerBytes'],
         host: 91,
         leaf: true,
         code: Uint8Array.of(
@@ -618,10 +584,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     Walk: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'f32', 'setF32', 'callStd', 'pointerBytes'],
         leaf: false,
         code: Uint8Array.of(
             0x48, 0x89, 0x4c, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10, 0x4c, 0x89,
@@ -735,13 +697,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     Evaluate: {
-        convention: 'cdecl',
-        params: ['u32', 'u32'],
-        returns: 'void',
-        uses: [
-            'u32', 'i32', 'f32', 'f64', 'setU32', 'setF32', 'setF64', 'controlWord',
-            'setControlWord', 'pointerBytes',
-        ],
         leaf: false,
         code: Uint8Array.of(
             0x48, 0x89, 0x4c, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10, 0x53, 0x56,

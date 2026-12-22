@@ -20,6 +20,7 @@ import { decode } from './decode/decoder.js';
 import { Fault, Unsupported, createState, evaluate, operandAddress } from './ir.js';
 import { ZF } from './decode/table.js';
 import { compileFast } from './fast.js';
+import { storeVector } from './ir-simd.js';
 import { eflagsOf } from './emit/flags.js';
 import { wrappedAddress } from './runtime/layout.js';
 import { Tables, codeRangesAt, mmuAt, pageFlagsAt } from './runtime/layout.js';
@@ -491,16 +492,17 @@ export class BlockMemory {
 
     /**
      * Where `address` lies in the RAM: its frame's delta added (`roadmap/mmu.md`).
-     * An access within one page lies within one frame.
+     * An access within one page lies within one frame. `write`: what a frame that cannot be
+     * brought back faults as.
      *
-     * @param {number} address
+     * @param {number} address @param {boolean} [write]
      */
-    place(address){
+    place(address, write = false){
         const frame = address >>> Tables.MMU_SHIFT;
         let entry = this.frames[frame];
         while ((entry & (FRAME_OUT | FRAME_TRIMMED)) !== 0)
         {
-            this.faultFrameIn(address);
+            this.faultFrameIn(address, write);
             entry = this.frames[frame];
         }
         return (address + deltaOf(entry)) >>> 0;
@@ -511,14 +513,14 @@ export class BlockMemory {
      * delta, of the whole address. A memory64's block takes it as its `place`
      * (`blockMemoryOf`), so a memory32's place takes no test for it.
      *
-     * @param {number} address
+     * @param {number} address @param {boolean} [write]
      */
-    widePlace(address){
+    widePlace(address, write = false){
         const frames = /** @type {BigInt64Array} */ (this.wideFrames);
         let entry = Atomics.load(frames, address >>> Tables.MMU_SHIFT);
         while ((Number(entry & 0xffffn) & (FRAME_OUT | FRAME_TRIMMED)) !== 0)
         {
-            this.faultFrameIn(address);
+            this.faultFrameIn(address, write);
             entry = Atomics.load(/** @type {BigInt64Array} */ (this.wideFrames),
                 address >>> Tables.MMU_SHIFT);
         }
@@ -529,12 +531,12 @@ export class BlockMemory {
      * Ask the host to bring the frame back. Another thread can evict it again
      * before we load its entry, so the caller checks each new delta.
      *
-     * @param {number} address
+     * @param {number} address @param {boolean} write
      */
-    faultFrameIn(address){
+    faultFrameIn(address, write){
         if (this.owner.frameAway?.(address >>> Tables.MMU_SHIFT) !== true)
         {
-            throw Object.assign(new Fault(13, this.owner.faultEip), { address, write: false });
+            throw Object.assign(new Fault(13, this.owner.faultEip), { address, write });
         }
         // Faulted in, the frame may lie past where this thread's views end.
         this.fit();
@@ -564,7 +566,7 @@ export class BlockMemory {
         {
             throw this.fault(address, size, true);
         }
-        const at = this.ramBase + this.place(address);
+        const at = this.ramBase + this.place(address, true);
         if ((at & (size - 1)) === 0)
         {
             return size === 1 ? Atomics.load(this.bytes8, at)
@@ -588,7 +590,7 @@ export class BlockMemory {
      * @param {number} address @param {number} size @param {number} expected @param {number} value
      */
     exchangeLocked(address, size, expected, value){
-        const at = this.ramBase + this.place(address);
+        const at = this.ramBase + this.place(address, true);
         const mask = size === 1 ? 0xff : size === 2 ? 0xffff : 0xffffffff;
         const old = (expected & mask) >>> 0;
         const next = (value & mask) >>> 0;
@@ -642,7 +644,7 @@ export class BlockMemory {
         {
             return BigInt(this.read(address, 4)) | BigInt(this.read(address + 4, 4)) << 32n;
         }
-        const at = this.ramBase + this.place(address);
+        const at = this.ramBase + this.place(address, true);
         return (at & 7) === 0 ? BigInt.asUintN(64, Atomics.load(this.words64, at >>> 3))
             : this.view.getBigUint64(at, true);
     }
@@ -658,7 +660,7 @@ export class BlockMemory {
         {
             throw this.fault(address, 8, true);
         }
-        const at = this.ramBase + this.place(address);
+        const at = this.ramBase + this.place(address, true);
         let held;
         if ((at & 7) === 0)
         {
@@ -862,12 +864,12 @@ export class BlockMemory {
         {
             for (let i = 0; i < size; i++)
             {
-                const at = this.place((address + i) >>> 0);
+                const at = this.place((address + i) >>> 0, true);
                 this.ramBytes[at] = value >>> (8 * i) & 0xff;
             }
             return;
         }
-        const at = this.place(address);
+        const at = this.place(address, true);
         if (size === 1)
         {
             this.ramBytes[at] = value;
@@ -911,7 +913,7 @@ export class BlockMemory {
         // The run's lowest bytes: going down, the pointers less the bytes
         // before their own elements. Each run lies in one page, so in one frame.
         const low = down ? to + size - bytes : to;
-        const lowAt = this.place(low);
+        const lowAt = this.place(low, true);
         if (copy)
         {
             if ((pageFlags[from >>> 12] & PageFlag.INACCESSIBLE) !== 0
@@ -1035,9 +1037,9 @@ export class BlockMemory {
 
 /** A memory64's block: its places by 8-byte entries (`widePlace`). */
 class WideBlockMemory extends BlockMemory {
-    /** @param {number} address */
-    place(address){
-        return this.widePlace(address);
+    /** @param {number} address @param {boolean} [write] */
+    place(address, write){
+        return this.widePlace(address, write);
     }
 }
 
@@ -1268,6 +1270,8 @@ class BlockState {
     }
 }
 
+BlockState.prototype.storeVector = storeVector;
+
 /**
  * An `EvalState` whose registers, flags, eip and fsBase are cork's own state
  * block's, so a program the interpreter runs leaves the same state the
@@ -1275,6 +1279,7 @@ class BlockState {
  *
  * @param {{ memory: WebAssembly.Memory,
  *     layout: import('../../core/src/layers/cpu/engine.js').StateLayout,
+ *     writeTrace?: import('./runtime/write-trace.js').WriteTrace,
  *     onCodeWrite?: (address: number, size: number) => void,
  *     rdtsc?: () => number, ports?: import('./ir.js').EvalState['ports'],
  *     atomic?: boolean, readThrough?: [number, number][] }} what
@@ -1293,6 +1298,9 @@ export function blockState(what){
     const state = new BlockState(memory, layout, onCodeWrite ?? null, rdtsc, ports);
     state.memory.atomic = atomic;
     state.memory.readThrough = readThrough;
+    what.writeTrace?.observe(state, state, 'storeVector');
+    what.writeTrace?.observe(state.memory, state, 'write');
+    what.writeTrace?.swaps(state.memory, state);
     return state;
 }
 

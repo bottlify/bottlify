@@ -39,6 +39,21 @@ test('locks nest, and the renderer holds one lock of their union until the last 
     assert.equal(held.release(), false, 'an unlock past the locks owes nothing');
 });
 
+test('a lock to read is none to the renderer, and the first to write inside one is its own', ()=>{
+    const { held, told } = locks();
+    assert.equal(held.take(0, 0, D3DLOCK.READONLY), 1024);
+    assert.equal(held.take(100, 20, D3DLOCK.DISCARD), 20);
+    assert.equal(held.take(0, 0, D3DLOCK.READONLY), 1024, 'one to read reaches past it');
+    assert.equal(held.take(110, 40, 0), 40);
+    assert.deepEqual(told, [`lock 0+1024 ${D3DLOCK.READONLY}`, `lock 100+20 ${D3DLOCK.DISCARD}`,
+        'unlock', `lock 100+50 ${D3DLOCK.NOOVERWRITE}`]);
+    for (let left = 4; left > 0; left--)
+    {
+        assert.equal(held.release(), true);
+    }
+    assert.deepEqual(told.slice(4), ['unlock']);
+});
+
 test('a range the buffer does not have is refused and leaves the count alone', ()=>{
     const { held, told } = locks();
     assert.equal(held.take(1000, 30, 0), null, 'past the end');

@@ -38,8 +38,11 @@ import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
 
 /**
  * @typedef {{ bring: (space: string, name: string) => Promise<void>,
- *     bringNow?: (space: string, name: string) => boolean }} BlockBringer
+ *     bringNow?: (space: string, name: string) => boolean,
+ *     refusal: (space: string, name: string) => string | null }} BlockBringer
  *     `bringNow`: `bring` done before it returns, where every bundle is on this device.
+ *     `refusal`: why a block's last `bring` failed, told once: the access that asks fails
+ *     with it, and the next one has the block asked for again.
  */
 
 /**
@@ -583,6 +586,8 @@ export async function mountBundle({ options, events, translationStore, home }){
         })).then(()=>{}),
         bring: (space, name)=>Promise.all(mounted.map(one=>one.bring(space, name)))
             .then(()=>{}),
+        refusal: (space, name)=>mounted.reduce((/** @type {string | null} */ why, one)=>
+            why ?? one.refusal(space, name), null),
         registry: bottle.registry,
         layerRegistries: Promise.all(under.map(one=>one.registry)),
         ahead: ()=>mounted.reduce((sum, one)=>sum + one.ahead(), 0),
@@ -615,6 +620,7 @@ const NO_BOTTLE = Object.freeze({
     }),
     fetch: ()=>Promise.resolve(),
     bring: ()=>Promise.resolve(),
+    refusal: ()=>null,
     stop: ()=>{},
     ahead: ()=>0,
     refetched: ()=>({ blocks: 0, bytes: 0 }),
@@ -1244,6 +1250,8 @@ async function mountOneBundle(deps){
         }
     });
 
+    /** Blocks a page asked back and did not get, by why (`refusal`). @type {Map<number, string>} */
+    const refusals = new Map();
     /** Blocks a read waits on now (`demand`). @type {Set<number>} */
     const waitedOn = new Set();
     /** @param {number} index */
@@ -1591,11 +1599,19 @@ async function mountOneBundle(deps){
             }
             const block = bundle.block(index);
             return demand([{ index, offset: block.offset, packed: block.packed }]).catch(e=>{
+                refusals.set(index, String(e?.message ?? e));
                 events.emit('loss', { api: 'bundle', detail: `block ${index} not fetched again`
                     + ` for an image read where it lies: ${e?.message ?? e}` });
             });
         },
         ...bringNow ? { bringNow } : {},
+        /** @param {string} space @param {string} name */
+        refusal(space, name){
+            const index = blockNamed(space, name);
+            const why = refusals.get(index) ?? null;
+            refusals.delete(index);
+            return why;
+        },
         registry,
         /** How many blocks were brought in ahead of a read, ever. */
         ahead: ()=>ahead,

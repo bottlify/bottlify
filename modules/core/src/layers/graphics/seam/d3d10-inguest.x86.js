@@ -10,10 +10,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     reserve: {
-        convention: 'stdcall',
-        params: ['u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'compareExchange'],
         code: Uint8Array.of(
             0x53, 0x8b, 0x5c, 0x24, 0x08, 0x85, 0xdb, 0x74, 0x10, 0x8b, 0x03, 0x83,
             0xe0, 0x01, 0x85, 0xc0, 0x75, 0x07, 0x8b, 0x43, 0x04, 0x85, 0xc0, 0x75,
@@ -31,10 +27,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     publish: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['setU32', 'compareExchange'],
         code: Uint8Array.of(
             0x83, 0xec, 0x04, 0x8b, 0x54, 0x24, 0x0c, 0x8b, 0x44, 0x24, 0x10, 0x89,
             0x02, 0x8b, 0x44, 0x24, 0x14, 0x50, 0x8b, 0xc2, 0x83, 0xc0, 0x04, 0x50,
@@ -46,10 +38,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     one: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'pointerBytes'],
         code: Uint8Array.of(
             0x53, 0x83, 0xec, 0x08, 0x8b, 0x44, 0x24, 0x10, 0x8b, 0x40, 0x04, 0x89,
             0x04, 0x24, 0xb8, 0x0c, 0x00, 0x00, 0x00, 0x89, 0x44, 0x24, 0x04, 0xe8,
@@ -82,10 +70,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     slots: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'u32', 'ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'pointerBytes'],
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x8b, 0x7c, 0x24, 0x20, 0x8b, 0x6c, 0x24, 0x24,
             0x3b, 0x7c, 0x24, 0x28, 0x77, 0x08, 0x85, 0xed, 0x75, 0x0e, 0x85, 0xff,
@@ -126,10 +110,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     VSSetShader: {
-        convention: 'stdcall',
-        params: ['u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 42,
         code: Uint8Array.of(
             0x83, 0xec, 0x0c, 0x8b, 0x44, 0x24, 0x10, 0x89, 0x04, 0x24, 0xb8, 0x07,
@@ -167,10 +147,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     PSSetShader: {
-        convention: 'stdcall',
-        params: ['u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 42,
         code: Uint8Array.of(
             0x83, 0xec, 0x0c, 0x8b, 0x44, 0x24, 0x10, 0x89, 0x04, 0x24, 0xb8, 0x05,
@@ -208,10 +184,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     GSSetShader: {
-        convention: 'stdcall',
-        params: ['u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 42,
         code: Uint8Array.of(
             0x83, 0xec, 0x0c, 0x8b, 0x44, 0x24, 0x10, 0x89, 0x04, 0x24, 0xb8, 0x11,
@@ -249,10 +221,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     ContextVSSetShader: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 50,
         code: Uint8Array.of(
             0x8b, 0x44, 0x24, 0x10, 0x85, 0xc0, 0x75, 0x29, 0x83, 0xec, 0x0c, 0x8b,
@@ -291,10 +259,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     ContextPSSetShader: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 50,
         code: Uint8Array.of(
             0x8b, 0x44, 0x24, 0x10, 0x85, 0xc0, 0x75, 0x29, 0x83, 0xec, 0x0c, 0x8b,
@@ -333,10 +297,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     ContextGSSetShader: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 50,
         code: Uint8Array.of(
             0x8b, 0x44, 0x24, 0x10, 0x85, 0xc0, 0x75, 0x29, 0x83, 0xec, 0x0c, 0x8b,
@@ -375,10 +335,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     IASetInputLayout: {
-        convention: 'stdcall',
-        params: ['u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 42,
         code: Uint8Array.of(
             0x83, 0xec, 0x0c, 0x8b, 0x44, 0x24, 0x10, 0x89, 0x04, 0x24, 0xb8, 0x0b,
@@ -416,10 +372,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     IASetPrimitiveTopology: {
-        convention: 'stdcall',
-        params: ['u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 42,
         code: Uint8Array.of(
             0x83, 0xec, 0x0c, 0x8b, 0x44, 0x24, 0x10, 0x89, 0x04, 0x24, 0xb8, 0x12,
@@ -457,10 +409,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     RSSetState: {
-        convention: 'stdcall',
-        params: ['u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 42,
         code: Uint8Array.of(
             0x83, 0xec, 0x0c, 0x8b, 0x44, 0x24, 0x10, 0x89, 0x04, 0x24, 0xb8, 0x1d,
@@ -498,10 +446,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     VSSetConstantBuffers: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 67,
         code: Uint8Array.of(
             0x83, 0xec, 0x18, 0x8b, 0x44, 0x24, 0x1c, 0x89, 0x04, 0x24, 0xb8, 0x03,
@@ -549,10 +493,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     PSSetConstantBuffers: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 67,
         code: Uint8Array.of(
             0x83, 0xec, 0x18, 0x8b, 0x44, 0x24, 0x1c, 0x89, 0x04, 0x24, 0xb8, 0x0a,
@@ -600,10 +540,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     GSSetConstantBuffers: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 67,
         code: Uint8Array.of(
             0x83, 0xec, 0x18, 0x8b, 0x44, 0x24, 0x1c, 0x89, 0x04, 0x24, 0xb8, 0x10,
@@ -651,10 +587,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     VSSetShaderResources: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 67,
         code: Uint8Array.of(
             0x83, 0xec, 0x18, 0x8b, 0x44, 0x24, 0x1c, 0x89, 0x04, 0x24, 0xb8, 0x13,
@@ -702,10 +634,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     PSSetShaderResources: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 67,
         code: Uint8Array.of(
             0x83, 0xec, 0x18, 0x8b, 0x44, 0x24, 0x1c, 0x89, 0x04, 0x24, 0xb8, 0x04,
@@ -753,10 +681,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     GSSetShaderResources: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 67,
         code: Uint8Array.of(
             0x83, 0xec, 0x18, 0x8b, 0x44, 0x24, 0x1c, 0x89, 0x04, 0x24, 0xb8, 0x16,
@@ -804,10 +728,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     VSSetSamplers: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 67,
         code: Uint8Array.of(
             0x83, 0xec, 0x18, 0x8b, 0x44, 0x24, 0x1c, 0x89, 0x04, 0x24, 0xb8, 0x14,
@@ -855,10 +775,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     PSSetSamplers: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 67,
         code: Uint8Array.of(
             0x83, 0xec, 0x18, 0x8b, 0x44, 0x24, 0x1c, 0x89, 0x04, 0x24, 0xb8, 0x06,
@@ -906,10 +822,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     GSSetSamplers: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 67,
         code: Uint8Array.of(
             0x83, 0xec, 0x18, 0x8b, 0x44, 0x24, 0x1c, 0x89, 0x04, 0x24, 0xb8, 0x17,
@@ -957,10 +869,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     IASetVertexBuffers: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'ptr', 'ptr', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 313,
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x83, 0xec, 0x08, 0x8b, 0x74, 0x24, 0x24, 0x8b,
@@ -1013,10 +921,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     IASetIndexBuffer: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 103,
         code: Uint8Array.of(
             0x53, 0x83, 0xec, 0x08, 0x8b, 0x44, 0x24, 0x10, 0x8b, 0x40, 0x04, 0x89,
@@ -1051,10 +955,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     OMSetRenderTargets: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 182,
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x8b, 0x7c, 0x24, 0x18, 0x8b, 0x6c, 0x24, 0x1c,
@@ -1096,10 +996,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     OMSetBlendState: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 174,
         code: Uint8Array.of(
             0x53, 0x56, 0x8b, 0x74, 0x24, 0x14, 0x83, 0xec, 0x08, 0x8b, 0x44, 0x24,
@@ -1140,10 +1036,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     OMSetDepthStencilState: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 96,
         code: Uint8Array.of(
             0x53, 0x83, 0xec, 0x08, 0x8b, 0x44, 0x24, 0x10, 0x8b, 0x40, 0x04, 0x89,
@@ -1178,10 +1070,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     RSSetViewports: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 59,
         code: Uint8Array.of(
             0x83, 0xec, 0x14, 0x8b, 0x44, 0x24, 0x18, 0x89, 0x04, 0x24, 0xb8, 0x1e,
@@ -1229,10 +1117,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     ContextRSSetViewports: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 59,
         code: Uint8Array.of(
             0x83, 0xec, 0x14, 0x8b, 0x44, 0x24, 0x18, 0x89, 0x04, 0x24, 0xb8, 0x63,
@@ -1280,10 +1164,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     counted: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'pointerBytes'],
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x83, 0xec, 0x04, 0x8b, 0x5c, 0x24, 0x20, 0x8b,
             0x6c, 0x24, 0x24, 0x83, 0xfb, 0x10, 0x77, 0x08, 0x85, 0xed, 0x75, 0x0e,
@@ -1325,10 +1205,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     RSSetScissorRects: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 178,
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x8b, 0x74, 0x24, 0x18, 0x8b, 0x6c, 0x24, 0x1c,
@@ -1370,10 +1246,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     Draw: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 96,
         code: Uint8Array.of(
             0x53, 0x83, 0xec, 0x08, 0x8b, 0x44, 0x24, 0x10, 0x8b, 0x40, 0x04, 0x89,
@@ -1408,10 +1280,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     DrawIndexed: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 103,
         code: Uint8Array.of(
             0x53, 0x83, 0xec, 0x08, 0x8b, 0x44, 0x24, 0x10, 0x8b, 0x40, 0x04, 0x89,
@@ -1446,10 +1314,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     DrawInstanced: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 110,
         code: Uint8Array.of(
             0x53, 0x83, 0xec, 0x08, 0x8b, 0x44, 0x24, 0x10, 0x8b, 0x40, 0x04, 0x89,
@@ -1485,10 +1349,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     DrawIndexedInstanced: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 117,
         code: Uint8Array.of(
             0x53, 0x83, 0xec, 0x08, 0x8b, 0x44, 0x24, 0x10, 0x8b, 0x40, 0x04, 0x89,
@@ -1525,10 +1385,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     ClearRenderTargetView: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 147,
         code: Uint8Array.of(
             0x53, 0x56, 0x8b, 0x5c, 0x24, 0x14, 0x85, 0xdb, 0x0f, 0x84, 0x82, 0x00,
@@ -1567,10 +1423,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     ClearDepthStencilView: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 116,
         code: Uint8Array.of(
             0x53, 0x83, 0xec, 0x08, 0x8b, 0x44, 0x24, 0x10, 0x8b, 0x40, 0x04, 0x89,
@@ -1606,10 +1458,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     BufferMap: {
-        convention: 'stdcall',
-        params: ['u32', 'u32', 'u32', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 57,
         code: Uint8Array.of(
             0x8b, 0x44, 0x24, 0x10, 0x85, 0xc0, 0x75, 0x04, 0x31, 0xc0, 0xeb, 0x17,
@@ -1645,10 +1493,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     ContextMap: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'u32', 'u32', 'u32', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 98,
         code: Uint8Array.of(
             0x53, 0x56, 0x8b, 0x74, 0x24, 0x20, 0x85, 0xf6, 0x74, 0x1b, 0x8b, 0x44,
@@ -1687,10 +1531,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     mapStorage: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'pointerBytes'],
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x83, 0xec, 0x04, 0x8b, 0x5c, 0x24, 0x1c, 0x8b,
             0x44, 0x24, 0x18, 0x8b, 0x70, 0x04, 0x85, 0xf6, 0x74, 0x21, 0x8b, 0x06,
@@ -1720,10 +1560,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     letGo: {
-        convention: 'stdcall',
-        params: ['u32'],
-        returns: 'u32',
-        uses: ['compareExchange'],
         code: Uint8Array.of(
             0x31, 0xc0, 0x50, 0x8b, 0x44, 0x24, 0x08, 0x81, 0xc0, 0x70, 0x15, 0x00,
             0x00, 0x50, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x59, 0x52, 0x8b, 0x54, 0x24,
@@ -1732,10 +1568,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     BufferUnmap: {
-        convention: 'stdcall',
-        params: ['u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 25,
         code: Uint8Array.of(
             0x83, 0xec, 0x04, 0x8b, 0x44, 0x24, 0x08, 0x89, 0x04, 0x24, 0xe8, 0x0e,
@@ -1776,10 +1608,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     ContextUnmap: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 52,
         code: Uint8Array.of(
             0x8b, 0x44, 0x24, 0x08, 0x85, 0xc0, 0x74, 0x2b, 0x8b, 0x44, 0x24, 0x0c,
@@ -1822,10 +1650,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     unmapStorage: {
-        convention: 'stdcall',
-        params: ['u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'pointerBytes'],
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x8b, 0x44, 0x24, 0x10, 0x8b, 0x70, 0x04, 0x85, 0xf6,
             0x74, 0x10, 0x8b, 0x06, 0x83, 0xe0, 0x01, 0x85, 0xc0, 0x75, 0x07, 0x8b,
@@ -1862,10 +1686,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     UpdateSubresource: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'u32', 'ptr', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'host', 'pointerBytes'],
         host: 73,
         code: Uint8Array.of(
             0x83, 0xec, 0x1c, 0x8b, 0x44, 0x24, 0x20, 0x89, 0x04, 0x24, 0x8b, 0x44,
@@ -1923,10 +1743,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     updateBuffer: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'u32', 'ptr', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'compareExchange', 'pointerBytes'],
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x83, 0xec, 0x08, 0x8b, 0x6c, 0x24, 0x2c, 0x8b,
             0x44, 0x24, 0x20, 0x85, 0xc0, 0x74, 0x14, 0x8b, 0x44, 0x24, 0x24, 0x85,

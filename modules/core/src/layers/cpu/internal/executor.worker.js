@@ -125,7 +125,8 @@ const reportsAsked = [];
 const executorAccount = cork=>{
     const account = { ...cork, prediction: cork.prediction && { ...cork.prediction } };
     for (const [from, key] of [[account, 'blockCounts'], [account, 'regionBytes'],
-        [account, 'storeTrace'], [account.prediction, 'formed'], [account.prediction, 'sites']])
+        [account, 'storeTrace'], [account, 'writeWatch'],
+        [account.prediction, 'formed'], [account.prediction, 'sites']])
     {
         delete from?.[key];
     }
@@ -205,7 +206,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         // cache; a cold body is brought back by the process, which reaches the keeper.
         cacheSpace: cache ? (/** @type {string} */ name)=>joinedSpace(cache, name).space : null,
         warmBody: (/** @type {string} */ space, /** @type {string} */ key)=>
-            across('warm', [space, key]) === true,
+            across('warm', [space, key]),
         // The process fetches what it is asked back: this thread waits for it by name.
         waitForBodies: true,
         cork: { ...config.cork,

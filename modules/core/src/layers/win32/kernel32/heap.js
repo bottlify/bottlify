@@ -26,7 +26,7 @@ import { askChild } from './cross-process.js';
 import { PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION } from './process-target.js';
 import { guestEntry } from '../msvcrt/guest-code.js';
 import * as inGuest from './inguest.js';
-import { COMPILED } from './inguest.x86.js';
+import { COMPILED } from './inguest.calls.js';
 import {
     CONTROL, GUEST_HEAP, globalAllocCode, globalFreeCode, heapAllocCode, heapFreeCode,
     heapReAllocCode, heapSizeCode,

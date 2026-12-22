@@ -235,3 +235,42 @@ test('an MSI file replacement keeps the old contents on refusal and can shrink o
     assert.ok(writeFile(files, name, Uint8Array.of(9)));
     assert.equal(files.stat(name).size, 1);
 });
+
+test('a stream exported to a file is written in pieces, and is no file on a full disk', async()=>{
+    const { files, call, put, view } = await setup();
+    const data = Uint8Array.from({ length: (1 << 20) + 5 }, (_, at)=>at * 11 & 0xff);
+    /** @param {string} path @param {Uint8Array} bytes */
+    const file = (path, bytes)=>{
+        const node = files.open(path, { write: true, create: true });
+        files.write(node, 0, bytes);
+        files.close(node);
+    };
+    files.mkdir('C:\\work\\Binary');
+    file('C:\\work\\Binary\\big.ibd', data);
+    file('C:\\work\\Binary.idt', encodeAnsi('Name\tData\r\ns72\tV0\r\nBinary\tName\r\n'
+        + 'big\tbig.ibd\r\n'));
+    await call('MsiOpenDatabaseA', [put('C:\\work\\a.msi'), MSIDBOPEN_CREATE, 0x40]);
+    const database = view.getUint32(0x40, true);
+    assert.equal(await call('MsiDatabaseImportA', [database, put('C:\\work'),
+        put('Binary.idt')]), 0);
+    files.mkdir('C:\\out');
+    const { write } = files;
+    let largest = 0;
+    /** @param {any} node @param {number} at @param {Uint8Array} bytes */
+    files.write = (node, at, bytes)=>{
+        largest = Math.max(largest, bytes.length);
+        return write.call(files, node, at, bytes);
+    };
+    const exported = ()=>call('MsiDatabaseExportA', [database, put('Binary'), put('C:\\out'),
+        put('Binary.idt')]);
+    assert.equal(await exported(), 0);
+    assert.ok(largest <= 0x10000, `${largest} bytes written at once`);
+    const node = files.open('C:\\out\\Binary\\big.ibd', { read: true });
+    assert.ok(Buffer.from(await files.read(node, 0, data.length + 1)).equals(data));
+    files.close(node);
+    files.write = ()=>{
+        throw Object.assign(new Error('full'), { code: 'DISK_FULL' });
+    };
+    assert.equal(await exported(), 1627, 'ERROR_FUNCTION_FAILED');
+    assert.equal(files.stat('C:\\out\\Binary\\big.ibd'), null, 'no part of it left');
+});

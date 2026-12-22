@@ -28,6 +28,7 @@ import {
     nameKey, parseCompoundFile, planCompoundFile, serializeCompoundFile,
 } from './cfb.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { saveFile } from '../common/save-file.js';
 import { statstgLayout } from '../common/statstg.js';
 
 /** The block CreateStreamOnHGlobal makes for itself: GMEM_MOVEABLE | GMEM_NODISCARD | GMEM_SHARE. */
@@ -161,8 +162,10 @@ const MAX_PATH = 260;
  * @property {(node: any, offset: number, length: number,
  *     put: (bytes: Uint8Array, at: number) => void) => number | Promise<number>} readInto
  * @property {(node: any, offset: number, bytes: Uint8Array) => number} write
+ * @property {(node: any, size: number) => void} truncate
  * @property {(node: any) => void} close
  * @property {(path: string) => boolean} remove
+ * @property {(from: string, to: string) => boolean} rename
  */
 
 /**
@@ -180,7 +183,7 @@ const MAX_PATH = 260;
  * @property {4 | 8} [pointerSize]  8 in a 64-bit process: the STATSTG it is given is wider.
  * @property {{ publish: (object: import('./objects.js').ComObject,
  *              interfaceId: string) => number }} vtables
- * @property {((api: string, detail: string) => void) | undefined} [divergence]
+ * @property {((api: string, detail: string, kind?: 'loss') => void) | undefined} [divergence]
  * @property {StorageFiles} [files]  Without it no docfile opens.
  * @property {(entry: number, args: (number | bigint)[], thread?: unknown) => Promise<number>}
  *     [call]
@@ -377,43 +380,42 @@ export function createStorageFunctions(host){
         (offset, length)=>guest.fill(at + offset, 0, length));
 
     /**
-     * Writes the tree back to its file. Direct mode has no other moment: a
-     * program that crashes between two commits loses what it wrote, which
+     * Writes the tree back to its file, or says why not: STG_E_MEDIUMFULL
+     * leaves the file as the last commit did. Direct mode has no other moment:
+     * a program that crashes between two commits loses what it wrote, which
      * is also what happens to it on Windows.
      *
-     * @param {Document} document
+     * @param {Document} document @returns {number}
      */
     const flush = document=>{
+        /** @param {string} why @param {number} code */
+        const lost = (why, code)=>{
+            host.divergence?.('IStorage::Commit', why, 'loss');
+            return code;
+        };
         if (document.lockBytes)
         {
             const backing = document.lockBytes;
             const plan = planCompoundFile(document.root);
-            if (!backing.resize(plan.size))
-            {
-                diverge('IStorage::Commit', 'a docfile did not fit its ILockBytes');
-            }
-            else if (backing.address)
+            const fits = backing.resize(plan.size);
+            if (fits && backing.address)
             {
                 writePlanAt(plan, backing.address());
             }
-            else if (!backing.write(0, plan.bytes()))
+            else if (!fits || !backing.write(0, plan.bytes()))
             {
                 diverge('IStorage::Commit', 'a docfile did not fit its ILockBytes');
             }
-            return;
+            return S_OK;
         }
         if (document.path === null || !host.files)
         {
-            return;
+            return S_OK;
         }
-        const node = host.files.open(document.path, { write: true, create: true, truncate: true });
-        if (!node)
-        {
-            diverge('IStorage::Commit', `${document.path} could not be written back`);
-            return;
-        }
-        host.files.write(node, 0, serializeCompoundFile(document.root));
-        host.files.close(node);
+        const saved = saveFile(host.files, document.path, serializeCompoundFile(document.root));
+        return saved ? S_OK : saved === null
+            ? lost(`${document.path} could not be written back`, STG_E_ACCESSDENIED)
+            : lost(`${document.path} was not written back: the disk is full`, STG_E_MEDIUMFULL);
     };
 
     /**
@@ -1157,11 +1159,8 @@ export function createStorageFunctions(host){
             const state = object.state;
             if (state.entry === state.document.root)
             {
-                flush(state.document);
-                if (state.document.push)
-                {
-                    return state.document.push(host.callerThread?.());
-                }
+                const code = flush(state.document);
+                return state.document.push ? state.document.push(host.callerThread?.()) : code;
             }
             return S_OK;
         } },
@@ -2019,10 +2018,10 @@ export function createStorageFunctions(host){
                     deleteOnRelease: (mode & STGM_DELETEONRELEASE) !== 0, objects: 0,
                     simple: (mode & STGM_SIMPLE) !== 0,
                 };
-                flush(document);
-                if (!host.files.stat(path)?.exists)
+                const code = flush(document);
+                if (code !== S_OK)
                 {
-                    return STG_E_ACCESSDENIED;
+                    return code;
                 }
                 return publishStorage({ document, entry: document.root, mode, name: path }, out);
             },

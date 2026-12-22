@@ -105,13 +105,17 @@ function fakeFiles(){
             /** @type {Uint8Array} */ (nodes.get(node.path)).slice(offset, offset + length)),
         /** @param {{ path: string }} node @param {number} offset @param {Uint8Array} bytes */
         write(node, offset, bytes){
-            const grown = new Uint8Array(offset + bytes.length);
-            grown.set(/** @type {Uint8Array} */ (nodes.get(node.path)).subarray(0, offset));
+            const held = /** @type {Uint8Array} */ (nodes.get(node.path));
+            const grown = new Uint8Array(Math.max(held.length, offset + bytes.length));
+            grown.set(held);
             grown.set(bytes, offset);
             nodes.set(node.path, grown);
             return bytes.length;
         },
-        truncate(){},
+        /** @param {{ path: string }} node @param {number} size */
+        truncate(node, size){
+            nodes.set(node.path, /** @type {Uint8Array} */ (nodes.get(node.path)).slice(0, size));
+        },
         close(){},
         remove: ()=>false,
         mkdir: ()=>false,

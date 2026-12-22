@@ -448,8 +448,7 @@ test('a ps_1_1 over a 2D texture and over a cube map draws through a pipeline fo
         const cube = {};
         assert.equal(h.device.CreateCubeTexture(2, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, cube),
             D3D_OK);
-        // Two frames of the same two draws: a frame asks for a draw's
-        // pipeline once, so the second frame is where one is served again.
+        // Two frames of the same two draws, the second drawn through the first's pipelines.
         for (let frame = 0; frame < 2; frame++)
         {
             assert.equal(h.device.BeginScene(), D3D_OK);
@@ -466,8 +465,8 @@ test('a ps_1_1 over a 2D texture and over a cube map draws through a pipeline fo
 
         const { latest, buildMs, churn, ...programs } = h.device.diagnostics().programs;
         assert.ok(buildMs >= 0 && Array.isArray(churn));
-        assert.deepEqual(programs, { built: 2, reused: 2 },
-            'one pipeline for each dimension, each served again in the next frame');
+        assert.deepEqual(programs, { built: 2, reused: 0 },
+            'one pipeline for each dimension, each asked for once in both frames');
         assert.equal(latest.length, 2, 'both keys listed as built');
         const pixels = h.gpu.of('createShaderModule').map((/** @type {any} */ call)=>
             call.descriptor).filter((/** @type {any} */ module)=>module.label.startsWith('ps:'));

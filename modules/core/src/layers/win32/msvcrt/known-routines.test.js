@@ -12,6 +12,7 @@
  * a cdecl callee keeps.
  */
 
+import '../../../../scripts/guest-code/loaded.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestMachine } from '../../../../../cork/src/testing/machine.js';
@@ -19,7 +20,7 @@ import { routineHelper } from '../../../../../cork/src/helpers.js';
 import { CORPUS, load, machine, run as runLong }
     from '../../../../../cork/src/testing/long-machine.js';
 import { pageFlagsAt } from '../../../../../cork/src/runtime/layout.js';
-import { KNOWN_ROUTINES } from './known-routines.js';
+import { knownRoutines } from './known-routines.js';
 
 const PROGRAM = 0x8000;
 const ROUTINE = 0x9000;
@@ -46,7 +47,7 @@ function random(seed){
 
 test('the engine\'s routines a translator knows answer as their own code on seeded arguments',
     ()=>{
-        const i386 = KNOWN_ROUTINES.filter(routine=>routine.bits === undefined);
+        const i386 = knownRoutines(32);
         assert.ok(i386.length >= 6, 'memmove, memset, strlen, strcmp, memcmp, strchr');
         for (const routine of i386)
         {
@@ -107,7 +108,7 @@ test('the engine\'s routines a translator knows answer as their own code on seed
 
 test('the x86-64 builds of the routines a translator knows answer as their own code in long mode',
     ()=>{
-        const long = KNOWN_ROUTINES.filter(routine=>routine.bits === 64);
+        const long = knownRoutines(64);
         assert.ok(long.length >= 6, 'memmove, memset, strlen, strcmp, memcmp, strchr');
         const area = CORPUS.dataAt + 0x10000;
         const stack = area + 0x800;
@@ -120,7 +121,9 @@ test('the x86-64 builds of the routines a translator knows answer as their own c
         {
             const next = random(0x6eed + routine.code.length);
             const int = (/** @type {number} */ n)=>Math.floor(next() * n);
-            const helpers = [routineHelper(routine)];
+            // Two machines a routine: one a case held 13 GB by the end.
+            const machines = [false, [routineHelper(routine)]].map(
+                helpers=>machine({ config: { helpers } }));
             let formed = 0;
             for (let c = 0; c < 120; c++)
             {
@@ -144,9 +147,7 @@ test('the x86-64 builds of the routines a translator knows answer as their own c
                     program.push(0x90);
                 }
                 const code = Buffer.from([...program, ...routine.code]).toString('hex');
-                /** @param {false | object[]} given */
-                const once = given=>{
-                    const m = machine({ config: { helpers: given } });
+                const once = (/** @type {typeof machines[0]} */ m)=>{
                     const ram = new Uint8Array(m.memory.buffer);
                     // The pages past the corpus's data, closed by default, opened.
                     new Uint8Array(m.memory.buffer, pageFlagsAt(m.layout), 2 ** 20)
@@ -155,6 +156,8 @@ test('the x86-64 builds of the routines a translator knows answer as their own c
                     const regs = Array.from({ length: 16 },
                         (unused, i)=>(BigInt(i) * 0x1111111111111n).toString(16));
                     regs[4] = stack.toString(16);
+                    // The last case's code was translated at the same address.
+                    m.runner.invalidate(CORPUS.codeAt + m.codeHigh, CORPUS.codeSize);
                     load(m, { code, regs, flags: 0, seed: 1, fresh: true });
                     const seen = runLong(m, true, 100000);
                     // An int's answer is eax (the convention's): the routines leave -1
@@ -167,8 +170,8 @@ test('the x86-64 builds of the routines a translator knows answer as their own c
                         kept: [answer, ...[3, 4, 5, 6, 7, 12, 13, 14, 15].map(i=>seen.regs[i])],
                         bytes: [...ram.subarray(spans, spans + bytes)] } };
                 };
-                const body = once(false);
-                const made = once(helpers);
+                const body = once(machines[0]);
+                const made = once(machines[1]);
                 assert.deepEqual(made.seen, body.seen, `${routine.name}(${args.join(', ')})`);
                 formed += made.retired < body.retired ? 1 : 0;
             }

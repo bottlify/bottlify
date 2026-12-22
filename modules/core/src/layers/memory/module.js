@@ -1023,6 +1023,36 @@ export function createMemoryModule(){
                 scanWideString: (address, limit)=>
                     live() ? state.accessors.scanWideString(address, limit) : -1,
             };
+            const trace = machine.writeTrace;
+            if (trace)
+            {
+                trace.writer = account.current;
+                // A native swap reports only after it succeeded. Take the old bytes
+                // here and suppress the nested adoption and the failed attempts.
+                for (const [name, length] of /** @type {const} */ ([
+                    ['compareExchangeU32', 4], ['compareExchangeU64', 8],
+                ]))
+                {
+                    const swap = /** @type {any} */ (api[name]);
+                    api[name] = (/** @type {number} */ address, /** @type {any} */ expected,
+                        /** @type {any} */ value)=>
+                    {
+                        /** @type {any} */
+                        let was;
+                        trace.write(wholeAddress(address), length, name, ()=>{
+                            was = swap(address, expected, value);
+                            const match = length === 4 ? expected >>> 0
+                                : BigInt.asUintN(64, expected);
+                            return was === match;
+                        });
+                        return was;
+                    };
+                }
+                // A lent buffer could be modified before its first notification.
+                const open = api.openWrite;
+                api.openWrite = (address, length, stop)=>trace.overlaps(address, length)
+                    ? null : open(address, length, stop);
+            }
             return api;
         },
 

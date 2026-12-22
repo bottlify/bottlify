@@ -79,6 +79,9 @@ const VIEW_SHAPE = Object.freeze({
  *     settled when it has arrived; null when the host bytes are current.
  * @property {(resource: any) => { base: number, length: number } | null} [guest]
  *     Where a resource the program maps keeps its bytes in guest memory, if it does.
+ * @property {(resource: any, holder: object) => void} retain  an object over the resource
+ *     is there: what the GPU keeps of it stays until it lets go
+ * @property {(resource: any, holder: object) => void} letGo
  * @property {(resource: any) => number} [addStorage]
  * @property {(resource: any, base: number, discard: boolean, noOverwrite: boolean) => void}
  *     [unmapStorage]
@@ -416,14 +419,16 @@ export function createResource(options){
         // Asked through DXGI, a resource's parent is the device it belongs to.
         parent: options.device(),
         implicit: options.implicit,
-        onFirstRef: ()=>{
+        onFirstRef: self=>{
             options.retainDevice();
+            options.storage.retain(self, self);
             options.onFirstRef?.();
         },
         onLastRef: ()=>{
             options.onLastRef?.();
             options.releaseDevice();
         },
+        onGone: self=>options.storage.letGo(self, self),
     });
 }
 
@@ -781,6 +786,7 @@ function resolveBufferViewDesc(resource, desc, dimensions){
  * @property {() => void} retainDevice
  * @property {() => void} releaseDevice
  * @property {() => any} device
+ * @property {ResourceStorage} storage
  */
 
 /**
@@ -838,8 +844,12 @@ export function createView(options){
     }, {
         interfaces: [...(options.eleven ? [IID.ID3D11DeviceChild, IID.ID3D11View]
             : [IID.ID3D10DeviceChild, IID.ID3D10View]), options.iid, ...(options.also ?? [])],
-        onFirstRef: options.retainDevice,
+        onFirstRef: view=>{
+            options.retainDevice();
+            options.storage.retain(options.resource, view);
+        },
         onLastRef: options.releaseDevice,
+        onGone: view=>options.storage.letGo(options.resource, view),
     });
 }
 

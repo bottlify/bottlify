@@ -361,6 +361,38 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
             assert.match(touched.losses.join(), /block 0 not read again for a page mapped from it/);
         });
 
+    // Windows' EXCEPTION_IN_PAGE_ERROR for a page whose bytes cannot be read: the kind of
+    // access, the address, the status.
+    for (const [how, options, whats] of /** @type {[string, Record<string, any>, string[]][]} */ ([
+        ['one executor', {}, ['read', 'read by a host call', 'written']],
+        ['two executors', { cpu: { cores: 2, eager: true } }, ['read', 'written']],
+        ['a worker of its own', { concurrency: 2 }, ['read', 'read by a host call']]]))
+    {
+        for (const what of whats)
+        {
+            test(`a page of a view that cannot be brought, ${what}, is an in-page error: ${how}`
+                + ` (${bits}-bit)`, { timeout: 60000 }, async t=>{
+                const source = await countedBundle({ 'data.bin': patterned(MIB) },
+                    { retry: { attempts: 1 } });
+                t.after(()=>source.cleanup());
+                const step = what === 'read' ? peek('v', 0x20000)
+                    : what === 'written' ? poke('v', 0x20000)
+                        : { call: 'MultiByteToWideChar', with: [0, 0, { of: 'v', plus: 0x20000 },
+                            4, { to: 'v:wide' }, 8] };
+                const app = await createApp({ ...machine(bits), ...options, bundle: source.bundle,
+                    executable: programOf(bits, [open('f', 'data.bin', READ | WRITE),
+                        section('s', 'f', PAGE_READWRITE), map('v', 's', MAP_WRITE), { note: 'v' },
+                        { catches: 'filter' }, step]) });
+                t.after(()=>app.dispose());
+                source.read.broken = true;
+                assert.equal(await app.run({ timeoutMs: 30000 }), 0);
+                const [view, ...caught] = wordsOf(await app.files.read(JOURNAL)) ?? [];
+                assert.deepEqual(caught.slice(0, 5),
+                    [0xc0000006, 3, what === 'written' ? 1 : 0, view + 0x20000, 0xc0000185]);
+            });
+        }
+    }
+
     // Whoever writes is given the room of a view's clean frames: a copy of a file, whose bytes
     // are the cache's, and the page, writing beside the program between two of its turns.
     for (const [how, options] of /** @type {[string, Record<string, any>][]} */ ([

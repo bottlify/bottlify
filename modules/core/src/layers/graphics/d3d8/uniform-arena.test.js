@@ -187,3 +187,41 @@ test('the gate sees arenas that share their memory', async()=>{
         assert.ok(wrong > 0, `${where}: a frame's blocks overwritten before its replay`);
     }
 });
+
+test('a frame takes the blocks the frame before took, making none, in whatever order its draws'
+    + ' come', async()=>{
+    const small = await testCache({ budget: 1 << 20, segmentBytes: 256 << 10 });
+    const rooms = createScratches(small.space('scratch').hold);
+    const arena = createUniformArena(4096, rooms.hold);
+    const lengths = [16, 64, 80, 16, 64, 80, 5];
+    arena.reset();
+    const first = new Set(lengths.map(count=>arena.take(count)));
+    assert.equal(first.size, lengths.length, 'each draw its own');
+    arena.reset();
+    for (const count of [5, 80, 16, 80, 64, 16, 64])
+    {
+        const block = arena.take(count);
+        assert.ok(first.delete(block), `a block of ${count} taken again`);
+        assert.equal(block.length, count);
+    }
+    arena.release();
+});
+
+test('lengths no draw takes any more do not grow the arena', async()=>{
+    const small = await testCache({ budget: 1 << 20, segmentBytes: 256 << 10 });
+    const rooms = createScratches(small.space('scratch').hold);
+    const arena = createUniformArena(1024, rooms.hold);
+    for (let frame = 0; frame < 400; frame++)
+    {
+        arena.reset();
+        // Four hundred floats a frame, of lengths of its own.
+        for (let draw = 0; draw < 4; draw++)
+        {
+            arena.take(100 + frame);
+        }
+        assert.ok(rooms.figures().heldBytes <= 64 << 10,
+            `frame ${frame} holds ${rooms.figures().heldBytes} bytes`);
+    }
+    arena.release();
+    assert.equal(rooms.figures().held, 0);
+});

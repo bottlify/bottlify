@@ -10,10 +10,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     _strtoi64: {
-        convention: 'cdecl',
-        params: ['ptr', 'ptr', 'i32'],
-        returns: 'i64',
-        uses: ['u8', 'host', 'int64', 'setPtr'],
         host: 535,
         tables: { HIGH_BELOW_CARRY: 540, DIGITS_64: 688 },
         code: Uint8Array.of(
@@ -99,10 +95,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _strtoui64: {
-        convention: 'cdecl',
-        params: ['ptr', 'ptr', 'i32'],
-        returns: 'i64',
-        uses: ['u8', 'host', 'int64', 'setPtr'],
         host: 487,
         tables: { HIGH_BELOW_CARRY: 492, DIGITS_64: 640 },
         code: Uint8Array.of(
@@ -184,10 +176,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _atoi64: {
-        convention: 'cdecl',
-        params: ['ptr'],
-        returns: 'i64',
-        uses: ['u8', 'host', 'int64'],
         host: 318,
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x83, 0xec, 0x10, 0x8b, 0x6c, 0x24, 0x24, 0x0f,
@@ -220,10 +208,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     text64: {
-        convention: 'cdecl',
-        params: ['u32', 'u32', 'ptr', 'i32', 'i32', 'i32'],
-        returns: 'ptr',
-        uses: ['setU8', 'setU16'],
         tables: { TENS_LOW: 776, TENS_HIGH: 856 },
         code: Uint8Array.of(
             0x53, 0x56, 0x57, 0x55, 0x83, 0xec, 0x38, 0xe8, 0x00, 0x00, 0x00, 0x00,
@@ -307,10 +291,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _i64toa: {
-        convention: 'cdecl',
-        params: ['i64', 'ptr', 'i32'],
-        returns: 'ptr',
-        uses: ['setU8', 'setU16', 'host', 'low64', 'high64'],
         host: 107,
         code: Uint8Array.of(
             0x53, 0x8b, 0x5c, 0x24, 0x14, 0x83, 0xfb, 0x0a, 0x74, 0x19, 0x83, 0xfb,
@@ -404,10 +384,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _ui64toa: {
-        convention: 'cdecl',
-        params: ['i64', 'ptr', 'i32'],
-        returns: 'ptr',
-        uses: ['setU8', 'setU16', 'host', 'low64', 'high64'],
         host: 104,
         code: Uint8Array.of(
             0x53, 0x8b, 0x5c, 0x24, 0x14, 0x83, 0xfb, 0x0a, 0x74, 0x19, 0x83, 0xfb,
@@ -500,10 +476,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _i64tow: {
-        convention: 'cdecl',
-        params: ['i64', 'ptr', 'i32'],
-        returns: 'ptr',
-        uses: ['setU8', 'setU16', 'host', 'low64', 'high64'],
         host: 110,
         code: Uint8Array.of(
             0x53, 0x8b, 0x5c, 0x24, 0x14, 0x83, 0xfb, 0x0a, 0x74, 0x19, 0x83, 0xfb,
@@ -597,10 +569,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     _ui64tow: {
-        convention: 'cdecl',
-        params: ['i64', 'ptr', 'i32'],
-        returns: 'ptr',
-        uses: ['setU8', 'setU16', 'host', 'low64', 'high64'],
         host: 107,
         code: Uint8Array.of(
             0x53, 0x8b, 0x5c, 0x24, 0x14, 0x83, 0xfb, 0x0a, 0x74, 0x19, 0x83, 0xfb,

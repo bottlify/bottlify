@@ -11,10 +11,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     SetMatrix: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 387,
         leaf: false,
         code: Uint8Array.of(
@@ -54,10 +50,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetMatrixTranspose: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 387,
         leaf: false,
         code: Uint8Array.of(
@@ -97,10 +89,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetVector: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 312,
         leaf: false,
         code: Uint8Array.of(
@@ -134,10 +122,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetVectorArray: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 383,
         leaf: false,
         code: Uint8Array.of(
@@ -177,10 +161,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetFloat: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'f32bits'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 227,
         leaf: false,
         code: Uint8Array.of(
@@ -207,10 +187,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetInt: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 225,
         leaf: false,
         code: Uint8Array.of(
@@ -237,10 +213,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetBool: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 225,
         leaf: false,
         code: Uint8Array.of(
@@ -267,10 +239,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetTexture: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 219,
         leaf: false,
         code: Uint8Array.of(
@@ -296,10 +264,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetValue: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 353,
         leaf: false,
         code: Uint8Array.of(
@@ -336,10 +300,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetIntArray: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 323,
         leaf: false,
         code: Uint8Array.of(
@@ -374,10 +334,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetFloatArray: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 323,
         leaf: false,
         code: Uint8Array.of(
@@ -412,10 +368,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetBoolArray: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 336,
         leaf: false,
         code: Uint8Array.of(
@@ -451,10 +403,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetMatrixArray: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 457,
         leaf: false,
         code: Uint8Array.of(
@@ -500,10 +448,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetMatrixTransposeArray: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 457,
         leaf: false,
         code: Uint8Array.of(
@@ -549,10 +493,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetMatrixPointerArray: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 540,
         leaf: false,
         code: Uint8Array.of(
@@ -605,10 +545,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetMatrixTransposePointerArray: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 540,
         leaf: false,
         code: Uint8Array.of(
@@ -661,10 +597,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     Resolve: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr'],
-        returns: 'u32',
-        uses: ['u8', 'u32'],
         leaf: false,
         code: Uint8Array.of(
             0x48, 0x89, 0x4c, 0x24, 0x08, 0x53, 0x56, 0x57, 0x55, 0x49, 0x89, 0xd2,
@@ -693,10 +625,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetArrayRange: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['host'],
         host: 52,
         leaf: true,
         code: Uint8Array.of(

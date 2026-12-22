@@ -18,14 +18,18 @@
  * guest memory, `--batch` draws a run.
  *
  *   node tools/bench/d3d9-ring-draws.mjs [--draws 600] [--batch 64] [--frames 60] [--warm 12]
- *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--digest [--dump <dir>]]
- *       [--profile <file>]
+ *       [--runs 1] [--sites 12] [--seed 1] [--mode remote|direct] [--cases <n>]
+ *       [--digest [--dump <dir>]] [--profile <file>]
  *
  * Prints, a line a run, the engine's and the worker's time a frame (the median over the
  * frames after `--warm`; the worker's is the time spent in the receiver's takes); then a
  * run more under V8's sampling heap profiler, garbage included, for the bytes a frame and a
  * draw each side allocates (`side-allocations.mjs`), and the `--sites` functions that
- * allocate most a side. `--digest` prints instead a hash of everything each frame asked of
+ * allocate most a side. `--cases` adds to a frame, called on the device rather than through
+ * the ring, that many draws of the kinds the renderer takes apart or puts together itself:
+ * strips and fans, points and wireframe, user pointers, one shader without the other, fog
+ * under a shader, a further stream, and a texture written between two draws of the frame.
+ * `--digest` prints instead a hash of everything each frame asked of
  * the GPU, with the fake GPU keeping its log: a remote run and a direct one of a seed ask
  * the same (`d3d9-garbage.itest.js`).
  */
@@ -42,7 +46,7 @@ const { commandObjects, commandSlot } = await import(inGraphics('d3d9/commands.j
 const { D3DDECLTYPE, D3DDECLUSAGE } = await import(inGraphics('d3d9/declaration.js'));
 const { D3DFMT, D3DPOOL, D3DRS, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } =
     await import(inGraphics('d3d9/constants.js'));
-const { D3DCLEAR, D3DFMT_INDEX, D3DLOCK, D3DPT, D3DTS, D3DTSS } =
+const { D3DCLEAR, D3DCMP, D3DFILL, D3DFMT_INDEX, D3DFOG, D3DLOCK, D3DPT, D3DTS, D3DTSS } =
     await import(inGraphics('d3d8/constants.js'));
 const { createBackend } = await import(inGraphics('webgpu/backend.js'));
 const { createFakeDevice } = await import(inGraphics('webgpu/internal/fake-device.js'));
@@ -66,6 +70,7 @@ const runs = Number(flag('--runs', '1'));
 const topSites = Number(flag('--sites', '12'));
 const seed = Number(flag('--seed', '1'));
 const remote = flag('--mode', 'remote') === 'remote';
+const cases = Number(flag('--cases', '0'));
 const digest = args.includes('--digest');
 /** Where `--digest` writes each frame's calls as the text it hashed, to compare two runs. */
 const dump = flag('--dump', '');
@@ -422,6 +427,79 @@ async function run(profiler = null){
             step.kind === 'dynamic' ? DYNAMIC_VERTICES : VERTICES, step.first, step.count);
     };
 
+    /** What the cases draw, chosen once; a buffer of strips, some with a restart value. */
+    const chosen = Array.from({ length: cases }, (_, k)=>({ kind: k % 10,
+        model: next.below(MODELS), texture: next.below(TEXTURES), blend: next.below(2),
+        first: next.below(200) * 3, count: 2 + next.below(20) }));
+    /** @type {{ buffer?: any }} */
+    const strips = {};
+    ok(device.CreateIndexBuffer(INDICES * 2, D3DUSAGE.WRITEONLY, D3DFMT_INDEX.INDEX16,
+        D3DPOOL.MANAGED, strips), 'CreateIndexBuffer');
+    lockAndFill(strips.buffer, at=>{
+        writing(at, INDICES * 2);
+        for (let k = 0; k < INDICES; k++)
+        {
+            view.setUint16(at + k * 2, k % 97 === 0 ? 0xffff : next.below(VERTICES), true);
+        }
+    });
+    /** @type {{ declaration?: any }} */
+    const twoStreams = {};
+    ok(device.CreateVertexDeclaration([
+        { Stream: 0, Offset: 0, Type: D3DDECLTYPE.FLOAT3, Method: 0,
+            Usage: D3DDECLUSAGE.POSITION, UsageIndex: 0 },
+        { Stream: 1, Offset: 12, Type: D3DDECLTYPE.FLOAT2, Method: 0,
+            Usage: D3DDECLUSAGE.TEXCOORD, UsageIndex: 0 },
+    ], twoStreams), 'CreateVertexDeclaration');
+    const pointers = Uint8Array.from({ length: 64 * STRIDE }, ()=>next.below(64));
+    const pointerIndices = new Uint8Array(Uint16Array.from({ length: 96 },
+        ()=>next.below(64)).buffer);
+    /** @param {number} f */
+    const drawCases = f=>{
+        for (const [k, one] of chosen.entries())
+        {
+            const object = (/** @type {number} */ pointer)=>byPointer.get(pointer);
+            const indexed = [D3DPT.TRIANGLESTRIP, D3DPT.TRIANGLEFAN, D3DPT.LINESTRIP];
+            const withVertex = one.kind === 6 || one.kind === 8 || one.kind === 9;
+            const withPixel = one.kind === 7 || one.kind === 9;
+            ok(device.SetVertexShader(withVertex ? vs.shader : null), 'SetVertexShader');
+            ok(device.SetPixelShader(withPixel ? ps.shader : null), 'SetPixelShader');
+            ok(one.kind === 9 ? device.SetVertexDeclaration(twoStreams.declaration)
+                : device.SetFVF(FVF.XYZ | (1 << FVF.TEXCOUNT_SHIFT)), 'the vertex format');
+            ok(device.SetTexture(0, textureObjects[one.texture]), 'SetTexture');
+            ok(device.SetRenderState(D3DRS.ALPHABLENDENABLE, one.blend), 'SetRenderState');
+            ok(device.SetRenderState(D3DRS.ALPHAFUNC, D3DCMP.ALWAYS), 'SetRenderState');
+            ok(device.SetRenderState(D3DRS.FOGENABLE, k & 1), 'SetRenderState');
+            ok(device.SetRenderState(D3DRS.FOGCOLOR, 0x00102030 * one.blend), 'SetRenderState');
+            ok(device.SetRenderState(D3DRS.FOGVERTEXMODE, D3DFOG.LINEAR), 'SetRenderState');
+            ok(device.SetRenderState(D3DRS.FILLMODE, one.kind === 3 ? D3DFILL.WIREFRAME
+                : one.kind === 4 ? D3DFILL.POINT : D3DFILL.SOLID), 'SetRenderState');
+            ok(device.SetTransform(D3DTS.WORLD, new Float32Array(matrix(k, f).map(value=>
+                new Float32Array(Uint32Array.of(value).buffer)[0]))), 'SetTransform');
+            ok(device.SetStreamSource(0, object(vertexBuffers[one.model]), one.blend * STRIDE,
+                STRIDE), 'SetStreamSource');
+            ok(device.SetStreamSource(1, object(vertexBuffers[(one.model + 1) % MODELS]), 0,
+                STRIDE), 'SetStreamSource');
+            ok(device.SetIndices(one.kind < 3 ? strips.buffer
+                : object(indexBuffers[one.model])), 'SetIndices');
+            // One the frame has drawn with already, so the upload keeps its place in it.
+            if (one.kind === 0)
+            {
+                writeTexture(textureObjects[one.texture], f * 0x01020304 + k, 8);
+            }
+            ok(one.kind === 5 ? (one.blend
+                ? device.DrawPrimitiveUP(D3DPT.TRIANGLEFAN, one.count, pointers, STRIDE)
+                : device.DrawIndexedPrimitiveUP(one.model & 1 ? D3DPT.TRIANGLELIST
+                    : D3DPT.TRIANGLESTRIP, 0, 64, one.count, pointerIndices,
+                D3DFMT_INDEX.INDEX16, pointers, STRIDE))
+                : one.kind === 8 ? device.DrawPrimitive(D3DPT.TRIANGLEFAN, one.first, one.count)
+                    : device.DrawIndexedPrimitive(one.kind < 3 ? indexed[one.kind]
+                        : D3DPT.TRIANGLELIST, 0, 0, VERTICES - 1, one.first, one.count),
+            `case ${one.kind}`);
+        }
+        ok(device.SetRenderState(D3DRS.FOGENABLE, 0), 'SetRenderState');
+        ok(device.SetRenderState(D3DRS.FILLMODE, D3DFILL.SOLID), 'SetRenderState');
+    };
+
     let last = '';
     /** As the seam resolves a record's pointer, and the list its runs share. */
     const objectAt = (/** @type {number} */ pointer)=>byPointer.get(pointer);
@@ -479,6 +557,7 @@ async function run(profiler = null){
             playRun(d, Math.min(batch, draws - d), f);
         }
         const presented = marks.side('engine', ()=>{
+            drawCases(f);
             ok(device.EndScene(), 'EndScene');
             return device.Present();
         });
@@ -527,6 +606,7 @@ if (digest)
     process.exit(0);
 }
 console.log(`${remote ? 'remote' : 'direct'}, ${draws} draws a frame, ${batch} a ring run,`
+    + `${cases > 0 ? ` ${cases} cases,` : ''}`
     + ` ${frames} frames (median of the last ${frames - warm}), seed ${seed};`
     + ` node ${process.versions.node}`);
 for (let r = 0; r < runs; r++)
@@ -551,8 +631,8 @@ const measured = frames - warm;
 const kb = (/** @type {number} */ total)=>`${Math.round(total / measured / 1024)} KB`;
 console.log(`allocated a frame, sampled: engine ${kb(engine)}`
     + (remote ? `, worker ${kb(worker)}` : '')
-    + `; a draw: engine ${Math.round(engine / measured / draws)} bytes`
-    + (remote ? `, worker ${Math.round(worker / measured / draws)} bytes` : ''));
+    + `; a draw: engine ${Math.round(engine / measured / (draws + cases))} bytes`
+    + (remote ? `, worker ${Math.round(worker / measured / (draws + cases))} bytes` : ''));
 for (const side of /** @type {const} */ (['engine', 'worker']))
 {
     const top = [...sites[side]].sort((a, b)=>b[1] - a[1]).slice(0, topSites);

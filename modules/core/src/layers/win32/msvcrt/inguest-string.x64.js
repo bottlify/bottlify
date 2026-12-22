@@ -11,10 +11,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     stringConstruct: {
-        convention: 'thiscall',
-        params: ['ptr'],
-        returns: 'ptr',
-        uses: ['setU8', 'setU32', 'pointerBytes'],
         leaf: true,
         code: Uint8Array.of(
             0x48, 0x89, 0xca, 0xc7, 0x42, 0x20, 0x0f, 0x00, 0x00, 0x00, 0xc7, 0x42,
@@ -25,10 +21,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     stringFromText: {
-        convention: 'thiscall',
-        params: ['ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['u8', 'setU32', 'copyUp', 'host', 'pointerBytes'],
         host: 176,
         leaf: false,
         code: Uint8Array.of(
@@ -50,10 +42,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     stringCopy: {
-        convention: 'thiscall',
-        params: ['ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['u32', 'setU32', 'copyUp', 'host', 'pointerBytes', 'ptr'],
         host: 195,
         leaf: false,
         code: Uint8Array.of(
@@ -77,10 +65,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     stringDestroy: {
-        convention: 'thiscall',
-        params: ['ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU8', 'setU32', 'host', 'pointerBytes'],
         host: 43,
         leaf: true,
         code: Uint8Array.of(
@@ -91,10 +75,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     stringText: {
-        convention: 'thiscall',
-        params: ['ptr'],
-        returns: 'ptr',
-        uses: ['u32', 'pointerBytes', 'ptr'],
         leaf: true,
         code: Uint8Array.of(
             0x48, 0x89, 0xca, 0x8b, 0x42, 0x20, 0x83, 0xf8, 0x0f, 0x76, 0x06, 0x48,
@@ -103,10 +83,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     stringAt: {
-        convention: 'thiscall',
-        params: ['ptr', 'u32'],
-        returns: 'ptr',
-        uses: ['u32', 'pointerBytes', 'ptr'],
         leaf: true,
         code: Uint8Array.of(
             0x48, 0x89, 0x54, 0x24, 0x10, 0x49, 0x89, 0xc8, 0x41, 0x8b, 0x40, 0x20,
@@ -116,10 +92,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     stringSize: {
-        convention: 'thiscall',
-        params: ['ptr'],
-        returns: 'u32',
-        uses: ['u32', 'pointerBytes'],
         leaf: true,
         code: Uint8Array.of(
             0x48, 0x89, 0x4c, 0x24, 0x08, 0x48, 0x8b, 0x44, 0x24, 0x08, 0x8b, 0x40,
@@ -127,10 +99,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     stringAppendChar: {
-        convention: 'thiscall',
-        params: ['ptr', 'u32'],
-        returns: 'ptr',
-        uses: ['u32', 'setU8', 'setU32', 'host', 'pointerBytes', 'ptr'],
         host: 99,
         leaf: true,
         code: Uint8Array.of(
@@ -146,10 +114,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     stringResize: {
-        convention: 'thiscall',
-        params: ['ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU8', 'setU32', 'host', 'pointerBytes', 'ptr'],
         host: 91,
         leaf: true,
         code: Uint8Array.of(
@@ -164,10 +128,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     stringReserve: {
-        convention: 'thiscall',
-        params: ['ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'host', 'pointerBytes'],
         host: 74,
         leaf: true,
         code: Uint8Array.of(

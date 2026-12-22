@@ -36,7 +36,8 @@ import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { listResources } from '../../loader/internal/resources.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
-import { ERROR_DISK_FULL, NO_ROOM, fileRange, replaceAndClose, withFile } from './vfs.js';
+import { ERROR_DISK_FULL, NO_ROOM, fileRange, withFile } from './vfs.js';
+import { saveFile } from '../common/save-file.js';
 
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_ACCESS_DENIED = 5;
@@ -109,13 +110,10 @@ const payloadSize = item=>('data' in item ? item.data.length : item.size);
 
 /**
  * This local interface avoids an import cycle with files.js.
- * @typedef {Object} UpdateVolume
- * @property {(path: string) => { isDirectory: boolean, size: number } | null} stat
- * @property {(path: string, mode: UpdateMode) => any} open
- * @property {import('./vfs.js').ReadsInto['readInto']} readInto
- * @property {(node: any, offset: number, bytes: Uint8Array) => number} write
- * @property {(node: any, size: number) => void} truncate
- * @property {(node: any) => void} close
+ * @typedef {Omit<import('../common/save-file.js').SaveVolume, 'stat' | 'open'>
+ *     & import('./vfs.js').ReadsInto & {
+ *     stat: (path: string) => { isDirectory: boolean, size: number } | null,
+ *     open: (path: string, mode: UpdateMode) => any }} UpdateVolume
  */
 
 /**
@@ -719,15 +717,9 @@ export function createResourceUpdates(host){
                     {
                         return fail(rewritten);
                     }
-                    // Preserve the original image until the volume accepts its replacement.
-                    const files = host.files;
-                    const node = files.open(state.path, { write: true });
-                    if (!node)
-                    {
-                        return fail(ERROR_ACCESS_DENIED);
-                    }
-                    return replaceAndClose(files, node, rewritten, file.length)
-                        ? 1 : fail(ERROR_DISK_FULL);
+                    const saved = saveFile(host.files, state.path, rewritten);
+                    return saved ? 1
+                        : fail(saved === null ? ERROR_ACCESS_DENIED : ERROR_DISK_FULL);
                 }
                 finally
                 {

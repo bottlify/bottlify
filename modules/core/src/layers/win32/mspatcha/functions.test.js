@@ -743,3 +743,35 @@ test('a short named replacement deletes mixed contents and a named input alias i
         assert.equal(t.state.lastError, 32);
         assert.deepEqual(t.store.get(old), OLD);
     });
+
+test('a new file not fetched yet is brought in before it is written over, by name and handle',
+    async()=>{
+        const out = 'c:\\dir\\new.txt';
+        for (const by of ['name', 'handle'])
+        {
+            const t = setup({ 'c:\\dir\\patch.pa': PATCH, 'c:\\dir\\old.txt': OLD,
+                [out]: new Uint8Array(100) });
+            const { write } = t.files;
+            let absent = true;
+            t.files.write = (node, at, bytes)=>{
+                if (absent && node.key === out)
+                {
+                    throw Object.assign(new Error('absent'), { code: 'BLOCK_MISS', blocks: [] });
+                }
+                return write(node, at, bytes);
+            };
+            /** @param {any} node @param {number} at @param {Uint8Array} bytes */
+            const writeOrFetch = async(node, at, bytes)=>{
+                await Promise.resolve();
+                absent = false;
+                return t.files.write(node, at, bytes);
+            };
+            Object.assign(t.files, { writeOrFetch });
+            assert.equal(await (by === 'name'
+                ? t.call('ApplyPatchToFileA', [t.name('c:\\dir\\patch.pa'),
+                    t.name('c:\\dir\\old.txt'), t.name(out), 0])
+                : t.call('ApplyPatchToFileByHandles', [t.open('c:\\dir\\patch.pa'),
+                    t.open('c:\\dir\\old.txt'), t.open(out), 0])), 1, by);
+            assert.deepEqual(t.store.get(out), NEW, by);
+        }
+    });

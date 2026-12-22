@@ -138,6 +138,7 @@ export function engineContractProblem(engineModule, url){
  * What the layer hands an engine factory.
  *
  * @typedef {Object} EngineEnv
+ * @property {() => WriteWatch} [writeWatch]  Shared by the process's executors.
  * @property {CheckStackStores} [onStackChecks]  Notify the image once, before the
  *     low block retires its own unchecked stack translations.
  * @property {WebAssembly.Memory} memory  The layer's memory.
@@ -314,6 +315,8 @@ export function engineContractProblem(engineModule, url){
  * @property {boolean} [countTransfers]  A diagnostic: transfers between regions through the hash
  *     counted. Default false.
  * @property {boolean} [checkTransfers]  Check direct transfers against live code. Default false.
+ * @property {{ address: number, length: number }[]} [watchWrites]  Guest byte ranges to
+ *     trace across all executors. The host supplies the history in EngineEnv.writeWatch.
  * @property {boolean} [checkStale]  A diagnostic: regions whose bytes no longer form as they
  *     did named in the diagnostics. Default false.
  * @property {[number, number] | null} [interpretRange]  A diagnostic: addresses in [from, to)
@@ -548,7 +551,8 @@ export function engineContractProblem(engineModule, url){
  * executor the same operation -- nothing.
  *
  * @typedef {'untranslated' | 'budget' | 'trap' | 'halt' | 'fault' | 'stale'
- *     | 'interpreted'} ExitKind
+ *     | 'interpreted' | 'watch'} ExitKind
+ *   watch         A watched access needs one interpreter step at EIP.
  *   untranslated  EIP in the state block has no translated entry.
  *   budget        A back-edge found the slice's budget spent; EIP is the loop header.
  *   trap          A trap handler moved EIP or asked to stop; EIP is what it set.
@@ -574,9 +578,18 @@ export function engineContractProblem(engineModule, url){
  */
 
 /**
+ * @typedef {{ sequence: number, writer: string, executor: number, thread: number | null,
+ *     eip: number | null, path: string | null, address: number, length: number,
+ *     before: string | null, after: string | null, partial?: boolean }} WriteRecord
+ * @typedef {{ ranges: { address: number, length: number, count: number,
+ *     first: WriteRecord[], last: WriteRecord[] }[] }} WriteWatch
+ */
+
+/**
  * What an engine reports about itself, beside the layer's own figures.
  *
  * @typedef {Object} EngineDiagnostics
+ * @property {WriteWatch} [writeWatch]  With watchWrites. Thread is the TEB, null if unset.
  * @property {number} regions          Translated and live.
  * @property {number} entries          Entry points in the hash (in the map alone, without
  *     tail calls).

@@ -11,10 +11,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     SetMatrix: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 624,
         leaf: false,
         code: Uint8Array.of(
@@ -74,10 +70,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetMatrixTranspose: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 624,
         leaf: false,
         code: Uint8Array.of(
@@ -137,10 +129,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetVector: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 448,
         leaf: false,
         code: Uint8Array.of(
@@ -185,10 +173,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetFloat: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr', 'f32bits'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'callStd', 'host', 'pointerBytes'],
         host: 389,
         leaf: false,
         code: Uint8Array.of(
@@ -228,10 +212,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     SetDefaults: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'callStd', 'host', 'pointerBytes'],
         host: 280,
         leaf: false,
         code: Uint8Array.of(
@@ -262,10 +242,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     GetConstantDesc: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'host', 'pointerBytes'],
         host: 202,
         leaf: false,
         code: Uint8Array.of(
@@ -290,10 +266,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     GetConstantElement: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'host', 'pointerBytes'],
         host: 133,
         leaf: false,
         code: Uint8Array.of(

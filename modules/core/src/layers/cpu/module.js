@@ -1004,8 +1004,18 @@ export function createCpuModule(){
                 return { block: host.block(), layout: host.blockLayout() };
             };
 
+            // Memory registers its active call before or after boot.
+            const trace = settings.cork.watchWrites?.length ? {
+                writer: /** @type {() => string | null} */ (()=>null),
+                overlaps: (/** @type {number} */ at, /** @type {number} */ length)=>
+                    started().traced(at, length),
+                write: (/** @type {number} */ at, /** @type {number} */ length,
+                    /** @type {string} */ name, /** @type {() => boolean} */ store)=>
+                    started().traceWrite(at, length, name, store),
+            } : null;
             current = state;
             return {
+                ...(trace ? { writeTrace: trace } : {}),
                 layout: {
                     entryVector: settings.entryVector,
                     initialStack: settings.initialStack,
@@ -1105,7 +1115,8 @@ export function createCpuModule(){
                      * A body of the run's cache an image's frame is filled from, brought
                      * back for the thread that faulted on it: a cold one now, one no
                      * longer there asked of whoever makes it (`cache.bring`), for a later
-                     * slice. An executor asks it across its link (`createRemoteExecutor`).
+                     * slice, or why it cannot be had. An executor asks it across its link
+                     * (`createRemoteExecutor`).
                      *
                      * @param {string} space @param {string} key
                      */
@@ -1114,8 +1125,7 @@ export function createCpuModule(){
                         {
                             return true;
                         }
-                        cache.bring(space, key);
-                        return false;
+                        return cache.bring(space, key) ?? false;
                     };
                     /**
                      * The same, waited for here where another thread fetches it (a process
@@ -1131,6 +1141,7 @@ export function createCpuModule(){
                         return here() || (cache.bringNow(space, key) ? here() : null);
                     };
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
+                        ...(trace ? { writer: ()=>trace.writer() } : {}),
                         startup: settings.startup,
                         // Cold bodies of the run's cache let go for a take that
                         // does not fit; one refused even so is a loss. An

@@ -23,7 +23,7 @@
 import { AF, CF, DF, OF, PF, SF, ZF } from './decode/table.js';
 import { SYSTEM_TABLES, cpuidLeaf, topologyOf } from './cpuid.js';
 import { evaluateX87, fxrstor, fxsave, isX87Op } from './ir-x87.js';
-import { evaluateSimd, isSimdOp, mmxState } from './ir-simd.js';
+import { evaluateSimd, isSimdOp, mmxState, storeVector } from './ir-simd.js';
 
 const ARITH = CF | PF | AF | ZF | SF | OF;
 /** The word `rdrand` fills. */
@@ -72,6 +72,7 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  * @property {number} eflags       the eager word
  * @property {number} fsBase       what an `fs:` access adds
  * @property {Memory} memory
+ * @property {typeof storeVector} storeVector
  * @property {boolean} halted
  * @property {number} retired
  * @property {number[]} trapped    the values written to the trap port, in order
@@ -112,7 +113,7 @@ export function createState(memory, { eip = 0, esp = 0, fsBase = 0 } = {}){
     reg[4] = esp;
     const f80Bytes = new ArrayBuffer(64);
     return {
-        reg, eip, faultEip: eip, eflags: 0x2, fsBase, memory,
+        reg, eip, faultEip: eip, eflags: 0x2, fsBase, memory, storeVector,
         halted: false, retired: 0, trapped: [],
         top: 0, empty: 0xff, status: 0, control: 0x37f,
         f80: new Float64Array(f80Bytes),

@@ -6,6 +6,7 @@
 
 import { corkArtifacts, engineVersion } from './system-host.js';
 import { SETTINGS, processorName } from '../settings.js';
+import { knownRoutines } from '../layers/win32/msvcrt/known-routines.js';
 import { TEB, TEB64 } from '../layers/win32/kernel32/teb.js';
 import {
     moduleKeyOf, walkFile, WHOLE_READ_BYTES, withLibraryExtension,
@@ -203,6 +204,8 @@ export async function layerConfig(deps){
             engineUrl: corkArtifacts(options.cork).moduleUrl,
             cork: {
                 cacheVersion: SETTINGS.cork.cacheVersion,
+                // Of this process's width, so none is kept for a child of the other.
+                helpersAlso: knownRoutines(processBits),
                 ...options.cork?.config,
                 store: translationStore,
                 bundleId: options.bundle?.id ?? options.id ?? 'bundle',
@@ -631,7 +634,8 @@ export async function layerConfig(deps){
             // A bundle's block found gone by a thread reading it in place, fetched again;
             // waited for here only where the bundle is fetched on another thread.
             bring: (/** @type {string} */ space, /** @type {string} */ name)=>{
-                void blocks()?.bring?.(space, name);
+                const bundle = blocks();
+                return bundle?.refusal?.(space, name) ?? bundle?.bring?.(space, name) ?? null;
             },
             bringNow: (/** @type {string} */ space, /** @type {string} */ name)=>{
                 const bundle = blocks();

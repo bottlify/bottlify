@@ -120,6 +120,27 @@ flowchart TB
   lending. On the program's side the recorded device reads and writes the program's memory
   through the same port, observed (`system/port.js` `observed`): the recording is told each
   address and length, and lends it.
+- **What the GPU holds.** Every buffer and texture is made on a WebGPU device through its ledger
+  (`webgpu/ledger.js`), one a device, whichever thread it is on: it wraps the device's own
+  `createBuffer` and `createTexture`, and the report (`gpuMemory`, the graphics thread's under
+  `worker`) says the bytes alive now, by what holds them - guest texture, render target, swap
+  chain, buffer, staging, uniform ring, stand-in -, the most they came to, what the run made, the
+  heaviest labels, and what was let go of without `destroy()`, whose memory waits for the
+  collector. Bytes are the format's, over every level, layer and sample; a driver's padding is not
+  seen. What an owner made goes back at its end (`webgpu/internal/scope.js`): a Direct3D device
+  has a scope of the backend, and so has each root on the graphics thread, so a process that ends
+  with its devices held leaves nothing. Frames are counted for each scope alone: what an owner lets
+  go of waits for the recording it has open, whatever another process presents. A Direct3D 10 or 11 resource's GPU objects live while the
+  resource, a view, another device's object of its share or its swap chain does, and are destroyed
+  once the frames that read them are submitted.
+- **Pipelines, layouts and bind groups** are kept by what they were made from, in one kind of
+  cache with one rule and one limit (`webgpu/internal/object-cache.js`): two generations, an entry
+  asked for again moving to the newer, the older gone when the newer comes to 20 MB of the GPU
+  process by what one of its kind was measured to cost - 320 pipelines, 4096 bind groups. What
+  the last whole frame asked for stays however much it is (a turn waits for two frames shown). A shader module is not kept: alive it costs several
+  times the pipeline built from it, so it is held while something builds from it and weakly after
+  (`webgpu/internal/shaders.js`), its memory going when the collector takes it. A stand-in texture
+  goes with the depth buffer it is the size of.
 - **Texels a device keeps.** Every device keeps the texels it holds past the call that made them
   in one texel store (`internal/texel-store.js`): a body handed over is readable at once, in
   place, and moves into the run's cache (Cellar) under the root's own names once the cache grants
@@ -163,7 +184,8 @@ flowchart TB
   uniform ring on this side (`webgpu/internal/bindings.js` `createUniformPool`), as large as
   the ring and zeroed when the ring is made, a page for each ring a recorded frame still holds
   (an OpenGL draw's parameters are written straight into the slot it reserves there), each dynamic buffer's copy of its bytes from its
-  first lock (`webgpu/internal/buffers.js`, `room`), and the picture the presenter converts a surface
+  first lock (`webgpu/internal/buffers.js`, `room`) - but a managed Direct3D 8 or 9 vertex
+  buffer, whose bytes are guest memory's alone and go up from there (decision A302) - and the picture the presenter converts a surface
   in guest memory into on its way up (`webgpu/internal/presenter.js`) are scratches the same
   way, where the graphics layer made them; the run's presenter, which the run makes outside
   the layer, holds them under names of the run's own (`RunCache.scratch`), and the backend in

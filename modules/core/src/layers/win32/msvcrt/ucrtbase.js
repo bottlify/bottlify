@@ -39,7 +39,7 @@ import { UNIVERSAL_CXX } from './classes.js';
 import { UNIVERSAL_EH } from './eh.js';
 import { guestEntry } from './guest-code.js';
 import * as inGuestPrint from './inguest-print.js';
-import { COMPILED as PRINT_CODE } from './inguest-print.x86.js';
+import { COMPILED as PRINT_CODE } from './inguest-print.calls.js';
 import { createUcrtMathFunctions } from './ucrt-math.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';

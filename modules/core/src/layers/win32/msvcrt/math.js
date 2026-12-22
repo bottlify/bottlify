@@ -36,9 +36,9 @@ import { guestEntry, guestExport } from './guest-code.js';
 import * as inGuest from './inguest.js';
 import * as inGuestMath from './inguest-math.js';
 import * as inGuestFloat from './inguest-float.js';
-import { COMPILED } from './inguest.x86.js';
-import { COMPILED as MATH_CODE } from './inguest-math.x86.js';
-import { COMPILED as FLOAT_CODE } from './inguest-float.x86.js';
+import { COMPILED } from './inguest.calls.js';
+import { COMPILED as MATH_CODE } from './inguest-math.calls.js';
+import { COMPILED as FLOAT_CODE } from './inguest-float.calls.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
