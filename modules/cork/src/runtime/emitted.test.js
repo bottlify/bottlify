@@ -249,6 +249,8 @@ const EMITTED = {
     219: 'b6af2a5ceb76e086',
     // Where a guest call left esp is compared with the stack's bounds the function holds.
     220: 'd1328024ab0c8ae0',
+    // A switch's base read from a register leads near its jump.
+    234: 'd1328024ab0c8ae0',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
