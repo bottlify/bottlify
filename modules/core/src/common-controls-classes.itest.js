@@ -5,10 +5,9 @@
  */
 
 /**
- * A program that never loads comctl32 finds its window classes all the same, as
- * every process here does: the controls' code comes with the first message of a
- * window of one, whether made by the class's own name or by a class of the
- * program's over its procedure.
+ * A program that never loads comctl32 finds its window classes all the same, as every
+ * process here does: a window of one, made by the class's own name or by a class of the
+ * program's over its procedure, hears and answers what it would with the library loaded.
  */
 
 import { test } from 'node:test';
@@ -141,7 +140,7 @@ const asking = loads=>buildExe({
     ],
 });
 
-test('a control whose code comes in between hears its creation in Windows\' order',
+test('a control hears its creation in Windows\' order',
     { timeout: 60_000 }, async()=>{
         const windows = folded([WM_GETMINMAXINFO, WM_NCCREATE, WM_NCCALCSIZE, WM_CREATE]);
         assert.deepEqual([await exitOf(listening(false)), await exitOf(listening(true))],

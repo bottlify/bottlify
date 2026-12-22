@@ -162,6 +162,7 @@ vcall 0.9995).
 | 2026-11-12 | formed regions kept for the processes sharing a store (`sharedFormed`) | 32 768: 817.5 vs 691-731 s | holds (8 192 kept) | - |
 | 2026-11-12 | more room for shared compiled modules (`sharedModuleBytes` 1 GiB) | 671.1 vs 655-691 s, 1 run | holds | let-go modules are asked for |
 | 2026-11-14 | one machine memory with page tables (a software MMU) | paged +36.5 % x64, +47.1 % arm64 | holds | wasm gains mapping primitives |
+| 2026-12-22 | comctl32's code brought when a process loads it or makes a window of its classes (2662085a3, taken out), 3 of 50 test programs entering it | shipped build, headless Chromium 1243 on SwiftShader, `concurrency` 2, a 4-core VM, 5 runs, median: the process worker's heap 20.52 -> 20.37 MiB (three threads), 24.48 -> 24.26 (Direct3D 9), source -0.24 and -0.21 MB, RSS inside its spread; five or six more files at every start, a console program at 50 ms over HTTP/1.1 3171 [3121-3256] -> 3306 [3223-3324] ms, over HTTP/2 1737 [1718-1945] -> 1869 [1804-1930] | not taken: 0.07 % of the tab for 4 to 7 % of a start | when its files come in one request with others (one file of what a window program needs), or HTTP/1.1 no longer matters |
 
 ## Win32 and core
 
