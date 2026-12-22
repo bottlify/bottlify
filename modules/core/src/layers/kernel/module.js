@@ -21,7 +21,7 @@ import { createStackPool } from './internal/stacks.js';
 import { wholeAddress } from '../../system/address.js';
 import { noteRing } from '../../system/note-ring.js';
 
-/** Host ms a turn among ready threads lasts at least (`createScheduler`'s `turnMs`). */
+/** Host ms a turn among ready threads lasts (`createScheduler`'s `turnMs`). */
 const TURN_MS = 0.25;
 
 /** How long a flush looks on the engine's thread before it goes on through its event loop, ms. */

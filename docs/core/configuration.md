@@ -117,8 +117,9 @@ unreadable, `brokenBy`).
 ## kernel
 
 Each turn of a thread is 100 000 guest instructions, or, among ready threads with no deadline
-within a millisecond, as many as the executor retires in a quarter of a millisecond when that is
-more; a thread with no other ready beside it and no timed wait due within 16 ms takes ten quanta
+within a millisecond, as many as that thread retires in a quarter of a millisecond when that is
+more. One that calls the host ends after a quarter of a millisecond whatever it retired, where a
+ready thread of its priority or above waits. A thread with no other ready beside it and no timed wait due within 16 ms takes ten quanta
 at a time. `quantum` (Debugging) fixes every turn at the number given.
 
 ## win32

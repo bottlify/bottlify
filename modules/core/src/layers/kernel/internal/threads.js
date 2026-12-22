@@ -81,12 +81,12 @@ const threadFields = slotLayout({
 
 /**
  * What `times` holds: when the last slice ended; the processor time the threads took;
- * instructions this executor retires a host ms, averaged over its last turns that ran their
- * whole budget, the host calls inside them included; when the last shared turn returned; and
+ * the rate (`perMs`) of the last thread measured here, given to one not measured yet; when
+ * the last shared turn returned;
  * since when this executor has had nothing of its own while another ran a thread it could
- * run (`RECALL_MS`), below zero for not.
+ * run (`RECALL_MS`), below zero for not; and when the slice running here began.
  */
-const [LAST_END, CPU_MS, PER_MS, SHARED_END, IDLE_SINCE, TIMES] = [0, 1, 2, 3, 4, 5];
+const [LAST_END, CPU_MS, PER_MS, SHARED_END, IDLE_SINCE, BEGAN, TIMES] = [0, 1, 2, 3, 4, 5, 6];
 
 /** How many seconds back the busy time by thread is kept. */
 const BUSY_SECONDS = 10;
@@ -175,11 +175,10 @@ export const EXECUTORS_WAIT_MS = 4;
 const DEADLINE_SLICE = 1000;
 
 /**
- * Crossings into the host inside one slice between two moves of the guest's
- * clock (`refreshClock`). The clock is otherwise moved between slices, and a
- * slice of a program that calls the host in a loop lasts many milliseconds:
- * one waiting for its next frame by reading the clock between calls saw it
- * stand still for the whole slice, and drew its frames only at slice ends.
+ * Crossings into the host inside one slice between two looks at the turn's
+ * length (`turnOver`) and two moves of the guest's clock (`refreshClock`).
+ * The clock is otherwise moved between slices, and a program that waited for its
+ * next frame by reading it between calls saw it stand still for a whole slice.
  * Another executor's crossings answered here count alike: its thread's slice
  * is as long, and while its asks keep coming no turn here ends to move the
  * clock (a .NET game's loop asking for a message between frames, 170 thousand
@@ -332,9 +331,10 @@ function isOpen(remotes, index){
  * @param {any} options.cpu        The cpu layer's API.
  * @param {any} options.switcher   The single switch primitive.
  * @param {number} [options.quantum]  Retired instructions per turn.
- * @param {number} [options.turnMs]  Host ms a turn among ready threads lasts at least, as
- *        the instructions the executor retires a ms make it: no fewer than a quantum, no more
- *        than a solo one. Unset, every such turn is a quantum.
+ * @param {number} [options.turnMs]  Host ms a turn among ready threads lasts, as the
+ *        instructions the thread retires a ms make it: no fewer than a quantum, no more
+ *        than a solo one. One that calls the host ends once it has lasted that long
+ *        (`turnOver`), whatever it retired. Unset, every such turn is a quantum.
  * @param {number} [options.soloQuantum]  Retired instructions per turn of a thread no other
  *        is ready beside, with no other executor and no deadline near (`SOLO_CLEAR_MS`); ten
  *        quanta unless given.
@@ -1802,13 +1802,44 @@ export function createScheduler(options){
         takenEip = cpu.eip();
     };
 
+    /**
+     * Whether the slice running here has had its turn's time and a ready thread would be
+     * chosen before its own; a starved thread's one turn is left whole. Windows counts a
+     * quantum in time: counted in instructions, a thread polling a mutex held the processor
+     * a hundred times longer than the mutex's owner.
+     */
+    const turnOver = ()=>{
+        if (turnMs === 0 || !inSlice || current === null || current.boosted
+            || wall() - times[BEGAN] < turnMs)
+        {
+            return false;
+        }
+        const at = now();
+        const mine = absolutePriority(current.priority);
+        for (let i = 0; i < threads.length; i++)
+        {
+            if (threads[i] !== current && isReady(threads[i]) && rankAt(threads[i], at) >= mine)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
     let crossingsUnclocked = 0;
-    /** A crossing into the host, this executor's thread's or another's: the clock's move is due every so many. */
+    /**
+     * A crossing into the host, this executor's thread's or another's: the clock's move and
+     * the look at the turn's length are due every so many, so code that computes pays nothing.
+     */
     const clockCrossing = ()=>{
         if (++crossingsUnclocked >= CROSSINGS_PER_CLOCK)
         {
             crossingsUnclocked = 0;
             options.refreshClock?.();
+            if (turnOver())
+            {
+                cpu.stop();
+            }
         }
     };
 
@@ -2122,6 +2153,7 @@ export function createScheduler(options){
         watchStack(next);
         const from = cpu.eip();
         const began = wall();
+        times[BEGAN] = began;
         readyAtSlice = 0;
         for (let at = 0; at < threads.length; at++)
         {
@@ -2144,7 +2176,7 @@ export function createScheduler(options){
         // (`noteReady`) -- on two executors 7-Zip's single-threaded benchmark
         // ran a fifth slower in turns of a quantum.
         // Among ready threads a turn is a quantum, or as many instructions as
-        // `turnMs` takes at this executor's rate when that is more: a quantum
+        // `turnMs` takes at the thread's rate when that is more: a quantum
         // is 30 us of translated code at its fastest, and a turn's own cost
         // about 9 us, so threads taking turns on one executor lost a fifth to
         // turning where a lone thread lost nothing; code that runs slower
@@ -2158,13 +2190,15 @@ export function createScheduler(options){
         const others = placed.length === 0 || cpu.interruptible() === true;
         const solo = (!shared || others) && readyAtSlice === 0
             && clear > SOLO_CLEAR_MS;
-        // No turn past the soonest deadline, at this executor's measured rate:
+        // The thread's own rate, this executor's until it has one: threads of different code
+        // given one rate's instructions had turns of different length.
+        const perMs = next.perMs === 0 ? times[PER_MS] : next.perMs;
+        // No turn past the soonest deadline, at that rate:
         // the wait due then ends at the turn's end, as a timer's interrupt
         // ends a slice on Windows, not a quantum later. A multimedia timer
         // thread, time-critical, woke behind a game thread's 100 000
         // instructions, a tick 2 to 5 ms late one time in three, and the
         // sound thread it wakes ran dry.
-        const perMs = times[PER_MS];
         const untilDeadline = clear === Infinity || perMs === 0 ? Infinity
             : Math.max(DEADLINE_SLICE, Math.floor(perMs * Math.max(0, clear)));
         const asked = Math.min(untilDeadline, solo ? soloQuantum
@@ -2191,8 +2225,9 @@ export function createScheduler(options){
         const held = wall() - began;
         if (instructions >= asked && held > 0)
         {
-            times[PER_MS] = perMs === 0 ? instructions / held
-                : perMs * 0.75 + instructions / held * 0.25;
+            next.perMs = next.perMs === 0 ? instructions / held
+                : next.perMs * 0.75 + instructions / held * 0.25;
+            times[PER_MS] = next.perMs;
         }
         account(next, instructions, began, from, cpu.eip(), asked);
         // A slice that ended on a host call still answering: the answer is the
@@ -2775,6 +2810,11 @@ export function createScheduler(options){
                 crossings: 0,
                 crossingsAt: 0,
                 crossRate: 0,
+                /**
+                 * Instructions it retires a host ms here, its calls included, averaged over
+                 * its turns that ran their whole budget; 0 before the first.
+                 */
+                perMs: 0,
                 crossSeen: false,
                 /**
                  * How often its runs on another executor ended with this one

@@ -415,6 +415,128 @@ test('a thread woken during a turn that runs past a quantum ends it, as a woken 
         'a quantum\'s turn: the woken thread waits for its end, as before');
 });
 
+test('a turn\'s instructions are what its own thread retires in turnMs, whatever the others\''
+    + ' rate', ()=>{
+    // One rate for all gave a thread polling an event 7.5 s of the processor beside its
+    // loader's 1.8: the poll's code ran at a third of the loader's rate.
+    let wall = 0;
+    /** @type {any} */
+    let sched = null;
+    const cpu = fakeCpu(Infinity);
+    cpu.runSlice = max=>{
+        wall += max / (sched.current().name === 'loader' ? 3_000_000 : 1_000_000);
+        return max;
+    };
+    sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+        soloQuantum: 1_000_000, turnMs: 0.25, wall: ()=>wall });
+    sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'loader' });
+    sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'poller' });
+    for (let turn = 0; turn < 10; turn++)
+    {
+        sched.runOnce();
+    }
+    /** @type {Record<string, number>} */
+    const turns = {};
+    for (let turn = 0; turn < 2; turn++)
+    {
+        const { ran, instructions } = sched.runOnce();
+        turns[ran.name] = Math.round(instructions / 1000);
+    }
+    assert.deepEqual(turns, { loader: 750, poller: 250 }, 'a quarter of a ms each');
+});
+
+test('a starved thread\'s one turn is not ended by its time', ()=>{
+    // Raised once in four seconds, a thread that calls the host kept a quantum of it; cut to
+    // turnMs it would wait sixteen times as long for the same work.
+    let wall = 0;
+    let stops = 0;
+    let crossing = ()=>{};
+    const cpu = { ...fakeCpu(),
+        beforeTrap: (/** @type {() => void} */ hook)=>{
+            crossing = hook;
+        },
+        stop: ()=>stops++,
+        runSlice: (/** @type {number} */ max)=>{
+            for (let call = 0; call < 1000; call++)
+            {
+                wall += 0.002;
+                crossing();
+            }
+            return max;
+        } };
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+        turnMs: 0.25, starvation: 1, wall: ()=>wall, now: ()=>wall });
+    const low = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'low' });
+    low.priority = -1;
+    sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'busy' });
+    assert.equal(sched.runOnce().ran.name, 'busy');
+    stops = 0;
+    assert.equal(sched.runOnce().ran.name, 'low', 'starved, it is raised');
+    assert.equal(stops, 0);
+});
+
+test('a turn that calls the host in a loop ends once it has held the processor turnMs, where a'
+    + ' thread its equal is ready', ()=>{
+    // A quantum counted in instructions is no length for a thread that mostly calls: one
+    // polling a mutex its loader held had 44 s of the processor against the loader's 0.4.
+    /**
+     * @param {{ turnMs?: number, priority?: number, readied?: boolean, starvation?: number }} how
+     * @returns {number} the host ms the polling thread's turn took
+     */
+    const turn = ({ turnMs, priority = 0, readied = false, starvation = Infinity })=>{
+        let wall = 0;
+        const slice = { stopped: false };
+        let crossing = ()=>{};
+        /** @type {any} */
+        let woken = null;
+        const cpu = { ...fakeCpu(),
+            beforeTrap: (/** @type {() => void} */ hook)=>{
+                crossing = hook;
+            },
+            stop: ()=>{
+                slice.stopped = true;
+            } };
+        /** @type {any} */
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 100_000,
+            turnMs, starvation, wall: ()=>wall, now: ()=>wall });
+        // Forty instructions and a call of 2 us, again and again.
+        cpu.runSlice = max=>{
+            slice.stopped = false;
+            let done = 0;
+            for (; done < max && !slice.stopped; done += 40)
+            {
+                if (woken !== null && done === 4000)
+                {
+                    sched.wake(woken);
+                    woken = null;
+                }
+                wall += 0.002;
+                crossing();
+            }
+            return done;
+        };
+        sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'poller' });
+        const other = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'loader' });
+        other.priority = priority;
+        if (readied)
+        {
+            sched.block(other, 'an event');
+            woken = other;
+        }
+        sched.runOnce();
+        return wall;
+    };
+    assert.ok(turn({}) > 4.9, 'a quantum of instructions is five ms of calls');
+    // Looked at every CROSSINGS_PER_CLOCK calls: 128 us here.
+    const ended = turn({ turnMs: 0.25 });
+    assert.ok(ended >= 0.25 && ended < 0.25 + 0.13, `ended by the clock (${ended} ms)`);
+    assert.ok(turn({ turnMs: 0.25, readied: true }) < 0.6, 'and for one made ready during it');
+    assert.ok(turn({ turnMs: 0.25, priority: -1 }) > 4.9,
+        'not for a lower thread, which the next turn would pass over');
+    assert.ok(turn({ turnMs: 0.25, priority: -1, starvation: 1 }) < 1.2,
+        'until that one has starved');
+});
+
 test('a thread parked on a host call is not a candidate for a turn', ()=>{
     // It is stopped on `hlt` with nothing of its own to run. Counted as ready it
     // gave the scheduler someone to hand a turn to for ever, so the branch below
