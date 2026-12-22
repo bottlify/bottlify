@@ -25,6 +25,15 @@ import { signed } from '../../../system/signature.js';
 
 const WS_CHILD = 0x40000000;
 const IMAGE_BITMAP = 0;
+const IMAGE_ICON = 1;
+const LR_LOADFROMFILE = 0x10;
+/** LIM_SMALL's and LIM_LARGE's system metrics: SM_CXSMICON and SM_CYSMICON, SM_CXICON... */
+const ICON_METRICS = [[49, 50], [11, 12]];
+const E_INVALIDARG = 0x80070057 | 0;
+const E_OUTOFMEMORY = 0x8007000e | 0;
+const HRESULT_FILE_NOT_FOUND = 0x80070002 | 0;
+/** HRESULT_FROM_WIN32(ERROR_RESOURCE_NAME_NOT_FOUND). */
+const HRESULT_NAME_NOT_FOUND = 0x80070716 | 0;
 
 /** The list box messages a hit test asks. */
 const LB_GETCOUNT = 0x018b;
@@ -132,6 +141,34 @@ export function createHelperFunctions(host){
             }, 0),
     });
 
+    /**
+     * An icon at a size: of a module, of the system (a number with no module) or of a file (a
+     * name with none).
+     *
+     * @param {number} instance @param {number} name @param {number} cx @param {number} cy
+     * @param {number} out
+     */
+    const loadIconOf = (instance, name, cx, cy, out)=>{
+        guest.setPtr(out, 0);
+        const text = wholeAddress(name) > 0xffff;
+        const module = wholeAddress(instance) !== 0;
+        if (wholeAddress(name) === 0 || (cx | 0) <= 0 || (cy | 0) <= 0)
+        {
+            return E_INVALIDARG;
+        }
+        return after(api('user32', 'LoadImageW', [instance, name, IMAGE_ICON, cx, cy,
+            text && !module ? LR_LOADFROMFILE : 0]), (/** @type {number} */ loaded)=>{
+            if ((loaded >>> 0) === 0)
+            {
+                return module ? HRESULT_NAME_NOT_FOUND : HRESULT_FILE_NOT_FOUND;
+            }
+            const icon = api('user32', 'CopyImage', [loaded, IMAGE_ICON, cx, cy, 0]) >>> 0;
+            api('user32', 'DestroyIcon', [loaded]);
+            guest.setPtr(out, icon);
+            return icon === 0 ? E_OUTOFMEMORY : 0;
+        });
+    };
+
     /** When a drag list last scrolled. */
     let lastScroll = -Infinity;
 
@@ -200,6 +237,24 @@ export function createHelperFunctions(host){
                     });
                 }, 0);
             },
+        },
+
+        /** The system's small icon size, or its large one. */
+        LoadIconMetric: {
+            sig: 'HRESULT LoadIconMetric(HINSTANCE hinst, PCWSTR pszName, int lims, HICON *phico)',
+            /** @param {number[]} args */
+            handler: ([instance, name, metric, out])=>{
+                const sizes = ICON_METRICS[metric >>> 0];
+                const [cx, cy] = sizes ? sizes.map(which=>api('user32', 'GetSystemMetrics',
+                    [which]) ?? 0) : [0, 0];
+                return loadIconOf(instance, name, cx, cy, out);
+            },
+        },
+        LoadIconWithScaleDown: {
+            sig: 'HRESULT LoadIconWithScaleDown(HINSTANCE hinst, PCWSTR pszName, int cx, int cy, '
+                + 'HICON *phico)',
+            /** @param {number[]} args */
+            handler: ([instance, name, cx, cy, out])=>loadIconOf(instance, name, cx, cy, out),
         },
 
         ...Object.fromEntries(/** @type {const} */ (['A', 'W']).map(width=>

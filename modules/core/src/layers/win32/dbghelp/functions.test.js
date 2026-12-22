@@ -169,6 +169,17 @@ test('StackWalk64 walks the same chain in STACKFRAME64\'s wider layout', ()=>{
     assert.equal(fns.SymGetModuleBase64.handler([-1, 0x400123, 0]), 0x400000);
 });
 
+test('ImageNtHeader is where the DOS header points, NULL for what is no image', ()=>{
+    const { fns, put } = machine();
+    assert.equal(fns.ImageNtHeader.handler([0x1000]), 0, 'no DOS header');
+    put(0x1000, 0x5a4d);
+    put(0x103c, 0x80);
+    assert.equal(fns.ImageNtHeader.handler([0x1000]), 0, 'no signature where it points');
+    put(0x1080, 0x4550);
+    assert.equal(fns.ImageNtHeader.handler([0x1000]), 0x1080);
+    assert.equal(fns.ImageNtHeader.handler([0]), 0);
+});
+
 test('ImageDirectoryEntryToData finds a directory as the image is mapped or as its file is '
     + 'laid out',
 ()=>{

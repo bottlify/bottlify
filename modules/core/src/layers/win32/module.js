@@ -375,7 +375,7 @@ const IMAGEHLP_EXPORTS = new Set([
     'SymSetOptions', 'UnDecorateSymbolName', 'MakeSureDirectoryPathExists',
     'StackWalk64', 'SymGetModuleBase64', 'SymFunctionTableAccess64', 'SymFromAddr',
     'SymGetLineFromAddr64', 'SymGetModuleInfo64', 'SymEnumerateModules64',
-    'SearchTreeForFile',
+    'SearchTreeForFile', 'ImageNtHeader',
 ]);
 
 /**

@@ -118,6 +118,11 @@ export function createImmFunctions(host){
          * The key an IME took for itself, or VK_PROCESSKEY when it kept none;
          * no window has an input context (ImmGetContext), so none was taken.
          */
+        ...Object.fromEntries(['A', 'W'].map(width=>[`ImmEscape${width}`, {
+            sig: `LRESULT ImmEscape${width}(HKL hKL, HIMC hIMC, UINT uEscape, LPVOID lpData)`,
+            handler: ()=>0,
+        }])),
+
         ImmGetVirtualKey: { sig: 'UINT ImmGetVirtualKey(HWND hWnd)', handler: ()=>VK_PROCESSKEY },
 
         ImmReleaseContext: { sig: 'BOOL ImmReleaseContext(HWND hWnd, HIMC hIMC)', handler: ()=>1 },

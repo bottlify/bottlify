@@ -673,6 +673,26 @@ test('a 64-bit thread\'s slots are quadwords, at 0x1480 in its block, its last e
     assert.equal(host.view.getBigUint64(blocks.first + slot * 8, true), 0n);
 });
 
+test('a restart registered is read back until it is taken away', ()=>{
+    const { host, fns } = setup();
+    const [LINE, OUT, SIZE, FLAGS] = [0x300, 0x500, 0x200, 0x204];
+    const settings = ()=>fns.GetApplicationRestartSettings.handler([0xffffffff, OUT, SIZE, FLAGS])
+        >>> 0;
+    host.guest.set32(SIZE, 32);
+    assert.equal(settings(), 0x80070490, 'HRESULT_FROM_WIN32(ERROR_NOT_FOUND)');
+    host.guest.writeWide(LINE, '/restored');
+    assert.equal(fns.RegisterApplicationRestart.handler([LINE, 0x10]) >>> 0, 0x80070057);
+    assert.equal(fns.RegisterApplicationRestart.handler([LINE, 9]), 0);
+    assert.equal(settings(), 0);
+    assert.deepEqual([host.guest.wstr(OUT, 64), host.guest.u32(SIZE), host.guest.u32(FLAGS)],
+        ['/restored', 10, 9]);
+    host.guest.set32(SIZE, 4);
+    assert.equal(settings(), 0x8007007a, 'HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)');
+    assert.equal(host.guest.u32(SIZE), 10, 'the room it needs');
+    assert.equal(fns.UnregisterApplicationRestart.handler([]), 0);
+    assert.equal(settings(), 0x80070490);
+});
+
 test('GetTickCount64 answers the milliseconds whole, past the dword GetTickCount wraps at', ()=>{
     const { host, fns, registers } = setup();
     host.clock.uptimeMs = 0x1_2345_6789 + 0.5;

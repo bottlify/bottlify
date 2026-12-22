@@ -112,6 +112,16 @@ export function createDbghelpFunctions(host){
         }
     };
 
+    /** Where an image's NT headers lie, 0 for what is no image. @param {number} base */
+    const ntHeaders = base=>{
+        if (base === 0 || ((mappedDword(base) ?? 0) & 0xffff) !== IMAGE_DOS_SIGNATURE)
+        {
+            return 0;
+        }
+        const nt = base + (mappedDword(base + 0x3c) ?? 0);
+        return mappedDword(nt) === IMAGE_NT_SIGNATURE ? nt : 0;
+    };
+
     /**
      * Where an image's data directory lies (IMAGE_DIRECTORY_ENTRY_*), read
      * from its own headers: as the loader placed it, or, for an image read as
@@ -128,12 +138,8 @@ export function createDbghelpFunctions(host){
         {
             guest.setPtr(sectionOut, 0);
         }
-        if (at === 0 || ((mappedDword(at) ?? 0) & 0xffff) !== IMAGE_DOS_SIGNATURE)
-        {
-            return 0;
-        }
-        const nt = at + (mappedDword(at + 0x3c) ?? 0);
-        if (mappedDword(nt) !== IMAGE_NT_SIGNATURE)
+        const nt = ntHeaders(at);
+        if (nt === 0)
         {
             return 0;
         }
@@ -577,6 +583,12 @@ export function createDbghelpFunctions(host){
             sig: 'BOOL SearchTreeForFile(PCSTR RootPath, PCSTR InputPathName, '
                 + 'PSTR OutputPathBuffer)',
             handler: ()=>fail(0, ERROR_FILE_NOT_FOUND),
+        },
+
+        ImageNtHeader: {
+            sig: 'PIMAGE_NT_HEADERS ImageNtHeader(PVOID Base)',
+            /** @param {number[]} args */
+            handler: ([base])=>ntHeaders(base),
         },
 
         /**

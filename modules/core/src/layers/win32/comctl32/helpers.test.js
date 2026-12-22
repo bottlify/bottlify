@@ -150,6 +150,40 @@ test('CreateStatusWindow makes a status bar in the parent, with its text and id'
         0x100, 9]));
 });
 
+test('LoadIconMetric and LoadIconWithScaleDown load an icon of the size asked for', ()=>{
+    /** @type {any} */
+    let m = null;
+    /** @type {string[]} */
+    const seen = [];
+    m = machine({
+        LoadImageW: ([instance, name, type, cx, cy, flags])=>{
+            seen.push(`load ${instance} ${name} ${type} ${cx} ${cy} ${flags}`);
+            return name === 5 ? 0 : 0x70;
+        },
+        CopyImage: ([icon, type, cx, cy, flags])=>{
+            seen.push(`size ${icon} ${type} ${cx} ${cy} ${flags}`);
+            return 0x71;
+        },
+        DestroyIcon: ([icon])=>seen.push(`destroy ${icon}`),
+        GetSystemMetrics: ([which])=>(which === 49 || which === 50 ? 16 : 32),
+    });
+    const OUT = 0x9000;
+    /** @param {string} name @param {number[]} args */
+    const call = (name, ...args)=>[m.fns[name].handler([...args, OUT]) >>> 0,
+        m.view.getUint32(OUT, true)];
+    assert.deepEqual(call('LoadIconMetric', 0x400000, 100, 0), [0, 0x71]);
+    assert.deepEqual(seen.splice(0), ['load 4194304 100 1 16 16 0', 'size 112 1 16 16 0',
+        'destroy 112']);
+    assert.deepEqual(call('LoadIconMetric', 0, 0x8000 * 4, 1), [0, 0x71]);
+    assert.equal(seen.splice(0)[0], 'load 0 131072 1 32 32 16', 'a name with no module: a file');
+    assert.deepEqual(call('LoadIconWithScaleDown', 0x400000, 100, 24, 20), [0, 0x71]);
+    assert.equal(seen.splice(0)[1], 'size 112 1 24 20 0');
+    assert.deepEqual(call('LoadIconMetric', 0x400000, 100, 7), [0x80070057, 0], 'E_INVALIDARG');
+    assert.deepEqual(call('LoadIconWithScaleDown', 0x400000, 5, 8, 8), [0x80070716, 0],
+        'ERROR_RESOURCE_NAME_NOT_FOUND');
+    assert.deepEqual(call('LoadIconMetric', 0, 0, 1), [0x80070057, 0]);
+});
+
 test('CreateToolbarEx answers NULL when the window could not be made', async()=>{
     const m = machine({ CreateWindowExA: ()=>Promise.resolve(0), SendMessageA: ()=>1 });
     assert.equal(await m.fns.CreateToolbarEx.handler([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20]),
@@ -265,7 +299,8 @@ test('MakeDragList is refused, and the ordinals are the 5.82 library\'s', ()=>{
     // Wine's comctl32.spec, from the 5.81 library, and 5.82 alike.
     assert.deepEqual(COMCTL32_ORDINALS, { ...DATA_ORDINALS, 8: 'CreateMappedBitmap',
         13: 'MakeDragList',
-        14: 'LBItemFromPt', 17: 'InitCommonControls', 390: '#390', 410: 'SetWindowSubclass',
+        14: 'LBItemFromPt', 17: 'InitCommonControls', 380: 'LoadIconMetric',
+        381: 'LoadIconWithScaleDown', 390: '#390', 410: 'SetWindowSubclass',
         411: 'GetWindowSubclass', 412: 'RemoveWindowSubclass', 413: 'DefSubclassProc' });
     const all = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (
         createComctlFunctions(/** @type {any} */ ({ ...m.host }))));

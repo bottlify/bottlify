@@ -190,6 +190,15 @@ test('ImmIsUIMessage knows the IME messages and hands them to the window it is g
     assert.deepEqual(sent, [[0x40, 0x10d, 3, 4]], 'only the IME message reaches it');
 });
 
+test('ImmEscape reaches no input method', ()=>{
+    const m = machine();
+    for (const name of ['ImmEscapeA', 'ImmEscapeW'])
+    {
+        assert.equal(m.imm[name].handler([0, 0, 3, 0]), 0);
+        assert.equal(argBytesOf(m.imm[name]), 16);
+    }
+});
+
 test('ImmGetVirtualKey: no input context took a key, so VK_PROCESSKEY', ()=>{
     const { imm } = machine();
     assert.equal(imm.ImmGetVirtualKey.handler([0x10016]), 0xe5);

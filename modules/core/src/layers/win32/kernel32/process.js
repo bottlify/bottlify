@@ -156,6 +156,12 @@ const NORMAL_PRIORITY_CLASS = 0x20;
 const SHUTDOWN_DEFAULT_LEVEL = 0x280;
 const SHUTDOWN_HIGHEST_LEVEL = 0x4ff;
 const SHUTDOWN_NORETRY = 0x1;
+/** RegisterApplicationRestart's RESTART_* flags and longest line, and what is refused. */
+const RESTART_FLAGS = 0xf;
+const RESTART_LONGEST_LINE = 1024;
+const E_INVALIDARG = 0x80070057 | 0;
+const HRESULT_NOT_FOUND = 0x80070490 | 0;
+const HRESULT_INSUFFICIENT_BUFFER = 0x8007007a | 0;
 
 /** An out-pointer of NULL: the address cannot be written. */
 const ERROR_NOACCESS = 998;
@@ -896,6 +902,8 @@ export function createProcessFunctions(host){
 
     /** The process's place in the shutdown order, which it may move. */
     const shutdown = { level: SHUTDOWN_DEFAULT_LEVEL, flags: 0 };
+    /** The restart registered. @type {{ line: string, flags: number } | null} */
+    let restart = null;
 
     /**
      * GetModuleHandle's answer for a name already read, null for the running
@@ -1885,6 +1893,63 @@ export function createProcessFunctions(host){
                 shutdown.level = level >>> 0;
                 shutdown.flags = flags >>> 0;
                 return 1;
+            },
+        },
+
+        /**
+         * How the program asks to be started again after a crash or an update: kept and told
+         * back. Nothing here restarts a program that ended.
+         */
+        RegisterApplicationRestart: {
+            sig: 'HRESULT RegisterApplicationRestart(PCWSTR pwzCommandline, DWORD dwFlags)',
+            /** @param {number[]} args */
+            handler: ([line, flags])=>{
+                const text = wholeAddress(line) === 0 ? ''
+                    : guest.wstr(wholeAddress(line), (RESTART_LONGEST_LINE + 1) * 2);
+                if (text.length > RESTART_LONGEST_LINE || (flags & ~RESTART_FLAGS) !== 0)
+                {
+                    return E_INVALIDARG;
+                }
+                restart = { line: text, flags: flags >>> 0 };
+                return 0;
+            },
+        },
+        UnregisterApplicationRestart: {
+            sig: 'HRESULT UnregisterApplicationRestart(void)',
+            handler: ()=>{
+                restart = null;
+                return 0;
+            },
+        },
+        GetApplicationRestartSettings: {
+            sig: 'HRESULT GetApplicationRestartSettings(HANDLE hProcess, PWSTR pwzCommandline, '
+                + 'PDWORD pcchSize, PDWORD pdwFlags)',
+            /** @param {number[]} args */
+            handler: ([, out, size, flags])=>{
+                if (wholeAddress(size) === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                if (restart === null)
+                {
+                    return HRESULT_NOT_FOUND;
+                }
+                const room = guest.u32(wholeAddress(size));
+                const needed = restart.line.length + 1;
+                guest.set32(wholeAddress(size), needed);
+                if (wholeAddress(out) !== 0)
+                {
+                    if (room < needed)
+                    {
+                        return HRESULT_INSUFFICIENT_BUFFER;
+                    }
+                    guest.setText(wholeAddress(out), restart.line, true, room);
+                }
+                if (wholeAddress(flags) !== 0)
+                {
+                    guest.set32(wholeAddress(flags), restart.flags);
+                }
+                return 0;
             },
         },
 
