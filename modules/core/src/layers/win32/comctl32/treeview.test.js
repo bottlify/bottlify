@@ -19,15 +19,21 @@ import {
     TVM_GETNEXTITEM, TVM_SELECTITEM, TVM_GETITEMA, TVM_SETITEMA, TVM_GETVISIBLECOUNT,
     TVM_HITTEST, TVM_ENSUREVISIBLE, TVM_SETIMAGELIST, TVM_GETIMAGELIST,
     TVIF_TEXT, TVIF_PARAM, TVIF_STATE, TVIF_CHILDREN, TVIS_SELECTED, TVIS_EXPANDED,
-    TVIS_STATEIMAGEMASK, LPSTR_TEXTCALLBACK, TVITEM, TVINSERTSTRUCT,
+    TVIS_STATEIMAGEMASK,
     WM_NOTIFY, NM_CLICK, NM_DBLCLK, TVN_SELCHANGINGA, TVN_SELCHANGEDA, TVN_DELETEITEMA,
     TVN_GETDISPINFOA, TVN_ITEMEXPANDINGA, TVN_ITEMEXPANDEDA,
     TVM_SETTEXTCOLOR, TVM_GETTEXTCOLOR, TVM_SETBKCOLOR, TVM_GETBKCOLOR, TVM_GETLINECOLOR,
     TVM_SETSCROLLTIME, TVM_GETSCROLLTIME, TVM_GETITEMSTATE, TVN_ITEMCHANGINGW, TVN_ITEMCHANGEDW,
-    TVM_SORTCHILDREN,
+    TVM_SORTCHILDREN, TVM_INSERTITEMW, TVM_GETITEMW, createTreeViewProcedure,
 } from './treeview.js';
+import * as structs from './structs.js';
+import { LPSTR_TEXTCALLBACK } from './strings.js';
+import { HIGH, wideControl } from './wide.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
+
+const TVITEM = structs.TVITEM.at(4);
+const TVINSERTSTRUCT = structs.TVINSERTSTRUCT.at(4);
 
 /**
  * The window manager over the real drawing engine, with the common controls
@@ -787,4 +793,60 @@ test('version 6 asks before an item\'s selection changes, and the parent can kee
         assert.equal(send(TVM_GETITEMSTATE, two, TVIS_SELECTED), 0, 'kept unselected');
         assert.equal(send(TVM_GETITEMSTATE, one, TVIS_SELECTED), 0, 'the old one let go');
         assert.equal(send(TVM_GETNEXTITEM, TVGN_CARET, 0), two);
+    });
+
+test('a 64-bit tree reads an item where the program put it, and tells its parent at that width',
+    async()=>{
+        // commctrl.h under _WIN64: TVITEM's hItem at 8, pszText at 24, lParam at 48, 56 bytes;
+        // TVINSERTSTRUCT's item at 16; NMTREEVIEW's itemOld at 32 and itemNew at 88.
+        const ITEM = structs.TVITEM.at(8);
+        const PARAM = 0x1_4000_0010;
+        /** @type {any[]} */
+        const told = [];
+        /** @type {ReturnType<typeof wideControl>} */
+        const wide = wideControl(createTreeViewProcedure, (hwnd, message, id, at)=>{
+            if (message !== WM_NOTIFY)
+            {
+                return message === 0x0055 ? 2 : 0;
+            }
+            const code = wide.guest.i32(at + 16);
+            const item = at + (code === -452 ? 24 : 88);
+            told.push([code, wide.guest.u32(item + ITEM.hItem),
+                wide.guest.iptr(item + ITEM.lParam)]);
+            if (code === -452)
+            {
+                wide.putWide(wide.guest.ptr(item + ITEM.pszText),
+                    '\u043e\u0442\u0432\u0435\u0442');
+            }
+            return 0;
+        });
+        await wide.send(0x0001, 0, 0);
+        const [INSERT, NAME, OUT64] = [HIGH + 0x1000, HIGH + 0x2000, HIGH + 0x3000];
+        /** @param {number} text */
+        const insert = text=>{
+            wide.guest.setIptr(INSERT, -0x10000);
+            wide.guest.setIptr(INSERT + 8, -0xfffe);
+            wide.guest.set32(INSERT + 16, TVIF_TEXT | TVIF_PARAM);
+            wide.guest.setIptr(INSERT + 16 + 24, text);
+            wide.guest.setIptr(INSERT + 16 + 48, PARAM);
+            return wide.send(TVM_INSERTITEMW, 0, INSERT);
+        };
+        /** @param {number} item */
+        const textOf = async item=>{
+            wide.guest.set32(OUT64, TVIF_TEXT | TVIF_PARAM);
+            wide.guest.setPtr(OUT64 + 8, item);
+            wide.guest.setPtr(OUT64 + 24, NAME + 0x100);
+            wide.guest.set32(OUT64 + 32, 40);
+            assert.equal(await wide.send(TVM_GETITEMW, 0, OUT64), 1);
+            return [wide.guest.wstr(NAME + 0x100, 80), wide.guest.iptr(OUT64 + 48)];
+        };
+        wide.putWide(NAME, '\u0444\u0430\u0439\u043b');
+        const first = insert(NAME);
+        assert.deepEqual(await textOf(first), ['\u0444\u0430\u0439\u043b', PARAM]);
+        const second = insert(-1);
+        assert.deepEqual(await textOf(second), ['\u043e\u0442\u0432\u0435\u0442', PARAM]);
+        assert.deepEqual(told.splice(0), [[-452, second, PARAM]], 'TVN_GETDISPINFOW');
+        assert.equal(await wide.send(TVM_SELECTITEM, TVGN_CARET, first), 1);
+        assert.deepEqual(told, [[-450, first, PARAM], [-451, first, PARAM]],
+            'TVN_SELCHANGINGW and TVN_SELCHANGEDW, the lParam whole');
     });

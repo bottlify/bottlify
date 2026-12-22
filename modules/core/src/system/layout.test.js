@@ -108,6 +108,25 @@ test('a 64-bit handle is sign-extended, an address zero-extended and kept whole'
     assert.equal(words.getUint32(8, true), 0xaaaaaaaa);
 });
 
+test('a LONG_PTR the program owns goes back whole and signed at either width', ()=>{
+    const item = struct([['mask', 'u32'], ['lParam', 'iptr']]);
+    for (const [width, values] of /** @type {[4 | 8, number[]][]} */ ([
+        [4, [0, 7, -1, -0x80000000]], [8, [0, 7, -1, 0x1_4000_0010, -0x1_4000_0010]]]))
+    {
+        const table = item.at(width);
+        const port = bufferPort(new Uint8Array(table.SIZE), width);
+        for (const value of values)
+        {
+            write(port, 0, table, 'lParam', value);
+            assert.equal(read(port, 0, table, 'lParam'), value);
+            assert.equal(port.iptr(table.lParam), value, 'as the port reads one');
+        }
+        // An address above 2 GiB in a 32-bit process, kept as its dword.
+        write(port, 0, table, 'lParam', 0x90000000);
+        assert.equal(port.u32(table.lParam), 0x90000000);
+    }
+});
+
 test('a field that is no scalar is not read or written as one', ()=>{
     const table = struct([['where', POINT], ['name', 'u16', 4]]).at(4);
     const view = bufferPort(new Uint8Array(16));

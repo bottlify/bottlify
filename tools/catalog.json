@@ -1123,6 +1123,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-control-structs.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "no common control reads a structure in guest memory by a number past the baseline",
+   "command": "node tools/checks/check-control-structs.mjs [--write] [--list]",
+   "tests": [
+    "tools/checks/check-control-structs.test.js"
+   ],
+   "parts": [
+    "tools/checks/control-structs-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-bundle-characters.mjs",
    "category": "checks",
    "kind": "check",

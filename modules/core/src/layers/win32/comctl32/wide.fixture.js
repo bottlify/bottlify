@@ -5,7 +5,7 @@
  */
 
 /**
- * One control's window procedure in a 64-bit process, with no window
+ * One control's window procedure in a 64-bit process (`width` for a 32-bit one), with no window
  * manager around it: its guest reaches every address (past 4 GiB too), the
  * blocks it allocates are past 4 GiB so every pointer it hands its parent
  * has a high dword, and the parent's answers are the test's. What it asks of
@@ -23,10 +23,12 @@ export const HIGH = 0x3_0000_0000;
  * @param {(hwnd: number, message: number, wParam: number, lParam: number) => number | undefined}
  *     [answer]  the parent's answer to what the control sends it
  * @param {Record<string, unknown>} [more]  what else the host does, for this control
+ * @param {{ width?: 4 | 8, touched?: (address: number, size: number) => void }} [process]
  */
-export function wideControl(build, answer = ()=>undefined, more = {}){
-    const { guest, plant } = recordingGuest({ pointerSize: 8 });
-    let next = HIGH + 0x10_0000;
+export function wideControl(build, answer = ()=>undefined, more = {}, { width = 8, touched } = {}){
+    const { guest, plant } = recordingGuest({ pointerSize: width,
+        ...touched ? { touched } : {} });
+    let next = width === 8 ? HIGH + 0x10_0000 : 0x3000_0000;
     /** @type {{ hwnd: number, message: number, wParam: number, lParam: number }[]} */
     const sent = [];
     const host = {

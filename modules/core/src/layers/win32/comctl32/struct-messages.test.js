@@ -1,0 +1,77 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * Every message of a common control that points at a structure, sent at both widths with the
+ * structure it is declared to take: what the control touches of it is a field of the
+ * declaration, whole or by its dwords, and nothing past its end. A message left out of the
+ * table is found by `tools/checks/check-control-structs.mjs`.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { fieldsOf } from '../../../system/layout.js';
+import { wideControl } from './wide.fixture.js';
+import { TREEVIEW_STRUCTURES, createTreeViewProcedure } from './treeview.js';
+
+/** @type {[string, Map<number, import('../../../system/layout.js').Layout>, any][]} */
+const CONTROLS = [
+    ['SysTreeView32', TREEVIEW_STRUCTURES, createTreeViewProcedure],
+];
+
+/** Where the structure lies, and a string of no characters for its text fields. */
+const [AT, EMPTY] = [0x2000_0000, 0x2100_0000];
+/** How far from the structure's start a touch is looked for. */
+const PAST = 0x1000;
+
+/**
+ * Every named field of a table at its place, those of the structures in it in their stead.
+ *
+ * @param {any} layout @param {4 | 8} width @param {number} [base]
+ * @returns {{ name: string, kind: string, offset: number, size: number }[]}
+ */
+const places = (layout, width, base = 0)=>fieldsOf(layout.at(width)).flatMap(field=>
+    Array.from({ length: field.count }, (_, index)=>base + field.offset + index * field.size)
+        .flatMap(offset=>(field.of ? places(field.of, width, offset)
+            : [{ name: field.name, kind: field.kind, offset, size: field.size }])));
+
+/** What a field is given: every bit of a mask, no text at a pointer, a small number else. */
+const planted = (/** @type {{ name: string, kind: string, size: number }} */ { name, kind, size })=>
+    Array.from({ length: size }, (_, at)=>(name === 'mask' ? 0xff
+        : ['ptr', 'iptr'].includes(kind) ? Math.floor(EMPTY / 2 ** (8 * at)) & 0xff
+            : at === 0 ? 1 : 0));
+
+for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
+{
+    for (const [name, structures, build] of CONTROLS)
+    {
+        test(`${name}'s messages touch the structures they are declared to take, ${width * 8}-bit`,
+            async()=>{
+                /** @type {{ offset: number, size: number }[]} */
+                const touched = [];
+                const control = wideControl(build, undefined, {}, { width,
+                    touched: (address, size)=>{
+                        if (address >= AT - 8 && address < AT + PAST)
+                        {
+                            touched.push({ offset: address - AT, size });
+                        }
+                    } });
+                // In the table's order: what is inserted first is there to be asked of.
+                for (const [message, layout] of structures)
+                {
+                    touched.length = 0;
+                    const fields = places(layout, width);
+                    fields.forEach(field=>control.plant(AT + field.offset, planted(field)));
+                    await control.send(message, 0, AT);
+                    assert.notEqual(touched.length, 0, `message 0x${message.toString(16)} read`);
+                    const stray = touched.filter(({ offset, size })=>!fields.some(field=>
+                        (field.offset === offset && field.size >= size)
+                        || (field.size === 8 && field.offset + 4 === offset && size === 4)));
+                    assert.deepEqual(stray, [], `message 0x${message.toString(16)}`);
+                }
+            });
+    }
+}

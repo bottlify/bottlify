@@ -1,0 +1,23 @@
+{
+    "comboex.js": 50,
+    "datetime.js": 8,
+    "dpa.js": 63,
+    "functions.js": 5,
+    "header.js": 58,
+    "helpers.js": 16,
+    "imagelist-com.js": 11,
+    "imagelist-stream.js": 6,
+    "imagelist.js": 21,
+    "listview.js": 132,
+    "monthcal.js": 19,
+    "pager.js": 44,
+    "progress.js": 2,
+    "propsheet.js": 52,
+    "rebar.js": 56,
+    "statusbar.js": 4,
+    "tab.js": 19,
+    "toolbar.js": 56,
+    "tooltips.js": 42,
+    "trackbar.js": 5,
+    "updown.js": 8
+}

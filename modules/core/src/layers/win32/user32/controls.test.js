@@ -20,9 +20,10 @@ import { imagePlace } from './controls.js';
 import { PBM_SETRANGE, PBM_SETPOS } from '../comctl32/progress.js';
 import {
     TVM_INSERTITEMA, TVM_EXPAND, TVM_SELECTITEM, TVS_HASBUTTONS, TVS_HASLINES,
-    TVS_LINESATROOT, TVS_CHECKBOXES, TVS_SHOWSELALWAYS, TVITEM, TVINSERTSTRUCT,
+    TVS_LINESATROOT, TVS_CHECKBOXES, TVS_SHOWSELALWAYS,
     TVIF_TEXT, TVIF_STATE, TVIF_CHILDREN, TVIS_STATEIMAGEMASK,
 } from '../comctl32/treeview.js';
+import * as structs from '../comctl32/structs.js';
 import { decodePng, encodePng } from './png.fixture.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
@@ -586,6 +587,7 @@ test('byte-exact: a dialog with a push button, a static and a check box paints a
         assert.notEqual(tree, 0);
         /** @param {number} parent @param {string} text @param {any} [opts] */
         const insertTree = (parent, text, opts = {})=>{
+            const [TVITEM, TVINSERTSTRUCT] = [structs.TVITEM.at(4), structs.TVINSERTSTRUCT.at(4)];
             put32(INS2 + TVINSERTSTRUCT.hParent, parent);
             put32(INS2 + TVINSERTSTRUCT.hInsertAfter, 0xffff0002);
             const item = INS2 + TVINSERTSTRUCT.item;

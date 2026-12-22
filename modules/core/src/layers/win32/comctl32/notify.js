@@ -22,6 +22,28 @@ export const notifyWindow = record=>(record.parent || record.owner || 0) >>> 0;
 export const NMHDR = struct([['hwndFrom', 'handle'], ['idFrom', 'ptr'], ['code', 'i32']]);
 
 const WM_NOTIFY = 0x004e;
+export const WM_NOTIFYFORMAT = 0x0055;
+const NF_QUERY = 3;
+export const NF_REQUERY = 4;
+export const NFR_ANSI = 1;
+export const NFR_UNICODE = 2;
+/** The common controls' own: which spelling a control's notifications are in. */
+export const CCM_SETUNICODEFORMAT = 0x2005;
+export const CCM_GETUNICODEFORMAT = 0x2006;
+
+/**
+ * Whether the parent takes its notifications in Unicode: its answer to WM_NOTIFYFORMAT. A
+ * control with nobody to tell is a Unicode one.
+ *
+ * @param {{ send: import('../user32/controls.js').ControlHost['send'] }} host
+ * @param {{ hwnd: number, parent?: number, owner?: number }} record @param {unknown} thread
+ * @returns {boolean | Promise<boolean>}
+ */
+export function notifiesWide(host, record, thread){
+    const to = notifyWindow(record);
+    return to === 0 ? true : after(host.send(to, WM_NOTIFYFORMAT, record.hwnd, NF_QUERY, thread),
+        answer=>answer === NFR_UNICODE);
+}
 
 /**
  * Tells `to` with WM_NOTIFY: `size` bytes in guest memory, zeroed, that
