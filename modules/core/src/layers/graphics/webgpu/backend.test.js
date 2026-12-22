@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { createBackend } from './backend.js';
 import { createFakeDevice } from './internal/checked-device.js';
 import { testScratch } from '../../cache/testing.fixture.js';
-import { bytesAllocatedBy, settledBytes } from '../opengl/allocation.fixture.js';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 
 /** @param {any} [options] */
 function harness(options = {}){
@@ -1107,14 +1107,13 @@ test('a pass begun makes its pass and nothing for its label, its viewport or its
         {
             frames();
         }
-        const bytes = await bytesAllocatedBy(frames, { within: 'webgpu/backend.js', windows: 5 })
-            + await bytesAllocatedBy(frames, { within: 'internal/viewport.js', windows: 5 });
+        const bytes = await bytesMadeIn(['webgpu/backend.js', 'internal/viewport.js'], frames,
+            { windows: 5, idle: ['internal/viewport.js'] });
         // A target's whole viewport is made once, not twice at every pass.
         assert.deepEqual(viewports.map(made=>made.size), [1, 1]);
         // Its label, two viewports with their rectangles and lists, and a record of the
-        // write, made at every pass, came to 530 to 550 bytes with its frame's share; the
-        // pass and the frame's are about 200 quiet, 385 at the most under load.
-        assert.ok(bytes / 2000 < 470, `${(bytes / 2000).toFixed(0)} bytes a pass`);
+        // write, made at every pass, came to 530 to 550 bytes with its frame's share. 19 now.
+        assert.ok(bytes / 1000 < 60, `${(bytes / 1000).toFixed(0)} bytes a pass`);
         assert.equal(backend.diagnostics().surfaceWrites.length, 600);
     });
 
@@ -1180,7 +1179,8 @@ test('a frame and its passes leave a bounded few bytes of the backend\'s own', a
         }
     };
     frames();
-    const bytes = await settledBytes(frames, FRAMES * 1000, { within: '/webgpu/backend.js' });
+    const bytes = await bytesMadeIn('/webgpu/backend.js', frames, { windows: 12 });
     // An object of twenty calls a frame and one of lists a pass came to 6 KB.
-    assert.ok(bytes <= FRAMES * 1000, `${bytes / FRAMES} bytes a frame of ${PASSES} passes`);
+    // 290 now.
+    assert.ok(bytes <= FRAMES * 450, `${bytes / FRAMES} bytes a frame of ${PASSES} passes`);
 });
