@@ -427,15 +427,18 @@ export function createDataStructureFunctions(host){
         /** NULL past either end. */
         DPA_GetPtr: {
             sig: 'void *DPA_GetPtr(HDPA hdpa, INT_PTR i)',
-            handler: (/** @type {number[]} */ [dpa, index])=>
-                wholeAddress(dpa) !== 0 && (index | 0) >= 0 && (index | 0) < count(wholeAddress(dpa))
-                    ? item(wholeAddress(dpa), index | 0) : 0,
+            handler: (/** @type {number[]} */ [handle, index])=>{
+                const dpa = wholeAddress(handle);
+                return dpa !== 0 && (index | 0) >= 0 && (index | 0) < count(dpa)
+                    ? item(dpa, index | 0) : 0;
+            },
         },
 
         DPA_GetPtrIndex: {
             sig: 'int DPA_GetPtrIndex(HDPA hdpa, const void *p)',
             handler: (/** @type {number[]} */ [dpa, pointer])=>
-                wholeAddress(dpa) === 0 ? DPA_ERR : items(wholeAddress(dpa)).indexOf(wholeAddress(pointer)),
+                wholeAddress(dpa) === 0 ? DPA_ERR
+                    : items(wholeAddress(dpa)).indexOf(wholeAddress(pointer)),
         },
 
         /** int DPA_InsertPtr(HDPA hdpa, int i, void *p) - past the end (or DPA_APPEND) appends. */
@@ -641,7 +644,8 @@ export function createDataStructureFunctions(host){
             handler: async(/** @type {number[]} */ [dpa, callback, data])=>{
                 if (wholeAddress(dpa) !== 0)
                 {
-                    await enumerate(index=>item(wholeAddress(dpa), index), ()=>count(wholeAddress(dpa)),
+                    await enumerate(index=>item(wholeAddress(dpa), index),
+                        ()=>count(wholeAddress(dpa)),
                         wholeAddress(callback), data);
                 }
                 return 0;
@@ -653,7 +657,8 @@ export function createDataStructureFunctions(host){
             handler: async(/** @type {number[]} */ [dpa, callback, data])=>{
                 if (wholeAddress(dpa) !== 0)
                 {
-                    await enumerate(index=>item(wholeAddress(dpa), index), ()=>count(wholeAddress(dpa)),
+                    await enumerate(index=>item(wholeAddress(dpa), index),
+                        ()=>count(wholeAddress(dpa)),
                         wholeAddress(callback), data);
                     destroyDpa(wholeAddress(dpa));
                 }
@@ -940,7 +945,8 @@ export function createDataStructureFunctions(host){
             handler: async(/** @type {number[]} */ [dsa, callback, data])=>{
                 if (wholeAddress(dsa) !== 0)
                 {
-                    await enumerate(index=>dsaItem(wholeAddress(dsa), index), ()=>dsaCount(wholeAddress(dsa)),
+                    await enumerate(index=>dsaItem(wholeAddress(dsa), index),
+                        ()=>dsaCount(wholeAddress(dsa)),
                         wholeAddress(callback), data);
                 }
                 return 0;
@@ -952,7 +958,8 @@ export function createDataStructureFunctions(host){
             handler: async(/** @type {number[]} */ [dsa, callback, data])=>{
                 if (wholeAddress(dsa) !== 0)
                 {
-                    await enumerate(index=>dsaItem(wholeAddress(dsa), index), ()=>dsaCount(wholeAddress(dsa)),
+                    await enumerate(index=>dsaItem(wholeAddress(dsa), index),
+                        ()=>dsaCount(wholeAddress(dsa)),
                         wholeAddress(callback), data);
                     destroyDsa(wholeAddress(dsa));
                 }
@@ -980,7 +987,8 @@ export function createDataStructureFunctions(host){
         '#73': {
             sig: 'BOOL Free(LPVOID lpMem)',
             handler: (/** @type {number[]} */ [block])=>
-                wholeAddress(block) === 0 || kernel('LocalFree', [wholeAddress(block)]) >>> 0 === 0 ? 1 : 0,
+                wholeAddress(block) === 0
+                    || wholeAddress(kernel('LocalFree', [wholeAddress(block)])) === 0 ? 1 : 0,
         },
 
         /** #74: what the block was asked for. */
