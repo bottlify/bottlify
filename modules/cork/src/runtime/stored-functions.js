@@ -70,15 +70,18 @@ export function storedFunctions(withBody){
     // One module at a time: a relink's jobs come with a module's regions together.
     let name = '';
     const functions = new ModuleFunctions();
+    /** Its module's bytes, in `room`. @type {Uint8Array | null} */
+    let wasm = null;
     /** Whether the module of that name was one. */
     let opened = false;
     /** Where a module is inflated, for the next one too. */
     let room = new Uint8Array(0);
     /** @param {string} wanted */
     const open = wanted=>{
-        if (wanted === name)
+        // One that was not in memory may be by now.
+        if (wanted === name && opened)
         {
-            return opened;
+            return true;
         }
         name = wanted;
         opened = false;
@@ -98,11 +101,14 @@ export function storedFunctions(withBody){
             {
                 record.set(/** @type {Uint8Array} */ (unframe(framed)));
             }
-            const wasm = unpackRegion(record)?.module;
-            return wasm !== undefined && wasm.length > 0 && functions.open(wasm);
+            wasm = unpackRegion(record)?.module ?? null;
+            return wasm !== null && wasm.length > 0 && functions.open(wasm);
         }) ?? false;
     };
     return {
+        /** A stored module's bytes, lent until another is asked for; null where it is not in
+         * memory. @param {string} at  its record's name @returns {Uint8Array | null} */
+        module: at=>(open(at) ? wasm : null),
         /**
          * A region's functions put into `m` as they were emitted, or why not.
          * @param {StoredAt | undefined} at @param {import('./emit-built.js').RelinkJob} job

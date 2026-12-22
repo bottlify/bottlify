@@ -18,6 +18,8 @@ import { usesX87 } from './variants.js';
 
 /** @typedef {import('./state.js').Pending} Pending */
 /** @typedef {import('./state.js').Translator} Translator */
+/** @typedef {import('./translator.worker.js').StoredWanted} StoredWanted */
+/** @typedef {import('./translator.worker.js').StoredMade} StoredMade */
 
 /**
  * The translation worker's file, beside this one, as a host opens it for a
@@ -287,7 +289,7 @@ export function createTranslators(state){
     /** @param {Translator} translator */
     const dropTranslator = translator=>{
         const { pending } = translator;
-        translator.asked.forEach(answered=>answered());
+        translator.asked.forEach(answered=>answered(null));
         translator.asked.clear();
         if (pending)
         {
@@ -336,6 +338,39 @@ export function createTranslators(state){
         translator.asked.set(id, ()=>resolve(module));
         translator.adapter.post({ compile: id, module, ahead }, []);
     });
+    /** A translator that reads `store` itself, or none. @param {any} store */
+    const readerOf = store=>{
+        const able = translators.filter(one=>one.ready && !one.leaving && one.workspace !== null
+            && one.stored === store.recordIndex && one.pending?.alone !== true);
+        return able.find(one=>one.pending === null) ?? able[0];
+    };
+    /** Whether a translator can make a module of what `store` holds (`makeStored`).
+     * @param {any} store */
+    const makesStored = store=>store.recordIndex !== undefined
+        && typeof store.nameOf === 'function' && typeof store.warm === 'function'
+        && readerOf(store) !== undefined;
+    /**
+     * A stored batch's regions cut out, or all of it, as a module with the functions named
+     * compiled, made on a translator (`StoredWanted`); null where none can or the record is not
+     * in memory.
+     *
+     * @param {any} store @param {StoredWanted} from
+     * @returns {Promise<StoredMade | null>}
+     */
+    const makeStored = (store, from)=>new Promise(resolve=>{
+        const translator = readerOf(store);
+        if (translator === undefined)
+        {
+            resolve(null);
+            return;
+        }
+        const id = ++rt.workerRequest;
+        translator.asked.set(id, answer=>{
+            counts.madeApart += answer?.made ? 1 : 0;
+            resolve(answer?.made ?? null);
+        });
+        translator.adapter.post({ compile: id, from }, []);
+    });
 
     /**
      * A translation worker taken on: a worker the runtime opened, or one a
@@ -355,7 +390,8 @@ export function createTranslators(state){
         }
         /** @type {Translator} */
         const translator = { adapter, ready: false, pending: null, leaving: false,
-            workspace: workerWorkspace(own), asked: new Map() };
+            workspace: workerWorkspace(own), asked: new Map(),
+            stored: rt.storeHere()?.recordIndex };
         awaitingLend = false;
         translators.push(translator);
         const workspace = translator.workspace === null || !runOfWorkspace ? null
@@ -389,7 +425,7 @@ export function createTranslators(state){
             if (typeof data?.compile === 'number')
             {
                 noteAhead(data);
-                translator.asked.get(data.compile)?.();
+                translator.asked.get(data.compile)?.(data);
                 translator.asked.delete(data.compile);
                 return;
             }
@@ -424,7 +460,7 @@ export function createTranslators(state){
         adapter.post({ ready: true, doorbell: settings.doorbell ?? null,
             workspace, current, setup: { layout: emitLayout, features: found, form: formOptions,
                 options: fixedOptions, inFlightMs: settings.inFlightMs },
-            stored: rt.storeHere()?.recordIndex ?? null }, []);
+            stored: translator.stored ?? null }, []);
     };
 
     /** One of the runtime's own workers opened: at the start, and in place of one that
@@ -471,6 +507,8 @@ export function createTranslators(state){
         workerUrl,
         translators,
         compiledAhead,
+        makesStored,
+        makeStored,
         get awaitingLend(){ return awaitingLend; },
         get workerClosed(){ return workerClosed; },
         freeTranslator,

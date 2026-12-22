@@ -754,13 +754,15 @@ export function createPublish(state){
             batch.started.push((bytes instanceof Uint8Array
                 ? WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes))
                 : bytes.start())
-                .then(module=>rt.compiledAhead(module, ahead))
+                .then(module=>(bytes instanceof Uint8Array || bytes.ahead !== true
+                    ? rt.compiledAhead(module, ahead) : module))
                 .then(module=>{
                     compiledBytes.set(module, bytes.length);
                     batch.compiled.set(source, module);
-                    if (typeof source === 'string')
+                    const key = source instanceof Cut ? source.key : source;
+                    if (typeof key === 'string')
                     {
-                        share(source, module, bytes.length);
+                        share(key, module, bytes.length);
                     }
                 }, (/** @type {unknown} */ e)=>{
                     refused.batch = (refused.batch ?? 0) + 1;
@@ -810,7 +812,7 @@ export function createPublish(state){
             }
             if (made !== null && (typeof source === 'string' || source instanceof Cut))
             {
-                moduleLive(made, source instanceof Cut ? undefined : source, !relinked);
+                moduleLive(made, source instanceof Cut ? source.key : source, !relinked);
             }
         }
         return made;

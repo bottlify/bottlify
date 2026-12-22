@@ -191,12 +191,27 @@ export function cutModule(wasm, names){
     })]);
 }
 
-/** A cut as a step took it: its bytes, and its instance once its first region is published.
- * Known by no key - its batch's names a module with every region of it. */
+/**
+ * A stored batch's regions cut out for a step, null where the cuts have cost what the batch
+ * would. Nobody can tell at the first whether the run wants a few regions or all by steps; so
+ * it costs twice the better at most.
+ * @param {Uint8Array} module @param {Set<string>} names  the exports wanted
+ * @param {number} spent  bytes, on the cuts before this one and on a module of its own
+ */
+export function cutWorth(module, names, spent){
+    const cut = spent >= module.length ? null : cutModule(module, names);
+    return cut !== null && spent + cut.length < module.length ? cut : null;
+}
+
+/** What a step took of a stored batch: a module's bytes, or what makes one (`Compiling`), and
+ * its instance once its first region is published. A cut is known by no key, as its batch's
+ * names a module with every region of it. */
 export class Cut {
-    /** @param {Uint8Array} bytes */
+    /** @param {Uint8Array | import('./state.js').Compiling} bytes */
     constructor(bytes){
         this.bytes = bytes;
+        /** The batch's key where it turned out to be the whole batch. @type {string | undefined} */
+        this.key = undefined;
         /** @type {WebAssembly.Instance | null} */
         this.instance = null;
     }

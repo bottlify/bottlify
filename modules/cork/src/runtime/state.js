@@ -334,7 +334,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * (`leaving`) takes no batch and goes when its last one is back.
  * @typedef {{ adapter: import('./translator.js').WorkerAdapter, ready: boolean,
  *     workspace: number | null, words?: Float64Array | null, progress?: Int32Array,
- *     asked: Map<number, () => void>,
+ *     asked: Map<number, (answer: any) => void>, stored?: object,
  *     pending: Pending | null, leaving: boolean }} Translator
  */
 
@@ -342,7 +342,10 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * A store hit's module to compile off the runtime's thread, read where the store keeps
  * it when the compile starts (`compileOn`): its wasm bytes, and the start, which fails
  * where the engine refuses it or the store let it go meanwhile.
- * @typedef {{ length: number, start: () => Promise<WebAssembly.Module> }} Compiling
+ * `ahead`: its functions are compiled too, by the translator that made it; `length` is known
+ * once it is.
+ * @typedef {{ length: number, ahead?: boolean, start: () => Promise<WebAssembly.Module> }}
+ *     Compiling
  */
 /**
  * A store hit's batch module as a lookup took it: compiled, being compiled, or bytes of

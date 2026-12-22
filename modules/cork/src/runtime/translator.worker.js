@@ -18,6 +18,7 @@ import { storedIn } from './stored-functions.js';
 import { framing } from './record-frame.js';
 import { relinkBatch } from './emit-built.js';
 import { compileFunctions } from './compiled-ahead.js';
+import { cutWorth } from './cut-module.js';
 
 /**
  * The pool reads tenths of a millisecond worked, regions emitted and the
@@ -63,6 +64,37 @@ function aheadHere(...of){
     catch (e){
         return { aheadError: String(e).slice(0, 160) };
     }
+}
+
+/**
+ * What an engine's thread wants of a stored batch: its record's name, the exports of the
+ * regions, and what its cuts have cost (`cutWorth`).
+ * @typedef {{ name: string, names: string[], spent: number }} StoredWanted
+ */
+/** The module made of it: `cut` where it is not the whole batch, its bytes' `length`, and the
+ * batch's `bytes`.
+ * @typedef {{ module: WebAssembly.Module, cut: boolean, length: number, bytes: number }} StoredMade
+ */
+/**
+ * @param {ReturnType<typeof storedIn>} stored @param {StoredWanted} from
+ * @param {WebAssembly.Memory} memory
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {import('../wasm/features.js').Features} features
+ * @returns {{ made?: StoredMade, compiledAhead?: number, aheadError?: string }}
+ */
+function storedHere(stored, { name, names, spent }, memory, layout, features){
+    const batch = stored.module(name);
+    if (batch === null)
+    {
+        return {};
+    }
+    const cut = cutWorth(batch, new Set(names), spent);
+    const bytes = cut ?? batch;
+    const { compiled } = compileHere(bytes);
+    return compiled === null ? {} : { made: { module: compiled, cut: cut !== null,
+        length: bytes.length, bytes: batch.length },
+    // Its functions too, where a range no memory reaches stops them (`compileFunctions`).
+    ...layout.placed === true ? aheadHere(compiled, memory, layout, features, names) : {} };
 }
 
 /**
@@ -121,6 +153,7 @@ function connection(send, loan = null){
      * @param {{ id: number, options: any, ready?: boolean, setup?: any, current?: Int32Array,
      *     record: ReturnType<typeof import('./batch-record.js').writeRequest>,
      *     doorbell?: any, compile?: number, module?: WebAssembly.Module, ahead?: string[],
+     *     from?: StoredWanted,
      *     storeVersion?: number, frames?: boolean,
      *     room?: Uint8Array[] | null,
      *     workspace?: { memory: WebAssembly.Memory, at: number, bytes: number } | null,
@@ -149,6 +182,13 @@ function connection(send, loan = null){
         }
         const { id, storeVersion, frames } = data;
         const { layout, features, options } = setup;
+        if (data.from !== undefined)
+        {
+            send({ compile: data.compile, ...workspace === null || stored === undefined ? {}
+                : storedHere(stored, data.from, workspace.memory, layout, features) }, []);
+            ring();
+            return;
+        }
         if (data.module !== undefined)
         {
             // A stored module, compiled on the engine's side of the store's read.

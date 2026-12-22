@@ -117,8 +117,9 @@ for the access keeps testing one window for several (`closedReached`).
   the functions a program entered lately before it hands such a module over
   ([`compiled-ahead.js`](../../modules/cork/src/runtime/compiled-ahead.js)): the engine would
   compile each at its first call, between two frames of a program already running the code.
-  The others stay so: half of what a game holds is not entered again. A module of the
-  store's goes to a worker for the functions about to be published.
+  The others stay so: half of what a game holds is not entered again. A stored
+  batch is read, inflated, cut to the regions wanted and compiled by a worker the same way
+  (`makeStored`), which reads the store itself; the engine's thread does so only where none can.
   Which regions were entered lately is a byte each marks as it is entered, moved a bit up every
   `enteredMs` ([`entered.js`](../../modules/cork/src/runtime/entered.js)).
   Visits include host entries, sampled transfers between modules and returns after eviction.
