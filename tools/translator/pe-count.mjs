@@ -6,11 +6,11 @@
 
 /**
  * What one of a program's own instructions costs once its code has settled,
- * in machine instructions: a PE benchmark workload (`modules/cork/bench`) runs
- * as a whole app under QEMU, and the count is taken between two marks of one
- * run - when the guest has retired FROM million instructions and when it has
- * retired TO million - over the guest instructions between them. A processor
- * running the program itself takes one.
+ * in machine instructions: a PE benchmark workload (`modules/cork/bench`), or
+ * any program (`--exe`), runs as a whole app under QEMU, and the count is taken
+ * in windows of one run - from when the guest has retired so many million
+ * instructions to when it has retired so many - over the guest instructions
+ * in each. A processor running the program itself takes one.
  *
  * `run-count.mjs` counts the micro images on the bare cork host, fed every
  * iteration; this is the program as the product runs it - the loader, the
@@ -20,26 +20,39 @@
  * run (`tools/lib/closed-clock.mjs`) and both marks are in one process, so a
  * tree counts the same every time: `--root` given twice shows it. A window
  * taken early holds V8's baseline code and regions still being formed again;
- * a settled one starts past them (entities and spread: 1200 million on).
+ * a settled one starts past them (entities and spread: 1200 million on). One
+ * window can judge a change wrongly: a rule for loops took SQLite to 0.94 of its
+ * instructions in one and to 1.25 in the next. Beside each count, how often translated
+ * code left for the host in a million instructions, a spent budget apart: an access that
+ * leaves each time it runs is a program several times slower, and shows here at once.
  *
  *     node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64]
- *         [--from MILLIONS] [--to MILLIONS] [--cork JSON] [--app JSON] [--jobs N] workload...
+ *         [--windows FROM-TO[,FROM-TO...]] [--cork JSON] [--app JSON] [--jobs N]
+ *         workload... | --exe FILE [--args TEXT] [--file FILE]
  *         [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags 'FLAG...']]
  *
  * Workloads are the benchmark's (`vm`, `entities`, `math`, `path`, `lz`, `containers`,
- * `spread`, `api`); DIR as emit-count's. `--cork` is merged into cork's settings, `--app`
+ * `spread`, `api`); DIR as emit-count's. `--windows` are millions of guest instructions, in
+ * order, 1200-1300 by default. `--exe` runs one program of either width with the arguments
+ * `--args`, the file `--file` beside it; it must still be running at the last window's end.
+ * `--cork` is merged into cork's settings, `--app`
  * into createApp's options (`{"cpu":{"far":true}}`: far reservations).
  * `--arm64` and what follows it count an arm64 host, as run-count's.
  */
 
 import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
+import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { between, mark, runCounted, takeTarget, work } from '../lib/qemu-count.mjs';
 
+/** The options that take a text. */
+const TEXTS = ['--qemu', '--variant', '--cork', '--app', '--windows', '--exe', '--args', '--file'];
+
 /** @param {string[]} argv */
 const optionsOf = argv=>{
-    const options = { roots: /** @type {string[]} */ ([]), variant: 'x87', from: 1200, to: 1300,
+    const options = { roots: /** @type {string[]} */ ([]), variant: 'x87',
+        windows: '1200-1300', exe: '', args: '', file: '',
         cork: '{}', app: '{}', jobs: Math.max(1, availableParallelism() - 1),
         qemu: process.env.QEMU_PLUGIN_DIR ?? '', inner: false,
         names: /** @type {string[]} */ ([]),
@@ -55,14 +68,14 @@ const optionsOf = argv=>{
         {
             options.roots.push(argv[++i]);
         }
-        else if (name === '--qemu' || name === '--variant' || name === '--cork'
-            || name === '--app')
+        else if (TEXTS.includes(name))
         {
-            options[/** @type {'qemu' | 'variant' | 'cork' | 'app'} */ (name.slice(2))] = argv[++i];
+            options[/** @type {'qemu' | 'variant' | 'cork' | 'app' | 'windows' | 'exe' | 'args'
+                | 'file'} */ (name.slice(2))] = argv[++i];
         }
-        else if (name === '--from' || name === '--to' || name === '--jobs')
+        else if (name === '--jobs')
         {
-            options[/** @type {'from' | 'to' | 'jobs'} */ (name.slice(2))] = Number(argv[++i]);
+            options.jobs = Number(argv[++i]);
         }
         else if (takeTarget(options.target, argv, i) > 0)
         {
@@ -81,32 +94,56 @@ const optionsOf = argv=>{
     {
         options.roots.push(fileURLToPath(new URL('../../', import.meta.url)));
     }
+    if (options.exe !== '' && !options.inner)
+    {
+        options.exe = resolve(options.exe);
+        options.names = [basename(options.exe, '.exe')];
+    }
     return options;
 };
 
 /**
- * One workload's run, inside QEMU: it ends at its second mark.
+ * The windows' bounds in guest instructions, a start and an end each, all going up.
  *
- * @param {string} root @param {string} variant @param {string} workload
- * @param {number} from @param {number} to  millions of guest instructions
- * @param {string} cork  settings, as JSON @param {string} app  createApp's options, as JSON
+ * @param {string} text  `300-400,650-750`, in millions
  */
-const inner = async(root, variant, workload, from, to, cork, app = '{}')=>{
+const boundsOf = text=>{
+    const bounds = text.split(/[-,]/).map(one=>Number(one) * 1e6);
+    // A window may start where the one before it ends.
+    if (bounds.length % 2 !== 0 || bounds.some((one, i)=>!(i % 2 === 0
+        ? one >= (bounds[i - 1] ?? 0) : one > bounds[i - 1])))
+    {
+        throw new Error(`pe-count: --windows ${text} are no windows in order`);
+    }
+    return bounds;
+};
+
+/**
+ * One workload's run, inside QEMU: it ends at its last window's end.
+ *
+ * @param {string} root @param {string} workload @param {ReturnType<typeof optionsOf>} options
+ */
+const inner = async(root, workload, { variant, windows, cork, app, exe, args, file })=>{
     await import('../lib/closed-clock.mjs');
     await import('../lib/chromium-v8.mjs');
     const { createApp } = await import(`${root}/modules/core/src/app.js`);
-    // More iterations than any window reaches: the run is cut at the second mark.
-    const running = await createApp({
-        ...JSON.parse(app),
-        executable: readFileSync(`${root}/modules/cork/bench/bin/bench-${variant}.exe`),
-        exitNotice: false, commandLine: `bench.exe ${workload} 100000000`,
+    const beside = file === '' ? {} : { storage: ()=>[{ path: basename(file),
+        bytes: new Uint8Array(readFileSync(file)) }] };
+    // More iterations than any window reaches: the run is cut at the last mark.
+    const program = exe === ''
+        ? { executable: readFileSync(`${root}/modules/cork/bench/bin/bench-${variant}.exe`),
+            commandLine: `bench.exe ${workload} 100000000` }
+        : { executable: readFileSync(exe), commandLine: `${basename(exe)} ${args}`, ...beside };
+    const running = await createApp({ ...JSON.parse(app), ...program, exitNotice: false,
         cork: { config: { clock: 'virtual', worker: false, wasmInterpreterAfter: 0,
             ...JSON.parse(cork) } } });
     const cpu = ()=>running.diagnostics().find((/** @type {{ name: string }} */ layer)=>
         layer.name === 'cpu').metrics;
-    const bounds = [from * 1e6, to * 1e6];
+    const bounds = boundsOf(windows);
     /** @type {number[]} */
     const at = [];
+    /** Times the code left for the host by then, a spent budget apart. @type {number[]} */
+    const left = [];
     const watch = setInterval(()=>{
         const retired = Number(cpu().instructions);
         if (retired < bounds[at.length])
@@ -115,11 +152,18 @@ const inner = async(root, variant, workload, from, to, cork, app = '{}')=>{
         }
         mark();
         at.push(retired);
-        if (at.length === 2)
+        const { exits } = cpu().cork ?? {};
+        if (exits === undefined)
+        {
+            throw new Error('pe-count: cork counts no exits');
+        }
+        left.push(Object.entries(exits).reduce((sum, [kind, n])=>sum
+            + (kind === 'budget' ? 0 : n), 0));
+        if (at.length === bounds.length)
         {
             clearInterval(watch);
             const { regions, prediction } = cpu().cork ?? {};
-            console.log(JSON.stringify({ at, regions, reforms: prediction?.reforms ?? null,
+            console.log(JSON.stringify({ at, left, regions, reforms: prediction?.reforms ?? null,
                 callees: prediction?.callees ?? null }));
             process.exit(0);
         }
@@ -133,8 +177,7 @@ const options = optionsOf(process.argv.slice(2));
 if (options.inner)
 {
     const [root, workload] = options.names;
-    await inner(root, options.variant, workload, options.from, options.to, options.cork,
-        options.app);
+    await inner(root, workload, options);
 }
 else
 {
@@ -142,8 +185,9 @@ else
     {
         throw new Error('pe-count: no workload named');
     }
+    const windows = boundsOf(options.windows).length / 2;
     const jobs = options.names.flatMap(name=>options.roots.map(root=>({ root, name })));
-    /** @type {Map<string, { code: number, all: number, guest: number, told: any }>} */
+    /** @type {Map<string, { each: { code: number, all: number, left: number }[], told: any }>} */
     const rows = new Map();
     let next = 0;
     const one = async()=>{
@@ -151,35 +195,42 @@ else
         {
             const { root, name } = jobs[next++];
             const { marks, out } = await runCounted(options.qemu, [fileURLToPath(import.meta.url),
-                '--inner', '--variant', options.variant, '--from', String(options.from),
-                '--to', String(options.to), '--cork', options.cork, '--app', options.app,
-                root, name], {},
-            options.target);
-            if (marks.length !== 2)
+                '--inner', ...TEXTS.filter(text=>text !== '--qemu').flatMap(text=>[text,
+                    /** @type {any} */ (options)[text.slice(2)]]),
+                root, name], {}, options.target);
+            if (marks.length !== 2 * windows)
             {
-                throw new Error(`pe-count: ${name} on ${root} gave ${marks.length} marks`);
+                throw new Error(`pe-count: ${name} on ${root} gave ${marks.length} marks of ${
+                    2 * windows}`);
             }
             const told = JSON.parse(/** @type {string} */ (out.trim().split('\n').pop()));
-            const guest = told.at[1] - told.at[0];
-            const counted = between(marks, 0, 1);
-            rows.set(`${root}|${name}`, { code: counted.js / guest, all: work(counted) / guest,
-                guest, told });
+            const each = Array.from({ length: windows }, (_, w)=>{
+                const guest = told.at[2 * w + 1] - told.at[2 * w];
+                const counted = between(marks, 2 * w, 2 * w + 1);
+                return { code: counted.js / guest, all: work(counted) / guest,
+                    left: (told.left[2 * w + 1] - told.left[2 * w]) / guest * 1e6 };
+            });
+            rows.set(`${root}|${name}`, { each, told });
         }
     };
     await Promise.all(Array.from({ length: Math.min(options.jobs, jobs.length) }, one));
-    console.log(`machine instructions a guest instruction between ${options.from} and `
-        + `${options.to} million of the guest's (in V8's code, then the whole process but V8's `
-        + `optimising compiles), arms: ${options.roots.join(', ')}`);
+    console.log(`machine instructions a guest instruction in ${options.windows} million of the `
+        + 'guest\'s (in V8\'s code, then the whole process but V8\'s optimising compiles), exits '
+        + 'to the host a million of them, arms: '
+        + options.roots.join(', '));
     for (const name of options.names)
     {
-        const base = /** @type {{ all: number }} */ (rows.get(`${options.roots[0]}|${name}`)).all;
-        const cells = options.roots.map((root, i)=>{
-            const { code, all, told } = /** @type {NonNullable<ReturnType<typeof rows.get>>} */ (
-                rows.get(`${root}|${name}`));
-            const against = i === 0 ? '' : ` (${(all / base).toFixed(4)})`;
-            return `${code.toFixed(4)} ${all.toFixed(4)}${against} [${told.regions} regions, `
-                + `${told.reforms} formed again, ${told.callees} callees]`;
-        });
-        console.log(`  ${`${name}-${options.variant}`.padEnd(16)} ${cells.join('  ')}`);
+        const label = options.exe === '' ? `${name}-${options.variant}` : name;
+        const rowOf = (/** @type {string} */ root)=>
+            /** @type {NonNullable<ReturnType<typeof rows.get>>} */ (rows.get(`${root}|${name}`));
+        for (const [i, root] of options.roots.entries())
+        {
+            const { each, told } = rowOf(root);
+            const cells = each.map(({ code, all, left }, w)=>`${code.toFixed(4)} ${all.toFixed(4)}${
+                i === 0 ? '' : ` (${(all / rowOf(options.roots[0]).each[w].all).toFixed(4)})`} ${
+                left.toFixed(1)} exits`);
+            console.log(`  ${label.padEnd(16)} arm ${i + 1}  ${cells.join('  ')}  [${told.regions} `
+                + `regions, ${told.reforms} formed again, ${told.callees} callees]`);
+        }
     }
 }

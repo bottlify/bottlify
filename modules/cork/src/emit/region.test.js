@@ -870,6 +870,23 @@ test('a loop entered at its test at the bottom has the test for its head', ()=>{
     assert.deepEqual([...loops], [[1, 2]]);
 });
 
+test('a loop of more than 32 blocks besides its head is no wasm loop, and one inside it is', ()=>{
+    // 0: the head; 1 and 2: a loop of their own; then a row of blocks; the latch, back to 0.
+    const loopsOf = (/** @type {number} */ inside)=>{
+        const blocks = [shaped(0, 'fallthrough', [1], 1), shaped(1, 'fallthrough', [2], 2),
+            shaped(2, 'jcc', [1, 3], 3)];
+        for (let at = 3; at < inside; at++)
+        {
+            blocks.push(shaped(at, 'fallthrough', [at + 1], at + 1));
+        }
+        blocks.push(shaped(inside, 'jcc', [0, inside + 1], inside + 1),
+            shaped(inside + 1, 'hlt', [], inside + 2));
+        return [...planStructure(regionOf(blocks), new Map()).loops].sort((a, b)=>a[0] - b[0]);
+    };
+    assert.deepEqual(loopsOf(32), [[0, 32], [1, 2]]);
+    assert.deepEqual(loopsOf(33), [[1, 2]]);
+});
+
 test('a loop a call leaves from is entered in its middle by the return, and is no wasm loop'
     + ' unless the call comes back in place', ()=>{
     // 0: jcc 2 else 1; 1: call out, back at 2; 2: jcc 0 else 3; 3: hlt

@@ -35,7 +35,7 @@ const encoder = new TextEncoder();
  * Bumped whenever the emitter changes what it emits for the same bytes, or
  * the record's format changes: a record of another version is a miss.
  */
-export const CACHE_VERSION = 229;
+export const CACHE_VERSION = 231;
 
 /** Only checked functions need the private labels and the live MMX top. */
 export const TRANSFER_CHECKS_VARIANT = 'V2';

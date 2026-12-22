@@ -7777,6 +7777,15 @@ function layoutBlocks(region, returns, callReturn){
 }
 
 /**
+ * The most blocks a wasm loop holds besides its head. A larger one - an interpreter's, whose
+ * every turn goes to another case - holds no registers from turn to turn, while each of its
+ * blocks entered from outside needs a copy: its jumps back take the dispatch, and the loops
+ * inside it stay loops. At 16 SQLite's hot loops were past it (up to 1.25 of the machine
+ * instructions), at 64 its interpreter's was not.
+ */
+const LOOP_BLOCKS = 32;
+
+/**
  * Keep a loop together and break ties in favour of fallthrough, then address order.
  * @param {import('./edges.js').Paths} successors  each internal target once
  * @param {number[]} roots  the blocks entered from outside, the region's entry first
@@ -7955,7 +7964,7 @@ function structureOf(successors, roots, fallOf, original, placed){
         {
             at++;
         }
-        if (at > end)
+        if (at > end && end - first <= LOOP_BLOCKS)
         {
             loops.set(first, end);
             waiting.fill(1, first + 1, end + 1);

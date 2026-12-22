@@ -255,6 +255,8 @@ const EMITTED = {
     226: 'f3b3851a0b4bf910',
     // An access over a frame's end leaves only where the frame has a seam.
     229: '253fdf3112b87e32',
+    // A loop of more than 32 blocks takes the dispatch: the digest's code has none.
+    231: '253fdf3112b87e32',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
