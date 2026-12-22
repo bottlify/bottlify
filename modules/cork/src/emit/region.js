@@ -397,6 +397,85 @@ export class Controls {
     }
 }
 
+/** A space's locals as the body asks for them (`Body.space`). */
+class SpaceAccess {
+    /** @param {RegionEmitter} emitter @param {number} frameMask */
+    constructor(emitter, frameMask){
+        this.emitter = emitter;
+        this.frameMask = frameMask;
+        this.low = false;
+    }
+
+    get whole(){
+        return this.emitter.lazyLocal(ValType.i64, 'whole');
+    }
+}
+
+/** The frame table and the locals of an access through it (`Body.frames`). */
+class FrameAccess {
+    /** @param {RegionEmitter} emitter */
+    constructor(emitter){
+        this.emitter = emitter;
+        this.at = mmuAt(emitter.layout);
+        this.base = emitter.layout.ramBase;
+        /** The local holding the next access's delta, or -1. */
+        this.armed = -1;
+    }
+
+    address(){
+        return this.emitter.lazyLocal(ValType.i32, 'address');
+    }
+
+    /** @param {number} type @param {number} [second] */
+    scratch(type, second = 0){
+        return this.emitter.lazyLocal(type, second ? 'second' : 'scratch');
+    }
+}
+
+/** The blocks whose windows start anew: loops' heads and the x87's cuts.
+ * @param {Map<number, number>} loops @param {Set<number> | undefined} cut */
+function headsOf(loops, cut){
+    if (loops.size === 0 && (cut === undefined || cut.size === 0))
+    {
+        return undefined;
+    }
+    return new Set([...loops.keys(), ...cut ?? []]);
+}
+
+/** Maps and sets no emitter holds, all empty: a region uses a few of its emitter's twenty.
+ * Enough for one emitter in another (`emitCopies`). */
+const SPARE = 40;
+/** @type {Map<any, any>[]} */
+const MAPS = [];
+/** @type {Set<any>[]} */
+const SETS = [];
+const spareMap = ()=>MAPS.pop() ?? new Map();
+const spareSet = ()=>SETS.pop() ?? new Set();
+
+/** @param {Map<any, any>} map */
+function keepMap(map){
+    if (map.size === 0 && MAPS.length < SPARE)
+    {
+        MAPS.push(map);
+    }
+}
+
+/** @param {Set<any>} set */
+function keepSet(set){
+    if (set.size === 0 && SETS.length < SPARE)
+    {
+        SETS.push(set);
+    }
+}
+
+/** What a translation answers where it has none. */
+/** @type {ReadonlyMap<string, number>} */
+const NO_COUNTS = new Map();
+/** @type {ReadonlySet<number>} */
+const NO_LABELS = new Set();
+/** @type {number[]} */
+const NO_BLOCKS = [];
+
 /**
  * What a diagnostic run is told of each instruction emitted: the instruction,
  * the bytes of wasm it and the checks its memory plan placed before it took in
@@ -1217,18 +1296,20 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32){
  * @property {number} functionIndex
  * @property {number} copiesIndex   the function of the copies of a structured region's blocks
  *     inside its loops (`emitCopies`), which the region's own calls, or -1
- * @property {Map<number, number>} labels     block start eip -> label
+ * @property {[number, number][]} labels     each block start eip and its label
  * @property {[number, number][]} [privateLabels]  copy label -> guest address for predictions
- * @property {Map<string, number>} unsupported  opcode -> instructions the emitter left out
- * @property {Map<string, number>} refusals  `opcode (reason; entry kinds; entry x87)` -> count
- * @property {Map<string, number>} relaxedReads  by opcode, the instructions that read a flag an
+ * @property {ReadonlyMap<string, number>} unsupported  opcode -> instructions the emitter left out
+ * @property {ReadonlyMap<string, number>} refusals
+ *     `opcode (reason; entry kinds; entry x87)` -> count
+ * @property {ReadonlyMap<string, number>} relaxedReads
+ *     by opcode, the instructions that read a flag an
  *     instruction before them in their block left undefined, outside `precise`: what a program
  *     sees there is the fast default's (`relaxedFlagReads`)
  * @property {number} instructions
- * @property {Set<number>} cut      labels of blocks with no entry of their own: ones that
+ * @property {ReadonlySet<number>} cut      labels of blocks with no entry of their own: ones that
  *     leave at once (an x87 state conflict, nothing decoded, the first instruction left out),
  *     ones compiled for the x87 stack in another shape than the entry's, and the `closed`
- * @property {Set<number>} closed   the starts of the blocks inside a structured region's
+ * @property {ReadonlySet<number>} closed   the starts of the blocks inside a structured region's
  *     loops that have no entry, the region emitted without copies (`emitRegion`)
  * @property {number} entryTop      the x87 top the function was compiled for
  * @property {number} loops         blocks emitted as wasm loops onto themselves
@@ -1641,7 +1722,7 @@ export class RegionEmitter {
         /** In the function of the copies, by address: the loop heads it goes back to, by the
          * label the region's own function enters each with (`rejoinAt`).
          * @type {Map<number, number>} */
-        this.rejoins = new Map();
+        this.rejoins = spareMap();
         /** By ret block: the return addresses it jumps to rather than leaves by. */
         this.returns = planned?.returns ?? inlineReturns(region);
         /** A call out of this region is a wasm call it goes on after: no MMX state
@@ -1672,7 +1753,7 @@ export class RegionEmitter {
         this.memoryPlan = context.watchWrites ? null : planned !== null ? planned.memoryPlan
             : planInTables(this.region.blocks, { entry: this.region.entry, sources: this.sources,
                 edges: this.labels, returns: this.returns, masked: readsWrapped(context),
-                heads: new Set([...this.structure.loops.keys(), ...(this.x87Plan?.cut ?? [])]),
+                heads: headsOf(this.structure.loops, this.x87Plan?.cut),
                 long: this.width.bits === 64, reach: !ownWindows,
                 frames: context.flat !== true, codeBase: this.layout.codeBase ?? 0 });
         // Room for what a region's code comes to, a good sixteen bytes of wasm
@@ -1684,36 +1765,25 @@ export class RegionEmitter {
          * address, made at its first use, its frame table's mask, and whether the
          * code made now takes only addresses below 4 GiB. Null in 4 GiB.
          */
-        const emitter = this;
-        this.space = this.layout.space === undefined ? null : {
-            get whole(){
-                return emitter.lazyLocal(ValType.i64, 'whole');
-            },
+        this.space = this.layout.space === undefined ? null : new SpaceAccess(this,
             // An entry's byte offset: 4 bytes, a memory64's 8.
-            frameMask: (this.layout.space / 0x10000 - 1) * (this.layout.entryBytes ?? 4),
-            low: false,
-        };
+            (this.layout.space / 0x10000 - 1) * (this.layout.entryBytes ?? 4));
         this.b.space = this.space;
         /**
          * The frame table every access goes through (`Body.frames`,
          * `roadmap/mmu.md`): where it lies, and the locals an access's address
          * and a store's value are held in while it is looked up.
          */
-        /** @param {number} type @param {number} [second] */
-        const scratch = (type, second = 0)=>emitter.lazyLocal(type, second ? 'second' : 'scratch');
         // Null where the module is flat (`ModuleContext.flat`): each access site's own way.
-        this.frames = context.flat === true ? null : { at: mmuAt(this.layout),
-            base: this.layout.ramBase,
-            address: ()=>emitter.lazyLocal(ValType.i32, 'address'),
-            scratch,
-            armed: -1 };
+        this.frames = context.flat === true ? null : new FrameAccess(this);
         this.b.frames = this.frames;
         this.b.range = this.width.range ?? -1;
         /** A memory64's (`Body.memory64`): a store's values held in the frames' scratch. */
-        this.memory64 = memory64Of(this.layout, scratch);
+        this.memory64 = this.layout.address !== 'i64' ? null : memory64Of(this.layout,
+            (type, second = 0)=>this.lazyLocal(type, second ? 'second' : 'scratch'));
         this.b.memory64 = this.memory64;
         /** Each access group's frame delta local (`frameDelta`). @type {Map<object, number>} */
-        this.frameDeltas = new Map();
+        this.frameDeltas = spareMap();
         /** The stack's delta local (`stackDelta`), -1 until made. */
         this.stackDeltaLocal = -1;
         this.usesStackDelta = false;
@@ -1722,9 +1792,9 @@ export class RegionEmitter {
         /** The next access's address where the code fixes it, else -1 (`armFixed`). */
         this.fixedNext = -1;
         /** By frame, the delta local of a frame the code addresses fixed (`fixedFrameDelta`). @type {Map<number, number>} */
-        this.fixedFrames = new Map();
+        this.fixedFrames = spareMap();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
-        this.fixedPages = new Map();
+        this.fixedPages = spareMap();
         this.lazyLocals = i32Table(LOCAL_USES.pagesShut + 1).fill(-1);
         this.hasFixedOperands = this.frames !== null && !(frameFallback & 2)
             && this.use.fixed;
@@ -1773,16 +1843,16 @@ export class RegionEmitter {
          * @type {{ kind: number, width: number } | null | undefined} */
         this.hint = undefined;
         /** @type {Map<string, number>} */
-        this.unsupported = new Map();
+        this.unsupported = spareMap();
         /**
          * Why each left-out instruction was left out and the shape of the
          * block it sat in: `opcode (reason; entry kinds; entry x87)`. What
          * `unsupported` counts by opcode, split by cause, for the diagnostics.
          * @type {Map<string, number>}
          */
-        this.refusals = new Map();
+        this.refusals = spareMap();
         /** @type {Map<string, number>} */
-        this.relaxedReads = new Map();
+        this.relaxedReads = spareMap();
         /** The x87 emitter's reason for the current instruction being left out.
          * @type {string | null} */
         this.x87RefusalReason = null;
@@ -1792,7 +1862,7 @@ export class RegionEmitter {
          * a transfer into one would come straight back to the same address.
          * @type {Set<number>}
          */
-        this.leaving = new Set();
+        this.leaving = spareSet();
         this.blockIndex = 0;
         /**
          * By block, the locals its code writes, every copy of it in this function
@@ -1866,7 +1936,7 @@ export class RegionEmitter {
          * registers it tests from hold now (`planTestedOnce`).
          * @type {Map<number, number>}
          */
-        this.testedOnce = new Map();
+        this.testedOnce = spareMap();
         /** Whether the block's port write called the host from here and went on. */
         this.trapped = false;
         /** Blocks emitted as loops onto themselves. */
@@ -2025,11 +2095,11 @@ export class RegionEmitter {
         // The vector registers the region touches, found by a scan, each given
         // a local: loaded in the prologue, and written back when written.
         /** @type {Map<number, number>} xmm index -> local */
-        this.xmmLocals = new Map();
+        this.xmmLocals = spareMap();
         /** @type {Map<number, number>} mm index -> local */
-        this.mmLocals = new Map();
+        this.mmLocals = spareMap();
         /** @type {Set<number>} */
-        this.xmmWritten = new Set();
+        this.xmmWritten = spareSet();
         /**
          * The xmm registers whose low lane a scalar float form left in a local
          * of its own as well (`setLow` in simd.js), for the next scalar form
@@ -2037,15 +2107,15 @@ export class RegionEmitter {
          * straight line, forgotten at any other write of the register.
          * @type {Map<number, { local: number, double: boolean }>}
          */
-        this.lows = new Map();
+        this.lows = spareMap();
         /** Those locals, one an xmm register and width. @type {Map<string, number>} */
-        this.lowLocals = new Map();
+        this.lowLocals = spareMap();
         /**
          * The locals a fused float compare keeps its operands in while
          * instructions stand between it and its branch (`compareLocal`), by
          * operand and width. @type {Map<string, number>}
          */
-        this.compareLocals = new Map();
+        this.compareLocals = spareMap();
         /** The i32 local a fused `bt` keeps its bit in (`fuseBitTest`), -1 until made. */
         this.bitLocal = -1;
         /**
@@ -2055,9 +2125,9 @@ export class RegionEmitter {
          * other lanes are zero too (a scalar load wrote the register).
          * @type {Map<number, 'replace' | 'zero'>}
          */
-        this.pendingLows = new Map();
+        this.pendingLows = spareMap();
         /** @type {Set<number>} */
-        this.mmWritten = new Set();
+        this.mmWritten = spareSet();
         /** The instruction being emitted. @type {import('../decode/decoder.js').Instruction} */
         this.current = region.blocks[0].instructions[0];
         /** A store was emitted for the current instruction: check `stale` after it. */
@@ -2099,6 +2169,28 @@ export class RegionEmitter {
          *     chained?: boolean, window?: 'exact' | 'entry', stackAt?: number })[]}
          */
         this.deferred = [];
+    }
+
+    /** Its maps and sets nothing was put in go to the next emitter; what is left in the
+     * others is this region's answer, or garbage. */
+    giveBack(){
+        keepMap(this.rejoins);
+        keepMap(this.frameDeltas);
+        keepMap(this.fixedFrames);
+        keepMap(this.fixedPages);
+        keepMap(this.unsupported);
+        keepMap(this.refusals);
+        keepMap(this.relaxedReads);
+        keepMap(this.testedOnce);
+        keepMap(this.xmmLocals);
+        keepMap(this.mmLocals);
+        keepMap(this.lows);
+        keepMap(this.lowLocals);
+        keepMap(this.compareLocals);
+        keepMap(this.pendingLows);
+        keepSet(this.leaving);
+        keepSet(this.xmmWritten);
+        keepSet(this.mmWritten);
     }
 
     /** The local an xmm register lives in. @param {number} index @param {boolean} [write] */
@@ -2342,31 +2434,49 @@ export class RegionEmitter {
     emit(){
         const functionIndex = this.emitFunction();
         const { blocks } = this.region;
-        // Several copies can share an address. Only the original can own an entry.
-        const labels = new Map();
         /** @type {[number, number][] | undefined} */
         let privateLabels;
+        /** @type {[number, number][]} */
+        const labels = [];
         for (let at = 0; at < blocks.length; at++)
         {
+            // Several copies can share an address. Only the original can own an entry.
             const { start } = blocks[at];
             if (start < SITE)
             {
-                labels.set(start, this.entryLabel(at));
+                labels.push([start, this.entryLabel(at)]);
             }
             else if (this.context.check)
             {
                 (privateLabels ??= []).push([this.entryLabel(at), guestOf(start)]);
             }
         }
+        /** @type {Set<number> | null} */
+        let cut = null;
+        for (const list of [this.x87.cut, this.unknownBlocks(), this.leaving, this.shapedBlocks(),
+            this.closed])
+        {
+            for (const at of list)
+            {
+                cut = (cut ?? new Set()).add(this.entryLabel(at));
+            }
+        }
+        /** @type {Set<number> | null} */
+        let closed = null;
+        for (let k = 0; k < this.closed.length; k++)
+        {
+            const { start } = blocks[this.closed[k]];
+            closed = start < SITE ? (closed ?? new Set()).add(start) : closed;
+        }
+        this.giveBack();
         return {
             functionIndex, copiesIndex: this.copiesIndex, labels,
             ...privateLabels ? { privateLabels } : {},
-            unsupported: this.unsupported, refusals: this.refusals, relaxedReads: this.relaxedReads,
+            unsupported: this.unsupported.size > 0 ? this.unsupported : NO_COUNTS,
+            refusals: this.refusals.size > 0 ? this.refusals : NO_COUNTS,
+            relaxedReads: this.relaxedReads.size > 0 ? this.relaxedReads : NO_COUNTS,
             instructions: this.instructions,
-            cut: new Set([...this.x87.cut, ...this.unknownBlocks(), ...this.leaving,
-                ...this.shapedBlocks(), ...this.closed].map(at=>this.entryLabel(at))),
-            closed: new Set(this.closed.map(at=>this.region.blocks[at].start)
-                .filter(start=>start < SITE)),
+            cut: cut ?? NO_LABELS, closed: closed ?? NO_LABELS,
             entryTop: this.entryTop, loops: this.loops, x87Guards: this.x87.guards,
             x87RelaxedReads: this.x87.relaxedReads, fusedCompares: this.fusedCompares,
             folds: this.folds, stackProofs: this.stackRebased ? -1 : this.proofCount,
@@ -5191,6 +5301,7 @@ export class RegionEmitter {
                 sources: this.sources },
             rejoin: this.selfIndex });
         const functionIndex = copies.emitFunction();
+        copies.giveBack();
         this.copiesIndex = functionIndex;
         const { b } = this;
         b.localGet(Local.label).i32const(2 * this.region.blocks.length).op(I32.geU);
@@ -6418,12 +6529,17 @@ export class RegionEmitter {
      * and the runtime forms a region for them at the top the machine has.
      */
     unknownBlocks(){
-        const x = this.x87;
-        if (!x.active)
+        const states = this.x87.active ? this.x87.states : NO_BLOCKS;
+        /** @type {number[] | null} */
+        let out = null;
+        for (let at = 0; at < states.length; at++)
         {
-            return [];
+            if (states[at] === null)
+            {
+                (out ??= []).push(at);
+            }
         }
-        return x.states.flatMap((state, index)=>state === null ? [index] : []);
+        return out ?? NO_BLOCKS;
     }
 
     /**
@@ -6434,22 +6550,35 @@ export class RegionEmitter {
      * write the top back for a stack it does not have. No entry for them.
      */
     shapedBlocks(){
-        const x = this.x87;
-        if (!x.active)
+        const { states } = this.x87;
+        const { blocks, entry } = this.region;
+        if (!this.x87.active)
         {
-            return [];
+            return NO_BLOCKS;
         }
         // The entry's block by its address: it is the first in address order
         // only when nothing the region reaches lies below it.
-        const at = this.region.blocks.findIndex(block=>block.start === this.region.entry);
-        const entry = x.states[at];
-        if (entry === undefined)
+        let from = -1;
+        for (let at = 0; at < blocks.length && from < 0; at++)
         {
-            return [];
+            from = blocks[at].start === entry ? at : -1;
         }
-        return x.states.flatMap((state, index)=>
-            index !== at && state !== null
-                && (entry === null || !sameState(state, entry)) ? [index] : []);
+        const known = from < 0 ? undefined : states[from];
+        if (known === undefined)
+        {
+            return NO_BLOCKS;
+        }
+        /** @type {number[] | null} */
+        let out = null;
+        for (let at = 0; at < states.length; at++)
+        {
+            const state = states[at];
+            if (at !== from && state !== null && (known === null || !sameState(state, known)))
+            {
+                (out ??= []).push(at);
+            }
+        }
+        return out ?? NO_BLOCKS;
     }
 
     /** Closes the block's loop onto itself, when it is one. */

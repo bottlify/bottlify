@@ -364,6 +364,13 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
 
 /** @typedef {NonNullable<Parameters<typeof emitBatch>[0][number]>} EmitJob */
 
+/** @type {any[]} */
+const NOTHING = [];
+
+/** What a set or a map holds: most of a region's are empty, and answer one array.
+ * @template T @param {Iterable<T> & { size: number }} of @returns {T[]} */
+const listOf = of=>(of.size === 0 ? NOTHING : [...of]);
+
 /**
  * A relink forms one miss at a time so only one region needs to fit.
  * `before` gives each job's last `keptAs` for diagnosing misses.
@@ -492,15 +499,15 @@ function emitJobs(count, jobAt, layout, features, options, cache, before = undef
                 copiesIndex = translation.copiesIndex;
                 const { privateLabels } = translation;
                 built = {
-                    labels: [...translation.labels],
+                    labels: translation.labels,
                     ...privateLabels ? { privateLabels } : {},
-                    cut: [...translation.cut],
-                    closed: [...translation.closed],
+                    cut: listOf(translation.cut),
+                    closed: listOf(translation.closed),
                     entryTop: translation.entryTop,
                     instructions: translation.instructions,
-                    unsupported: [...translation.unsupported],
-                    refusals: [...translation.refusals],
-                    relaxedReads: [...translation.relaxedReads],
+                    unsupported: listOf(translation.unsupported),
+                    refusals: listOf(translation.refusals),
+                    relaxedReads: listOf(translation.relaxedReads),
                     x87RelaxedReads: translation.x87RelaxedReads,
                 };
                 // Kept only when the region added its function, and its copies'
