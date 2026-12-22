@@ -19,7 +19,7 @@
  */
 
 import { joinedSpace } from '../../cache/module.js';
-import { createCorkHost } from './cork-host.js';
+import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { storeClient } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
 import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
@@ -176,6 +176,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     const link = side.open(here.parent);
     opened = link;
     const engine = await import(engineUrl);
+    await loadHostEngine({ ...config, engine, run: here }, interpreter ?? null);
     storeRelay = storeClient({ ask: (method, args)=>link.ask('store', method, args),
         call: (method, args)=>link.call('store', method, args),
         tell: (method, args)=>link.tell('store', method, args) }, engine.recordFrames);

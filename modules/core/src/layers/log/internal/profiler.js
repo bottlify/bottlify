@@ -263,6 +263,8 @@ export function createProfiler(options){
      */
     const openByKind = new Float64Array(KINDS.length);
     const openSampled = new Float64Array(KINDS.length);
+    /** The last phase's duration (`measured`). */
+    const measured = new Float64Array(1);
     /** @type {Map<string, PhaseRow>} */
     const rows = new Map();
     /** The rows whose figures changed since they last went to the table. @type {PhaseRow[]} */
@@ -430,13 +432,13 @@ export function createProfiler(options){
          *     for, when a caller times one in every few rather than each --
          *     and whether it is timed exactly when its parent is, the parent
          *     carrying the same weight.
-         * @returns {number} the phase's measured duration, unweighted
          */
         end(name, detail){
             if (depth === 0)
             {
                 noteImbalance(`end(${name ?? ''}) at depth 0`);
-                return 0;
+                measured[0] = 0;
+                return;
             }
             depth--;
             const entry = stack[depth];
@@ -512,8 +514,14 @@ export function createProfiler(options){
                     }
                 }
             }
-            return elapsed;
+            measured[0] = elapsed;
         },
+
+        /**
+         * What the last phase to end took, unweighted. Asked for, not answered by `end`:
+         * few want it, and a duration a call answers is a number boxed at every phase.
+         */
+        measured: ()=>measured[0],
 
         /**
          * Something the frame paid for that is not a phase of its own: a

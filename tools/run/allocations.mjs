@@ -20,7 +20,7 @@
  * whichever is free.
  *
  *   node tools/run/allocations.mjs [--program d3d8,d3d9,gl,gl-vsync,threads] [--frames 20,80]
- *       [--draws 50] [--interval 512] [--top 15] [--runs 1] [--root DIR] [--json]
+ *       [--draws 50] [--interval 1064] [--top 15] [--runs 1] [--root DIR] [--json]
  *
  * The sampler counts a typed array's header, not its backing store, which
  * lives outside the JS heap (`tools/fixtures/allocation.mjs` reads those for
@@ -48,7 +48,7 @@ const root = pathToFileURL(`${rootDir}/`).href;
 const programs = flag('--program', 'd3d8,d3d9,gl').split(',');
 const [fewFrames, manyFrames] = flag('--frames', '20,80').split(',').map(Number);
 const draws = Number(flag('--draws', '50'));
-const interval = Number(flag('--interval', '512'));
+const interval = Number(flag('--interval', '1064'));
 const top = Number(flag('--top', '15'));
 const runs = Number(flag('--runs', '1'));
 const json = args.includes('--json');
@@ -121,7 +121,7 @@ async function measure(kind, frames){
     /** @type {number | undefined} */
     let code;
     // The run alone: what making the machine allocated is no frame's, and its size is noise.
-    const before = new Map((await heaps.begin()).map(({ name, profile })=>[name, profile]));
+    await heaps.begin();
     /** @type {{ name: string, profile: any }[]} */
     let profiles;
     try
@@ -157,7 +157,7 @@ async function measure(kind, frames){
     {
         const sites = threads.get(kindOf(name)) ?? new Map();
         threads.set(kindOf(name), sites);
-        for (const one of heapSites(profile, before.get(name)).sites)
+        for (const one of heapSites(profile, { interval }).sites)
         {
             sites.set(one.site, (sites.get(one.site) ?? 0) + one.bytes);
             labels.set(one.site, siteLabel(one));

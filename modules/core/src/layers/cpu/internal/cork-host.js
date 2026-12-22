@@ -28,7 +28,7 @@
  */
 
 import { writeMade } from '../../../system/port.js';
-import { ACCOUNT_UNIT, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_TRIMMED, RUN_HOLDER, deltaOf,
+import { ACCOUNT_UNIT, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_TRIMMED, RUN_HOLDER,
     framesBytes, isUnmapped, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
     bufferReaching, wordsBytes, zero } from '@bottlify/cellar';
@@ -394,7 +394,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     waitForAsync?: (key: string, timeoutMs: number) => Promise<boolean> }) | null}
  *     [cacheSpace]  A space of the run's cache by its name, read in place: where an image
  *     mapped from a file is read (`mapFile`)
- * @property {(space: string, key: string) => boolean | string} [warmBody]  A body of a space an
+ * @property {(space: string, key: string) => boolean | string | Promise<void>}
+ *     [warmBody]  A body of a space an
  *     image's frame is filled from, brought back by the thread that can (an executor's,
  *     across its link to the process): true where it is here now; false where it was
  *     asked for and comes later, its access's thread parked on it (`frameComing`)
@@ -518,6 +519,32 @@ export function runSharedCharge(budget){
 }
 
 /**
+ * Whether a host's guest lies in a space larger than its RAM, or as large: a 2 GiB
+ * bottle's frames lie anywhere too.
+ *
+ * @param {Pick<CorkHostConfig, 'engine' | 'space' | 'memorySize'>} config
+ */
+const isSpaced = ({ engine, space, memorySize })=>space !== undefined && space >= memorySize
+    && typeof engine?.nullFrameOf === 'function';
+
+/**
+ * Loads what `createCorkHost`, which waits for nothing, needs of the engine for this
+ * config: the one build of its interpreter in wasm that the layout it makes runs.
+ *
+ * @param {Pick<CorkHostConfig, 'engine' | 'space' | 'memorySize' | 'bits' | 'run' | 'cork'>} config
+ * @param {import('../engine.js').WasmInterpreterModule | null} [interpreter]  the process's,
+ *     compiled, where it hands it over (`reuseInterpreter`)
+ */
+export async function loadHostEngine(config, interpreter = null){
+    const { engine, bits, space, run, cork } = config;
+    if (cork?.wasmInterpreter !== false)
+    {
+        await engine.loadInterpreter?.({ bits, ...isSpaced(config)
+            ? { address: run?.address, ...bits === 64 ? { space } : {} } : {} }, interpreter);
+    }
+}
+
+/**
  * Builds the cork host over a memory of its own.
  *
  * @param {CorkHostConfig} config
@@ -535,9 +562,7 @@ export function createCorkHost(config){
      * frames are given (Cellar's pages), and the process's own range - its state page,
      * tables, other executors' pages - a run of those frames.
      */
-    // A space as large as the RAM (a 2 GiB bottle) is one too: its frames lie anywhere.
-    const spaced = config.space !== undefined && space >= memorySize
-        && typeof engine?.nullFrameOf === 'function';
+    const spaced = isSpaced(config);
     /**
      * The run's memory as this thread opened it, where `what` - something this executor
      * shares with the others - lies: thrown where none was given.
@@ -1012,10 +1037,11 @@ export function createCorkHost(config){
     /** Where frame `frame`'s entry, or its low half, is in the words. @param {number} frame */
     const entryWord = frame=>mmuWord + frame * entryWords;
     /**
-     * The delta of `address`'s frame, brought back first where it is paged out or
-     * trimmed (`faultIn`); a frame that does not come back is the access's page fault,
-     * and to a host call the memory layer's refused access (`GUEST_ACCESS`), which its
-     * program is handed as an access violation rather than the run ending on it.
+     * The delta of `address`'s frame, in frames: an entry's is a whole number of them, and in
+     * bytes it is past a small integer and boxed at a call. The frame is brought back first
+     * where it is paged out or trimmed (`faultIn`); one that does not come back is the access's
+     * page fault, and to a host call the memory layer's refused access (`GUEST_ACCESS`), which
+     * its program is handed as an access violation rather than the run ending on it.
      *
      * @param {number} address
      */
@@ -1030,7 +1056,7 @@ export function createCorkHost(config){
                 const flags = entry & BigInt(FRAME_ENTRY_BITS);
                 if ((Number(flags) & FRAME_AWAY) === 0 || frames === null)
                 {
-                    return Number(entry - flags);
+                    return Number(entry - flags) / 0x10000;
                 }
             }
             else
@@ -1038,7 +1064,7 @@ export function createCorkHost(config){
                 const entry = ramWords[mmuWord + frame];
                 if ((entry & FRAME_AWAY) === 0 || frames === null)
                 {
-                    return deltaOf(entry);
+                    return entry >>> 16;
                 }
             }
         }
@@ -1801,7 +1827,8 @@ export function createCorkHost(config){
     };
     /** Where the bytes of `address` lie in the RAM. @param {number} address */
     const placed = address=>(mmuWord < 0 ? address : entryWords === 2
-        ? address + entryOf(address) : (address + entryOf(address)) >>> 0);
+        ? address + entryOf(address) * 0x10000
+        : (address + entryOf(address) * 0x10000) >>> 0);
     /**
      * Whether `[address, address + length)` lies in frames apart in the RAM: one
      * of its frames' entries is not the first's (one entry is one run of the RAM).
@@ -3699,8 +3726,9 @@ export function createCorkHost(config){
         engineBytes: ()=>engineBytes,
         /** What the translator was given to hold its modules in, if anything. */
         cacheBytes: ()=>cacheBytes ?? null,
-        // The peer still makes its instance over its own stack and registers.
-        compiledInterpreter: ()=>wasmTier?.compiled?.() ?? null,
+        // Compiled for the peer where it is not yet, under a millisecond: the peer then has
+        // no text of it to load. It still makes its instance over its own stack and registers.
+        compiledInterpreter: ()=>wasmTier?.compiled?.(true) ?? null,
         /** @param {import('../engine.js').WasmInterpreterModule} seed */
         reuseInterpreter: seed=>wasmTier?.reuse?.(seed) === true,
         corkDiagnostics: ()=>({

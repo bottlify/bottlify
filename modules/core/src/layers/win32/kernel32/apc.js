@@ -163,7 +163,7 @@ export function createApcs(host){
      * @param {() => void} [taken]  told when it is delivered
      */
     const queue = (thread, routine, args, taken)=>{
-        queueOf(thread).push({ routine: routine >>> 0, args, ...taken ? { taken } : {} });
+        queueOf(thread).push({ routine, args, ...taken ? { taken } : {} });
         queued++;
         const returnTo = thread.parkedReturn;
         const resting = thread.resumeStack;

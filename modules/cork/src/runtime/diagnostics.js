@@ -47,27 +47,29 @@ const FORCED_KEPT = 256;
  * counts, not a measure. A region's record with its empty sets, maps and
  * arrays and its hash; an entry of a set; an element of an array of pairs, or
  * of a map to pairs; a number in an array or a map; a kept typed array
- * beside its bytes; an entry's key and its places; a queued or remembered
+ * beside its bytes; an entry's function, past its row (`entries.js`); a queued or remembered
  * address; a one-byte string beside its characters (a summary's text).
  */
 const STATE_BYTES = Object.freeze({
-    record: 580, setEntry: 12, pair: 78, number: 14, bytesBeside: 260, entry: 30,
+    record: 580, setEntry: 12, pair: 78, number: 14, bytesBeside: 260, entry: 8,
     remembered: 40, text: 24,
 });
 
 /**
  * What a runtime's state holds of the JS heap, estimated by kind from what it
  * counts (`STATE_BYTES`): its regions' records, the code bytes some of them
- * keep (`sources`, counted whole), their summaries' text, the entries, the queue and
+ * keep (`sources`, counted whole), their summaries' text, the entries with those of their
+ * rows (`entryBytes`) that lie in no page of the run's, the queue and
  * the addresses it remembers, and the code pages it keeps copies of (counted
  * whole).
  *
- * @param {{ regions: Iterable<RegionRecord>, entries: number, remembered: number,
+ * @param {{ regions: Iterable<RegionRecord>, entries: number, entryBytes: number,
+ *     remembered: number,
  *     pageBytes: Map<number, Uint8Array> }} kept
  * @returns {{ regions: number, sources: number, summaries: number, entries: number,
  *     queue: number, codePages: number, total: number }}
  */
-export function stateBytesOf({ regions, entries, remembered, pageBytes }){
+export function stateBytesOf({ regions, entries, entryBytes, remembered, pageBytes }){
     const B = STATE_BYTES;
     let records = 0;
     let sources = 0;
@@ -89,7 +91,7 @@ export function stateBytesOf({ regions, entries, remembered, pageBytes }){
     {
         codePages += B.bytesBeside + bytes.length;
     }
-    const counted = { regions: records, sources, summaries, entries: entries * B.entry,
+    const counted = { regions: records, sources, summaries, entries: entryBytes + entries * B.entry,
         queue: remembered * B.remembered, codePages };
     return { ...counted, total: Object.values(counted).reduce((sum, one)=>sum + one, 0) };
 }
@@ -243,6 +245,8 @@ export function createDiagnostics(state){
         windowsOwn: 0,
         // Stores into pages of code the runtime was told of (`storedInto`).
         codeStores: 0,
+        // The laps of the executors' journal, each checking every region against its bytes.
+        laps: { laps: 0, checked: 0, dropped: 0, unread: 0 },
         // The milliseconds of translating, by the part of a batch they are:
         // `translateMs` is their sum, so a frame's own figure and the split
         // always agree.
@@ -327,14 +331,15 @@ export function createDiagnostics(state){
     const forcedAt = new Map();
     // The counter word folded the way the layer folds it: exact as long as
     // reads come less than 2^32 instructions apart.
-    let counted = 0;
-    let lastWord = 0;
+    // In an array: a variable a closure moves is a number boxed at every slice.
+    const folded = new Float64Array(2);
+    const [COUNTED, LAST_WORD] = [0, 1];
     const fold = ()=>{
         const word = counterWord();
-        counted += (word - lastWord) >>> 0;
-        lastWord = word;
+        folded[COUNTED] += (word - folded[LAST_WORD]) >>> 0;
+        folded[LAST_WORD] = word;
     };
-    lastWord = counterWord();
+    folded[LAST_WORD] = counterWord();
 
     /**
      * Why the translator has no entry at an untranslated exit's target, the
@@ -540,25 +545,30 @@ export function createDiagnostics(state){
     // whole snapshot below sorts the exit targets and names each one's
     // reason across the candidate queue -- a third of a loading phase's
     // engine time when it was asked that often.
-    // One record, filled in place and read at once by its caller: asked at
-    // every slice and twice a turn, a record a time was garbage.
+    // One record, each figure worked out as it is read: the loop asks for the modules
+    // twice a turn, and the milliseconds and shares nobody read there were numbers boxed.
     /** @type {ReturnType<Runtime['counters']>} */
-    const sliceCounters = { regions: 0, modules: 0, invalidations: 0, translatedShare: 0,
-        retired: 0, timed: false, translateMs: 0, exits,
+    const sliceCounters = {
+        get regions(){ return rt.regions.size; },
+        get modules(){ return counts.modules; },
+        get invalidations(){ return counts.invalidations; },
+        get translatedShare(){
+            return folded[COUNTED] > 0 ? rt.corkRetired / folded[COUNTED] : 0;
+        },
+        get retired(){ return rt.corkRetired; },
+        // Whether the milliseconds below were measured (`timings`): 0 otherwise.
+        get timed(){
+            return import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.timings === true;
+        },
+        get translateMs(){
+            return counts.formingMs + counts.lookupMs + counts.emitMs + counts.encodeMs
+                + counts.storeMs + counts.instantiateMs + counts.publishMs;
+        },
+        exits,
         ...transferChecks ? { transferChecks: transferChecks.counts } : {} };
     /** @type {Runtime['counters']} */
     const counters = ()=>{
         fold();
-        sliceCounters.regions = rt.regions.size;
-        sliceCounters.modules = counts.modules;
-        sliceCounters.invalidations = counts.invalidations;
-        sliceCounters.translatedShare = counted > 0 ? rt.corkRetired / counted : 0;
-        sliceCounters.retired = rt.corkRetired;
-        // Whether the milliseconds below were measured (`timings`): 0 otherwise.
-        sliceCounters.timed = import.meta.BOTTLIFY_DIAGNOSTICS !== false
-            && settings.timings === true;
-        sliceCounters.translateMs = counts.formingMs + counts.lookupMs + counts.emitMs
-            + counts.encodeMs + counts.storeMs + counts.instantiateMs + counts.publishMs;
         return sliceCounters;
     };
     /** @param {import('@bottlify/cellar').Frames['kindOf']} [kindOf] */
@@ -689,7 +699,7 @@ export function createDiagnostics(state){
             moduleBytes: counts.moduleBytes,
             modules: counts.modules,
             batchModulesHeld: rt.batchInstances.live(),
-            translatedShare: counted > 0 ? rt.corkRetired / counted : 0,
+            translatedShare: folded[COUNTED] > 0 ? rt.corkRetired / folded[COUNTED] : 0,
             retired: rt.corkRetired,
             cacheHits: counts.cacheHits,
             cacheMisses: counts.cacheMisses,
@@ -780,11 +790,16 @@ export function createDiagnostics(state){
             ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.traceStore
                 ? { storeTrace } : {}),
             invalidations: counts.invalidations,
+            // `dropped` by a lap, `unread` of them as their record could not be read at once.
+            journalLaps: { ...counts.laps },
             dropped: counts.dropped,
             queued: rt.queue.size,
             barren: rt.barren.size,
+            // The entries' rows, in the run's spare pages and in arrays of their own.
+            entryBytes: entries.bytes(),
             // The JS heap this state takes, estimated by kind from its counts.
             stateBytes: stateBytesOf({ regions: rt.regions, entries: entries.count(),
+                entryBytes: entries.bytes().own,
                 remembered: rt.queue.size + rt.barren.size + rt.exitTargets.size
                     + (rt.misses?.size ?? 0) + (rt.heatOf?.size ?? 0),
                 pageBytes: rt.pageBytes }),

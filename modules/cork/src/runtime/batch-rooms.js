@@ -12,15 +12,13 @@
  */
 
 import { PAGE_BYTES } from '@bottlify/cellar';
+import { giveSpare, sharesPages, spareCount, takeSpare } from './spare-pages.js';
 
 /** @typedef {import('../emit/workspace.js').WorkspaceRun} WorkspaceRun */
 
 /** The most a batch is lent ahead, as what it makes is only known after: the rest of one
  * that needs more goes into arrays of its own. */
 const LENT_MOST = 4 << 20;
-/** Of the pages free now, the share one batch takes: the rest are there for the program,
- * whose next page would else cost it a frame. */
-const FREE_SHARE = 8;
 /** The most runs of pages a batch is lent: each is a walk of the page account. */
 const RUNS_MOST = 8;
 
@@ -105,8 +103,6 @@ export function createBatchRooms(run, refused, clock = ()=>0){
     let longest = Infinity;
     const counts = { batches: 0, none: 0, ranges: 0, bytes: 0, ownBytes: 0, takeMs: 0,
         longestMs: 0 };
-    const lends = run !== null && typeof SharedArrayBuffer === 'function'
-        && run.memory.buffer instanceof SharedArrayBuffer;
 
     /**
      * Up to `bytes` in runs of free pages, the longest first: at most `most` runs.
@@ -115,34 +111,29 @@ export function createBatchRooms(run, refused, clock = ()=>0){
     const lend = (bytes, most)=>{
         /** @type {Uint8Array[]} */
         const ranges = [];
-        if (!lends || compiles === false)
+        if (!sharesPages(run) || compiles === false)
         {
             return ranges;
         }
-        const { memory, pages } = /** @type {WorkspaceRun} */ (run);
         const began = clock();
         try
         {
             const wanted = Math.ceil(bytes / PAGE_BYTES);
-            // While another waits for pages, those that come free are its own.
-            const share = pages.demand() > 0 ? 0 : Math.floor(pages.free() / FREE_SHARE);
-            const asked = pages.run()?.length;
+            const share = spareCount(run.pages);
             // One range is whole or none; several are what there is.
             let left = most === 1 && share < wanted ? 0 : Math.min(wanted, share);
             let length = most === 1 ? left : Math.min(left, 2 * longest);
             let first = 0;
             while (length > 0 && ranges.length < most)
             {
-                // A take as long as the run another asked for would be given that run.
-                const taken = length === asked ? null : pages.takeRun(length);
-                if (taken === null)
+                const at = takeSpare(run, length);
+                if (at === null)
                 {
                     length = most === 1 ? 0 : length >>> 1;
                     continue;
                 }
-                const at = taken.page * PAGE_BYTES;
                 lent.set(at, { end: at + length * PAGE_BYTES, reads: [] });
-                ranges.push(new Uint8Array(memory.buffer, at, length * PAGE_BYTES));
+                ranges.push(new Uint8Array(run.memory.buffer, at, length * PAGE_BYTES));
                 counts.ranges++;
                 counts.bytes += length * PAGE_BYTES;
                 first ||= length;
@@ -170,13 +161,9 @@ export function createBatchRooms(run, refused, clock = ()=>0){
     };
     /** @param {Uint8Array} range */
     const giveNow = ({ byteOffset: at })=>{
-        const { pages } = /** @type {WorkspaceRun} */ (run);
         const { end } = /** @type {{ end: number }} */ (lent.get(at));
         lent.delete(at);
-        for (let page = at / PAGE_BYTES; page < end / PAGE_BYTES; page++)
-        {
-            pages.give(page);
-        }
+        giveSpare(/** @type {WorkspaceRun} */ (run), at, end - at);
     };
     /**
      * Gives a range back after this turn, in which its batch is published, and after the

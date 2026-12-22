@@ -306,7 +306,7 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
     {
         b.i64const(1n).op(I64.sub);
     }
-    b.localTee(Local.t64).i64const(BigInt(COPY_RUN_LIMIT)).op(I64.geU);
+    b.localTee(Local.t64).i64const(COPY_RUN_LIMIT).op(I64.geU);
     out();
     b.localGet(Local.t64).op(I64.wrap).i32const(1).op(I32.add).localSet(turns);
     // Each side's lowest byte, its whole run in the window: the first turn's
@@ -315,7 +315,7 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
         [loop.source, loop.sourceDisp, from], [loop.target, loop.targetDisp, to]]))
     {
         b.localGet(registerLocal(e, base)).localGet(index).op(I64.add)
-            .i64const(BigInt(disp)).op(I64.add);
+            .i64const(disp).op(I64.add);
         if (step < 0)
         {
             b.localGet(turns).op(I64.extendU).op(I64.sub).i64const(1n).op(I64.add);
@@ -362,11 +362,11 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
         inFrame(e, from, ()=>b.load('i32_8u', ramAt(ram)));
         b.op(I64.extendU).localSet(registerLocal(e, loop.value));
     }
-    b.localGet(turns).op(I64.extendU).i64const(BigInt(step)).op(I64.mul).localGet(index)
+    b.localGet(turns).op(I64.extendU).i64const(step).op(I64.mul).localGet(index)
         .op(I64.add).localSet(index);
     if (loop.copy >= 0)
     {
-        b.localGet(index).i64const(BigInt(step)).op(I64.sub).localSet(registerLocal(e, loop.copy));
+        b.localGet(index).i64const(step).op(I64.sub).localSet(registerLocal(e, loop.copy));
     }
     b.localGet(Local.budget).localGet(charge).op(I32.sub).localSet(Local.budget);
     if (profile !== null)

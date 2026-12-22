@@ -1,0 +1,289 @@
+#!/usr/bin/env node
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * Fails on garbage a settled run did not make before. A run is to make none: the guest's
+ * memory is open to every thread, and an object made at a step goes round it. Each scenario
+ * (`garbage-run.mjs`) is one path of the engine run in node until it settles, and what each
+ * thread allocated a step is held to `garbage-baseline.json`, the sites still to go:
+ *
+ * - objects by the function that made them, run without inlining so that the function is
+ *   the same in every run; one that is not listed fails, and so does one listed that makes
+ *   none now, until `--write` takes it off;
+ * - boxed numbers by thread, run as V8 compiles for production, since a number is boxed or
+ *   not by what was inlined. JavaScriptCore boxes none.
+ *
+ * The list only shrinks: `--write` lowers a site or takes it off, and never adds one.
+ * The amounts are held loosely, as the turns a machine idles through a step vary, and what a
+ * run is accused of has to stand in a second one.
+ *
+ *     node tools/checks/check-garbage.mjs [scenario...] [--write] [--list]
+ */
+
+import { execFile } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { REPO_ROOT, isMain } from '../lib/common.mjs';
+
+const BASELINE = new URL('./garbage-baseline.json', import.meta.url);
+const RUN = fileURLToPath(new URL('./garbage-run.mjs', import.meta.url));
+
+/**
+ * How far past its listed bytes a site or a thread may read before it has grown: a wait's
+ * site reads two to three times over as a frame waits longer. A new site is held strictly.
+ */
+const GROWN = 4;
+/** And the share of its thread's listed bytes a site's growth has to be. */
+const WEIGHS = 0.02;
+/** Samples in every window for a site to be a step's: fewer is chance. */
+const STEADY = 4;
+/**
+ * Samples a listed site's bytes should have given for none to say it is gone. Many: V8 makes
+ * a small object in one run and does without it in the next, by how it optimised.
+ */
+const GONE = 100;
+/** Bytes between two samples, at which a boxed number is told from an object. */
+export const INTERVAL = 1064;
+
+/**
+ * @typedef {{ sites: Record<string, number>, numbers: number }} Listed  bytes a step
+ * @typedef {{ bytes: number, line: number, steady: boolean }} Made
+ * @typedef {{ sites: Map<string, Made>, numbers: number, grain: number }} Measured  `grain`:
+ *     the bytes a step one sample stands for over the whole run
+ * @typedef {{ steps: number, sites: { site: string, bytes: number, samples: number }[] }} Window
+ */
+
+/**
+ * A thread's sites over the windows of a settled run, in bytes a step: the median window's,
+ * steady where every window has it. What came once - a table grown, code compiled - is in
+ * one window and is no step's.
+ * @param {Window[]} windows @returns {Map<string, Made>}
+ */
+export function settled(windows){
+    /** @type {Map<string, { line: number, each: { bytes: number, samples: number }[] }>} */
+    const all = new Map();
+    for (const { steps, sites } of windows)
+    {
+        /** @type {Map<string, { bytes: number, samples: number }>} */
+        const here = new Map();
+        for (const { site, bytes, samples } of sites)
+        {
+            // Two functions of one name in a file are one entry: a line moves with any edit.
+            const [, name, line] = /** @type {string[]} */ (/^(.*?)(?::(\d+))?$/.exec(site));
+            const sum = here.get(name) ?? { bytes: 0, samples: 0 };
+            here.set(name, sum);
+            sum.bytes += bytes / steps;
+            sum.samples += samples;
+            if (!all.has(name))
+            {
+                all.set(name, { line: Number(line ?? 0), each: [] });
+            }
+        }
+        for (const [name, sum] of here)
+        {
+            all.get(name)?.each.push(sum);
+        }
+    }
+    return new Map([...all].map(([name, { line, each }])=>{
+        const bytes = windows.map((_, at)=>each[at]?.bytes ?? 0).sort((a, b)=>a - b);
+        return [name, { bytes: bytes[bytes.length >> 1], line,
+            steady: each.length === windows.length && each.every(one=>one.samples >= STEADY) }];
+    }));
+}
+
+/**
+ * Whether a listed site makes nothing now, by a run long enough to have seen it.
+ * @param {string} site @param {number} bytes  listed
+ * @param {Map<string, Made>} sites @param {number} grain
+ */
+const gone = (site, bytes, sites, grain)=>!sites.get(site)?.bytes && bytes > GONE * grain;
+
+const shown = (/** @type {number} */ bytes)=>String(Number(bytes.toPrecision(3)));
+
+/**
+ * What a scenario's threads made that its list does not allow, a line each.
+ * @param {Record<string, Measured>} measured @param {Record<string, Listed>} listed
+ * @returns {string[]}
+ */
+export function judge(measured, listed){
+    const found = [];
+    for (const [thread, { sites, numbers, grain }] of Object.entries(measured))
+    {
+        const list = listed[thread];
+        if (!list)
+        {
+            found.push(`${thread}: a thread that is not listed`);
+            continue;
+        }
+        const whole = Object.values(list.sites).reduce((sum, bytes)=>sum + bytes, 0);
+        for (const [site, { bytes, line, steady }] of sites)
+        {
+            const allowed = list.sites[site];
+            if (steady && allowed === undefined)
+            {
+                found.push(`${thread}: ${site}:${line} allocates ${shown(bytes)} bytes a step`
+                    + ' and is not listed');
+            }
+            else if (steady && bytes > GROWN * allowed && bytes - allowed > WEIGHS * whole)
+            {
+                found.push(`${thread}: ${site}:${line} allocates ${shown(bytes)} bytes a step, `
+                    + `${allowed} listed`);
+            }
+        }
+        for (const [site, bytes] of Object.entries(list.sites))
+        {
+            if (gone(site, bytes, sites, grain))
+            {
+                found.push(`${thread}: ${site} is listed with ${bytes} bytes a step and makes`
+                    + ' none: take it off (--write)');
+            }
+        }
+        if (numbers > GROWN * list.numbers)
+        {
+            found.push(`${thread}: ${shown(numbers)} bytes of boxed numbers a step, `
+                + `${list.numbers} listed`);
+        }
+    }
+    for (const thread of Object.keys(listed))
+    {
+        if (!measured[thread])
+        {
+            found.push(`${thread}: not measured: the run had none`);
+        }
+    }
+    return found;
+}
+
+/**
+ * Two runs of a scenario as one that has only what both have, the less of each: how often a
+ * thread slept in a step is the machine's, and makes a wait's site read several times over.
+ * @param {Record<string, Measured>} one @param {Record<string, Measured>} other
+ * @returns {Record<string, Measured>}
+ */
+export const agreed = (one, other)=>Object.fromEntries(Object.entries(one)
+    .filter(([thread])=>other[thread])
+    .map(([thread, { sites, numbers, grain }])=>{
+        const there = other[thread];
+        return [thread, { numbers: Math.min(numbers, there.numbers), grain: Math.min(grain,
+            there.grain) / 2, sites: new Map([...there.sites, ...sites].map(([site, made])=>{
+            const [a, b] = [sites.get(site), there.sites.get(site)];
+            return [site, { line: made.line, bytes: Math.min(a?.bytes ?? 0, b?.bytes ?? 0),
+                steady: Boolean(a?.steady && b?.steady) }];
+        })) }];
+    }));
+
+/**
+ * The list with what is gone taken off and what fell lowered; nothing added, nothing raised.
+ * @param {Record<string, Measured>} measured @param {Record<string, Listed>} listed
+ * @returns {Record<string, Listed>}
+ */
+export function shrink(measured, listed){
+    return Object.fromEntries(Object.entries(listed).map(([thread, list])=>{
+        const now = measured[thread];
+        return [thread, !now ? list : {
+            sites: Object.fromEntries(Object.entries(list.sites)
+                .filter(([site, bytes])=>!gone(site, bytes, now.sites, now.grain))
+                .map(([site, bytes])=>{
+                    const made = now.sites.get(site);
+                    // Within what a run varies by, the larger stays: the least of many
+                    // runs would accuse the next one.
+                    return [site, made && bytes > Math.max(GROWN * made.bytes, GONE * now.grain)
+                        ? Number(shown(made.bytes)) : bytes];
+                })),
+            numbers: list.numbers > GROWN * now.numbers ? Number(shown(now.numbers))
+                : list.numbers }];
+    }));
+}
+
+/**
+ * V8's flags of the pass that names an object's function: nothing inlined into another, and
+ * a function optimised after a few hundred calls, not thousands, so that one called once a
+ * frame settles in seconds, and in the same tier every run.
+ */
+const NAMED = ['--no-turbo-inlining', '--no-maglev-inlining', '--invocation-count-for-maglev=100',
+    '--invocation-count-for-turbofan=400', '--invocation-count-for-osr=100'];
+
+/**
+ * A scenario measured, both passes, one after the other: they time nothing but would take
+ * the processor from each other's executors.
+ * @param {string} scenario @returns {Promise<Record<string, Measured>>}
+ */
+export async function measure(scenario){
+    const pass = async(/** @type {string[]} */ flags, /** @type {string} */ what)=>
+        JSON.parse((await promisify(execFile)(process.execPath,
+            [...flags, RUN, scenario, what], { cwd: REPO_ROOT, maxBuffer: 1 << 28 })).stdout);
+    const objects = await pass(NAMED, 'objects');
+    const numbers = await pass([], 'numbers');
+    return Object.fromEntries(Object.keys(objects).map(thread=>[thread, {
+        sites: settled(objects[thread]),
+        grain: INTERVAL / objects[thread]
+            .reduce((/** @type {number} */ sum, /** @type {Window} */ one)=>sum + one.steps, 0),
+        numbers: [...settled(numbers[thread] ?? []).values()]
+            .reduce((sum, { bytes, steady })=>sum + (steady ? bytes : 0), 0) }]));
+}
+
+/**
+ * A scenario held to its list: measured, and where that accuses it, measured once more.
+ * @param {string} scenario @param {Record<string, Listed>} listed
+ */
+export async function check(scenario, listed){
+    const measured = await measure(scenario);
+    if (judge(measured, listed).length === 0)
+    {
+        return { measured, found: [] };
+    }
+    const both = agreed(measured, await measure(scenario));
+    return { measured: both, found: judge(both, listed) };
+}
+
+/** @returns {Record<string, Record<string, Listed>>} */
+export const baseline = ()=>JSON.parse(readFileSync(BASELINE, 'utf8'));
+
+if (isMain(import.meta.url))
+{
+    const argv = process.argv.slice(2);
+    const listed = baseline();
+    const named = argv.filter(arg=>!arg.startsWith('--'));
+    for (const scenario of named.length > 0 ? named : Object.keys(listed))
+    {
+        if (!listed[scenario])
+        {
+            throw new Error(`no scenario ${scenario}: one of ${Object.keys(listed).join(', ')}`);
+        }
+        const { measured, found } = await check(scenario, listed[scenario]);
+        if (argv.includes('--write'))
+        {
+            listed[scenario] = shrink(measured, listed[scenario]);
+        }
+        process.exitCode = found.length > 0 ? 1 : process.exitCode;
+        const sums = Object.entries(measured).map(([thread, { sites, numbers }])=>`${thread} ${
+            shown([...sites.values()].reduce((sum, { bytes })=>sum + bytes, 0))} + ${
+            shown(numbers)} in numbers`);
+        console.log(`${scenario}: bytes a step: ${sums.join('; ')}`);
+        if (argv.includes('--list'))
+        {
+            for (const [thread, { sites }] of Object.entries(measured))
+            {
+                for (const [site, { bytes, line, steady }] of
+                    [...sites].sort((a, b)=>b[1].bytes - a[1].bytes))
+                {
+                    console.log(`${shown(bytes).padStart(9)}  ${thread} ${site}:${line}${
+                        steady ? '' : ' (not in every window)'}`);
+                }
+            }
+        }
+        for (const line of found)
+        {
+            console.error(`  ${line}`);
+        }
+    }
+    if (argv.includes('--write'))
+    {
+        writeFileSync(BASELINE, `${JSON.stringify(listed, null, 1)}\n`);
+    }
+}

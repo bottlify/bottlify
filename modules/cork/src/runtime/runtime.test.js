@@ -5314,6 +5314,54 @@ test('a hot window across separated frames runs up to the change of frame', asyn
     assert.fail('every entry still leaves held with nothing retired');
 });
 
+for (const late of [false, true])
+{
+    test(`a runtime released ${late ? 'before its block map is read' : 'with no flush'} sends no`
+        + ' blocks after', async t=>{
+        const { memoryTranslationStore } = await import('./cache.js');
+        const settle = async()=>{
+            for (let i = 0; i < 20; i++)
+            {
+                await new Promise(resolve=>setImmediate(resolve));
+            }
+        };
+        t.mock.timers.enable({ apis: ['setInterval'] });
+        const kept = memoryTranslationStore();
+        let sent = 0;
+        /** @type {() => void} */
+        let read = ()=>{};
+        const held = late ? new Promise(resolve=>{
+            read = ()=>resolve(undefined);
+        }) : undefined;
+        const store = { ...kept, append: async()=>{
+            sent++;
+        }, get: async(/** @type {string} */ key)=>{
+            await (key.includes('blocks') ? held : undefined);
+            return kept.get(key);
+        } };
+        const m = machine({ store, bundleId: 'test' });
+        const publish = async(/** @type {number} */ at)=>{
+            m.write(at, COUNTDOWN);
+            m.runtime.noteHot(at);
+            await m.runtime.translatePending();
+            await settle();
+            assert.ok(m.runtime.entryOf(at) >= 0);
+        };
+        await publish(CODE);
+        if (!late)
+        {
+            t.mock.timers.tick(3000);
+            assert.equal(sent, 1, 'its blocks sent while it lives');
+        }
+        await publish(CODE + 0x100);
+        m.runtime.releaseModules?.();
+        read();
+        await settle();
+        t.mock.timers.tick(10_000);
+        assert.equal(sent, late ? 0 : 1);
+    });
+}
+
 test('repeated held exits allocate no list of regions', async()=>{
     const m = machine();
     m.write(CODE, [0x40, 0x89, 0x03, 0x89, 0x43, 4, 0xf4]);

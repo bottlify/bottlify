@@ -152,6 +152,9 @@ export async function heapSnapshot(cdp, session, path){
     }
 }
 
+/** The bytes between two samples of a worker's allocations. */
+export const HEAP_INTERVAL = 32768;
+
 /**
  * Profiles every worker a page creates from now on (and the workers those
  * create), each caught at its first instruction. `stop` answers one profile
@@ -171,7 +174,7 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
     const interval = options.intervalMicros ?? 500;
     const heap = options.heap ?? null;
     const sampleHeap = (/** @type {string} */ worker)=>cdp.send('HeapProfiler.startSampling', {
-        samplingInterval: 32768,
+        samplingInterval: HEAP_INTERVAL,
         includeObjectsCollectedByMajorGC: true,
         includeObjectsCollectedByMinorGC: heap === 'all',
     }, worker);

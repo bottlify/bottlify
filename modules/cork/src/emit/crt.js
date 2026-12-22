@@ -87,7 +87,7 @@ function crtCall(e, instruction){
         if (isLong(e))
         {
             b.load('i64', { guest: true, offset: e.layout.ramBase })
-                .i64const(BigInt(/** @type {number} */ (instruction.crtTarget))).op(I64.ne);
+                .i64const(/** @type {number} */ (instruction.crtTarget)).op(I64.ne);
         }
         else
         {

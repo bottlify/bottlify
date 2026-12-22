@@ -61,7 +61,7 @@ import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
 import { heapSites, siteLines } from '../lib/heap-sites.mjs';
 import { toPng } from '../lib/png.mjs';
-import { describeProfile, heapSnapshot, profileWorkers, summarise }
+import { HEAP_INTERVAL, describeProfile, heapSnapshot, profileWorkers, summarise }
     from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
@@ -70,7 +70,7 @@ import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } fro
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeKept,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
-    describeStoredModules, describeWriteWatch, liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
+    describeLaps, describeStoredModules, describeWriteWatch, liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -946,6 +946,7 @@ function describeCork(cork, say){
     say(`    ${describeKept(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
     say(`    ${describeStoredModules(cork)}`);
+    say(`    ${describeLaps(cork)}`);
     // Modules alive past those held: code a relink replaced that something still keeps.
     say(`    ${describeModuleLives(cork)}`);
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).
@@ -2604,7 +2605,7 @@ export async function game(options){
                         JSON.stringify({ ...one.allocations, bottlify: { name: one.name,
                             url: one.url, seconds: one.windowMs / 1000,
                             frames: presents ? framesIn(one, presents) : null,
-                            garbage: options.heapProfile } }));
+                            garbage: options.heapProfile, interval: HEAP_INTERVAL } }));
                 }
             }
             if (heapSeries.length > 0)
@@ -3080,7 +3081,8 @@ the run as it stands: ${path}`;
         result.cpuProfiles = (cpuProfiles ?? []).map(one=>({
             url: one.url, windowMs: one.windowMs,
             summary: summarise(one.profile, one.windowMs, 40, result.memoryLayout ?? []),
-            allocations: one.allocations ? heapSites(one.allocations) : null,
+            allocations: one.allocations
+                ? heapSites(one.allocations, { interval: HEAP_INTERVAL }) : null,
             frames: framesIn(one, result.presentTimes ?? []),
         }));
         // The whole page: a picture taller than the window is cut off otherwise.

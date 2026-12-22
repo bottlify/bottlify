@@ -20,6 +20,10 @@ import { fileFetcher, writeBundle } from '../../modules/core/src/bundle-node.js'
 /** How many words of the journal an exception takes (`catches`). */
 const CAUGHT = 5;
 
+/** What hands an exception to the program, by how it `catches` it. */
+const CATCHERS = { filter: 'SetUnhandledExceptionFilter',
+    vectored: 'AddVectoredExceptionHandler' };
+
 /** What a variable holds: an answer, or a structure a call fills. */
 const VARIABLE = 256;
 
@@ -35,12 +39,13 @@ export const JOURNAL = 'C:\\journal.bin';
  */
 
 /**
- * @typedef {{ call: string, with: Operand[], into?: string, note?: boolean }
+ * @typedef {{ call: string, dll?: string, with: Operand[], into?: string, note?: boolean }
  *     | { peek: string, at: number } | { poke: string, at: number, value: number }
- *     | { catches: true } | { note: string }
+ *     | { catches: 'filter' | 'vectored' } | { note: string }
  *     | { sweep: string, at: number, stride: number, count: number }} Step
  *     `sweep`: the sum of `count` words `stride` bytes apart, noted. `catches`: from here
- *     an exception ends the program, noted here: its code, how many parameters, the first
+ *     an exception ends the program, noted here by its top-level filter or a vectored
+ *     handler: its code, how many parameters, the first
  *     three (`CAUGHT` words, zeros where there was none).
  */
 
@@ -68,21 +73,21 @@ export function programOf(bits, steps, journal = JOURNAL){
     /** @type {Record<string, number[]>} */
     const data = { done: [0, 0, 0, 0],
         journal: new Array(4 * CAUGHT * (steps.length + 1)).fill(0) };
-    /** @type {Set<string>} */
-    const calls = new Set();
+    /** Each function called, by its library. @type {Map<string, string>} */
+    const calls = new Map();
     /** @type {Map<string, string>} */
     const texts = new Map();
     for (const step of all)
     {
         if ('catches' in step)
         {
-            calls.add('SetUnhandledExceptionFilter');
+            calls.set(CATCHERS[step.catches], 'KERNEL32.dll');
         }
         if (!('call' in step))
         {
             continue;
         }
-        calls.add(step.call);
+        calls.set(step.call, step.dll ?? 'KERNEL32.dll');
         for (const name of step.into === undefined ? [] : [`v:${step.into}`])
         {
             data[name] ??= new Array(VARIABLE).fill(0);
@@ -100,8 +105,14 @@ export function programOf(bits, steps, journal = JOURNAL){
             }
         }
     }
+    /** @type {Record<string, string[]>} */
+    const imports = {};
+    for (const [name, dll] of calls)
+    {
+        (imports[dll] ??= []).push(name);
+    }
     return buildExe({
-        bits, data, codeSize: 256 + all.length * 200, imports: { 'KERNEL32.dll': [...calls] },
+        bits, data, codeSize: 256 + all.length * 200, imports,
         code: ({ iat, at, code })=>{
             /** @type {number[]} */
             const out = wide ? [0x48, 0x83, 0xec, 0x68] : [];
@@ -139,11 +150,12 @@ export function programOf(bits, steps, journal = JOURNAL){
                 }
                 if ('catches' in step)
                 {
-                    // SetUnhandledExceptionFilter(handler)
-                    out.push(wide ? 0xb9 : 0x68);
+                    // SetUnhandledExceptionFilter(handler) or (1, handler)
+                    const second = step.catches === 'vectored';
+                    out.push(...wide ? second ? [0xb9, 1, 0, 0, 0, 0xba] : [0xb9] : [0x68]);
                     caught = { patch: out.length, word: noted };
-                    out.push(0, 0, 0, 0, 0xff, ...(wide ? [0x14, 0x25] : [0x15]),
-                        ...u32(iat('SetUnhandledExceptionFilter')));
+                    out.push(0, 0, 0, 0, ...second && !wide ? [0x6a, 1] : [], 0xff,
+                        ...(wide ? [0x14, 0x25] : [0x15]), ...u32(iat(CATCHERS[step.catches])));
                     noted += CAUGHT;
                     continue;
                 }

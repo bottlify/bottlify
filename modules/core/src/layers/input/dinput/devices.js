@@ -178,6 +178,49 @@ export function objectsOf(kind){
  * @property {number} [wheel]
  */
 
+/** An event's fields in the ring: its object's offset, its value, when, and its number. */
+export const EVENT = Object.freeze({ OFFSET: 0, DATA: 1, TIME: 2, SEQUENCE: 3 });
+const EVENT_WORDS = 4;
+
+/**
+ * Buffered events, oldest first, four words each in one array written over in turn. It grows
+ * to what a program leaves unread, not to the size it asked for, which may be anything.
+ */
+function eventRing(){
+    let words = new Int32Array(16 * EVENT_WORDS);
+    let first = 0;
+    let count = 0;
+    /** Where the event `index` from the oldest lies. @param {number} index */
+    const at = index=>(first + index) * EVENT_WORDS % words.length;
+    return {
+        length: ()=>count,
+        /** @param {number} offset @param {number} data @param {number} time @param {number} sequence */
+        push(offset, data, time, sequence){
+            if (count * EVENT_WORDS === words.length)
+            {
+                const grown = new Int32Array(words.length * 2);
+                const head = first * EVENT_WORDS;
+                grown.set(words.subarray(head));
+                grown.set(words.subarray(0, head), words.length - head);
+                words = grown;
+                first = 0;
+            }
+            const to = at(count++);
+            words[to + EVENT.OFFSET] = offset;
+            words[to + EVENT.DATA] = data;
+            words[to + EVENT.TIME] = time;
+            words[to + EVENT.SEQUENCE] = sequence;
+        },
+        /** A field (`EVENT`) of the event `index` from the oldest. @param {number} index @param {number} field */
+        read: (index, field)=>words[at(index) + field],
+        /** Lets the `taken` oldest go. @param {number} taken */
+        drop(taken){
+            first = (first + taken) % (words.length / EVENT_WORDS);
+            count -= taken;
+        },
+    };
+}
+
 /**
  * One device.
  *
@@ -206,9 +249,11 @@ export function createInputDevice({ kind, now, cursor }){
 
     let acquired = false;
     let bufferSize = UNBUFFERED;
-    /** @type {{ offset: number, data: number, time: number, sequence: number }[]} */
-    let queue = [];
+    /** The buffered events, oldest first. */
+    const queue = eventRing();
     let overflowed = false;
+    /** What `mouseState` answers. */
+    const mouse = { x: 0, y: 0, wheel: 0, buttons };
     let sequence = 0;
     let notifyEvent = 0;
     /** Whether the cooperative level asked for DISCL_EXCLUSIVE. */
@@ -225,16 +270,16 @@ export function createInputDevice({ kind, now, cursor }){
         {
             return;
         }
-        queue.push({ offset, data, time: now(), sequence: sequence++ });
+        queue.push(offset, data, now(), sequence++);
         // A buffer of N holds N - 1 -- one of one holds nothing and only
         // reports that it overflowed, as Windows does in Wine's joystick8.c.
-        if (queue.length > bufferSize - 1)
+        if (queue.length() > bufferSize - 1)
         {
             // The oldest goes, not the newest: a program draining a ring reads
             // the most recent events, and dropping those instead would make an
             // overflow look like the player stopped moving. joystick8.c's
             // first read after an overflow is the oldest of the newer events.
-            queue.shift();
+            queue.drop(1);
             overflowed = true;
         }
     };
@@ -324,7 +369,7 @@ export function createInputDevice({ kind, now, cursor }){
             dataSize = size >>> 0;
         },
         get queued(){
-            return queue.length;
+            return queue.length();
         },
 
         addRef: ()=>++references,
@@ -370,7 +415,7 @@ export function createInputDevice({ kind, now, cursor }){
         /** @param {number} size */
         setBufferSize(size){
             bufferSize = size >>> 0;
-            queue = [];
+            queue.drop(queue.length());
             overflowed = false;
         },
 
@@ -396,11 +441,11 @@ export function createInputDevice({ kind, now, cursor }){
         },
 
         /**
-         * The keyboard's whole state, as bytes. A copy, because the array is
-         * written into guest memory and then keeps changing here.
+         * The keyboard's whole state, as bytes: the device's own, which its next event
+         * changes.
          */
         keyboardState(){
-            return keys.slice();
+            return keys;
         },
 
         /**
@@ -409,40 +454,32 @@ export function createInputDevice({ kind, now, cursor }){
          * Reading clears the axes, which is the part that is easy to leave out
          * -- they are what has happened since the last read, not where anything
          * is; in absolute mode they are where the mouse is, and stay. The
-         * buttons are levels and stay.
+         * buttons are levels and stay. One record, filled at each read.
          *
          * @returns {{ x: number, y: number, wheel: number, buttons: Uint8Array }}
          */
         mouseState(){
-            const state = absolute
-                ? { x: positionX, y: positionY, wheel: positionWheel, buttons: buttons.slice() }
-                : { x: deltaX, y: deltaY, wheel: deltaWheel, buttons: buttons.slice() };
+            mouse.x = absolute ? positionX : deltaX;
+            mouse.y = absolute ? positionY : deltaY;
+            mouse.wheel = absolute ? positionWheel : deltaWheel;
             deltaX = 0;
             deltaY = 0;
             deltaWheel = 0;
-            return state;
+            return mouse;
         },
 
+        /** The buffered events, for a read to take in place and then drop. */
+        events: queue,
+
         /**
-         * Up to `count` buffered events, oldest first.
-         *
-         * @param {number} count
-         * @param {boolean} peek  DIGDD_PEEK: look without consuming.
-         * @returns {{ events: any[], overflow: boolean }}
+         * Whether events were lost to a full buffer, reported once and cleared, by a peek
+         * as well. A program resynchronises from the device state when it hears this;
+         * hearing it again on every later call would make it resynchronise for ever.
          */
-        drain(count, peek = false){
-            const events = queue.slice(0, Math.min(count, queue.length));
+        takeOverflow(){
             const overflow = overflowed;
-            if (!peek)
-            {
-                queue = queue.slice(events.length);
-            }
-            // Reported once and cleared, by a peek as well. A program
-            // resynchronises from the device state when it hears this; hearing
-            // it again on every later call would make it resynchronise for
-            // ever.
             overflowed = false;
-            return { events, overflow };
+            return overflow;
         },
     };
 }
