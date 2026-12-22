@@ -85,6 +85,8 @@
  *     the memory layer's dwords, signed, read with one check of their span (into an
  *     Int32Array as well)
  * @property {(address: number) => number} [loadU32]  the memory layer's ordered read
+ * @property {(address: number, count: number, into: { words: Int32Array, at: number })
+ *     => boolean} [placedWords]
  * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
  *     the memory layer's indivisible swap; accessors over memory no other
  *     executor shares have neither, and a plain read and write are the same there
@@ -159,6 +161,11 @@
  * @property {(address: number) => number} load32
  *     A dword read in order after the store it finds, against the guest's
  *     threads on other executors: a word a routine publishes with `xchg`.
+ * @property {(address: number, count: number, into: { words: Int32Array, at: number })
+ *     => boolean} placedWords
+ *     Where `count` dwords lie together in memory shared with other threads, until the next
+ *     guest operation: for several `load32` in one place, with no address made for each.
+ *     False where they do not.
  * @property {(address: number, expected: number, value: number) => number} compareExchange32
  *     The dword replaced by `value` if it holds `expected`, indivisible against
  *     the guest's threads on other executors; answers what it held.
@@ -417,6 +424,7 @@ export function createPort(memory, pointerSize = 4){
         // In place, as memmove (`copyBytes`): no copy of the bytes on the host.
         copy: memory.copyBytes ?? inPlaceMover(foldBytes, writeBytes),
         load32: memory.loadU32 ?? readU32,
+        placedWords: memory.placedWords ?? (()=>false),
         compareExchange32: memory.compareExchangeU32 ?? ((address, expected, value)=>{
             const was = readU32(address);
             if (was === expected >>> 0)

@@ -29,6 +29,7 @@ import { lightFromDwords, materialOf } from '../seam/structs.js';
 import { blankLight, blankMaterial } from './state-values.js';
 import { vertexCountOf } from './primitives.js';
 import { sizedList } from '../internal/sized-list.js';
+import { SpanWords } from '../internal/span-words.js';
 
 /** Where a record's arguments start, in dwords. */
 const ARGS = 2;
@@ -193,7 +194,7 @@ function trace(name, all, at, data, copied, hr){
 
 /**
  * @typedef {import('../internal/guest-span.js').ByteSource} ByteSource
- * @typedef {Uint32Array | GuestSpan} CommandWords
+ * @typedef {Uint32Array | GuestSpan | SpanWords} CommandWords
  */
 
 /** @param {ByteSource} records @returns {CommandWords} */
@@ -207,6 +208,10 @@ export function commandWord(all, index){
     if (all instanceof Uint32Array)
     {
         return all[index];
+    }
+    if (all instanceof SpanWords)
+    {
+        return all.at(index);
     }
     return index >= 0 && index < (all.length >>> 2) ? all.guest.u32(all.address + index * 4) : 0;
 }
@@ -248,6 +253,15 @@ export function recordWords(records){
         ? wordsOf(records.buffer) : commandWords(records);
 }
 
+/**
+ * `recordWords` for a walk of the records: those in guest memory through `near`, the
+ * walker's own while it lasts.
+ *
+ * @param {ByteSource} records @param {SpanWords} near @returns {CommandWords}
+ */
+export const walkWords = (records, near)=>(records instanceof GuestSpan ? near.of(records)
+    : recordWords(records));
+
 /** Where a run's first word lies in its `recordWords`. @param {ByteSource} records */
 export function wordBase(records){
     return !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0
@@ -265,6 +279,9 @@ const EMPTY_BYTES = new Uint8Array(0);
 
 /** What `commandObjects` finds, until it knows how many: never cut, and empty between runs. */
 const FOUND = /** @type {any[]} */ ([]);
+
+/** The words of `commandObjects`' and `tokensApplied`'s walks, neither made inside the other. */
+const WALKED = new SpanWords();
 
 /** The record `argOf` reads: one reader for every run, not one made a run. */
 const READ = { all: /** @type {CommandWords} */ (EMPTY_WORDS), at: 0 };
@@ -304,7 +321,7 @@ export function commandSet(slots, table){
      * @returns {any[]}
      */
     const commandObjects = (records, objectAt, each = null, lists = [])=>{
-        const all = recordWords(records);
+        const all = walkWords(records, WALKED);
         const base = wordBase(records);
         const last = base + (records.length >>> 2);
         let count = 0;
@@ -354,7 +371,7 @@ export function commandSet(slots, table){
      * @returns {readonly number[]}
      */
     const tokensApplied = records=>{
-        const all = recordWords(records);
+        const all = walkWords(records, WALKED);
         const last = wordBase(records) + (records.length >>> 2);
         /** @type {number[] | null} */
         let tokens = null;
@@ -429,6 +446,7 @@ export function commandSet(slots, table){
         const run = {
             all: /** @type {CommandWords} */ (EMPTY_WORDS),
             records: /** @type {ByteSource} */ (EMPTY_BYTES),
+            near: new SpanWords(),
             objects: NO_OBJECTS,
             at: 0,
             data: 0,
@@ -477,7 +495,7 @@ export function commandSet(slots, table){
      */
     const playRun = (run, device, records, objects, refused, from, to)=>{
         const base = wordBase(records);
-        const all = recordWords(records);
+        const all = walkWords(records, run.near);
         run.all = all;
         run.records = records;
         run.objects = objects;
@@ -498,32 +516,23 @@ export function commandSet(slots, table){
             const data = at + ARGS + entry.args;
             const copied = length - ARGS - entry.args;
             const end = entry.kept ? 0 : Math.min(copied, words.length);
-            if (all instanceof GuestSpan)
+            if (all instanceof SpanWords)
             {
-                // A run in guest memory is read a record's arguments and copy
-                // at a time into typed scratch: word by word, every dword
-                // above 2^30 came back as a number made on the heap.
-                const argsAt = all.address + (at + ARGS) * 4;
-                if (entry.args > 0)
-                {
-                    all.guest.i32s(argsAt, entry.args, run.argInts);
-                }
-                if (end > 0)
-                {
-                    all.guest.i32s(argsAt + entry.args * 4, end, ints);
-                }
+                all.copy(at + ARGS, entry.args, run.argWords);
+                all.copy(data, end, words);
             }
             else
             {
                 // Word by word: a view of the run made per record costs more
                 // than the copy.
+                const own = /** @type {Uint32Array} */ (all);
                 for (let i = 0; i < entry.args; i++)
                 {
-                    run.argWords[i] = all[at + ARGS + i];
+                    run.argWords[i] = own[at + ARGS + i];
                 }
                 for (let i = 0; i < end; i++)
                 {
-                    words[i] = all[data + i];
+                    words[i] = own[data + i];
                 }
             }
             run.at = at;
