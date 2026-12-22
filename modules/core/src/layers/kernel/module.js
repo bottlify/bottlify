@@ -11,8 +11,8 @@ import { createSyncWords } from './internal/sync-words.js';
 import { createHandleTable } from './internal/handles.js';
 import { createSwitcher } from './internal/switch.js';
 import {
-    EXECUTORS_WAIT_MS, SCHEDULER_COUNTERS, SLOW_SLICE_COLUMNS, THREAD_COLUMNS, THREAD_ROWS,
-    ThreadState, createScheduler,
+    EXECUTORS_WAIT_MS, SCHEDULER_COUNTERS, SCHEDULER_COUNTING, SLOW_SLICE_COLUMNS,
+    THREAD_COLUMNS, THREAD_ROWS, ThreadState, createScheduler,
 } from './internal/threads.js';
 import { SyncKind, WaitResult, createSyncObjects } from './internal/sync.js';
 import { STILL_ACTIVE, createProcessTable, observedProcesses } from './internal/processes.js';
@@ -130,7 +130,7 @@ function published(cpu, log){
     return {
         pages: metrics.table('kernel', 'pages', { rows: pageRows, columns: ['instructions'],
             counting: ['instructions'] }),
-        counters: metrics.counters('kernel', SCHEDULER_COUNTERS),
+        counters: metrics.counters('kernel', SCHEDULER_COUNTERS, SCHEDULER_COUNTING),
         threadTable: metrics.table('kernel', 'threads',
             { rows: THREAD_ROWS, columns: THREAD_COLUMNS }),
         slowSliceTable: metrics.table('kernel', 'slowSlices',

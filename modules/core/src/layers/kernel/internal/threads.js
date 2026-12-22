@@ -62,6 +62,8 @@ export const SCHEDULER_COUNTERS = [
     // frame slow -- has no answer averaged over a run.
     'frameThread', 'frameThreadInstructions', 'frameAt',
 ];
+/** Those of them added to at every turn. */
+export const SCHEDULER_COUNTING = ['turns'];
 export const THREAD_COLUMNS = [
     'id', 'name', 'instructions', 'state', 'priority', 'boosts', 'boosted', 'waitingOn',
     'stackUsed', 'stackSize',
@@ -1195,7 +1197,7 @@ export function createScheduler(options){
         }
         creditPage(from, instructions);
         turns++;
-        counters.set(0, 1, turns);
+        counters.add(0, 1, 1);
         // Whether the slice we asked for is the slice we got.
         //
         // A quantum is how long a thread may hold the machine before
@@ -1448,7 +1450,7 @@ export function createScheduler(options){
      * @param {any} thread @param {number} ms
      */
     const addHostTime = (thread, ms)=>{
-        thread.hostTotal = (thread.hostTotal ?? 0) + ms;
+        thread.hostTotal += ms;
     };
 
     /**
@@ -2865,6 +2867,8 @@ export function createScheduler(options){
                 crossings: 0,
                 crossingsAt: 0,
                 crossRate: 0,
+                /** Host ms its calls took this executor (`addHostTime`), a number from the start. */
+                hostTotal: 0,
                 /**
                  * Instructions it retires a host ms here, its calls included, averaged over
                  * its turns that ran their whole budget or time; 0 before the first.
@@ -3753,7 +3757,7 @@ export function createScheduler(options){
                         thread.boosted ? '+' : ''}${thread.worstGap === undefined ? ''
                         : ` g${Math.round(thread.worstGap)}/${thread.lateGaps ?? 0}`}`
                         + ` x${(thread.crossRate * 100_000).toFixed(1)}`
-                        + (thread.hostTotal === undefined ? ''
+                        + (thread.hostTotal === 0 ? ''
                             : ` h${Math.round(thread.hostTotal)}`)
                         + (thread.affinityMask === undefined ? ''
                             : ` a${(thread.affinityMask >>> 0).toString(16)}`))
@@ -3767,7 +3771,7 @@ export function createScheduler(options){
                 threadTimes: JSON.stringify(Object.fromEntries(threads.map(thread=>[thread.name,
                     [thread.instructions, Math.round(thread.cpuMs),
                         Math.round(thread.readyMs ?? 0), Math.round(thread.waitedMs ?? 0),
-                        Math.round(thread.hostTotal ?? 0), thread.crossings ?? 0]]))),
+                        Math.round(thread.hostTotal), thread.crossings ?? 0]]))),
                 current: current ? current.name : null,
                 // Where each thread that is not running stopped, as its saved
                 // registers say: eip, esp and ebp, the frame a loop that never

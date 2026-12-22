@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    SCHEDULER_COUNTERS, SLOW_SLICE_COLUMNS, THREAD_COLUMNS, THREAD_STATES, ThreadState,
+    SCHEDULER_COUNTERS, SCHEDULER_COUNTING, SLOW_SLICE_COLUMNS, THREAD_COLUMNS, THREAD_STATES,
+    ThreadState,
     absolutePriority, createScheduler,
 } from './threads.js';
 import { createMemory, createTableMemory, openTable } from '@bottlify/cellar';
@@ -1077,7 +1078,8 @@ test('the counters and the thread table are published once a frame, not built on
         const known = words.indexOf(text);
         return known >= 0 ? known : words.push(text) - 1;
     };
-    const counters = openTable(createTableMemory({ rows: 1, columns: SCHEDULER_COUNTERS }));
+    const counters = openTable(createTableMemory({ rows: 1, columns: SCHEDULER_COUNTERS,
+        counting: SCHEDULER_COUNTING }));
     const threadTable = openTable(createTableMemory({ rows: 4, columns: THREAD_COLUMNS }));
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
         counters, threadTable, intern });
@@ -1138,7 +1140,8 @@ test('each publish names the thread the machine was spent on and where its heavi
             const known = words.indexOf(text);
             return known >= 0 ? known : words.push(text) - 1;
         };
-        const counters = openTable(createTableMemory({ rows: 1, columns: SCHEDULER_COUNTERS }));
+        const counters = openTable(createTableMemory({ rows: 1, columns: SCHEDULER_COUNTERS,
+            counting: SCHEDULER_COUNTING }));
         const column = (/** @type {string} */ name)=>counters.row(0)[name];
         const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 100_000,
             counters, intern });
