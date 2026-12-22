@@ -32,7 +32,7 @@ const f32 = value=>{
     bytes.writeFloatLE(value);
     return [...bytes];
 };
-/** @param {[string, number][]} slots @param {string} name */
+/** @param {readonly [string, number, string?][]} slots @param {string} name */
 const slotIn = (slots, name)=>3 + slots.findIndex(([entry])=>entry === name);
 
 const D3DTS_WORLD = 256;

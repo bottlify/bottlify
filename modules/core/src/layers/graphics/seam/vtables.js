@@ -40,8 +40,6 @@
  * @type {Record<string, Record<number, 'f32'>>}
  */
 const FLOAT_ARGUMENTS = Object.freeze({
-    // IDirect3DDevice9::SetNPatchMode(float nSegments)
-    SetNPatchMode: Object.freeze({ 1: /** @type {'f32'} */ ('f32') }),
     // ID3D10Device and ID3D11DeviceContext::ClearDepthStencilView(view, UINT flags,
     // FLOAT depth, UINT8 stencil): the depth in the fourth slot.
     ClearDepthStencilView: Object.freeze({ 3: /** @type {'f32'} */ ('f32') }),
@@ -52,7 +50,9 @@ const FLOAT_ARGUMENTS = Object.freeze({
 });
 
 /**
- * Builds a descriptor from a list of `[name, argumentCount]` pairs.
+ * Builds a descriptor from an interface's slots: its signatures' (`slotsOf`), or, where a
+ * table has none yet, `[name, argumentCount]` pairs, whose addresses reach a method cut to a
+ * dword in a 64-bit process.
  *
  * The argument count excludes `this`, because that is how a header reads and
  * transcribing from a header is what this file is. The four bytes `this`
@@ -62,7 +62,7 @@ const FLOAT_ARGUMENTS = Object.freeze({
  * guest is asynchronous, and the bridge suspends the caller on the promise.
  *
  * @param {string} id
- * @param {[string, number][]} slots
+ * @param {readonly [name: string, args: number, sig?: string][]} slots
  * @param {Record<string, (target: any, args: number[]) => number | Promise<number>>} [implemented]
  * @param {Record<string, (builder: { trap: number }) => number>} [guests]
  *        Methods that run in the guest, by name; each answers the address of
@@ -81,10 +81,11 @@ export function describe(id, slots, implemented = {}, guests = {}, released = un
     return {
         id,
         released,
-        methods: slots.map(([name, args])=>({
+        methods: slots.map(([name, args, sig])=>({
             name,
-            argBytes: 4 + args * 4,
-            ...Object.hasOwn(FLOAT_ARGUMENTS, name) ? { floats: FLOAT_ARGUMENTS[name] } : {},
+            ...sig === undefined ? { argBytes: 4 + args * 4,
+                ...Object.hasOwn(FLOAT_ARGUMENTS, name) ? { floats: FLOAT_ARGUMENTS[name] } : {} }
+                : { sig },
             // A method that runs in the guest: its builder is handed the
             // method's own trap to fall back to, and answers the slot.
             guest: guests[name],
@@ -403,31 +404,6 @@ export const IDIRECT3DVERTEXBUFFER8_SLOTS = /** @type {[string, number][]} */ ([
 
 /** IDirect3DIndexBuffer8, which is the vertex buffer's shape exactly. */
 export const IDIRECT3DINDEXBUFFER8_SLOTS = IDIRECT3DVERTEXBUFFER8_SLOTS;
-
-/**
- * IDirect3D9, after IUnknown's three.
- *
- * Nearly IDirect3D8's list: RegisterSoftwareDevice keeps its place, and the
- * differences are that GetAdapterModeCount and EnumAdapterModes gained a format
- * argument, CheckDeviceFormatConversion is new, and CreateDevice's signature is
- * unchanged.
- */
-export const IDIRECT3D9_SLOTS = /** @type {[string, number][]} */ ([
-    ['RegisterSoftwareDevice', 1],
-    ['GetAdapterCount', 0],
-    ['GetAdapterIdentifier', 3],
-    ['GetAdapterModeCount', 2],
-    ['EnumAdapterModes', 4],
-    ['GetAdapterDisplayMode', 2],
-    ['CheckDeviceType', 5],
-    ['CheckDeviceFormat', 6],
-    ['CheckDeviceMultiSampleType', 6],
-    ['CheckDepthStencilMatch', 5],
-    ['CheckDeviceFormatConversion', 4],
-    ['GetDeviceCaps', 3],
-    ['GetAdapterMonitor', 1],
-    ['CreateDevice', 6],
-]);
 
 /**
  * IDirectDraw7, after IUnknown's three.

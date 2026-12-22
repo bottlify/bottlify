@@ -815,10 +815,11 @@ if (args.includes('--profile'))
 {
     writeFileSync(flag('--profile', ''), JSON.stringify(profile));
 }
-const { engine, worker, sites } = allocatedBySide(profile);
+const { engine, worker, sites, told } = allocatedBySide(profile);
 const kb = (/** @type {number} */ bytes)=>`${Math.round(bytes / (frames - warm) / 1024)} KB`;
 console.log(`allocated a frame, sampled: engine ${kb(engine)}`
     + (remote ? `, worker ${kb(worker)}` : ''));
+console.log(told);
 for (const side of /** @type {const} */ (['engine', 'worker']))
 {
     const top = [...sites[side]].sort((a, b)=>b[1] - a[1]).slice(0, topSites);

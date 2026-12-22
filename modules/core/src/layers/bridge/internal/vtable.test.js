@@ -13,6 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { LONG_RSP, longMachine } from './long-machine.fixture.js';
 import { createVtables } from './vtable.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 
@@ -816,6 +817,74 @@ test('a 64-bit process\'s interfaces have eight-byte slots, traps for the i386 c
     assert.equal(registered.get(`${IID}::QueryInterface`).handler([pointer, 0x5000, 0x8000]), 0);
     assert.deepEqual([words.get(0x8000), words.get(0x8004)], [pointer, 0],
         'QueryInterface writes the pointer whole');
+});
+
+/**
+ * What a method declared by `sig` is handed of a call in a process of `bits`.
+ *
+ * @param {string} sig @param {(pointer: number) => (number | bigint)[]} given  its slots
+ * @param {32 | 64} [bits]
+ */
+function handed(sig, given, bits = 64){
+    /** @type {any[]} */
+    const seen = [];
+    const methods = [...METHODS.slice(0, 3), { name: 'Put', sig,
+        invoke: (/** @type {any} */ _, /** @type {number[]} */ args)=>{
+            seen.push([...args]);
+            return 0;
+        } }];
+    /** @type {any[]} */
+    const registered = [];
+    let next = 0x2000;
+    const pages = new Map();
+    const table = createVtables({
+        memory: withPointers({
+            writeU32: (/** @type {number} */ at, /** @type {number} */ value)=>pages.set(at, value),
+            readBytes: (/** @type {number} */ _, /** @type {number} */ size)=>new Uint8Array(size),
+        }),
+        register: (_, fn)=>registered.push(fn),
+        heap: { allocate: size=>(next += size) - size },
+        long: ()=>bits === 64,
+    });
+    const pointer = table.publish({ interfaceFor: ()=>({ id: IID, methods }), addRef: ()=>1,
+        release: ()=>0 }, IID);
+    const slots = given(pointer);
+    const fn = registered[3];
+    if (bits === 32)
+    {
+        assert.equal(fn.handler(slots.map(Number)), 0);
+        return seen[0];
+    }
+    const [rcx, r11, r8, r9, ...stack] = slots.map(BigInt);
+    const words = new Map(stack.flatMap((slot, at)=>[
+        [LONG_RSP + 0x28 + at * 8, Number(slot & 0xffffffffn)],
+        [LONG_RSP + 0x2c + at * 8, Number(slot >> 32n)]]));
+    const { dispatcher, r } = longMachine({ registers: { rcx, r11: r11 ?? 0n, r8: r8 ?? 0n,
+        r9: r9 ?? 0n }, words });
+    dispatcher.register(1, { name: 'X!Put', ...fn });
+    dispatcher.dispatch(1);
+    return seen[0] ?? Number(BigInt.asUintN(32, /** @type {bigint} */ (r.get('rax'))));
+}
+
+test('a method is handed each address of its signature whole, past 4 GiB as below it', ()=>{
+    const SIG = 'HRESULT Put(DWORD count, const void *bytes, LPCSTR name, REFIID riid, SIZE_T size,'
+        + ' void **out)';
+    const FAR = 2 ** 32 + 0x44;
+    const HALF = 2 ** 33;
+    // A dword's high half is the caller's leftover, and an address with a low dword of zero is
+    // no null pointer; a size past a dword is the largest one, as a function's is.
+    assert.deepEqual(handed(SIG, pointer=>[pointer, 0x700000000n + 5n, FAR, HALF, FAR + 16,
+        2 ** 34, FAR + 0x100]), [5, FAR, HALF, FAR + 16, -1, FAR + 0x100]);
+    // Below 4 GiB, and above 2, which a 32-bit program's stack holds as a negative dword.
+    assert.deepEqual(handed(SIG, pointer=>[pointer, 5, 0x1000, 0, 0x90000000, 16, 0x2000]),
+        [5, 0x1000, 0, 0x90000000, 16, 0x2000]);
+    assert.deepEqual(handed(SIG, pointer=>[pointer, -1, 0x1000, 0, 0x90000000 | 0, 16, 0x2000], 32),
+        [-1, 0x1000, 0, 0x90000000, 16, 0x2000]);
+});
+
+test('an interface is found by its whole pointer, not by one 4 GiB past it', ()=>{
+    assert.deepEqual(handed('HRESULT Put(void)', pointer=>[pointer]), []);
+    assert.equal(handed('HRESULT Put(void)', pointer=>[pointer + 2 ** 32]), 0x80004003);
 });
 
 test('a method with a slot and no implementation answers E_NOTIMPL, and is said', ()=>{

@@ -67,7 +67,7 @@ const ARGB32 = Object.freeze({
     redMask: 0xff0000, greenMask: 0xff00, blueMask: 0xff, alphaMask: 0,
 });
 
-/** @param {[string, number][]} slots @param {string} name */
+/** @param {readonly [string, number, string?][]} slots @param {string} name */
 const slot = (slots, name)=>{
     const index = slots.findIndex(([entry])=>entry === name);
     assert.ok(index >= 0, `${name} is a slot`);

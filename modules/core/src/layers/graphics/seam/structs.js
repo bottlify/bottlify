@@ -149,9 +149,9 @@ export function lockRectInto(fields, out, lock, layout = D3DLOCKED_RECT){
     const locked = {};
     /** @param {number} hr */
     const answer = hr=>{
-        if (hr === 0 && (out >>> 0) !== 0)
+        if (hr === 0 && out !== 0)
         {
-            fields.writeStruct(out >>> 0, layout, { Pitch: locked.Pitch ?? 0,
+            fields.writeStruct(wholeAddress(out), layout, { Pitch: locked.Pitch ?? 0,
                 pBits: locked.pBits ?? 0 });
         }
         return hr;
