@@ -387,7 +387,7 @@ export function createAttributes(kit, host){
         {
             return item;
         }
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return E_POINTER;
         }
@@ -404,7 +404,7 @@ export function createAttributes(kit, host){
                 {
                     return MF_E_ATTRIBUTENOTFOUND;
                 }
-                return (out >>> 0) === 0 ? S_OK : putItem(out, item, host.callerThread?.());
+                return out === 0 ? S_OK : putItem(out, item, host.callerThread?.());
             } },
         { sig: 'HRESULT GetItemType(REFGUID key, MF_ATTRIBUTE_TYPE *type)',
             name: 'GetItemType', invoke: (object, [key, out])=>{
@@ -418,7 +418,7 @@ export function createAttributes(kit, host){
             } },
         { sig: 'HRESULT CompareItem(REFGUID key, REFPROPVARIANT value, BOOL *result)',
             name: 'CompareItem', invoke: (object, [key, value, out])=>{
-                const given = (value >>> 0) === 0 ? null : itemAt(value);
+                const given = value === 0 ? null : itemAt(value);
                 putU32s(out, [given && sameItem(object.state.items.get(guidAt(key)),
                     given) ? 1 : 0]);
                 return S_OK;
@@ -430,7 +430,7 @@ export function createAttributes(kit, host){
             {
                 return E_INVALIDARG;
             }
-            if ((theirs >>> 0) === 0 || (out >>> 0) === 0)
+            if (theirs === 0 || out === 0)
             {
                 return E_POINTER;
             }
@@ -459,7 +459,7 @@ export function createAttributes(kit, host){
                 {
                     return item;
                 }
-                if ((length >>> 0) !== 0)
+                if (length !== 0)
                 {
                     putU32s(length, [item.value.length]);
                 }
@@ -467,7 +467,7 @@ export function createAttributes(kit, host){
                 {
                     return E_NOT_SUFFICIENT_BUFFER;
                 }
-                guest.writeWide(wholeAddress(buffer), item.value);
+                guest.writeWide(buffer, item.value);
                 return S_OK;
             } },
         { sig: 'HRESULT GetAllocatedString(REFGUID key, LPWSTR *value, UINT32 *length)',
@@ -477,7 +477,7 @@ export function createAttributes(kit, host){
                 {
                     return item;
                 }
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -487,7 +487,7 @@ export function createAttributes(kit, host){
                     return E_OUTOFMEMORY;
                 }
                 guest.setPtr(out, copy);
-                if ((length >>> 0) !== 0)
+                if (length !== 0)
                 {
                     putU32s(length, [item.value.length]);
                 }
@@ -509,9 +509,9 @@ export function createAttributes(kit, host){
                 }
                 if (item.value.length > 0)
                 {
-                    guest.setBytes(wholeAddress(buffer), item.value);
+                    guest.setBytes(buffer, item.value);
                 }
-                if ((written >>> 0) !== 0)
+                if (written !== 0)
                 {
                     putU32s(written, [item.value.length]);
                 }
@@ -524,7 +524,7 @@ export function createAttributes(kit, host){
                 {
                     return item;
                 }
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -534,7 +534,7 @@ export function createAttributes(kit, host){
                     return E_OUTOFMEMORY;
                 }
                 guest.setPtr(out, copy);
-                if ((size >>> 0) !== 0)
+                if (size !== 0)
                 {
                     putU32s(size, [item.value.length]);
                 }
@@ -547,7 +547,7 @@ export function createAttributes(kit, host){
                 {
                     return item;
                 }
-                if ((item.value >>> 0) === 0)
+                if (item.value === 0)
                 {
                     return MF_E_INVALIDTYPE;
                 }
@@ -555,7 +555,7 @@ export function createAttributes(kit, host){
             } },
         { sig: 'HRESULT SetItem(REFGUID key, REFPROPVARIANT value)',
             name: 'SetItem', invoke: (object, [key, value])=>{
-                const item = (value >>> 0) === 0 ? null : itemAt(wholeAddress(value));
+                const item = value === 0 ? null : itemAt(value);
                 const thread = host.callerThread?.();
                 if (!item || !HELD.has(item.vt))
                 {
@@ -597,27 +597,28 @@ export function createAttributes(kit, host){
             name: 'SetDouble', invoke: setter(TYPE.DOUBLE, ([, low, high])=>kit.double(low,
                 high)) },
         { sig: 'HRESULT SetGUID(REFGUID key, REFGUID value)',
-            name: 'SetGUID', invoke: (object, args)=>((args[1] >>> 0) === 0 ? E_POINTER
+            name: 'SetGUID', invoke: (object, args)=>(args[1] === 0 ? E_POINTER
                 : setter(TYPE.GUID, ([, value])=>guidAt(value))(object, args)) },
         { sig: 'HRESULT SetString(REFGUID key, LPCWSTR value)',
-            name: 'SetString', invoke: (object, args)=>((args[1] >>> 0) === 0
+            name: 'SetString', invoke: (object, args)=>(args[1] === 0
                 ? E_POINTER : setter(TYPE.STRING, ([, value])=>wideString(value))(object, args)) },
         { sig: 'HRESULT SetBlob(REFGUID key, const UINT8 *buffer, UINT32 size)',
             // A copy: the store keeps the blob past the call.
             name: 'SetBlob', invoke: setter(TYPE.BLOB, ([, buffer, size])=>
                 ((size >>> 0) === 0 ? new Uint8Array(0)
-                    : guest.snapshot(wholeAddress(buffer), size >>> 0))) },
+                    : guest.snapshot(buffer, size >>> 0))) },
         { sig: 'HRESULT SetUnknown(REFGUID key, IUnknown *value)',
-            name: 'SetUnknown', invoke: setter(TYPE.IUNKNOWN, ([, value])=>value >>> 0) },
+            name: 'SetUnknown', invoke: setter(TYPE.IUNKNOWN, ([, value])=>value) },
         /**
          * Every call on the store
          * is one host call already, which nothing else runs inside.
          */
         { sig: 'HRESULT LockStore(void)', name: 'LockStore', invoke: ()=>S_OK },
-        { name: 'UnlockStore', argBytes: 4, invoke: ()=>S_OK },
+        { sig: 'HRESULT UnlockStore(void)',
+            name: 'UnlockStore', invoke: ()=>S_OK },
         { sig: 'HRESULT GetCount(UINT32 *count)',
             name: 'GetCount', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -632,15 +633,15 @@ export function createAttributes(kit, host){
                 {
                     return E_INVALIDARG;
                 }
-                if ((key >>> 0) !== 0)
+                if (key !== 0)
                 {
                     putGuid(key, entry[0]);
                 }
-                return (out >>> 0) === 0 ? S_OK : putItem(out, entry[1], host.callerThread?.());
+                return out === 0 ? S_OK : putItem(out, entry[1], host.callerThread?.());
             } },
         { sig: 'HRESULT CopyAllItems(IMFAttributes *destination)',
             name: 'CopyAllItems', invoke: (object, [destination])=>{
-                if ((destination >>> 0) === 0)
+                if (destination === 0)
                 {
                     return E_POINTER;
                 }

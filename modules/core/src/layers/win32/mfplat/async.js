@@ -61,7 +61,7 @@ export function createAsync(kit, host){
 
     /** @param {number} pointer @param {number} out @returns {number | Promise<number>} */
     const handOut = (pointer, out)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return E_POINTER;
         }
@@ -80,18 +80,23 @@ export function createAsync(kit, host){
 
     /** @type {import('../ole32/objects.js').ComMethod[]} */
     const methods = [
-        { name: 'GetState', argBytes: 8, invoke: (object, [out])=>
-            handOut(/** @type {any} */ (object).state.state, out) },
-        { name: 'GetStatus', argBytes: 4, invoke: object=>
-            guest.i32(at(object) + FIELD.hrStatusResult) },
-        { name: 'SetStatus', argBytes: 8, invoke: (object, [status])=>{
-            guest.set32(at(object) + FIELD.hrStatusResult, status);
-            return S_OK;
-        } },
-        { name: 'GetObject', argBytes: 8, invoke: (object, [out])=>
-            handOut(/** @type {any} */ (object).state.object, out) },
-        { name: 'GetStateNoAddRef', argBytes: 4, invoke: object=>
-            /** @type {any} */ (object).state.state >>> 0 },
+        { sig: 'HRESULT GetState(IUnknown **ppunkState)',
+            name: 'GetState', invoke: (object, [out])=>
+                handOut(/** @type {any} */ (object).state.state, out) },
+        { sig: 'HRESULT GetStatus(void)',
+            name: 'GetStatus', invoke: object=>
+                guest.i32(at(object) + FIELD.hrStatusResult) },
+        { sig: 'HRESULT SetStatus(HRESULT hrStatus)',
+            name: 'SetStatus', invoke: (object, [status])=>{
+                guest.set32(at(object) + FIELD.hrStatusResult, status);
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetObject(IUnknown **ppObject)',
+            name: 'GetObject', invoke: (object, [out])=>
+                handOut(/** @type {any} */ (object).state.object, out) },
+        { sig: 'IUnknown *GetStateNoAddRef(void)',
+            name: 'GetStateNoAddRef', invoke: object=>
+            /** @type {any} */ (object).state.state },
     ];
     const asyncResult = { id: IID_IMFASYNCRESULT, methods };
 

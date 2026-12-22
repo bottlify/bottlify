@@ -554,7 +554,9 @@ export function createStreams(host){
                     length: quad(lengthLow, lengthHigh >>> 0) });
                 return S_OK;
             } },
-        { name: 'UnlockRegion', argBytes: 24, quadwords: [1, 3], invoke: (object, words)=>{
+        { sig: 'HRESULT UnlockRegion(ULARGE_INTEGER libOffset, ULARGE_INTEGER cb, DWORD '
+                + 'dwLockType)',
+        name: 'UnlockRegion', invoke: (object, words)=>{
             const [offsetLow, offsetHigh, lengthLow, lengthHigh] = words;
             const { locks } = stateOf(object);
             const offset = quad(offsetLow, offsetHigh >>> 0);
