@@ -366,13 +366,13 @@ async function openDevice(errors){
  * measures the engine alone: a software rasteriser shares the machine's cores
  * with it and holds it waiting for frames, which a person's GPU does not.
  *
- * @param {string[]} [features]  the optional features it says it has
+ * @param {string[]} features  the optional features it says it has
  * @returns {GpuHandle}
  */
-function fakeDevice(features = []){
+function fakeDevice(features){
     // Quiet: nothing reads a log of the calls here, and keeping one costs
-    // what the run is there to measure.
-    const gpu = createFakeDevice({ quiet: true });
+    // what the run is there to measure. Empty: a GPU's memory is not the tab's.
+    const gpu = createFakeDevice({ quiet: true, empty: true, features });
     Object.assign(gpu.device, { queue: gpu.queue, features: new Set(features),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     return { available: true, device: gpu.device,
@@ -1654,7 +1654,9 @@ export function createHarness(canvas, how = {}){
      * @returns {Promise<any>}
      */
     async function run(request){
-        const handle = request.fakeGpu ? fakeDevice(request.fakeFeatures) : await opened;
+        // A desktop's GPU, whose textures of DXT stay compressed.
+        const fakeFeatures = request.fakeFeatures ?? ['texture-compression-bc'];
+        const handle = request.fakeGpu ? fakeDevice(fakeFeatures) : await opened;
         if (!handle.available)
         {
             return { ok: false, gpu: false, reason: handle.reason };
@@ -1671,7 +1673,7 @@ export function createHarness(canvas, how = {}){
         const graphicsWorker = request.fakeGpu
             ? requireGraphicsWorker({ frames: 'count', capture: captureGraphics,
                 url: new URL(`./fake-graphics.worker.js?pipelineMs=${request.fakePipelineMs ?? 0}`
-                    + `&features=${(request.fakeFeatures ?? []).join(',')}`, import.meta.url) })
+                    + `&features=${fakeFeatures.join(',')}`, import.meta.url) })
             : request.graphicsWorker
                 ? requireGraphicsWorker({ capture: captureGraphics,
                     frames: request.graphicsWorker === 'pixels' ? 'pixels' : 'bitmap' })
