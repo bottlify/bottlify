@@ -98,7 +98,9 @@ flowchart TB
 - **The audio adapter.** A queue track - waveOut's, WASAPI's - tells the program its sound was
   taken `DEVICE_LEAD_MS` (80 ms, `output/mix.js`) before the AudioWorklet plays it, as a sound
   card's FIFO takes it ahead of the speaker, never past what was written and not while the track
-  is held, as a stream is before its Start (`playedBytes`). That much is always in the table already, so a turn of the engine's
+  is held, as a stream is before its Start (`playedBytes`). What comes to an empty track is played once
+  that much is behind it, or 80 ms after it came, so a sound of 80 ms or more written at once
+  starts at once and a shorter queue starts with its lead (`hasLead`). A turn of the engine's
   thread up to that long (a busy frame, 40 ms at worst under a virtual machine) does not reach the
   speaker, whatever queue the program keeps. `played()`, which films are timed by, stays what was
   heard.

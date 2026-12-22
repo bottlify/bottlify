@@ -405,7 +405,8 @@ const createSource = ()=>({ bytes: new Uint8Array(0), mask: -1, origin: 0, start
  *
  * @typedef {{ engine: ReturnType<typeof wordsOf>, device: ReturnType<typeof writerOf>,
  *     ring: ReturnType<typeof openByteRing>, pcm: Uint8Array, seam: Seam,
- *     source: Source }} PlayedSlot
+ *     source: Source, led: boolean, waited: number }} PlayedSlot  `led`: a queue plays with
+ *     its lead behind it; `waited`: the output frames what came to an empty one has waited
  */
 
 /**
@@ -432,7 +433,7 @@ export function playedTable(table){
         claims: views.claims,
         slots: views.slots.map(({ engine, device, ring, pcm })=>({
             engine: wordsOf(engine), device: writerOf(device), ring, pcm,
-            seam: createSeam(), source: createSource(),
+            seam: createSeam(), source: createSource(), led: false, waited: 0,
         })),
         arena: views.arena,
     };
@@ -539,6 +540,25 @@ export function pcmSample(bytes, at, code, mask){
 
 
 /**
+ * Whether a queue plays now. What arrives at an empty one is played once the adapter's lead
+ * (`DEVICE_LEAD_MS`) is behind it, or that long after it came: played at once, a stream had no
+ * lead until its program had written ahead, and the engine's first slow turns were heard as
+ * gaps 10 ms into its sound.
+ *
+ * @param {PlayedSlot} slot @param {number} frames  queued @param {number} rate  theirs
+ * @param {number} blockFrames @param {number} outputRate
+ */
+function hasLead(slot, frames, rate, blockFrames, outputRate){
+    if (!slot.led)
+    {
+        slot.led = frames * 1000 >= rate * DEVICE_LEAD_MS
+            || slot.waited * 1000 >= outputRate * DEVICE_LEAD_MS;
+        slot.waited = slot.led ? 0 : slot.waited + blockFrames;
+    }
+    return slot.led;
+}
+
+/**
  * One slot into an output block of interleaved stereo float, added into what
  * is there: a queue's PCM resampled off its ring and consumed by what it read,
  * or a voice played from its mirror. A slot closed is emptied and said freed
@@ -592,6 +612,8 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
         seam.generation = engine[GENERATION];
         seam.pos = 0;
         seam.tail = null;
+        slot.led = false;
+        slot.waited = 0;
         // Counts that wrap at 2^32, so the difference is formed in 32 bits.
         const behind = (engine[DROP_TO] - ring.consumed()) | 0;
         if (behind > 0)
@@ -610,6 +632,12 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
     const there = ring.available();
     const availableFrames = Math.floor(there / stride);
     if (availableFrames === 0)
+    {
+        slot.led = false;
+        slot.waited = 0;
+        return 0;
+    }
+    if (!hasLead(slot, availableFrames, rate, blockFrames, outputRate))
     {
         return 0;
     }
@@ -690,6 +718,8 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
     {
         ring.consume(consumedFrames * stride);
     }
+    // Run dry inside the block: what comes next waits for a lead again.
+    slot.led = produced === blockFrames;
     if (produced > 0)
     {
         device.set(MIXED_FRAMES, device.words[MIXED_FRAMES] + produced);

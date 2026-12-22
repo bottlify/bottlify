@@ -922,7 +922,8 @@ test('PlaySound plays a WAVE image from memory, loops it, and null stops it', as
     for (let turn = 0; turn < 8; turn++)
     {
         mixer.pump();
-        speaker.read(64);
+        // Past the 80 ms a sound that comes to an empty queue waits.
+        speaker.read(turn === 0 ? 4096 : 64);
         wave.tick();
     }
     assert.ok(mixer.diagnostics().produced > 8 * 48000 / 44100 + 1,

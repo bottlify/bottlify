@@ -1438,8 +1438,12 @@ short there: waveOut's three buffers of 20 ms on every Windows, WASAPI's 20 ms b
 blocks a second. So `playedBytes` of every queue track runs `DEVICE_LEAD_MS` (80 ms,
 `audio/output/mix.js`) ahead of the audio thread, never past what was written and not while the
 track is held (a stream before its Start); `played()`, by which films are timed, stays what was
-heard. The sound comes that much later than it was written. A DirectSound voice is read straight
-from its copy and keeps its own cursor (its write cursor 30 ms ahead).
+heard. The sound comes that much later than it was written: what comes to an empty track waits
+until 80 ms are behind it, or 80 ms from when it came, so a longer sound written at once starts
+at once. Until 2026-12-22 the first chunk played as it came and the lead was only told: a WASAPI
+stream started with the program had a gap 10 ms into its sound, or soon after, in 22 of 48 runs,
+one over 15 ms in 7; none in 12 since. A DirectSound voice is read straight from its copy and
+keeps its own cursor (its write cursor 30 ms ahead).
 *2026-11-20.*
 
 ### A0 (ONE2). The bottle is the RAM: the run account's limit and the commit limit
