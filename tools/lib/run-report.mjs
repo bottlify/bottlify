@@ -101,15 +101,20 @@ export function describeCodeMarks(cork){
  * `codeMarks.granules`, joined by `storesOnCode`): on bytes near code, which must leave
  * translated code, or on data between a page's code, which leaves it for its place alone.
  *
- * @param {any[]} corks  every executor's diagnostics
+ * @param {any} own  the process's own executor's diagnostics
+ * @param {{ index: number, cork?: any, answer?: string | null }[]} remotes  the others' rows
  * @returns {string}
  */
-export function describeStoresOnCode(corks){
-    const each = corks.map(cork=>cork?.codeMarks?.granules);
-    if (each.length < 2 || each.some(one=>one === undefined))
+export function describeStoresOnCode(own, remotes){
+    const rows = [{ index: 0, cork: own }, ...remotes];
+    const silent = rows.filter(row=>row.cork?.codeMarks?.granules === undefined);
+    if (remotes.length === 0 || silent.length > 0)
     {
-        return 'stores on code: not measured (of every executor)';
+        // Of some executors alone, code that one dropped would count as none.
+        return `stores on code: not measured${silent.map(({ index, answer })=>
+            `; executor ${index}: ${answer ?? 'counts none'}`).join('')}`;
     }
+    const each = rows.map(row=>row.cork.codeMarks.granules);
     const { on, beside, unknown, unplaced, long, pages } = storesOnCode(each);
     const all = Math.max(1, on + beside + unknown + unplaced);
     const share = (/** @type {number} */ n)=>`${n} (${(100 * n / all).toFixed(1)} %)`;
@@ -339,7 +344,14 @@ export function describeLinks(result){
     for (const one of result.executors?.remotes ?? [])
     {
         describe(`to executor ${one.index}`, one.said);
-        describe(`from executor ${one.index}`, one.spent?.waits);
+        if (one.spent?.waits)
+        {
+            describe(`from executor ${one.index}`, one.spent.waits);
+        }
+        else
+        {
+            lines.push(`from executor ${one.index}: ${one.answer ?? 'not measured'}`);
+        }
     }
     return lines.length ? lines : ['link calls: not measured'];
 }

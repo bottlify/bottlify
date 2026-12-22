@@ -101,7 +101,9 @@ export function createSharedCode(memory, at, index, codeBase = 0){
     const opened = Atomics.compareExchange(head, BLOCK, 0, block);
     if (opened !== 0 && opened !== block)
     {
-        throw new Error(`shared code: a record of block ${opened - 1}, opened for ${block - 1}`);
+        // Two blocks' pages would share their numbers here.
+        throw new Error(`shared code: a record of block ${opened - 1}, opened for ${block - 1}:`
+            + ' a process of several executors has one block of code');
     }
     // What was written before this executor existed reaches no code of its own.
     Atomics.or(head, READERS, bit);

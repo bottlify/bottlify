@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { roomy } from '../cache/testing.fixture.js';
-import { CPU_COUNTERS, cpuModule, executorRow } from './module.js';
+import { CPU_COUNTERS, closedRow, cpuModule, executorRow } from './module.js';
 import { openAccount, openTable } from '@bottlify/cellar';
 import { createLogReader } from '../log/reader.js';
 import { testLog } from '../log/testing.fixture.js';
@@ -68,12 +68,14 @@ test('an executor\'s report its link refused is said in its row and counted, and
     const counted = [];
     const instance = { figures: { add: (/** @type {number} */ _, /** @type {number} */ at)=>{
         counted.push(at);
-    } }, remoteFigures: new Map(), remoteUnanswered: new Map() };
+    } }, remoteFigures: new Map(), remoteUnanswered: new Map(),
+    remoteAsked: new Map() };
     const settled = ()=>new Promise(resolve=>setTimeout(resolve, 0));
     const asked = CPU_COUNTERS.indexOf('executorReports');
     const refused = CPU_COUNTERS.indexOf('executorReportsRefused');
 
-    assert.equal(executorRow(instance, remote).answer, 'not answered yet');
+    assert.equal(executorRow(instance, remote).answer,
+        'not answered yet: asked now, for the first time, no slice out on it');
     await settled();
     const unanswered = executorRow(instance, remote);
     assert.equal(unanswered.answer, `not answered: ${refusal.name}: ${refusal.message}`);
@@ -87,6 +89,30 @@ test('an executor\'s report its link refused is said in its row and counted, and
     assert.equal(after.regions, 3, 'the answer before stays');
     assert.match(String(after.unanswered), /^not answered: LinkRecordRefused: link: a record/);
     assert.deepEqual(counted, [asked, refused, asked, asked, refused, asked]);
+});
+
+test('an executor that does not answer says since when and what it does, and one closed leaves its'
+    + ' row', async()=>{
+    const instance = { figures: null, remoteFigures: new Map(), remoteUnanswered: new Map(),
+        remoteAsked: new Map() };
+    /** @type {((value: any) => void)[]} */
+    const answers = [];
+    const remote = { index: 2, retired: ()=>40, busy: ()=>true,
+        diagnostics: ()=>new Promise(resolve=>answers.push(resolve)) };
+    executorRow(instance, remote);
+    await new Promise(resolve=>setTimeout(resolve, 30));
+    const [, ms] = /^not answered yet: asked (\d+) ms ago, a slice out on it$/.exec(
+        String(executorRow(instance, remote).answer)) ?? [];
+    assert.ok(Number(ms) >= 20, `since the first asked: ${ms} ms`);
+    assert.deepEqual(closedRow(instance, remote), { index: 2, closed: true, instructions: 40,
+        said: null, answer: 'closed, no thread on it any more; never answered a report' });
+    assert.match(closedRow(instance, remote, 'its worker went (memory)').answer,
+        /^its worker went \(memory\); never answered a report$/);
+    answers.forEach(answer=>answer({ retired: 30, spent: { traps: 1 } }));
+    await new Promise(resolve=>setTimeout(resolve, 0));
+    const row = closedRow(instance, remote);
+    assert.deepEqual([row.retired, row.spent.traps, row.unanswered], [30, 1,
+        'closed, no thread on it any more; its last report is from before']);
 });
 
 /** A cpu instance over a log of its own, for tests that never boot the machine. */

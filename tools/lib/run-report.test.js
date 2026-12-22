@@ -111,6 +111,9 @@ test('link calls count promises separately on each side and require a frame deno
     assert.match(lines[1], /0 with promises, 0.00 per/);
     assert.match(lines[2], /to executor 2: 9 value calls, 2 with promises, 0.50 per/);
     assert.match(lines[3], /from executor 2: 23 value calls, 9 with promises, 2.25 per/);
+    assert.deepEqual(describeLinks({ executors: { remotes: [{ index: 1, spent: null,
+        answer: 'not answered yet: asked 900 ms ago, a slice out on it' }] } }),
+    ['from executor 1: not answered yet: asked 900 ms ago, a slice out on it']);
     assert.ok(describeLinks({ ...result, presents: 0 }).every(s=>s.includes('not measured per')));
     assert.deepEqual(describeLinks({}), ['link calls: not measured']);
 });
@@ -250,9 +253,13 @@ test('where the stores into code fell is one line over the executors, and says w
     const writer = marks({ stores: [[0x401, [[3, 60], [9, 30]]], [0x500, [[0, 5]]]], code: [],
         unplaced: 5, long: 2 });
     const reader = marks({ stores: [], code: [[0x401, [3, 4]]], unplaced: 0, long: 0 });
-    assert.equal(describeStoresOnCode([writer, {}]),
-        'stores on code: not measured (of every executor)');
-    assert.equal(describeStoresOnCode([writer, reader]), 'stores on code: in 32 bytes with code 60'
+    const gone = 'closed, no thread on it any more; never answered a report';
+    assert.equal(describeStoresOnCode(writer, [{ index: 1, cork: reader },
+        { index: 2, cork: null, answer: gone }]),
+    `stores on code: not measured; executor 2: ${gone}`);
+    assert.equal(describeStoresOnCode(writer, []), 'stores on code: not measured');
+    assert.equal(describeStoresOnCode(writer, [{ index: 1, cork: reader }]),
+        'stores on code: in 32 bytes with code 60'
         + ' (60.0 %), beside the page\'s code 30 (30.0 %), on a page nobody dropped code of 5'
         + ' (5.0 %), not followed 5 (5.0 %); 2 longer than 32 bytes; 2 pages, the busiest 0x401:'
         + ' 90, 30 beside, code in 2 of 128; 0x500: 5, 0 beside, code in 0 of 128');

@@ -272,7 +272,7 @@ test('a record is of one block of code: opened for another, it says so', ()=>{
     const m = memory();
     createSharedCode(m, 0, 0, 2 ** 32);
     createSharedCode(m, 0, 1, 2 ** 32);
-    assert.throws(()=>createSharedCode(m, 0, 2, 0), /a record of block 1, opened for 0/);
+    assert.throws(()=>createSharedCode(m, 0, 2, 0), /a record of block 1, opened for 0: a process of several executors has one block of code/);
 });
 
 function sharedRuntimes(layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16 }),

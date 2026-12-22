@@ -2185,14 +2185,16 @@ export function createHarness(canvas, how = {}){
                 ? JSON.parse(metrics('kernel').placement) : null,
             own: typeof metrics('kernel').sharedTime === 'string'
                 ? JSON.parse(metrics('kernel').sharedTime) : metrics('kernel').sharedTime ?? null,
-            remotes: (metrics('cpu').executors ?? []).map((/** @type {any} */ one)=>({
-                index: one.index, retired: one.retired ?? null, spent: one.spent ?? null,
-                said: one.said ?? null, interpretedFrom: one.interpretedFrom ?? null,
-                // Why its last report was not answered, where it was not.
-                answer: one.answer ?? null, unanswered: one.unanswered ?? null,
-                // Its own translator's account, less the lists a profile run fills.
-                cork: one.cork ? { ...one.cork, blockCounts: undefined, storeTrace: undefined }
-                    : null })),
+            // Those closed by the end among them, each with why no newer report is here.
+            remotes: [...metrics('cpu').executors ?? [], ...metrics('cpu').executorsGone ?? []]
+                .map((/** @type {any} */ one)=>({
+                    index: one.index, retired: one.retired ?? null, spent: one.spent ?? null,
+                    said: one.said ?? null, interpretedFrom: one.interpretedFrom ?? null,
+                    // Why its last report was not answered, where it was not.
+                    answer: one.answer ?? null, unanswered: one.unanswered ?? null,
+                    // Its own translator's account, less the lists a profile run fills.
+                    cork: one.cork ? { ...one.cork, blockCounts: undefined, storeTrace: undefined }
+                        : null })),
         };
         result.threads = {
             byState: metrics('kernel').byState ?? {},

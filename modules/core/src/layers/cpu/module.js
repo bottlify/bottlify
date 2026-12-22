@@ -338,20 +338,26 @@ export const CPU_HEAPS = ['translationState', 'translationStore', 'executors'];
 
 /**
  * Another executor's row of the process's account, as its translator answered last, and
- * the next report asked of it: answered between its slices, so a row carries the answer
- * to the report before it. One its link refused is said in the row and counted
- * (`executorReportsRefused`); the executor and the run go on.
+ * the next report asked of it, answered between its slices. One refused is said in the row
+ * and counted (`executorReportsRefused`); one still out says since when it was asked and
+ * whether a slice is out.
  *
  * @param {{ figures: any, remoteFigures: Map<number, any>,
- *     remoteUnanswered: Map<number, string> }} instance
+ *     remoteUnanswered: Map<number, string>, remoteAsked: Map<number, number> }} instance
  * @param {any} remote
  */
 export function executorRow(instance, remote){
     instance.figures?.add(0, EXECUTOR_REPORTS, 1);
+    const { remoteAsked } = instance;
+    // The first report out: an answer to any says it is reached.
+    const asked = remoteAsked.get(remote.index);
+    remoteAsked.set(remote.index, asked ?? performance.now());
     remote.diagnostics().then((/** @type {any} */ value)=>{
+        remoteAsked.delete(remote.index);
         instance.remoteFigures.set(remote.index, value);
         instance.remoteUnanswered.delete(remote.index);
     }, (/** @type {any} */ e)=>{
+        remoteAsked.delete(remote.index);
         // A report its link refused is that report's, said in its row:
         // the executor and the run go on.
         instance.figures?.add(0, EXECUTOR_REPORTS_REFUSED, 1);
@@ -397,7 +403,27 @@ export function executorRow(instance, remote){
         // Why the last report asked was not answered: the figures above are the one before.
         unanswered,
     } : { index: remote.index, instructions, said,
-        answer: unanswered ?? 'not answered yet' };
+        answer: unanswered ?? `not answered yet: ${asked === undefined
+            ? 'asked now, for the first time'
+            : `asked ${Math.round(performance.now() - asked)} ms ago`},`
+            + ` ${remote.busy?.() ? 'a slice out on it' : 'no slice out on it'}` };
+}
+
+/**
+ * The row an executor leaves when it is closed for having had no thread, or lost: what it
+ * retired and why nothing newer is known of it, with the last figures it answered, if any.
+ *
+ * @param {{ remoteFigures: Map<number, any> }} instance @param {any} remote
+ * @param {string} [why]
+ */
+export function closedRow(instance, remote, why = 'closed, no thread on it any more'){
+    const figures = instance.remoteFigures.get(remote.index);
+    const answer = `${why}; ${figures === undefined
+        ? 'never answered a report' : 'its last report is from before'}`;
+    return { index: remote.index, closed: true, instructions: remote.retired?.() ?? null,
+        said: remote.waits?.() ?? null, answer,
+        ...figures === undefined ? {} : { retired: figures.retired, spent: figures.spent,
+            cork: figures, unanswered: answer } };
 }
 
 /** The cpu layer's module for one graph; see `defaultModules`. */
@@ -494,6 +520,7 @@ export function createCpuModule(){
              *          awaited: (() => boolean) | null,
              *          trapTimed: ((ms: number) => void) | null,
              *          remoteFigures: Map<number, any>, remoteUnanswered: Map<number, string>,
+             *          remoteAsked: Map<number, number>, closedRows: Map<number, any>,
              *          executorsRefused: string | null,
              *          executorsLost: string[], executorsUnopened: string[], lostRemotes: any[],
              *          writes: { host: any, clock: ReturnType<typeof createWriteClock> } | null,
@@ -550,6 +577,10 @@ export function createCpuModule(){
                 remoteFigures: new Map(),
                 // Why the last report asked of each was not answered, where it was not.
                 remoteUnanswered: new Map(),
+                // When the first report still out was asked of each.
+                remoteAsked: new Map(),
+                // The rows of those closed or lost and not opened again (`closedRow`).
+                closedRows: new Map(),
                 // Why fewer executors run than were asked, if they do.
                 executorsRefused: null,
                 // The executors whose worker went while the process ran, and why,
@@ -825,6 +856,7 @@ export function createCpuModule(){
                 // One closed while idle opens again once its worker can touch nothing.
                 const closing = state.closing.get(index) ?? Promise.resolve();
                 state.opening.set(index, closing.then(()=>open(index)).then(remote=>{
+                    state.closedRows.delete(index);
                     state.opening.delete(index);
                     if (state.openExecutor !== open)
                     {
@@ -845,6 +877,8 @@ export function createCpuModule(){
                         // Its block stays the process's to read the thread off.
                         state.lostRemotes.push(remote);
                         state.unopened.add(index);
+                        state.closedRows.set(index, closedRow(state, remote,
+                            `its worker went (${reason})`));
                         state.executorsLost.push(`executor ${index}: ${reason}`);
                         loss(`executor ${index}'s worker went (${reason}): its threads`
                             + ' run on the others, the one it ran from its last state');
@@ -894,8 +928,10 @@ export function createCpuModule(){
                 executorsHeld();
                 state.closedIdle++;
                 state.retiredClosed += remote.retired();
+                state.closedRows.set(index, closedRow(state, remote));
                 state.remoteFigures.delete(index);
                 state.remoteUnanswered.delete(index);
+                state.remoteAsked.delete(index);
                 state.closing.set(index, remote.close().then(()=>{
                     openAccount(settings.memoryBudget.tab, { holder: settings.memoryHolder })
                         .give(EXECUTOR_BYTES, 'engine');
@@ -2477,6 +2513,8 @@ export function createCpuModule(){
                     // The other executors' translators, as each answered last.
                     executors: instance.remotes.map((/** @type {any} */ remote)=>
                         executorRow(instance, remote)),
+                    // Those closed or lost and not opened again, as each was then.
+                    executorsGone: [...instance.closedRows.values()],
                 },
             };
         },

@@ -1285,7 +1285,7 @@ function describe(result, context, calls, symbols){
     {
         say(`  executors: REFUSED -- ${executors.refused}`);
     }
-    else if (executors?.others > 0)
+    else if (executors?.others > 0 || executors?.remotes?.length > 0)
     {
         say(`  executors: ${executors.others + 1}, ${executors.slices ?? 'not measured'} slices`
             + ` on the others, at most ${executors.mostAtOnce ?? 'not measured'} threads at once`);
@@ -1382,7 +1382,7 @@ function describe(result, context, calls, symbols){
         // made and holds counts a module once, what they took may be held by several.
         const corks = [result.cork, ...(executors.remotes ?? []).map((/** @type {any} */ one)=>
             one.cork)].filter(Boolean);
-        say(`    ${describeStoresOnCode(corks)}`);
+        say(`    ${describeStoresOnCode(result.cork, executors.remotes ?? [])}`);
         if (corks.every(cork=>cork.adoptedBytes !== undefined))
         {
             const sum = (/** @type {(cork: any) => number} */ of)=>(corks.reduce((total, cork)=>
