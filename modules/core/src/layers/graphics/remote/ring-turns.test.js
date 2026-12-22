@@ -30,9 +30,10 @@ test('a ring served takes one record a task: the thread\'s other tasks run betwe
     const memory = createRingMemory({ capacity: 64 << 10, align: 8 });
     const out = openRingOut(memory);
     const immediate = globalThis.setImmediate;
-    /** @type {any} */ (globalThis).setImmediate = (/** @type {() => void} */ run)=>{
-        turns.push(run);
-    };
+    // What a turn is to be called with comes along, as Node takes it.
+    /** @param {(...args: any[]) => void} run @param {any[]} args */
+    const asked = (run, ...args)=>turns.push(()=>run(...args));
+    /** @type {any} */ (globalThis).setImmediate = asked;
     // Open, a ring's waits keep the process alive: closed however the test ends.
     t.after(()=>{
         globalThis.setImmediate = immediate;
