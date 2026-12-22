@@ -994,7 +994,7 @@ export function finishModule(context, functions){
             atState(context, b).localGet(Local.reg + i)
                 .storeAt(width.bits === 64 ? 'i64' : 'i32', layout.regs + r * width.slot);
         });
-        storeIp(context, b, ()=>b.localGet(eip));
+        storeIp(context, b, eip);
         atState(context, b);
         atState(context, b).loadAt('i32', layout.counter);
         atState(context, b).loadAt('i32', origin).op(I32.add)
@@ -1104,15 +1104,15 @@ export function finishModule(context, functions){
  * EIP into the state block, and as the previous one where the layout keeps
  * it: long mode's RIP a quadword, the window's address zero-extended.
  *
- * @param {ModuleContext} context @param {Body} b @param {() => void} pushEip
+ * @param {ModuleContext} context @param {Body} b @param {number} eip  the i32 local
  */
-function storeIp(context, b, pushEip){
+function storeIp(context, b, eip){
     const { layout } = context;
     const long = context.width.bits === 64;
-    for (const offset of layout.previousIp >= 0 ? [layout.eip, layout.previousIp] : [layout.eip])
+    for (let k = 0; k < (layout.previousIp >= 0 ? 2 : 1); k++)
     {
-        atState(context, b);
-        pushEip();
+        const offset = k === 0 ? layout.eip : layout.previousIp;
+        atState(context, b).localGet(eip);
         if (long)
         {
             // A code block's offset into RIP (`codeBase`).
@@ -1602,12 +1602,98 @@ const DYNAMIC = -1;
 const SOURCE = 0, SNAPSHOT = 1, STORES = 2, POINT_WORDS = 3;
 const RETURN_STORE = -1, FULL_STORE = -2;
 
+/** The columns of a fixup's row (`Fixups`): where in the body, its kind, how (the bits
+ * below), its point in `points` or -1, the block whose window a stack check asks or -1, and
+ * its call site's number + 1 or 0. A way out's (`FIX_EXIT`) place is its row in `exits`. */
+const FIX_AT = 0, FIX_KIND = 1, FIX_HOW = 2, FIX_POINT = 3, FIX_BLOCK = 4, FIX_SITE = 5;
+const FIX_WORDS = 6;
+const FIX_EXIT = 0, FIX_LOAD = 1, FIX_STORE = 2, FIX_OPEN = 3, FIX_KINDS = 4, FIX_RECORD = 5;
+const FIX_FRAMES = 6, FIX_FIXED = 7, FIX_STACK = 8;
+/** All the registers, or those the parameters do not carry; the x87's; the record's fields and
+ * the flags word; past the kinds' own stores (`storeCarriedState`); a stack check's window
+ * at the function's entry, or at a proof. */
+const ALL_REGS = 1, UNCARRIED = 2, X87_REGS = 4, WITH_RECORD = 8, CHAINED = 16;
+const AT_ENTRY = 32, AT_PROOF = 64;
+
+/** The code written into a body once the whole of it is known (`fillDeferred`), in the body's
+ * order: rows of the workspace, where an object each was garbage at every call and way out. */
+class Fixups {
+    count = 0;
+    rows = lastingI32Table(64 * FIX_WORDS);
+    /** The call sites the rows name. @type {CallSite[]} */
+    sites = [];
+
+    /**
+     * @param {number} at @param {number} kind @param {number} [how]
+     * @param {CallSite} [site] @param {number} [point] @param {number} [block]
+     */
+    push(at, kind, how = 0, site = undefined, point = -1, block = -1){
+        const row = this.count++ * FIX_WORDS;
+        if (row === this.rows.length)
+        {
+            const more = lastingI32Table(2 * row);
+            more.set(this.rows);
+            this.rows = more;
+        }
+        const { rows, sites } = this;
+        if (site !== undefined && sites[sites.length - 1] !== site)
+        {
+            sites.push(site);
+        }
+        rows[row + FIX_AT] = at;
+        rows[row + FIX_KIND] = kind;
+        rows[row + FIX_HOW] = how;
+        rows[row + FIX_POINT] = point;
+        rows[row + FIX_BLOCK] = block;
+        rows[row + FIX_SITE] = site === undefined ? 0 : sites.length;
+    }
+}
+
 // In a placed 32-bit layout the range takes ebx's parameter and ebx
 // moves past local 31. The snapshot keeps ebx in its usual bit.
 const EBX_BIT = WIDTH_32.regLocal[3];
 
 /** @param {number} local */
 const storeBit = local=>1 << (local >= 32 ? EBX_BIT : local);
+
+/** The record's fields as `storeBit`s. */
+const RECORD_BITS = RECORD_FIELDS.reduce((bits, { local })=>bits | storeBit(local), 0);
+
+/** The `storeBit`s of the locals of `stored` a mask names, bit k its k-th.
+ * @param {Int32Array} stored @param {number} mask */
+function storesOf(stored, mask){
+    let bits = 0;
+    for (let k = 0; k < stored.length; k++)
+    {
+        bits |= mask & 1 << k ? storeBit(stored[k]) : 0;
+    }
+    return bits;
+}
+
+/** @param {number} mask */
+function bitsIn(mask){
+    let count = 0;
+    for (; mask !== 0; mask &= mask - 1)
+    {
+        count++;
+    }
+    return count;
+}
+
+/** @type {LocalSet[]} */
+const NO_SETS = [];
+const NO_WORDS = new Int32Array(0);
+
+/** An empty set for each of `count` blocks. @param {number} count */
+function setsFor(count){
+    /** @type {LocalSet[]} */
+    const sets = new Array(count);
+    for (let i = 0; i < count; i++)
+    {
+        sets[i] = localSet();
+    }
+    return sets;
+}
 
 /** @typedef {{ below: Int32Array, above: Int32Array, labels: Int32Array,
  *     count: number, reach: number }} StackWindows */
@@ -2159,16 +2245,12 @@ export class RegionEmitter {
         this.exits = i32Table(EXIT_WORDS * Math.max(8, this.region.blocks.length));
         this.exitWords = 0;
         this.inlineExits = false;
-        /** Fixups in body order. An exit needs only its row index. Stores at
-         * calls and returns also need the register plan at that point.
-         * @type {(number | { at: number,
-         *     kind: 'load' | 'store' | 'open' | 'kinds' | 'record' | 'frames'
-         *         | 'fixedCheck' | 'stackCheck',
-         *     regs: 'all' | 'uncarried' | 'none', x87: boolean, site?: CallSite,
-         *     record?: true, point?: number,
-         *     chained?: boolean, window?: 'exact' | 'entry', stackAt?: number })[]}
-         */
-        this.deferred = [];
+        this.deferred = new Fixups();
+        /** What the ways out store and each kind's part of it, as bits (`planPaths`).
+         * @type {Int32Array} */
+        this.storedLocals = NO_WORDS;
+        /** @type {Int32Array} */
+        this.kindMasks = NO_WORDS;
     }
 
     /** Its maps and sets nothing was put in go to the next emitter; what is left in the
@@ -2506,7 +2588,7 @@ export class RegionEmitter {
         // inline: through the shared one, switch-x87 ran 7-11 % slower on the stand.
         this.returnsToCall = this.context.callReturn === true && this.width.bits === 64
             && this.use.ret;
-        this.deferred.push({ at: b.length, kind: 'open', regs: 'none', x87: false });
+        this.deferred.push(b.length, FIX_OPEN);
         this.open('out', EMPTY);
         // The ways out that hand on an empty record (`exitWithKind`) empty it
         // here, once: each emptied it on its own, and the zeros were moves
@@ -2544,7 +2626,7 @@ export class RegionEmitter {
         this.close(); // emptied
         this.clearRecord();
         this.close(); // out
-        this.deferred.push({ at: b.length, kind: 'kinds', regs: 'none', x87: false });
+        this.deferred.push(b.length, FIX_KINDS);
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && this.context.markBlocks)
         {
             this.markBlock(BLOCK_MARK_END);
@@ -2682,8 +2764,7 @@ export class RegionEmitter {
             return;
         }
         // esp is the proof's own here: its window is the offsets as they are.
-        this.deferred.push({ at: this.b.length, kind: 'stackCheck', regs: 'none', x87: false,
-            window: 'exact' });
+        this.deferred.push(this.b.length, FIX_STACK, AT_PROOF);
         this.openGuard('stackFrameMiss', EMPTY);
         this.exitAt(next, Exit.UNTRANSLATED, STACK_FRAME_MISS);
         this.close();
@@ -2694,52 +2775,50 @@ export class RegionEmitter {
         const { b } = this;
         const stack = this.frames !== null && !this.stackRebased
             && (this.stackLowOffset !== 0 || this.stackHighOffset !== 0);
-        // Before the dispatch, the window of the block entered: of the label, or of
-        // the block resumed at.
-        const stackCheck = ()=>this.deferred.push({ at: b.length, kind: 'stackCheck',
-            regs: 'none', x87: false, ...next === undefined
-                ? { window: /** @type {const} */ ('entry') } : { stackAt: next } });
-        const fixedCheck = ()=>this.deferred.push({ at: b.length, kind: 'fixedCheck',
-            regs: 'none', x87: false });
         if (next === undefined && stack && this.hasFixedOperands)
         {
             // Both at the function's entry: one way out, its vector the first that
             // missed, so the block entered is looked up once.
             const vector = this.lazyLocal(ValType.i32, 'frameMiss');
             b.i32const(STACK_FRAME_MISS).i32const(FIXED_FRAME_MISS).i32const(0);
-            fixedCheck();
+            this.deferred.push(b.length, FIX_FIXED);
             b.op(0x1b /* select */);
-            stackCheck();
+            this.deferred.push(b.length, FIX_STACK, AT_ENTRY);
             b.op(0x1b /* select */).localTee(vector);
             this.openGuard('frameMiss', EMPTY);
             this.exitFrameEntry(vector);
             this.close();
             return;
         }
-        /** @param {number} vector */
-        const miss = vector=>{
-            if (next === undefined)
-            {
-                this.exitFrameEntry(-1, vector);
-            }
-            else
-            {
-                this.exitAt(next, Exit.UNTRANSLATED, vector);
-            }
-        };
         if (stack)
         {
-            stackCheck();
+            // Before the dispatch, the window of the block entered: of the label, or of
+            // the block resumed at.
+            this.deferred.push(b.length, FIX_STACK, next === undefined ? AT_ENTRY : 0, undefined,
+                -1, next === undefined ? -1 : this.labels.get(next) ?? -1);
             this.openGuard('stackFrameMiss', EMPTY);
-            miss(STACK_FRAME_MISS);
+            this.missFrames(next, STACK_FRAME_MISS);
             this.close();
         }
         if (this.hasFixedOperands)
         {
-            fixedCheck();
+            this.deferred.push(b.length, FIX_FIXED);
             this.openGuard('fixedFrameMiss', EMPTY);
-            miss(FIXED_FRAME_MISS);
+            this.missFrames(next, FIXED_FRAME_MISS);
             this.close();
+        }
+    }
+
+    /** Leaves for a missed assumption of `checkFrameAssumptions`.
+     * @param {number | undefined} next @param {number} vector */
+    missFrames(next, vector){
+        if (next === undefined)
+        {
+            this.exitFrameEntry(-1, vector);
+        }
+        else
+        {
+            this.exitAt(next, Exit.UNTRANSLATED, vector);
         }
     }
 
@@ -2820,8 +2899,7 @@ export class RegionEmitter {
         // state block where that is safe (`absentRecord`), else, like the
         // registers, each field loaded only where the body reads it; the
         // flags word so in both (`fillDeferred`).
-        this.deferred.push({ at: b.length, kind: 'load', regs: 'none', x87: false,
-            record: true, site });
+        this.deferred.push(b.length, FIX_LOAD, WITH_RECORD, site);
         this.pending = null;
         for (const [index, local] of this.xmmLocals)
         {
@@ -2837,13 +2915,13 @@ export class RegionEmitter {
         }
         // The registers, after the x87 empty mask they are loaded under: on
         // entry the ones the parameters did not bring.
-        this.deferred.push({ at: b.length, kind: 'load', regs: fromParams ? 'uncarried' : 'all',
-            x87: true, site });
+        this.deferred.push(b.length, FIX_LOAD, (fromParams ? UNCARRIED : ALL_REGS) | X87_REGS,
+            site);
         if (this.frames !== null)
         {
             this.loadStackDelta();
             // The fixed addresses' frames, known once the body is written.
-            this.deferred.push({ at: b.length, kind: 'frames', regs: 'none', x87: false });
+            this.deferred.push(b.length, FIX_FRAMES);
         }
     }
 
@@ -2892,8 +2970,7 @@ export class RegionEmitter {
                 const { b, layout } = this;
                 b.localGet(Local.t0).i32const(Exit.RETURNED).op(I32.eq);
                 this.openIf('returned');
-                this.deferred.push({ at: b.length, kind: 'store', regs: 'all', x87: false,
-                    record: true, chained: true });
+                this.deferred.push(b.length, FIX_STORE, ALL_REGS | WITH_RECORD | CHAINED);
                 atState(this.context, b).localGet(Local.budget)
                     .storeAt('i32', layout.regs + CallStack.BUDGET);
                 b.i32const(Exit.RETURNED).return();
@@ -2939,9 +3016,9 @@ export class RegionEmitter {
         // The record goes as it is: the helper at every exit would be a
         // fifth of a call-heavy loop, and the next region mostly writes the
         // flags before it reads them. Whoever reads the word folds it.
-        this.deferred.push({ at: b.length, kind: 'store', regs: 'all', x87: false,
-            record: true, chained, ...point === undefined ? {} : { point } });
-        storeIp(context, b, ()=>b.localGet(Local.eip));
+        this.deferred.push(b.length, FIX_STORE,
+            ALL_REGS | WITH_RECORD | (chained ? CHAINED : 0), undefined, point);
+        storeIp(context, b, Local.eip);
         atState(context, b);
         atState(context, b).loadAt('i32', layout.counter);
         this.pushOrigin();
@@ -2984,8 +3061,8 @@ export class RegionEmitter {
      */
     storeUncarriedState(site, chained = false){
         const { b } = this;
-        this.deferred.push({ at: b.length, kind: 'store', regs: 'uncarried', x87: false, site,
-            record: true, chained });
+        this.deferred.push(b.length, FIX_STORE,
+            UNCARRIED | WITH_RECORD | (chained ? CHAINED : 0), site);
     }
 
     /** Whether a local is one of the record's fields. @param {number} local */
@@ -3020,7 +3097,7 @@ export class RegionEmitter {
             return;
         }
         this.b.touch(Local.kind, 1);
-        this.deferred.push({ at: this.b.length, kind: 'record', regs: 'none', x87: false });
+        this.deferred.push(this.b.length, FIX_RECORD);
     }
 
     /**
@@ -3054,8 +3131,8 @@ export class RegionEmitter {
         this.storeMemoryState();
         // Under `planPaths`, of what the parameters do not carry, what a way
         // here wrote since the state block last held it.
-        this.deferred.push({ at: b.length, kind: 'store', regs: 'all', x87: false,
-            record: true, point: this.pathStores ? this.notePoint('ret') : undefined });
+        this.deferred.push(b.length, FIX_STORE, ALL_REGS | WITH_RECORD, undefined,
+            this.pathStores ? this.notePoint('ret') : -1);
         atState(this.context, b).localGet(Local.budget)
             .storeAt('i32', layout.regs + CallStack.BUDGET);
         b.i32const(Exit.RETURNED).return();
@@ -3071,7 +3148,7 @@ export class RegionEmitter {
      */
     storeMemoryState(site){
         const { b, layout } = this;
-        this.deferred.push({ at: b.length, kind: 'store', regs: 'none', x87: true, site });
+        this.deferred.push(b.length, FIX_STORE, X87_REGS, site);
         if (site === undefined && this.xmmWritten.size)
         {
             for (const index of this.xmmWritten)
@@ -3096,8 +3173,7 @@ export class RegionEmitter {
         if (this.mmWritten.size > 0)
         {
             // What this run wrote, of the registers the region writes.
-            x87DropExact(this, ()=>this.b.localGet(Local.mmxTouched)
-                .i32const(MMX_WRITTEN_SHIFT).op(I32.shrU));
+            x87DropExact(this, false, true);
             for (const index of this.mmWritten)
             {
                 // A register written on another path still holds its incoming bytes.
@@ -3185,21 +3261,18 @@ export class RegionEmitter {
         }
         /** @type {StackWindows | undefined} */
         let windows;
-        for (let i = this.deferred.length - 1; i >= 0; i--)
+        const { count, rows } = this.deferred;
+        for (let row = (count - 1) * FIX_WORDS; row >= 0; row -= FIX_WORDS)
         {
-            const check = this.deferred[i];
-            if (typeof check === 'number')
-            {
-                continue;
-            }
-            if (check.kind === 'frames' || (check.kind === 'fixedCheck' && this.fixedFrames.size))
+            const kind = rows[row + FIX_KIND];
+            if (kind === FIX_FRAMES || (kind === FIX_FIXED && this.fixedFrames.size))
             {
                 this.lazyLocal(ValType.i32, 'fixedBits');
             }
-            if (check.kind === 'stackCheck' && this.usesStackDelta
+            if (kind === FIX_STACK && this.usesStackDelta
                 && this.layout.stackLo !== undefined && this.layout.stackHi !== undefined)
             {
-                if (check.window === 'entry')
+                if (rows[row + FIX_HOW] & AT_ENTRY)
                 {
                     windows = this.entryWindows();
                     if (windows.count > 1)
@@ -3219,424 +3292,480 @@ export class RegionEmitter {
      */
     fillDeferred(){
         const main = this.b;
-        const { layout } = this;
-        // The registers the parameters carry are not in the block between
-        // regions: each is stored when the run leaves for the host, and a
-        // reload (after a trap's handler) takes each back -- the next transfer
-        // passes them whether the region names them or not. The others are.
-        const { width } = this;
-        const carried = width.carried;
-        const kind64 = width.bits === 64 ? 'i64' : 'i32';
-        const onEntry = this.pathStores
-            || this.deferred.some(one=>typeof one !== 'number' && one.site !== undefined)
-            ? this.writtenOnEntry() : [];
-        const kinds = this.pathStores ? this.planPaths(onEntry) : [];
+        const { deferred, exits } = this;
+        const onEntry = this.pathStores || deferred.sites.length > 0 ? this.writtenOnEntry()
+            : NO_SETS;
+        const kinds = this.pathStores ? this.planPaths(onEntry) : 0;
         const tails = this.exitTails();
         /** The blocks between `$out` and the kinds', the tails' and the one past them. */
         const tailBlocks = tails.length > 0 ? tails.length + 1 : 0;
-        const { exits } = this;
         const entryWindows = this.planFixupLocals();
         const b = this.b = this.context.m.layout(main);
         b.space = this.space;
         b.frames = this.frames;
         b.range = this.width.range ?? -1;
         b.memory64 = this.memory64;
-        /**
-         * Whether a store of `local` is due at a piece: of a `ret` back to its call what
-         * its point stores; chained, what the state block does not hold between
-         * regions; at a guest call what some way to it wrote; elsewhere all.
-         * @param {number} local @param {number | undefined} stores
-         * @param {boolean | undefined} chained @param {CallSite | undefined} site
-         * @param {LocalSet | undefined} entered
-         */
-        const dueAt = (local, stores, chained, site, entered)=>(stores !== undefined
-            ? (stores & storeBit(local)) !== 0 : chained === true ? !this.pathStored(local)
-                : site === undefined || site.written.has(local) || entered?.has(local) === true);
-        /** Whether a call's return reloads `local`. @param {number} local
-         *  @param {CallSite | undefined} site */
-        const reloadedAt = (local, site)=>site?.reloads === undefined || site.reloads.has(local);
-        /** @param {number} k */
-        const x87Used = k=>main.uses(this.x87.base + k);
-        /** @param {number} k */
-        const x87Written = k=>main.writes(this.x87.base + k);
-        for (let next = 0; next < this.deferred.length; next++)
+        const { rows, sites } = deferred;
+        for (let row = 0; row < deferred.count * FIX_WORDS; row += FIX_WORDS)
         {
-            const one = this.deferred[next];
-            if (typeof one === 'number')
+            const at = rows[row + FIX_AT];
+            const kind = rows[row + FIX_KIND];
+            const how = rows[row + FIX_HOW];
+            if (kind === FIX_EXIT)
             {
-                b.span(main, exits[one + AT]);
-                const depth = exits[one + DEPTH];
-                const tail = exits[one + LINK];
+                b.span(main, exits[at + AT]);
+                const depth = exits[at + DEPTH];
+                const tail = exits[at + LINK];
                 if (tail)
                 {
                     b.br(depth + tail);
                     continue;
                 }
-                const code = exits[one + CODE];
-                const emptied = exits[one + EMPTY_RECORD] !== 0;
+                const code = exits[at + CODE];
+                const emptied = exits[at + EMPTY_RECORD] !== 0;
                 if (code !== DYNAMIC)
                 {
                     this.exitCode(code, emptied && this.pathStores);
                 }
-                const entry = this.exitEntry(one);
+                const entry = this.exitEntry(at);
                 b.br(!this.pathStores && emptied ? depth - 1
                     : entry === 0 ? depth : depth + tailBlocks + entry);
                 continue;
             }
-            const { at, kind, regs, x87, site, record, point, chained } = one;
             b.span(main, at);
-            if (kind === 'stackCheck')
+            switch (kind)
             {
-                const { window, stackAt } = one;
-                if (!this.usesStackDelta || layout.stackLo === undefined
-                    || layout.stackHi === undefined)
-                {
-                    b.i32const(this.usesStackDelta ? 1 : 0);
-                }
-                else
-                {
-                    // At a proof use the offsets as they are. At a block subtract
-                    // esp's offset there, or allow the whole span if unknown.
-                    const windows = window === 'entry' ? entryWindows : undefined;
-                    const span = this.stackHighOffset - this.stackLowOffset;
-                    const block = stackAt === undefined ? undefined : this.labels.get(stackAt);
-                    const offset = window === 'exact' ? 0
-                        : block === undefined || !this.stackReached[block] ? undefined
-                            : this.stackOffsetOf[block];
-                    const low = offset === undefined ? span : offset - this.stackLowOffset;
-                    const high = offset === undefined ? span : this.stackHighOffset - offset;
-                    const esp32 = ()=>{
-                        b.localGet(registerLocal(this, 4));
-                        if (this.width.bits === 64)
-                        {
-                            b.op(I64.wrap);
-                        }
-                    };
-                    /**
-                     * Whether `[esp - below, esp + above)` leaves the stack's bounds.
-                     * @param {number} below @param {number} above
-                     */
-                    const leaves = (below, above)=>{
-                        // `limit` the room the window leaves, negative where none.
-                        const limit = this.lazyLocal(ValType.i32, 'stackLimit');
-                        atState(this.context, b).loadAt('i32', layout.stackHi);
-                        atState(this.context, b).loadAt('i32', layout.stackLo)
-                            .op(I32.sub).i32const(below + above).op(I32.sub).localTee(limit)
-                            .i32const(0).op(I32.ltS);
-                        esp32();
-                        b.i32const(below).op(I32.sub);
-                        atState(this.context, b).loadAt('i32', layout.stackLo)
-                            .op(I32.sub).localGet(limit).op(I32.gtU).op(I32.or);
-                    };
-                    const bounds = ()=>{
-                        if (!windows || windows.count === 1)
-                        {
-                            leaves(windows?.below[0] ?? low, windows?.above[0] ?? high);
-                            return;
-                        }
-                        const missed = this.lazyLocal(ValType.i32, 'stackMissed');
-                        for (let i = 0; i <= windows.count; i++)
-                        {
-                            b.block(EMPTY);
-                        }
-                        b.localGet(Local.label).brTable(windows.labels, 0);
-                        for (let i = 0; i < windows.count; i++)
-                        {
-                            b.end();
-                            leaves(windows.below[i], windows.above[i]);
-                            b.localSet(missed).br(windows.count - 1 - i);
-                        }
-                        b.end().localGet(missed);
-                    };
-                    const reach = windows?.reach ?? Math.max(low, high);
-                    if (reach <= STACK_SLACK && layout.stackSafe !== undefined
-                        && layout.stackRoom !== undefined)
+                case FIX_STACK:
+                    this.fillStackCheck(how, rows[row + FIX_BLOCK], entryWindows);
+                    break;
+                case FIX_FIXED:
+                    // Their entries' CHECK, kept when they were loaded (`fillFrames`).
+                    if (this.fixedFrames.size > 0)
                     {
-                        // Within the slack: esp in the safe range is enough, one compare; out
-                        // of it (a stack's ends, a small stack) the bounds decide.
-                        esp32();
-                        atState(this.context, b).loadAt('i32', layout.stackSafe)
-                            .op(I32.sub);
-                        atState(this.context, b).loadAt('i32', layout.stackRoom)
-                            .op(I32.gtU);
-                        b.if(ValType.i32);
-                        bounds();
-                        b.else().i32const(0).end();
+                        b.localGet(this.lazyLocal(ValType.i32, 'fixedBits'));
                     }
                     else
                     {
-                        bounds();
+                        b.i32const(0);
                     }
-                    if (this.width.bits === 64)
-                    {
-                        // rsp past 4 GiB is no stack a delta of its low half holds.
-                        b.localGet(registerLocal(this, 4)).i64const(32n).op(I64.shrU)
-                            .op(I64.wrap).op(I32.or);
-                    }
-                }
-                continue;
-            }
-            if (kind === 'fixedCheck')
-            {
-                // Their entries' CHECK, kept when they were loaded (`frames`).
-                if (this.fixedFrames.size > 0)
-                {
-                    b.localGet(this.lazyLocal(ValType.i32, 'fixedBits'));
-                }
-                else
-                {
-                    b.i32const(0);
-                }
-                continue;
-            }
-            if (kind === 'frames')
-            {
-                // A page known open holds no longer than to here (`closedUnder`).
-                const open = this.lazyLocals[LOCAL_USES.openPage];
-                if (open >= 0)
-                {
-                    b.i32const(0).localSet(open);
-                }
-                // Each delta without the entry's bits; whether one may not be taken, gathered
-                // for `fixedCheck`.
-                const bits = this.lazyLocal(ValType.i32, 'fixedBits');
-                b.i32const(0).localSet(bits);
-                for (const [frame, local] of this.fixedFrames)
-                {
-                    if (this.layout.entryBytes === 8)
-                    {
-                        // A memory64's: the whole delta, its frame's high half added.
-                        b.i32const(frame * 8).load('i64', { offset: /** @type {any} */ (this.frames).at })
-                            .localSet(local);
-                        fixedFrameMiss(this, local, this.fixedPages.get(frame) ?? []);
-                        b.localGet(bits).op(I32.or).localSet(bits);
-                        b.localGet(local).i64const(BigInt(~FRAME_ENTRY_BITS)).op(I64.and)
-                            .i64const(BigInt(Math.floor(frame / 0x10000) * 2 ** 32)).op(I64.add)
-                            .localSet(local);
-                        continue;
-                    }
-                    b.i32const(frame * 4).load('i32', { offset: /** @type {any} */ (this.frames).at })
-                        .localSet(local);
-                    fixedFrameMiss(this, local, this.fixedPages.get(frame) ?? []);
-                    b.localGet(bits).op(I32.or).localSet(bits);
-                    b.localGet(local).i32const(~FRAME_ENTRY_BITS).op(I32.and).localSet(local);
-                }
-                continue;
-            }
-            if (kind === 'record')
-            {
-                if (!this.recordMixed)
-                {
-                    b.localGet(Local.kind).i32const(RECORD_ABSENT).op(I32.eq);
-                    b.unlikely();
-                    b.if(EMPTY);
-                    for (let f = 0; f < this.recordFields.length; f++)
-                    {
-                        const { local, offset, wide } = this.recordFields[f];
-                        atState(this.context, b).load(wide ? 'i64' : 'i32',
-                            { offset: this.flagRecord + offset }).localSet(local);
-                    }
-                    b.end();
-                }
-                continue;
-            }
-            if (kind === 'open' || kind === 'kinds')
-            {
-                // Raw: the blocks open before `$out`, a tail's and one a kind of
-                // way out but the first, and close after it: each kind's stores
-                // after its block's end, then on to the tail.
-                const last = kinds.length - 1;
-                if (kind === 'open')
-                {
-                    for (let j = (last > 0 ? last + 1 : 0) + tailBlocks; j > 0; j--)
+                    break;
+                case FIX_FRAMES:
+                    this.fillFrames();
+                    break;
+                case FIX_RECORD:
+                    this.fillRecord();
+                    break;
+                case FIX_OPEN:
+                    // Raw: the blocks open before `$out`, a tail's and one a kind of
+                    // way out but the first, and close after it: each kind's stores
+                    // after its block's end, then on to the tail (`fillKinds`).
+                    for (let j = (kinds > 1 ? kinds : 0) + tailBlocks; j > 0; j--)
                     {
                         b.byte(0x02).byte(EMPTY);
                     }
-                }
-                else
+                    break;
+                case FIX_KINDS:
+                    this.fillKinds(tails, kinds);
+                    break;
+                default:
                 {
-                    // `$out` past the tails; each tail's code, then on to its kind's
-                    // stores (the first's: past the tails' blocks).
-                    if (tails.length > 0)
+                    const site = rows[row + FIX_SITE] > 0 ? sites[rows[row + FIX_SITE] - 1]
+                        : undefined;
+                    if (kind === FIX_LOAD)
                     {
-                        b.br(tails.length);
-                    }
-                    tails.forEach(({ code, emptied, entry }, k)=>{
-                        b.byte(0x0b);
-                        this.exitCode(code, emptied);
-                        if (k < tails.length - 1 || entry > 0)
-                        {
-                            b.br(tails.length - 1 - k + entry);
-                        }
-                    });
-                    if (tails.length > 0)
-                    {
-                        b.byte(0x0b);
-                    }
-                    kinds.forEach((locals, j)=>{
-                        if (j > 0)
-                        {
-                            b.byte(0x0b);
-                        }
-                        for (let k = 0; k < locals.length; k++)
-                        {
-                            this.storeLocal(b, locals[k]);
-                        }
-                        if (j < last)
-                        {
-                            b.br(last - j);
-                        }
-                    });
-                    if (last > 0)
-                    {
-                        b.byte(0x0b);
-                    }
-                }
-                continue;
-            }
-            // At a guest call, what the state block holds already stays: only
-            // what some way to the call wrote since it last held it is stored.
-            // A `ret` back to its call the same (`planPaths`), and the epilogue's
-            // stores leave out what its kinds stored.
-            const entered = site === undefined ? undefined : onEntry[site.block];
-            const stores = kind === 'store' && point !== undefined
-                && this.points[point + STORES] !== FULL_STORE
-                ? this.points[point + STORES] : undefined;
-            for (let r = 0; r < (regs === 'none' ? 0 : width.regs); r++)
-            {
-                const offset = layout.regs + r * width.slot;
-                const local = width.regLocal[r];
-                const always = carried.includes(r) && regs === 'all';
-                if (regs === 'uncarried' && carried.includes(r))
-                {
-                    continue;
-                }
-                if (kind === 'load' && (always || main.uses(local)))
-                {
-                    if (reloadedAt(local, site))
-                    {
-                        atState(this.context, b).loadAt(kind64, offset).localSet(local);
+                        this.fillLoad(main, how, site);
                     }
                     else
                     {
-                        leftUnwritten(this, local);
-                    }
-                }
-                if (kind === 'store' && (always || main.writes(local))
-                    && dueAt(local, stores, chained, site, entered))
-                {
-                    atState(this.context, b).localGet(local).storeAt(kind64, offset);
-                }
-            }
-            if (x87 && this.x87.active && !this.x87.hasMmx)
-            {
-                if (kind === 'load')
-                {
-                    x87LoadRegisters(this, x87Used);
-                }
-                else
-                {
-                    x87StoreRegisters(this, x87Written);
-                }
-            }
-            if (kind === 'store' && site !== undefined && x87)
-            {
-                // `storeMemoryState`'s vector registers.
-                for (const index of this.xmmWritten)
-                {
-                    const local = this.xmmLocal(index);
-                    if (dueAt(local, stores, chained, site, entered))
-                    {
-                        atState(this.context, b).localGet(local)
-                            .storeV128({ offset: layout.xmm + index * 16 });
-                    }
-                }
-            }
-            if (record !== undefined)
-            {
-                // The record's fields and the flags word as the registers: one the
-                // body never writes is what the state block holds all along -- its
-                // value on entry, or a callee's after a wasm call -- and one it never
-                // names is not loaded (`uses` counts writes too: a path that leaves
-                // before the write stores the value it came in with).
-                if (kind === 'load' && this.absentRecord && !this.recordMixed)
-                {
-                    // Not loaded: marked as still in the block, where a read that
-                    // needs it finds it (`recordHere`). Wherever any field would
-                    // have been loaded - a read of it follows on some way - so
-                    // the kind is never a stale one there.
-                    let any = false;
-                    const fields = record === true ? this.recordFields.length : 0;
-                    for (let f = 0; f < fields; f++)
-                    {
-                        const { local } = this.recordFields[f];
-                        any ||= main.uses(local) && reloadedAt(local, site);
-                    }
-                    if (any)
-                    {
-                        b.i32const(RECORD_ABSENT).localSet(Local.kind);
-                    }
-                }
-                else if (kind === 'load' && record === true && site?.emptied === true)
-                {
-                    this.clearRecord(main);
-                }
-                else if (kind === 'load')
-                {
-                    for (let f = 0; f < this.recordFields.length; f++)
-                    {
-                        const { local, offset, wide } = this.recordFields[f];
-                        if (record !== true || !main.uses(local))
-                        {
-                            continue;
-                        }
-                        if (reloadedAt(local, site))
-                        {
-                            atState(this.context, b)
-                                .loadAt(wide ? 'i64' : 'i32', this.flagRecord + offset)
-                                .localSet(local);
-                        }
-                        else
-                        {
-                            leftUnwritten(this, local);
-                        }
-                    }
-                }
-                if (kind === 'load')
-                {
-                    if (main.uses(Local.flags) && reloadedAt(Local.flags, site))
-                    {
-                        atState(this.context, b).loadAt('i32', layout.eflags)
-                            .localSet(Local.flags);
-                    }
-                }
-                else
-                {
-                    // Of a record the block's own code wrote on every way here,
-                    // the fields that code wrote (`recordTakes`).
-                    const must = stores === undefined ? site?.must : undefined;
-                    const fields = record === true ? this.recordFields.length : 0;
-                    for (let f = 0; f < fields; f++)
-                    {
-                        const { local, offset, wide } = this.recordFields[f];
-                        if (main.writes(local) && dueAt(local, stores, chained, site, entered)
-                            && (site === undefined
-                                || this.recordTakes(must, site.written, local)))
-                        {
-                            atState(this.context, b).localGet(local)
-                                .storeAt(wide ? 'i64' : 'i32', this.flagRecord + offset);
-                        }
-                    }
-                    if (main.writes(Local.flags)
-                        && dueAt(Local.flags, stores, chained, site, entered))
-                    {
-                        atState(this.context, b).localGet(Local.flags)
-                            .storeAt('i32', layout.eflags);
+                        this.fillStore(main, how, site, rows[row + FIX_POINT], onEntry);
                     }
                 }
             }
         }
         this.context.m.finishLayout(main, b);
+    }
+
+    /** Pushes whether esp's window leaves the stack.
+     * @param {number} how @param {number} block  the block resumed at, or -1
+     * @param {StackWindows | undefined} entryWindows */
+    fillStackCheck(how, block, entryWindows){
+        const { b, layout } = this;
+        if (!this.usesStackDelta || layout.stackLo === undefined || layout.stackHi === undefined)
+        {
+            b.i32const(this.usesStackDelta ? 1 : 0);
+            return;
+        }
+        // At a proof use the offsets as they are. At a block subtract
+        // esp's offset there, or allow the whole span if unknown.
+        const windows = how & AT_ENTRY ? entryWindows : undefined;
+        const span = this.stackHighOffset - this.stackLowOffset;
+        const known = (how & AT_PROOF) !== 0 || block >= 0 && this.stackReached[block] !== 0;
+        const offset = how & AT_PROOF || !known ? 0 : this.stackOffsetOf[block];
+        const low = known ? offset - this.stackLowOffset : span;
+        const high = known ? this.stackHighOffset - offset : span;
+        const reach = windows?.reach ?? Math.max(low, high);
+        if (reach <= STACK_SLACK && layout.stackSafe !== undefined
+            && layout.stackRoom !== undefined)
+        {
+            // Within the slack: esp in the safe range is enough, one compare; out
+            // of it (a stack's ends, a small stack) the bounds decide.
+            this.pushStackLow();
+            atState(this.context, b).loadAt('i32', layout.stackSafe).op(I32.sub);
+            atState(this.context, b).loadAt('i32', layout.stackRoom).op(I32.gtU);
+            b.if(ValType.i32);
+            this.stackBounds(windows, low, high);
+            b.else().i32const(0).end();
+        }
+        else
+        {
+            this.stackBounds(windows, low, high);
+        }
+        if (this.width.bits === 64)
+        {
+            // rsp past 4 GiB is no stack a delta of its low half holds.
+            b.localGet(registerLocal(this, 4)).i64const(32n).op(I64.shrU).op(I64.wrap).op(I32.or);
+        }
+    }
+
+    /** Pushes esp's low half. */
+    pushStackLow(){
+        this.b.localGet(registerLocal(this, 4));
+        if (this.width.bits === 64)
+        {
+            this.b.op(I64.wrap);
+        }
+    }
+
+    /** Pushes whether a window leaves the stack's bounds: the label's own at the entry,
+     * `low` below esp and `high` above it elsewhere.
+     * @param {StackWindows | undefined} windows @param {number} low @param {number} high */
+    stackBounds(windows, low, high){
+        const { b } = this;
+        if (!windows || windows.count === 1)
+        {
+            this.leavesStack(windows?.below[0] ?? low, windows?.above[0] ?? high);
+            return;
+        }
+        const missed = this.lazyLocal(ValType.i32, 'stackMissed');
+        for (let i = 0; i <= windows.count; i++)
+        {
+            b.block(EMPTY);
+        }
+        b.localGet(Local.label).brTable(windows.labels, 0);
+        for (let i = 0; i < windows.count; i++)
+        {
+            b.end();
+            this.leavesStack(windows.below[i], windows.above[i]);
+            b.localSet(missed).br(windows.count - 1 - i);
+        }
+        b.end().localGet(missed);
+    }
+
+    /** Pushes whether `[esp - below, esp + above)` leaves the stack's bounds.
+     * @param {number} below @param {number} above */
+    leavesStack(below, above){
+        const { b, context, layout } = this;
+        const stackLo = /** @type {number} */ (layout.stackLo);
+        // `limit` the room the window leaves, negative where none.
+        const limit = this.lazyLocal(ValType.i32, 'stackLimit');
+        atState(context, b).loadAt('i32', /** @type {number} */ (layout.stackHi));
+        atState(context, b).loadAt('i32', stackLo).op(I32.sub).i32const(below + above).op(I32.sub)
+            .localTee(limit).i32const(0).op(I32.ltS);
+        this.pushStackLow();
+        b.i32const(below).op(I32.sub);
+        atState(context, b).loadAt('i32', stackLo).op(I32.sub).localGet(limit).op(I32.gtU)
+            .op(I32.or);
+    }
+
+    /** Each fixed frame's delta without its entry's bits; whether one may not be taken,
+     * gathered for the check of them (`FIX_FIXED`). */
+    fillFrames(){
+        const { b } = this;
+        // A page known open holds no longer than to here (`closedUnder`).
+        const open = this.lazyLocals[LOCAL_USES.openPage];
+        if (open >= 0)
+        {
+            b.i32const(0).localSet(open);
+        }
+        const bits = this.lazyLocal(ValType.i32, 'fixedBits');
+        b.i32const(0).localSet(bits);
+        const wide = this.layout.entryBytes === 8;
+        const table = /** @type {any} */ (this.frames).at;
+        if (this.fixedFrames.size === 0)
+        {
+            return;
+        }
+        for (const [frame, local] of this.fixedFrames)
+        {
+            b.i32const(frame * (wide ? 8 : 4)).load(wide ? 'i64' : 'i32', { offset: table })
+                .localSet(local);
+            fixedFrameMiss(this, local, this.fixedPages.get(frame) ?? []);
+            b.localGet(bits).op(I32.or).localSet(bits);
+            b.localGet(local);
+            if (wide)
+            {
+                // A memory64's: the whole delta, its frame's high half added.
+                b.i64const(~FRAME_ENTRY_BITS).op(I64.and)
+                    .i64const(Math.floor(frame / 0x10000) * 2 ** 32).op(I64.add);
+            }
+            else
+            {
+                b.i32const(~FRAME_ENTRY_BITS).op(I32.and);
+            }
+            b.localSet(local);
+        }
+    }
+
+    /** The record's fields from the state block, where they are still there (`recordHere`). */
+    fillRecord(){
+        const { b } = this;
+        if (this.recordMixed)
+        {
+            return;
+        }
+        b.localGet(Local.kind).i32const(RECORD_ABSENT).op(I32.eq);
+        b.unlikely();
+        b.if(EMPTY);
+        for (let f = 0; f < this.recordFields.length; f++)
+        {
+            const { local, offset, wide } = this.recordFields[f];
+            atState(this.context, b).loadAt(wide ? 'i64' : 'i32', this.flagRecord + offset)
+                .localSet(local);
+        }
+        b.end();
+    }
+
+    /** `$out` past the tails; each tail's code, then on to its kind's stores (the first's:
+     * past the tails' blocks); each kind's stores after its block's end.
+     * @param {ReturnType<RegionEmitter['exitTails']>} tails @param {number} kinds */
+    fillKinds(tails, kinds){
+        const { b, storedLocals, kindMasks } = this;
+        if (tails.length > 0)
+        {
+            b.br(tails.length);
+        }
+        for (let k = 0; k < tails.length; k++)
+        {
+            const { code, emptied, entry } = tails[k];
+            b.byte(0x0b);
+            this.exitCode(code, emptied);
+            if (k < tails.length - 1 || entry > 0)
+            {
+                b.br(tails.length - 1 - k + entry);
+            }
+        }
+        if (tails.length > 0)
+        {
+            b.byte(0x0b);
+        }
+        for (let j = 0; j < kinds; j++)
+        {
+            if (j > 0)
+            {
+                b.byte(0x0b);
+            }
+            for (let k = 0; k < storedLocals.length; k++)
+            {
+                if (kindMasks[j] & 1 << k)
+                {
+                    this.storeLocal(b, storedLocals[k]);
+                }
+            }
+            if (j < kinds - 1)
+            {
+                b.br(kinds - 1 - j);
+            }
+        }
+        if (kinds > 1)
+        {
+            b.byte(0x0b);
+        }
+    }
+
+    /**
+     * The registers the parameters carry are not in the block between
+     * regions: each is stored when the run leaves for the host, and a
+     * reload (after a trap's handler) takes each back -- the next transfer
+     * passes them whether the region names them or not. The others are.
+     *
+     * @param {Body} main  the body as emitted @param {number} how
+     * @param {CallSite | undefined} site
+     */
+    fillLoad(main, how, site){
+        const { b, context, layout, width } = this;
+        const reloads = site?.reloads;
+        const regs = how & (ALL_REGS | UNCARRIED) ? width.regs : 0;
+        for (let r = 0; r < regs; r++)
+        {
+            const local = width.regLocal[r];
+            const carried = width.carried.includes(r);
+            if (carried ? !(how & ALL_REGS) : !main.uses(local))
+            {
+                continue;
+            }
+            if (reloads === undefined || reloads.has(local))
+            {
+                atState(context, b).loadAt(width.bits === 64 ? 'i64' : 'i32',
+                    layout.regs + r * width.slot).localSet(local);
+            }
+            else
+            {
+                leftUnwritten(this, local);
+            }
+        }
+        if (how & X87_REGS && this.x87.active && !this.x87.hasMmx)
+        {
+            let used = 0;
+            for (let k = 0; k < 8; k++)
+            {
+                used |= main.uses(this.x87.base + k) ? 1 << k : 0;
+            }
+            x87LoadRegisters(this, used);
+        }
+        if (!(how & WITH_RECORD))
+        {
+            return;
+        }
+        // The record's fields and the flags word as the registers: one the
+        // body never names is not loaded (`uses` counts writes too: a path that leaves
+        // before the write stores the value it came in with).
+        if (this.absentRecord && !this.recordMixed)
+        {
+            // Not loaded: marked as still in the block, where a read that
+            // needs it finds it (`recordHere`). Wherever any field would
+            // have been loaded - a read of it follows on some way - so
+            // the kind is never a stale one there.
+            let any = false;
+            for (let f = 0; f < this.recordFields.length; f++)
+            {
+                const { local } = this.recordFields[f];
+                any ||= main.uses(local) && (reloads === undefined || reloads.has(local));
+            }
+            if (any)
+            {
+                b.i32const(RECORD_ABSENT).localSet(Local.kind);
+            }
+        }
+        else if (site?.emptied === true)
+        {
+            this.clearRecord(main);
+        }
+        else
+        {
+            for (let f = 0; f < this.recordFields.length; f++)
+            {
+                const { local, offset, wide } = this.recordFields[f];
+                if (!main.uses(local))
+                {
+                    continue;
+                }
+                if (reloads === undefined || reloads.has(local))
+                {
+                    atState(context, b).loadAt(wide ? 'i64' : 'i32', this.flagRecord + offset)
+                        .localSet(local);
+                }
+                else
+                {
+                    leftUnwritten(this, local);
+                }
+            }
+        }
+        if (main.uses(Local.flags) && (reloads === undefined || reloads.has(Local.flags)))
+        {
+            atState(context, b).loadAt('i32', layout.eflags).localSet(Local.flags);
+        }
+    }
+
+    /**
+     * Whether a store of `local` is due at a piece: of a `ret` back to its call what
+     * its point stores; chained, what the state block does not hold between
+     * regions; at a guest call what some way to it wrote; elsewhere all.
+     *
+     * @param {number} local @param {number} stores  the point's, or -1 @param {boolean} chained
+     * @param {CallSite | undefined} site @param {LocalSet | undefined} entered
+     */
+    storeDue(local, stores, chained, site, entered){
+        if (stores >= 0)
+        {
+            return (stores & storeBit(local)) !== 0;
+        }
+        return chained ? !this.pathStored(local)
+            : site === undefined || site.written.has(local) || entered?.has(local) === true;
+    }
+
+    /**
+     * At a guest call, what the state block holds already stays: only
+     * what some way to the call wrote since it last held it is stored.
+     * A `ret` back to its call the same (`planPaths`), and the epilogue's
+     * stores leave out what its kinds stored.
+     *
+     * @param {Body} main  the body as emitted @param {number} how
+     * @param {CallSite | undefined} site @param {number} point
+     * @param {ArrayLike<LocalSet>} onEntry
+     */
+    fillStore(main, how, site, point, onEntry){
+        const { b, context, layout, width } = this;
+        const chained = (how & CHAINED) !== 0;
+        const entered = site === undefined ? undefined : onEntry[site.block];
+        const stores = point >= 0 && this.points[point + STORES] !== FULL_STORE
+            ? this.points[point + STORES] : -1;
+        const regs = how & (ALL_REGS | UNCARRIED) ? width.regs : 0;
+        for (let r = 0; r < regs; r++)
+        {
+            const local = width.regLocal[r];
+            const carried = width.carried.includes(r);
+            if ((carried ? how & ALL_REGS : main.writes(local))
+                && this.storeDue(local, stores, chained, site, entered))
+            {
+                atState(context, b).localGet(local)
+                    .storeAt(width.bits === 64 ? 'i64' : 'i32', layout.regs + r * width.slot);
+            }
+        }
+        if (how & X87_REGS && this.x87.active && !this.x87.hasMmx)
+        {
+            let written = 0;
+            for (let k = 0; k < 8; k++)
+            {
+                written |= main.writes(this.x87.base + k) ? 1 << k : 0;
+            }
+            x87StoreRegisters(this, written);
+        }
+        if (site !== undefined && how & X87_REGS && this.xmmWritten.size > 0)
+        {
+            // `storeMemoryState`'s vector registers.
+            for (const index of this.xmmWritten)
+            {
+                const local = this.xmmLocal(index);
+                if (this.storeDue(local, stores, chained, site, entered))
+                {
+                    atState(context, b).localGet(local)
+                        .storeV128({ offset: layout.xmm + index * 16 });
+                }
+            }
+        }
+        if (!(how & WITH_RECORD))
+        {
+            return;
+        }
+        // One the body never writes is what the state block holds all along: its value on
+        // entry, or a callee's after a wasm call. Of a record the block's own code wrote on
+        // every way here, the fields that code wrote (`recordTakes`).
+        const must = stores < 0 ? site?.must : undefined;
+        for (let f = 0; f < this.recordFields.length; f++)
+        {
+            const { local, offset, wide } = this.recordFields[f];
+            if (main.writes(local) && this.storeDue(local, stores, chained, site, entered)
+                && (site === undefined || this.recordTakes(must, site.written, local)))
+            {
+                atState(context, b).localGet(local)
+                    .storeAt(wide ? 'i64' : 'i32', this.flagRecord + offset);
+            }
+        }
+        if (main.writes(Local.flags)
+            && this.storeDue(Local.flags, stores, chained, site, entered))
+        {
+            atState(context, b).localGet(Local.flags).storeAt('i32', layout.eflags);
+        }
     }
 
     /**
@@ -3758,6 +3887,66 @@ export class RegionEmitter {
         return null;
     }
 
+    /** The locals the ways out store that the body writes: the registers the parameters do
+     * not carry, the record's fields and the flags word. @param {Body} main */
+    storedOf(main){
+        const { recordFields, width } = this;
+        const { regLocal } = width;
+        const all = i32Table(regLocal.length + recordFields.length + 1);
+        let count = 0;
+        for (let k = 0; k < all.length; k++)
+        {
+            const local = k < regLocal.length ? regLocal[k]
+                : recordFields[k - regLocal.length]?.local ?? Local.flags;
+            if (this.pathStored(local) && main.writes(local))
+            {
+                all[count++] = local;
+            }
+        }
+        const stored = i32Table(count);
+        for (let k = 0; k < count; k++)
+        {
+            stored[k] = all[k];
+        }
+        return stored;
+    }
+
+    /**
+     * What a point must store, as bits of `storedLocals`.
+     * @param {number} point @param {boolean} returning @param {ArrayLike<LocalSet>} onEntry
+     */
+    dirtyAt(point, returning, onEntry){
+        const { points, storedLocals: stored } = this;
+        const source = points[point + SOURCE];
+        const entered = source > 0 ? onEntry[source - 1] : null;
+        const written = points[point + SNAPSHOT] & 0xffff;
+        const must = points[point + SNAPSHOT] >>> 16;
+        // Exit tails share their stores. Only a return can omit fields
+        // of a record its own block wrote on every path.
+        const mine = returning && (must & 1 << Local.kind) !== 0;
+        let due = 0;
+        for (let k = 0; k < stored.length; k++)
+        {
+            const local = stored[k];
+            if ((written & storeBit(local)) || ((entered === null || entered.has(local))
+                && (!mine || !this.isRecordField(local))))
+            {
+                due |= 1 << k;
+            }
+        }
+        return due;
+    }
+
+    /** A store's read of `local`, which its stretch of code exposes unless it wrote it.
+     * @param {LocalSet | undefined} exposed @param {number} local @param {number} must */
+    noteRead(exposed, local, must){
+        this.recordMixed ||= this.isRecordField(local) && !(must & 1 << Local.kind);
+        if (!(must & storeBit(local)))
+        {
+            exposed?.add(local);
+        }
+    }
+
     /**
      * What each way out of the region and each `ret` to its call store, and what
      * each call's return reloads (`pathStores`). A way out stores what some way
@@ -3780,13 +3969,13 @@ export class RegionEmitter {
      * a call nearly always writes before it leaves.
      *
      * @param {LocalSet[]} onEntry  `writtenOnEntry`
-     * @returns {number[][]}  the kinds' locals, all the region writes first
+     * @returns {number}  how many kinds (`kindMasks`), all the region writes first
      */
     planPaths(onEntry){
         const main = this.b;
         const { width } = this;
-        const stored = [...width.regLocal, ...this.recordFields.map(field=>field.local),
-            Local.flags].filter(local=>this.pathStored(local) && main.writes(local));
+        const stored = this.storedOf(main);
+        this.storedLocals = stored;
         let carried = 0;
         for (let k = 0; k < width.carried.length; k++)
         {
@@ -3795,53 +3984,22 @@ export class RegionEmitter {
         // A set of `stored` as bits, bit k its k-th: a way out's need
         // is one number, where a list was made for each.
         const all = 2 ** stored.length - 1;
-        /** @param {number} mask @returns {number[]} */
-        const localsOf = mask=>{
-            /** @type {number[]} */
-            const locals = [];
-            for (let k = 0; k < stored.length; k++)
-            {
-                if ((mask & 1 << k) !== 0)
-                {
-                    locals.push(stored[k]);
-                }
-            }
-            return locals;
-        };
         const { exits, points, sites } = this;
-        /** @param {number} point @param {boolean} returning */
-        const dirty = (point, returning)=>{
-            const source = points[point + SOURCE];
-            const entered = source > 0 ? onEntry[source - 1] : null;
-            const written = points[point + SNAPSHOT] & 0xffff;
-            const must = points[point + SNAPSHOT] >>> 16;
-            // Exit tails share their stores. Only a return can omit fields
-            // of a record its own block wrote on every path.
-            const mine = returning && (must & 1 << Local.kind) !== 0;
-            let due = 0;
-            for (let k = 0; k < stored.length; k++)
-            {
-                const local = stored[k];
-                if ((written & storeBit(local)) || ((entered === null || entered.has(local))
-                    && (!mine || !this.isRecordField(local))))
-                {
-                    due |= 1 << k;
-                }
-            }
-            return due;
-        };
         // Only i386 plans these paths. At most five non-carried registers,
         // five record fields and the flags word give 2048 possible masks.
         const ways = i32Table(all + 1);
         for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
-            const need = dirty(exits[row + POINT], false);
+            const need = this.dirtyAt(exits[row + POINT], false, onEntry);
             exits[row + LINK] = need;
             ways[need]++;
         }
         // Keep the most frequent masks in stable order. A negative count
         // marks a mask already considered, including the mandatory first one.
-        const masks = [all];
+        const masks = i32Table(EXIT_KINDS);
+        this.kindMasks = masks;
+        masks[0] = all;
+        let kinds = 1;
         ways[all] = -ways[all];
         for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
@@ -3852,7 +4010,7 @@ export class RegionEmitter {
                 continue;
             }
             ways[need] = -count;
-            let at = masks.length;
+            let at = kinds;
             while (at > 1 && count > -ways[masks[at - 1]])
             {
                 if (at < EXIT_KINDS)
@@ -3865,10 +4023,13 @@ export class RegionEmitter {
             {
                 masks[at] = need;
             }
+            kinds = Math.min(kinds + 1, EXIT_KINDS);
         }
-        const kinds = masks.map(mask=>(mask === all ? stored : localsOf(mask)));
-        const kindStores = kinds.map(locals=>locals.reduce((bits, local)=>bits | storeBit(local),
-            carried));
+        const kindStores = i32Table(kinds);
+        for (let j = 0; j < kinds; j++)
+        {
+            kindStores[j] = carried | storesOf(stored, masks[j]);
+        }
         for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
             // The least of the kinds that stores all this way out needs (none needs a
@@ -3876,9 +4037,9 @@ export class RegionEmitter {
             const need = exits[row + LINK];
             exits[row + LINK] = 0;
             let entry = 0;
-            for (let j = 1; j < kinds.length; j++)
+            for (let j = 1; j < kinds; j++)
             {
-                if (kinds[j].length < kinds[entry].length && (need & ~masks[j]) === 0)
+                if (bitsIn(masks[j]) < bitsIn(masks[entry]) && (need & ~masks[j]) === 0)
                 {
                     entry = j;
                 }
@@ -3886,14 +4047,6 @@ export class RegionEmitter {
             points[exits[row + POINT] + STORES] = kindStores[entry];
             exits[row + POINT] = entry;
         }
-        /** @param {LocalSet | undefined} exposed @param {number} local @param {number} must */
-        const read = (exposed, local, must)=>{
-            this.recordMixed ||= this.isRecordField(local) && !(must & 1 << Local.kind);
-            if (!(must & storeBit(local)))
-            {
-                exposed?.add(local);
-            }
-        };
         for (let point = 0; point < this.pointWords; point += POINT_WORDS)
         {
             const source = points[point + SOURCE];
@@ -3901,15 +4054,7 @@ export class RegionEmitter {
             let stores = points[point + STORES];
             if (stores === RETURN_STORE)
             {
-                const mask = dirty(point, true);
-                stores = carried;
-                for (let k = 0; k < stored.length; k++)
-                {
-                    if (mask & 1 << k)
-                    {
-                        stores |= storeBit(stored[k]);
-                    }
-                }
+                stores = carried | storesOf(stored, this.dirtyAt(point, true, onEntry));
                 points[point + STORES] = stores;
             }
             else if (stores === FULL_STORE)
@@ -3919,7 +4064,7 @@ export class RegionEmitter {
             for (; stores; stores &= stores - 1)
             {
                 const bit = 31 - Math.clz32(stores & -stores);
-                read(exposed, bit === EBX_BIT ? width.regLocal[3] : bit,
+                this.noteRead(exposed, bit === EBX_BIT ? width.regLocal[3] : bit,
                     points[point + SNAPSHOT] >>> 16);
             }
         }
@@ -3934,7 +4079,7 @@ export class RegionEmitter {
                 if ((site.written.has(local) || entered.has(local))
                     && this.recordTakes(must, site.written, local))
                 {
-                    read(site.exposed, local, this.snapshot(must));
+                    this.noteRead(site.exposed, local, this.snapshot(must));
                 }
             }
         }
@@ -3942,7 +4087,7 @@ export class RegionEmitter {
         // call's return goes on into its block after the call, its reloads.
         const blocks = this.region.blocks;
         const next = this.structure.successors;
-        const live = blocks.map(()=>localSet());
+        const live = setsFor(blocks.length);
         for (let changed = true; changed;)
         {
             changed = false;
@@ -4053,14 +4198,19 @@ export class RegionEmitter {
      */
     writtenOnEntry(){
         const blocks = this.region.blocks;
-        const into = blocks.map(()=>localSet());
+        const into = setsFor(blocks.length);
         const ways = this.structure.successors;
-        const work = blocks.map((_, i)=>i);
-        /** By block, whether it is in `work`: a byte, not a set's entry made each time. */
-        const queued = new Uint8Array(blocks.length).fill(1);
-        while (work.length > 0)
+        /** The blocks to look at: each in `work` once (`queued`). */
+        const work = i32Table(blocks.length);
+        const queued = u8Table(blocks.length).fill(1);
+        let left = blocks.length;
+        for (let i = 0; i < left; i++)
         {
-            const i = /** @type {number} */ (work.pop());
+            work[i] = i;
+        }
+        while (left > 0)
+        {
+            const i = work[--left];
             queued[i] = 0;
             const written = this.blockWrites[i];
             if (written === undefined || this.callSites[i] !== undefined
@@ -4075,7 +4225,7 @@ export class RegionEmitter {
                 if ((into[j].addAll(written) || grew) && queued[j] === 0)
                 {
                     queued[j] = 1;
-                    work.push(j);
+                    work[left++] = j;
                 }
             }
         }
@@ -4091,8 +4241,7 @@ export class RegionEmitter {
      */
     storeMixedRegisters(){
         const { b, layout } = this;
-        x87DropExact(this, ()=>b.localGet(Local.x87Dirty).localGet(Local.mmxTouched)
-            .i32const(MMX_WRITTEN_SHIFT).op(I32.shrU).op(I32.or));
+        x87DropExact(this, true, true);
         for (let p = 0; p < 8; p++)
         {
             const at = layout.x87 + p * 16;
@@ -5755,8 +5904,7 @@ export class RegionEmitter {
         const written = !segment || segment.entry ? 0 : this.snapshot(this.b.written);
         this.points[at + SOURCE] = !segment ? 0 : segment.after === null
             ? segment.block + 1 : ~this.sites.lastIndexOf(segment.after);
-        const zeroed = emptied
-            ? this.recordFields.reduce((bits, { local })=>bits | storeBit(local), 0) : 0;
+        const zeroed = emptied ? RECORD_BITS : 0;
         this.points[at + SNAPSHOT] = (written & 0xffff)
             | (this.snapshot(segment?.must) | zeroed) << 16;
         this.points[at + STORES] = kind === 'ret' ? RETURN_STORE : kind === 'full' ? FULL_STORE : 0;
@@ -7347,7 +7495,7 @@ export class RegionEmitter {
             exits[row + CODE] = code ?? DYNAMIC;
             exits[row + EMPTY_RECORD] = +emptied;
             exits[row + POINT] = point ?? -1;
-            this.deferred.push(row);
+            this.deferred.push(row, FIX_EXIT);
             return;
         }
         this.b.br(this.depthOf(emptied ? 'emptied' : 'out'));

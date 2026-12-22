@@ -58,7 +58,7 @@
 import { CF, PF, ZF, AF, SF, OF } from '../decode/table.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, floatConditionOf } from './flags.js';
-import { Local, Exit, STATE_PARAMS, controlName } from './region.js';
+import { Local, MMX_WRITTEN_SHIFT, Exit, STATE_PARAMS, controlName } from './region.js';
 import { THROUGH, accessAddress, prepare, writeReg } from './integer.js';
 import { PRECISION, leftUnwritten, noPlace, noteStore, placedAddress, ram, ramAt }
     from './memory.js';
@@ -1926,7 +1926,7 @@ export function x87Prologue(e){
     if (x.hasMmx)
     {
         b.i32const(0).localSet(x.form);
-        x87LoadRegisters(e, ()=>true);
+        x87LoadRegisters(e, 0xff);
     }
 }
 
@@ -1935,14 +1935,14 @@ export function x87Prologue(e){
  * MMX, every register); the region emitter places these once the body says
  * which locals it uses.
  *
- * @param {E} e @param {(k: number) => boolean} needed
+ * @param {E} e @param {number} needed  the registers, a bit each
  */
 export function x87LoadRegisters(e, needed){
     const { b, layout } = e;
     const x = e.x87;
     for (let k = 0; k < 8; k++)
     {
-        if (!needed(k))
+        if (!(needed & 1 << k))
         {
             continue;
         }
@@ -2047,7 +2047,7 @@ export function x87Epilogue(e){
  * writes: a register dirty without its local written (an exchange with
  * itself) holds what the state block already has.
  *
- * @param {E} e @param {(k: number) => boolean} written
+ * @param {E} e @param {number} written  a bit each
  */
 export function x87StoreRegisters(e, written){
     const { b, layout } = e;
@@ -2061,27 +2061,22 @@ export function x87StoreRegisters(e, written){
         // blocks, whose loops would carry it, and V8 the locals it ties up, around
         // every turn.
         b.i32const(0).localSet(Local.x87Dirty);
-        let stored = 0;
-        for (let k = 0; k < 8; k++)
-        {
-            stored |= written(k) ? 1 << k : 0;
-        }
         const at = exactPlace(layout);
-        if (x.dyn < 0 && at >= 0 && stored !== 0)
+        if (x.dyn < 0 && at >= 0 && written !== 0)
         {
             // What is compared for is the exact marks of the registers stored, and
             // these are seldom up: with none, each register goes back as it is, the
             // ones the run did not write as the block holds them already (every one
             // is loaded at the entry, `x87LoadRegisters`).
-            atState(e.context, b).loadAt(exactLoad(layout), at).i32const(stored)
+            atState(e.context, b).loadAt(exactLoad(layout), at).i32const(written)
                 .op(I32.and);
             e.openGuard('marked', EMPTY);
             x87CompareRegisters(e, written);
-            x87DropExact(e, ()=>b.localGet(Local.x87Dirty));
+            x87DropExact(e, true, false);
             b.else();
             for (let k = 0; k < 8; k++)
             {
-                if (written(k))
+                if (written & 1 << k)
                 {
                     atState(e.context, b).localGet(x.base + k)
                         .storeAt('f64', layout.x87 + k * 16);
@@ -2105,7 +2100,7 @@ export function x87StoreRegisters(e, written){
         }
         return;
     }
-    x87DropExact(e, ()=>b.localGet(Local.x87Dirty));
+    x87DropExact(e, true, false);
 }
 
 /**
@@ -2113,14 +2108,14 @@ export function x87StoreRegisters(e, written){
  * bit with what it holds and each changed one marked in `x87Dirty`
  * (`compared`), or each marked dirty stored.
  *
- * @param {E} e @param {(k: number) => boolean} written
+ * @param {E} e @param {number} written  a bit each
  */
 function x87CompareRegisters(e, written){
     const { b, layout } = e;
     const x = e.x87;
     for (let k = 0; k < 8; k++)
     {
-        if (!written(k))
+        if (!(written & 1 << k))
         {
             continue;
         }
@@ -2148,9 +2143,10 @@ function x87CompareRegisters(e, written){
  * the block, and a register the region wrote holds something else now. The
  * region's own exact quadwords are not left there; it stores them itself.
  *
- * @param {E} e @param {() => void} mask  Pushes the registers stored, a bit each.
+ * @param {E} e @param {boolean} marked  the registers `x87Dirty` marks
+ * @param {boolean} mmx  those an MMX instruction of this run wrote
  */
-export function x87DropExact(e, mask){
+export function x87DropExact(e, marked, mmx){
     const { b, layout } = e;
     const at = exactPlace(layout);
     if (at < 0)
@@ -2158,7 +2154,18 @@ export function x87DropExact(e, mask){
         return;
     }
     atState(e.context, atState(e.context, b)).loadAt(exactLoad(layout), at);
-    mask();
+    if (marked)
+    {
+        b.localGet(Local.x87Dirty);
+    }
+    if (mmx)
+    {
+        b.localGet(Local.mmxTouched).i32const(MMX_WRITTEN_SHIFT).op(I32.shrU);
+    }
+    if (marked && mmx)
+    {
+        b.op(I32.or);
+    }
     b.i32const(-1).op(I32.xor).op(I32.and).storeAt(exactStore(layout), at);
 }
 
