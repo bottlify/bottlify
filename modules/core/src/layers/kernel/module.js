@@ -16,7 +16,7 @@ import {
 } from './internal/threads.js';
 import { SyncKind, WaitResult, createSyncObjects } from './internal/sync.js';
 import { STILL_ACTIVE, createProcessTable, observedProcesses } from './internal/processes.js';
-import { createClock } from './internal/time.js';
+import { createClock, createHostClock } from './internal/time.js';
 import { createStackPool } from './internal/stacks.js';
 import { wholeAddress } from '../../system/address.js';
 
@@ -337,7 +337,8 @@ export function createKernelModule(){
             };
 
             state.switcher = createSwitcher({ cpu, memory });
-            state.clock = createClock(config?.clock);
+            const hostClock = createHostClock(()=>cpu.virtualNow?.() ?? null);
+            state.clock = createClock({ now: hostClock.now, ...config?.clock });
             // The time-stamp counter counts the same time QueryPerformanceCounter
             // reads, so a program calibrating one against the other measures the
             // frequency CPUID states, on whichever executor it reads it.
@@ -350,6 +351,7 @@ export function createKernelModule(){
                 // The guest's clock, which is what a timed wait is timed against
                 // and what the scheduler moves when every thread is waiting on one.
                 now: ()=>state.clock.virtualTime(),
+                ...hostClock.virtual ? { wall: hostClock.now } : {},
                 // Moved *to* the deadline rather than *by* an interval, because
                 // the clock is the one that knows the host's, and a wait nobody has
                 // to sit through must never carry the guest past real time.
@@ -1543,6 +1545,7 @@ export function createKernelModule(){
                 },
 
                 clock: state.clock,
+                hostClock,
             };
         },
 

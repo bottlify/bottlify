@@ -87,7 +87,9 @@ import { compatibilityOf } from './process/image-resources.js';
 import { processSound } from './process/sound.js';
 import { classServers } from './process/servers.js';
 import { IDLE_LOOK_MS } from './process/run-waits.js';
-import { ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE } from './process/process-layout.js';
+import {
+    ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE, isVirtual,
+} from './process/process-layout.js';
 import {
     buildSystemHost, corkArtifacts, inputRecipient, journalEvents,
 } from './process/system-host.js';
@@ -342,6 +344,46 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
             });
             return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.()).then(()=>{})
                 : look;
+        },
+    };
+}
+
+/** What a fetch takes of a run on the virtual clock, however long it takes the machine. */
+const VIRTUAL_FETCH_MS = 5;
+
+/**
+ * The pacing of a run on the virtual clock (`createHostClock`): a wait for a deadline
+ * is passed at once, and a fetch takes `VIRTUAL_FETCH_MS`, other threads running
+ * meanwhile, and is made then, the guest standing still: what another thread finds in
+ * the cache before it is not the network's to say.
+ * @param {{ macrotask: () => Promise<void>,
+ *     clock: { now: () => number, leap: (ms: number) => void } }} deps
+ * @returns {RunPacing & { fetch: <T>(make: () => Promise<T>) => Promise<T> }}
+ */
+export function virtualPacing({ macrotask, clock }){
+    const paced = pacedYield({ macrotask, now: clock.now, intervalMs: PAGE_YIELD_MS });
+    /** In the order asked, and so due. @type {{ due: number, land: () => Promise<void> }[]} */
+    const coming = [];
+    const landed = async()=>{
+        while (coming.length > 0 && coming[0].due <= clock.now())
+        {
+            await /** @type {{ land: () => Promise<void> }} */ (coming.shift()).land();
+        }
+        // What waited on it goes on before the next turn.
+        await macrotask();
+    };
+    return {
+        now: clock.now,
+        fetch: make=>new Promise((resolve, reject)=>{
+            coming.push({ due: clock.now() + VIRTUAL_FETCH_MS,
+                land: ()=>make().then(resolve, reject) });
+        }),
+        yield: pending=>(coming.length > 0 && coming[0].due <= clock.now() ? landed()
+            : paced(pending)),
+        async wait({ deadlineMs }){
+            const fetch = coming.length > 0 ? Math.max(0, coming[0].due - clock.now()) : Infinity;
+            clock.leap(Math.min(deadlineMs ?? IDLE_LOOK_MS, IDLE_LOOK_MS, fetch));
+            await landed();
         },
     };
 }
@@ -2143,6 +2185,8 @@ async function buildApp(options){
     // the run's, shared with the machines of the processes still running.
     const ownsTranslationStore = storeSpec === 'local';
 
+    /** Makes a fetch, or on the virtual clock has it take its time (`virtualPacing`). */
+    let fetchedBy = (/** @type {() => Promise<any>} */ make)=>make();
     // What the volume's reader calls for blocks a read found absent, kept so a
     // reader outside win32 -- DirectMusic's loader -- can wait for them too.
     const fetchBundleBlocks = (/** @type {any[]} */ needed)=>{
@@ -2188,7 +2232,7 @@ async function buildApp(options){
             // A page shows that a stall is the bundle arriving, not the game.
             events.emit('bundle-fetching', { fetching: true });
         }
-        return blocks.fetch(needed).finally(()=>{
+        return fetchedBy(()=>/** @type {any} */ (blocks).fetch(needed)).finally(()=>{
             // What the bundle's ranges have spanned, as they stand once the wait is over.
             bundleFigures?.set(0, 1, blocks?.ranges().bytes ?? 0);
             bundleHeld?.set('bundleIndex', blocks?.held?.().blockIndex ?? NOT_MEASURED);
@@ -3411,7 +3455,8 @@ async function buildApp(options){
 
     /** The guest's own clock, and the host clock it is credited from. */
     const clock = core.api('kernel').clock;
-    const clockSource = ()=>Date.now();
+    const { hostClock } = core.api('kernel');
+    const clockSource = hostClock.now;
     /**
      * Longer than this between two credits is a stall, not the program's time.
      * Generous next to a turn -- a slice is a few milliseconds and a yield less
@@ -3430,13 +3475,24 @@ async function buildApp(options){
     /** The run's turn of this thread's event loop (`createApp`). */
     const breathe = /** @type {() => Promise<void>} */ (options.turn);
     const jsSampler = options.sampleJs ? createJsSampler() : null;
-    const pacing = options.pacing ?? pagePacing({
+    const virtual = hostClock.virtual
+        ? virtualPacing({ macrotask: breathe, clock: hostClock }) : null;
+    const pacing = virtual ?? options.pacing ?? pagePacing({
         macrotask: breathe,
         hidden: options.pageHidden ?? pageIsHidden,
         // Not in node, whose macrotask posts nothing and whose loop an async wait
         // does not hold open.
         nap: typeof setImmediate === 'function' ? null : options.nap,
     });
+    if (virtual)
+    {
+        fetchedBy = virtual.fetch;
+        if ((options.cpu?.cores ?? 1) > 1 || (options.concurrency ?? 1) > 1)
+        {
+            reportDivergence('clock: virtual', 'a run on several executors or processes at once'
+                + ' does not repeat: which of them is first is the machine\'s to say');
+        }
+    }
 
     /**
      * Wall milliseconds until the guest's own next deadline: the soonest of a
@@ -3790,7 +3846,8 @@ async function startApp(options, onFailure){
     refuseNoSpace(options);
     // Settled once, here, so every process the run makes is built in it.
     options = withConcurrency(withCpuSetup(options));
-    options = { ...options, processId: options.processId ?? runProcessId() };
+    options = { ...options, processId: options.processId
+        ?? (isVirtual(options) ? FIRST_PROCESS_ID : runProcessId()) };
     // Before anything is built, so the run's own buffers are listed too; the
     // thread is named for the first process made on it.
     if (listedFrom(options.watchBuffers) > 0)
@@ -4024,7 +4081,10 @@ async function startApp(options, onFailure){
     // Both keep what they let go of from memory in the run's own folder.
     // Its keeper holds everything in the run's memory, its pages taken from the
     // account the guest's frames are where the run is a space: the cache is guest memory.
+    // On the virtual clock what is let go of first is by the order of the looks at it.
+    let looks = 0;
     const runCache = options.system ? null : await openRunCache({
+        ...isVirtual(options) ? { now: ()=>looks++, sweepMs: Infinity } : {},
         memory: run.arena,
         pages: run.pages,
         store: await storeRootOf(options),

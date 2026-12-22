@@ -4712,6 +4712,9 @@ export function createCorkHost(config){
         },
     };
 
+    /** The host's clock on `clock: 'virtual'`: the milliseconds the instructions retired are. */
+    host.virtualNow = virtualClock ? now : null;
+
     /**
      * Runs the time-stamp counter on the guest's clock from here on.
      *

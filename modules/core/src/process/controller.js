@@ -105,11 +105,11 @@ export function processController(deps){
          */
         async run({ maxTurns = 200000, timeoutMs = null } = {}){
             let worked = 0;
-            const startedAt = clockSource();
+            const startedAt = performance.now();
             // Read at the top of a turn, where a bounded wait has just
             // returned: a machine sleeping between looks overruns by one
             // look at most.
-            const expired = ()=>timeoutMs !== null && clockSource() - startedAt >= timeoutMs;
+            const expired = ()=>timeoutMs !== null && performance.now() - startedAt >= timeoutMs;
             // How many turns in a row have retired nothing. This is what tells
             // a machine waiting on its own next instruction from one waiting on
             // the host, which are the same shape from here and want opposite

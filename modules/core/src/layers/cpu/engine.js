@@ -423,9 +423,12 @@ export function engineContractProblem(engineModule, url){
  *     on the engine thread: a worker's answers come back when the event loop has them, and
  *     the time its batches may take of the thread is the machine's. The same program then
  *     translates and runs the same code on any machine however busy it is: a stand's counts
- *     agree to the unit, and only the time it took is the machine's. Not what a product
- *     runs: a program reading a clock of the layer's own (`GetTickCount`, the performance
- *     counter) still reads the host's.
+ *     agree to the unit, and only the time it took is the machine's. In a whole run
+ *     (`createApp`) the program's own clocks and its threads' turns go by it too, a wait
+ *     is passed at once, and a fetch takes 5 ms of the guest's time however long it
+ *     takes the machine: on one executor and one process the run repeats, one run
+ *     for each `quantum`. What the program draws at random and what an earlier run kept
+ *     (`bundle.store`) are not its own. Not what a product runs.
  */
 
 /**
