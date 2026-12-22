@@ -28,11 +28,11 @@
  * (`blocks`).
  */
 
-import { MARK_STACK, MARK_X87, anyMarked, emptyCode, hashOfPlan, helpersOf, instructionCount,
+import { MARK_STACK, MARK_X87, anyMarked, emptyCode, helpersOf, instructionCount,
     keptRecords, recordsOf, slotsOf } from '../region.js';
 import { trackRegion } from '../emit/x87.js';
 import { BLOCKS, FORMABLE, HELPERS, NAMED, OWN, PAGES, PAGE_BITS, READ, SHARED, TABLES, WIDTHS,
-    pagesBy, partAt, planOf, spansOf, tableAt } from './region-words.js';
+    hashOfWords, pagesBy, partAt, spansOf, tableAt } from './region-words.js';
 
 /** The header past the shared parts' places, how many of each: SOURCES, the bytes
  * forming read, as a table is named; CALLS, each direct call out of the region, the callee and
@@ -458,7 +458,7 @@ export function regionOfSummary(entry, hash, summary, { read, bytesOf, formable,
         }
         return read(address);
     };
-    if (hashOfPlan(copied, planOf(summary, 0, HEADER)) !== hash)
+    if (hashOfWords(copied, summary, 0, HEADER) !== hash)
     {
         return null;
     }

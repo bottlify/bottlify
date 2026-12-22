@@ -3294,7 +3294,7 @@ function hashBlocks(read, blocks, tables, helpers){
 }
 
 /** @param {(address: number) => number} read @param {number} start @param {number} end */
-function mixBytes(read, start, end){
+export function mixBytes(read, start, end){
     for (let address = start; address < end; address++)
     {
         mixLanes(read(address));
@@ -3302,7 +3302,7 @@ function mixBytes(read, start, end){
 }
 
 /** @param {number} word */
-function mixWord(word){
+export function mixWord(word){
     for (let shift = 0; shift < 32; shift += 8)
     {
         mixLanes(word >>> shift & 0xff);
@@ -3389,7 +3389,7 @@ export function hashOfPlan(read, { spans, named, tables, helpers }){
  */
 const LANES = new Int32Array(5);
 
-function startLanes(){
+export function startLanes(){
     LANES[0] = FNV_OFFSET >>> 16;
     LANES[1] = FNV_OFFSET & 0xffff;
     LANES[2] = POSITION_OFFSET >>> 16;
@@ -3411,7 +3411,7 @@ function stepLane(at, unit){
 }
 
 /** @param {number} byte */
-function mixLanes(byte){
+export function mixLanes(byte){
     stepLane(0, byte);
     // `positionStep`: the byte with its place's low byte.
     stepLane(2, byte ^ LANES[4] & 0xff);
@@ -3419,7 +3419,7 @@ function mixLanes(byte){
 }
 
 /** @param {number} at @returns {string} */
-function laneText(at){
+export function laneText(at){
     return LANES[at].toString(16).padStart(4, '0') + LANES[at + 1].toString(16).padStart(4, '0');
 }
 

@@ -10,6 +10,8 @@
  * how many of each, and the parts follow it in this order, so one is copied from the other.
  */
 
+import { laneText, mixBytes, mixLanes, mixWord, startLanes } from '../region.js';
+
 /** The header's first places. BLOCKS: a start and an end each, in address order; PAGES: a
  * number and what it is to the region (`OWN`...); then what the hash is taken over besides
  * the blocks: NAMED callees, TABLES, an address of two words and a length, and HELPERS, an
@@ -55,8 +57,6 @@ export function listOf(words, at, count, width, make){
 /** @param {Uint32Array} words @param {number} at @returns {number} */
 export const one = (words, at)=>words[at];
 /** @param {Uint32Array} words @param {number} at @returns {[number, number]} */
-export const pair = (words, at)=>[words[at], words[at + 1]];
-/** @param {Uint32Array} words @param {number} at @returns {[number, number]} */
 const span = (words, at)=>[words[at], endAt(words, at)];
 /** An address of two words and a length.
  * @param {Uint32Array} words @param {number} at @returns {[number, number]} */
@@ -81,12 +81,39 @@ export function pagesBy(words, at, first, bit){
     return pages;
 }
 
-/** What the region's hash is taken over. @param {Uint32Array} words @param {number} at
- * @param {number} first @returns {import('../region.js').HashPlan} */
-export const planOf = (words, at, first)=>({ spans: spansOf(words, at, first),
-    named: listOf(words, partAt(words, at, first, NAMED), words[at + NAMED], 1, one),
-    tables: listOf(words, partAt(words, at, first, TABLES), words[at + TABLES], 3, tableAt),
-    helpers: listOf(words, partAt(words, at, first, HELPERS), words[at + HELPERS], 2, pair) });
+/**
+ * The hash of the bytes a region was formed of, as they are now, taken over its words as they
+ * lie: what `hashRegion` answers of its blocks. A store's hit and a lap of the code journal ask
+ * it of every region, and lists made for it were a sixteenth of a hit's garbage.
+ *
+ * @param {(address: number) => number} read @param {Uint32Array} words @param {number} at
+ * @param {number} first @returns {string}
+ */
+export function hashOfWords(read, words, at, first){
+    startLanes();
+    let place = first;
+    for (let i = 0; i < words[at + BLOCKS]; i++, place += WIDTHS[BLOCKS])
+    {
+        mixBytes(read, words[place], endAt(words, place));
+    }
+    place += words[at + PAGES] * WIDTHS[PAGES];
+    for (let i = 0; i < words[at + NAMED]; i++, place += WIDTHS[NAMED])
+    {
+        mixWord(words[place]);
+    }
+    for (let i = 0; i < words[at + TABLES]; i++, place += WIDTHS[TABLES])
+    {
+        const start = words[place] + (words[place + 1] | 0) * 2 ** 32;
+        mixBytes(read, start, start + words[place + 2]);
+    }
+    for (let i = 0; i < words[at + HELPERS]; i++, place += WIDTHS[HELPERS])
+    {
+        // Tagged, as `hashRegion` tags the bytes formed in as a leaf callee.
+        mixLanes(0x48);
+        mixBytes(read, words[place], words[place] + words[place + 1]);
+    }
+    return laneText(2) + laneText(0);
+}
 
 /** Each piece of the region's code, `[start, end)`: its blocks, and the runtime helpers and
  * stubs formed in. @param {Uint32Array} words @param {number} at @param {number} first
