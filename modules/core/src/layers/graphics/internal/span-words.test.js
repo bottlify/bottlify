@@ -83,6 +83,26 @@ for (const apart of [false, true])
     });
 }
 
+test('a walk from head to head copies the heads, not the thousand words each carries', ()=>{
+    const { values, guest } = wordsAt(false);
+    const asked = { words: 0 };
+    const placed = guest.placedWords;
+    guest.placedWords = (address, count, into)=>{
+        asked.words += count;
+        return placed(address, count, into);
+    };
+    const near = new SpanWords().of(new GuestSpan(guest, BASE, COUNT * 4));
+    for (let at = 0; at < COUNT; at += 1000)
+    {
+        assert.deepEqual([near.at(at), near.at(at + 5)], [values[at], values[at + 5]]);
+    }
+    assert.ok(asked.words <= 10 * 32, `${asked.words} words copied for ten heads of six`);
+    const into = new Uint32Array(1000);
+    near.copy(2000, 1000, into);
+    assert.deepEqual(into, values.slice(2000, 3000));
+    assert.ok(asked.words <= 10 * 32 + 1000, 'a run is copied once, where it goes');
+});
+
 test('a walk of a span above 2 GiB makes no number a word', async()=>{
     const { guest, values } = wordsAt(false);
     // The words read alone are a record's slot and length, small.

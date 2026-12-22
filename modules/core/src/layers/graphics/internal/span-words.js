@@ -6,14 +6,24 @@
 
 /** @typedef {import('./guest-span.js').GuestSpan} GuestSpan */
 
-/** The dwords copied at once. */
-const WORDS = 4096;
+/**
+ * The dwords `at` keeps from the one asked for: a record's head and its arguments. A walk goes
+ * from head to head, and what a draw's record carries behind them, its indices, was most of
+ * what was copied while this was a page.
+ */
+const WORDS = 32;
+
+/** The dwords `copy` asks the place of at once. */
+const RUN = 4096;
 
 /** Where the words being copied lie. @type {{ words: Int32Array, at: number }} */
 const PLACE = { words: new Int32Array(0), at: 0 };
 
+/** The words a port reads where they do not lie together. */
+const APART = new Int32Array(RUN);
+
 /**
- * The dwords of a span of guest memory by their index in it, copied a part at a time. An
+ * The dwords of a span of guest memory by their index in it, copied a few at a time. An
  * address above 2^30 is a number a browser's V8 makes on the heap at each call it is handed
  * to, 2^31 in node: read by its address, a frame's command ring made a megabyte of them.
  * What the span holds stays as it is while it is read here: records a ring's routines have
@@ -22,7 +32,6 @@ const PLACE = { words: new Int32Array(0), at: 0 };
 export class SpanWords {
     constructor(){
         this.words = new Uint32Array(WORDS);
-        this.ints = new Int32Array(this.words.buffer);
         this.guest = /** @type {import('../../../system/port.js').Port | null} */ (null);
         this.address = 0;
         /** The span's whole dwords, and those copied: the first one's index, and how many. */
@@ -36,7 +45,10 @@ export class SpanWords {
         return this.lay(span.guest, span.address, span.length);
     }
 
-    /** @param {import('../../../system/port.js').Port} guest @param {number} address @param {number} length */
+    /**
+     * @param {import('../../../system/port.js').Port} guest @param {number} address
+     * @param {number} length
+     */
     lay(guest, address, length){
         this.guest = guest;
         this.address = address;
@@ -61,17 +73,18 @@ export class SpanWords {
      * @param {number} index @param {number} count @param {Uint32Array} into
      */
     copy(index, count, into){
+        const near = index - this.from;
+        if (near >= 0 && near + count <= this.count)
+        {
+            for (let k = 0; k < count; k++)
+            {
+                into[k] = this.words[near + k];
+            }
+            return;
+        }
         for (let done = 0; done < count;)
         {
-            const near = index + done - this.from;
-            const have = near >= 0 && near < this.count ? this.count - near
-                : this.load(index + done);
-            const start = near >= 0 && near < this.count ? near : 0;
-            const take = Math.min(have, count - done);
-            for (let k = 0; k < take; k++)
-            {
-                into[done + k] = this.words[start + k];
-            }
+            const take = this.put(index + done, Math.min(RUN, count - done), into, done);
             if (take === 0)
             {
                 into.fill(0, done, count);
@@ -82,27 +95,43 @@ export class SpanWords {
     }
 
     /**
-     * Those from `index` on copied here: where they lie together, by their place, else as the
-     * port reads a run of dwords.
+     * Up to `count` of them, `RUN` at most, from `index` into `into` from `to`: where they lie
+     * together, by their place, else as the port reads a run of dwords.
+     *
+     * @param {number} index @param {number} count @param {Uint32Array} into @param {number} to
+     * @returns {number}  how many, 0 past the span
+     */
+    put(index, count, into, to){
+        const { guest } = this;
+        const take = index >= 0 ? Math.max(0, Math.min(count, this.length - index)) : 0;
+        if (take > 0 && guest?.placedWords(this.address + index * 4, take, PLACE))
+        {
+            const { words, at } = PLACE;
+            for (let k = 0; k < take; k++)
+            {
+                into[to + k] = words[at + k];
+            }
+            return take;
+        }
+        if (take > 0)
+        {
+            guest?.i32s(this.address + index * 4, take, APART);
+        }
+        for (let k = 0; k < take; k++)
+        {
+            into[to + k] = APART[k];
+        }
+        return take;
+    }
+
+    /**
+     * The words from `index` kept here for `at`.
      *
      * @param {number} index @returns {number}  how many, 0 past the span
      */
     load(index){
-        const { guest, words } = this;
         this.from = index;
-        this.count = index >= 0 ? Math.max(0, Math.min(WORDS, this.length - index)) : 0;
-        if (this.count > 0 && guest?.placedWords(this.address + index * 4, this.count, PLACE))
-        {
-            const { words: held, at } = PLACE;
-            for (let k = 0; k < this.count; k++)
-            {
-                words[k] = held[at + k];
-            }
-        }
-        else if (this.count > 0)
-        {
-            guest?.i32s(this.address + index * 4, this.count, this.ints);
-        }
+        this.count = this.put(index, WORDS, this.words, 0);
         return this.count;
     }
 }

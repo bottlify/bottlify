@@ -68,7 +68,8 @@ const pointerWide = bytes=>{
  *
  * @param {Int32Array | BigInt64Array} view @param {number} address @param {number} bytes
  */
-const within = (view, address, bytes)=>wholeAddress(address) + bytes <= view.byteLength;
+const within = (view, address, bytes)=>
+    (wholeAddress(address) + bytes) / view.BYTES_PER_ELEMENT <= view.length;
 
 /** Where a quadword pointer is put together before it is written in one store. */
 const pointerBytes = new Uint8Array(8);
@@ -222,7 +223,7 @@ export function createMemoryModule(){
             let ramWords;
             /** @param {number} end  exclusive physical end */
             const sharedWords = end=>{
-                if (ramWords === undefined || (ramWords && end > ramWords.byteLength))
+                if (ramWords === undefined || (ramWords && end / 4 > ramWords.length))
                 {
                     ramQuads = undefined;
                     /** @type {Uint8Array | null} */
@@ -259,7 +260,7 @@ export function createMemoryModule(){
              */
             const placedRun = (address, length)=>{
                 const start = placedWord(address);
-                const next = (Math.floor(address / FRAME) + 1) * FRAME;
+                const next = address - address % FRAME + FRAME;
                 for (let at = next; at < address + length; at += FRAME)
                 {
                     if (placedWord(at) !== start + (at - address))
@@ -286,7 +287,7 @@ export function createMemoryModule(){
             let ramQuads;
             /** @param {number} end */
             const sharedQuads = end=>{
-                if (ramQuads === undefined || (ramQuads && end > ramQuads.byteLength))
+                if (ramQuads === undefined || (ramQuads && end / 8 > ramQuads.length))
                 {
                     const words = sharedWords(end);
                     if (words === null)
