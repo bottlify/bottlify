@@ -64,26 +64,31 @@ export const UINT = /** @type {ScalarType} */ (define('uint', { kind: 'scalar', 
     130));
 export const DOUBLE = /** @type {ScalarType} */ (define('double',
     { kind: 'scalar', base: 'double' }, 400));
-for (const size of [2, 3, 4])
-{
-    define(`vec${size}`, { kind: 'vector', base: 'float', size });
-    define(`ivec${size}`, { kind: 'vector', base: 'int', size });
-    define(`bvec${size}`, { kind: 'vector', base: 'bool', size });
-    define(`uvec${size}`, { kind: 'vector', base: 'uint', size }, 130);
-    define(`dvec${size}`, { kind: 'vector', base: 'double', size }, 400);
-    for (const rows of [2, 3, 4])
+/** The vectors and the matrices. */
+function defineVectors(){
+    for (const size of [2, 3, 4])
     {
-        // 1.20 named the non-square matrices; a 1.10 shader has them too, as
-        // the drivers the programs were written against give them (and as
-        // this front end always did).
-        define(`mat${size}x${rows}`, { kind: 'matrix', cols: size, rows, base: 'float' });
-        define(`dmat${size}x${rows}`, { kind: 'matrix', cols: size, rows, base: 'double' }, 400);
+        define(`vec${size}`, { kind: 'vector', base: 'float', size });
+        define(`ivec${size}`, { kind: 'vector', base: 'int', size });
+        define(`bvec${size}`, { kind: 'vector', base: 'bool', size });
+        define(`uvec${size}`, { kind: 'vector', base: 'uint', size }, 130);
+        define(`dvec${size}`, { kind: 'vector', base: 'double', size }, 400);
+        for (const rows of [2, 3, 4])
+        {
+            // 1.20 named the non-square matrices; a 1.10 shader has them too, as
+            // the drivers the programs were written against give them (and as
+            // this front end always did).
+            define(`mat${size}x${rows}`, { kind: 'matrix', cols: size, rows, base: 'float' });
+            define(`dmat${size}x${rows}`, { kind: 'matrix', cols: size, rows, base: 'double' },
+                400);
+        }
+        NAMED.set(`mat${size}`, /** @type {GlslType} */ (NAMED.get(`mat${size}x${size}`)));
+        SINCE.set(`mat${size}`, 110);
+        NAMED.set(`dmat${size}`, /** @type {GlslType} */ (NAMED.get(`dmat${size}x${size}`)));
+        SINCE.set(`dmat${size}`, 400);
     }
-    NAMED.set(`mat${size}`, /** @type {GlslType} */ (NAMED.get(`mat${size}x${size}`)));
-    SINCE.set(`mat${size}`, 110);
-    NAMED.set(`dmat${size}`, /** @type {GlslType} */ (NAMED.get(`dmat${size}x${size}`)));
-    SINCE.set(`dmat${size}`, 400);
 }
+defineVectors();
 
 /**
  * The samplers and images of each shape: the suffix, the dimension, whether
@@ -101,26 +106,33 @@ const OPAQUE_SHAPES = [
     ['2DMS', '2D', false, true, 150], ['2DMSArray', '2D', true, true, 150],
     ['CubeArray', 'Cube', true, false, 400],
 ];
-for (const [suffix, dim, array, ms, since] of OPAQUE_SHAPES)
-{
-    for (const sampled of /** @type {const} */ (['float', 'int', 'uint']))
+/** The samplers and the images. */
+function defineOpaque(){
+    for (const [suffix, dim, array, ms, since] of OPAQUE_SHAPES)
     {
-        const prefix = PREFIX[sampled];
-        define(`${prefix}sampler${suffix}`, { kind: 'sampler', dim, shadow: false, array, ms,
-            sampled }, sampled === 'float' ? since : Math.max(since, 130));
-        define(`${prefix}image${suffix}`, { kind: 'image', dim, array, ms, sampled }, 420);
+        for (const sampled of /** @type {const} */ (['float', 'int', 'uint']))
+        {
+            const prefix = PREFIX[sampled];
+            define(`${prefix}sampler${suffix}`, { kind: 'sampler', dim, shadow: false, array, ms,
+                sampled }, sampled === 'float' ? since : Math.max(since, 130));
+            define(`${prefix}image${suffix}`, { kind: 'image', dim, array, ms, sampled }, 420);
+        }
     }
 }
+defineOpaque();
 /** @type {[string, Dim, boolean, number][]} */
 const SHADOWS = [['1DShadow', '1D', false, 110], ['2DShadow', '2D', false, 110],
     ['1DArrayShadow', '1D', true, 130], ['2DArrayShadow', '2D', true, 130],
     ['CubeShadow', 'Cube', false, 130], ['2DRectShadow', '2DRect', false, 140],
     ['CubeArrayShadow', 'Cube', true, 400]];
-for (const [suffix, dim, array, since] of SHADOWS)
-{
-    define(`sampler${suffix}`, { kind: 'sampler', dim, shadow: true, array, ms: false,
-        sampled: 'float' }, since);
+function defineShadows(){
+    for (const [suffix, dim, array, since] of SHADOWS)
+    {
+        define(`sampler${suffix}`, { kind: 'sampler', dim, shadow: true, array, ms: false,
+            sampled: 'float' }, since);
+    }
 }
+defineShadows();
 export const ATOMIC_UINT = /** @type {AtomicType} */ (define('atomic_uint', { kind: 'atomic' },
     420));
 

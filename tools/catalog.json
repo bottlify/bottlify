@@ -854,6 +854,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-top-loops.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "No loop runs at the top level of a module we ship, where V8 would compile the whole file for it",
+   "command": "node tools/checks/check-top-loops.mjs",
+   "tests": [
+    "tools/checks/check-top-loops.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-library-needs.mjs",
    "category": "checks",
    "kind": "check",

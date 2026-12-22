@@ -32,25 +32,28 @@ const FORWARD = [2, 3, 1, 1];
 const INVERSE = [14, 11, 13, 9];
 const SBOX = new Uint8Array(256);
 const INVERSE_SBOX = new Uint8Array(256);
-for (let x = 0; x < 256; x++)
-{
-    // The multiplicative inverse (0 for 0), then the affine transformation (5.1.1).
-    let inverse = 0;
-    for (let y = 1; y < 256 && inverse === 0; y++)
+function fillBoxes(){
+    for (let x = 0; x < 256; x++)
     {
-        if (multiply(x, y) === 1)
+        // The multiplicative inverse (0 for 0), then the affine transformation (5.1.1).
+        let inverse = 0;
+        for (let y = 1; y < 256 && inverse === 0; y++)
         {
-            inverse = y;
+            if (multiply(x, y) === 1)
+            {
+                inverse = y;
+            }
         }
+        let s = inverse;
+        for (let shift = 1; shift <= 4; shift++)
+        {
+            s ^= ((inverse << shift) | (inverse >> (8 - shift))) & 0xff;
+        }
+        SBOX[x] = s ^ 0x63;
+        INVERSE_SBOX[SBOX[x]] = x;
     }
-    let s = inverse;
-    for (let shift = 1; shift <= 4; shift++)
-    {
-        s ^= ((inverse << shift) | (inverse >> (8 - shift))) & 0xff;
-    }
-    SBOX[x] = s ^ 0x63;
-    INVERSE_SBOX[SBOX[x]] = x;
 }
+fillBoxes();
 
 /** @param {number} length  The AES key in bytes. */
 export function aesScheduleBytes(length){

@@ -304,10 +304,13 @@ const DECIMAL
  * them, so the text up to the first such byte matches as the whole text does.
  */
 const SPELLS_DECIMAL = new Uint8Array(256);
-for (const c of ' \t\n\v\f\r+-.0123456789eEdD')
-{
-    SPELLS_DECIMAL[c.charCodeAt(0)] = 1;
+function markDecimal(){
+    for (const c of ' \t\n\v\f\r+-.0123456789eEdD')
+    {
+        SPELLS_DECIMAL[c.charCodeAt(0)] = 1;
+    }
 }
+markDecimal();
 
 /** How many bytes of a number's text strtod and atof read before reading it whole. */
 const DECIMAL_WINDOW = 64;

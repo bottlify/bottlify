@@ -68,11 +68,14 @@ const CACHE_HIGH = 1024;
 const INTEGERS = [];
 /** @type {ForeignValue[]} */
 const LONGS = [];
-for (let n = CACHE_LOW; n < CACHE_HIGH; n++)
-{
-    INTEGERS.push(Object.freeze(new ForeignValue(VT_I2, n)));
-    LONGS.push(Object.freeze(new ForeignValue(VT_I4, n)));
+function makeSmall(){
+    for (let n = CACHE_LOW; n < CACHE_HIGH; n++)
+    {
+        INTEGERS.push(Object.freeze(new ForeignValue(VT_I2, n)));
+        LONGS.push(Object.freeze(new ForeignValue(VT_I4, n)));
+    }
 }
+makeSmall();
 
 /** @param {number} n @returns {ForeignValue} an Integer */
 export const integer = n=>(n >= CACHE_LOW && n < CACHE_HIGH ? INTEGERS[n - CACHE_LOW]

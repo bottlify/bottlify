@@ -41,14 +41,17 @@ const SORT_KEY_FLAGS = NORM_IGNORECASE | NORM_IGNORENONSPACE | NORM_IGNORESYMBOL
 
 /** The halfwidth katakana and punctuation, by the fullwidth character each stands for. */
 const HALFWIDTH = new Map();
-for (let code = 0xff61; code <= 0xff9f; code++)
-{
-    const full = String.fromCharCode(code).normalize('NFKC');
-    if (full.length === 1 && !HALFWIDTH.has(full))
+function pairHalfwidth(){
+    for (let code = 0xff61; code <= 0xff9f; code++)
     {
-        HALFWIDTH.set(full, String.fromCharCode(code));
+        const full = String.fromCharCode(code).normalize('NFKC');
+        if (full.length === 1 && !HALFWIDTH.has(full))
+        {
+            HALFWIDTH.set(full, String.fromCharCode(code));
+        }
     }
 }
+pairHalfwidth();
 
 /** @param {number} code */
 const isKatakana = code=>(code >= 0x30a1 && code <= 0x30f6) || code === 0x30fd || code === 0x30fe;
@@ -100,14 +103,17 @@ export function validMapFlags(flags){
  * @type {Map<string, string>}
  */
 const TITLECASE_OF = new Map();
-for (let code = 0; code < 0x10000; code++)
-{
-    const character = String.fromCharCode(code);
-    if (/\p{Lt}/u.test(character) && character.toLowerCase().length === 1)
+function findTitlecase(){
+    for (let code = 0; code < 0x10000; code++)
     {
-        TITLECASE_OF.set(character.toLowerCase(), character);
+        const character = String.fromCharCode(code);
+        if (/\p{Lt}/u.test(character) && character.toLowerCase().length === 1)
+        {
+            TITLECASE_OF.set(character.toLowerCase(), character);
+        }
     }
 }
+findTitlecase();
 
 /**
  * A character in one case, one for one: Unicode's simple case mapping, which

@@ -160,30 +160,34 @@ function componentwise(name, arity, opts = {}){
     });
 }
 
-for (const n of ['acos', 'asin', 'atan', 'ceil', 'cos', 'cosh', 'ddx', 'ddy', 'degrees', 'exp',
-    'exp2', 'floor', 'frac', 'fwidth', 'log', 'log10', 'log2', 'radians', 'round', 'rsqrt',
-    'saturate', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'trunc'])
-{
-    componentwise(n, 1);
+/** The intrinsics that work on each component alone. */
+function addComponentwise(){
+    for (const n of ['acos', 'asin', 'atan', 'ceil', 'cos', 'cosh', 'ddx', 'ddy', 'degrees', 'exp',
+        'exp2', 'floor', 'frac', 'fwidth', 'log', 'log10', 'log2', 'radians', 'round', 'rsqrt',
+        'saturate', 'sin', 'sinh', 'sqrt', 'tan', 'tanh', 'trunc'])
+    {
+        componentwise(n, 1);
+    }
+    componentwise('abs', 1, { ints: true });
+    componentwise('sign', 1, { ints: true });
+    for (const n of ['atan2', 'fmod', 'ldexp', 'pow', 'step'])
+    {
+        componentwise(n, 2);
+    }
+    componentwise('max', 2, { ints: true });
+    componentwise('min', 2, { ints: true });
+    componentwise('lerp', 3);
+    // Model 5's, which fxc takes for models 2 and 3 as well.
+    componentwise('mad', 3, { ints: true });
+    componentwise('rcp', 1);
+    componentwise('smoothstep', 3);
+    componentwise('clamp', 3, { ints: true });
+    for (const n of ['isfinite', 'isinf', 'isnan'])
+    {
+        componentwise(n, 1, { result: 'bool' });
+    }
 }
-componentwise('abs', 1, { ints: true });
-componentwise('sign', 1, { ints: true });
-for (const n of ['atan2', 'fmod', 'ldexp', 'pow', 'step'])
-{
-    componentwise(n, 2);
-}
-componentwise('max', 2, { ints: true });
-componentwise('min', 2, { ints: true });
-componentwise('lerp', 3);
-// Model 5's, which fxc takes for models 2 and 3 as well.
-componentwise('mad', 3, { ints: true });
-componentwise('rcp', 1);
-componentwise('smoothstep', 3);
-componentwise('clamp', 3, { ints: true });
-for (const n of ['isfinite', 'isinf', 'isnan'])
-{
-    componentwise(n, 1, { result: 'bool' });
-}
+addComponentwise();
 
 /**
  * Shader Model 4's functions of bits: a reinterpretation keeps the shape and changes the
@@ -399,29 +403,34 @@ SPECS.set('mul', (n, args)=>{
 const TEX_DIMS = /** @type {const} */ ({ '1D': ['1d', 1], '2D': ['2d', 2], '3D': ['3d', 3],
     CUBE: ['cube', 3] });
 
-for (const suffix of Object.keys(TEX_DIMS))
-{
-    for (const variant of ['', 'bias', 'grad', 'lod', 'proj'])
+/** The texture lookups, by the sampler's kind and the form. */
+function addLookups(){
+    for (const suffix of Object.keys(TEX_DIMS))
     {
-        const [dim, count] = TEX_DIMS[/** @type {keyof typeof TEX_DIMS} */ (suffix)];
-        SPECS.set(`tex${suffix}${variant}`, (n, args)=>{
-            const sampler = args[0];
-            // `tex2D(s, t, ddx, ddy)` is the gradient form under the plain name.
-            const gradient = variant === 'grad' || (variant === '' && args.length === 4);
-            if (args.length !== (gradient ? 4 : 2) || sampler.kind !== 'sampler'
-                || (sampler.dim !== 'any' && sampler.dim !== dim)
-                || !args.slice(1).every(isNumeric))
-            {
-                return null;
-            }
-            const wide = vectorOf('float', 4);
-            const narrow = vectorOf('float', count);
-            const coords = gradient ? [narrow, narrow, narrow] : [
-                variant === '' ? narrow : wide];
-            return accept({ name: n, paramTypes: [sampler, ...coords], resultType: wide }, args);
-        });
+        for (const variant of ['', 'bias', 'grad', 'lod', 'proj'])
+        {
+            const [dim, count] = TEX_DIMS[/** @type {keyof typeof TEX_DIMS} */ (suffix)];
+            SPECS.set(`tex${suffix}${variant}`, (n, args)=>{
+                const sampler = args[0];
+                // `tex2D(s, t, ddx, ddy)` is the gradient form under the plain name.
+                const gradient = variant === 'grad' || (variant === '' && args.length === 4);
+                if (args.length !== (gradient ? 4 : 2) || sampler.kind !== 'sampler'
+                    || (sampler.dim !== 'any' && sampler.dim !== dim)
+                    || !args.slice(1).every(isNumeric))
+                {
+                    return null;
+                }
+                const wide = vectorOf('float', 4);
+                const narrow = vectorOf('float', count);
+                const coords = gradient ? [narrow, narrow, narrow] : [
+                    variant === '' ? narrow : wide];
+                return accept({ name: n, paramTypes: [sampler, ...coords], resultType: wide },
+                    args);
+            });
+        }
     }
 }
+addLookups();
 
 /** Every intrinsic name. */
 export const INTRINSIC_NAMES = Object.freeze([...SPECS.keys()]);

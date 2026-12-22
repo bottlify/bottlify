@@ -66,10 +66,13 @@ const BGRA = wic('32bppBGRA');
 /** A decoded frame's WIC format: the GDI+ format of the same bytes, if there is one. */
 /** @type {Map<string, number>} */
 const GDIP_OF_WIC = new Map();
-for (const [gdip, name] of WIC_NAME)
-{
-    GDIP_OF_WIC.set(name, gdip);
+function indexFormats(){
+    for (const [gdip, name] of WIC_NAME)
+    {
+        GDIP_OF_WIC.set(name, gdip);
+    }
 }
+indexFormats();
 
 /** @param {number} format */
 const wicOf = format=>{

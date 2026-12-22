@@ -93,27 +93,30 @@ const VERSION_BY_NAME = new Map();
 /** @type {Map<number, Version>} */
 const VERSION_BY_TOKEN = new Map();
 
-for (const [stage, tails] of /** @type {[string, string[]][]} */ ([
-    ['vs', ['1_0', '1_1', '2_0', '2_x', '2_sw', '3_0', '3_sw']],
-    ['ps', ['1_0', '1_1', '1_2', '1_3', '1_4', '2_0', '2_x', '2_sw', '3_0', '3_sw']],
-]))
-{
-    for (const tail of tails)
+function indexVersions(){
+    for (const [stage, tails] of /** @type {[string, string[]][]} */ ([
+        ['vs', ['1_0', '1_1', '2_0', '2_x', '2_sw', '3_0', '3_sw']],
+        ['ps', ['1_0', '1_1', '1_2', '1_3', '1_4', '2_0', '2_x', '2_sw', '3_0', '3_sw']],
+    ]))
     {
-        const [majorText, minorText] = tail.split('_');
-        const major = Number(majorText);
-        const sw = minorText === 'sw';
-        const minor = sw ? 0xff : minorText === 'x' ? 1 : Number(minorText);
-        const vnum = major === 1 ? 10 + minor : major === 2 ? 20 + (minor === 0 ? 0 : 1) : 30;
-        const vs = stage === 'vs';
-        const token = ((vs ? 0xfffe0000 : 0xffff0000) | (major << 8) | minor) >>> 0;
-        const version = Object.freeze({
-            name: `${stage}_${tail}`, vs, major, minor, sw, vnum, token,
-        });
-        VERSION_BY_NAME.set(version.name, version);
-        VERSION_BY_TOKEN.set(token, version);
+        for (const tail of tails)
+        {
+            const [majorText, minorText] = tail.split('_');
+            const major = Number(majorText);
+            const sw = minorText === 'sw';
+            const minor = sw ? 0xff : minorText === 'x' ? 1 : Number(minorText);
+            const vnum = major === 1 ? 10 + minor : major === 2 ? 20 + (minor === 0 ? 0 : 1) : 30;
+            const vs = stage === 'vs';
+            const token = ((vs ? 0xfffe0000 : 0xffff0000) | (major << 8) | minor) >>> 0;
+            const version = Object.freeze({
+                name: `${stage}_${tail}`, vs, major, minor, sw, vnum, token,
+            });
+            VERSION_BY_NAME.set(version.name, version);
+            VERSION_BY_TOKEN.set(token, version);
+        }
     }
 }
+indexVersions();
 
 /** @type {Map<string, Record<string, number>>} */
 const LIMITS_CACHE = new Map();
@@ -413,23 +416,26 @@ const FORMS = FORM_ROWS.map(([name, code, dst, srcs, vs, ps, extra])=>Object.fre
 const FORMS_BY_NAME = new Map();
 /** @type {Map<number, Form[]>} */
 const FORMS_BY_CODE = new Map();
-for (const form of FORMS)
-{
-    for (const [map, key] of /** @type {[Map<any, Form[]>, string | number][]} */ ([
-        [FORMS_BY_NAME, form.name], [FORMS_BY_CODE, form.code],
-    ]))
+function indexForms(){
+    for (const form of FORMS)
     {
-        const list = map.get(key);
-        if (list)
+        for (const [map, key] of /** @type {[Map<any, Form[]>, string | number][]} */ ([
+            [FORMS_BY_NAME, form.name], [FORMS_BY_CODE, form.code],
+        ]))
         {
-            list.push(form);
-        }
-        else
-        {
-            map.set(key, [form]);
+            const list = map.get(key);
+            if (list)
+            {
+                list.push(form);
+            }
+            else
+            {
+                map.set(key, [form]);
+            }
         }
     }
 }
+indexForms();
 
 /**
  * @param {Form} form

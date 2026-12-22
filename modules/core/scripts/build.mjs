@@ -12,7 +12,6 @@ import { fileURLToPath } from 'node:url';
 import { binaryGuestCode, buildGuestCode, compileGuestCode } from './build-guest-code.mjs';
 import { buildLibrarySizes } from './build-library-sizes.mjs';
 import { importsAhead, writeChunksBehind } from './import-ahead.mjs';
-import { loopsApart, topLoops } from './top-loops.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const REPO = resolve(ROOT, '..', '..');
@@ -192,7 +191,7 @@ if (keepDiagnostics)
 /** What every bundle of the engine is built with. */
 const ENGINE_BUILD = {
     bundle: true,
-    plugins: [importsAhead(), binaryGuestCode(compiled), loopsApart()],
+    plugins: [importsAhead(), binaryGuestCode(compiled)],
     format: /** @type {const} */ ('esm'),
     platform: /** @type {const} */ ('browser'),
     target: ['es2022'],
@@ -255,7 +254,6 @@ await build({
         join(CORK_SRC, 'index.js'),
         join(CORK_SRC, 'runtime', 'translator.worker.js'),
     ],
-    plugins: [loopsApart()],
     bundle: true,
     format: 'esm',
     platform: 'browser',
@@ -277,7 +275,6 @@ const vendored = await copyVendor();
 // no import left (an iife, as `addModule` takes it in any browser).
 await build({
     entryPoints: [join(SRC, 'layers', 'audio', 'output', 'worklet.js')],
-    plugins: [loopsApart()],
     outfile: join(DIST, 'worklet.js'),
     bundle: true,
     format: 'iife',
@@ -285,18 +282,6 @@ await build({
     minify: !readable,
     logLevel: 'info',
 });
-for (const dir of [DIST, join(DIST, 'cork')])
-{
-    for (const file of (await readdir(dir)).filter(name=>name.endsWith('.js')))
-    {
-        const [loop] = topLoops(await readFile(join(dir, file), 'utf8'));
-        if (loop)
-        {
-            throw new Error(`build: ${file} has a loop at its top (top-loops.mjs): `
-                + loop.slice(0, 80));
-        }
-    }
-}
 // The licence and the notices live once, at the repository root; a published
 // package still has to carry its own, so they are copied rather than duplicated.
 for (const name of LEGAL)
