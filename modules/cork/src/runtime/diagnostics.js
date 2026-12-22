@@ -216,7 +216,7 @@ export function createDiagnostics(state){
         // bytes, formed again by it with other bytes, or other modes (x87
         // precision, floats, the stack shape's tests).
         cacheHits: 0, cacheMisses: 0, missNoRecord: 0, formingElsewhere: 0, missNoModule: 0,
-        foreignBatchesLeft: 0,
+        foreignBatchesLeft: 0, foreignRegionsMade: 0,
         missChanged: 0,
         missBytes: 0, missFormedOther: 0, missModes: 0, missPrecision: 0, missFloats: 0,
         hitsFormedAgain: 0, formedAsRecorded: 0,
@@ -713,6 +713,9 @@ export function createDiagnostics(state){
             // Batches another runtime made that this one did not take, too few of their
             // regions wanted: those regions made again here (`takesBatch`).
             foreignBatchesLeft: counts.foreignBatchesLeft,
+            // The regions, and the batches by what the run in the end wanted of them.
+            foreignRegionsMade: counts.foreignRegionsMade,
+            foreignBatches: rt.leftBatches(),
             // Store hits whose batch module a runtime sharing the store had
             // compiled already, and what the shared modules hold.
             sharedModules: counts.sharedModules,

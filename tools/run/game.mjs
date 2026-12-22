@@ -69,7 +69,7 @@ import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } fro
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeKept,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
-    describeCodeDrops, describeCodeMarks,
+    describeCodeDrops, describeCodeMarks, describeStart,
     describeStoredModules, describeStoresOnCode, describeWriteWatch,
     liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
@@ -998,6 +998,7 @@ function describeCork(cork, say){
     say(`    ${describeKept(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
     say(`    ${describeStoredModules(cork)}`);
+    say(`    ${describeStart(cork)}`);
     say(`    ${describeCodeMarks(cork)}`);
     say(`    ${describeCodeDrops(cork)}`);
     // Modules alive past those held: code a relink replaced that something still keeps.

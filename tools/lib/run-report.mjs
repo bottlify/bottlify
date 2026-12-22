@@ -97,6 +97,28 @@ export function describeCodeMarks(cork){
 }
 
 /**
+ * What an executor took of the translations stored before it, in one line: its hits and
+ * misses, and of the misses the regions the store had, in batches it left as a step wanted too
+ * few of their regions (cork's `takesBatch`), with what the run wanted of those in the end.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeStart(cork){
+    const left = cork?.foreignBatches;
+    if (left === undefined)
+    {
+        return 'stored translations: not measured';
+    }
+    const all = cork.cacheHits + cork.cacheMisses;
+    return `stored translations: ${cork.cacheHits} of ${all} regions taken; made again though`
+        + ` stored ${cork.foreignRegionsMade}, of ${left.batches} batches left`
+        + ` ${cork.foreignBatchesLeft} times (${mib(left.bytes)} MiB), ${left.wantedHalf} of them`
+        + ` (${mib(left.wantedHalfBytes)} MiB) wanted by half or more in the end; holds`
+        + ` ${cork.heldModules} modules, ${mib(cork.heldBytes)} MiB`;
+}
+
+/**
  * Of the pages of code an executor dropped for stores there, how many had no region whose
  * bytes a store had changed, in one line (cork's `codeMarks.drops`): translations thrown away
  * for nothing, by the finder of the store and at an executor's look at the others'.

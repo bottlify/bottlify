@@ -822,6 +822,7 @@ export function createStore(state){
             // Its batch mostly unwanted here (`takesBatch`): made again, alone.
             one.cached = null;
             counts.cacheMisses++;
+            counts.foreignRegionsMade++;
             trace('missed', one);
             return;
         }
@@ -908,6 +909,39 @@ export function createStore(state){
     };
 
     /**
+     * The batches left (`takesBatch`), by module key: their regions, how many of them steps
+     * wanted in all, and their wasm.
+     * @type {Map<string, { regions: number, wanted: number, bytes: number }>}
+     */
+    const batchesLeft = new Map();
+    /** @param {string} key @param {Uint8Array | WebAssembly.Module} module
+     * @param {number} wanted */
+    const noteLeft = (key, module, wanted)=>{
+        let one = batchesLeft.get(key);
+        if (one === undefined)
+        {
+            one = { regions: regionsIn(module), wanted: 0, bytes: module instanceof
+                WebAssembly.Module ? rt.compiledBytes.get(module) ?? 0 : module.length };
+            batchesLeft.set(key, one);
+        }
+        one.wanted += wanted;
+    };
+    /** Of the batches left, all and those the run in the end wanted half of or more: how many
+     * and their wasm. */
+    const leftBatches = ()=>{
+        const said = { batches: 0, bytes: 0, wantedHalf: 0, wantedHalfBytes: 0 };
+        for (const { regions: count, wanted, bytes } of batchesLeft.values())
+        {
+            const half = wanted * 2 >= count;
+            said.batches++;
+            said.bytes += bytes;
+            said.wantedHalf += half ? 1 : 0;
+            said.wantedHalfBytes += half ? bytes : 0;
+        }
+        return said;
+    };
+
+    /**
      * The batch module a store hit still needs read, by its key: none for a region
      * with a module of its own or a batch this run has an instance of. What
      * `lookUpOn` and `lookUpLater` both settle a hit by.
@@ -928,10 +962,10 @@ export function createStore(state){
      * LEFT where it leaves it (`takesBatch`), else what `keep` makes of it.
      *
      * @template {Uint8Array | WebAssembly.Module} M
-     * @param {M | null} module @param {number} wanted
+     * @param {string} key @param {M | null} module @param {number} wanted
      * @param {(module: M) => import('./state.js').StoredModule | null} [keep]
      */
-    const takeModule = (module, wanted, keep = kept=>kept)=>{
+    const takeModule = (key, module, wanted, keep = kept=>kept)=>{
         if (module === null)
         {
             return null;
@@ -939,6 +973,7 @@ export function createStore(state){
         if (!takesBatch(module, wanted))
         {
             counts.foreignBatchesLeft++;
+            noteLeft(key, module, wanted);
             return LEFT;
         }
         return keep(module);
@@ -995,17 +1030,17 @@ export function createStore(state){
         const compiled = sharedModule(key);
         if (compiled !== undefined)
         {
-            return takeModule(compiled, wanted);
+            return takeModule(key, compiled, wanted);
         }
         if (typeof store.withRecord === 'function')
         {
             return store.withRecord(key, (/** @type {Uint8Array} */ record)=>takeModule(
-                moduleIn(record), wanted, module=>compileStored(store, key, module)));
+                key, moduleIn(record), wanted, module=>compileStored(store, key, module)));
         }
         const answer = bytes(key);
         return answer instanceof Promise
-            ? answer.then(got=>takeModule(moduleIn(got), wanted))
-            : answer === undefined ? undefined : takeModule(moduleIn(answer), wanted);
+            ? answer.then(got=>takeModule(key, moduleIn(got), wanted))
+            : answer === undefined ? undefined : takeModule(key, moduleIn(answer), wanted);
     };
     // Current region records name their modules by key. Decode them inside
     // the Cellar read. An older record with inline wasm needs an owned read
@@ -1452,6 +1487,7 @@ export function createStore(state){
         storedOf,
         summaryKept,
         summaryStored,
+        leftBatches,
         relinkedElsewhere,
         formAt,
         formNew,

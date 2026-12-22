@@ -5085,10 +5085,11 @@ for (const answers of ['later', 'now', 'linked'])
                     keys.map(key=>records.get(key) ?? null) } : {},
         };
         const LOOPS = Array.from({ length: 8 }, (_, i)=>CODE + i * 0x100);
-        /** @param {number[]} hot @param {number} [leaveBatchBytes]  0: any batch's rest counts */
-        const run = async(hot, leaveBatchBytes = 0)=>{
-            const m = machine({ store, bundleId: 'test', leafCalls: false, batchRegions: 8,
-                leaveBatchBytes });
+        /** @param {number[]} hot @param {number} [leaveBatchBytes]  0: any batch's rest counts
+         * @param {number} [batchRegions] */
+        const run = async(hot, leaveBatchBytes = 0, batchRegions = 8)=>{
+            const m = machine({ store, bundleId: 'test', leafCalls: false, batchRegions,
+                maxBatchRegions: batchRegions, leaveBatchBytes });
             for (const at of LOOPS)
             {
                 m.write(at, COUNTDOWN);
@@ -5115,6 +5116,10 @@ for (const answers of ['later', 'now', 'linked'])
         assert.ok((one.heldBytes ?? 0) < (whole.heldBytes ?? 0) / 2,
             `one region held ${one.heldBytes} bytes of the batch's ${whole.heldBytes}`);
         assert.equal(one.foreignBatchesLeft, 1);
+        assert.equal(one.foreignRegionsMade, 1);
+        const { batches, bytes, wantedHalf } = /** @type {any} */ (one).foreignBatches;
+        assert.deepEqual([batches, wantedHalf], [1, 0], 'one of eight wanted, all run long');
+        assert.ok(bytes > 0);
         // A batch whose rest is a few kilobytes is taken whole: leaving it saves little.
         const small = await run([LOOPS[5]], 64 << 10);
         assert.equal(small.heldBytes, whole.heldBytes, 'the small batch taken whole');
@@ -5123,6 +5128,13 @@ for (const answers of ['later', 'now', 'linked'])
         const most = await run([LOOPS[0], LOOPS[1], LOOPS[2], LOOPS[4]]);
         assert.equal(most.heldBytes, whole.heldBytes, 'four of eight take the batch');
         assert.ok(most.cacheHits >= 4, `taken from the store: ${most.cacheHits}`);
+        // The last, as the regions made again are stored so: asked for one at a time, half of
+        // the batch and more is wanted in the end.
+        records.clear();
+        await run(LOOPS);
+        const apart = /** @type {any} */ (await run(LOOPS.slice(0, 5), 0, 1));
+        assert.equal(apart.foreignRegionsMade, 5);
+        assert.deepEqual([apart.foreignBatches.batches, apart.foreignBatches.wantedHalf], [1, 1]);
     });
 }
 

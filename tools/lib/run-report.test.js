@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeBatchRooms, describeBuffers, describeFrames, describeKept, describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
-    describeCodeDrops, describeCodeMarks,
+    describeCodeDrops, describeStart, describeCodeMarks,
     describeStoresOnCode, describeStoredModules, describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
 
@@ -273,4 +273,14 @@ test('the drops of code pages are one line, by who dropped them', ()=>{
         looked: by(9, 8, 40, 38), ms: 3.4 } } }), 'code drops: at its own stores 1 pages, 0 with no'
         + ' byte of a region changed; 2 regions, 1 unchanged; at a look 9 pages, 8 with no byte of'
         + ' a region changed; 40 regions, 38 unchanged; counted in 3 ms');
+});
+
+test('what an executor took of the stored translations is one line', ()=>{
+    assert.equal(describeStart({}), 'stored translations: not measured');
+    assert.equal(describeStart({ cacheHits: 90, cacheMisses: 10, foreignRegionsMade: 8,
+        foreignBatchesLeft: 5, foreignBatches: { batches: 2, bytes: 3 << 20, wantedHalf: 1,
+            wantedHalfBytes: 2 << 20 }, heldModules: 7, heldBytes: 4 << 20 }), 'stored'
+        + ' translations: 90 of 100 regions taken; made again though stored 8, of 2 batches left 5'
+        + ' times (3.0 MiB), 1 of them (2.0 MiB) wanted by half or more in the end; holds'
+        + ' 7 modules, 4.0 MiB');
 });
