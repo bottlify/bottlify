@@ -10,6 +10,7 @@ import { Worker } from 'node:worker_threads';
 import { FRAME_CHECK, FRAME_CLOSED } from '@bottlify/cellar';
 import { STASH_BYTES, createBorrower, createLender, placeOf } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
+import { NumberList } from '../internal/number-list.js';
 
 /** @param {string} detail */
 const unexpected = detail=>assert.fail(`lost: ${detail}`);
@@ -19,7 +20,8 @@ const unexpected = detail=>assert.fail(`lost: ${detail}`);
  *
  * @param {number} [ramBytes] @param {number} [tableAt]  where in the RAM a frame table lies
  * @param {() => void} [beforeWait]  the lender's: what sends its batch before a claim waits
- * @param {{ lost?: (detail: string) => void, recordOpen?: () => boolean }} [more]  the
+ * @param {{ lost?: (detail: string) => void, recordOpen?: () => boolean,
+ *     frameCount?: number }} [more]  the
  *     lender's other options
  */
 async function pair(ramBytes = 1 << 16, tableAt = -1, beforeWait = undefined, more = {}){
@@ -245,6 +247,52 @@ test('a lend in a frame closed since is claimed where it lies; a closed frame is
         ram.fill(0, 0x20040, 0x20050);
         assert.deepEqual(read(slot, 0x10040), new Array(16).fill(7), 'stashed as lent');
         assert.equal(lender.diagnostics().stashed, 1);
+    });
+
+test('memory past 4 GiB is lent and claimed in its own frames, not in those of its low dword',
+    async()=>{
+        // A table of three spans of 4 GiB, after RAM of four frames.
+        const FRAMES = 0x20000;
+        const FAR = 2 ** 32;
+        const { ram, lender, borrower } = await pair(0x40000 + FRAMES * 4, 0x40000, undefined,
+            { frameCount: FRAMES });
+        const table = new Int32Array(ram.buffer, ram.byteOffset + 0x40000, FRAMES);
+        table.fill(FRAME_CHECK);
+        // The frames at 4 GiB lie in RAM's third and fourth, those at 0 in the first two; an
+        // entry's delta is mod 2^32, where 4 GiB is 0.
+        table[0] = table[1] = 0;
+        table[0x10000] = table[0x10001] = 0x20000;
+        /** The place of a far address in the run's memory. @param {number} address */
+        const at = address=>ram.byteOffset + address - FAR + 0x20000;
+        ram.fill(5, 0x0ff8, 0x1008);
+        ram.fill(9, 0x20ff8, 0x21008);
+        // Told where it lies, a far lend is told its own frames.
+        const slot = lender.lend(FAR + 0x0ff8, 16);
+        assert.ok(slot >= 0);
+        assert.equal(lender.reader.reads(FAR + 0x0ff8, 16), slot);
+        assert.equal(lender.reader.reads(0x0ff8, 16), -1, 'its low dword\'s memory is not lent');
+        lender.claim(0x0ff8, 16);
+        assert.ok(lender.readsInPlace(slot), 'nor does a claim there reach it');
+        lender.claim(FAR + 0x0ff8, 16);
+        assert.ok(!lender.readsInPlace(slot), 'one of its own does');
+        ram.fill(0, 0x20ff8, 0x21008);
+        /** @type {number[]} */
+        const seen = [];
+        borrower.lends.borrow(slot, (bytes, offset, length)=>{
+            seen.push(...bytes.subarray(offset, offset + length));
+        });
+        assert.deepEqual(seen, new Array(16).fill(9), 'stashed as lent');
+
+        assert.equal(placeOf(new Uint8Array(ram.buffer), ram.byteOffset + 0x40000, 0, FAR + 16, 16,
+            4, FRAMES) + ram.byteOffset, at(FAR + 16));
+        const runs = new NumberList();
+        lender.pieces(FAR + 0xfff0, 0x20, runs);
+        assert.deepEqual([runs.length, runs.at(0), runs.at(1)], [2, FAR + 0xfff0, 0x20]);
+        // Not mapped, past the space, and across its end.
+        assert.equal(lender.lend(FAR + 0x20000, 16), -1);
+        assert.equal(lender.lend(2 * FAR, 16), -1);
+        assert.equal(lender.lend(2 * FAR - 8, 16), -1);
+        assert.equal(lender.reader.reads(2 * FAR, 16), -1);
     });
 
 test('8-byte entries of a memory64 place a span past 4 GiB, and a span across frames apart is'
