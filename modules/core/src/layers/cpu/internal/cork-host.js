@@ -4479,11 +4479,12 @@ export function createCorkHost(config){
         /**
          * The RAM in place. A placed range may be in a frame another executor just grew.
          * @param {number} [end]  exclusive physical end within RAM
+         * @param {boolean} [byPlace]  the caller looks up each address's place (`placed`)
          */
-        ramView: (end = 0)=>{
+        ramView: (end = 0, byPlace = false)=>{
             fitRam(end ? layout.ramBase + end : 0);
-            // Not with an image past 4 GiB: a view in place would miss its alias.
-            return hostAlias === undefined ? ram : null;
+            // Not with an image past 4 GiB: read by address, a view would miss its alias.
+            return hostAlias === undefined || byPlace ? ram : null;
         },
         /**
          * Whether the guest's memory holds [from, to), which the guest is given: a space's

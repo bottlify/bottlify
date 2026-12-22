@@ -5,8 +5,7 @@
  */
 
 /**
- * How a device's guest routines are put together: the bytes of a routine with
- * labels and branches laid out (`assemble`), the prologue that finds the
+ * How a device's guest routines are put together: the prologue that finds the
  * object's block and leaves for the host when it cannot answer, the device's
  * lock taken and let go, and the trap a routine's slow label jumps to
  * (`routine`). The routines themselves are in the files beside this one.
@@ -15,99 +14,9 @@
 import { D3DERR_INVALIDCALL } from '../../d3d8/constants.js';
 import { FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, SHADOW, TEXTURE } from '../block.js';
 import { relaid } from './volatile.js';
+import { assemble, imm32 } from '../../../../system/x86.js';
 
-/** @param {number} value @returns {number[]} */
-export const imm32 = value=>[
-    value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff,
-];
-
-/**
- * Lays out a routine whose branches name their targets, so that no
- * displacement is counted by hand: a part is bytes, a label, or a branch
- * `{ jcc, to }` that becomes two bytes once every label has a position --
- * or five or six, `jmp`/`jcc rel32`, when it says `near` or its target is
- * past a byte's reach: one source is laid out for two widths, and what is
- * near in the i386 need not be in a 64-bit process's longer instructions.
- *
- * @param {(number[] | { label: string } | { jcc: number, to: string, near?: boolean })[]} parts
- * @returns {Uint8Array}
- */
-export function assemble(parts){
-    /** The branches a byte does not reach, found by laying the routine out again. */
-    const far = new Set();
-    /** @param {{ jcc: number, near?: boolean }} branch */
-    const sizeOf = branch=>(!branch.near && !far.has(branch) ? 2 : branch.jcc === 0xeb ? 5 : 6);
-    /** @type {Map<string, number>} */
-    const labels = new Map();
-    for (let settled = false; !settled;)
-    {
-        settled = true;
-        let at = 0;
-        for (const part of parts)
-        {
-            if (Array.isArray(part))
-            {
-                at += part.length;
-            }
-            else if ('label' in part)
-            {
-                labels.set(part.label, at);
-            }
-            else
-            {
-                at += sizeOf(part);
-            }
-        }
-        at = 0;
-        for (const part of parts)
-        {
-            if (Array.isArray(part))
-            {
-                at += part.length;
-            }
-            else if ('jcc' in part)
-            {
-                at += sizeOf(part);
-                const rel = (labels.get(part.to) ?? at) - at;
-                if (sizeOf(part) === 2 && (rel < -128 || rel > 127))
-                {
-                    if (part.jcc !== 0xeb && (part.jcc & 0xf0) !== 0x70)
-                    {
-                        throw new Error(`shadow: branch to ${part.to} does not fit a byte`);
-                    }
-                    far.add(part);
-                    settled = false;
-                }
-            }
-        }
-    }
-    /** @type {number[]} */
-    const out = [];
-    for (const part of parts)
-    {
-        if (Array.isArray(part))
-        {
-            out.push(...part);
-        }
-        else if ('jcc' in part)
-        {
-            const target = labels.get(part.to);
-            if (target === undefined)
-            {
-                throw new Error(`shadow: no label ${part.to}`);
-            }
-            const rel = target - (out.length + sizeOf(part));
-            if (sizeOf(part) === 2)
-            {
-                out.push(part.jcc, rel & 0xff);
-                continue;
-            }
-            const opcode = part.jcc === 0xeb ? [0xe9] : [0x0f, part.jcc + 0x10];
-            out.push(...opcode, ...imm32(rel | 0));
-        }
-    }
-    return new Uint8Array(out);
-}
+export { assemble, imm32 };
 
 /** `jmp rel32` from `from` to `to`. @param {number} from @param {number} to */
 const jump = (from, to)=>[0xe9, ...imm32((to - (from + 5)) | 0)];

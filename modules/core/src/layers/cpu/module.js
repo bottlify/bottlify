@@ -1499,16 +1499,16 @@ export function createCpuModule(){
                  */
                 registerFile: ()=>started().registerFile?.() ?? null,
                 /**
-                 * The guest's RAM as a view, byte 0 at address 0, for a caller
-                 * that reads it on every crossing and checks its own spans;
-                 * null when the engine keeps it nowhere a view can reach. A
-                 * view that reads empty or detached is stale and is asked for
-                 * again.
+                 * The guest's RAM as a view, byte 0 at address 0, for a caller that
+                 * reads it on every crossing and checks its own spans; null when the
+                 * engine keeps it nowhere a view can reach. One that reads empty or
+                 * detached is stale and is asked for again.
                  *
                  * @param {number} [end]  exclusive end after frame translation
+                 * @param {boolean} [byPlace]  the caller looks up each address's place (`placed`)
                  * @returns {Uint8Array | null}
                  */
-                ramView: (end = 0)=>started().ramView?.(end) ?? null,
+                ramView: (end = 0, byPlace = false)=>started().ramView?.(end, byPlace) ?? null,
                 /** @param {number} address */
                 placed: address=>started().placed?.(address) ?? address,
                 framesAt: ()=>started().framesAt?.() ?? -1,

@@ -214,7 +214,10 @@ export function createMemoryModule(){
              * does nothing -- rather than dereferencing what disposal took away.
              */
             const live = ()=>!state.disposed;
-            /** The RAM as dwords, where it is shared with other threads; null where not. */
+            /**
+             * The RAM as dwords by place (`placedWord`), where it is shared with other
+             * threads; null where not.
+             */
             /** @type {Int32Array | null | undefined} */
             let ramWords;
             /** @param {number} end  exclusive physical end */
@@ -226,7 +229,7 @@ export function createMemoryModule(){
                     let ram;
                     try
                     {
-                        ram = /** @type {any} */ (cpu).ramView(end);
+                        ram = /** @type {any} */ (cpu).ramView(end, true);
                     }
                     catch {
                         // No machine yet: asked again next time.

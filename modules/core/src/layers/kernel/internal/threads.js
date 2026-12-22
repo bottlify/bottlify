@@ -1461,7 +1461,6 @@ export function createScheduler(options){
     /** @param {any} thread */
     const startsRunning = thread=>{
         thread.state = ThreadState.RUNNING;
-        thread.wokenOnly = false;
     };
 
     /**
@@ -3090,7 +3089,6 @@ export function createScheduler(options){
                 return false;
             }
             thread.state = ThreadState.READY;
-            thread.wokenOnly = true;
             thread.readySince = now();
             thread.waitingOn = null;
             thread.deadline = null;
@@ -3142,23 +3140,6 @@ export function createScheduler(options){
                     recentWakes.shift();
                 }
             }
-            return true;
-        },
-
-        /**
-         * Puts a thread woken from the untimed wait `reason` names back into it,
-         * as if it had not been woken: false where it has run since.
-         *
-         * @param {any} thread @param {string} reason
-         */
-        rewait(thread, reason){
-            if (thread.state !== ThreadState.READY || thread.wokenOnly !== true
-                || thread.lastWaitingOn !== reason)
-            {
-                return false;
-            }
-            thread.state = ThreadState.BLOCKED;
-            thread.waitingOn = reason;
             return true;
         },
 

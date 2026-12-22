@@ -28,7 +28,8 @@ import { D3DX10_VERSIONS, D3DX11_VERSIONS, D3DX9_VERSIONS, LIBRARY_CODE } from '
 import { WAIT_WITH_INPUT, createSyncFunctions } from './kernel32/sync.js';
 import { createCodeArena } from './kernel32/code-arena.js';
 import { createGuestHeap } from './kernel32/guest-heap.js';
-import { createCriticalSections, criticalLayout } from './kernel32/critical.js';
+import { createCriticalSections } from './kernel32/critical.js';
+import { CRITICAL_SECTION } from './kernel32/lock-code.js';
 import { createLocaleFunctions, decodeAnsi, encodeAnsi } from './kernel32/locale.js';
 import { createGuest } from './common/guest.js';
 import { guestEntry } from './msvcrt/guest-code.js';
@@ -2339,9 +2340,9 @@ export function createWin32Module(){
                 block: (thread, reason)=>kernel.block(thread, reason),
                 /** @param {any} thread @param {number} [result] */
                 wake: (thread, result)=>kernel.wake(thread, result),
-                /** @param {any} thread @param {string} reason */
-                rewait: (thread, reason)=>kernel.rewait(thread, reason),
                 now: ()=>kernel.clock.virtualTime(),
+                compareExchangeU32: (address, expected, value)=>
+                    memory.compareExchangeU32(address, expected, value),
                 /** @param {any} thread */
                 park: thread=>bridge.park(thread),
                 /** @param {number} bytes */
@@ -7283,7 +7284,7 @@ export function createWin32Module(){
                 loaderLockTaken: thread=>{
                     const lock = loaderLock();
                     const owner = lock === null ? 0 : guest.u32(lock.address
-                        + criticalLayout(pointerSize).OWNING_THREAD);
+                        + CRITICAL_SECTION.at(pointerSize).OwningThread);
                     return owner !== 0 && owner !== thread?.id >>> 0;
                 },
 

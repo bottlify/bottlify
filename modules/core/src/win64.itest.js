@@ -53,17 +53,18 @@ for (const fixed of [false, true])
         // 1 804 the program's own (the loader lock's at each thread's start and end besides).
         assert.ok(sections.entered >= 1804 && sections.left === sections.entered,
             JSON.stringify(sections));
-        assert.ok(sections.waits > 0 && sections.wakes === sections.waits,
-            JSON.stringify(sections));
+        const woken = sections.wakes + sections.handoffs;
+        assert.ok(sections.waits > 0 && woken === sections.waits, JSON.stringify(sections));
         if (fixed)
         {
             // Strings past 4 GiB are the host's, and `hot` counts the last calls alone:
             // theirs put the sections' out of it.
             return;
         }
-        assert.equal(hot.get('KERNEL32.dll!EnterCriticalSection'), sections.waits,
-            'an entry crosses only to wait');
-        assert.equal(hot.get('KERNEL32.dll!LeaveCriticalSection'), sections.wakes,
+        const asked = hot.get('KERNEL32.dll!EnterCriticalSection') ?? 0;
+        assert.ok(asked >= sections.waits && asked <= 2 * sections.waits + 1,
+            `an entry crosses only to wait, and once woken: ${asked}`);
+        assert.equal(hot.get('KERNEL32.dll!LeaveCriticalSection'), woken,
             'a leave only to wake');
         // Three threads turn 3 000 times each, every turn one to three calls of the
         // heaps: what crosses is a block past a kilobyte, a move, a cache to fill.
