@@ -91,6 +91,7 @@
  * and it moves between the two GPU devices without its bytes being read back.
  */
 
+import { bufferTotals } from '../buffer-totals.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { dumpDigits, srgbHonoured } from '../d3d8/render.js';
 import { createDirect3D9 } from '../d3d9/device.js';
@@ -239,6 +240,8 @@ export function serveGraphics(scope, deps){
     let groupsBy = null;
     /** What its other caches of GPU objects hold (`cached`). @type {(() => any) | null} */
     let cachedBy = null;
+    /** What its dynamic buffers uploaded (`bufferTotals`). @type {(() => any) | null} */
+    let uploadsBy = null;
     /**
      * The backend's names in the run's cache, once the run hands them
      * (`backend`): an owner of its own, numbered by the keeper, for as long
@@ -735,6 +738,7 @@ export function serveGraphics(scope, deps){
         heldBy = ()=>backend.dynamicHeld();
         groupsBy = ()=>backend.bindGroups();
         cachedBy = ()=>backend.cached();
+        uploadsBy = ()=>bufferTotals(backend);
         return { device, backend, adapter: {
             vendor: adapter.info?.vendor ?? '',
             architecture: adapter.info?.architecture ?? '',
@@ -971,7 +975,7 @@ export function serveGraphics(scope, deps){
             latency: ()=>latency.diagnostics(),
             gpuMemory: ()=>(ledger ? { ...ledger.diagnostics(),
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
-                cached: cachedBy?.() ?? null,
+                cached: cachedBy?.() ?? null, uploads: uploadsBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures() } : null),
             times: ()=>latency.times(),
             // A batch sent after the guest's memory grew may use what it gained:
