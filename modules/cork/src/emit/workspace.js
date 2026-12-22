@@ -221,6 +221,15 @@ export function workspaceMost(){
 }
 
 /**
+ * The bytes of this thread's workspace where it cannot grow, a worker's at most: what a
+ * table that may stop short is bounded by, whatever else the workspace holds by then.
+ * @returns {number}
+ */
+export function workspaceBound(){
+    return fixed ? Math.min(WORKER_WORKSPACE_BYTES, size) : WORKER_WORKSPACE_BYTES;
+}
+
+/**
  * Leave half a worker range for emission. If a speculative analysis runs
  * out, discard both ends of its allocation and use the ordinary checks.
  * @template T
@@ -334,6 +343,39 @@ export function i32Table(length){
  */
 export function lastingI32Table(length){
     return wordsAt(take(length * 4, true), length);
+}
+
+/** The words of a chunk of `LastingWords`. */
+const CHUNK = 256;
+
+/**
+ * Words that grow until the translation ends, a chunk at a time: a table that doubled left
+ * each one it outgrew in the workspace, more than the last held.
+ */
+export class LastingWords {
+    /** @type {Int32Array[]} */
+    chunks = [];
+    /** The words there is room for. */
+    room = 0;
+
+    /** Room for the words before `end`, what is added not zeroed. @param {number} end */
+    reserve(end){
+        while (this.room < end)
+        {
+            this.chunks.push(lastingI32Table(CHUNK));
+            this.room += CHUNK;
+        }
+    }
+
+    /** @param {number} at @returns {number} */
+    get(at){
+        return this.chunks[at >>> 8][at & CHUNK - 1];
+    }
+
+    /** @param {number} at @param {number} value */
+    set(at, value){
+        this.chunks[at >>> 8][at & CHUNK - 1] = value;
+    }
 }
 
 /** @param {number} length @returns {Uint32Array} */

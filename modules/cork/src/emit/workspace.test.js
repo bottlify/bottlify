@@ -10,8 +10,8 @@ import { Worker } from 'node:worker_threads';
 import { createMemory } from '@bottlify/cellar';
 import { random } from '../testing/sequences.js';
 import {
-    closeTables, f64Table, i32Table, lastingI32Table, openTables, optionalTables, placeWorkspace,
-    placeWorkspaceIn, placeWorkerWorkspace,
+    closeTables, f64Table, i32Table, lastingI32Table, LastingWords, openTables, optionalTables,
+    placeWorkspace, placeWorkspaceIn, placeWorkerWorkspace,
     releaseWorkspace, u8Table, workspaceMost, workspacePlaced, workspaceTranslation,
 } from './workspace.js';
 
@@ -273,6 +273,39 @@ test('every kind of table is a view of its own bytes, whichever kept header it t
             made.forEach(({ table }, i)=>assert.ok(table.every(value=>value === i + 1)));
             closeTables();
         }
+    }
+    finally
+    {
+        releaseWorkspace();
+    }
+});
+
+test('lasting words keep what was written as they grow, and take no more than they hold', ()=>{
+    placeWorkspace(new SharedArrayBuffer(65536), 0, 65536, ()=>{
+        throw new Error('grew');
+    }, ()=>{});
+    try
+    {
+        openTables();
+        const words = new LastingWords();
+        assert.equal(words.room, 0);
+        for (let at = 0; at < 1000; at += 3)
+        {
+            words.reserve(at + 3);
+            for (let k = 0; k < 3; k++)
+            {
+                words.set(at + k, ~(at + k));
+            }
+            // A scope's tables between: a growing table is not alone in the workspace.
+            i32Table(5).fill(1);
+        }
+        for (let at = 0; at < 1002; at++)
+        {
+            assert.equal(words.get(at), ~at);
+        }
+        assert.equal(words.room, 1024);
+        assert.equal(words.chunks.reduce((sum, chunk)=>sum + chunk.length, 0), 1024);
+        closeTables();
     }
     finally
     {

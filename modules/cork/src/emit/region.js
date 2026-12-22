@@ -70,8 +70,8 @@ import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, hashSlotsOf,
     mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
-import { closeTables, f64Table, i32Table, lastingI32Table, openTables, optionalTables,
-    u8Table, u16Table } from './workspace.js';
+import { closeTables, f64Table, i32Table, lastingI32Table, LastingWords, openTables,
+    optionalTables, u8Table, u16Table, workspaceBound } from './workspace.js';
 import { FRAME_ENTRY_BITS } from '@bottlify/cellar';
 import { ANY_TOP, TransferPath } from '../runtime/entries.js';
 
@@ -380,20 +380,16 @@ const recordOf = (kind, width)=>RECORDS[kind * 4 + width];
  * `OPEN_AT` and `OPEN_BY` held for that id before it. */
 export class Controls {
     length = 0;
-    rows = lastingI32Table(3 * 64);
+    rows = new LastingWords();
 
     /** @param {number} id @param {number} at @param {number} by */
     push(id, at, by){
+        const { rows } = this;
         const row = 3 * this.length++;
-        if (row === this.rows.length)
-        {
-            const more = lastingI32Table(2 * row);
-            more.set(this.rows);
-            this.rows = more;
-        }
-        this.rows[row] = id;
-        this.rows[row + 1] = at;
-        this.rows[row + 2] = by;
+        rows.reserve(row + 3);
+        rows.set(row, id);
+        rows.set(row + 1, at);
+        rows.set(row + 2, by);
     }
 }
 
@@ -1622,7 +1618,7 @@ const AT_ENTRY = 32, AT_PROOF = 64;
  * order: rows of the workspace, where an object each was garbage at every call and way out. */
 class Fixups {
     count = 0;
-    rows = lastingI32Table(64 * FIX_WORDS);
+    rows = new LastingWords();
     /** The call sites the rows name. @type {CallSite[]} */
     sites = [];
 
@@ -1631,24 +1627,19 @@ class Fixups {
      * @param {CallSite} [site] @param {number} [point] @param {number} [block]
      */
     push(at, kind, how = 0, site = undefined, point = -1, block = -1){
-        const row = this.count++ * FIX_WORDS;
-        if (row === this.rows.length)
-        {
-            const more = lastingI32Table(2 * row);
-            more.set(this.rows);
-            this.rows = more;
-        }
         const { rows, sites } = this;
+        const row = FIX_WORDS * this.count++;
+        rows.reserve(row + FIX_WORDS);
         if (site !== undefined && sites[sites.length - 1] !== site)
         {
             sites.push(site);
         }
-        rows[row + FIX_AT] = at;
-        rows[row + FIX_KIND] = kind;
-        rows[row + FIX_HOW] = how;
-        rows[row + FIX_POINT] = point;
-        rows[row + FIX_BLOCK] = block;
-        rows[row + FIX_SITE] = site === undefined ? 0 : sites.length;
+        rows.set(row + FIX_AT, at);
+        rows.set(row + FIX_KIND, kind);
+        rows.set(row + FIX_HOW, how);
+        rows.set(row + FIX_POINT, point);
+        rows.set(row + FIX_BLOCK, block);
+        rows.set(row + FIX_SITE, site === undefined ? 0 : sites.length);
     }
 }
 
@@ -1992,8 +1983,7 @@ export class RegionEmitter {
         this.sites = [];
         // Only i386 uses path stores. Its registers and flags fit in the
         // low sixteen local bits, so two snapshots share a word.
-        this.points = i32Table(this.pathStores
-            ? POINT_WORDS * Math.max(8, region.blocks.length) : 0);
+        this.points = new LastingWords();
         this.pointWords = 0;
         /** The code being emitted, as `planPaths` follows it. @type {Segment | null} */
         this.segment = null;
@@ -2245,7 +2235,7 @@ export class RegionEmitter {
         }
         /** The x87 emission state: the tracker's states per block and the locals. */
         this.x87 = prepareX87(this, entryTop, checked, this.x87Plan);
-        this.exits = i32Table(EXIT_WORDS * Math.max(8, this.region.blocks.length));
+        this.exits = new LastingWords();
         this.exitWords = 0;
         this.inlineExits = false;
         this.deferred = new Fixups();
@@ -2716,8 +2706,8 @@ export class RegionEmitter {
         if (controls.length > 0)
         {
             const row = 3 * --controls.length;
-            OPEN_AT[controls.rows[row]] = controls.rows[row + 1];
-            OPEN_BY[controls.rows[row]] = controls.rows[row + 2];
+            OPEN_AT[controls.rows.get(row)] = controls.rows.get(row + 1);
+            OPEN_BY[controls.rows.get(row)] = controls.rows.get(row + 2);
         }
         if (controls.length === this.guardAt)
         {
@@ -3267,9 +3257,10 @@ export class RegionEmitter {
         /** @type {StackWindows | undefined} */
         let windows;
         const { count, rows } = this.deferred;
-        for (let row = (count - 1) * FIX_WORDS; row >= 0; row -= FIX_WORDS)
+        for (let k = count - 1; k >= 0; k--)
         {
-            const kind = rows[row + FIX_KIND];
+            const row = k * FIX_WORDS;
+            const kind = rows.get(row + FIX_KIND);
             if (kind === FIX_FRAMES || (kind === FIX_FIXED && this.fixedFrames.size))
             {
                 this.lazyLocal(ValType.i32, 'fixedBits');
@@ -3277,7 +3268,7 @@ export class RegionEmitter {
             if (kind === FIX_STACK && this.usesStackDelta
                 && this.layout.stackLo !== undefined && this.layout.stackHi !== undefined)
             {
-                if (rows[row + FIX_HOW] & AT_ENTRY)
+                if (rows.get(row + FIX_HOW) & AT_ENTRY)
                 {
                     windows = this.entryWindows();
                     if (windows.count > 1)
@@ -3311,23 +3302,24 @@ export class RegionEmitter {
         b.range = this.width.range ?? -1;
         b.memory64 = this.memory64;
         const { rows, sites } = deferred;
-        for (let row = 0; row < deferred.count * FIX_WORDS; row += FIX_WORDS)
+        for (let k = 0; k < deferred.count; k++)
         {
-            const at = rows[row + FIX_AT];
-            const kind = rows[row + FIX_KIND];
-            const how = rows[row + FIX_HOW];
+            const row = k * FIX_WORDS;
+            const at = rows.get(row + FIX_AT);
+            const kind = rows.get(row + FIX_KIND);
+            const how = rows.get(row + FIX_HOW);
             if (kind === FIX_EXIT)
             {
-                b.span(main, exits[at + AT]);
-                const depth = exits[at + DEPTH];
-                const tail = exits[at + LINK];
+                b.span(main, exits.get(at + AT));
+                const depth = exits.get(at + DEPTH);
+                const tail = exits.get(at + LINK);
                 if (tail)
                 {
                     b.br(depth + tail);
                     continue;
                 }
-                const code = exits[at + CODE];
-                const emptied = exits[at + EMPTY_RECORD] !== 0;
+                const code = exits.get(at + CODE);
+                const emptied = exits.get(at + EMPTY_RECORD) !== 0;
                 if (code !== DYNAMIC)
                 {
                     this.exitCode(code, emptied && this.pathStores);
@@ -3341,7 +3333,7 @@ export class RegionEmitter {
             switch (kind)
             {
                 case FIX_STACK:
-                    this.fillStackCheck(how, rows[row + FIX_BLOCK], entryWindows);
+                    this.fillStackCheck(how, rows.get(row + FIX_BLOCK), entryWindows);
                     break;
                 case FIX_FIXED:
                     // Their entries' CHECK, kept when they were loaded (`fillFrames`).
@@ -3374,7 +3366,7 @@ export class RegionEmitter {
                     break;
                 default:
                 {
-                    const site = rows[row + FIX_SITE] > 0 ? sites[rows[row + FIX_SITE] - 1]
+                    const site = rows.get(row + FIX_SITE) > 0 ? sites[rows.get(row + FIX_SITE) - 1]
                         : undefined;
                     if (kind === FIX_LOAD)
                     {
@@ -3382,7 +3374,7 @@ export class RegionEmitter {
                     }
                     else
                     {
-                        this.fillStore(main, how, site, rows[row + FIX_POINT], onEntry);
+                        this.fillStore(main, how, site, rows.get(row + FIX_POINT), onEntry);
                     }
                 }
             }
@@ -3713,8 +3705,8 @@ export class RegionEmitter {
         const { b, context, layout, width } = this;
         const chained = (how & CHAINED) !== 0;
         const entered = site === undefined ? undefined : onEntry[site.block];
-        const stores = point >= 0 && this.points[point + STORES] !== FULL_STORE
-            ? this.points[point + STORES] : -1;
+        const stores = point >= 0 && this.points.get(point + STORES) !== FULL_STORE
+            ? this.points.get(point + STORES) : -1;
         const regs = how & (ALL_REGS | UNCARRIED) ? width.regs : 0;
         for (let r = 0; r < regs; r++)
         {
@@ -3923,10 +3915,10 @@ export class RegionEmitter {
      */
     dirtyAt(point, returning, onEntry){
         const { points, storedLocals: stored } = this;
-        const source = points[point + SOURCE];
+        const source = points.get(point + SOURCE);
         const entered = source > 0 ? onEntry[source - 1] : null;
-        const written = points[point + SNAPSHOT] & 0xffff;
-        const must = points[point + SNAPSHOT] >>> 16;
+        const written = points.get(point + SNAPSHOT) & 0xffff;
+        const must = points.get(point + SNAPSHOT) >>> 16;
         // Exit tails share their stores. Only a return can omit fields
         // of a record its own block wrote on every path.
         const mine = returning && (must & 1 << Local.kind) !== 0;
@@ -3996,8 +3988,8 @@ export class RegionEmitter {
         const ways = i32Table(all + 1);
         for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
-            const need = this.dirtyAt(exits[row + POINT], false, onEntry);
-            exits[row + LINK] = need;
+            const need = this.dirtyAt(exits.get(row + POINT), false, onEntry);
+            exits.set(row + LINK, need);
             ways[need]++;
         }
         // Keep the most frequent masks in stable order. A negative count
@@ -4009,7 +4001,7 @@ export class RegionEmitter {
         ways[all] = -ways[all];
         for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
-            const need = exits[row + LINK];
+            const need = exits.get(row + LINK);
             const count = ways[need];
             if (count <= 0)
             {
@@ -4040,8 +4032,8 @@ export class RegionEmitter {
         {
             // The least of the kinds that stores all this way out needs (none needs a
             // carried one: `stored` has none).
-            const need = exits[row + LINK];
-            exits[row + LINK] = 0;
+            const need = exits.get(row + LINK);
+            exits.set(row + LINK, 0);
             let entry = 0;
             for (let j = 1; j < kinds; j++)
             {
@@ -4050,18 +4042,18 @@ export class RegionEmitter {
                     entry = j;
                 }
             }
-            points[exits[row + POINT] + STORES] = kindStores[entry];
-            exits[row + POINT] = entry;
+            points.set(exits.get(row + POINT) + STORES, kindStores[entry]);
+            exits.set(row + POINT, entry);
         }
         for (let point = 0; point < this.pointWords; point += POINT_WORDS)
         {
-            const source = points[point + SOURCE];
+            const source = points.get(point + SOURCE);
             const exposed = source < 0 ? sites[~source].after : this.blockExposed[source - 1];
-            let stores = points[point + STORES];
+            let stores = points.get(point + STORES);
             if (stores === RETURN_STORE)
             {
                 stores = carried | storesOf(stored, this.dirtyAt(point, true, onEntry));
-                points[point + STORES] = stores;
+                points.set(point + STORES, stores);
             }
             else if (stores === FULL_STORE)
             {
@@ -4071,7 +4063,7 @@ export class RegionEmitter {
             {
                 const bit = 31 - Math.clz32(stores & -stores);
                 this.noteRead(exposed, bit === EBX_BIT ? width.regLocal[3] : bit,
-                    points[point + SNAPSHOT] >>> 16);
+                    points.get(point + SNAPSHOT) >>> 16);
             }
         }
         for (let k = 0; k < sites.length; k++)
@@ -4781,7 +4773,7 @@ export class RegionEmitter {
 
     /** @param {number} row */
     exitEntry(row){
-        return this.pathStores ? this.exits[row + POINT] : 0;
+        return this.pathStores ? this.exits.get(row + POINT) : 0;
     }
 
     /** Group equal constant exits in encounter order. The most frequent tails
@@ -4799,12 +4791,12 @@ export class RegionEmitter {
         let count = 0;
         for (let row = 0; row < this.exitWords; row += EXIT_WORDS)
         {
-            const code = exits[row + CODE];
+            const code = exits.get(row + CODE);
             if (code === DYNAMIC)
             {
                 continue;
             }
-            const emptied = exits[row + EMPTY_RECORD];
+            const emptied = exits.get(row + EMPTY_RECORD);
             const entry = this.exitEntry(row);
             let at = 0;
             while (at < count * TAIL_WORDS && (groups[at + TAIL_CODE] !== code
@@ -4826,7 +4818,7 @@ export class RegionEmitter {
                 groups[at + TAIL_ENTRY] = entry;
                 groups[at + TAIL_HEAD] = -1;
             }
-            exits[row + LINK] = groups[at + TAIL_HEAD];
+            exits.set(row + LINK, groups[at + TAIL_HEAD]);
             groups[at + TAIL_HEAD] = row;
             groups[at + TAIL_WAYS]++;
         }
@@ -4856,8 +4848,8 @@ export class RegionEmitter {
             groups[at + TAIL_WAYS] = -1;
             for (let row = groups[at + TAIL_HEAD]; row >= 0;)
             {
-                const next = exits[row + LINK];
-                exits[row + LINK] = share ? kept : 0;
+                const next = exits.get(row + LINK);
+                exits.set(row + LINK, share ? kept : 0);
                 row = next;
             }
         }
@@ -5888,18 +5880,20 @@ export class RegionEmitter {
 
     /** A way out without a fixup takes the full epilogue. A call
      * returning to it must reload every field that epilogue can read.
-     * @param {Int32Array} rows */
-    moreFixups(rows){
-        const grown = optionalTables(()=>i32Table(rows.length * 2));
-        if (grown)
+     * @param {LastingWords} rows @param {number} end */
+    moreFixups(rows, end){
+        // A quarter of the range and no more: the ways out, their points and their fixups
+        // leave the rest of the emitting its half, however full the workspace is by now.
+        if (4 * end <= workspaceBound() / 4)
         {
-            grown.set(rows);
-            return grown;
+            rows.reserve(end);
         }
-        this.inlineExits = true;
-        this.storesOutside = true;
-        this.recordMixed = true;
-        return rows;
+        else
+        {
+            this.inlineExits = true;
+            this.storesOutside = true;
+            this.recordMixed = true;
+        }
     }
 
     /**
@@ -5917,9 +5911,9 @@ export class RegionEmitter {
             this.storesOutside = true;
         }
         const at = this.pointWords;
-        if (!this.inlineExits && at === this.points.length)
+        if (!this.inlineExits && at + POINT_WORDS > this.points.room)
         {
-            this.points = this.moreFixups(this.points);
+            this.moreFixups(this.points, at + POINT_WORDS);
         }
         if (this.inlineExits)
         {
@@ -5929,12 +5923,13 @@ export class RegionEmitter {
         // A return starts a segment whose exposed reads belong to the
         // call site, independently of other copies of its block.
         const written = !segment || segment.entry ? 0 : this.snapshot(this.b.written);
-        this.points[at + SOURCE] = !segment ? 0 : segment.after === null
-            ? segment.block + 1 : ~this.sites.lastIndexOf(segment.after);
+        this.points.set(at + SOURCE, !segment ? 0 : segment.after === null
+            ? segment.block + 1 : ~this.sites.lastIndexOf(segment.after));
         const zeroed = emptied ? RECORD_BITS : 0;
-        this.points[at + SNAPSHOT] = (written & 0xffff)
-            | (this.snapshot(segment?.must) | zeroed) << 16;
-        this.points[at + STORES] = kind === 'ret' ? RETURN_STORE : kind === 'full' ? FULL_STORE : 0;
+        this.points.set(at + SNAPSHOT, (written & 0xffff)
+            | (this.snapshot(segment?.must) | zeroed) << 16);
+        this.points.set(at + STORES,
+            kind === 'ret' ? RETURN_STORE : kind === 'full' ? FULL_STORE : 0);
         return at;
     }
 
@@ -7489,9 +7484,9 @@ export class RegionEmitter {
             // Into the shared epilogue past the stores this way needs no part of:
             // which, once every way out is known (`planPaths`).
             const row = this.exitWords;
-            if (!this.inlineExits && row === this.exits.length)
+            if (!this.inlineExits && row + EXIT_WORDS > this.exits.room)
             {
-                this.exits = this.moreFixups(this.exits);
+                this.moreFixups(this.exits, row + EXIT_WORDS);
             }
             const point = this.pathStores ? this.notePoint('exit', emptied) : -1;
             if (this.inlineExits)
@@ -7505,11 +7500,12 @@ export class RegionEmitter {
             }
             this.exitWords += EXIT_WORDS;
             const { exits } = this;
-            exits[row + AT] = this.b.length;
-            exits[row + DEPTH] = this.depthOf('out');
-            exits[row + CODE] = code ?? DYNAMIC;
-            exits[row + EMPTY_RECORD] = +emptied;
-            exits[row + POINT] = point ?? -1;
+            exits.set(row + AT, this.b.length);
+            exits.set(row + DEPTH, this.depthOf('out'));
+            exits.set(row + CODE, code ?? DYNAMIC);
+            exits.set(row + EMPTY_RECORD, +emptied);
+            exits.set(row + POINT, point ?? -1);
+            exits.set(row + LINK, 0);
             this.deferred.push(row, FIX_EXIT);
             return;
         }
