@@ -89,7 +89,7 @@ async function differential(seed, workingBytes, steps, cache){
     {
         const side = pick(2);
         const name = names[pick(names.length)];
-        const operation = pick(14);
+        const operation = pick(15);
         /** @type {(store: any, arm: number) => any} */
         let action;
         /** @type {string} */
@@ -165,6 +165,29 @@ async function differential(seed, workingBytes, steps, cache){
                 }
                 return handed.length - before;
             });
+        }
+        else if (operation === 13)
+        {
+            // What a source hands: parts with a gap between them, and one time
+            // in four a miss after the first, which leaves the file as it was.
+            const wanted = lengthOf();
+            const fill = 1 + pick(255);
+            const misses = pick(4) === 0;
+            label = `append ${name} ${wanted}${misses ? ', missed' : ''}`;
+            action = store=>{
+                const size = store.stat(name)?.size ?? 0;
+                const length = Math.min(wanted, PIECE_SIZE - size % PIECE_SIZE);
+                const third = Math.floor(length / 3);
+                store.append(name, length, (/** @type {any} */ put)=>{
+                    put(new Uint8Array(third).fill(fill), 0);
+                    if (misses)
+                    {
+                        throw new Error('missed');
+                    }
+                    put.into(2 * third, third).fill(fill);
+                    put.adopted(2 * third, third);
+                });
+            };
         }
         else
         {
@@ -456,6 +479,26 @@ test('a put the cache has no room for is said once; every write lands whole or i
     assert.ok(unread < landed.length, 'what is in memory reads back');
     assert.equal(said.filter(error=>/no room to bring back/.test(error.message)).length,
         unread > 0 ? 1 : 0, 'a piece not brought back said once');
+});
+
+test('an appended piece is put as it is filled, and one a miss stopped is as it was', async()=>{
+    const { space } = await pieceSpace(cacheSpace);
+    const pageFile = createPageFile(space);
+    const store = createPageFileStore(pageFile);
+    const part = new Uint8Array(PIECE_SIZE).fill(7);
+    for (let piece = 0; piece < 3; piece++)
+    {
+        store.append('a', PIECE_SIZE, put=>put(part, 0));
+        assert.equal(pageFile.workingBytes(), 0, 'nothing of a whole piece held');
+    }
+    assert.throws(()=>store.append('a', 9, put=>{
+        put(part.subarray(0, 9), 0);
+        throw new Error('missed');
+    }), /missed/);
+    assert.equal(store.stat('a')?.size, 3 * PIECE_SIZE);
+    store.truncate('a', 3 * PIECE_SIZE + 9);
+    assert.deepEqual(store.read('a', 3 * PIECE_SIZE - 1, 10),
+        Uint8Array.of(7, 0, 0, 0, 0, 0, 0, 0, 0, 0), 'what it handed is not in the file');
 });
 
 test('growing a shared piece allocates only its final size and preserves the snapshot', async()=>{
