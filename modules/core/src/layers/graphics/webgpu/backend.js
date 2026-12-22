@@ -431,8 +431,9 @@ export function createBackend(options){
         },
     });
 
-    /** @type {Set<any>} */
-    const dynamicBuffers = new Set();
+    /** Each dynamic buffer's owner, whose frames its backings are numbered by.
+     * @type {Map<any, any>} */
+    const dynamicBuffers = new Map();
     /** Buffers and textures let go of, each destroyed once its owner's cut `at` is submitted.
      * @type {{ gpu: any, at: number, owner: any }[]} */
     const dying = [];
@@ -461,7 +462,7 @@ export function createBackend(options){
     const dynamicHeld = ()=>{
         const held = { buffers: 0, bytes: 0, shadowBytes: 0, spares: 0, spareBytes: 0,
             sparesFreed: 0 };
-        for (const buffer of dynamicBuffers)
+        for (const buffer of dynamicBuffers.keys())
         {
             const { capacity, shadow, spares, sparesFreed } = buffer.held;
             held.buffers++;
@@ -1794,7 +1795,7 @@ export function createBackend(options){
                 frames: owner.frames,
                 touched,
             });
-            dynamicBuffers.add(buffer);
+            dynamicBuffers.set(buffer, owner);
             return buffer;
         },
 
@@ -1802,15 +1803,20 @@ export function createBackend(options){
          * A dynamic buffer its owner is done with -- a buffer object deleted or
          * given another size, a ring outgrown: its GPU memory goes back once
          * the frames that read it are submitted, where it was held for the
-         * rest of the run.
+         * rest of the run. Those are its owner's frames, whichever scope around
+         * that one lets go of it: a process's end does of its devices'.
          *
-         * @param {any} buffer @param {any} owner  the scope that let go of it
+         * @param {any} buffer
          */
-        releaseDynamicBuffer(buffer, owner){
-            owner.frames.aside += buffer.size;
+        releaseDynamicBuffer(buffer){
+            const owner = dynamicBuffers.get(buffer);
             for (const { gpu, at } of letGoOf(buffer))
             {
                 dying.push({ gpu, at, owner });
+            }
+            if (owner !== undefined)
+            {
+                owner.frames.aside += buffer.size;
             }
         },
 
@@ -1847,6 +1853,8 @@ export function createBackend(options){
                 if (owner === entry.owner
                     || Object.prototype.isPrototypeOf.call(owner, entry.owner))
                 {
+                    // An owner within ends with it.
+                    entry.owner.frames.abandon();
                     entry.at = Math.min(entry.at, entry.owner.frames.presents - 1);
                     if (lastPresented?.surface.texture === entry.gpu)
                     {
@@ -2079,7 +2087,7 @@ export function createBackend(options){
                 bindGroups: cache.stats(),
                 gpuPasses: gpuTimer.stats(),
                 uniforms: uniforms.stats(),
-                buffers: [...dynamicBuffers].map(buffer=>buffer.diagnostics()),
+                buffers: [...dynamicBuffers.keys()].map(buffer=>buffer.diagnostics()),
                 dynamic: dynamicHeld(),
                 frameOpen: !!(openFrame && !openFrame.ended),
                 // Cuts marked and not yet submitted: a number that only grows

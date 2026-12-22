@@ -10,12 +10,15 @@
  * in their 64-bit layouts (D3DPRESENT_PARAMETERS, D3DDEVICE_CREATION_PARAMETERS),
  * an interface or a locked pointer written whole into an eight-byte out
  * parameter, a float argument in an XMM register, and a frame: a clear and a
- * triangle from a vertex buffer, another from the program's memory, presented.
+ * triangle from a vertex buffer, others from the program's memory, below and
+ * past 4 GiB, presented.
  * Each check prints a line; the exit code counts the checks that failed.
  *
  * Written against the interfaces' slots rather than d3d9.h, which this
  * build does not have: METHOD(object, slot, type) is the slot's function.
  */
+
+#include "far-memory.h"
 
 typedef unsigned long DWORD;
 typedef unsigned int UINT;
@@ -106,6 +109,7 @@ __declspec(dllimport) void *__stdcall Direct3DCreate9(UINT version);
 #define GET_N_PATCH_MODE 80
 #define DRAW_PRIMITIVE 81
 #define DRAW_PRIMITIVE_UP 83
+#define DRAW_INDEXED_PRIMITIVE_UP 84
 #define SET_FVF 89
 #define SET_STREAM_SOURCE 100
 /* IDirect3DVertexBuffer9 */
@@ -118,6 +122,7 @@ __declspec(dllimport) void *__stdcall Direct3DCreate9(UINT version);
 #define D3DDEVTYPE_HAL 1
 #define D3DCREATE_SOFTWARE_VERTEXPROCESSING 0x20
 #define D3DFMT_X8R8G8B8 22
+#define D3DFMT_INDEX16 101
 #define D3DSWAPEFFECT_DISCARD 1
 #define D3DPOOL_MANAGED 1
 #define D3DFVF_XYZRHW 0x004
@@ -257,6 +262,34 @@ int mainCRTStartup(void)
     };
     HRESULT drawnUp = METHOD(device, DRAW_PRIMITIVE_UP, HRESULT (*)(void *, UINT, UINT,
         const void *, UINT))(device, D3DPT_TRIANGLELIST, 1, small, sizeof(VERTEX));
+    /* The program's vertices and indices past 4 GiB. */
+    typedef struct
+    {
+        VERTEX few[3];
+        unsigned short indices[3];
+    } FAR_MEMORY;
+    FAR_MEMORY *far = far_memory(sizeof(FAR_MEMORY));
+    check("memory past 4 GiB", far != 0);
+    HRESULT drawnFar = -1;
+    if (far)
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            far->few[i] = small[i];
+            far->few[i].x += 0.25f;
+            far->indices[i] = (unsigned short)i;
+        }
+        drawnFar = METHOD(device, DRAW_PRIMITIVE_UP, HRESULT (*)(void *, UINT, UINT,
+            const void *, UINT))(device, D3DPT_TRIANGLELIST, 1, far->few, sizeof(VERTEX));
+        for (int i = 0; i < 3; i++)
+        {
+            far->few[i].x += 0.25f;
+        }
+        drawnFar |= METHOD(device, DRAW_INDEXED_PRIMITIVE_UP, HRESULT (*)(void *, UINT, UINT,
+            UINT, UINT, const void *, UINT, const void *, UINT))(device, D3DPT_TRIANGLELIST, 0,
+            3, 1, far->indices, D3DFMT_INDEX16, far->few, sizeof(VERTEX));
+    }
+    check("and two draws from there", drawnFar == 0);
     HRESULT ended = METHOD(device, END_SCENE, HRESULT (*)(void *))(device);
     check("a scene draws a triangle from the buffer and one from memory",
         began == 0 && drawn == 0 && drawnUp == 0 && ended == 0);

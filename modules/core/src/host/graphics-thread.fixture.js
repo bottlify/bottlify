@@ -13,6 +13,8 @@
 
 import { requireGraphicsWorker } from './graphics-worker.js';
 import { Worker } from 'node:worker_threads';
+import { createApp } from '../app.js';
+import { createFakeDevice } from '../layers/graphics/webgpu/internal/fake-device.js';
 
 /** @param {Record<string, unknown>} open  the `open` message's options */
 export function graphicsThread(open){
@@ -43,4 +45,40 @@ export function graphicsThread(open){
         terminate: ()=>thread.terminate(),
     };
     return { thread, worker, openWorker: requireGraphicsWorker({ ...open, make: ()=>worker }) };
+}
+
+/**
+ * A program run to its end with its devices in such a thread: its exit code, what it
+ * printed, what the run reported as lost or diverging, and the graphics layer's figures.
+ *
+ * @param {Uint8Array} executable
+ */
+export async function runInGraphicsThread(executable){
+    const gpu = createFakeDevice();
+    const gpuDevice = /** @type {any} */ (gpu.device);
+    gpuDevice.features = new Set();
+    gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
+    const { thread, openWorker } = graphicsThread({ frames: 'none' });
+    try
+    {
+        const app = await createApp({ executable, device: { device: gpu.device, queue: gpu.queue,
+            screen: gpu.screen, canvas: gpu.canvas, openWorker,
+            adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' } } });
+        /** @type {string[]} */
+        const divergences = [];
+        app.on('divergence', (/** @type {any} */ seen)=>divergences.push(seen.detail));
+        /** @type {string[]} */
+        const output = [];
+        app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>
+            output.push(text));
+        const code = await app.run({ timeoutMs: 100000 });
+        const graphics = app.diagnostics().find((/** @type {any} */ layer)=>
+            layer.name === 'graphics')?.metrics;
+        await app.dispose();
+        return { code, text: output.join(''), divergences, graphics };
+    }
+    finally
+    {
+        await thread.terminate();
+    }
 }

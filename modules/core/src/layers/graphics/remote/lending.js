@@ -19,8 +19,9 @@
  */
 
 import { NumberList } from '../internal/number-list.js';
-import { CannotWait, FRAME_CHECK, LendTimedOut, createLendingMemory, frameBits, frameDelta,
-    lendingBytes, openBorrower, openLender, placeOf as placeInTable } from '@bottlify/cellar';
+import { CannotWait, FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, LendTimedOut,
+    createLendingMemory, frameBits, frameDelta, lendingBytes, openBorrower, openLender,
+} from '@bottlify/cellar';
 import { createWriteStamps } from './write-stamps.js';
 
 /** How many lends may be outstanding at once; one more is copied as before. */
@@ -69,11 +70,10 @@ const NO_WAIT = Object.freeze({ wait: false });
 /**
  * Where `length` bytes from guest `address` lie in `memory`, the RAM from `base`, by the
  * frame table at byte `frames` of its buffer: their frames one after another, or -1, as for
- * a frame with FRAME_CHECK (not mapped, closed, out, trimmed).
+ * a frame not mapped, out or trimmed (`lies`).
  *
- * @param {Uint8Array} memory @param {number} frames @param {number} base
- * @param {number} address @param {number} length @param {number} [entryBytes]  4, or 8
- * @param {number} [frameCount]  how many the table has
+ * @param {Uint8Array} memory @param {number} frames @param {number} base @param {number} address
+ * @param {number} length @param {number} [entryBytes] @param {number} [frameCount]  the table's
  */
 export function placeOf(memory, frames, base, address, length, entryBytes = 4,
     frameCount = LOW_FRAMES)
@@ -92,6 +92,23 @@ export function placeOf(memory, frames, base, address, length, entryBytes = 4,
 const tableAt = (buffer, frames, entryBytes, count)=>(entryBytes === 8
     ? new BigInt64Array(buffer, frames, count) : new Int32Array(buffer, frames, count));
 
+/** Why a frame with FRAME_CHECK has it, where its bytes are not to be read by its delta. */
+const NOT_THERE = FRAME_OUT | FRAME_TRIMMED;
+
+/**
+ * Whether a frame's bytes lie where its delta says: no FRAME_CHECK, or that for a page of it
+ * closed alone - one the program never committed, or protects - beside pages it hands over.
+ * One not mapped has FRAME_CHECK and no reason.
+ *
+ * @param {number} bits  the entry's
+ */
+const lies = bits=>(bits & FRAME_CHECK) === 0
+    || ((bits & FRAME_CLOSED) !== 0 && (bits & NOT_THERE) === 0);
+
+/** The place an address has by its frame's delta. @param {Int32Array | BigInt64Array} table @param {number} address @param {number} delta */
+const placeBy = (table, address, delta)=>(table.BYTES_PER_ELEMENT === 8 ? address + delta
+    : (address + delta) % 2 ** 32);
+
 /**
  * `placeOf` by the frame table itself.
  *
@@ -106,15 +123,14 @@ function placeIn(table, base, address, length){
         return -1;
     }
     const delta = frameDelta(table, first);
-    for (let frame = first + 1; frame <= last; frame++)
+    for (let frame = first; frame <= last; frame++)
     {
-        if ((frameBits(table, frame) & FRAME_CHECK) !== 0 || frameDelta(table, frame) !== delta)
+        if (!lies(frameBits(table, frame)) || frameDelta(table, frame) !== delta)
         {
             return -1;
         }
     }
-    const at = placeInTable(table, address);
-    return at < 0 ? -1 : at - base;
+    return placeBy(table, address, delta) - base;
 }
 
 /**
@@ -255,9 +271,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             {
                 next = Math.min(end, next + FRAME_BYTES);
             }
-            // A 4-byte entry's delta is mod 2^32, an 8-byte one's whole.
-            const place = entryBytes === 8 ? at + delta : (at + delta) % 2 ** 32;
-            if (!each(ramAt + place - base, next - at))
+            if (!each(ramAt + placeBy(table, at, delta) - base, next - at))
             {
                 return;
             }
@@ -430,11 +444,11 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
 /**
  * @typedef {Object} Borrower
  * @property {ReturnType<typeof createWriteStamps>} stamps
- * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places of
- *     the lending's memory: a lend begun by number, or told and read by range
+ * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places
  * @property {(address: number, length: number) => number} placed  where a span of guest
  *     memory lies whole in the lending's memory, or -1
  * @property {() => Uint8Array} memory  the lending's memory whole, a place an offset of it
+ * @property {(detail: string) => void} lost  told what a call was to read and no place has
  * @property {() => void} close  the side ended and the lending given back to the run
  */
 
@@ -449,19 +463,20 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  * The reading side, on the played side's thread.
  *
  * @param {import('@bottlify/cellar').LendingMemory} lending
- * @param {(address: number, length: number) => number} placed  where a span lies whole
- *     in the lending's memory, as the lender found it (`placeOf`): the frame table holds
- *     while it is lent
+ * @param {Borrower['placed']} placed  as the lender found it (`placeOf`): the frame table
+ *     holds while a range is lent
  * @param {BorrowerRun} run  this thread's part of the run, which takes the lending back
+ * @param {Borrower['lost']} [lost]
  * @returns {Borrower}
  */
-export function createBorrower(lending, placed, run){
+export function createBorrower(lending, placed, run, lost = ()=>{}){
     const stamps = createWriteStamps(run);
     const lends = openBorrower(lending, { base: 0 }, { identity: run.identity });
     /** @type {Uint8Array} */
     let whole = new Uint8Array(0);
     return {
         lends,
+        lost,
         stamps,
         placed,
         memory: ()=>{
