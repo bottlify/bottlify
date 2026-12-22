@@ -22,7 +22,9 @@
  *       [--digest [--dump <dir>]] [--profile <file>]
  *
  * Prints, a line a run, the engine's and the worker's time a frame (the median over the
- * frames after `--warm`; the worker's is the time spent in the receiver's takes); then a
+ * frames after `--warm`; the worker's is the time spent in the receiver's takes, the
+ * engine's the time in the device's calls less the takes made in them, and not what the
+ * bench spends writing the ring); then a
  * run more under V8's sampling heap profiler, garbage included, for the bytes a frame and a
  * draw each side allocates (`side-allocations.mjs`), and the `--sites` functions that
  * allocate most a side. `--cases` adds to a frame, called on the device rather than through
@@ -195,6 +197,15 @@ async function run(profiler = null){
         },
     };
     let workerMs = 0;
+    let engineTotal = 0;
+    /** The engine's work, marked and timed. @template T @param {() => T} work @returns {T} */
+    const onEngine = work=>{
+        const t0 = performance.now();
+        const worker0 = workerMs;
+        const answer = marks.side('engine', work);
+        engineTotal += performance.now() - t0 - (workerMs - worker0);
+        return answer;
+    };
     /** @type {(() => void) | null} */
     let take = null;
     /** @type {(() => void)[]} */
@@ -518,7 +529,7 @@ async function run(profiler = null){
             drawOf(d, f);
         }
         const records = new GuestSpan(shared.guest, RING_AT, write - RING_AT);
-        marks.side('engine', ()=>device.commands(records, commandObjects(records, objectAt, null,
+        onEngine(()=>device.commands(records, commandObjects(records, objectAt, null,
             runObjects)));
     };
 
@@ -536,9 +547,9 @@ async function run(profiler = null){
                 includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
             marks.marking(true);
         }
-        const t0 = performance.now();
+        const engine0 = engineTotal;
         const worker0 = workerMs;
-        marks.side('engine', ()=>{
+        onEngine(()=>{
             ok(device.Clear(0, null, D3DCLEAR.TARGET | D3DCLEAR.ZBUFFER, 0xff000000 + f, 1, 0),
                 'Clear');
             ok(device.BeginScene(), 'BeginScene');
@@ -556,7 +567,7 @@ async function run(profiler = null){
         {
             playRun(d, Math.min(batch, draws - d), f);
         }
-        const presented = marks.side('engine', ()=>{
+        const presented = onEngine(()=>{
             drawCases(f);
             ok(device.EndScene(), 'EndScene');
             return device.Present();
@@ -566,10 +577,9 @@ async function run(profiler = null){
         await presented;
         await device.idle?.();
         marks.mark(MARKS.worker);
-        const frameMs = performance.now() - t0;
         if (f >= warm)
         {
-            engineMs.push(frameMs - (workerMs - worker0));
+            engineMs.push(engineTotal - engine0);
             workerFrameMs.push(workerMs - worker0);
         }
         if (digest)
