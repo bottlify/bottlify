@@ -27,8 +27,14 @@ const BENCH = fileURLToPath(new URL('../../../../../../tools/bench/d3d9-ring-dra
  */
 const ENGINE_KB = 70;
 
-/** The worker's: 1494 to 1496 KB on d61680c, 749 to 783 now. */
-const WORKER_KB = 850;
+/**
+ * The frames before the bench measures are thirty: until then an arena more comes into use
+ * now and then, whose draws' records are made once and kept.
+ */
+const WARM = ['--warm', '30', '--frames', '78'];
+
+/** The worker's: 1494 to 1496 KB on d61680c, 740 to 783 on dc3df6295, 170 to 175 now. */
+const WORKER_KB = 210;
 
 const REALTIME = process.env.BOTTLIFY_REALTIME === '1';
 const ALONE = 'runs alone, where nothing else takes the processor: npm run test:realtime';
@@ -39,7 +45,10 @@ const ALONE = 'runs alone, where nothing else takes the processor: npm run test:
  * `drawnStreams` and its iterator 71, `commandObjects` 38, `unwrap` 15, `shipPending`'s
  * iterator 8; the worker's: `samplerEntriesOf` 144, `samplerBindingsOf` 86, `overTaken`'s
  * views 87, `writtenSpans` 81, the wire's `value` 29, `blockFor`'s boxed numbers 201,
- * `countLighting` 38, `formatsOf` 36. The bench rounds a site's bytes a frame to whole
+ * `countLighting` 38, `formatsOf` 36. On dc3df6295, the renderer's: `prepareProgram` 139 and
+ * its map's `set` 10, `bufferFor` 98, `drawIndexedPrimitive` 84, the arena's `take` 74,
+ * `prepareDraw` 34, `replayInto` 31, `replay`'s iterator 24, `shaderVertexBlocks` 19,
+ * `record` 18, `pipelineKey` 22. The bench rounds a site's bytes a frame to whole
  * KB, and a limit is the most it may read, that included; one sample alone reads as 1 KB,
  * so a site that makes nothing is held at 3.
  * @type {Record<'worker' | 'engine', [RegExp, number][]>}
@@ -51,13 +60,16 @@ const CUT = {
     worker: [[/samplerEntriesOf /, 3], [/samplerBindingsOf /, 3], [/overTaken /, 3],
         [/takenView /, 3], [/copyOf in-place/, 3], [/writtenSpans /, 8], [/value wire\.js/, 3],
         [/^make commands\.js/, 3], [/^blockFor /, 3], [/countLighting /, 3], [/formatsOf /, 3],
-        [/extraSurfacesOf /, 3]],
+        [/extraSurfacesOf /, 3], [/prepareProgram /, 3], [/bufferFor /, 3],
+        [/drawIndexedPrimitive /, 3], [/<- take render\.js/, 3], [/prepareDraw /, 3],
+        [/shaderVertexBlocks /, 3], [/record render\.js/, 3], [/replayInto /, 4],
+        [/next :0 <- replay /, 3], [/pipelineKey /, 3], [/keepBounded /, 3]],
 };
 
 test('a Direct3D 9 frame leaves under a bound of garbage on each side of the graphics worker\'s'
     + ' command path', { skip: REALTIME ? false : ALONE }, ()=>{
-    const out = execFileSync(process.execPath, [BENCH, '--runs', '1', '--sites', '400'],
-        { encoding: 'utf8' });
+    const out = execFileSync(process.execPath, [BENCH, '--runs', '1', '--sites', '400',
+        ...WARM], { encoding: 'utf8' });
     const total = /allocated a frame, sampled: engine (\d+) KB, worker (\d+) KB/.exec(out);
     assert.ok(total, `the bench said what each side allocated:\n${out.slice(-2000)}`);
     assert.ok(Number(total[1]) <= ENGINE_KB,

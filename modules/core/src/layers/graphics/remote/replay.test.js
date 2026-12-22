@@ -26,7 +26,7 @@ import { commandSlot } from '../d3d9/commands.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { createReferenceCount } from '../d3d9/resources.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import v8 from 'node:v8';
 import vm from 'node:vm';
@@ -166,6 +166,21 @@ function toy(sides){
                     addRef: ()=>count.addRef(),
                     release: ()=>count.release(),
                 };
+                return D3D_OK;
+            },
+            /** One with no count, which a call of its own ends, as an OpenGL context is. */
+            CreateUncounted(/** @type {{ thing?: any }} */ out){
+                let destroyed = false;
+                out.thing = {
+                    get destroyed(){
+                        return destroyed;
+                    },
+                    Touch: ()=>D3D_OK,
+                    destroy(){
+                        destroyed = true;
+                    },
+                };
+                side.counted.push(new WeakRef(out.thing));
                 return D3D_OK;
             },
             /** @param {number} from @param {number} to */
@@ -420,6 +435,54 @@ test('a frame\'s look at the objects at a count of zero takes up a slice of them
     assert.ok(played.looks <= SWEEP_SLICE + 1,
         `one look took up ${played.looks} of ${3 * SWEEP_SLICE}`);
     assert.ok(played.looks >= SWEEP_SLICE, 'and a whole slice');
+});
+
+test('a played call does not look at its object\'s count again until a reference is taken or'
+    + ' given back', async()=>{
+    // A setter played alone spent a quarter of its time asking its object for its count.
+    const { root, played, play } = await toyAcross();
+    for (const owned of [false, true])
+    {
+        /** @type {{ thing?: any }} */
+        const out = {};
+        root.CreateCounted(out, owned);
+        out.thing.Touch();
+        play();
+        played.looks = 0;
+        for (let call = 0; call < 100; call++)
+        {
+            out.thing.Touch();
+        }
+        play();
+        // One batch in 64 looks at the objects at zero, whatever was called.
+        assert.ok(played.looks <= 1, `${played.looks} looks in 100 calls`);
+        out.thing.addRef();
+        play();
+        assert.ok(played.looks > 0, 'a reference taken is looked at');
+    }
+});
+
+test('a played object with no count is let go of by the call that ends it', async()=>{
+    const { root, played, play } = await toyAcross();
+    // The one ended first: the reader holds the last call's arguments.
+    for (const ended of [true, false])
+    {
+        /** @type {{ thing?: any }} */
+        const out = {};
+        root.CreateUncounted(out);
+        out.thing.Touch();
+        play();
+        if (ended)
+        {
+            out.thing.destroy();
+            play();
+        }
+    }
+    await new Promise(resolve=>setImmediate(resolve));
+    v8.setFlagsFromString('--expose-gc');
+    /** @type {() => void} */ (vm.runInNewContext('gc'))();
+    assert.deepEqual(played.counted.map((/** @type {WeakRef<object>} */ one)=>
+        one.deref() !== undefined), [false, true], 'the one that lives, and not the one ended');
 });
 
 test('a played object collected after it was destroyed is answered as unreachable', async()=>{
@@ -901,7 +964,7 @@ async function framesThrough(make, late = false){
     let next = RAM_BASE + (2 << 20);
     const d3d = make({ ...deviceRooms(),
         backend,
-        guest: shared.guest,
+        guest: shared.guest, watchWrites: shared.watchWrites,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
         allocate: (/** @type {number} */ bytes)=>{

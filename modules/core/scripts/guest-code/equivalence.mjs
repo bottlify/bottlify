@@ -33,7 +33,7 @@
  * loads says.
  *
  * Where the function has x86-64 code too -- the build's for a 64-bit process
- * (`longCodeOf`), or the table a test gives -- each input runs that as well,
+ * (`*.x64.js`), or the table a test gives -- each input runs that as well,
  * on cork's long-mode machine (`long.mjs`), called as the x64 convention calls
  * with the same arguments and memory, and is held to the same JavaScript: the
  * result in RAX (an i32 or u32 extended by its sign, as the bridge's trap
@@ -49,8 +49,13 @@
 
 import assert from 'node:assert/strict';
 import { createTestMachine } from '../../../cork/src/testing/machine.js';
-import { guestEntry, longCodeOf } from '../../src/layers/win32/msvcrt/guest-code.js';
+import './loaded.mjs';
+import { guestEntry } from '../../src/layers/win32/msvcrt/guest-code.js';
+import { guestFunctionOf } from '../../src/system/guest-code.js';
 import { CODE_64, KEPT_64, STACK_64, argumentOf, callLong, longMachine } from './long.mjs';
+
+/** @typedef {import('../../src/system/guest-code.js').CompiledGuestCode} CompiledGuestCode */
+/** @typedef {import('../../src/system/guest-code.js').GuestFunction} GuestFunction */
 
 export const CODE = 0x1000;
 export const HALT = 0x0f00;
@@ -218,15 +223,14 @@ const firstDifference = (a, b)=>{
 const spanOf = fn=>(fn.uses.some(use=>use !== 'host') ? DATA_END - DATA : 0);
 
 /**
- * @param {Record<string, import('../../src/layers/win32/msvcrt/guest-code.js').CompiledGuestCode>}
- *     compiled
+ * @param {Readonly<Record<string, CompiledGuestCode | GuestFunction>>} compiled  A
+ *     module's declared functions (`*.calls.js`), or their i386 records.
  * @param {Record<string, unknown>} sources  The module the functions are in.
  * @param {import('./model.mjs').Model} [model]  The x87's model of the same
  *     module, the reference under a single-precision control word; without
  *     one, the source is held to it there too.
- * @param {Record<string, import('../../src/layers/win32/msvcrt/guest-code.js').CompiledGuestCode>}
- *     [long]  The same functions' x86-64 code; without it, the build's
- *     (`longCodeOf`), where it made any.
+ * @param {Readonly<Record<string, CompiledGuestCode>>} [long]  The same functions'
+ *     x86-64 code, empty for none; a declared function has its own.
  */
 export function equivalence(compiled, sources, model, long){
     /** One machine per function: its translations kept from one input to the next. */
@@ -235,18 +239,37 @@ export function equivalence(compiled, sources, model, long){
     /** @type {Map<string, import('./long.mjs').LongMachine>} */
     const longMachines = new Map();
 
-    /** @param {string} name */
-    const compiledOf = name=>{
+    /** @type {Map<string, GuestFunction>} */
+    const functions = new Map();
+    /** @param {string} name @returns {GuestFunction} */
+    const functionOf = name=>{
+        const known = functions.get(name);
+        if (known)
+        {
+            return known;
+        }
         const found = compiled[name];
         if (!found)
         {
             throw new Error(`no compiled ${name}`);
         }
-        return found;
+        if (long === undefined && !('at' in found))
+        {
+            // Said, or the x86-64 of a build would go untested without a word.
+            throw new Error(`${name}: an i386 record wants the x86-64 beside it, {} for none`);
+        }
+        const made = 'at' in found && long === undefined ? found
+            : guestFunctionOf('at' in found ? /** @type {CompiledGuestCode} */ (found.at(32))
+                : found, long?.[name]);
+        functions.set(name, made);
+        return made;
     };
 
+    /** @param {string} name */
+    const compiledOf = name=>/** @type {CompiledGuestCode} */ (functionOf(name).at(32));
+
     /** The function's x86-64 code, where there is any. @param {string} name */
-    const longOf = name=>(long !== undefined ? long[name] : longCodeOf(compiledOf(name)));
+    const longOf = name=>functionOf(name).at(64);
 
     /**
      * Runs the x86-64 code on the long-mode machine, and answers what it left
@@ -254,7 +277,7 @@ export function equivalence(compiled, sources, model, long){
      * the stand-in does from there.
      *
      * @param {string} name
-     * @param {import('../../src/layers/win32/msvcrt/guest-code.js').CompiledGuestCode} fn
+     * @param {CompiledGuestCode} fn
      * @param {Case} input @param {Double} double
      */
     const runLong = (name, fn, input, double)=>{
@@ -642,7 +665,7 @@ export function equivalence(compiled, sources, model, long){
                 throw new RangeError(`${what} past the test's memory at 0x${address.toString(16)}`);
             }
         };
-        const entry = guestEntry(source, compiledOf(name), {
+        const entry = guestEntry(source, functionOf(name), {
             pointerSize,
             readMemory: (address, length)=>{
                 reach(address, length, 'read');

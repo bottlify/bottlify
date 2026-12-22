@@ -30,6 +30,7 @@
  * picture.
  */
 
+import { ObjectCache } from './object-cache.js';
 import { formatTraits } from './textures.js';
 
 /**
@@ -717,18 +718,15 @@ export function createBuildLog(){
 /**
  * A cache of pipelines, keyed by the state they were built from.
  *
- * Building is asynchronous because compiling a shader is, and two draws with
- * the same state in one frame must not build twice -- so a build in flight is
- * cached, not just a finished one.
+ * A build in flight is cached too: two draws with the same state in one frame
+ * must not build twice.
  *
- * @param {{ build: (state: PipelineState, key: string) => Promise<any> }} options
+ * @param {{ build: (state: PipelineState, key: string) => Promise<any>,
+ *     cache?: ObjectCache<string, Promise<any>> }} options
  * @returns {any}
  */
 export function createPipelineCache(options){
-    /** @type {Map<string, Promise<any>>} */
-    const pipelines = new Map();
-    let built = 0;
-    let reused = 0;
+    const pipelines = options.cache ?? new ObjectCache('pipeline');
     const log = createBuildLog();
 
     return {
@@ -738,20 +736,15 @@ export function createPipelineCache(options){
             const existing = pipelines.get(key);
             if (existing)
             {
-                reused++;
                 return existing;
             }
-            built++;
             const building = options.build(state, key);
             log.built(key, building);
             pipelines.set(key, building);
             return building;
         },
 
-        stats: ()=>({ built, reused, resident: pipelines.size, ...log.stats() }),
-
-        clear(){
-            pipelines.clear();
-        },
+        stats: ()=>({ built: pipelines.made, reused: pipelines.found,
+            resident: pipelines.stats().held, ...log.stats() }),
     };
 }

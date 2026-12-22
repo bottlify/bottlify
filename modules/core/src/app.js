@@ -42,7 +42,6 @@ import { listedFrom, markGuest, noteBuffer, runBuffers, watchBuffers, watchingBu
 import { KUSER, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
     from './layers/win32/kernel32/shared-data.js';
 import { windowsFor, windowsVersion } from './layers/win32/kernel32/versions.js';
-import { KNOWN_ROUTINES } from './layers/win32/msvcrt/known-routines.js';
 import { graphicsChoice } from './layers/graphics/choice.js';
 
 import { announceSteamClient } from './layers/win32/steamclient/functions.js';
@@ -102,6 +101,7 @@ import {
     openImageFile, pathDirectories, placeLibrary, startDirectoryOf,
 } from './process/libraries.js';
 import { resourceOfImage } from './layers/loader/internal/resources.js';
+import { loadGuestCode } from './system/guest-code.js';
 import { FNV_OFFSET, fnv1aString, fnv1aWord } from './system/hash.js';
 
 /**
@@ -842,20 +842,6 @@ export function withCpuSetup(options, host = coresHost()){
 }
 
 export { mobileOrSafari, tailCallsFault, withoutFaultingTailCalls };
-
-/**
- * The engine's own C runtime routines handed to the translator to form as
- * their operations (cork's `helpersAlso`, `known-routines.js`), unless the
- * caller named its own.
- *
- * @template {AppOptions} T
- * @param {T} options
- * @returns {T & { cork?: any }}
- */
-export function withKnownRoutines(options){
-    return { ...options, cork: { ...options.cork,
-        config: { helpersAlso: KNOWN_ROUTINES, ...options.cork?.config } } };
-}
 
 /**
  * Where a run is made, as far as its cores go: whether it is node, the cores
@@ -2219,6 +2205,7 @@ async function buildApp(options){
         });
     };
 
+    await loadGuestCode(processBits);
     const core = await assembleModules(await layerConfig({
         HEAP_BASE, HEAP_SIZE, STACK_POOL_BASE, STACK_POOL_SIZE, areaOfCall,
         callerImage, dataFiles, deviceCursor, display, dllNotifications,
@@ -3803,7 +3790,7 @@ async function startApp(options, onFailure){
     windowsVersion(options.windows);
     refuseNoSpace(options);
     // Settled once, here, so every process the run makes is built in it.
-    options = withConcurrency(withCpuSetup(withKnownRoutines(options)));
+    options = withConcurrency(withCpuSetup(options));
     options = { ...options, processId: options.processId ?? runProcessId() };
     // Before anything is built, so the run's own buffers are listed too; the
     // thread is named for the first process made on it.

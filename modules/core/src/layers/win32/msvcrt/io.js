@@ -155,6 +155,9 @@ const CTRL_Z = 0x1a;
  */
 const READ_AHEAD = 4096;
 
+/** The most of a file a text read takes in an array of its own to fold, however much was asked. */
+const TEXT_PIECE = 0x10000;
+
 /**
  * The `struct _stat` family as sys/stat.h declares it, each field on its
  * natural alignment (a 64-bit size or time on eight). None holds a pointer:
@@ -205,6 +208,15 @@ export function settle(value, then){
     return typeof (/** @type {any} */ (value))?.then === 'function'
         ? /** @type {Promise<T>} */ (value).then(then)
         : then(/** @type {T} */ (value));
+}
+
+/** A read's only piece given to `put`: its length. @param {Uint8Array} bytes @param {(bytes: Uint8Array, at: number) => void} put */
+function handed(bytes, put){
+    if (bytes.length > 0)
+    {
+        put(bytes, 0);
+    }
+    return bytes.length;
 }
 
 /**
@@ -551,26 +563,136 @@ export function createDescriptors(host){
         });
     };
 
+    /** The most of a file `limit` bytes of UTF-16 are read from. @param {Descriptor} descriptor @param {number} limit */
+    const unicodeSpan = (descriptor, limit)=>(Math.floor(limit / 2) + 2)
+        * (descriptor.encoding === 'utf16' ? 2 : descriptor.encoding === 'utf8' ? 3 : 1) + 2;
+
     /**
      * Up to `limit` bytes of the program's UTF-16 from a descriptor in a
      * Unicode translation: the file's units, CR LF folded to LF, stopping
      * after an LF when `line` says so, and the position moved past the bytes
-     * of the file they came from. As many bytes are asked for as the units
-     * could take, and a unit more, which says whether a CR is the first half
-     * of a CR LF.
+     * of the file they came from, none of them at `end` or past it. As many
+     * bytes are asked for as the units could take, and a unit more, which
+     * says whether a CR is the first half of a CR LF.
+     *
+     * @param {Descriptor} descriptor @param {number} limit @param {boolean} line
+     * @param {number} [end]
+     * @returns {Uint8Array | Promise<Uint8Array>}
+     */
+    const pullUnicode = (descriptor, limit, line, end = Infinity)=>{
+        const start = descriptor.position;
+        const asked = Math.min(unicodeSpan(descriptor, limit), end - start);
+        return settle(host.files.read(descriptor.node, start, asked), raw=>{
+            const decoded = decodeUnits(raw, descriptor.encoding);
+            // A CR the range ends on is the next read's to fold with its LF.
+            if (raw.length === asked && start + asked < end && decoded.units.length > 1
+                && decoded.units.at(-1) === CR)
+            {
+                decoded.units.pop();
+            }
+            const folded = foldUnits(decoded, Math.floor(limit / 2), line);
+            descriptor.position = start + folded.consumed;
+            return bytesOfUnits(folded.units);
+        });
+    };
+
+    /**
+     * Up to `limit` bytes in text mode: a CR LF is one LF that consumed two
+     * bytes, a CR not before an LF is itself, and a ^Z ends the data, the
+     * position going to the end of the file since nothing after it is data.
      *
      * @param {Descriptor} descriptor @param {number} limit @param {boolean} line
      * @returns {Uint8Array | Promise<Uint8Array>}
      */
-    const pullUnicode = (descriptor, limit, line)=>{
-        const units = Math.floor(limit / 2);
-        const widest = descriptor.encoding === 'utf16' ? 2 : descriptor.encoding === 'utf8' ? 3 : 1;
-        const start = descriptor.position;
-        return settle(host.files.read(descriptor.node, start, (units + 2) * widest + 2), raw=>{
-            const folded = foldUnits(decodeUnits(raw, descriptor.encoding), units, line);
-            descriptor.position = start + folded.consumed;
-            return bytesOfUnits(folded.units);
-        });
+    const pullText = (descriptor, limit, line)=>{
+        const out = new Uint8Array(limit);
+        let filled = 0;
+        /** @returns {Uint8Array | Promise<Uint8Array>} */
+        const round = ()=>{
+            // One byte more than is wanted, so a CR at the end of the
+            // stretch knows whether an LF follows it.
+            const wanted = limit - filled + 1;
+            return settle(readAhead(descriptor, descriptor.position, wanted), raw=>{
+                let at = 0;
+                while (filled < limit && at < raw.length)
+                {
+                    const byte = raw[at];
+                    if (byte === CTRL_Z)
+                    {
+                        descriptor.ended = true;
+                        descriptor.position = sizeOf(descriptor);
+                        return out.subarray(0, filled);
+                    }
+                    if (byte === CR && at + 1 === raw.length && raw.length === wanted)
+                    {
+                        break;
+                    }
+                    const folded = byte === CR && raw[at + 1] === LF;
+                    out[filled++] = folded ? LF : byte;
+                    at += folded ? 2 : 1;
+                    if (line && out[filled - 1] === LF)
+                    {
+                        descriptor.position += at;
+                        return out.subarray(0, filled);
+                    }
+                }
+                descriptor.position += at;
+                return filled === limit || raw.length < wanted
+                    ? out.subarray(0, filled) : round();
+            });
+        };
+        return round();
+    };
+
+    /**
+     * What a text or Unicode descriptor reads, handed to `put` a bounded
+     * piece at a time: up to `limit` bytes, a line's when `line` says so, of
+     * the file before `end`. Answers how many bytes there were.
+     *
+     * @param {Descriptor} descriptor @param {number} limit @param {boolean} line
+     * @param {(bytes: Uint8Array, at: number) => void} put @param {number} [end]
+     * @returns {number | Promise<number>}
+     */
+    const pullPieces = (descriptor, limit, line, put, end)=>{
+        const most = line ? READ_AHEAD : TEXT_PIECE;
+        if (limit <= most && descriptor.unicode === 0)
+        {
+            return settle(pullText(descriptor, limit, line), bytes=>handed(bytes, put));
+        }
+        let done = 0;
+        /** Whether another piece follows this one. @param {Uint8Array} bytes @param {number} asked */
+        const took = (bytes, asked)=>{
+            const { length } = bytes;
+            if (length === 0)
+            {
+                return false;
+            }
+            put(bytes, done);
+            done += length;
+            const wide = descriptor.unicode !== 0;
+            // A Unicode piece is short for the CRs folded in it as well as at the end.
+            return done < limit && (wide || length === asked)
+                && !(line && bytes[length - (wide ? 2 : 1)] === LF
+                    && (!wide || bytes[length - 1] === 0));
+        };
+        /** @returns {number | Promise<number>} */
+        const next = ()=>{
+            for (;;)
+            {
+                const asked = Math.min(most, limit - done);
+                const piece = descriptor.unicode !== 0 ? pullUnicode(descriptor, asked, line, end)
+                    : pullText(descriptor, asked, line);
+                if (piece instanceof Promise)
+                {
+                    return piece.then(bytes=>(took(bytes, asked) ? next() : done));
+                }
+                if (!took(piece, asked))
+                {
+                    return done;
+                }
+            }
+        };
+        return next();
     };
 
     /**
@@ -1055,20 +1177,32 @@ export function createDescriptors(host){
         },
 
         /**
-         * pull of a binary descriptor's bytes (no text, no Unicode
-         * translation, not up to a line), handed to `put` where they lie -- a
-         * stream's window or the volume's own -- rather than answered: what a
-         * caller copies on (into guest memory) is copied once. Answers how
-         * many bytes there were. Anything else is pull's.
+         * pull of all `limit` bytes or a whole line, handed to `put` rather
+         * than answered: a binary descriptor's where they lie (a stream's
+         * window or the volume's own), so a caller that copies them on (into
+         * guest memory) copies them once, folded text a bounded piece at a
+         * time. `once` takes no more of a Unicode file than one read of
+         * `limit` would. Answers how many bytes there were.
          *
          * @param {Descriptor} descriptor @param {number} limit
          * @param {(bytes: Uint8Array, at: number) => void} put
+         * @param {{ line?: boolean, units?: boolean, once?: boolean }} [how]
          * @returns {number | Promise<number>}
          */
-        pullInto(descriptor, limit, put){
+        pullInto(descriptor, limit, put, { line = false, units = false, once = false } = {}){
             if (descriptor.node === null || descriptor.ended || limit <= 0)
             {
                 return 0;
+            }
+            if (descriptor.text || descriptor.unicode !== 0)
+            {
+                return pullPieces(descriptor, limit, line, put,
+                    once ? descriptor.position + unicodeSpan(descriptor, limit) : undefined);
+            }
+            if (line)
+            {
+                return settle(this.pull(descriptor, limit, true, units),
+                    bytes=>handed(bytes, put));
             }
             return settle(readAheadInto(descriptor, descriptor.position, limit, put), count=>{
                 descriptor.position += count;
@@ -1077,22 +1211,13 @@ export function createDescriptors(host){
         },
 
         /**
-         * Whether pullInto reads this descriptor: binary, no Unicode translation.
-         *
-         * @param {Descriptor} descriptor
-         */
-        pullsInto: descriptor=>!descriptor.text && descriptor.unicode === 0,
-
-        /**
          * Up to `limit` bytes as a stream reads them, stopping after a line
          * feed when `line` says so. Only what comes back is consumed, so the
          * position stays the offset of the next byte the program has not
-         * seen; in text mode a CR LF is one LF that consumed two bytes, a CR
-         * not before an LF is itself, and a ^Z ends the data, the position
-         * going to the end of the file since nothing after it is data. In a
-         * Unicode translation the bytes are the program's UTF-16. `units`
-         * says the caller reads a binary file as UTF-16, so a line ends
-         * after an LF unit rather than after an LF byte.
+         * seen; in text mode the bytes are folded (`pullText`), and in a
+         * Unicode translation they are the program's UTF-16. `units` says
+         * the caller reads a binary file as UTF-16, so a line ends after an
+         * LF unit rather than after an LF byte.
          *
          * The answer may be the stream's read-ahead itself: read, never
          * written, and done with before the descriptor is read again.
@@ -1106,11 +1231,7 @@ export function createDescriptors(host){
             {
                 return new Uint8Array(0);
             }
-            if (descriptor.unicode !== 0)
-            {
-                return pullUnicode(descriptor, limit, line);
-            }
-            if (!descriptor.text)
+            if (!descriptor.text && descriptor.unicode === 0)
             {
                 return settle(readAhead(descriptor, descriptor.position, limit), raw=>{
                     const taken = line ? raw.subarray(0, lineEnd(raw, units ? 2 : 1)) : raw;
@@ -1118,43 +1239,8 @@ export function createDescriptors(host){
                     return taken;
                 });
             }
-            const out = new Uint8Array(limit);
-            let filled = 0;
-            /** @returns {Uint8Array | Promise<Uint8Array>} */
-            const round = ()=>{
-                // One byte more than is wanted, so a CR at the end of the
-                // stretch knows whether an LF follows it.
-                const wanted = limit - filled + 1;
-                return settle(readAhead(descriptor, descriptor.position, wanted), raw=>{
-                    let at = 0;
-                    while (filled < limit && at < raw.length)
-                    {
-                        const byte = raw[at];
-                        if (byte === CTRL_Z)
-                        {
-                            descriptor.ended = true;
-                            descriptor.position = sizeOf(descriptor);
-                            return out.subarray(0, filled);
-                        }
-                        if (byte === CR && at + 1 === raw.length && raw.length === wanted)
-                        {
-                            break;
-                        }
-                        const folded = byte === CR && raw[at + 1] === LF;
-                        out[filled++] = folded ? LF : byte;
-                        at += folded ? 2 : 1;
-                        if (line && out[filled - 1] === LF)
-                        {
-                            descriptor.position += at;
-                            return out.subarray(0, filled);
-                        }
-                    }
-                    descriptor.position += at;
-                    return filled === limit || raw.length < wanted
-                        ? out.subarray(0, filled) : round();
-                });
-            };
-            return round();
+            return descriptor.unicode !== 0 ? pullUnicode(descriptor, limit, line)
+                : pullText(descriptor, limit, line);
         },
 
         /**
@@ -1501,25 +1587,108 @@ export function createIoFunctions(host, descriptors){
      *        in place, each byte written no further on than it was read.
      */
     const fold = raw=>{
-        const out = raw;
         let filled = 0;
         for (let at = 0; at < raw.length; at++)
         {
             const byte = raw[at];
             if (byte === CTRL_Z)
             {
-                return { out, filled, ended: true, trailingCr: false };
+                return { filled, ended: true, trailingCr: false };
             }
             if (byte === CR && at + 1 === raw.length)
             {
-                return { out, filled, ended: false, trailingCr: true };
+                return { filled, ended: false, trailingCr: true };
             }
             if (byte !== CR || raw[at + 1] !== LF)
             {
-                out[filled++] = byte;
+                raw[filled++] = byte;
             }
         }
-        return { out, filled, ended: false, trailingCr: false };
+        return { filled, ended: false, trailingCr: false };
+    };
+
+    /**
+     * `_read` in text mode: `wanted` bytes of the file folded and handed to
+     * `put`, the program's count answered. A file is read a piece at a time,
+     * so what is held does not grow with the count; a pipe is asked once.
+     *
+     * @param {Descriptor} descriptor @param {number} wanted
+     * @param {(bytes: Uint8Array, at: number) => void} put
+     * @returns {number | Promise<number>}
+     */
+    const readText = (descriptor, wanted, put)=>{
+        const { node, position: start } = descriptor;
+        const most = node instanceof Pipe ? wanted : TEXT_PIECE;
+        let taken = 0;
+        let stored = 0;
+        /** @param {Uint8Array} bytes @param {number} consumed */
+        const deliver = (bytes, consumed)=>{
+            if (bytes.length > 0)
+            {
+                put(bytes, stored);
+            }
+            stored += bytes.length;
+            taken += consumed;
+        };
+        const finish = ()=>{
+            descriptor.position = start + taken;
+            return stored;
+        };
+        /**
+         * The count answered, or null where another piece follows.
+         *
+         * @param {Uint8Array} raw @param {number} asked
+         * @returns {number | Promise<number> | null}
+         */
+        const take = (raw, asked)=>{
+            const { filled, ended, trailingCr } = fold(raw);
+            const whole = raw.subarray(0, filled);
+            const last = raw.length < asked || taken + raw.length === wanted;
+            if (ended)
+            {
+                // What was asked for is read all the same, though nothing past the ^Z is data.
+                deliver(whole, raw.length);
+                taken = Math.max(taken, Math.min(wanted, descriptors.size(descriptor) - start));
+                descriptor.ended = true;
+                return finish();
+            }
+            if (!trailingCr || !last)
+            {
+                // A CR a piece ends on starts the next one.
+                deliver(whole, raw.length - (trailingCr ? 1 : 0));
+                return last ? finish() : null;
+            }
+            // A CR the read ended on is looked past: before an LF the two are
+            // the LF. A file's read takes it only when the CR was all it
+            // read, Windows' own answer; a pipe's always, the runtime having
+            // kept the byte it looked at aside.
+            return settle(host.files.read(node, start + taken + raw.length, 1), next=>{
+                const folds = next.length === 1 && next[0] === LF;
+                const takes = !folds || stored + filled === 0 || node instanceof Pipe;
+                raw[filled] = folds ? LF : CR;
+                deliver(raw.subarray(0, filled + (takes ? 1 : 0)),
+                    raw.length + (folds && takes ? 1 : 0));
+                return finish();
+            });
+        };
+        /** @returns {number | Promise<number>} */
+        const next = ()=>{
+            for (;;)
+            {
+                const asked = Math.min(most, wanted - taken);
+                const raw = host.files.read(node, start + taken, asked);
+                if (raw instanceof Promise)
+                {
+                    return raw.then(bytes=>take(bytes, asked) ?? next());
+                }
+                const answer = take(raw, asked);
+                if (answer !== null)
+                {
+                    return answer;
+                }
+            }
+        };
+        return next();
     };
 
     /**
@@ -1750,62 +1919,23 @@ export function createIoFunctions(host, descriptors){
                 {
                     return 0;
                 }
+                const to = wholeAddress(buffer);
+                /** @param {Uint8Array} bytes @param {number} at */
+                const put = (bytes, at)=>guest.setBytes(to + at, bytes);
                 if (descriptor.unicode !== 0)
                 {
-                    return settle(descriptors.pull(descriptor, wanted, false), bytes=>{
-                        if (bytes.length > 0)
-                        {
-                            guest.setBytes(wholeAddress(buffer), bytes);
-                        }
-                        return bytes.length;
-                    });
+                    return descriptors.pullInto(descriptor, wanted, put, { once: true });
                 }
-                const start = descriptor.position;
-                /** @param {Uint8Array} bytes @param {number} consumed */
-                const deliver = (bytes, consumed)=>{
-                    if (bytes.length > 0)
-                    {
-                        guest.setBytes(wholeAddress(buffer), bytes);
-                    }
-                    descriptor.position = start + consumed;
-                    return bytes.length;
-                };
-                if (!descriptor.text)
+                if (descriptor.text)
                 {
+                    return readText(descriptor, wanted, put);
+                }
                 // Binary: what the volume holds goes to the program's buffer
                 // where it lies, one copy.
-                    const to = wholeAddress(buffer);
-                    return settle(host.files.readInto(descriptor.node, start, wanted,
-                        (/** @type {Uint8Array} */ bytes, /** @type {number} */ at)=>
-                            guest.setBytes(to + at, bytes)), read=>{
-                        descriptor.position = start + read;
-                        return read;
-                    });
-                }
-                return settle(host.files.read(descriptor.node, start, wanted), raw=>{
-                    const { out, filled, ended, trailingCr } = fold(raw);
-                    descriptor.ended = ended;
-                    if (!trailingCr)
-                    {
-                        return deliver(out.subarray(0, filled), raw.length);
-                    }
-                    return settle(host.files.read(descriptor.node, start + raw.length, 1), next=>{
-                    // A CR the read ended on is looked past: before an LF the
-                    // two are the LF. A file's read takes it only when the CR
-                    // was all it read, Windows' own answer; a pipe's always,
-                    // the runtime having kept the byte it looked at aside.
-                        if (next.length === 1 && next[0] === LF)
-                        {
-                            if (filled === 0 || descriptor.node instanceof Pipe)
-                            {
-                                out[filled] = LF;
-                                return deliver(out.subarray(0, filled + 1), raw.length + 1);
-                            }
-                            return deliver(out.subarray(0, filled), raw.length);
-                        }
-                        out[filled] = CR;
-                        return deliver(out.subarray(0, filled + 1), raw.length);
-                    });
+                const start = descriptor.position;
+                return settle(host.files.readInto(descriptor.node, start, wanted, put), read=>{
+                    descriptor.position = start + read;
+                    return read;
                 });
             })),
 

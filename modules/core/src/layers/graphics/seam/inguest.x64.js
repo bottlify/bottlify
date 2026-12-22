@@ -11,10 +11,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     TestCooperativeLevel: {
-        convention: 'stdcall',
-        params: ['ptr'],
-        returns: 'u32',
-        uses: ['u32', 'host', 'pointerBytes'],
         host: 45,
         leaf: true,
         code: Uint8Array.of(
@@ -26,10 +22,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     GetCreationParameters: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'host', 'pointerBytes'],
         host: 102,
         leaf: true,
         code: Uint8Array.of(
@@ -45,10 +37,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     QueryGetType: {
-        convention: 'stdcall',
-        params: ['ptr'],
-        returns: 'u32',
-        uses: ['u32', 'host', 'pointerBytes'],
         host: 27,
         leaf: true,
         code: Uint8Array.of(
@@ -58,10 +46,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     QueryGetDataSize: {
-        convention: 'stdcall',
-        params: ['ptr'],
-        returns: 'u32',
-        uses: ['u32', 'host', 'pointerBytes'],
         host: 29,
         leaf: true,
         code: Uint8Array.of(
@@ -71,10 +55,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     QueryIssue: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'host', 'pointerBytes'],
         host: 55,
         leaf: true,
         code: Uint8Array.of(
@@ -86,10 +66,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     QueryGetData: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'u32', 'u32'],
-        returns: 'u32',
-        uses: ['u32', 'setU32', 'host', 'pointerBytes'],
         host: 250,
         leaf: false,
         code: Uint8Array.of(

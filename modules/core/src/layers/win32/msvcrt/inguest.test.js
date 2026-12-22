@@ -11,7 +11,7 @@
  */
 
 import { test } from 'node:test';
-import { COMPILED } from './inguest.x86.js';
+import { COMPILED } from './inguest.calls.js';
 import { createWideClassificationFunctions } from './mbstring.js';
 import * as sources from './inguest.js';
 import { CALLBACK, DATA, doubleWords, equivalence, random } from

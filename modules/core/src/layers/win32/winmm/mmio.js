@@ -40,6 +40,7 @@
 
 import { verifyGuestRange } from '../../../system/port.js';
 import { encodeAnsi } from '../kernel32/locale.js';
+import { writeAt } from '../kernel32/vfs.js';
 import { bufferPort } from '../../../system/port.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
@@ -383,7 +384,9 @@ export function createMmioFunctions(host){
         return then(storeOf(file).write(at, guestBytes(file.buffer, length),
             flushing), written=>{
             file.disk = at + written;
-            return written === length;
+            // What a full disk refused is still to be written, once there is room.
+            file.dirty = written !== length;
+            return !file.dirty;
         });
     };
 
@@ -568,7 +571,7 @@ export function createMmioFunctions(host){
     /** Bytes made here, a header or a size. @param {Uint8Array} bytes @returns {Written} */
     const madeBytes = bytes=>({ length: bytes.length,
         place: (at, from, count)=>guest.setBytes(at, bytes.subarray(from, from + count)),
-        write: (node, at)=>host.files.write(node, at, bytes) });
+        write: (node, at)=>writeAt(host.files, node, at, bytes) });
     /**
      * Bytes in guest memory - the program's buffer or mmio's own - moved within it.
      *
@@ -583,7 +586,7 @@ export function createMmioFunctions(host){
                 {
                     return done;
                 }
-                const wrote = host.files.write(node, at + offset, part);
+                const wrote = writeAt(host.files, node, at + offset, part);
                 return wrote < 0 && !done ? wrote : done + Math.max(0, wrote);
             }, 0);
         } });
@@ -1319,7 +1322,8 @@ export function createMmioFunctions(host){
                 {
                     return 0;
                 }
-                return put(file, guestBytes(buffer, count | 0));
+                // Nothing taken is a write that failed, as _hwrite answers one.
+                return then(put(file, guestBytes(buffer, count | 0)), taken=>taken || -1);
             },
         },
 

@@ -70,7 +70,7 @@ import {
     createShadow, settledAfter, HOST_MIRRORS, appendCommand, createLevelLocks,
     levelIndex,
 } from './shadow.js';
-import { compiledAt } from './block.js';
+import { compiledAt } from '../../../system/guest-code.js';
 import {
     DRAWABLE_MIRRORS, RENDER_STATE_MIRROR, TRANSFORM_MIRROR, VIEWPORT_GUARD_8, VIEWPORT_MIRROR,
     commandCode, depthStencilMirror, renderTargetMirror, COPY_GUARD_8, stageStateMirror,
@@ -83,7 +83,7 @@ import {
 import {
     lockCode, moveCopyCode, unlockCode, lockLevelCode, unlockLevelCode,
 } from './routines/locks.js';
-import { COMPILED as IN_GUEST } from './inguest.x86.js';
+import { COMPILED as IN_GUEST } from './inguest.calls.js';
 import { D3D8_COMMANDS, materialOf } from '../d3d8/commands.js';
 import { D3DTSS } from '../d3d8/constants.js';
 import { loudRefusals } from './refusals.js';
@@ -2635,7 +2635,7 @@ export function createDirect3D8Seam(
             GetDepthStencilSurface: ({ trap })=>placeCode(at=>getTargetCode(at, trap,
                 { depth: true, indexed: false })),
             TestCooperativeLevel: ({ trap })=>placeCode(at=>compiledAt(
-                IN_GUEST.TestCooperativeLevel, at, trap)),
+                IN_GUEST.TestCooperativeLevel.at(32), at, trap)),
             ...Object.fromEntries(Object.entries(D3D8_COMMANDS.COMMANDS).map(([name, shape])=>[
                 name, (/** @type {{ trap: number }} */ { trap })=>placeCode(at=>commandCode(at,
                     trap, { ...shape, slot: D3D8_COMMANDS.commandSlot(name),

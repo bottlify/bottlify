@@ -26,6 +26,7 @@
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { fileAttributes, msToDosDateTime, msToFileTime } from '../kernel32/filetime.js';
 import { formatGuid, parseGuid } from '../../../system/guid.js';
+import { saveFile } from './save-file.js';
 import { utf16, utf16z } from './utf16.js';
 
 /** The class a link's header names, and the COM class that reads and writes one. */
@@ -1027,19 +1028,15 @@ function decode(bytes){
 /**
  * The volume a link is written to, as the file surface sees it.
  *
- * @typedef {Object} LinkVolume
- * @property {LinkStat} stat
- * @property {(path: string, mode: { read?: boolean, write?: boolean,
- *     create?: boolean, truncate?: boolean }) => unknown} open
- * @property {(node: any, offset: number, bytes: Uint8Array) => unknown} write
- * @property {(node: any) => void} close
+ * @typedef {Omit<import('./save-file.js').SaveVolume, 'stat'>
+ *     & { stat: LinkStat }} LinkVolume
  */
 
 /**
  * Writes a link at `path`, replacing what is there, with the target's facts
  * read off the same volume. False when the file cannot be created -- the
  * directory it goes in is missing, or the name is read-only -- which is the
- * caller's to make or to report.
+ * caller's to make or to report, or on a full disk.
  *
  * @param {LinkVolume} volume
  * @param {string} path
@@ -1047,18 +1044,5 @@ function decode(bytes){
  * @returns {boolean}
  */
 export function writeShellLink(volume, path, fields){
-    const node = volume.open(path, { write: true, create: true, truncate: true });
-    if (!node)
-    {
-        return false;
-    }
-    try
-    {
-        volume.write(node, 0, encodeShellLink(fields, name=>volume.stat(name)));
-    }
-    finally
-    {
-        volume.close(node);
-    }
-    return true;
+    return saveFile(volume, path, encodeShellLink(fields, name=>volume.stat(name))) === true;
 }

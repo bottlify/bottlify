@@ -73,9 +73,9 @@ const ESCAPES = /** @type {const} */ ([['\t', '\u0010'], ['\r', '\u0011'], ['\n'
  * @typedef {import('./database.js').Column} Column
  * @typedef {import('./database.js').Row} Row
  *
- * A stream's file, by its path under the folder the archive is in.
+ * A stream of the database and its file's path under the folder the archive is in.
  *
- * @typedef {{ path: string, bytes: Uint8Array }} ArchiveStream
+ * @typedef {{ path: string, stream: string }} ArchiveStream
  *
  * @typedef {Object} ArchiveExport
  * @property {number} code
@@ -202,14 +202,14 @@ export async function exportTable(db, tableName){
                 fields.push(escapeField(String(value)));
                 continue;
             }
-            const bytes = await db.readStream(String(value));
-            if (!bytes)
+            const stream = String(value);
+            if (!db.hasStream(stream))
             {
                 fields.push('');
                 continue;
             }
             const file = streamFileName(table.columns, row);
-            streams.push({ path: `${table.name}\\${file}`, bytes });
+            streams.push({ path: `${table.name}\\${file}`, stream });
             fields.push(escapeField(file));
         }
         lines.push(fields);

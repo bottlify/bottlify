@@ -262,7 +262,10 @@ sequenceDiagram
   `return host()` hands a rare case to that handler. For a 64-bit process the same source is
   compiled to x86-64 too (`*.x64.js`): a parameter declared a pointer (`ptr`) is carried whole
   there, past 4 GiB as well, and the handler answers a 64-bit caller's RAX as the code does, by
-  the type the source declares. D3DX's vector, matrix and quaternion math and
+  the type the source declares. The build also declares each module's functions (`*.calls.js`),
+  what the engine imports; the bytes are loaded for the one width a process runs, before its layers
+  are made ([`guest-code.js`](../../modules/core/src/system/guest-code.js)), and code asked for at
+  a width not loaded is an error naming it. D3DX's vector, matrix and quaternion math and
   its effect setters, msvcrt's string, float and math functions and GLU are written so.
 - **When a function is missing.** Each name has a stub of its own. If it is known how many bytes of
   arguments to take off (an `@N` decoration, a C++ name, a cdecl library, or a library the program

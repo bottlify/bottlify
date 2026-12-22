@@ -14,8 +14,7 @@
 
 import { test } from 'node:test';
 import { readFile } from 'node:fs/promises';
-import { COMPILED } from './inguest.x86.js';
-import { COMPILED as LONG } from './inguest.x64.js';
+import { COMPILED } from './inguest.calls.js';
 import * as sources from './inguest.js';
 import {
     DATA, doubleWords, equivalence, random,
@@ -26,7 +25,7 @@ const SOURCE = new URL('./inguest.js', import.meta.url);
 const model = await loadModel(await readFile(SOURCE, 'utf8'), {
     file: 'inguest.js', url: SOURCE.href, values: sources,
 });
-const { same } = equivalence(COMPILED, sources, model, /** @type {any} */ (LONG));
+const { same } = equivalence(COMPILED, sources, model);
 
 const CONTROLS = [0x27f, 0x07f, 0xf7f];
 

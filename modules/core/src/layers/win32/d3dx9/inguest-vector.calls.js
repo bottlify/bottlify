@@ -1,0 +1,271 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+// inguest-vector.js's @guestCode functions as the engine reaches them, each width's code
+// loaded when a process of that width is made. Written by `npm run build`
+// (scripts/build-guest-code.mjs), not edited by hand: a unit test compares.
+
+import { declareGuestCode } from '../../../system/guest-code.js';
+
+const FUNCTIONS = /** @type {const} */ ({
+    D3DXVec2Normalize: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec4Normalize: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec2Hermite: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'f32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec2CatmullRom: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'f32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec2BaryCentric: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr', 'ptr', 'f32', 'f32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec3Hermite: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'f32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec3CatmullRom: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'f32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec3BaryCentric: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr', 'ptr', 'f32', 'f32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec4Hermite: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'f32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec4CatmullRom: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'f32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec4BaryCentric: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr', 'ptr', 'f32', 'f32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec2Transform: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec2TransformCoord: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec2TransformNormal: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec2TransformArray: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32', 'ptr', 'u32', 'ptr', 'u32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec2TransformCoordArray: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32', 'ptr', 'u32', 'ptr', 'u32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec2TransformNormalArray: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32', 'ptr', 'u32', 'ptr', 'u32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec3TransformArray: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32', 'ptr', 'u32', 'ptr', 'u32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec3TransformNormalArray: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32', 'ptr', 'u32', 'ptr', 'u32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec4TransformArray: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32', 'ptr', 'u32', 'ptr', 'u32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXPlaneTransformArray: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32', 'ptr', 'u32', 'ptr', 'u32'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec3Project: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'ptr'],
+        returns: 'ptr',
+        uses: ['f32', 'u32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec3ProjectArray: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32', 'ptr', 'u32', 'ptr', 'ptr', 'ptr', 'ptr', 'u32'],
+        returns: 'ptr',
+        uses: ['f32', 'u32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec3Unproject: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr', 'ptr', 'ptr', 'ptr'],
+        returns: 'ptr',
+        uses: ['f32', 'u32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec3UnprojectArray: {
+        convention: 'stdcall',
+        params: ['ptr', 'u32', 'ptr', 'u32', 'ptr', 'ptr', 'ptr', 'ptr', 'u32'],
+        returns: 'ptr',
+        uses: ['f32', 'u32', 'setF32'],
+        wide: true,
+    },
+    D3DXVec4Cross: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr', 'ptr'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXPlaneFromPointNormal: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr'],
+        returns: 'ptr',
+        uses: ['f32', 'u32', 'setU32', 'setF32'],
+        wide: true,
+    },
+    D3DXPlaneFromPoints: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr', 'ptr'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXPlaneIntersectLine: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr', 'ptr'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXPlaneNormalize: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXPlaneTransform: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'ptr'],
+        returns: 'ptr',
+        uses: ['f32', 'setF32'],
+        wide: true,
+    },
+    D3DXColorAdjustContrast: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'f32'],
+        returns: 'ptr',
+        uses: ['f32', 'u32', 'setU32', 'setF32'],
+        wide: true,
+    },
+    D3DXColorAdjustSaturation: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'f32'],
+        returns: 'ptr',
+        uses: ['f32', 'u32', 'setU32', 'setF32'],
+        wide: true,
+    },
+    D3DXFresnelTerm: {
+        convention: 'stdcall',
+        params: ['f32', 'f32'],
+        returns: 'f32',
+        uses: [],
+        wide: true,
+    },
+    D3DXFloat32To16Array: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'u32'],
+        returns: 'ptr',
+        uses: ['u32', 'setU16'],
+        wide: true,
+    },
+    D3DXFloat16To32Array: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'u32'],
+        returns: 'ptr',
+        uses: ['u16', 'setU32'],
+        wide: true,
+    },
+});
+
+export const COMPILED = declareGuestCode('layers/win32/d3dx9/inguest-vector.js', FUNCTIONS, {
+    32: ()=>import('./inguest-vector.x86.js'),
+    64: ()=>import('./inguest-vector.x64.js'),
+});

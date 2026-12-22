@@ -30,10 +30,9 @@ import { createGuestHeap } from './kernel32/guest-heap.js';
 import { createCriticalSections } from './kernel32/critical.js';
 import { createLocaleFunctions, decodeAnsi, encodeAnsi } from './kernel32/locale.js';
 import { createGuest } from './common/guest.js';
-import { guestEntry, withLongCode } from './msvcrt/guest-code.js';
+import { guestEntry } from './msvcrt/guest-code.js';
 import * as kernel32InGuest from './kernel32/inguest.js';
-import { COMPILED as KERNEL32_COMPILED } from './kernel32/inguest.x86.js';
-import { COMPILED as KERNEL32_LONG } from './kernel32/inguest.x64.js';
+import { COMPILED as KERNEL32_COMPILED } from './kernel32/inguest.calls.js';
 import {
     ENVIRONMENT_NOW, EXPAND_ENVIRONMENT, createEnvironmentFunctions, createUserenvFunctions,
     defaultEnvironment, machineArchitecture, sessionEnvironment,
@@ -76,6 +75,7 @@ import { createIoCompletionPorts } from './kernel32/iocp.js';
 import { createFileTimeFunctions, msToFileTime } from './kernel32/filetime.js';
 import { createConsoleIoFunctions } from './kernel32/consoleio.js';
 import { createVolume, readIntoHeap, withFile, withHeldFile } from './kernel32/vfs.js';
+import { saveFile } from './common/save-file.js';
 import { createMsvcrtFunctions } from './msvcrt/functions.js';
 import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
@@ -245,10 +245,6 @@ import { fromBase64 } from '../../system/base64.js';
 import { struct } from '../../system/layout.js';
 import { utf16le, utf8 } from '../../system/text.js';
 import { signed } from '../../system/signature.js';
-
-// MultiByteToWideChar, WideCharToMultiByte and FlushInstructionCache carry x86-64 a
-// 64-bit process places (`withLongCode`), the conversions here and the flush in heap.js.
-withLongCode(KERNEL32_COMPILED, KERNEL32_LONG);
 
 /**
  * The locale functions with MultiByteToWideChar and WideCharToMultiByte
@@ -5103,22 +5099,7 @@ export function createWin32Module(){
                     allocate: bytes=>allocator.allocate(bytes),
                     free: address=>allocator.free(wholeAddress(address)),
                     withFile: withVolumeFile,
-                    writeFile: (path, bytes)=>{
-                        const node = volume.open(path,
-                            { read: false, write: true, create: true, truncate: true });
-                        if (!node)
-                        {
-                            return false;
-                        }
-                        try
-                        {
-                            return volume.write(node, 0, bytes) === bytes.length;
-                        }
-                        finally
-                        {
-                            volume.close(node);
-                        }
-                    },
+                    writeFile: (path, bytes)=>saveFile(volume, path, bytes) === true,
                     gdi32: (name, args)=>libraries['GDI32.dll'][name].handler(args) >>> 0,
                     user32: (name, args)=>libraries['USER32.dll'][name].handler(args) >>> 0,
                     // A program's IStream, called on the thread that called GDI+.
@@ -5685,22 +5666,7 @@ export function createWin32Module(){
                             use),
                         readIntoHeap: path=>readIntoHeap(volume, { heap, guest }, path),
                         withFile: withVolumeFile,
-                        writeFile: (path, bytes)=>{
-                            const node = volume.open(path,
-                                { read: false, write: true, create: true, truncate: true });
-                            if (!node)
-                            {
-                                return false;
-                            }
-                            try
-                            {
-                                return volume.write(node, 0, bytes) === bytes.length;
-                            }
-                            finally
-                            {
-                                volume.close(node);
-                            }
-                        },
+                        writeFile: (path, bytes)=>saveFile(volume, path, bytes) === true,
                         resource: (module, name, type)=>{
                             const entry = modules.findResource?.(module, type, name) ?? null;
                             const base = modules.moduleBase?.(module) ?? 0;

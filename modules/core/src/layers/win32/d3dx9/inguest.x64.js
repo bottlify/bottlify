@@ -11,10 +11,6 @@
 
 export const COMPILED = /** @type {const} */ ({
     D3DXMatrixMultiply: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x4d, 0x89, 0xc1, 0x49, 0x89, 0xd0, 0x48, 0x89, 0xca, 0x48, 0x81, 0xec,
@@ -194,10 +190,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXMatrixTranspose: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['u32', 'setU32'],
         leaf: false,
         code: Uint8Array.of(
             0x49, 0x89, 0xc8, 0x49, 0x89, 0xd1, 0x48, 0x83, 0xec, 0x24, 0x41, 0x8b,
@@ -224,10 +216,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXMatrixInverse: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x4d, 0x89, 0xc1, 0x49, 0x89, 0xc8, 0x48, 0x81, 0xec, 0xd0, 0x00, 0x00,
@@ -735,10 +723,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXMatrixTranslation: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'u32', 'u32'],
-        returns: 'ptr',
-        uses: ['setU32'],
         leaf: true,
         code: Uint8Array.of(
             0x48, 0x89, 0x54, 0x24, 0x10, 0x4c, 0x89, 0x44, 0x24, 0x18, 0x4c, 0x89,
@@ -756,10 +740,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXMatrixOrthoLH: {
-        convention: 'stdcall',
-        params: ['ptr', 'f32', 'f32', 'f32', 'f32'],
-        returns: 'ptr',
-        uses: ['setU32', 'setF32'],
         leaf: true,
         code: Uint8Array.of(
             0xf3, 0x0f, 0x11, 0x4c, 0x24, 0x10, 0xf3, 0x0f, 0x11, 0x54, 0x24, 0x18,
@@ -789,10 +769,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXMatrixPerspectiveLH: {
-        convention: 'stdcall',
-        params: ['ptr', 'f32', 'f32', 'f32', 'f32'],
-        returns: 'ptr',
-        uses: ['setU32', 'setF32'],
         leaf: true,
         code: Uint8Array.of(
             0xf3, 0x0f, 0x11, 0x4c, 0x24, 0x10, 0xf3, 0x0f, 0x11, 0x54, 0x24, 0x18,
@@ -825,10 +801,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXVec4Transform: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x49, 0x89, 0xc9, 0x48, 0x83, 0xec, 0x30, 0xf3, 0x0f, 0x10, 0x02, 0xf3,
@@ -885,10 +857,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXVec3Transform: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x49, 0x89, 0xc9, 0x48, 0x83, 0xec, 0x30, 0xf3, 0x0f, 0x10, 0x02, 0xf3,
@@ -939,10 +907,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXVec3TransformNormal: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x49, 0x89, 0xc9, 0x48, 0x83, 0xec, 0x28, 0xf3, 0x0f, 0x10, 0x02, 0xf3,
@@ -980,10 +944,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXVec3TransformCoord: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x49, 0x89, 0xc9, 0x48, 0x83, 0xec, 0x24, 0xf3, 0x0f, 0x10, 0x02, 0xf3,
@@ -1045,10 +1005,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXVec3TransformCoordArray: {
-        convention: 'stdcall',
-        params: ['ptr', 'u32', 'ptr', 'u32', 'ptr', 'u32'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x48, 0x89, 0x4c, 0x24, 0x08, 0x4c, 0x89, 0x44, 0x24, 0x18, 0x48, 0x89,
@@ -1144,10 +1100,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXVec3Normalize: {
-        convention: 'stdcall',
-        params: ['ptr', 'ptr'],
-        returns: 'ptr',
-        uses: ['f32', 'setF32'],
         leaf: false,
         code: Uint8Array.of(
             0x49, 0x89, 0xc8, 0x48, 0x83, 0xec, 0x20, 0xf3, 0x0f, 0x10, 0x02, 0xf3,
@@ -1179,10 +1131,6 @@ export const COMPILED = /** @type {const} */ ({
         ),
     },
     D3DXGetFVFVertexSize: {
-        convention: 'stdcall',
-        params: ['u32'],
-        returns: 'u32',
-        uses: [],
         leaf: true,
         tables: { TEXCOORD_BYTES: 227 },
         code: Uint8Array.of(

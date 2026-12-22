@@ -6,10 +6,11 @@
 
 /**
  * The graphics worker's second path against the device that draws itself: seeded Direct3D
- * 9 frames through the command ring (`tools/bench/d3d9-ring-draws.mjs`), recorded, shipped
- * through the root's rings and played, ask the GPU what the same frames asked of a device
- * of its own, call for call and byte for byte. A view or a scratch reused on either side
- * before what it held was taken changes what the GPU is given, and fails here.
+ * 9 frames through the command ring (`tools/bench/d3d9-ring-draws.mjs`) and draws of the
+ * kinds the renderer takes apart (`--cases`), recorded, shipped and played, ask the GPU
+ * what the same frames asked of a device of its own, call for call and byte for byte. A
+ * view or a scratch reused on either side before what it held was taken changes what the
+ * GPU is given, and fails here.
  */
 
 import { test } from 'node:test';
@@ -28,7 +29,8 @@ const BENCH = fileURLToPath(new URL('../../../../../../tools/bench/d3d9-ring-dra
  */
 const framesOf = (mode, seed)=>{
     const out = execFileSync(process.execPath, [BENCH, '--digest', '--mode', mode, '--seed',
-        String(seed), '--draws', '200', '--frames', '5', '--warm', '1'], { encoding: 'utf8' });
+        String(seed), '--draws', '200', '--cases', '60', '--frames', '5', '--warm', '1'],
+    { encoding: 'utf8' });
     assert.match(out, /gpu errors 0/, `the GPU refused nothing:\n${out}`);
     return [...out.matchAll(/^frame (\d+) (\w+)$/gm)].filter(match=>match[1] !== '0')
         .map(match=>match[2]);
