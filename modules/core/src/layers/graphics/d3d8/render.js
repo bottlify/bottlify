@@ -11221,7 +11221,7 @@ export function createRenderer(options){
             if (typeof releaseTexture === 'function')
             {
                 texture.release = ()=>{
-                    const left = releaseTexture();
+                    const left = releaseTexture.call(texture);
                     if (left === 0 && roster.has(entry))
                     {
                         roster.delete(entry);
@@ -11288,11 +11288,11 @@ export function createRenderer(options){
             texture.UnlockRect = (/** @type {number} */ level)=>{
                 /** @type {{ surface?: any }} */
                 const held = {};
-                const got = surfaceLevel(level, held) === D3D_OK;
+                const got = surfaceLevel.call(texture, level, held) === D3D_OK;
                 const keeps = texture.pool === D3DPOOL.MANAGED && got && keepsCopy(held.surface);
                 const rect = lockedPart(held.surface);
                 held.surface?.release();
-                const hr = unlockLevel(level);
+                const hr = unlockLevel.call(texture, level);
                 if (hr === D3D_OK && !keeps)
                 {
                     soiled(level, rect);
@@ -11303,7 +11303,7 @@ export function createRenderer(options){
             if (typeof addDirtyRect === 'function')
             {
                 texture.AddDirtyRect = (/** @type {any} */ rect, /** @type {number} */ face = 0)=>{
-                    const hr = addDirtyRect(rect, face);
+                    const hr = addDirtyRect.call(texture, rect, face);
                     if (hr === D3D_OK)
                     {
                         for (let level = 0; level < levels; level++)
@@ -11329,12 +11329,12 @@ export function createRenderer(options){
                 texture.UnlockCubeRect = (/** @type {number} */ face, /** @type {number} */ level)=>{
                     /** @type {{ surface?: any }} */
                     const held = {};
-                    const got = cubeSurface(face, level, held) === D3D_OK;
+                    const got = cubeSurface.call(texture, face, level, held) === D3D_OK;
                     const keeps = texture.pool === D3DPOOL.MANAGED && got
                         && keepsCopy(held.surface);
                     const rect = lockedPart(held.surface);
                     held.surface?.release();
-                    const hr = unlockCube(face, level);
+                    const hr = unlockCube.call(texture, face, level);
                     if (hr === D3D_OK && !keeps)
                     {
                         soiled(face * levels + level, rect);
@@ -11362,7 +11362,7 @@ export function createRenderer(options){
                 surface.UnlockRect = ()=>{
                     const keeps = keepsCopy(surface);
                     const rect = lockedPart(surface);
-                    const unlocked = unlockSurface();
+                    const unlocked = unlockSurface.call(surface);
                     if (unlocked === D3D_OK && !keeps)
                     {
                         soiled(face * levels + level, rect);
@@ -11371,7 +11371,7 @@ export function createRenderer(options){
                 };
             };
             texture.GetSurfaceLevel = (/** @type {number} */ level, /** @type {any} */ out)=>{
-                const hr = surfaceLevel(level, out);
+                const hr = surfaceLevel.call(texture, level, out);
                 hook(hr === D3D_OK ? out.surface : null, 0, level);
                 return hr;
             };
@@ -11379,7 +11379,7 @@ export function createRenderer(options){
             {
                 /** @param {number} face @param {number} level @param {any} out */
                 texture.GetCubeMapSurface = (face, level, out)=>{
-                    const hr = cubeSurface(face, level, out);
+                    const hr = cubeSurface.call(texture, face, level, out);
                     hook(hr === D3D_OK ? out.surface : null, face, level);
                     return hr;
                 };
@@ -11394,7 +11394,7 @@ export function createRenderer(options){
             if (typeof setLod === 'function')
             {
                 texture.SetLOD = (/** @type {number} */ lod)=>{
-                    const was = setLod(lod);
+                    const was = setLod.call(texture, lod);
                     if (texture.GetLOD() !== was)
                     {
                         contentVersion++;
