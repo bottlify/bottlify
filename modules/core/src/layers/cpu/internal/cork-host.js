@@ -101,10 +101,14 @@ const RUN_AWAY = 1;
 const RUN_LEFT = 2;
 /** How often a run some page of which was away is asked whether all are there, and granted. */
 const GATHER_MS = 1000;
-/** Accesses of flat code off the run within `GATHER_MS` that send its process to the frame
- * table: each is an exit and an instruction of the interpreter's, about a microsecond, so
- * these take a quarter of the time, and the table's reads a tenth. */
-const STRAYED_MOST = 250_000;
+/** The vector a region leaves with before an instruction it would fault at or store into code
+ * by (`HELD` in cork's emit/memory.js). */
+const LEFT_HELD = 1;
+/** What flat code may leave to the interpreter within `GATHER_MS` for accesses off its run,
+ * in the interpreter's instructions, before its process goes to the frame table: a fifth of
+ * the time, where the table's reads take a tenth. An exit and coming back count as so many. */
+const STRAYED_MOST = 2_000_000;
+const STRAY_EXIT = 8;
 const GATHERED_MOST = 4;
 
 /** The default x87 control word: double-extended precision, round to nearest. */
@@ -424,6 +428,8 @@ export const reaching = (memory, end)=>bufferReaching(memory, end);
  *     its bundle fetched on the run's thread), so a host call that touches it waits as a
  *     guest access does: whether it is here now; null where only this thread's event
  *     loop fetches it
+ * @property {(detail: string) => void} [onRunLeft]  Told once why a flat process's code reads
+ *     the frame table from then on (`flatSpace`), slower by a tenth.
  * @property {(detail: string) => void} [onLoss]  Says what the guest lost (a frame that
  *     could not come back); without it the loss throws
  * @property {'length' | 'given'} [guestCharge]  How the guest's memory is counted
@@ -1524,6 +1530,8 @@ export function createCorkHost(config){
             giveGuestRam(owned * 0x10000);
         }
     };
+    /** Whether a frame was backed past the run's last home. */
+    let pastRun = false;
     /**
      * Opens the pages of the space's frames of [first, end) just backed, but those the
      * program closed, the engine holds or that lie below `closedBelow` (the null
@@ -1550,6 +1558,7 @@ export function createCorkHost(config){
             if (spaceRun !== null && frame * 0x10000 >= spaceRun.bytes)
             {
                 // Past the run it has no home: flat code leaves it to the interpreter.
+                pastRun = true;
                 runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_HELD);
             }
             opened.locked(()=>markFrameClosed(frameTable(), engine.nullFrameOf(layout), frame,
@@ -2556,6 +2565,7 @@ export function createCorkHost(config){
             }
             else if (word === RUN_LEFT)
             {
+                leftFor = null;
                 runtime.runLeft?.();
             }
         }
@@ -2730,6 +2740,9 @@ export function createCorkHost(config){
             return ram[placed(address)];
         } }) : undefined;
 
+    /** Why this process's code left its run, where this thread found it; null as the space ends.
+     * @type {string | null} */
+    let leftFor = 'its memory lies where it does not look';
     /** What every runtime of this host is made with: the image's code block's, and the
      * one below 4 GiB of a space (`lowLayout`) with its own layout. */
     const engineEnv = {
@@ -2778,6 +2791,13 @@ export function createCorkHost(config){
         imports: {
             trap: raiseTrap,
             rdtsc: readTsc,
+        },
+        onFramesMapped: ()=>{
+            // Said by the process's own executor, which follows the others.
+            if (spaceRun !== null && executor === 0 && leftFor !== null)
+            {
+                config.onRunLeft?.(`flat code gave way to the frame table: ${leftFor}`);
+            }
         },
     };
     const imageRuntime = codeBlockRuntime(createEngine(engineEnv), codeBase);
@@ -3118,22 +3138,25 @@ export function createCorkHost(config){
         halted = true;
     };
 
-    /** Accesses flat code left for the interpreter to make, and when the first of them came. */
+    /** What flat code left to the interpreter for such accesses, and when the first came. */
     let strayed = 0;
     let strayedSince = 0;
     /** One more. Where they are many the program's memory lies much where flat code does not
      * find it - past the run's last home, at a second address of a page - and its code reads
-     * the table from then on. */
-    const noteStray = ()=>{
-        if (strayed++ === 0)
+     * the table from then on.
+     * @param {number} ran  the instructions the interpreter ran for it */
+    const noteStray = ran=>{
+        if (strayed === 0)
         {
             strayedSince = now();
         }
-        if (strayed === STRAYED_MOST)
+        strayed += STRAY_EXIT + ran;
+        if (strayed >= STRAYED_MOST)
         {
             strayed = 0;
             if (now() - strayedSince < GATHER_MS)
             {
+                leftFor = 'too many accesses within a second to memory it does not find';
                 runtime.runLeft?.();
             }
         }
@@ -3160,7 +3183,7 @@ export function createCorkHost(config){
         const ran = interpretJs(eip(), 1, true, false, false);
         if (spaceRun !== null && ran > 0)
         {
-            noteStray();
+            noteStray(ran);
         }
         return ran;
     };
@@ -3914,6 +3937,12 @@ export function createCorkHost(config){
                     runtime.forcedStep(at, x87Top(),
                         `region ran nothing (${exit.kind} ${exit.vector})`,
                         readForcedRegisters);
+                    if (exit.kind === 'untranslated' && exit.vector === LEFT_HELD
+                        && (pastRun || runSeen === RUN_AWAY))
+                    {
+                        // Its window of accesses lies on such a page, or on code just written.
+                        noteStray(forced);
+                    }
                     remaining -= forced;
                     ran += forced;
                     if (forced === 0 && eip() === at)

@@ -1175,6 +1175,7 @@ export function createCpuModule(){
                         // A space's cold frames go to the run's cache (`pageFile`), and
                         // an image mapped from a file is read where it lies there.
                         pageFile: cache.pageFile, onLoss: loss,
+                        onRunLeft: (/** @type {string} */ detail)=>log.warn('cpu', detail),
                         cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody,
                         bringBody });
                     for (const listener of growListeners)

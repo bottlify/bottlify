@@ -1517,10 +1517,14 @@ test('a program whose memory lies much off its run reads the frame table from th
     const own = h.shareFrames(0x400000, 0x10000);
     assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
     h.writeU32Data(0x400000, 1);
+    const exits = ()=>{
+        const { fault, untranslated } = h.corkDiagnostics().exits;
+        return fault + untranslated;
+    };
     /** The loop's turns at an address, and the times it left for the interpreter.
      * @param {number} address @param {number} turns */
     const left = async(address, turns)=>{
-        const before = h.corkDiagnostics().exits.fault;
+        const before = exits();
         const registers = { eax: 0, ebx: address, ecx: turns, eip: 0x20000 };
         for (const [name, value] of Object.entries(registers))
         {
@@ -1533,17 +1537,95 @@ test('a program whose memory lies much off its run reads the frame table from th
             await h.cork().translatePending();
         }
         assert.equal(h.readReg32('eax'), turns);
-        return h.corkDiagnostics().exits.fault - before;
+        return exits() - before;
     };
-    // At first by the loop's window, then, made again for that, an access at a time.
     assert.ok(await left(0x410000, 50_000) > 10_000, 'flat code does not find the page there');
     assert.equal(h.corkDiagnostics().framesMapped, false);
-    assert.equal(await left(0x400000, 400_000), 0);
+    assert.ok(await left(0x400000, 400_000) < 100);
     assert.equal(h.corkDiagnostics().framesMapped, false, 'nor for what lies in the run');
-    assert.ok(await left(0x410000, 400_000) < 260_000);
+    assert.ok(await left(0x410000, 800_000) < 400_000);
     assert.equal(h.corkDiagnostics().framesMapped, true);
-    assert.equal(await left(0x410000, 100_000), 0, 'found by the table');
+    assert.ok(await left(0x410000, 100_000) < 100, 'found by the table');
 });
+
+/**
+ * A loop of accesses drawn from `seed` to a page at its home, by esi, and at a second address,
+ * by edi and esp: what it leaves in the registers and on the page depends on each.
+ * @param {number} seed
+ */
+function mixedLoop(seed){
+    let state = seed;
+    const draw = (/** @type {number} */ n)=>{
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        return Math.floor(state / 2 ** 32 * n);
+    };
+    const at = ()=>[draw(256) & 0xfc, draw(8), 0, 0];
+    const forms = [
+        ()=>[0x03, 0x84, 0x9e, ...at()], //                      add eax, [esi+ebx*4+at]
+        ()=>[0x89, 0x84, 0x9f, ...at()], //                      mov [edi+ebx*4+at], eax
+        ()=>[0x01, 0x96, ...at()], //                            add [esi+at], edx
+        ()=>[0x33, 0x94, 0x9f, ...at()], //                      xor edx, [edi+ebx*4+at]
+        // push eax; push [edi+at]; pop edx; pop ebp
+        ()=>[0x50, 0xff, 0xb7, ...at(), 0x5a, 0x5d],
+        ()=>[0xdb, 0x87, ...at(), 0xdb, 0x9e, ...at()], //       fild [edi+at]; fistp [esi+at]
+        // movdqu xmm0, [edi+at]; movdqu [esi+at], xmm0
+        ()=>[0xf3, 0x0f, 0x6f, 0x87, ...at(), 0xf3, 0x0f, 0x7f, 0x86, ...at()],
+        ()=>[0xc1, 0xc0, 1 + draw(30)], //                       rol eax, n
+    ];
+    const body = [...forms, ...forms].map(()=>forms[draw(forms.length)]()).flat();
+    // inc ebx; and ebx, 255; dec ecx; jnz loop; hlt
+    const loop = [...body, 0x43, 0x81, 0xe3, 255, 0, 0, 0, 0x49, 0x0f, 0x85];
+    const back = -(loop.length + 4);
+    return [...loop, back & 255, back >> 8 & 255, back >> 16 & 255, back >> 24 & 255, 0xf4];
+}
+
+for (const seed of [1, 2, 3, 4])
+{
+    test(`a program that goes over to the frame table in the middle of a run ends as one by the`
+        + ` table from its start (seed ${seed})`, async()=>{
+        const code = mixedLoop(seed);
+        /** @type {string[]} */
+        const said = [];
+        /** What the program leaves, and whether its code was flat after each part of it.
+         * @param {boolean} flatSpace */
+        const leaves = async flatSpace=>{
+            const h = spaceHost({ run: await createMemory({ memory: { hot: SPACE_RAM,
+                window: 2 ** 31 } }), cork: { flatSpace, clock: 'virtual' },
+            onRunLeft: (/** @type {string} */ why)=>said.push(why) });
+            assert.ok(h.back(0x20000, 0x30000) && h.back(0x400000, 0x420000));
+            h.writePhysical(0x20000, Uint8Array.from(code));
+            const own = h.shareFrames(0x400000, 0x10000);
+            assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+            h.writePhysical(0x400000, Uint8Array.from({ length: 0x3000 },
+                (_, i)=>Math.imul(i + seed, 0x9e3779b1) >>> 24));
+            const registers = { eax: seed, ebx: 0, ecx: 120_000, edx: 1, ebp: 0, esi: 0x400000,
+                edi: 0x410000, esp: 0x418000, eip: 0x20000 };
+            for (const [name, value] of Object.entries(registers))
+            {
+                h.writeReg32(/** @type {'eax'} */ (name), value);
+            }
+            const flat = new Set();
+            while (h.readReg32('ecx') !== 0)
+            {
+                h.runSlice(20_000);
+                assert.equal(h.fault(), null);
+                h.cork().noteHot(0x20000, 0);
+                await h.cork().translatePending();
+                flat.add(!h.corkDiagnostics().framesMapped);
+            }
+            return { flat: [...flat], left: [...['eax', 'ebx', 'edx', 'ebp', 'esp']
+                .map(name=>h.readReg32(/** @type {'eax'} */ (name)) >>> 0), Buffer.from(h.readPhysical(0x400000, 0x10000))
+                .toString('base64')] };
+        };
+        const crossed = await leaves(true);
+        const table = await leaves(false);
+        assert.deepEqual(crossed.flat, [true, false], 'over in the middle');
+        assert.deepEqual(table.flat, [false]);
+        assert.deepEqual(crossed.left, table.left);
+        assert.equal(said.length, 1, said.join('; '));
+        assert.match(said[0], /accesses within a second/);
+    });
+}
 
 // An allocation backed over a frame given back and the held frame beside it (a heap's
 // block freed and placed again, a texture lent from the next frame): the held frame is

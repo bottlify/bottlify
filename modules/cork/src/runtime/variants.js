@@ -47,8 +47,9 @@ const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
  * @param {import('../../../core/src/layers/cpu/engine.js').CheckStackStores} [onStackChecks]
+ * @param {() => void} [onFramesMapped]  told once flat addressing ends, on every executor
  */
-export function createVariants(state, onStackChecks){
+export function createVariants(state, onStackChecks, onFramesMapped){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { codeShared, entries, layout, memory, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
@@ -347,6 +348,7 @@ export function createVariants(state, onStackChecks){
         {
             rt.invalidatePage(page);
         }
+        onFramesMapped?.();
     };
     // What a host wrote before this runtime was made, the runtime's own frames past the RAM
     // among it (`closeFramesPastRam`).
