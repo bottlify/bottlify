@@ -3331,7 +3331,6 @@ export function createWin32Module(){
             const threadPool = createThreadPool({
                 guest,
                 kernel,
-                pointerSize,
                 // A timer's due time and a wait's time-out are read
                 // from the caller's FILETIME, against the wall clock.
                 register: (name, fn)=>bridge.register(name, fn),
