@@ -45,7 +45,7 @@ function asked(facts, at, probes, read){
         }
     });
     return { pages: facts.pages(at).sort(), reads: facts.reads(at).sort(),
-        formable: facts.formable(at).sort(), closed: facts.closed(at), spans: facts.spans(at),
+        formable: facts.formable(at), closed: facts.closed(at), spans: facts.spans(at),
         blocks: facts.blocks(at), holds: probes.map(address=>facts.holds(at, address)),
         granules: [...new Set(granules)].sort(), hash: facts.hash(at, read) };
 }
@@ -53,7 +53,7 @@ function asked(facts, at, probes, read){
 /** The same, of the lists they were made of. @param {Facts} of @param {number[]} probes
  * @param {(address: number) => number} read */
 function plain({ pages, reads = pages, formable = pages, closed, plan }, probes, read){
-    return { pages: [...pages].sort(), reads: [...reads].sort(), formable: [...formable].sort(),
+    return { pages: [...pages].sort(), reads: [...reads].sort(), formable: [...formable],
         closed, spans: plan.spans, blocks: plan.spans.length,
         holds: probes.map(address=>plan.spans.some(([start, end])=>
             address >= start && address < end)),

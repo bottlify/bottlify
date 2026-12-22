@@ -124,10 +124,10 @@ export function createRegionFacts(run){
          * @param {Facts} of @returns {number} where they lie */
         put({ pages: own, reads = own, formable = own, labels, closed, plan }){
             const { spans: blocks, named, tables, helpers: formedIn } = plan;
-            let known = reads.size;
-            for (const page of formable)
+            let known = formable.size;
+            for (const page of reads)
             {
-                known += reads.has(page) ? 0 : 1;
+                known += formable.has(page) ? 0 : 1;
             }
             for (const page of own)
             {
@@ -149,16 +149,17 @@ export function createRegionFacts(run){
             {
                 words[next++] = closed[i];
             }
-            for (const page of reads)
-            {
-                words[next++] = page << PAGE_BITS | READ | (own.has(page) ? OWN : 0)
-                    | (formable.has(page) ? FORMABLE : 0);
-            }
+            // The formable first, in their own order: a kept function is found by that list.
             for (const page of formable)
             {
-                if (!reads.has(page))
+                words[next++] = page << PAGE_BITS | FORMABLE | (own.has(page) ? OWN : 0)
+                    | (reads.has(page) ? READ : 0);
+            }
+            for (const page of reads)
+            {
+                if (!formable.has(page))
                 {
-                    words[next++] = page << PAGE_BITS | FORMABLE | (own.has(page) ? OWN : 0);
+                    words[next++] = page << PAGE_BITS | READ | (own.has(page) ? OWN : 0);
                 }
             }
             for (const page of own)
@@ -192,7 +193,7 @@ export function createRegionFacts(run){
         pages: facts=>pagesBy(facts, OWN),
         /** Every page forming read. @param {number} facts */
         reads: facts=>pagesBy(facts, READ),
-        /** Every page forming was told it may form code on. @param {number} facts */
+        /** Every page forming was told it may form code on, in its order. @param {number} facts */
         formable: facts=>pagesBy(facts, FORMABLE),
         /** The starts of its blocks with no entry, inside its loops. @param {number} facts */
         closed: facts=>partOf(facts, CLOSED, one),
