@@ -208,11 +208,12 @@ reads, which do not test their page, are not made to test from then on.
   ([cork's README](../cork/how-it-works.md)). Every process of a run adds its
   regions to that map when it flushes, to the map as the store holds it then, and writes it back
   only when it adds a 64th of it: a tool a game starts many times a run would otherwise write the
-  whole map each time. A stored region lives in its batch's module; a batch no instance of
-  which runs here is taken unless the step wants under half of its regions and the rest is more
-  than `leaveBatchBytes` (64 KiB) of wasm; otherwise
-  the regions wanted are made again here, alone (`takesBatch`): one region taken with a batch of
-  hundreds held all of them. A batch module is read where the store keeps it (`withRecord`) and
+  whole map each time. A stored region lives in its batch's module, and one region taken with a
+  batch of hundreds would hold all of them: from a batch no instance of which runs here, the
+  regions a step wants are cut out into a module of their own, nothing emitted
+  ([`cut-module.js`](../../modules/cork/src/runtime/cut-module.js)), until the cuts have cost
+  what the batch would, each with the 16 KiB a module costs beside its wasm (`moduleBytes`);
+  then the batch is taken whole (`takeModule`). A batch module is read where the store keeps it (`withRecord`) and
   compiled inside that read, its bytes never copied out - where the work is bounded (an executor
   in a worker), off the thread a share at a call, read again as its compile starts; one moved
   to the process's range is moved in a copy of its own, since others read the same bytes. The processes of a run handed one store also share the batch modules they
@@ -306,7 +307,7 @@ reads, which do not test their page, are not made to test from then on.
     record, `claimRelink`), and each first moves its regions whose records name a module another
     relinked to that module, read from the store under the key of its bytes
     (`relinkedElsewhere`), and relinks only the rest. The module is taken as a store hit's is
-    (`takesBatch`). V8 keeps one compiled module for the same bytes alive in another worker of
+    (`takeModule`). V8 keeps one compiled module for the same bytes alive in another worker of
     the process: in Chrome 159 a second worker compiled them in 18-24 ms rather than 64-69.
     An executor that does not come to a relink of its own (one that trails the other through
     the same code takes the other's batches as new code, and is never quiet for `relinkQuiet`)

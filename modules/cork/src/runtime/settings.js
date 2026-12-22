@@ -325,10 +325,10 @@ export const SETTINGS = {
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
         doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'
             + ' of a byte reaches it.' },
-    leaveBatchBytes: { kind: 'test', value: 64 << 10, shown: '64 KiB',
-        doc: 'A stored batch no instance of which runs here is left, its wanted regions made'
-            + ' again alone, only where it is mostly unwanted and the unwanted part is more'
-            + ' wasm than this.' },
+    moduleBytes: { kind: 'test', value: 16 << 10, shown: '16 KiB',
+        doc: 'What the process keeps for a wasm module beside its bytes. Regions are cut out of'
+            + ' a stored batch until the cuts, each with this, have cost its wasm; then the'
+            + ' batch is taken whole.' },
     hotDecay: { kind: 'test', value: 2 ** 27, shown: '2^27',
         doc: 'Instructions a host retires between two halvings of every hot count, which makes'
             + ' a count a rate (0: counts only grow).' },

@@ -16,6 +16,7 @@
  * modules compiled off the thread first (`compileOn`).
  */
 
+import { Cut } from './cut-module.js';
 import { formationOf, hashRegion, releaseBlocks, withRecords } from '../region.js';
 import { emitBatch, inputsOf, relinkJob } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
@@ -796,9 +797,9 @@ export function createPublish(state){
             {
                 noteTaken(made);
             }
-            if (made !== null && typeof source === 'string')
+            if (made !== null && (typeof source === 'string' || source instanceof Cut))
             {
-                moduleLive(made, source, !relinked);
+                moduleLive(made, source instanceof Cut ? undefined : source, !relinked);
             }
         }
         return made;
@@ -887,8 +888,12 @@ export function createPublish(state){
             // A stored region is a function of its batch's module, instantiated
             // once for every region of it; a record with a module of its own
             // is that module alone.
-            const key = one.cached.moduleKey;
-            let instance = key === undefined ? undefined
+            const { cut } = one;
+            // A cut is known by itself: its batch's key names a module with every region.
+            const key = cut ? undefined : one.cached.moduleKey;
+            const bytes = cut ? cut.bytes : key === undefined ? one.cached.module
+                : one.moduleBytes;
+            let instance = cut ? cut.instance ?? undefined : key === undefined ? undefined
                 : one.batchInstance ?? batchInstances.get(key);
             one.batchInstance = undefined;
             if (waiting !== null)
@@ -897,19 +902,21 @@ export function createPublish(state){
                 // instance found until then, as `batchInstance` did.
                 one.waited = true;
                 waiting.push({ one, built: one.cached, instance: instance ?? null,
-                    source: key ?? one,
-                    bytes: key === undefined ? one.cached.module : one.moduleBytes });
+                    source: cut ?? key ?? one, bytes });
                 continue;
             }
             if (instance === undefined)
             {
-                instance = instantiate(key === undefined ? one.cached.module : one.moduleBytes,
-                    undefined, key) ?? undefined;
+                instance = instantiate(bytes, undefined, key) ?? undefined;
                 if (instance !== undefined)
                 {
                     noteTaken(instance);
                 }
-                if (instance !== undefined && key !== undefined)
+                if (instance !== undefined && cut)
+                {
+                    cut.instance = instance;
+                }
+                if (instance !== undefined && (cut || key !== undefined))
                 {
                     // Another executor's relink taken up is no new code reached here.
                     moduleLive(instance, key, one.cached.linked !== true);

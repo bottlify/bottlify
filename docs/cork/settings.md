@@ -95,7 +95,7 @@ default is the product's.
 | Setting | Default | What it moves |
 | --- | --- | --- |
 | `hotThreshold` | 64 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
-| `leaveBatchBytes` | 64 KiB | A stored batch no instance of which runs here is left, its wanted regions made again alone, only where it is mostly unwanted and the unwanted part is more wasm than this. |
+| `moduleBytes` | 16 KiB | What the process keeps for a wasm module beside its bytes. Regions are cut out of a stored batch until the cuts, each with this, have cost its wasm; then the batch is taken whole. |
 | `hotDecay` | 2^27 | Instructions a host retires between two halvings of every hot count, which makes a count a rate (0: counts only grow). |
 | `missThreshold` | 64 | Untranslated exits to one address before it is a candidate. |
 | `maxQueued` | 8192 | Candidates waiting; past it the coldest is dropped. |

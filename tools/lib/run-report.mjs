@@ -98,24 +98,21 @@ export function describeCodeMarks(cork){
 
 /**
  * What an executor took of the translations stored before it, in one line: its hits and
- * misses, and of the misses the regions the store had, in batches it left as a step wanted too
- * few of their regions (cork's `takesBatch`), with what the run wanted of those in the end.
+ * misses, and the regions it cut out of stored batches rather than take those whole.
  *
  * @param {any} cork  a runtime's diagnostics
  * @returns {string}
  */
 export function describeStart(cork){
-    const left = cork?.foreignBatches;
-    if (left === undefined)
+    const cut = cork?.cutBatches;
+    if (cut === undefined)
     {
         return 'stored translations: not measured';
     }
-    const all = cork.cacheHits + cork.cacheMisses;
-    return `stored translations: ${cork.cacheHits} of ${all} regions taken; made again though`
-        + ` stored ${cork.foreignRegionsMade}, of ${left.batches} batches left`
-        + ` ${cork.foreignBatchesLeft} times (${mib(left.bytes)} MiB), ${left.wantedHalf} of them`
-        + ` (${mib(left.wantedHalfBytes)} MiB) wanted by half or more in the end; holds`
-        + ` ${cork.heldModules} modules, ${mib(cork.heldBytes)} MiB`;
+    return `stored translations: ${cork.cacheHits} of ${cork.cacheHits + cork.cacheMisses} regions`
+        + ` taken; ${cut.regions} cut out of ${cut.batches} batches (${mib(cut.bytes)} MiB) in`
+        + ` ${cut.cuts} cuts (${mib(cut.spent)} MiB), ${cut.whole} of those batches taken whole`
+        + ` since; holds ${cork.heldModules} modules, ${mib(cork.heldBytes)} MiB`;
 }
 
 /**
