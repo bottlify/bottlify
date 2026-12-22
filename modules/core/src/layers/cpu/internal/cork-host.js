@@ -532,13 +532,15 @@ const isSpaced = ({ engine, space, memorySize })=>space !== undefined && space >
  * config: the one build of its interpreter in wasm that the layout it makes runs.
  *
  * @param {Pick<CorkHostConfig, 'engine' | 'space' | 'memorySize' | 'bits' | 'run' | 'cork'>} config
+ * @param {import('../engine.js').WasmInterpreterModule | null} [interpreter]  the process's,
+ *     compiled, where it hands it over (`reuseInterpreter`)
  */
-export async function loadHostEngine(config){
+export async function loadHostEngine(config, interpreter = null){
     const { engine, bits, space, run, cork } = config;
     if (cork?.wasmInterpreter !== false)
     {
         await engine.loadInterpreter?.({ bits, ...isSpaced(config)
-            ? { address: run?.address, ...bits === 64 ? { space } : {} } : {} });
+            ? { address: run?.address, ...bits === 64 ? { space } : {} } : {} }, interpreter);
     }
 }
 
@@ -3724,8 +3726,9 @@ export function createCorkHost(config){
         engineBytes: ()=>engineBytes,
         /** What the translator was given to hold its modules in, if anything. */
         cacheBytes: ()=>cacheBytes ?? null,
-        // The peer still makes its instance over its own stack and registers.
-        compiledInterpreter: ()=>wasmTier?.compiled?.() ?? null,
+        // Compiled for the peer where it is not yet, under a millisecond: the peer then has
+        // no text of it to load. It still makes its instance over its own stack and registers.
+        compiledInterpreter: ()=>wasmTier?.compiled?.(true) ?? null,
         /** @param {import('../engine.js').WasmInterpreterModule} seed */
         reuseInterpreter: seed=>wasmTier?.reuse?.(seed) === true,
         corkDiagnostics: ()=>({

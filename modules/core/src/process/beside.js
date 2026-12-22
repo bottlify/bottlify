@@ -9,7 +9,7 @@ import { memoryRefused } from './memories.js';
 import { FIRST_PROCESS_ID } from './process-layout.js';
 import { createSyncObjects } from '../layers/kernel/internal/sync.js';
 import { STILL_ACTIVE } from '../layers/kernel/internal/processes.js';
-import { STEAM_PATH, announceSteamClient } from '../layers/win32/steamclient/functions.js';
+import { STEAM_PATH, announceSteamClient } from '../layers/win32/steamclient/client.js';
 import { CACHE_CALLS } from './run-cache.js';
 import { toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';

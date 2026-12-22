@@ -442,7 +442,8 @@ export function engineContractProblem(engineModule, url){
 
 /**
  * @typedef {Object} WasmInterpreter
- * @property {() => WasmInterpreterModule | null} [compiled]  A warm module ready to send.
+ * @property {(now?: boolean) => WasmInterpreterModule | null} [compiled]  A module ready to
+ *     send; `now` compiles one not compiled yet.
  * @property {(seed: WasmInterpreterModule) => boolean} [reuse]  A peer's exact build only.
  * @property {(budget: number) => number} run  runs from the state block's eip, at most
  *     `budget` instructions; answers a `WasmExit`, with eip and the eager flags word back

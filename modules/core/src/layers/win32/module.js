@@ -100,8 +100,8 @@ import {
 } from './advapi32/registry.js';
 import { createGdiFunctions } from './gdi32/functions.js';
 import { createSteamStart } from './steamclient/steam-start.js';
-import { STEAM_PATH, announceSteamClient, createSteamclientFunctions, steamClientDll,
-    steamFilesOf, steamLaunchEnvironment } from './steamclient/functions.js';
+import { STEAM_PATH, announceSteamClient, steamClientDll, steamLaunchEnvironment }
+    from './steamclient/client.js';
 import { createSocketRegistry } from './wsock32/sockets.js';
 import { createLoopbackAdapter } from './wsock32/loopback.js';
 import { createWinmmFunctions, WINMM_ORDINALS } from './winmm/functions.js';
@@ -5852,17 +5852,19 @@ export function createWin32Module(){
                 // The Steam client's side of a game's Steamworks calls, for the
                 // account the launcher signed in with (steamclient/): the
                 // library of the process's width, as the client installs both.
-                [steamClientDll(pointerSize)]: ()=>createSteamclientFunctions({ guest,
-                    account: config?.steam ?? null,
-                    allocate: displayHost.allocate,
-                    register: (name, fn)=>bridge.register(name, fn),
-                    answerHigh: high=>bridge.answerHigh(high),
-                    environment: name=>Object.entries(/** @type {any} */ (
-                        libraries['KERNEL32.dll'])?.[ENVIRONMENT_NOW]?.() ?? {})
-                        .find(([variable])=>variable.toUpperCase() === name.toUpperCase())?.[1]
+                [steamClientDll(pointerSize)]: (/** @type {import('./library-code.js')
+                    .CodeOf<'steamclient.dll'>} */ { createSteamclientFunctions, steamFilesOf })=>
+                    createSteamclientFunctions({ guest,
+                        account: config?.steam ?? null,
+                        allocate: displayHost.allocate,
+                        register: (name, fn)=>bridge.register(name, fn),
+                        answerHigh: high=>bridge.answerHigh(high),
+                        environment: name=>Object.entries(/** @type {any} */ (
+                            libraries['KERNEL32.dll'])?.[ENVIRONMENT_NOW]?.() ?? {})
+                            .find(([variable])=>variable.toUpperCase() === name.toUpperCase())?.[1]
                         ?? null,
-                    files: steamFilesOf(filesystem, volume),
-                    divergence: config?.divergence, log: text=>trace(`steamclient: ${text}`) }),
+                        files: steamFilesOf(filesystem, volume),
+                        divergence: config?.divergence, log: text=>trace(`steamclient: ${text}`) }),
                 // Chromium's embedding API, answered by the host's own browser
                 // rather than by the framework a program ships (libcef/).
                 'libcef.dll': ({ createLibcefFunctions })=>createLibcefFunctions({ guest,

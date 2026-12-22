@@ -44,7 +44,7 @@ import { KUSER, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
 import { windowsFor, windowsVersion } from './layers/win32/kernel32/versions.js';
 import { graphicsChoice } from './layers/graphics/choice.js';
 
-import { announceSteamClient } from './layers/win32/steamclient/functions.js';
+import { announceSteamClient } from './layers/win32/steamclient/client.js';
 import { synthesiseProcessInit, synthesiseStartRefused } from './layers/loader/internal/init.js';
 import {
     createSharingMemory, openSharedSharing,
@@ -2553,7 +2553,11 @@ async function buildApp(options){
         clientFiles: options.win32?.steam?.clientFiles,
         reportDivergence: (api, detail)=>reportDivergence(api, detail),
         release: record=>releaseLibrary(record),
-        bring: name=>win32.bring?.(name) ?? null,
+        // Its own code, and what plays its devices in the graphics worker.
+        bring: name=>{
+            const coming = [win32.bring?.(name), graphics.bring?.(name)].filter(Boolean);
+            return coming.length === 0 ? null : Promise.all(coming).then(()=>{});
+        },
         placing: place=>/** @type {any} */ (win32).placing?.(place) ?? place(),
         engine: { from: MODULE_BASE, within: (from, to, place, name)=>
             engineCode.within(from, to, place, name) },

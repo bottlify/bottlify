@@ -15,15 +15,17 @@ import { build } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 import { chunksOf } from '../src/ahead.js';
 import { LIBRARY_CODE } from '../src/layers/win32/library-code.js';
-import { chunksAhead, importsAhead } from './import-ahead.mjs';
+import { chunksBehind, importsAhead, withChunks } from './import-ahead.mjs';
 
+const source = (/** @type {string} */ path)=>
+    fileURLToPath(new URL(`../src/${path}`, import.meta.url));
 const { metafile, outputFiles } = await build({
-    entryPoints: [fileURLToPath(new URL('../src/app.js', import.meta.url))],
+    entryPoints: { app: source('app.js'), graphics: source('host/graphics.worker.js') },
     plugins: [importsAhead()], bundle: true, splitting: true, format: 'esm', write: false,
     metafile: true, outdir: 'out', chunkNames: '[name]-[hash]', logLevel: 'silent',
     external: ['node:*'],
 });
-const lists = chunksAhead(metafile);
+const behind = chunksBehind(metafile);
 /** Each chunk's name to its text. */
 const texts = new Map(outputFiles.map(({ path, text })=>[path.split(/[\\/]/).at(-1), text]));
 
@@ -42,45 +44,56 @@ function fetched(start){
     return all;
 }
 
-test('a lazy import names every chunk it would find by itself, and none the thread has', ()=>{
-    const here = fetched(['app.js']);
-    const modules = Object.keys(lists.modules);
-    assert.ok(modules.length > 90, `${modules.length} modules`);
-    let several = 0;
-    for (const module of modules)
-    {
-        for (const [bits, width] of /** @type {const} */ ([[32, /\.x86-/], [64, /\.x64-/]]))
+for (const [thread, entry, least, inSeveral] of /** @type {const} */ ([
+    ['a process', 'app.js', 90, 50], ['the graphics worker', 'graphics.js', 3, 6]]))
+{
+    test(`in ${thread} a lazy import names every chunk it would find, and none it has`, ()=>{
+        const here = fetched([entry]);
+        const modules = [...behind].filter(([output])=>
+            here.has(/** @type {string} */ (output.split('/').at(-1))))
+            .flatMap(([, own])=>[...own]);
+        assert.ok(modules.length >= least, `${modules.length} modules`);
+        let several = 0;
+        for (const [module, files] of modules)
         {
-            const asked = chunksOf(lists, module, [bits]).map(file=>file.slice(2));
-            assert.equal(new Set(asked).size, asked.length, `${module}: a chunk named twice`);
-            // The module's own is the one no other chunk listed imports.
-            const inner = new Set(asked.flatMap(file=>[...named(file, AT_ONCE),
-                ...named(file, LATER)]));
-            const own = asked.filter(file=>!inner.has(file));
-            const found = fetched(own);
-            const guest = [...found].flatMap(file=>named(file, LATER).filter(one=>width.test(one)));
-            assert.deepEqual([...new Set([...found, ...fetched(guest)])]
-                .filter(file=>!here.has(file)).sort(), asked.sort(), `${module} at ${bits}`);
-            several += asked.length > 1 ? 1 : 0;
+            for (const [bits, width] of /** @type {const} */ ([[32, /\.x86-/], [64, /\.x64-/]]))
+            {
+                const asked = chunksOf(files, [bits]).map(file=>file.slice(2));
+                assert.equal(new Set(asked).size, asked.length, `${module}: a chunk named twice`);
+                // The module's own is the one no other chunk listed imports.
+                const inner = new Set(asked.flatMap(file=>[...named(file, AT_ONCE),
+                    ...named(file, LATER)]));
+                const found = fetched(asked.filter(file=>!inner.has(file)));
+                const guest = [...found].flatMap(file=>
+                    named(file, LATER).filter(one=>width.test(one)));
+                assert.deepEqual([...new Set([...found, ...fetched(guest)])]
+                    .filter(file=>!here.has(file)).sort(), asked.sort(), `${module} at ${bits}`);
+                several += asked.length > 1 ? 1 : 0;
+            }
         }
-    }
-    assert.ok(several > 50, `${several} of them in more than one chunk`);
-});
+        assert.ok(several >= inSeveral, `${several} of them in more than one chunk`);
+    });
+}
 
-test('every library\'s code is imported through the lists', ()=>{
-    const text = [...texts.values()].find(one=>one.includes('importAhead('));
+test('every library\'s code is imported with its files', ()=>{
+    const [output, own] = /** @type {[string, Map<string, any>]} */ (
+        [...behind].find(([, each])=>each.has('layers/win32/wininet/functions.js')));
+    const text = texts.get(output.split('/').at(-1));
     assert.ok(text);
+    const placed = withChunks(text, own);
+    assert.ok(!placed.includes('@chunks-behind'), 'no place left empty');
     for (const [name, { code }] of Object.entries(LIBRARY_CODE))
     {
         for (const [, module] of String(code).matchAll(/import\('\.\/([^']+)'\)/g))
         {
-            assert.ok(lists.modules[`layers/win32/${module}`], `${name}: ${module} has a list`);
-            assert.ok(text.includes(`importAhead("layers/win32/${module}"`), `${name}: ${module}`);
+            const files = own.get(`layers/win32/${module}`);
+            assert.ok(files, `${name}: ${module} has its files`);
+            assert.ok(placed.includes(`importAhead(${JSON.stringify(files)}`),
+                `${name}: ${module}`);
         }
     }
 });
 
-test('a module nobody listed, or no lists, asks for nothing', ()=>{
-    assert.deepEqual(chunksOf(undefined, 'layers/win32/wininet/functions.js', [32]), []);
-    assert.deepEqual(chunksOf(lists, 'no/such.js', [32]), []);
+test('a place nothing is known of is an error', ()=>{
+    assert.throws(()=>withChunks('f("@chunks-behind:no/such.js@")', new Map()), /no\/such\.js/);
 });

@@ -336,7 +336,12 @@ async function run(bits, threads, { here, executors = 1 }){
     }));
     try
     {
-        assert.equal(await app.run({ timeoutMs: 60000 }), 0);
+        // A process whose worker failed answers -1, and only the event says why.
+        /** @type {string[]} */
+        const failed = [];
+        app.on('error', (/** @type {any} */ payload)=>
+            failed.push(String(payload?.error?.stack ?? payload?.reason)));
+        assert.equal(await app.run({ timeoutMs: 60000 }), 0, failed.join('\n') || undefined);
         const seen = await app.files.read(SEEN);
         const words = new Uint32Array(seen.slice().buffer);
         let at = 0;

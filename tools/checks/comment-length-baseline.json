@@ -940,7 +940,7 @@
  "modules/core/src/layers/win32/shlwapi/url-parts.js": 1,
  "modules/core/src/layers/win32/shlwapi/url.js": 5,
  "modules/core/src/layers/win32/shlwapi/uskey.js": 1,
- "modules/core/src/layers/win32/steamclient/functions.js": 3,
+ "modules/core/src/layers/win32/steamclient/functions.js": 2,
  "modules/core/src/layers/win32/steamclient/steam-start.js": 1,
  "modules/core/src/layers/win32/syssetup/functions.js": 1,
  "modules/core/src/layers/win32/uiautomationcore/functions.js": 1,

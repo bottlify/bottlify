@@ -11,7 +11,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { binaryGuestCode, buildGuestCode, compileGuestCode } from './build-guest-code.mjs';
 import { buildLibrarySizes } from './build-library-sizes.mjs';
-import { PLACEHOLDER, importsAhead, writeChunksAhead } from './import-ahead.mjs';
+import { importsAhead, writeChunksBehind } from './import-ahead.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const REPO = resolve(ROOT, '..', '..');
@@ -209,7 +209,6 @@ const ENGINE_BUILD = {
     define: {
         ...DIAGNOSTICS_OFF,
         'import.meta.env.BOTTLIFY_CORK': '"./cork/index.js"',
-        'import.meta.env.BOTTLIFY_AHEAD': JSON.stringify(PLACEHOLDER),
     },
     outdir: DIST,
     entryNames: '[name]',
@@ -239,7 +238,7 @@ const { metafile } = await build({
     chunkNames: 'core-[name]-[hash]',
     metafile: true,
 });
-await writeChunksAhead(DIST, metafile);
+await writeChunksBehind(DIST, metafile);
 // `index.js` is the package's entry and `core.js` is the file the exports map
 // names; esbuild names an output after its entry, and puts what entries share
 // into a chunk, so none imports the entry by name.
@@ -279,6 +278,7 @@ await build({
     bundle: true,
     format: 'iife',
     target: 'es2022',
+    minify: !readable,
     logLevel: 'info',
 });
 // The licence and the notices live once, at the repository root; a published
