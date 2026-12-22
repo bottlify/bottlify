@@ -32,7 +32,8 @@ import { createComObject } from './objects.js';
 
 /** IMMDevice::Activate's answer for an IAudioClient where the endpoint has no device. */
 const AUDCLNT_E_DEVICE_INVALIDATED = 0x88890004 | 0;
-import { IID_IAUDIO_CLIENT, IID_IAUDIO_SESSION_MANAGER, createAudioClients }
+import { IID_IAUDIO_CLIENT, IID_IAUDIO_SESSION_MANAGER, IID_IAUDIO_SESSION_MANAGER2,
+    createAudioClients }
     from './audio-client.js';
 import { SOUND_DEVICE_GUID } from '../devices.js';
 import { IID_IUNKNOWN } from './objects.js';
@@ -377,9 +378,9 @@ export function registerMmDevApiClasses(host){
                     return host.openOutput?.() === null ? AUDCLNT_E_DEVICE_INVALIDATED
                         : audioClients.activate(out);
                 }
-                if (wanted === IID_IAUDIO_SESSION_MANAGER)
+                if (wanted === IID_IAUDIO_SESSION_MANAGER || wanted === IID_IAUDIO_SESSION_MANAGER2)
                 {
-                    return audioClients.manager(out);
+                    return audioClients.manager(wanted, out);
                 }
                 if (wanted === IID_IAUDIO_ENDPOINT_VOLUME)
                 {

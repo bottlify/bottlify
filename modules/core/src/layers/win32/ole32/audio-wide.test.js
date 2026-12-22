@@ -27,6 +27,7 @@ const ABOVE_2_GIB = 0x90000000;
 const IID = {
     CLIENT: '{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}',
     MANAGER: '{BFA971F1-4D5E-40BB-935E-967039BFBEE4}',
+    MANAGER_2: '{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}',
     ENDPOINT_VOLUME: '{5CDF2C82-841E-4546-9722-0CF74078229A}',
     RENDER: '{F294ACFC-3146-4483-A7BF-ADDCA7C260E2}',
     CLOCK: '{CD63314F-3FBA-4A1B-812C-EF96358728E7}',
@@ -92,6 +93,9 @@ const INTERFACES = [
     interfaceOf('IMMDevice', device),
     interfaceOf('IAudioEndpointVolume', activated(IID.ENDPOINT_VOLUME)),
     interfaceOf('IAudioSessionManager', activated(IID.MANAGER)),
+    interfaceOf('IAudioSessionManager2', activated(IID.MANAGER_2)),
+    interfaceOf('IAudioSessionEnumerator', async process=>
+        ask(process, await activated(IID.MANAGER_2)(process), 'GetSessionEnumerator')),
     interfaceOf('IPropertyStore', async process=>
         ask(process, await device(process), 'OpenPropertyStore', 0)),
     interfaceOf('IMMDeviceCollection', async process=>
@@ -131,7 +135,12 @@ const UNREAD = Object.fromEntries(/** @type {[string, string[]][]} */ ([
         ...of('IAudioEndpointVolume', 'RegisterControlChangeNotify pNotify',
             'UnregisterControlChangeNotify pNotify'),
         ...of('IAudioSessionControl', 'RegisterAudioSessionNotification NewNotifications',
-            'UnregisterAudioSessionNotification NewNotifications')]],
+            'UnregisterAudioSessionNotification NewNotifications'),
+        ...of('IAudioSessionManager2', 'RegisterSessionNotification SessionNotification',
+            'UnregisterSessionNotification SessionNotification',
+            'RegisterDuckNotification sessionID',
+            'RegisterDuckNotification duckNotification',
+            'UnregisterDuckNotification duckNotification')]],
     ['the endpoint takes no activation parameters', ['IMMDevice.Activate pActivationParams']],
     ['the store is read-only', of('IPropertyStore', 'SetValue key', 'SetValue propvar')],
 ]).flatMap(([why, which])=>which.map(argument=>[argument, why])));

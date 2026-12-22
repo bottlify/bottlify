@@ -365,6 +365,19 @@ test('the endpoint is activated as its volume, and as DirectSound on its device'
         'IBaseFilter: the DirectSound renderer, nothing to initialize');
 });
 
+test('an endpoint is activated as either of its session manager\'s interfaces', async()=>{
+    const s = setup();
+    s.enumerator('GetDefaultAudioEndpoint', [0, 0, OUT]);
+    const device = s.view.getUint32(OUT, true);
+    for (const id of ['{BFA971F1-4D5E-40BB-935E-967039BFBEE4}',
+        '{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}'])
+    {
+        s.bytes.set(parseGuidBytes(id), 0x500);
+        assert.equal(await s.call(device, 'Activate', [0x500, 1, 0, OUT]), S_OK, id);
+        assert.equal(s.interfaceAt(s.view.getUint32(OUT, true)), id);
+    }
+});
+
 /** A GUID's sixteen bytes. @param {string} text */
 function parseGuidBytes(text){
     const hex = text.replace(/[{}-]/g, '');

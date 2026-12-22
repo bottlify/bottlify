@@ -49,7 +49,7 @@ const IID_IAUDIO_SESSION_CONTROL = '{F4B1A599-7266-4319-A8CA-E70ACB11E8CD}';
 const IID_IAUDIO_SESSION_CONTROL2 = '{BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D}';
 const GUID_NULL = '{00000000-0000-0000-0000-000000000000}';
 export const IID_IAUDIO_SESSION_MANAGER = '{BFA971F1-4D5E-40BB-935E-967039BFBEE4}';
-const IID_IAUDIO_SESSION_MANAGER2 = '{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}';
+export const IID_IAUDIO_SESSION_MANAGER2 = '{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}';
 const IID_IAUDIO_SESSION_ENUMERATOR = '{E2F5BB11-0570-40CA-ACDD-3AA01277DEE8}';
 
 const S_OK = 0;
@@ -1379,7 +1379,7 @@ export function createAudioClients(host, endpoint){
             name: 'UnregisterSessionNotification', invoke: (_,
                 [sink])=>(sink === 0 ? E_POINTER : S_OK) },
             { sig: 'HRESULT RegisterDuckNotification(LPCWSTR sessionID, '
-                  + 'IAudioVolumeDuckNotification *)',
+                  + 'IAudioVolumeDuckNotification *duckNotification)',
             name: 'RegisterDuckNotification', invoke: (_, [,
                 sink])=>(sink === 0 ? E_POINTER : S_OK) },
             { sig: 'HRESULT Unregis'
@@ -1398,11 +1398,12 @@ export function createAudioClients(host, endpoint){
             }
         },
         /**
-         * The endpoint's session manager written to `out`.
+         * The endpoint's session manager written to `out`, as either of its interfaces.
          *
-         * @param {number} out
+         * @param {string} id @param {number} out
          */
-        manager: out=>handOutSession(null, [sessionManager, sessionManager2], out),
+        manager: (id, out)=>handOutSession(null, id === IID_IAUDIO_SESSION_MANAGER2
+            ? [sessionManager2, sessionManager] : [sessionManager, sessionManager2], out),
         /**
          * A new, uninitialized client written to `out`.
          *
