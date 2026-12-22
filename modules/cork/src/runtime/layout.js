@@ -660,6 +660,8 @@ export const mmuAt = layout=>layout.mmu ?? layout.tables + Tables.MMU;
 
 /** `PageFlag.INACCESSIBLE`'s value: `pages.js`, which defines it, imports this module. */
 const INACCESSIBLE_PAGE = 1;
+/** What `shutTo` answers for flat code over a run, likewise. */
+const SHUT_TO_FLAT = 1 | 128;
 
 /**
  * Where a read left untested finds `address`: in RAM, as it is; past RAM,
@@ -749,7 +751,8 @@ export function closeFramesPastRam(memory, layout){
     }
     const table = frameTableOf(memory, layout);
     const nullFrame = nullFrameOf(layout);
-    const first = Math.ceil(layout.ramSize / 0x10000);
+    // A space's run holds nothing until its frames are given: none is at its own address.
+    const first = layout.runBase === undefined ? Math.ceil(layout.ramSize / 0x10000) : 0;
     for (let frame = first; frame < table.length; frame++)
     {
         const delta = nullFrame - frame * 0x10000;
@@ -763,7 +766,10 @@ export function closeFramesPastRam(memory, layout){
         }
     }
     // The RAM's last frame is followed by none of the RAM.
-    markSeams(table, first - 1, first - 1);
+    if (first > 0)
+    {
+        markSeams(table, first - 1, first - 1);
+    }
     // Their pages closed: a store there faults, not into the null frame.
     const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), table.length * 16);
     for (let page = first * 16; page < flags.length; page++)
@@ -773,13 +779,60 @@ export function closeFramesPastRam(memory, layout){
 }
 
 /**
+ * `layout` of a 32-bit space whose frames below `bytes` lie in one run of the memory, each
+ * `at` past its address, wherever they lie in it: code finds them with no table read
+ * (`flatLayout`). A frame it does not find there has its pages closed to it (`shutTo`).
+ *
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {{ at: number, bytes: number }} run
+ * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
+ */
+export function inRun(layout, { at, bytes }){
+    if (layout.place === undefined || layout.bits !== 32 || layout.address === 'i64'
+        || !(at > 0 && at % PAGE === 0 && bytes > PAGE && bytes % PAGE === 0
+            && at + bytes <= LOW_SPACE))
+    {
+        throw new Error(`cork: a run of ${bytes} bytes at ${at}, not whole frames of a 32-bit`
+            + ' space\'s memory');
+    }
+    /** @type {Record<string, any>} */
+    const fields = { ...layout, runBase: at, runSize: bytes };
+    delete fields.id;
+    return /** @type {any} */ ({ ...fields, id: layoutId(fields) });
+}
+
+/**
+ * The layout flat code (`ModuleContext.flat`) is emitted for: a space's run (`runBase`) is
+ * the RAM it addresses. Its tables and state lie where `layout` has them.
+ *
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
+ */
+export const flatLayout = layout=>(layout.runBase === undefined ? layout
+    : { ...layout, ramBase: layout.runBase, ramSize: /** @type {number} */ (layout.runSize) });
+
+/** Whether every page of frame `frame` is closed to flat code.
+ * @param {Uint8Array} flags @param {number} frame */
+function shutWhole(flags, frame){
+    let page = frame * 16;
+    const end = page + 16;
+    while (page < end && (flags[page] & SHUT_TO_FLAT) !== 0)
+    {
+        page++;
+    }
+    return page === end;
+}
+
+/**
  * Whether flat addressing (`ModuleContext.flat`) finds frames [from, to) where their entries
  * put them: each frame of the RAM at its own address (CHECK only with CLOSED, its pages'
  * flags telling which), each past it at the null frame or where an untested read wraps it
  * (`mapFramesThrough`); and whether one has a closed page, which only a tested read finds.
+ * A space's run: each frame in it, or every page of it closed to flat code (`shutTo`).
  * @param {WebAssembly.Memory} memory @param {number} [from] @param {number} [to]  frames
  * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
- *     entryBytes?: number, address?: string }} layout
+ *     entryBytes?: number, address?: string, pageFlags?: number, runBase?: number,
+ *     runSize?: number }} layout
  * @returns {{ flat: boolean, closed: boolean, at?: number }}  at: the first frame not found
  */
 export function flatAddressing(memory, layout, from = 0, to = Infinity){
@@ -789,9 +842,24 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
     }
     const table = frameTableOf(memory, layout);
     const nullFrame = nullFrameOf(layout);
+    const last = Math.min(to, table.length);
+    if (layout.runBase !== undefined)
+    {
+        const runFrames = /** @type {number} */ (layout.runSize) / 0x10000;
+        const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), table.length * 16);
+        for (let frame = Math.max(0, from); frame < last; frame++)
+        {
+            const found = frame < runFrames && entryDelta(table, frame) === layout.runBase;
+            if (!found && !shutWhole(flags, frame))
+            {
+                return { flat: false, closed: true, at: frame };
+            }
+        }
+        return { flat: true, closed: true };
+    }
     const ramFrames = Math.ceil(layout.ramSize / 0x10000);
     let closed = false;
-    for (let frame = Math.max(0, from); frame < Math.min(to, table.length); frame++)
+    for (let frame = Math.max(0, from); frame < last; frame++)
     {
         const bits = frameBits(table, frame) & 0xffff;
         const delta = entryDelta(table, frame);

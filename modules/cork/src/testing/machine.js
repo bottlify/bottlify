@@ -11,6 +11,7 @@
  * the smallest thing that executes translated code.
  */
 
+import { mapFrame } from '@bottlify/cellar';
 import { formRegion } from '../region.js';
 import { ModuleBuilder, RANGE_IMPORT } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
@@ -20,7 +21,7 @@ import {
 } from '../emit/region.js';
 import { buildHelpersModule } from '../emit/helpers.js';
 import { PAGE, Tables, apicWord, basesOf, closeFramesPastRam, executorBytes, executorLayout,
-    ownLayout, pagesFor, placedLayout, sharedLayout, tablesSize } from '../runtime/layout.js';
+    frameTableOf, inRun, nullFrameOf, ownLayout, pagesFor, placedLayout, sharedLayout, tablesSize } from '../runtime/layout.js';
 import { PageFlag, createPageTable } from '../runtime/pages.js';
 import { ANY_TOP, createEntries } from '../runtime/entries.js';
 import { SHAPE } from '../emit/x87.js';
@@ -38,7 +39,7 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  *     resume?: boolean, looseStacks?: boolean, executor?: number, hashSlots?: number,
  *     processors?: number, shared?: boolean, growing?: { floor: number, tablesAt: number },
  *     atomic?: boolean, features?: Partial<import('../wasm/features.js').Features>,
- *     rangeAt?: number }} [given]
+ *     rangeAt?: number, runAt?: number }} [given]
  *     trapPort: `out dx, eax` to it calls
  *     `trap` from inside the region (answering 1 when it moved EIP), as under a host with
  *     a call channel; without `trap`, one that answers 0; precise: nothing relaxed -- on
@@ -57,19 +58,21 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  *     the regions in the atomic variant (`prepareModule`), as a process whose threads run on
  *     more than one executor translates them; rangeAt: the process's own range there, past
  *     its RAM at 0 (`ownLayout`'s `stateAt`), its regions made for it at 0 and moved there
- *     as they are loaded (`placedLayout`)
+ *     as they are loaded (`placedLayout`); runAt: with `rangeAt`, the RAM's frames in one run
+ *     from there and the regions flat over it (`flatLayout`)
  */
 export function createTestMachine(given = {}){
     const { ramSize = 1 << 20, trapPort, trap, rdtsc, leaveOut = [],
         precise = true, resume = false, looseStacks = false, executor = 0, shared = false,
-        atomic = false, rangeAt } = given;
+        atomic = false, rangeAt, runAt } = given;
     // A small entry hash: a test's program has few block starts, and a machine
     // per test zeroing the engine's default would be most of the suite's time.
     const growing = given.growing;
-    const first = ownLayout({ ramSize, hashSlots: given.hashSlots ?? 1 << 16,
+    const laid = ownLayout({ ramSize, hashSlots: given.hashSlots ?? 1 << 16,
         processors: given.processors ?? 1, ...growing === undefined ? {}
             : { ramBase: 0, tablesAt: growing.tablesAt, ramFloor: growing.floor },
         ...rangeAt === undefined ? {} : { ramBase: 0, stateAt: rangeAt } });
+    const first = runAt === undefined ? laid : inRun(laid, { at: runAt, bytes: ramSize });
     const firstPages = pagesFor(first, tablesSize(first));
     const layout = executor === 0 ? first
         : executorLayout(first, firstPages * PAGE + (executor - 1) * executorBytes(first),
@@ -87,10 +90,20 @@ export function createTestMachine(given = {}){
             [name, constant(value)])) : {},
     };
     const memory = new WebAssembly.Memory({
-        initial: firstPages + executor * executorBytes(first) / PAGE });
+        initial: Math.max(firstPages + executor * executorBytes(first) / PAGE,
+            runAt === undefined ? 0 : Math.ceil((runAt + ramSize) / PAGE)) });
     const pages = createPageTable(memory, layout);
     // The frames past the RAM to the null frame, their pages closed, as an engine's are.
     closeFramesPastRam(memory, layout);
+    if (runAt !== undefined)
+    {
+        const frames = frameTableOf(memory, layout);
+        for (let at = 0; at < ramSize; at += PAGE)
+        {
+            mapFrame(frames, nullFrameOf(layout), at / PAGE, runAt + at);
+        }
+        pages.clearRange(0, ramSize, PageFlag.INACCESSIBLE);
+    }
     // Where each guest address lies, as the frame table says (`frames.js`).
     const place = placeFrames(memory, layout);
     if (growing !== undefined && first.wrap !== undefined)
@@ -152,7 +165,7 @@ export function createTestMachine(given = {}){
         },
         /** @param {number} address @param {number} value */
         writeU32(address, value){
-            view().setUint32(layout.ramBase + address, value >>> 0, true);
+            view().setUint32(layout.ramBase + place(address), value >>> 0, true);
         },
         /** @param {string} name */
         reg(name){
@@ -213,7 +226,7 @@ export function createTestMachine(given = {}){
             const m = new ModuleBuilder();
             const context = prepareModule(m, emitLayout, found, {}, {
                 undoLog, hash: table !== null && hash, wide, narrow, precise, resume, looseStacks,
-                atomic,
+                atomic, flat: runAt !== undefined,
                 ...(trapPort === undefined ? {} : { trapPort }), leaveOut: new Set(leaveOut),
             });
             const translation = emitRegion(context, region,

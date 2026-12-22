@@ -89,6 +89,8 @@ const PAGE_NO_EXECUTE = 16;
  * (`holdPages`): the translator has no use for the bit, past its own flags'.
  */
 const PAGE_HELD = 128;
+/** `Frames.windowStateAt`'s word once the space's frames lie in one run no more. */
+const RUN_LEFT = 2;
 
 /** The default x87 control word: double-extended precision, round to nearest. */
 const DEFAULT_CONTROL_WORD = 0x037f;
@@ -1072,7 +1074,16 @@ export function createCorkHost(config){
         at: framesAt, nullFrame: engine.nullFrameOf(layout),
         pages: /** @type {NonNullable<typeof spacePages>} */ (spacePages),
         quiet: /** @type {NonNullable<typeof section>} */ (section).quiet,
-        pageFile: config.pageFile ?? null, prefix: `frames/${framesAt / 65536}/` });
+        pageFile: config.pageFile ?? null, prefix: `frames/${framesAt / 65536}/`,
+        // The space in one run of the memory, where it can be had, a page of it with no
+        // memory under it told translated code by the flag a held page has.
+        ...corkConfig?.flatSpace === true && !long && entryWords === 1
+            ? { window: { flags: { at: engine.pageFlagsAt(own), bit: PAGE_HELD } } } : {} });
+    /** The space's one run (Cellar's `Frames.window`), null where it has none. */
+    const spaceRun = frames?.window ?? null;
+    /** The word saying how the run may be read (`runNow`), null where there is none. */
+    const runWord = spaceRun === null ? null : new Int32Array(memory.buffer,
+        /** @type {NonNullable<typeof frames>} */ (frames).windowStateAt, 1);
     // The process's own opening is among this thread's spaces until its space ends.
     if (frames !== null && executor === 0)
     {
@@ -1105,6 +1116,20 @@ export function createCorkHost(config){
      */
     const isBacked = frame=>(Atomics.load(ramWords, entryWord(frame)) & ~FRAME_SEAM)
         !== (nullAt - frame * 0x10000 | FRAME_CHECK);
+    /** Whether flat code finds the space's frame in its run now. @param {number} frame */
+    const inRunNow = frame=>{
+        const entry = ramWords[entryWord(frame)];
+        return (entry & FRAME_AWAY) === 0
+            && (entry & ~FRAME_ENTRY_BITS) >>> 0 === spaceRun?.at;
+    };
+    /**
+     * Whether a page is held for another thread's read (`holdPages`): with a run, the bit
+     * says so only of a page in it, elsewhere that flat code does not find the page.
+     *
+     * @param {number} page
+     */
+    const heldPage = page=>(/** @type {NonNullable<typeof runtime.pages>} */ (runtime.pages)
+        .get(page) & PAGE_HELD) !== 0 && (spaceRun === null || inRunNow(page >>> 4));
     /**
      * Raises CHECK on the mapped frames of [from, to) with a page the program or the
      * engine closed, and drops it where none is left (`markFrameClosed`): an entry
@@ -1128,7 +1153,7 @@ export function createCorkHost(config){
             for (let page = frame * 16; page < frame * 16 + 16 && !closed; page++)
             {
                 const flags = flagsOf.get(page);
-                closed = (flags & PAGE_INACCESSIBLE) !== 0 && (flags & PAGE_HELD) === 0;
+                closed = (flags & PAGE_INACCESSIBLE) !== 0 && !heldPage(page);
             }
             // Under the frames' lock where a space has them, so the layout epoch moves.
             if (frames === null)
@@ -2487,7 +2512,7 @@ export function createCorkHost(config){
     const engineEnv = {
         writeWatch: trace?.report,
         memory,
-        layout,
+        layout: spaceRun === null ? layout : engine.inRun(layout, spaceRun),
         ...(features === undefined ? {} : { features }),
         // One translation for every executor of a process of several, its own
         // included: made for the shared layout, it is the same on each, so the
@@ -2497,7 +2522,8 @@ export function createCorkHost(config){
         // its bases cost speed, not memory (roadmap/decisions.md A296). A
         // process of one executor keeps its constant addresses.
         ...(executors > 1 && typeof engine.sharedLayout === 'function'
-            ? { sharedLayout: engine.sharedLayout(own) } : {}),
+            ? { sharedLayout: engine.sharedLayout(spaceRun === null ? own
+                : engine.inRun(own, spaceRun)) } : {}),
         config: { ...(trapPort === undefined ? {} : { trapPort }),
             ...corkConfig,
             // On the guest's clock the translation is done on this thread: a
@@ -3306,7 +3332,7 @@ export function createCorkHost(config){
         // the program's own closed one by them. A hold waited out is an access to make
         // again, whatever the flags say by now: it waits the next one out too.
         const found = flags.get(pageOf(address));
-        if ((found & PAGE_HELD) === 0)
+        if (!heldPage(pageOf(address)))
         {
             return (found & PAGE_INACCESSIBLE) === 0;
         }
@@ -3425,6 +3451,12 @@ export function createCorkHost(config){
         section?.enter();
         try
         {
+            // Asked inside the section: a run left is left once no section entered before
+            // this look is open, so no code made for it runs after.
+            if (runWord !== null && Atomics.load(runWord, 0) === RUN_LEFT)
+            {
+                runtime.runLeft?.();
+            }
             return runSliceInside(maxInstructions);
         }
         finally
@@ -4380,7 +4412,7 @@ export function createCorkHost(config){
                         }
                         // A held page the program opens stays closed until the hold ends;
                         // one it closes stays closed after (`keptShut`, `holdPages`).
-                        const holding = (runtime.pages.get(page) & PAGE_HELD) !== 0;
+                        const holding = heldPage(page);
                         if (open && !holding)
                         {
                             runtime.pages.clearRange(page * 4096, 4096, PAGE_INACCESSIBLE);
@@ -4478,8 +4510,10 @@ export function createCorkHost(config){
             for (let page = pageOf(start); page < end / 4096; page++)
             {
                 const pageFlags = flags.get(page);
-                if ((pageFlags & PAGE_HELD) === 0 && ((pageFlags & PAGE_INACCESSIBLE) !== 0
-                    || engineHolds(page * 4096) || (mapped && !isBacked(page >>> 4))))
+                // One flat code finds elsewhere has no flag of its own to be held by.
+                if (!heldPage(page) && ((pageFlags & PAGE_INACCESSIBLE) !== 0
+                    || engineHolds(page * 4096) || (mapped && !isBacked(page >>> 4))
+                    || (spaceRun !== null && !inRunNow(page >>> 4))))
                 {
                     return false;
                 }
@@ -4498,7 +4532,7 @@ export function createCorkHost(config){
             let earlier;
             for (let page = low; page < end / 4096; page++)
             {
-                if ((flags.get(page) & PAGE_HELD) !== 0)
+                if (heldPage(page))
                 {
                     continue;
                 }
@@ -4567,7 +4601,7 @@ export function createCorkHost(config){
             const last = pageOf(Math.min(spaceTop, start + length) - 1);
             for (let page = pageOf(start); page <= last; page++)
             {
-                if ((flags.get(page) & PAGE_HELD) !== 0)
+                if (heldPage(page))
                 {
                     return true;
                 }

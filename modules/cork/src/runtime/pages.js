@@ -43,8 +43,18 @@ import { FRAME_CHECK, deltaOf } from '@bottlify/cellar';
  */
 export const PageFlag = Object.freeze({
     INACCESSIBLE: 1, HAS_CODE: 2, WATCH: 4, CLOSED: 8, NO_EXECUTE: 16, VOLATILE: 32,
-    WRITTEN: 64,
+    WRITTEN: 64, AWAY: 128,
 });
+
+/**
+ * What closes a page to translated code: INACCESSIBLE, and to code flat over a space's run
+ * (`flatLayout`) AWAY too. A frame with no page, or with one outside the run, is told framed
+ * code by its entry and flat code by this flag alone; the interpreters read the entry.
+ *
+ * @param {{ runBase?: number }} layout @param {boolean} flat
+ */
+export const shutTo = (layout, flat)=>(flat && layout.runBase !== undefined
+    ? PageFlag.INACCESSIBLE | PageFlag.AWAY : PageFlag.INACCESSIBLE);
 
 /**
  * What a store tests its page for past INACCESSIBLE: translated code there, or

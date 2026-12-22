@@ -26,7 +26,7 @@ import { isX87Opcode } from '../decode/decoder.js';
 import { Mechanism, Tables, spaceBits, wrappedAddress } from '../runtime/layout.js';
 
 export { wrappedAddress };
-import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
+import { PageFlag, STORE_FLAGS, shutTo } from '../runtime/pages.js';
 import { FRAME_CHECK, FRAME_CLOSED, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED }
     from '@bottlify/cellar';
 import { I32, I64 } from './flags.js';
@@ -298,11 +298,11 @@ export function checkAccess(e, size, options = NO_OPTIONS){
     }
     const table = pageFlagsAt(e.layout);
     const noting = store && size <= 16;
-    const bits = PageFlag.INACCESSIBLE | (noting ? STORE_FLAGS : 0)
+    const bits = e.context.shut | (noting ? STORE_FLAGS : 0)
         | (e.context.watchWrites ? PageFlag.WATCH : 0);
     pageIndex(e, 0, whole);
     loadFlags(e, table, size > 1 ? 'i32_16u' : 'i32_8u')
-        .localTee(Local.pflags).i32const(size > 1 ? bits * 0x01010101 : bits).op(I32.and);
+        .localTee(Local.pflags).i32const(size > 1 ? bits * 0x01010101 | 0 : bits).op(I32.and);
     if (window)
     {
         beyond(e);
@@ -323,7 +323,7 @@ export function checkAccess(e, size, options = NO_OPTIONS){
         pageIndex(e, size - 1, whole);
         b.loadAt('i32_8u', table).op(I32.or).localSet(Local.pflags);
     }
-    b.localGet(Local.pflags).i32const(PageFlag.INACCESSIBLE).op(I32.and);
+    b.localGet(Local.pflags).i32const(e.context.shut).op(I32.and);
     e.openGuard('inaccessible', EMPTY);
     faultHere(e, counted);
     e.close();
@@ -411,7 +411,7 @@ function takeFrameEntry(e, size, counted, testPages, whole){
         b.if(ValType.i32);
         pageIndex(e, 0, whole);
         loadFlags(e, pageFlagsAt(e.layout), size > 1 ? 'i32_16u' : 'i32_8u')
-            .i32const(size > 1 ? PageFlag.INACCESSIBLE * 0x0101 : PageFlag.INACCESSIBLE)
+            .i32const(size > 1 ? e.context.shut * 0x0101 : e.context.shut)
             .op(I32.and);
         b.else().i32const(0).end().op(I32.or);
     }
@@ -871,7 +871,7 @@ export function addWindowHitHelper(m, layout, spanHit){
     b.loadAt('i32_8u', flags);
     page(1);
     b.loadAt('i32_8u', flags);
-    b.op(I32.or).i32const(PageFlag.INACCESSIBLE).op(I32.and);
+    b.op(I32.or).i32const(shutTo(layout, true)).op(I32.and);
     b.if(EMPTY);
     b.i32const(1).op(0x0f); // return
     b.end();
@@ -3113,10 +3113,10 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         // for a group that stores. Only when a flag is up are the window's own
         // pages and the stores' granules looked at.
         const stores = plan.get(id, SPAN);
-        const bits = PageFlag.INACCESSIBLE | (stores ? STORE_FLAGS : 0);
+        const bits = e.context.shut | (stores ? STORE_FLAGS : 0);
         pageIndex(e, 0, true);
         loadFlags(e, table, 'i32_16u').localTee(Local.pflags)
-            .i32const(bits * 0x01010101).op(I32.and);
+            .i32const(bits * 0x01010101 | 0).op(I32.and);
         if (e.width.bits === 64)
         {
             b.op(I32.or);
@@ -3585,7 +3585,7 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
             // Three pages' flags cover no more.
             throw new Error(`emit: a stream window of ${width} bytes`);
         }
-        const bits = PageFlag.INACCESSIBLE | (stream.store ? PageFlag.HAS_CODE : 0);
+        const bits = e.context.shut | (stream.store ? PageFlag.HAS_CODE : 0);
         const reach = [0, Math.min(4096, width - 1), width - 1];
         reach.forEach((at, k)=>{
             pageIndex(e, at, true);
@@ -3871,7 +3871,7 @@ function closedUnder(e, first, width, whole){
     b.localGet(low);
     loadFlags(e, table, 'i32_8u');
     b.localGet(high);
-    loadFlags(e, table, 'i32_8u').op(I32.or).i32const(PageFlag.INACCESSIBLE).op(I32.and)
+    loadFlags(e, table, 'i32_8u').op(I32.or).i32const(e.context.shut).op(I32.and)
         .localTee(shut);
     b.op(I32.eqz).localGet(low).localGet(high).op(I32.eq).op(I32.and);
     b.if(EMPTY);
@@ -4128,7 +4128,7 @@ export function fixedFrameMiss(e, local, pages){
     }
     if (!first)
     {
-        b.i32const(PageFlag.INACCESSIBLE).op(I32.and).op(I32.or);
+        b.i32const(e.context.shut).op(I32.and).op(I32.or);
     }
     b.else().i32const(0).end();
 }

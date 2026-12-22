@@ -447,6 +447,8 @@ export function createCorkRuntime(env){
         closedReached(){
             heldAt = -1;
         },
+        /** The host's space left its run (`inRun`): regions read the frame table from now on. */
+        runLeft: ()=>rt.framesMapped(),
         /** Whether translated reads test their pages now. */
         readsChecked: ()=>rt.readsChecked,
         /**

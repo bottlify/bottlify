@@ -250,7 +250,11 @@ for the access keeps testing one window for several (`closedReached`).
   read tested. A host tells the runtime what it wrote (`framesWritten`), as it tells page flags;
   at the first entry flat addressing does not reproduce, the flat regions go as code written
   over does, every executor follows at its next slice, and regions read the table from then on,
-  the addressing a part of each translation's store key. Outside
+  the addressing a part of each translation's store key. A 32-bit process may ask for its memory
+  as one run of the run's memory (`flatSpace`, off by default): each frame then lies as far past
+  its address as the run begins, code adds that constant and reads no entry (`inRun`), and a
+  frame with no memory under it, or one outside the run, has a page flag of its own (`AWAY`) that
+  closes it to this code alone, so the access is left to the interpreter. Outside
   precise mode reads of a mapped frame are not checked until the program first touches a page it
   cannot reach; from that fault on, every region tests the pages it reads. Every write checks the page's flag byte (the accesses a block makes off one register once
   for all of them, as one window). A store through `esp` alone goes unchecked while no translated

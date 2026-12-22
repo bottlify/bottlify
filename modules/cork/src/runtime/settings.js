@@ -206,6 +206,10 @@ export const SETTINGS = {
     // operation, and programs do not read a NaN's sign.
     exactNaN: { kind: 'debug', value: false,
         doc: 'Every NaN a float operation makes carries x86\'s sign, not the host\'s.' },
+    // Off until the memory gives a process one run (`Frames.window`) by default.
+    flatSpace: { kind: 'debug', value: false,
+        doc: 'A 32-bit process\'s memory asked for as one run, which its translated code addresses'
+            + ' with no table read; the frame table where none is had, and once the run is left.' },
     // Left unset, reads are wrapped into RAM (one `and` for a shift, a load and
     // a branch) until the program first touches a closed page where it is
     // tested -- the interpreter, a store -- and tested from then on
