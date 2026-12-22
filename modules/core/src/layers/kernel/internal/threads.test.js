@@ -394,6 +394,76 @@ test('among ready threads a turn lasts turnMs at the executor\'s rate: no less t
     assert.equal(sched.runOnce().instructions, 5000, 'a deadline near: the quantum');
 });
 
+/** Threads whose every turn is a quarter of a host ms, and a quantum of one. @param {any} [how] */
+function quarters(how){
+    let wall = 0;
+    const cpu = fakeCpu(Infinity);
+    /** What the running thread does in its turn. @type {(name: string) => void} */
+    let during = ()=>{};
+    /** @type {any} */
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000, turnMs: 0.25,
+        quantumMs: 1, wall: ()=>wall, now: ()=>wall, ...how });
+    cpu.runSlice = max=>{
+        during(sched.current()?.name);
+        wall += 0.25;
+        return max;
+    };
+    const made = Object.fromEntries(['a', 'b', 'c', 'd'].map((name, at)=>[name,
+        sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000 + at * 0x1000, name })]));
+    return { sched, a: made.a, b: made.b, c: made.c, d: made.d, turns: (/** @type {number} */ count, act = during)=>{
+        during = act;
+        const ran = Array.from({ length: count }, ()=>sched.runOnce().ran.name).join('');
+        during = ()=>{};
+        return ran;
+    } };
+}
+
+test('a thread keeps its place among its equals until its quantum is used, however many turns'
+    + ' that is', ()=>{
+    const { sched, c, d, turns } = quarters();
+    sched.block(c, 'an event');
+    sched.block(d, 'an event');
+    assert.equal(turns(12), 'aaaabbbbaaaa');
+    const each = quarters({ quantumMs: undefined });
+    assert.equal(each.turns(8), 'abcdabcd', 'with none, a turn is a whole quantum');
+});
+
+test('a thread back from a wait runs before its equals, those woken first before the later, and'
+    + ' the one it passed goes on with the rest of its quantum', ()=>{
+    const { sched, c, d, turns } = quarters();
+    sched.block(c, 'an event');
+    sched.block(d, 'an event');
+    assert.equal(turns(1, ()=>{
+        sched.wake(d);
+        sched.wake(c);
+    }), 'a');
+    const waits = (/** @type {string} */ name)=>name === 'c' && sched.block(c, 'an event')
+        || name === 'd' && sched.block(d, 'an event');
+    assert.equal(turns(7, waits), 'dcaaabb', 'a had one turn of its four');
+});
+
+test('a quantum goes on through a wait, so a thread that waits often does not starve its equals',
+    ()=>{
+        const { sched, a, c, d, turns } = quarters();
+        sched.block(c, 'an event');
+        sched.block(d, 'an event');
+        // a waits at the end of its every turn, for a time already come.
+        assert.equal(turns(10, name=>{
+            if (name === 'a')
+            {
+                sched.block(a, 'an event', { deadline: 0 });
+            }
+        }), 'aaaabbbbaa');
+    });
+
+test('a turn given away puts the thread behind its equals, its quantum whole again', ()=>{
+    const { sched, a, d, turns } = quarters();
+    sched.block(d, 'an event');
+    assert.equal(turns(1, ()=>sched.block(a, 'Sleep', { deadline: 0.25, result: 0,
+        yields: true })), 'a');
+    assert.equal(turns(12), 'bbbbccccaaaa');
+});
+
 test('a thread woken during a turn that runs past a quantum ends it, as a woken thread\'s boost'
     + ' would; a quantum\'s turn it does not', ()=>{
     /**

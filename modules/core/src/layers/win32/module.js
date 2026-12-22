@@ -4092,7 +4092,7 @@ export function createWin32Module(){
                             }
                             kernel.block(self, 'Sleep', {
                                 deadline: kernel.clock.virtualTime() + SLEEP_ZERO_ASIDE_MS,
-                                result: 0 });
+                                result: 0, yields: true });
                             return true;
                         },
                         // Where the running thread keeps its TLS slots: TlsSlots in

@@ -25,6 +25,13 @@ import { noteRing } from '../../system/note-ring.js';
 const TURN_MS = 0.25;
 
 /**
+ * Host ms of the processor a thread is owed before its equals, whatever number of turns that
+ * is (`createScheduler`'s `quantumMs`, `roadmap/decisions.md` A306). Windows' is some 30 ms: that
+ * long, a renderer beside a thread that computes misses frames.
+ */
+const QUANTUM_MS = 5;
+
+/**
  * Host ms of the processor a starved thread is raised for: two quanta of a Windows client, two
  * clock ticks of 15.625 ms each (`roadmap/decisions.md` A305).
  */
@@ -375,6 +382,7 @@ export function createKernelModule(){
                 quantum: config?.quantum ?? 100_000,
                 // A quantum asked for is kept to the instruction: a test's, a profile's.
                 turnMs: config?.quantum === undefined ? TURN_MS : undefined,
+                quantumMs: config?.quantum === undefined ? QUANTUM_MS : undefined,
                 boostMs: config?.quantum === undefined ? BOOST_MS : undefined,
                 // Where a process of several executors runs its ready threads:
                 // spread, unless a debugging run concentrates them.

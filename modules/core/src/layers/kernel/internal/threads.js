@@ -341,6 +341,9 @@ function isOpen(remotes, index){
  *        instructions the thread retires a ms make it: no fewer than a quantum, no more
  *        than a solo one. One that calls the host ends once it has lasted that long
  *        (`turnOver`), whatever it retired. Unset, every such turn is a quantum.
+ * @param {number} [options.quantumMs]  Host ms of the processor a thread is owed before its
+ *        equals (`giveWay`), however many turns that is: a turn's end is the host's look, and
+ *        a program is not to see it as a place lost. Unset, every turn is a whole quantum.
  * @param {number} [options.soloQuantum]  Retired instructions per turn of a thread no other
  *        is ready beside, with no other executor and no deadline near (`SOLO_CLEAR_MS`); ten
  *        quanta unless given.
@@ -854,6 +857,7 @@ export function createScheduler(options){
         thread.state = ThreadState.READY;
         thread.readySince = expiringAt[0];
         thread.waitingOn = null;
+        rejoin(thread);
         expiries++;
         for (let at = 0; at < onExpiry.length; at++)
         {
@@ -884,6 +888,47 @@ export function createScheduler(options){
         // A timer cancelled from inside another's callback is not fired.
         timers.takeDue(at, fireTimer);
         waits.takeDue(at, expireWait);
+    };
+
+    const quantumMs = options.quantumMs ?? 0;
+    /**
+     * To the back of the queue, its quantum whole again: what it had is used, or given away.
+     * @param {any} thread
+     */
+    const giveWay = thread=>{
+        thread.quantumUsed = 0;
+        threads.push(removeAt(threads, threads.indexOf(thread)));
+    };
+    /**
+     * The place of a thread whose wait has ended: before those that compute, as Windows'
+     * boost for a wait satisfied puts it, and behind those woken before it. One whose quantum
+     * is used goes to the back, or a thread that waits often would starve its equals.
+     * @param {any} thread
+     */
+    const rejoin = thread=>{
+        if (quantumMs === 0)
+        {
+            return;
+        }
+        if (thread.gaveTurn)
+        {
+            // Behind its equals since then; the slice that gave the turn was counted after.
+            thread.quantumUsed = 0;
+            return;
+        }
+        if (thread.quantumUsed >= quantumMs)
+        {
+            giveWay(thread);
+            return;
+        }
+        removeAt(threads, threads.indexOf(thread));
+        let at = 0;
+        while (at < threads.length && threads[at].rejoined)
+        {
+            at++;
+        }
+        threads.splice(at, 0, thread);
+        thread.rejoined = true;
     };
 
     const boostMs = options.boostMs ?? 0;
@@ -1221,12 +1266,16 @@ export function createScheduler(options){
 
         next.boosted = false;
         next.takesTurn = false;
+        next.quantumUsed += held;
         if (next.state === ThreadState.RUNNING)
         {
             next.state = ThreadState.READY;
             next.readySince = now();
-            // To the back of the queue, so the next call picks someone else.
-            threads.push(removeAt(threads, threads.indexOf(next)));
+            next.rejoined = false;
+            if (next.quantumUsed >= quantumMs)
+            {
+                giveWay(next);
+            }
         }
 
     };
@@ -2900,6 +2949,12 @@ export function createScheduler(options){
                 lastRanAt: -Infinity,
                 /** When it last became ready without running: what starvation is measured from. */
                 readySince: now(),
+                /** Host ms it ran of the quantum it is owed before its equals (`quantumMs`). */
+                quantumUsed: 0,
+                /** Back from a wait and not run since (`rejoin`). */
+                rejoined: false,
+                /** In a wait that gave its turn away: its place is behind its equals. */
+                gaveTurn: false,
                 /** Turns it was given for having been passed over too long. */
                 boosts: 0,
                 boosted: false,
@@ -3166,6 +3221,8 @@ export function createScheduler(options){
          * @param {Object} [timed]
          * @param {number} [timed.deadline]  Guest time after which it wakes anyway.
          * @param {number} [timed.result]    What the call answers when it does.
+         * @param {boolean} [timed.yields]   The program gives the rest of its quantum away
+         *     (Sleep(0), SwitchToThread): it goes behind its equals.
          */
         block(thread, reason, timed){
             note(thread, 'waits', reason ?? '?');
@@ -3178,6 +3235,12 @@ export function createScheduler(options){
             thread.timeoutResult = timed?.result ?? 0;
             thread.shortWait = thread.deadline !== null && thread.deadline - now() <= SHORT_WAIT_MS;
             thread.blockedAt = wall();
+            thread.rejoined = false;
+            thread.gaveTurn = quantumMs > 0 && timed?.yields === true;
+            if (thread.gaveTurn)
+            {
+                giveWay(thread);
+            }
             // Whether a queued APC may end this wait early. Set for the one
             // block made inside an alertable call and no other, and gone again
             // at the wake: a later wait that is not alertable must not be
@@ -3201,6 +3264,7 @@ export function createScheduler(options){
             }
             thread.state = ThreadState.READY;
             thread.wokenOnly = true;
+            rejoin(thread);
             thread.readySince = now();
             thread.waitingOn = null;
             thread.deadline = null;

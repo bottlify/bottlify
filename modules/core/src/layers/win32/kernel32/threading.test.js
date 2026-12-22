@@ -1377,12 +1377,13 @@ test('SwitchToThread stands aside for a ready thread and answers nonzero when it
         assert.equal(fns.SwitchToThread.handler(), PARKED);
         assert.deepEqual(parked, [current]);
         assert.deepEqual(kernel.state.blocked, [{ thread: current, reason: 'SwitchToThread',
-            timed: { deadline: 500, result: 1 } }], 'behind one of its own priority, no longer');
+            timed: { deadline: 500, result: 1, yields: true } }],
+        'behind one of its own priority, no longer');
 
         /** @type {any} */ (kernel).threads = ()=>[current, { state: 'ready', priority: -2 }];
         current.priority = 2;
         fns.SwitchToThread.handler();
-        assert.deepEqual(kernel.state.blocked[1].timed, { deadline: 501, result: 1 },
+        assert.deepEqual(kernel.state.blocked[1].timed, { deadline: 501, result: 1, yields: true },
             'a lower priority gets a moment of guest time, as the scheduler would pick the '
             + 'caller again at once');
     });

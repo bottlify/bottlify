@@ -299,6 +299,7 @@ test('a thread ended by another keeps its stack', async()=>{
     kernel.createThread({ entry: 0x00402000, name: 'second' });
 
     kernel.runOnce();
+    kernel.sleep(first, 1000);
     kernel.runOnce();
     assert.notEqual(kernel.currentThread(), first);
     kernel.exitThread(first, 1);
@@ -333,6 +334,7 @@ test('a thread said to have ended itself gives its stack back whoever is running
     kernel.createThread({ entry: 0x00402000, name: 'second' });
 
     kernel.runOnce();
+    kernel.sleep(first, 1000);
     kernel.runOnce();
     assert.notEqual(kernel.currentThread(), first);
     kernel.exitThread(first, 1, true);

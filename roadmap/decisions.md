@@ -3048,6 +3048,28 @@ turns counted in instructions left that thread some 4 % (a frame of 8000 host ca
 the thread done in 8.0 s and not in 14; medians of five runs). On two executors or three neither
 changes: 11.3 and 11.4 ms. *2026-12-22.*
 
+**A306. A thread keeps its place among its equals for 5 ms of the processor, however many turns
+that is.** The host looks every quarter of a millisecond, and that is its own business: on Windows a
+thread runs until its quantum is used, it waits or it gives its turn away. Losing its place at each
+look, a thread was cut in half between two calls that belong together, a file's seek and its read.
+What it used is one figure, kept through its waits. A thread whose wait ends goes before its equals,
+behind those woken earlier, unless its quantum is used; `Sleep(0)` and `SwitchToThread` put it
+behind them. A305's raise is above all this. The 5 ms are chosen, not Windows' (some 30 ms there):
+at 20 ms a renderer beside a computing thread had 72 to 84 frames of 600 over 25 ms. Medians of five
+runs, the lookups of three, Node 24.24.0, 4 cores:
+
+| | instruction turns | 0.25 ms turns | with the 5 ms |
+| --- | --- | --- | --- |
+| lookups cut in half, worst of four programs, of 3000 (3 executors) | 21 | 427 | 23 |
+| frame beside a computing thread, 1 executor | 7.7 ms | 13.4 ms | 11.9 ms |
+| that thread, 1 executor | not done in 14 s, 0.7 s of it had | done in 7.8 s | done in 7.2 s |
+| the frame on 2 and on 3 executors | 9.9, 9.8 ms | 9.0, 10.1 ms | 9.1, 9.3 ms |
+| calls of a `Sleep(0)` loop beside an equal, a run (3 runs) | 2172 | 2150 | 330 |
+
+The first column never lets the computing thread finish: that is why the short turn exists. The
+price: on one executor one run of five had 42 frames of 450 over 25 ms, the others 2 to 6.
+*2026-12-22.*
+
 ## Graphics replies under pressure (2026-12-15)
 
 The graphics worker serves several roots. A full reply ring must leave it
