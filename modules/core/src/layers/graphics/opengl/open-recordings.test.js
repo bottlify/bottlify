@@ -331,8 +331,9 @@ for (const where of PLACES)
         test(`drawn on the ${where}: one context that never swaps is sent as it fills: ${what}`,
             { timeout: 60_000 }, async t=>{
                 const { gpu, process } = await runOn(t, where, { quiet: true });
-                const { api, guest } = await process();
-                const table = api.create('opengl', { present: ()=>{} }).table;
+                const { api, guest, caughtUp } = await process();
+                const opengl = api.create('opengl', { present: ()=>{} });
+                const { table } = opengl;
                 /** @param {string} name @param {number[]} args */
                 const gl = (name, ...args)=>table[name].handler(args);
                 const at = guest.allocate(0x1000);
@@ -381,6 +382,7 @@ for (const where of PLACES)
                     await new Promise(resolve=>{
                         setImmediate(resolve);
                     });
+                    await caughtUp(opengl);
                 }
                 await gl('glReadPixels', 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, at + 0x100);
                 assert.ok(most < rounds * draws / 4, `${most} draws of ${rounds * draws} sent`
