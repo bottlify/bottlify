@@ -48,15 +48,16 @@ const ALONE = 'runs alone, where nothing else takes the processor: npm run test:
  * `countLighting` 38, `formatsOf` 36. On dc3df6295, the renderer's: `prepareProgram` 139 and
  * its map's `set` 10, `bufferFor` 98, `drawIndexedPrimitive` 84, the arena's `take` 74,
  * `prepareDraw` 34, `replayInto` 31, `replay`'s iterator 24, `shaderVertexBlocks` 19,
- * `record` 18, `pipelineKey` 22. The bench rounds a site's bytes a frame to whole
- * KB, and a limit is the most it may read, that included; one sample alone reads as 1 KB,
- * so a site that makes nothing is held at 3.
+ * `record` 18, `pipelineKey` 22. `keep` and `namedRange` are one site, as V8 inlines the
+ * first into the second in one run of some: 12 on daa38ef9e. The bench rounds a site's
+ * bytes a frame to whole KB, and a limit is the most it may read, that included; one sample
+ * alone reads as 1 KB, so a site that makes nothing is held at 3.
  * @type {Record<'worker' | 'engine', [RegExp, number][]>}
  */
 const CUT = {
     engine: [[/^make commands\.js/, 3], [/drawnStreams /, 3], [/commandObjects /, 4],
         [/unwrap replay\.js/, 3], [/shipPending /, 3], [/namedRange /, 3],
-        [/scanIndices /, 3]],
+        [/keep drawn\.js/, 3], [/scanIndices /, 3]],
     worker: [[/samplerEntriesOf /, 3], [/samplerBindingsOf /, 3], [/overTaken /, 3],
         [/takenView /, 3], [/copyOf in-place/, 3], [/writtenSpans /, 8], [/value wire\.js/, 3],
         [/^make commands\.js/, 3], [/^blockFor /, 3], [/countLighting /, 3], [/formatsOf /, 3],
