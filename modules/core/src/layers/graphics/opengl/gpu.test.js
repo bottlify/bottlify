@@ -159,6 +159,52 @@ test('a value written in place after a draw does not change what the cached unif
     }
 });
 
+test('a frame of draws and clears leaves nothing a draw or a clear of the renderer\'s own',
+    async()=>{
+        const gpu = createFakeDevice({ quiet: true });
+        const renderer = createGpuRenderer({
+            backend: createBackend({ scratches: testScratch, device: gpu.device,
+                queue: gpu.queue, presentTo: ()=>{} }),
+            createSampler: descriptor=>({ kind: 'sampler', descriptor }),
+        });
+        /** @type {any} */
+        const context = createGlContext({ run: glRun, holds: roomy.api.hold,
+            memory: { guest: portOver(new Uint8Array(0x10000)) }, gpu: renderer });
+        context.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24 });
+        context.glGenBuffersARB(1);
+        context.glBindBufferARB(GL.ARRAY_BUFFER, 1);
+        context.glBufferDataARB(GL.ARRAY_BUFFER, 3 * STRIDE, 0x1000, GL.STATIC_DRAW);
+        context.glEnableClientState(GL.VERTEX_ARRAY);
+        context.glVertexPointer(3, GL.FLOAT, STRIDE, 0);
+        const FRAMES = 20;
+        const DRAWS = 200;
+        const CLEARS = 100;
+        const frames = async()=>{
+            for (let frame = 0; frame < FRAMES; frame++)
+            {
+                for (let n = 0; n < DRAWS; n++)
+                {
+                    if (n % (DRAWS / CLEARS) === 0)
+                    {
+                        context.glClear(GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
+                    }
+                    context.glColor4f(n & 1, 0.5, 0.25, 1);
+                    context.glDrawArrays(GL.TRIANGLES, 0, 3);
+                }
+                renderer.present(context);
+                await renderer.settled();
+            }
+        };
+        for (let round = 0; round < 5; round++)
+        {
+            await frames();
+        }
+        const bytes = await bytesAllocatedBy(frames, { within: 'opengl/gpu.js', windows: 6 });
+        // A clear's scope was 64 bytes, a draw's number 12; a frame's replay is what is left.
+        const frame = bytes / FRAMES;
+        assert.ok(frame < 5000, `${frame} bytes a frame of ${DRAWS} draws, ${CLEARS} clears`);
+    });
+
 test('vertices given by calls, each with a colour, a normal and coordinates of its own, are'
     + ' drawn with them and make no garbage a vertex', async()=>{
     const r = rig();
