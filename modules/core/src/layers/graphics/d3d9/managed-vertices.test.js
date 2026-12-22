@@ -26,6 +26,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from './constants.js';
+import { commandSlot } from './commands.js';
 import { createDirect3D9 } from './device.js';
 import { D3DLOCK_NO_DIRTY_UPDATE } from './resources.js';
 
@@ -168,11 +169,35 @@ function storeWatch(){
  * @param {ReturnType<typeof random>} next @param {number} pool
  * @param {boolean} lagging  recorded, and played only at `take`
  * @param {8 | 9} [version]  Direct3D's
- * @param {{ usage?: number, ofIndices?: boolean }} [made]  `ofIndices`: index buffers of the
- *     same sizes, whose draws are told by their indices
+ * @param {{ usage?: number, ofIndices?: boolean, atDraw?: (() => void) | null,
+ *     verifyDynamic?: boolean }} [made]
+ *     `ofIndices`: index buffers of the same sizes, whose draws are told by their indices;
+ *     `atDraw`: told each draw the played device is about to make, for a program that
+ *     stores meanwhile
  */
-async function program(next, pool, lagging, version = 9, { usage = 0, ofIndices = false } = {}){
+async function program(next, pool, lagging, version = 9, { usage = 0, ofIndices = false,
+    atDraw = null, verifyDynamic = false } = {})
+{
     const factory = version === 8 ? createDirect3D8 : createDirect3D9;
+    /** The played device. @type {any} */
+    let played = null;
+    /** @param {any} options */
+    const observed = options=>{
+        /** @type {any} */
+        const root = factory({ ...options, verifyDynamic });
+        const create = root.CreateDevice;
+        root.CreateDevice = (/** @type {any} */ asked, /** @type {any} */ out)=>{
+            const hr = create.call(root, asked, out);
+            played = out.device;
+            const draw = out.device.DrawPrimitive;
+            out.device.DrawPrimitive = (/** @type {number[]} */ ...args)=>{
+                atDraw?.();
+                return draw.apply(out.device, args);
+            };
+            return hr;
+        };
+        return root;
+    };
     const shared = await sharedGuest({ ramBytes: 4 << 20 });
     const { ram } = shared;
     const gpu = createFakeDevice();
@@ -200,7 +225,7 @@ async function program(next, pool, lagging, version = 9, { usage = 0, ofIndices 
     {
         const rings = placeRings(shared.run);
         const receiver = createReceiver({ rings, run: shared.run, played: playedDirect3D(
-            factory, { ...services, borrower: shared.borrower,
+            observed, { ...services, borrower: shared.borrower,
                 writeBack: shared.raw.setBytes }) });
         const sender = createSender({ rings, run: shared.run, lending: shared.lent,
             whileFull: ()=>receiver.take() });
@@ -325,8 +350,42 @@ async function program(next, pool, lagging, version = 9, { usage = 0, ofIndices 
         wanted.push(Buffer.from(ram.buffer, ram.byteOffset + buffer.base, count * 2)
             .toString('hex'));
     };
-    return { device, parameters, order, ram, lentBytes: ()=>lentBytes(), fences: ()=>fences,
-        buffers, ok, lock, store, draw, drawThrough, begin, take: ()=>take(),
+    /**
+     * Draws the device's command ring carried, one call of the played side: triangles, or
+     * indexed points the processor gathers.
+     *
+     * @param {[buffer: any, first: number, count: number, points?: boolean][]} draws
+     */
+    const drawRun = draws=>{
+        /** @type {number[]} */
+        const records = [];
+        const objects = [];
+        const record = (/** @type {string} */ name, /** @type {number[]} */ ...args)=>
+            void records.push(commandSlot(name), (2 + args.length) * 4, ...args);
+        for (const [buffer, first, count, points] of draws)
+        {
+            record('SetStreamSource', 0, buffer.base, 0, STRIDE);
+            objects.push(buffer);
+            if (points)
+            {
+                record('DrawIndexedPrimitive', D3DPT.POINTLIST, first, 0, 200, 0, count);
+            }
+            else
+            {
+                record('DrawPrimitive', D3DPT.TRIANGLELIST, first, count / 3);
+            }
+            wanted.push(Array.from({ length: count }, (_, k)=>Buffer.from(ram.buffer,
+                ram.byteOffset + buffer.base + (first + (points ? order[k] : k)) * STRIDE, STRIDE)
+                .toString('hex')).join());
+        }
+        assert.equal(device.commands(new Uint8Array(new Uint32Array(records).buffer), objects),
+            draws.length * 2);
+    };
+    return { device, drawRun, parameters, order, ram, lentBytes: ()=>lentBytes(),
+        fences: ()=>fences, buffers, ok, lock,
+        store, draw, drawThrough, begin, take: ()=>take(),
+        /** What the probe of a device played later found (`verifyDynamic`). */
+        probed: ()=>played.diagnostics().verifyDynamic,
         /** The last frame shown: what each draw read, and the copies its buffers kept. */
         finish: async()=>{
             ok(device.EndScene());
@@ -912,4 +971,80 @@ for (const version of /** @type {const} */ ([8, 9]))
             }
         });
     }
+}
+
+test('a store to a dynamic buffer or a texture drawn earlier in the run being played waits for'
+    + ' nothing, and each draw reads what memory held at it', async()=>{
+    let played = 0;
+    let during = ()=>{};
+    const { device, buffers: [first, second], ok, store, drawRun, take, finish } =
+        await program(random(21), D3DPOOL.DEFAULT, true, 9, { usage: DYNAMIC, atDraw: ()=>{
+            if (++played === 2)
+            {
+                during();
+            }
+        } });
+    /** @type {any} */
+    const made = {};
+    ok(device.CreateTexture(16, 16, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, made));
+    const { texture } = made;
+    /** @type {any} */
+    const out = {};
+    ok(texture.LockRect(0, out, null, 0));
+    const texels = out.pBits ?? out.locked?.pBits;
+    store(texels, 16 * 16 * 4);
+    ok(texture.UnlockRect(0));
+    ok(device.SetTexture(0, texture));
+    take();
+    store(first.base, 960);
+    store(second.base, 960);
+    /** @type {unknown} */
+    let waited = null;
+    // Read by this thread, which stores too: a store that waits times out.
+    during = ()=>{
+        try
+        {
+            store(first.base, 960);
+            store(texels, 16 * 16 * 4);
+        }
+        catch (e){
+            waited = e;
+        }
+    };
+    drawRun([[first, 0, 30], [second, 0, 30], [first, 6, 30]]);
+    take();
+    const { drawn, wanted } = await finish();
+    assert.equal(waited, null);
+    assert.equal(played, 3);
+    assert.deepEqual(drawn, wanted);
+});
+
+for (const { managed, verifyDynamic } of [{ managed: true, verifyDynamic: false },
+    { managed: false, verifyDynamic: false }, { managed: false, verifyDynamic: true }])
+{
+    test(`points the processor gathers from a ${managed ? 'managed buffer still locked'
+        : 'dynamic buffer'}, after a draw of the same run read it for the GPU, hold what memory`
+        + ` held at the run${verifyDynamic ? ', and the probe finds no byte stale' : ''}`,
+    async()=>{
+        const { buffers: [buffer], ok, lock, store, drawRun, take, finish, probed } =
+            await program(random(22), managed ? D3DPOOL.MANAGED : D3DPOOL.DEFAULT, true, 9,
+                { usage: managed ? 0 : DYNAMIC, verifyDynamic });
+        take();
+        const bits = managed ? lock(buffer, 0, 0) : buffer.base;
+        store(bits, 4800);
+        drawRun([[buffer, 0, 210], [buffer, 10, 40, true], [buffer, 20, 30]]);
+        store(bits, 4800);
+        take();
+        if (managed)
+        {
+            ok(buffer.Unlock());
+        }
+        const { drawn, wanted } = await finish();
+        assert.deepEqual(drawn, wanted);
+        if (verifyDynamic)
+        {
+            const { ranges, copyStale } = probed();
+            assert.deepEqual([ranges > 0, copyStale], [true, 0]);
+        }
+    });
 }

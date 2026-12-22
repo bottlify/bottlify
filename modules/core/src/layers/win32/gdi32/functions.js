@@ -6318,15 +6318,13 @@ export function createGdiFunctions(host){
                 host.windowContextCurrent?.(hdc >>> 0);
             }
             const bounds = dc.bounds;
-            const size = bounds
-                ? { width: bounds.right - bounds.left, height: bounds.bottom - bounds.top }
-                : surfaceOf(dc);
+            const size = bounds ? null : surfaceOf(dc);
             const own = dc.kind === 'window' && dc.window !== 0;
             return {
                 key: own ? `window:${dc.window}` : `dc:${dc.hdc}`,
                 window: own ? dc.window : 0,
-                width: size.width,
-                height: size.height,
+                width: size ? size.width : bounds.right - bounds.left,
+                height: size ? size.height : bounds.bottom - bounds.top,
                 memory: dc.kind === 'memory',
             };
         },

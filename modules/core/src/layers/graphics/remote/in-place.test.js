@@ -23,9 +23,9 @@ import { indexBounds } from '../opengl/gpu-layout.js';
  * the lender of a recording side over it and the program's memory as a played device
  * reads it, through the lending's borrower.
  *
- * @param {number} base @param {number} [length]
+ * @param {number} base @param {number} [length] @param {boolean} [takesIn]
  */
-async function inPlaceOver(base, length = 1 << 16){
+async function inPlaceOver(base, length = 1 << 16, takesIn = false){
     const { run, ram, lending, borrowing } = await lendingOver(length);
     /** @type {[number, number[]][]} */
     const forwarded = [];
@@ -36,7 +36,7 @@ async function inPlaceOver(base, length = 1 << 16){
     const borrower = createBorrower(lending, (address, bytes)=>(address >= base
         && address + bytes <= base + length ? ram.byteOffset + address - base : -1), borrowing,
     detail=>void lost.push(detail));
-    const memory = createInPlace({ borrower,
+    const memory = createInPlace({ borrower, takesIn,
         forward: (address, bytes)=>void forwarded.push([address, [...bytes]]) });
     return { ram, memory, forwarded, lender, borrower, lost };
 }
@@ -164,6 +164,47 @@ test('a lend a call was given that no read reached is done once the call is play
     memory.readU8(0x1000);
     memory.unlend();
     assert.equal(lender.settled(ahead), true);
+});
+
+test('a range the device took in is done during the call: its lends settled, a store there waits'
+    + ' for nothing, and what a lend beside it holds is read as lent', async()=>{
+    const { ram, memory, lender } = await inPlaceOver(0, 1 << 16, true);
+    const watch = memory.watch(0x1000, 0x1000);
+    const lends = [[0x1000, 0x100], [0x1800, 0x100], [0x3000, 0x100]].map(([at, length])=>{
+        const lend = lender.lend(at, length);
+        memory.take(lend, at, length);
+        return lend;
+    });
+    const texels = lender.lend(0x4000, 0x100);
+    const beside = lender.lend(0x4100, 0x100);
+    memory.ahead(texels, 0x4000, 0x100);
+    memory.ahead(beside, 0x4100, 0x100);
+    memory.playing(true);
+    ram.fill(5, 0x3000, 0x3100);
+    memory.readBytes(0x1000, 0x1000);
+    memory.readBytes(0x3000, 0x100);
+    memory.readBytes(0x4000, 0x200);
+    memory.tookIn(0x1000, 0x1000);
+    assert.equal(lender.settled(lends[0]), false, 'not answered as brought yet: still to read');
+    assert.equal(watch.brought?.(0x1000, 0x1000, []), 4);
+    memory.tookIn(0x1000, 0x800);
+    memory.tookIn(0x1080, 0x1000);
+    assert.equal(lender.settled(lends[0]), true, 'the range\'s own');
+    assert.equal(lender.settled(lends[1]), true);
+    memory.tookIn(0x3000, 0x100);
+    assert.equal(lender.settled(lends[2]), false, 'another\'s, not brought');
+    memory.tookIn(0x4000, 0xff);
+    memory.tookIn(0x4001, 0x200);
+    assert.equal(lender.settled(texels), false, 'reaches past the range');
+    memory.tookIn(0x4000, 0x100);
+    assert.deepEqual([lender.settled(texels), lender.settled(beside)], [true, false]);
+    // This thread is the reader too: a claim that had to wait would throw.
+    assert.equal(lender.claim(0x1000, 0x1000) && lender.claim(0x4000, 0x100), true);
+    assert.equal(memory.readU8(0x3000), 5);
+    memory.playing(false);
+    memory.unlend();
+    assert.deepEqual([...lends, texels, beside].map(lend=>lender.settled(lend)),
+        [true, true, true, true, true]);
 });
 
 /** Watches that look at every page, the reference the stamps are held to. */

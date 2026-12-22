@@ -1217,3 +1217,20 @@ test('a frame and its passes leave a bounded few bytes of the backend\'s own', a
     // 290 now.
     assert.ok(bytes <= FRAMES * 450, `${bytes / FRAMES} bytes a frame of ${PASSES} passes`);
 });
+
+test('a report says what a frame writes into the copies dynamic buffers keep', async()=>{
+    const { backend } = harness();
+    const { LockFlags } = backend;
+    const vertices = backend.createDynamicBuffer({ size: 1024, usage: 0, label: 'vertices' });
+    for (const length of [64, 256, 0, 128])
+    {
+        const frame = backend.beginFrame();
+        if (length > 0)
+        {
+            vertices.unlock(vertices.lock(0, length, LockFlags.DISCARD));
+        }
+        frame.end();
+    }
+    assert.deepEqual(backend.dynamicHeld().copied, { frame: 0, most: 256, total: 448, frames: 3,
+        sameOver: 0, sameOverBytes: 0 });
+});

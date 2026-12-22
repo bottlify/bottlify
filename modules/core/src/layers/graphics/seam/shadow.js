@@ -315,6 +315,30 @@ export function createCommandReader(deps){
     const lengthAt = ramWords !== null ? wordAt : guest.load32;
     let tail = 0;
     let taken = 0;
+    /**
+     * The records being taken, named by their place: the ring is one, and what reads them
+     * keeps none of them past `take`. One of its own for a take made inside another.
+     */
+    const span = new GuestSpan(guest, ring, 0);
+    let reading = false;
+    /** @param {number} length */
+    const takeSpan = length=>{
+        if (reading)
+        {
+            return take(new GuestSpan(guest, ring + tail, length));
+        }
+        reading = true;
+        try
+        {
+            span.address = ring + tail;
+            span.length = length;
+            return take(span);
+        }
+        finally
+        {
+            reading = false;
+        }
+    };
     return {
         /**
          * @param {() => void} [before]  run once the ring is found to hold calls,
@@ -370,7 +394,7 @@ export function createCommandReader(deps){
                 {
                     // Keep the whole batch for state reconciliation. Calls may
                     // re-enter memory, so pass addresses, never borrowed pages.
-                    taken += take(new GuestSpan(guest, ring + tail, whole * 4));
+                    taken += takeSpan(whole * 4);
                 }
             }
             tail += whole * 4;

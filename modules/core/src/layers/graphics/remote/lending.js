@@ -82,6 +82,11 @@ export function placeOf(memory, frames, base, address, length, entryBytes = 4,
         : placeIn(tableAt(memory.buffer, frames, entryBytes, frameCount), base, address, length);
 }
 
+/** The view of each table by its memory's buffer and its place there: a table is one, and is
+ * asked at every look for where an address lies.
+ * @type {WeakMap<ArrayBufferLike, Map<number, Int32Array | BigInt64Array>>} */
+const tables = new WeakMap();
+
 /**
  * A space's frame table at `frames` of `buffer`, `count` entries of `entryBytes` each.
  *
@@ -89,8 +94,23 @@ export function placeOf(memory, frames, base, address, length, entryBytes = 4,
  * @param {number} count
  * @returns {Int32Array | BigInt64Array}
  */
-const tableAt = (buffer, frames, entryBytes, count)=>(entryBytes === 8
-    ? new BigInt64Array(buffer, frames, count) : new Int32Array(buffer, frames, count));
+const tableAt = (buffer, frames, entryBytes, count)=>{
+    let made = tables.get(buffer);
+    if (made === undefined)
+    {
+        made = new Map();
+        tables.set(buffer, made);
+    }
+    let table = made.get(frames);
+    // A place given back and taken again may hold a table of another width.
+    if (table === undefined || table.BYTES_PER_ELEMENT !== entryBytes || table.length !== count)
+    {
+        table = entryBytes === 8 ? new BigInt64Array(buffer, frames, count)
+            : new Int32Array(buffer, frames, count);
+        made.set(frames, table);
+    }
+    return table;
+};
 
 /** Why a frame with FRAME_CHECK has it, where its bytes are not to be read by its delta. */
 const NOT_THERE = FRAME_OUT | FRAME_TRIMMED;

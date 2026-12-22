@@ -576,6 +576,9 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     => number[] } | null)} [watchWrites]
  *     Which pages of a range were written since a look: what a dynamic buffer
  *     uploads, compared against nothing. Absent where nothing can say.
+ * @property {(base: number, length: number) => void} [tookIn]
+ *     Told the range of the program's memory the renderer has copied and reads no more
+ *     during this call (`remote/in-place.js`).
  * @property {(descriptor: any)=>any} [createSampler]
  * @property {(bytes: number, cleared?: boolean)=>number} [allocate]
  *     Where a resource's storage goes. It has to be memory the guest can write
@@ -670,7 +673,7 @@ export function createDirect3D9(options = {}){
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
-        watchWrites, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
+        watchWrites, tookIn, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
         ...caps
     } = options;
     /** @type {DeviceCaps} */
@@ -683,7 +686,7 @@ export function createDirect3D9(options = {}){
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
-        watchWrites, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
+        watchWrites, tookIn, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
     };
     if (backend && !guest)
     {
@@ -1193,6 +1196,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             backend: services.backend,
             guest: /** @type {import('../../../system/port.js').Port} */ (services.guest),
             watchWrites: services.watchWrites,
+            tookIn: services.tookIn,
+            textureStorage: ()=>videoMemory.textures(),
             createSampler: services.createSampler ?? null,
             dumpDraws: services.dumpDraws,
             dumpEvery: services.dumpEvery,
@@ -1359,6 +1364,10 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         pooled.add(entry);
         return made;
     };
+
+    /** A texture's, its bytes counted by pool. @param {number} pool @param {number} usage @param {number} bytes */
+    const textureCount = (pool, usage, bytes)=>explicitCount(pool,
+        videoMemory.takeTexture(pool, usage, bytes), bytes);
 
     /** A resource the device owns: its first reference is one on the device. */
     const implicitCount = ()=>createReferenceCount({ implicit: true, owner: count });
@@ -2432,7 +2441,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const makeTexture = spec=>{
         const texture = createTexture({
             ...spec,
-            count: explicitCount(spec.pool, undefined,
+            count: textureCount(spec.pool, spec.usage,
                 chainBytes(spec.format, spec.width, spec.height, 1, spec.levels)
                 * (spec.cube ? 6 : 1)),
             allocate: spec.allocate ?? storageFor(spec.usage),
@@ -4506,7 +4515,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
             const chain = levels || volumeLevelCount(width, height, depth);
             const texture = createVolumeTexture({
                 width, height, depth, levels: chain, format, pool, usage,
-                count: explicitCount(pool, undefined,
+                count: textureCount(pool, usage,
                     chainBytes(format, width, height, depth, chain)), allocate, free,
             });
             renderer?.trackTexture?.(texture,

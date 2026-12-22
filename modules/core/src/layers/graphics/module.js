@@ -403,7 +403,8 @@ const roomsOf = cache=>({ scratch: name=>cache.scratch(name),
 /**
  * The drawable OpenGL sees for a device context: a window's is its client
  * area, whichever of its DCs names it, as one from GetWindowDC spans the frame
- * too (Wine's opengl32 test_window_dc). Anything else is as gdi32 describes it.
+ * too (Wine's opengl32 test_window_dc). Anything else is as gdi32 describes it. The size is
+ * put into the description, made for this one asking.
  *
  * @template {{ window: number, width: number, height: number }} T
  * @param {T | null} drawable
@@ -412,12 +413,24 @@ const roomsOf = cache=>({ scratch: name=>cache.scratch(name),
  * @returns {T | null}
  */
 export function clientDrawable(drawable, windows){
-    const client = drawable && drawable.window !== 0
-        ? windows.find(each=>Number(each.hwnd) === drawable.window)?.client ?? null
-        : null;
-    return drawable && client
-        ? { ...drawable, width: client.right - client.left, height: client.bottom - client.top }
-        : drawable;
+    if (!drawable || drawable.window === 0)
+    {
+        return drawable;
+    }
+    for (let k = 0; k < windows.length; k++)
+    {
+        const { hwnd, client } = windows[k];
+        if (Number(hwnd) === drawable.window)
+        {
+            if (client)
+            {
+                drawable.width = client.right - client.left;
+                drawable.height = client.bottom - client.top;
+            }
+            break;
+        }
+    }
+    return drawable;
 }
 
 export function createGraphicsModule(){
@@ -630,8 +643,9 @@ export function createGraphicsModule(){
                     openWrite: (address, length, stop)=>memory.openWrite(address, length, stop),
                     // Pages an OpenGL root lends where they lie, held from the
                     // program's writes until the worker has read them.
-                    holdPages: (address, length, reader)=>memory.holdPages(address, length,
-                        reader) ?? null,
+                    holdPages: (/** @type {number} */ address, /** @type {number} */ length,
+                        /** @type {any} */ reader, /** @type {boolean | undefined} */ anyway)=>
+                        memory.holdPages(address, length, reader, anyway) ?? null,
                     // The bound the run's presenter holds a device here to, for
                     // the devices that draw there.
                     maxFrameLatency: config?.maxFrameLatency,

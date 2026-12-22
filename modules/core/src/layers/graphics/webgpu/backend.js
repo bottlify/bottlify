@@ -459,9 +459,15 @@ export function createBackend(options){
      */
     const touchedBuffers = [];
     let touchedCount = 0;
+    /**
+     * What a frame writes into the copies dynamic buffers keep on the processor
+     * (`createDynamicBuffer`'s `copied`): this one so far, the most one wrote, all of them,
+     * and how many wrote any. Against `shadowBytes`, what of the copies is used.
+     */
+    const copied = { frame: 0, most: 0, total: 0, frames: 0, sameOver: 0, sameOverBytes: 0 };
     const dynamicHeld = ()=>{
         const held = { buffers: 0, bytes: 0, shadowBytes: 0, spares: 0, spareBytes: 0,
-            sparesFreed: 0 };
+            sparesFreed: 0, copied: { ...copied } };
         for (const buffer of dynamicBuffers.keys())
         {
             const { capacity, shadow, spares, sparesFreed } = buffer.held;
@@ -1669,6 +1675,13 @@ export function createBackend(options){
             touchedBuffers.fill(null, retiring, touchedCount);
             touchedCount = retiring;
             uniforms.endFrame();
+            if (copied.frame > 0)
+            {
+                copied.most = Math.max(copied.most, copied.frame);
+                copied.total += copied.frame;
+                copied.frames++;
+                copied.frame = 0;
+            }
 
             // Nothing of the ended frame is held until the next, which showing this one
             // may begin.
@@ -1793,6 +1806,7 @@ export function createBackend(options){
                     : (/** @type {import('./internal/buffers.js').Carry} */ carry)=>
                         carries.push(carry),
                 frames: owner.frames,
+                copied,
                 touched,
             });
             dynamicBuffers.set(buffer, owner);

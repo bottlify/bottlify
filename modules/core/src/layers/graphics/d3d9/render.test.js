@@ -2321,3 +2321,38 @@ test('a plain surface a stretch draws from is taken up from where its bytes lie'
     assert.ok(upload, 'its texels went up');
     assert.deepEqual(h.gpu.errors, []);
 });
+
+test('a report says what the textures take of the program\'s memory, by pool and by whether the'
+    + ' program can lock them', ()=>{
+    const { device } = harness();
+    /** @param {number} usage @param {number} pool @param {number} [levels] */
+    const texture = (usage, pool, levels = 1)=>{
+        /** @type {any} */
+        const out = {};
+        assert.equal(device.CreateTexture(64, 64, levels, usage, D3DFMT.A8R8G8B8, pool, out),
+            D3D_OK);
+        return out.texture;
+    };
+    const plain = texture(0, D3DPOOL.DEFAULT, 2);
+    const again = texture(0, D3DPOOL.DEFAULT);
+    texture(D3DUSAGE.DYNAMIC, D3DPOOL.DEFAULT);
+    texture(D3DUSAGE.RENDERTARGET, D3DPOOL.DEFAULT);
+    texture(0, D3DPOOL.MANAGED);
+    texture(0, D3DPOOL.SYSTEMMEM);
+    /** @type {any} */
+    const cube = {};
+    assert.equal(device.CreateCubeTexture(16, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, cube),
+        D3D_OK);
+    again.release();
+    const top = 64 * 64 * 4;
+    assert.deepEqual(device.diagnostics().textureStorage, {
+        'default, never locked': { count: 1, bytes: top + top / 4 },
+        'default, dynamic': { count: 1, bytes: top },
+        'default, drawn into': { count: 1, bytes: top },
+        managed: { count: 2, bytes: top + 6 * 16 * 16 * 4 },
+        system: { count: 1, bytes: top },
+    });
+    plain.release();
+    assert.deepEqual(device.diagnostics().textureStorage['default, never locked'],
+        { count: 0, bytes: 0 });
+});

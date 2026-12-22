@@ -41,6 +41,19 @@
  *     walked: boolean, untested?: boolean }} Hold
  */
 
+/**
+ * The answer for a range with a page the program's access found held: a range is lent again
+ * only as the program wrote it again, so it is about to find it held once more, and pay a
+ * fault for the copy its claim makes. The reader is to copy it at once, or to ask again.
+ */
+const REWRITTEN = Object.freeze({ lend: -1, rewritten: true });
+
+/** The most bytes a range answered so has: a longer copy may cost more than a fault, not measured. */
+const REWRITTEN_BYTES = 16 * 4096;
+
+/** The pages an access found held last, each in the place its number gives. */
+const FOUND_PAGES = 1024;
+
 /** Closed ranges looked at, at each hold or trapped store. */
 const LOOKED_AT = 4;
 
@@ -87,12 +100,28 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
     /**
      * Bytes held so far; stores that waited on a held page, the milliseconds they
      * waited in all and at most; waits past their limit; holds refused (a page that
-     * could not be closed); holds over pages whose stores test none (`untested`).
+     * could not be closed); holds over pages whose stores test none (`untested`); the
+     * program's accesses that found a page held (`faulted`), and the ranges not held for
+     * one such before (`rewritten`).
      */
     const figures = { held: 0, waited: 0, waitedMs: 0, maxWaitMs: 0, timedOut: 0, refused: 0,
-        untested: 0 };
+        untested: 0, faulted: 0, rewritten: 0 };
     /** The stores that waited and their milliseconds, by what the lend was. @type {Record<string, { waited: number, ms: number }>} */
     const waitedBy = {};
+
+    /** Page numbers, a memory64's past 32 bits. */
+    const found = new Float64Array(FOUND_PAGES).fill(-1);
+    /** @param {number} address @param {number} length */
+    const foundHeld = (address, length)=>{
+        for (let at = address; at < address + length; at += 4096)
+        {
+            if (found[at / 4096 % FOUND_PAGES] === at / 4096)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
 
     /** The reader whose lend `readBy` answered last. @type {PageReader | null} */
     let readByReader = null;
@@ -256,14 +285,15 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
         finishWrite: ()=>writer?.finish(),
         /**
          * Holds whole pages while `reader` reads them: the hold, whose `lend` the caller
-         * sets once it lent the range; one marked `untested`, closing nothing, where a
-         * store there would not stop at the hold; or null where they cannot be held.
+         * sets once it lent the range. One marked `untested` (no store stops there) or, unless
+         * `anyway`, `REWRITTEN` closes nothing; null where they cannot be held.
          *
          * @param {number} address @param {number} length  page-aligned
          * @param {PageReader} reader
-         * @returns {Hold | null}
+         * @param {boolean} [anyway]
+         * @returns {Hold | typeof REWRITTEN | null}
          */
-        hold(address, length, reader){
+        hold(address, length, reader, anyway = false){
             if (address % 4096 !== 0 || length % 4096 !== 0 || length <= 0)
             {
                 throw new Error(`memory: a hold of 0x${length.toString(16)} bytes at`
@@ -276,6 +306,11 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             {
                 figures.untested++;
                 return { address, length, reader, lend: -1, walked: false, untested: true };
+            }
+            if (!anyway && length <= REWRITTEN_BYTES && foundHeld(address, length))
+            {
+                figures.rewritten++;
+                return REWRITTEN;
             }
             if (!close(address, length))
             {
@@ -320,6 +355,8 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
          */
         faulted(address){
             const page = Math.floor(address / 4096) * 4096;
+            figures.faulted++;
+            found[page / 4096 % FOUND_PAGES] = page / 4096;
             before(page, 4096);
             claim(page, 4096, 'the program\'s access', address);
             // The claim left the lends over the page stashed: a range closed over it that

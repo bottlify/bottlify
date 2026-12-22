@@ -477,10 +477,12 @@ export function createMemoryModule(){
                  *
                  * @param {number} address @param {number} length  page-aligned
                  * @param {import('./internal/page-holds.js').PageReader} reader
-                 * @returns {{ lend: number } | null}  the hold, told the lend it is for
+                 * @param {boolean} [anyway]  a range written soon again too (`rewritten`)
+                 * @returns {{ lend: number, rewritten?: boolean } | null}  the hold, told
+                 *     the lend it is for
                  */
-                holdPages: (address, length, reader)=>(live() ? holds.hold(address, length,
-                    reader) : null),
+                holdPages: (address, length, reader, anyway)=>(live() ? holds.hold(address,
+                    length, reader, anyway) : null),
                 /**
                  * Makes the guest's memory hold [from, to), which the guest is given
                  * (the cpu layer's `back`): what gives the guest memory -- an allocator

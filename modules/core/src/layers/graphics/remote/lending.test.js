@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED } from '@bottlify/cellar';
+import { settledBytes } from '../opengl/allocation.fixture.js';
 import { STASH_BYTES, createBorrower, createLender, placeOf } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { NumberList } from '../internal/number-list.js';
@@ -321,6 +322,29 @@ test('8-byte entries of a memory64 place a span past 4 GiB, and a span across fr
     assert.equal(placeOf(memory, 0, 0, 4 * 0x10000 + 16, 0x10000, 8), -1, 'frames apart');
     table[3] |= BigInt(FRAME_CHECK);
     assert.equal(placeOf(memory, 0, 0, 3 * 0x10000 + 16, 16, 8), -1, 'a frame with CHECK');
+});
+
+test('looking where an address lies makes no view of the table, and a table of another width at a'
+    + ' place given back is read as its own', async()=>{
+    const memory = new Uint8Array(new ArrayBuffer(0x10000 * 8));
+    new Int32Array(memory.buffer)[3] = 0x20000;
+    let sum = 0;
+    const look = ()=>{
+        for (let k = 0; k < 20_000; k++)
+        {
+            // Kept whole and small: a number past 31 bits is made on the heap.
+            sum = sum + placeOf(memory, 0, 0, 3 * 0x10000 + (k & 0xff), 16) & 0xffffff;
+        }
+    };
+    look();
+    const bytes = await settledBytes(look, 40_000);
+    assert.ok(bytes <= 40_000, `${bytes / 20_000} bytes a look`);
+    assert.ok(sum > 0);
+    new BigInt64Array(memory.buffer)[3] = BigInt(6 * 2 ** 30);
+    assert.equal(placeOf(memory, 0, 0, 3 * 0x10000, 16, 8), 6 * 2 ** 30 + 3 * 0x10000);
+    memory.fill(0);
+    new Int32Array(memory.buffer)[3] = 0x10000;
+    assert.equal(placeOf(memory, 0, 0, 3 * 0x10000, 16), 4 * 0x10000);
 });
 
 test('a lend refused is counted by why: not in the memory',

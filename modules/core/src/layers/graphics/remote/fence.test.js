@@ -1045,6 +1045,52 @@ test('glBufferData from a thread\'s stack, whose stores no hold stops, reaches t
     assert.deepEqual(runs[1], runs[0]);
 });
 
+test('a range the program writes again after each lend is copied as it is lent once it faulted,'
+    + ' and held where the stash has no room', async t=>{
+    const { run, ram, lending, placed, borrowing } = await lendingOver(STASH_BYTES + 0x10000);
+    const at = STASH_BYTES;
+    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+        ramBytes: ram.length, lost: detail=>assert.fail(detail) });
+    const borrower = createBorrower(lending, placed, borrowing);
+    t.after(()=>{
+        lender.close();
+        borrower.close();
+    });
+    /** @type {Set<number>} */
+    const closed = new Set();
+    const pages = createPageHolds({ close: address=>!!closed.add(address),
+        open: address=>void closed.delete(address), lost: detail=>assert.fail(detail) });
+    const locker = createLocker({ lender, pages });
+    /** The program's store of `value`, which faults where the page is held. @param {number} value */
+    const store = value=>{
+        if (closed.has(at))
+        {
+            pages.faulted(at + 4);
+        }
+        ram.fill(value, at, at + 16);
+    };
+    const sent = new NumberList();
+    for (let frame = 0; frame < 6; frame++)
+    {
+        store(frame);
+        assert.equal(locker.lendWhole(at, 16, 'arrays', sent), 16);
+        lender.sent();
+    }
+    store(9);
+    for (let frame = 0; frame < 6; frame++)
+    {
+        const read = new Uint8Array(16);
+        assert.ok(borrower.lends.copyInto(sent.at(frame * 3 + 2), read));
+        assert.deepEqual([...new Set(read)], [frame], 'as it was lent');
+    }
+    assert.equal(pages.figures().faulted, 1, 'the first lend\'s alone');
+    assert.equal(lender.diagnostics().stashedAtOnce, 5);
+    // The stash full of a lend not read: held, and the store's claim waits as before.
+    assert.ok(lender.lend(0, STASH_BYTES, 'other', true) >= 0);
+    assert.equal(locker.lendWhole(at, 16, 'arrays', sent), 16);
+    assert.equal(closed.has(at), true);
+});
+
 test('a stack lend made ahead cannot be published without room for its immediate copy',
     async t=>{
         const at = STASH_BYTES;

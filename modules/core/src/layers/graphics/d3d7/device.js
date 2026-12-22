@@ -107,6 +107,9 @@ const FILTER_NUMBERING = Object.freeze({
  *     => number[] } | null)} [watchWrites]
  *     Which pages of a range were written since a look: what a buffer's unlock
  *     uploads, compared against nothing. Absent where nothing can say.
+ * @property {(base: number, length: number) => void} [tookIn]
+ *     Told the range of the program's memory the renderer has copied and reads no more
+ *     during this call (`remote/in-place.js`).
  * @property {(descriptor: any) => any} [createSampler]
  * @property {boolean} [compressedTextures]  A DXT surface's blocks stay blocks on the GPU,
  *     as Direct3D 8 and 9 keep them; granted by the drawing device (`blockTexturesOn`).
@@ -377,6 +380,7 @@ export function createDirect3D7(ddraw, services = {}){
             backend: services.backend,
             guest: /** @type {import('../../../system/port.js').Port} */ (services.guest),
             watchWrites: services.watchWrites,
+            tookIn: services.tookIn,
             createSampler: services.createSampler ?? null,
             dumpDraws: services.dumpDraws === true,
             dumpEvery: services.dumpEvery,

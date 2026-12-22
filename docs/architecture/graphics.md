@@ -98,7 +98,9 @@ flowchart TB
   outstanding. A thread's stack is not held while its stores through `esp` go untested (cork's
   `looseStacks`), as no closed page would stop them: a range there - a stack array handed to
   `glBufferData` - is lent and stashed at once, its copy's room taken at the lend (`untested`,
-  `lending.js` `stashed`), the copy a store's claim would have made. The memory layer keeps the ranges it closed, a few looked at as each hold or
+  `lending.js` `stashed`), the copy a store's claim would have made. So is a range of up to 64 KB
+  with a page the program's access found held before (`rewritten`): it is lent again only as the
+  program wrote it again, and the copy spares that store its fault. The memory layer keeps the ranges it closed, a few looked at as each hold or
   trapped store comes - first whether the range's own lend still reads in place (one load,
   Cellar's `readsInPlace`: a lend stashed reads the stash), the lender's index asked only once
   it does not - and opens those nothing reads in place any more; a trapped store

@@ -3406,10 +3406,15 @@ const CLEAR_STRIDE = 20;
  *     as `remote/in-place.js` has it.
  *     The same bytes without the copy, for a reader that is done with them
  *     before the guest runs again. Absent, a copy is read.
+ * @property {(base: number, length: number) => void} [tookIn]
+ *     Told the range it has copied and reads no more during this call
+ *     (`remote/in-place.js`): the program may store there.
  * @property {((descriptor: any)=>any) | null} [createSampler]
  *     The backend has no sampler of its own yet, so one is borrowed from
  *     whoever assembled the device. A textured draw without it is refused
  *     loudly rather than drawn white.
+ * @property {() => Record<string, { count: number, bytes: number }>} [textureStorage]
+ *     What the device's textures take of the program's memory, by pool, for a report.
  * @property {boolean} [dumpDraws]
  *     Record where every draw of the last frame landed and what state it ran
  *     under. Off by default: it transforms every vertex of every draw a second
@@ -3532,6 +3537,8 @@ export function createRenderer(options){
     const backend = options.backend.scope?.() ?? options.backend;
     const verify = options.verifyDynamic === true
         ? createDynamicVerify(guest) : null;
+    // The probe reads the program's memory after the draw did, as the run was lent it.
+    const tookIn = verify ? undefined : options.tookIn;
     /** The vertices the draw being verified reads, numbered as stream zero's. @type {{ first: number, count: number } | null} */
     let verifySpan = null;
     /**
@@ -5519,6 +5526,11 @@ export function createRenderer(options){
             guest.foldBytes(source.base + drawBase, UNSENT_SPANS[index + 1] - drawBase,
                 rewriteDraw, gpu);
         }
+        // A managed buffer has no copy here: a later draw of the run may read it again.
+        if (count > 0 && !system)
+        {
+            tookIn?.(source.base, source.length);
+        }
     };
 
     /**
@@ -6667,6 +6679,7 @@ export function createRenderer(options){
                         width: across, height: rows,
                         layer: face, x: part.left, y: part.top }, ordered,
                     start, record.format, pitch);
+                    tookIn?.(start, (rows - 1) * pitch + across * texel);
                     if (level === 0)
                     {
                         markMips(record);
@@ -6678,6 +6691,8 @@ export function createRenderer(options){
                     { format: gpuFormat, mipLevel: level, width, height, layer: face },
                     ordered, held.surface.base, record.format, pitch, keepsBlocks,
                     face === 0 && !keepsBlocks ? record : null);
+                tookIn?.(held.surface.base, isCompressed(record.format)
+                    ? surfaceBytes(record.format, width, height) : height * pitch);
                 if (level === 0)
                 {
                     markMips(record);
@@ -12356,6 +12371,7 @@ export function createRenderer(options){
                 frames: counters.frames,
                 draws: counters.draws,
                 clears: counters.clears,
+                textureStorage: options.textureStorage?.() ?? null,
                 shapes: { ...counters.shapes, strides: { ...counters.shapes.strides },
                     locks: { ...counters.shapes.locks },
                     lockedDraws: lockedCounts('draws'),
