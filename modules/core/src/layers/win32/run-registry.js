@@ -22,7 +22,7 @@ export function directxOf(choice){
     const release = DIRECTX_RELEASES[/** @type {'7' | '8' | '9'} */ (String(choice))];
     if (!release)
     {
-        throw new Error(`unknown DirectX ${JSON.stringify(choice)}: `
+        throw new Error(`unknown DirectX "${choice}": `
             + `the choices are ${Object.keys(DIRECTX_RELEASES).join(', ')}`);
     }
     return release;

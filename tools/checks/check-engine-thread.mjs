@@ -81,10 +81,17 @@ if (isMain(import.meta.url))
     }
     else if (added.length > 0 || gone.length > 0)
     {
-        console.error(`check-engine-thread:${added.length === 0 ? '' : ' the engine\'s own thread'
-            + ` loads what it did not - import it where a program runs, or --write:\n  ${
-                added.join('\n  ')}`}${gone.length === 0 ? '' : ` gone, lower the list (--write):\n  ${
-            gone.join('\n  ')}`}`);
+        const said = [];
+        if (added.length > 0)
+        {
+            said.push('the engine\'s own thread loads what it did not - import it where a program'
+                + ' runs, or --write:', ...added);
+        }
+        if (gone.length > 0)
+        {
+            said.push('gone, lower the list (--write):', ...gone);
+        }
+        console.error(`check-engine-thread: ${said.join('\n  ')}`);
         process.exit(1);
     }
     else
