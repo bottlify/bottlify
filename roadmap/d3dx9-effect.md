@@ -1,6 +1,6 @@
 # How a D3DX effect holds its values
 
-Status: plan, step 1 done. 2026-12-22. The state it describes is `cloud/com-wide`'s (b9ba70644);
+Status: plan, steps 1 to 4 done. 2026-12-22. The state it describes is `cloud/com-wide`'s (b9ba70644);
 nothing here was measured, and what is not known is said at the end.
 
 ID3DXEffect in a 64-bit process, by the rule for the whole shell: values in the guest's memory, laid
@@ -41,9 +41,10 @@ manager may lie past 4 GiB, and no gate runs over a 64-bit layout.
 ## The layout
 
 1. **One declaration a record.** `HANDLE`, `EFFECT_BLOCK`, `TECHNIQUE`, `COMMIT`, `CELL`,
-   `EXPRESSION` and a name's slot become `struct(...)` of `system/layout.js`, a pointer of kind
-   `ptr`, taken once `.at(pointerSize)`. Guest code cannot import one; its offsets are arithmetic on
-   `pointerBytes`, which folds to a constant, and a test holds each to the declaration at both widths.
+   `EXPRESSION`, a pass's entry and a name's slot are slots, every one as wide as a pointer whether
+   it holds one or a number: `recordsAt(width)` in `effect.js`. Guest code cannot import it; there an
+   offset is the slot's number times `pointerBytes`, which folds to a constant. No field is placed by
+   hand at either width, and a handle's eight slots make its 32 and 64 bytes.
 2. **A parameter's data as D3DX lays it out**: a number 4 bytes, a texture, string or shader a
    pointer, a structure its members one after another. The model (`effect-model.js`,
    `effect-binary.js`) is built for a pointer size, so `bytes` and each offset come from it alone.
@@ -68,12 +69,15 @@ out of the build byte for byte as they are**.
 1. Done: the tables of ID3DXEffect and ID3DXEffectCompiler declared by signature and held to
    `d3dx9effect.h` by `asDeclared`, a D3DXHANDLE an address (`const char *`), the five DESC structures
    at the width, a method taken from its table's own slot (`effect-wide.test.js`).
-2. The model at a pointer size, the store's head, textures, strings and shaders as pointers.
-3. The records and the setters' pointers. Gate: the setters' differential (host against guest) in a
-   64-bit process whose names, matrices and textures lie past 4 GiB.
-4. `Walk` placed at 64 bits, a table refused for SetNPatchMode. Gate: the same passes committed by
+2. Done: the model at a pointer size, the store's head, textures, strings and shaders as pointers.
+3. Done: the records and the setters' pointers. Gate: the setters' differential (host against
+   guest) in a 64-bit process whose names, matrices and textures lie past 4 GiB
+   (`effect-guest-wide.test.js`). Before it, a name past 4 GiB was read at its low 32 bits: with
+   nothing there the call went to the host, with another parameter's name there that one was set.
+4. Done: `Walk` placed at 64 bits, a table refused for SetNPatchMode. Gate: the same passes committed by
    the host and by the guest over the 64-bit layout, what the device and a state manager past 4 GiB
-   are given compared call by call.
+   are given compared call by call (the same file). A texture or a shader is an entry of its own
+   kind there, its pointer whole.
 5. Lights, material and strings out of JavaScript.
 
 ## Not known
@@ -81,6 +85,4 @@ out of the build byte for byte as they are**.
 - That D3DX at 64 bits gives a texture parameter 8 bytes, and packs a structure's members with no
   padding, is Wine's reading (`sizeof(void *)`), not measured on Windows. A structure holding a
   texture is the one case where it matters to a program.
-- That `Resolve` faults on a name past 4 GiB, or finds nothing and goes to the host, was not run;
-  step 3 begins with the test that shows it.
 - What the crossings of step 4 cost: no 64-bit title with effects has been profiled here.

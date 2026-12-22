@@ -24,19 +24,27 @@ import { createD3dxFunctions } from './functions.js';
 
 const WIDTHS = /** @type {[4 | 8, number][]} */ ([[4, 0x90000000], [8, 2 ** 32 + 0x20000000]]);
 /** IDirect3DDevice9's and IDirect3DStateBlock9's slots a pass here calls. */
-const [BEGIN_STATE_BLOCK, END_STATE_BLOCK, SET_RENDER_STATE, CAPTURE] = [60, 61, 57, 4];
+const [BEGIN_STATE_BLOCK, END_STATE_BLOCK, SET_RENDER_STATE, CAPTURE, SET_TEXTURE] =
+    [60, 61, 57, 4, 65];
 const [D3DRS_ZENABLE, D3DRS_ALPHABLENDENABLE] = [7, 27];
 const SOURCE = `
     float4 Tint : COLOR0 < string Name = "tint"; > = { 1, 2, 3, 4 };
     technique Plain { pass Only { ZEnable = 0; AlphaBlendEnable = 1; } }`;
+const OBJECTS = `
+    texture Skin;
+    texture Pair[2];
+    string Label = "first";
+    struct Mixed { float Weight; texture Map; int Count; };
+    Mixed One;
+    technique Textured { pass Only { Texture[0] = <Skin>; } }`;
 
 /**
  * An effect made in a process, over a device of the program's own whose calls are recorded by
  * object and slot.
  *
- * @param {4 | 8} width @param {number} base
+ * @param {4 | 8} width @param {number} base @param {string} [source]
  */
-async function effectAt(width, base){
+async function effectAt(width, base, source = SOURCE){
     const process = processAt(width, base);
     const guest = guestOf(process);
     const { ole } = oleEnv(process);
@@ -75,7 +83,7 @@ async function effectAt(width, base){
         return at;
     };
     const out = process.allocateFar(width);
-    assert.equal(await functions.D3DXCreateEffect.handler([device, text(SOURCE), SOURCE.length, 0,
+    assert.equal(await functions.D3DXCreateEffect.handler([device, text(source), source.length, 0,
         0, 0, 0, out, 0]) >>> 0, 0);
     const effect = guest.ptr(out);
     /** The method itself: a slot of it may be guest code, which nothing here runs. */
@@ -85,7 +93,7 @@ async function effectAt(width, base){
             (/** @type {any} */ one)=>one.name === name);
         return await invoke(target, args);
     };
-    return { process, guest, device, stateBlock, calls, call, text };
+    return { process, guest, device, stateBlock, calls, call, text, object };
 }
 
 for (const [width, base] of WIDTHS)
@@ -144,6 +152,55 @@ for (const [width, base] of WIDTHS)
             calls.length = 0;
             assert.equal(await call('BeginPass', 0), 0);
             assert.deepEqual(calls, states);
+            process.end();
+        });
+
+    test(`a texture, a string and a structure of them are held as the process's pointers, ${bits}`,
+        async()=>{
+            const { process, guest, call, text, calls, device, object } =
+                await effectAt(width, base, OBJECTS);
+            const [at, first, second] = [process.allocateFar(64), object(), object()];
+            const bytesOf = async(/** @type {string} */ name)=>{
+                assert.equal(await call('GetParameterDesc', text(name), at), 0);
+                return guest.u32(at + 2 * width + 8 * 4);
+            };
+            assert.equal(await call('SetTexture', text('Skin'), first), 0);
+            assert.equal(await call('GetTexture', text('Skin'), at), 0);
+            assert.equal(guest.ptr(at), first);
+            assert.equal(await bytesOf('Skin'), width);
+            assert.equal(await bytesOf('Pair'), 2 * width);
+            assert.equal(await bytesOf('One'), 8 + width, 'its members one after another');
+
+            guest.setPtr(at, second);
+            guest.setPtr(at + width, first);
+            assert.equal(await call('SetValue', text('Pair'), at, 2 * width), 0);
+            assert.equal(await call('SetValue', text('Pair'), at, 2 * width - 1) >>> 0, 0x8876086c,
+                'fewer bytes than it holds');
+            guest.fill(at, 0, 64);
+            assert.equal(await call('GetValue', text('Pair'), at, 64), 0);
+            assert.deepEqual([guest.ptr(at), guest.ptr(at + width)], [second, first]);
+
+            assert.equal(await call('SetTexture', text('One.Map'), second), 0);
+            assert.equal(await call('SetInt', text('One.Count'), 7), 0);
+            assert.equal(await call('GetValue', text('One'), at, 64), 0);
+            assert.deepEqual([guest.u32(at), guest.ptr(at + 4), guest.u32(at + 4 + width)],
+                [0, second, 7]);
+
+            assert.equal(await call('GetString', text('Label'), at), 0);
+            assert.equal(guest.cstr(guest.ptr(at), 16), 'first');
+            assert.equal(await call('SetString', text('Label'), text('second')), 0);
+            assert.equal(await call('GetString', text('Label'), at), 0);
+            assert.equal(guest.cstr(guest.ptr(at), 16), 'second');
+
+            assert.equal(await call('BeginParameterBlock'), 0);
+            assert.equal(await call('SetTexture', text('Skin'), second), 0);
+            const block = await call('EndParameterBlock');
+            assert.equal(await call('SetTexture', text('Skin'), first), 0);
+            assert.equal(await call('ApplyParameterBlock', block), 0);
+            await call('Begin', 0, 1);
+            calls.length = 0;
+            assert.equal(await call('BeginPass', 0), 0);
+            assert.deepEqual(calls, [{ on: device, slot: SET_TEXTURE, args: [0, second] }]);
             process.end();
         });
 }

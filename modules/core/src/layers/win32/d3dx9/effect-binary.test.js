@@ -123,7 +123,10 @@ test('a compiled effect is read into the model the source path builds', ()=>{
     assert.equal(tint.annotations[0].name, 'UIName');
     assert.deepEqual(tint.annotations[0].init, [{ string: 'Tint' }]);
     assert.equal(tint.annotations[0].flags, 4, 'D3DX_PARAMETER_ANNOTATION');
-    assert.deepEqual(tex.init, [{ word: 0 }]);
+    assert.deepEqual([tex.init, tex.bytes], [[{ texture: null }], 4]);
+    const wide = readCompiledEffect(effect(), 8).model?.parameters;
+    assert.deepEqual(wide?.map(p=>p.bytes), model?.parameters.map(p=>
+        (p.name === 'tex' ? 8 : p.bytes)), 'an object\'s value is a pointer of the process');
 
     const [texture, minFilter] = sampler.samplers[0] ?? [];
     assert.deepEqual([texture.kind, texture.source], ['texture', { kind: 'param', path: 'tex' }]);

@@ -101,15 +101,16 @@ const isSamplerType = type=>type >= PT.SAMPLER && type <= PT.SAMPLERCUBE;
  * Reads a compiled effect. Null with a message when it is not one or does not
  * hold together; a state or preshader this does not read is a warning.
  *
- * @param {Uint8Array} bytes
+ * @param {Uint8Array} bytes @param {4 | 8} [pointerSize]  the process's: an object's value is a
+ *     pointer of its, a dword in the file
  * @returns {{ model: EffectModel | null, messages: string }}
  */
-export function readCompiledEffect(bytes){
+export function readCompiledEffect(bytes, pointerSize = 4){
     /** @type {string[]} */
     const messages = [];
     try
     {
-        return { model: read(bytes, messages), messages: messages.join('\n') };
+        return { model: read(bytes, messages, pointerSize), messages: messages.join('\n') };
     }
     catch (e){
         if (e instanceof RangeError || e instanceof FxError)
@@ -124,10 +125,10 @@ export function readCompiledEffect(bytes){
 class FxError extends Error {}
 
 /**
- * @param {Uint8Array} bytes @param {string[]} messages
+ * @param {Uint8Array} bytes @param {string[]} messages @param {4 | 8} pointerSize
  * @returns {EffectModel}
  */
-function read(bytes, messages){
+function read(bytes, messages, pointerSize){
     const whole = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     if (whole.getUint32(0, true) !== FX_2_0)
     {
@@ -204,7 +205,8 @@ function read(bytes, messages){
         {
             memberCount = take();
         }
-        const one = cls === PC.OBJECT ? (ownsObject(type) ? 4 : 0) : 4 * param.rows * param.columns;
+        const one = cls === PC.OBJECT ? (ownsObject(type) ? pointerSize : 0)
+            : 4 * param.rows * param.columns;
         /** @type {ParamModel[]} */
         const members = [];
         for (let i = 0; i < memberCount; i++)
@@ -262,7 +264,7 @@ function read(bytes, messages){
             /** @type {Slot} */
             const slot = param.type === PT.STRING ? { string: '' }
                 : param.type === PT.PIXELSHADER || param.type === PT.VERTEXSHADER
-                    ? { shader: null } : { word: 0 };
+                    ? { shader: null } : { texture: null };
             param.init.push(slot);
             const users = objectUsers.get(id) ?? [];
             users.push({ slot, param });

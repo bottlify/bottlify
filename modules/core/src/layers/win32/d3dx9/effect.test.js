@@ -13,18 +13,32 @@ import { IID_ID3DXEFFECT, IID_ID3DXEFFECTCOMPILER, IID_ID3DXEFFECTPOOL, IID_ID3D
     IID_ID3DXEFFECT_26, createEffects } from './effect.js';
 import { PC, PT, buildEffect, techniqueCompiles } from './effect-model.js';
 import { assembleShader } from './shader-asm.js';
-import { EFFECT_BLOCK, HANDLE } from './effect.js';
+import { recordsAt } from './effect.js';
 import { FX_2_0 } from './effect-binary.js';
 import * as sources from './effect-setters.js';
 import { COMPILED as SETTERS_32 } from './effect-setters.x86.js';
 import { COMPILED as SETTERS_64 } from './effect-setters.x64.js';
 import { COMPILED as COMMIT_32 } from './effect-commit.x86.js';
+import { COMPILED as COMMIT_64 } from './effect-commit.x64.js';
 import * as commitSource from './effect-commit.js';
 import { execute } from './d3d9-machine.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { IUNKNOWN_METHODS } from '../../bridge/com-seam.js';
 import { asDeclared } from '../common/com-declared.fixture.js';
+
+/** A 32-bit process's records. */
+const { EFFECT_BLOCK, HANDLE } = recordsAt(4);
+/**
+ * What the guest code's JavaScript takes to run over a 32-bit process's memory.
+ *
+ * @param {{ u32: (at: number) => number, view: DataView }} g
+ */
+const guestWords = ({ u32, view })=>{
+    const setU32 = (/** @type {number} */ at, /** @type {number} */ v)=>
+        view.setUint32(at, v >>> 0, true);
+    return { u32, setU32, ptr: u32, setPtr: setU32, pointerBytes: 4 };
+};
 
 const D3D_OK = 0;
 const S_FALSE = 1;
@@ -465,7 +479,7 @@ test('the vtables are in the header\'s order, each slot popping its own argument
     assert.deepEqual(latest.poolInterface.methods, []);
 });
 
-test('each width places its own setters\' code; a 64-bit process commits on the host', ()=>{
+test('each width places its own code of the setters, the passes and the commit', ()=>{
     /** @param {4 | 8} pointerSize */
     const methodsAt = pointerSize=>{
         const memory = new Uint8Array(1 << 16);
@@ -483,8 +497,8 @@ test('each width places its own setters\' code; a 64-bit process commits on the 
     };
     const SETTERS = ['SetMatrix', 'SetVector', 'SetInt', 'SetBool', 'SetTexture',
         'SetFloatArray', 'SetMatrixPointerArray', 'SetFloat', 'SetValue'];
-    for (const [pointerSize, compiled] of /** @type {const} */ ([[4, SETTERS_32],
-        [8, SETTERS_64]]))
+    for (const [pointerSize, compiled, commits] of /** @type {const} */ ([
+        [4, SETTERS_32, COMMIT_32], [8, SETTERS_64, COMMIT_64]]))
     {
         const { memory, named } = methodsAt(pointerSize);
         for (const name of SETTERS)
@@ -496,17 +510,12 @@ test('each width places its own setters\' code; a 64-bit process commits on the 
             assert.deepEqual([...memory.subarray(at, at + host - 1)],
                 [...code.subarray(0, host - 1)], `${name} at ${pointerSize}: its code`);
         }
-        const narrow = pointerSize === 8 ? ['CommitChanges', 'BeginPass'] : [];
-        for (const name of narrow)
+        for (const name of ['CommitChanges', 'BeginPass', 'Begin', 'SetTechnique'])
         {
-            assert.equal(named(name).guest, undefined, `${name} at 8: the trap`);
-        }
-        if (pointerSize === 4)
-        {
-            const at = named('CommitChanges').guest({ trap: 0x7000 });
+            const at = named(name).guest({ trap: 0x7000 });
             assert.deepEqual([...memory.subarray(at, at + 8)],
-                [.../** @type {any} */ (COMMIT_32).CommitChanges.code.subarray(0, 8)],
-                'CommitChanges at 4: its code');
+                [.../** @type {any} */ (commits)[name].code.subarray(0, 8)],
+                `${name} at ${pointerSize}: its code`);
         }
     }
 });
@@ -1773,13 +1782,12 @@ test('the setters in the guest answer, write and date what the host\'s do: rando
     // A name given for a handle goes to Resolve, where the block's RESOLVE says: its JavaScript.
     const resolveAt = g.u32(effectB.guestState() + EFFECT_BLOCK.RESOLVE);
     assert.notEqual(resolveAt, 0, 'the effect\'s block names Resolve');
-    const helpers = { u32: g.u32, setU32: (/** @type {number} */ at, /** @type {number} */ v)=>
-        g.view.setUint32(at, v >>> 0, true), host: ()=>HOST, pointerBytes: 4,
-    callStd: (/** @type {number} */ fn, /** @type {number[]} */ ...args)=>{
-        assert.equal(fn, resolveAt, 'a setter calls Resolve alone');
-        return /** @type {any} */ (sources).Resolve({ u8: (/** @type {number} */ at)=>
-            g.memory[at], u32: g.u32 }, ...args);
-    } };
+    const helpers = { ...guestWords(g), host: ()=>HOST,
+        callStd: (/** @type {number} */ fn, /** @type {number[]} */ ...args)=>{
+            assert.equal(fn, resolveAt, 'a setter calls Resolve alone');
+            return /** @type {any} */ (sources).Resolve({ u8: (/** @type {number} */ at)=>
+                g.memory[at], ...guestWords(g) }, ...args);
+        } };
     const SETTERS = ['SetMatrix', 'SetMatrixTranspose', 'SetVector', 'SetVectorArray', 'SetFloat',
         'SetInt', 'SetBool', 'SetTexture', 'SetValue', 'SetIntArray', 'SetFloatArray',
         'SetBoolArray', 'SetMatrixArray', 'SetMatrixTransposeArray', 'SetMatrixPointerArray',
@@ -1865,8 +1873,7 @@ test('a parameter made after nine thousand others still has a record the guest\'
         const self = g.heap.allocate(8);
         g.view.setUint32(self + 4, effect.guestState(), true);
         const HOST = Symbol('host');
-        const helpers = { u32: g.u32, setU32: (/** @type {number} */ at, /** @type {number} */ v)=>
-            g.view.setUint32(at, v >>> 0, true), host: ()=>HOST, callStd: ()=>0, pointerBytes: 4 };
+        const helpers = { ...guestWords(g), host: ()=>HOST, callStd: ()=>0 };
         const last = await g.handle(fx, 'last');
         const value = g.heap.allocate(4);
         g.view.setFloat32(value, 2.5, true);
@@ -1909,9 +1916,7 @@ test('an arena of records goes back to the heap with the last effect that names 
         const setInGuest = async fx=>{
             const self = g.heap.allocate(8);
             g.view.setUint32(self + 4, blockOf(fx), true);
-            const helpers = { u32: g.u32, setU32: (/** @type {number} */ at,
-                /** @type {number} */ v)=>g.view.setUint32(at, v >>> 0, true),
-            host: ()=>-1, callStd: ()=>0, pointerBytes: 4 };
+            const helpers = { ...guestWords(g), host: ()=>-1, callStd: ()=>0 };
             return /** @type {any} */ (sources).SetFloat(helpers, self, await g.handle(fx, 'x'),
                 0x40200000);
         };
@@ -1935,8 +1940,7 @@ test('SetTechnique and GetTechnique in the guest answer as the host\'s, and Begi
     const self = g.heap.allocate(8);
     g.view.setUint32(self + 4, effect.guestState(), true);
     const HOST = Symbol('host');
-    const helpers = { u32: g.u32, setU32: (/** @type {number} */ at, /** @type {number} */ v)=>
-        g.view.setUint32(at, v >>> 0, true), host: ()=>HOST, pointerBytes: 4 };
+    const helpers = { ...guestWords(g), host: ()=>HOST };
     const guestCode = /** @type {any} */ (commitSource);
     for (const index of [0, 1, 2, 0xffffffff])
     {
@@ -2309,9 +2313,7 @@ async function commitGate(managed, source, names, setOf, least = { commits: 400,
     let control = 0x7f;
     /** The guest's device calls, made at once as the device's routines would take them. */
     const helpers = {
-        u32: g.u32,
-        setU32: (/** @type {number} */ at, /** @type {number} */ v)=>g.view.setUint32(at, v >>> 0,
-            true),
+        ...guestWords(g),
         f32: (/** @type {number} */ at)=>g.view.getFloat32(at, true),
         setF32: (/** @type {number} */ at, /** @type {number} */ v)=>g.view.setFloat32(at, v,
             true),
@@ -2329,7 +2331,6 @@ async function commitGate(managed, source, names, setOf, least = { commits: 400,
             === g.u32(effectB.guestState() + EFFECT_BLOCK.WALK)
             ? /** @type {any} */ (commitSource).Walk(helpers, ...args) : callNow(fn, args)),
         host: ()=>HOST,
-        pointerBytes: 4,
     };
     /**
      * A method on both effects -- on B through its guest code where it has
