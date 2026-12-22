@@ -964,12 +964,14 @@ const shared = ()=>(typeof performance === 'undefined' ? Date.now()
     : performance.timeOrigin + performance.now());
 export { shared as sharedNow };
 
+/** @typedef {ReturnType<typeof import('./direct3d.js').playedDirect3D>} Played */
+
 /**
  * The played side.
  *
  * @param {Object} options
- * @param {ReturnType<typeof import('./direct3d.js').playedDirect3D>
- *     & { figures?: () => import('../figures.js').FrameFigures | null }} options.played
+ * @param {Pick<Played, 'read' | 'play' | 'spent'>
+ *     & Partial<Pick<Played, 'figures' | 'counts'>>} options.played
  * @param {RootRings} options.rings
  * @param {boolean} [options.serve]  batches are played as they come; false leaves them to
  *     `take`, for a caller that drives both sides itself
@@ -995,6 +997,18 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
     /** What this side says goes back through the root's ring, built in place. */
     const say = openRingOut(rings.replies, { identity: run?.identity, strings: SAID_STRINGS,
         replies: run, whileFull });
+    let failed = false;
+    /** @param {unknown} error */
+    const fail = error=>{
+        if (failed || say.closed())
+        {
+            return;
+        }
+        failed = true;
+        // Only the played side has the stack of the failing call.
+        say.fail({ type: 'failed', message: error instanceof Error
+            ? `${error.message}\n${error.stack ?? ''}` : String(error) }, shared());
+    };
     /**
      * Each kind of message's place on the wire: one with the keys it had the
      * time before goes as its shape's number and its values (`Site`).
@@ -1005,7 +1019,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
     /** @param {any} message */
     const post = message=>{
         // The root ended: what it would say has no one to hear it.
-        if (say.closed())
+        if (failed || say.closed())
         {
             return;
         }
@@ -1016,7 +1030,14 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
             site = createSite();
             sites.set(kind, site);
         }
-        say.writer.value(message, NO_REF, 0, site);
+        try
+        {
+            say.writer.value(message, NO_REF, 0, site);
+        }
+        catch (e){
+            fail(e);
+            return;
+        }
         say.publish(KIND.VALUE, shared());
     };
     const direct = rings.write ? requestWrites(rings.write, (request, address, length)=>{
@@ -1032,16 +1053,6 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         : undefined);
     /** Presents finish in their order, whatever order their answers settle in. */
     let presents = Promise.resolve();
-    let failed = false;
-
-    /** @param {unknown} error */
-    const fail = error=>{
-        failed = true;
-        // The stack goes with it: the played side's own frames are the only
-        // account of where a call it could not play stopped.
-        post({ type: 'failed', message: error instanceof Error
-            ? `${error.message}\n${error.stack ?? ''}` : String(error) });
-    };
 
     /** @param {any} call @param {any} answered @param {number} queued @param {number} began */
     const reply = (call, answered, queued, began)=>{
@@ -1125,6 +1136,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
                 {
                     present(answer);
                 }
+                return !failed;
             }, length, start);
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
             {
@@ -1206,7 +1218,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
          * @param {number} address @param {Uint8Array} bytes
          */
         writeBack(address, bytes){
-            if (say.closed() || direct?.(address, bytes))
+            if (failed || say.closed() || direct?.(address, bytes))
             {
                 return;
             }

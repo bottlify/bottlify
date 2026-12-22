@@ -56,7 +56,7 @@ const KINDS = /** @type {ExitKind[]} */ (
     ['untranslated', 'budget', 'trap', 'halt', 'fault', 'stale', 'interpreted',
         // `RETURNED` goes to a region's own wasm call, never to the host; were it
         // to arrive, the state block is whole and the run goes on at its EIP.
-        'untranslated']);
+        'untranslated', 'watch']);
 
 /** @typedef {import('../../../core/src/layers/cpu/engine.js').Runtime} Runtime */
 /** @typedef {import('../../../core/src/layers/cpu/engine.js').ExitKind} ExitKind */
@@ -79,6 +79,17 @@ export function createCorkRuntime(env){
     const rt = /** @type {import('./state.js').State} */ (baseState(env));
     const { layout, settings, codeShared, pages, table, resumable, entries, view,
         counterWord, profiling, rangeParam } = rt;
+    if (settings.watchWrites?.length)
+    {
+        if (!env.writeWatch)
+        {
+            throw new Error('cork: watchWrites needs a host that records stores');
+        }
+        for (const { address, length } of settings.watchWrites)
+        {
+            pages.markRange(address, length, PageFlag.WATCH | PageFlag.WRITTEN);
+        }
+    }
     if (settings.run !== undefined)
     {
         placeWorkspaceIn(settings.run);
@@ -553,7 +564,8 @@ export function createCorkRuntime(env){
         interpretedAt,
         forcedStep,
         counters,
-        diagnostics,
+        diagnostics: env.writeWatch ? kindOf=>({ ...diagnostics(kindOf),
+            writeWatch: env.writeWatch?.() }) : diagnostics,
     };
     // A trapped executor may close before the host can collect its diagnostics.
     if (rt.transferChecks)

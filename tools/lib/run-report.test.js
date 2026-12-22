@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeBuffers, describeFrames, describeKept, describeLinks, describeModuleLives,
-    describeProcesses, describeRunCache, describeStoreModules } from './run-report.mjs';
+    describeProcesses, describeRunCache, describeStoreModules, describeWriteWatch,
+    liveWriteWatch, parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
 
@@ -163,4 +164,46 @@ test('the store modules line says what the run keeps and what relinks replaced, 
     assert.equal(describeStoreModules('not measured: none kept'), 'store modules: not measured:'
         + ' none kept');
     assert.equal(describeStoreModules(undefined), 'store modules: not measured');
+});
+
+test('write watches take every range, including high addresses and hex lengths', ()=>{
+    assert.deepEqual(parseWriteWatches(['--watch-writes', '0xc20f84:12', '--log', 'log.txt',
+        '--watch-writes', '4294967297:0x10']), [
+        { address: 0xc20f84, length: 12 }, { address: 4294967297, length: 16 },
+    ]);
+    assert.deepEqual(parseWriteWatches([]), []);
+    for (const bad of ['', ':7', '1:', '-1:1', '3:0', '2:1.2', '1:2:3', '9007199254740992:1'])
+    {
+        assert.throws(()=>parseWriteWatches(['--watch-writes', bad]), /--watch-writes/);
+    }
+    assert.throws(()=>parseWriteWatches(['--watch-writes']), /--watch-writes/);
+});
+
+test('the write report distinguishes no answer, no writes, and omitted middle writes', ()=>{
+    assert.deepEqual(describeWriteWatch(undefined), ['write watch: not measured']);
+    const range = { address: 0x100000001, length: 2, count: 0, first: [], last: [] };
+    const header = 'write watch 0x100000001:2';
+    assert.deepEqual(describeWriteWatch({ ranges: [range] }), [header + ' - 0 writes']);
+    const guest = { sequence: 5, writer: 'translated', eip: 0x140000010, executor: 1,
+        thread: 0x72000, address: 0x100000000, length: 4, before: '0000', after: 'abcd' };
+    const host = { ...guest, sequence: 8, executor: 0, writer: 'host', path: 'ReadFile',
+        thread: null, eip: null, before: null, after: '0000' };
+    const lines = describeWriteWatch({ ranges: [{ ...range, count: 3,
+        first: [guest], last: [host] }] });
+    assert.deepEqual(lines, [header + ' - 3 writes',
+        '  #5 translated eip 0x140000010 executor 1 teb 0x72000 store 0x100000000:4 0000 -> abcd',
+        '  1 write omitted',
+        '  #8 host ReadFile executor 0 teb unset store 0x100000000:4 not measured -> 0000']);
+    assert.deepEqual(describeWriteWatch({ ranges: [{ ...range, count: 1,
+        first: [guest], last: [guest] }] }), [header + ' - 1 write', lines[1]]);
+});
+
+test('a timeout uses the last frame report and says when it could not read one', ()=>{
+    const watch = { ranges: [{ address: 0x9000, length: 1, count: 0, first: [], last: [] }] };
+    assert.deepEqual(liveWriteWatch(JSON.stringify({ cork: { writeWatch: watch } })),
+        ['write watch 0x9000:1 - 0 writes']);
+    for (const live of [undefined, '{', '{"ready":false}', '{"cork":null}'])
+    {
+        assert.deepEqual(liveWriteWatch(live), ['write watch: not measured']);
+    }
 });

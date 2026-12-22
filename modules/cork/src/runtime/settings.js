@@ -315,6 +315,10 @@ export const SETTINGS = {
     checkStale: { kind: 'debug', value: false,
         doc: 'Regions still published whose bytes no longer form as they did'
             + ' (`staleRegions`).' },
+    watchWrites: { kind: 'debug', value: undefined,
+        doc: 'Array of guest `{address, length}` ranges. `writeWatch.ranges` gives the count and'
+            + ' first and last 64 stores per range with the writer and bytes before and after.'
+            + ' Watched stores step through the interpreter.' },
     countTransfers: { kind: 'debug', value: false,
         doc: 'Transfers between regions through the hash; `transfers` in the diagnostics only'
             + ' with it.' },
@@ -459,5 +463,8 @@ const DEFAULTS = valuesOf(SETTINGS);
 export function runtimeSettings(config){
     // The native stack this thread has, measured when the run names no depth: a
     // nested call past it is a RangeError, not the guest's fault.
-    return { ...DEFAULTS, ...config, callDepth: config.callDepth ?? measuredCallDepth() };
+    // A replacement for memcpy would hide the store's instruction.
+    return { ...DEFAULTS, ...config,
+        ...(config.watchWrites?.length ? { helpers: false, looseStacks: false } : {}),
+        callDepth: config.callDepth ?? measuredCallDepth() };
 }

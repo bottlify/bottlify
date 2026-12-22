@@ -30,7 +30,8 @@ import { EMPTY } from '../wasm/encoder.js';
 import { SIMD } from '../wasm/simd.js';
 import { I32, I64 } from './flags.js';
 import { Exit, Local, MMX_HELD, MMX_TOP, MMX_WRITTEN_SHIFT, keepsFlags } from './region.js';
-import { accessAddress, prepare, readOp, writeOp, writeReg } from './integer.js';
+import { STORE_ONLY, THROUGH, accessAddress, prepare, readOp, writeOp, writeReg }
+    from './integer.js';
 import { checkAccess, noteStore, ram, ramAt, RARE } from './memory.js';
 import { x87Forget, x87FromMmx } from './x87.js';
 import { atState } from './bases.js';
@@ -192,7 +193,7 @@ function emitForm(e, instruction, flagsLive){
                         writeV(e, dst, ()=>readV(e, src, width));
                         return true;
                     }
-                    prepareAddress(e, src);
+                    prepareAddress(e, src, false, true);
                     b.load(double ? 'f64' : 'f32', ramAt(accessAddress(e, src)));
                     const low = e.lowLocal(reg, double);
                     b.localSet(low);
@@ -202,7 +203,7 @@ function emitForm(e, instruction, flagsLive){
                 const held = e.lows.get(/** @type {number} */ (src.reg));
                 if (held !== undefined && held.double === double)
                 {
-                    prepareAddress(e, dst, true);
+                    prepareAddress(e, dst, true, true);
                     noteStore(e, width);
                     const offset = accessAddress(e, dst);
                     b.localGet(held.local).store(double ? 'f64' : 'f32', ramAt(offset));
@@ -1753,9 +1754,10 @@ const UNALIGNED = new Set(['movups', 'movupd', 'movdqu', 'lddqu']);
  * the page test then covers code too, one test rather than two.
  *
  * @param {E} e @param {Operand} operand @param {boolean} [store]
+ * @param {boolean} [through]  every access by `accessAddress` (`prepare`)
  */
-function prepareAddress(e, operand, store = false){
-    prepare(e, operand, { store });
+function prepareAddress(e, operand, store = false, through = false){
+    prepare(e, operand, through ? store ? STORE_ONLY : THROUGH : { store });
     if (operand.kind === 'mem' && operand.size === 16 && e.width.bits === 64
         && !UNALIGNED.has(e.current.op))
     {
@@ -2012,7 +2014,7 @@ function pushLow(e, operand, double, again = false){
     }
     if (!again)
     {
-        prepareAddress(e, operand);
+        prepareAddress(e, operand, false, true);
     }
     b.load(double ? 'f64' : 'f32', ramAt(accessAddress(e, operand)));
 }

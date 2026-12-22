@@ -276,3 +276,72 @@ export function describeFrames(runs, backing){
         + ` ${runs.deltas} distinct deltas; the largest ${largest || 'none'};`
         + ` frames/runs by kind: ${kinds}; ${history}; host map/unmap by caller: ${callers}`;
 }
+
+/** @param {string[]} argv */
+export function parseWriteWatches(argv){
+    const ranges = [];
+    for (const [at, flag] of argv.entries())
+    {
+        if (flag !== '--watch-writes')
+        {
+            continue;
+        }
+        const text = argv[at + 1] ?? '';
+        const [address, length] = text.split(':').map(Number);
+        if (!/^(?:0x[\da-f]+|\d+):(?:0x[\da-f]+|\d+)$/i.test(text)
+            || !Number.isSafeInteger(address) || !Number.isSafeInteger(length) || !length)
+        {
+            throw new Error('--watch-writes expects address:length, e.g. 0xc20f84:12');
+        }
+        ranges.push({ address, length });
+    }
+    return ranges;
+}
+
+/** @param {any} watch */
+export function describeWriteWatch(watch){
+    if (!watch?.ranges?.length)
+    {
+        return ['write watch: not measured'];
+    }
+    /** @param {number} address */
+    const hex = address=>'0x' + address.toString(16);
+    /** @param {number} count */
+    const writes = count=>count + (count === 1 ? ' write' : ' writes');
+    /** @param {any} r */
+    const describe = r=>{
+        const where = r.writer === 'host' ? r.path : `eip ${hex(r.eip)}`;
+        const teb = r.thread === null ? 'unset' : hex(r.thread);
+        const kind = r.partial ? 'partial store within' : 'store';
+        return `  #${r.sequence} ${r.writer} ${where} executor ${r.executor} teb ${teb}`
+            + ` ${kind} ${hex(r.address)}:${r.length} ${r.before ?? 'not measured'}`
+            + ` -> ${r.after ?? 'not measured'}`;
+    };
+    const lines = [];
+    for (const { address, length, count, first, last } of watch.ranges)
+    {
+        lines.push(`write watch ${hex(address)}:${length} - ${writes(count)}`);
+        lines.push(...first.map(describe));
+        const gap = count - first.length - last.length;
+        if (gap > 0)
+        {
+            lines.push(`  ${writes(gap)} omitted`);
+        }
+        lines.push(...last.slice(Math.max(0, -gap)).map(describe));
+    }
+    return lines;
+}
+
+/** A timed-out page may only have answered the last frame request.
+ * @param {string | undefined} live */
+export function liveWriteWatch(live){
+    let watch;
+    try
+    {
+        watch = live && JSON.parse(live)?.cork?.writeWatch;
+    }
+    catch {
+        return describeWriteWatch(undefined);
+    }
+    return describeWriteWatch(watch);
+}

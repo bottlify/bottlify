@@ -14,6 +14,7 @@ most five lines below its table of conditions the line cannot carry.
 | Date | Idea | Gain | Cost | Status | Settled by / revisit when |
 | --- | --- | --- | --- | --- | --- |
 | 2026-12-21 | no relink at all (`relinkAfter` 0), so no region is emitted twice | `tools/translator/live-modules.mjs` 32-bit, one executor: functions made 13 340 -> 7 723 (-42 %), peak alive before a collection 6 544 -> 4 362 (-33 %); Doom 3 512 MB, Electron, 110 s: allocated 3 767 -> 3 055 MiB (-19 %) | Doom 3 the same run: fps over the last 15 s 23.0 -> 6.3, guest instructions 55.6 -> 48.7 G; Safari 26.6.2: game reached at ~165 s against ~95 s, footprint after load 2 866 MB, not below the 2 7xx-2 9xx MB with relinks | declined: calls between small batch modules cost every frame what the relink removes once | a relink that reuses a batch's compiled code instead of emitting it again |
+| 2026-12-21 | a single read's page flags looked at in any frame with a bit (`takeFrameEntry`), not only one with CHECK: twelve bytes less an access, `frameHit` deciding as before | lua+game in a space, 32 / 64-bit: wasm -0.6 / -0.6 %, optimised code -0.8 / -0.8 %, baseline -0.6 / -0.5 % (node 24.22.3 x64) | `run-count.mjs` 32-bit, 300 warm: vcall 1.029, vm and switch 1.000: a frame with SEAM alone loads the flags for nothing | open | frames laid out so that few have SEAM |
 
 Doom 3 runs: dev bd4c47c4a, `--route --worker --graphics-worker --coi --memory 512`, compressed
 textures, one run an arm, quiet Apple M1, 8 GB; Safari footprint of the WebContent process
