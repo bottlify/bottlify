@@ -4044,16 +4044,13 @@ export function createWin32Module(){
                         reschedule: (reason, result)=>kernel.block(kernel.currentThread(), reason,
                             { deadline: kernel.clock.virtualTime(), result }),
                         // Sleep(0): the rest of the turn to another thread ready to
-                        // run, the caller behind it; false, and nothing given, when
-                        // there is none. One of lower priority has it too, on every
-                        // Windows here (decisions.md A314). The
-                        // caller sits out a millisecond of guest time, as
-                        // SwitchToThread does beside lower threads: the guest's
-                        // clock moves with what runs, and two threads handing
-                        // each other turns of a few instructions would move it
-                        // not at all -- every timed wait of theirs stood still.
-                        // Where Sleep's guest code reads how many threads wait
-                        // to run: the kernel keeps the word (`mirrorReady`).
+                        // run, one of lower priority too (decisions.md A314); false,
+                        // and nothing given, when there is none. The caller sits out
+                        // a millisecond of guest time, as SwitchToThread does beside
+                        // lower threads: two threads handing each other turns of a
+                        // few instructions would else hold the guest's clock still.
+                        // Sleep's guest code reads how many threads wait to run in
+                        // the word the kernel keeps (`mirrorReady`).
                         readyWord: (/** @type {number} */ address)=>kernel.mirrorReady(address),
                         yieldTurn: ()=>{
                             const self = kernel.currentThread();
