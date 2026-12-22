@@ -526,8 +526,30 @@ export function createGlContext(options = {}){
     };
     const SCALAR = ownList(1);
 
-    /** The lists of floats `setNumbers` made, which it alone writes again in place. */
+    /** The lists of floats `numbersOf` made, written again in place. */
     const ownNumbers = new WeakSet();
+    /**
+     * A query's floats, the context's own list to read or write in: a call that works them out
+     * writes them here itself, as a fraction handed on to another function is made on the heap.
+     *
+     * @param {number} query @param {number} length @returns {Float64Array}
+     */
+    const numbersOf = (query, length)=>{
+        const entry = record(query);
+        let values = /** @type {any} */ (entry.values);
+        if (!ownNumbers.has(values))
+        {
+            const given = values;
+            values = new Float64Array(length);
+            for (let k = 0; k < length; k++)
+            {
+                values[k] = given[k];
+            }
+            ownNumbers.add(values);
+            entry.values = values;
+        }
+        return values;
+    };
 
     /**
      * `setValue` and `setFour` of floats: a typed list holds them where a list of any values
@@ -537,14 +559,7 @@ export function createGlContext(options = {}){
      * @param {number} [c] @param {number} [d]
      */
     const setNumbers = (query, length, a, b = 0, c = 0, d = 0)=>{
-        const entry = record(query);
-        let values = /** @type {any} */ (entry.values);
-        if (!ownNumbers.has(values))
-        {
-            values = new Float64Array(length);
-            ownNumbers.add(values);
-            entry.values = values;
-        }
+        const values = numbersOf(query, length);
         values[0] = a;
         if (length > 1)
         {
@@ -2157,7 +2172,11 @@ export function createGlContext(options = {}){
         glColor4ub(red, green, blue, alpha){
             if (enter('glColor4ub', red, green, blue, alpha))
             {
-                setColour(red / 255, green / 255, blue / 255, alpha / 255);
+                const colour = numbersOf(GL.CURRENT_COLOR, 4);
+                colour[0] = red / 255;
+                colour[1] = green / 255;
+                colour[2] = blue / 255;
+                colour[3] = alpha / 255;
             }
         },
 
@@ -2180,7 +2199,11 @@ export function createGlContext(options = {}){
         glColor4fv(v){
             if ((!compiling && !core) || enter('glColor4f', v[0], v[1], v[2], v[3]))
             {
-                setColour(v[0], v[1], v[2], v[3]);
+                const colour = numbersOf(GL.CURRENT_COLOR, 4);
+                for (let k = 0; k < 4; k++)
+                {
+                    colour[k] = v[k];
+                }
             }
         },
         /** @param {ArrayLike<number>} v */
@@ -2724,18 +2747,20 @@ export function createGlContext(options = {}){
         }
     };
 
+    /** A list of floats none of which is a value yet. @param {number} length */
+    const notYet = length=>new Float64Array(length).fill(NaN);
     /**
      * What `currentAttributes` hands out, the context's own, and its texture coordinates'
      * count of changes when it copied them.
      *
-     * @type {{ color: number[], secondary: number[], normal: number[], texCoords: number[][],
-     *     fogCoord: number, version: number }}
+     * @type {{ color: Float64Array, secondary: Float64Array, normal: Float64Array,
+     *     texCoords: Float64Array[], fogCoord: number, version: number }}
      */
-    const keptCurrent = { color: [], secondary: [], normal: [], texCoords: [], fogCoord: 0,
-        version: 0 };
+    const keptCurrent = { color: notYet(4), secondary: notYet(4), normal: notYet(3),
+        texCoords: [], fogCoord: 0, version: 0 };
     let keptTexCoordsVersion = -1;
 
-    /** @param {number[]} own @param {number[]} values @returns {number} 1 where they differed */
+    /** @param {Float64Array} own @param {ArrayLike<number>} values @returns {number} 1 where they differed */
     const copyChanged = (own, values)=>{
         let changed = 0;
         for (let k = 0; k < values.length; k++)
@@ -2753,22 +2778,20 @@ export function createGlContext(options = {}){
      * The current attributes for a draw's state: a record and lists of the context's own,
      * written over where a value moved and its `version` raised, which a reader compares.
      *
-     * @returns {{ color: readonly number[], secondary: readonly number[],
-     *     normal: readonly number[], texCoords: readonly (readonly number[])[],
-     *     fogCoord: number, version: number }}
+     * @returns {Readonly<typeof keptCurrent>}
      */
     function currentAttributes(){
         const now = keptCurrent;
         const { texCoords, texCoordsVersion } = kernel.side;
-        let changed = copyChanged(now.color, record(GL.CURRENT_COLOR).values)
-            | copyChanged(now.secondary, record(GL.CURRENT_SECONDARY_COLOR).values)
-            | copyChanged(now.normal, record(GL.CURRENT_NORMAL).values);
+        let changed = copyChanged(now.color, numbersOf(GL.CURRENT_COLOR, 4))
+            | copyChanged(now.secondary, numbersOf(GL.CURRENT_SECONDARY_COLOR, 4))
+            | copyChanged(now.normal, numbersOf(GL.CURRENT_NORMAL, 3));
         if (keptTexCoordsVersion !== texCoordsVersion)
         {
             keptTexCoordsVersion = texCoordsVersion;
             for (let unit = 0; unit < texCoords.length; unit++)
             {
-                changed |= copyChanged(now.texCoords[unit] ??= [], texCoords[unit]);
+                changed |= copyChanged(now.texCoords[unit] ??= notYet(4), texCoords[unit]);
             }
         }
         const fogCoord = record(GL.CURRENT_FOG_COORDINATE).values[0];
