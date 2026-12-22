@@ -443,9 +443,9 @@ export function createStringOperations(host){
             sig: 'WCHAR RtlAnsiCharToUnicodeChar(PUCHAR *SourceCharacter)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                const at = guest.u32(wholeAddress(pointer));
+                const at = guest.ptr(wholeAddress(pointer));
                 const unit = ansiUnit(guest.u8(at));
-                guest.set32(wholeAddress(pointer), at + 1);
+                guest.setPtr(wholeAddress(pointer), at + 1);
                 return unit;
             },
         },

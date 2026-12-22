@@ -319,7 +319,7 @@ function createUserInfoFunctions(kernel32, guest){
                 }
                 if (wholeAddress(value) !== 0 && info.value !== undefined)
                 {
-                    guest.set32(wholeAddress(value), info.value);
+                    guest.setPtr(wholeAddress(value), info.value);
                 }
                 if (wholeAddress(flags) !== 0)
                 {

@@ -3757,7 +3757,7 @@ export function createOleFunctions(host){
                 }
                 return callMethod(wholeAddress(proxy), SLOT_ADD_REF, [],
                     host.callerThread?.()).then(()=>{
-                    guest.set32(out, wholeAddress(proxy));
+                    guest.setPtr(out, wholeAddress(proxy));
                     return S_OK;
                 });
             },
@@ -4888,7 +4888,7 @@ export function createOleFunctions(host){
                     return E_INVALIDARG;
                 }
                 const held = threadState(host.currentThread()).state;
-                guest.set32(out, held);
+                guest.setPtr(out, held);
                 if (held === 0)
                 {
                     return S_FALSE;

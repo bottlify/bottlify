@@ -10,14 +10,14 @@
  * types as a pointer out (`void **`, `IUnknown **`, `LPOLESTR *`: `outsOf`
  * in check-wide-arguments.mjs) holds eight bytes in a 64-bit process, and a
  * handler or COM method that writes it with `set32` or `set32s` (or a local
- * `putU32`, `writeU32`, `setU32`) leaves the high half as it was and the
+ * `putU32`, `putU32s`, `writeU32`, `setU32`) leaves the high half as it was and the
  * pointer cut: the program then calls through, or frees, another address.
  * The write is `setPtr` (an address) or `setIptr` (a pointer-sized handle).
  *
- * The signature is the comment above the spec (`/** HRESULT Name(...) *\/`),
- * the parameters the names the handler (`handler: ([a, b])=>`) or method
- * (`invoke: (self, [a, b])=>`, `Name: (object, [a, b])=>`) destructures, by
- * their dword in the 32-bit layout, as the bridge hands them.
+ * The signature is the spec's `sig`, or the comment above it
+ * (`/** HRESULT Name(...) *\/`), the parameters the names the handler (`handler: ([a, b])=>`) or method
+ * (`invoke: (self, [a, b])=>`, `Name: (object, [a, b])=>`) destructures, there
+ * or from `args` in its body, by their dword in the 32-bit layout, as the bridge hands them.
  *
  * What is there today is the baseline (`pointer-outs-baseline.json`), by
  * file, so the check passes now and a new one fails it; the baseline only
@@ -38,11 +38,14 @@ const BASELINE = new URL('./pointer-outs-baseline.json', import.meta.url);
 
 /** A signature comment's start, its function's name in group 1. */
 const SIGNATURE = /\/\*\*\s*(?:\r?\n\s*\*)?\s*(?:[A-Za-z_][\w]*\s+)+?\**\s*(\w+)\s*\(/g;
+/** A spec's `sig`: string literals joined, in group 1. */
+const SIG = /\bsig\s*:\s*('(?:[^'\\]|\\.)*'(?:\s*\+\s*'(?:[^'\\]|\\.)*')*)/g;
 /** Where a handler or a method destructures its arguments, the list in group 1. */
 const ARGUMENTS = [
     /\bhandler\s*:\s*(?:async\s*)?\(\s*(?:\/\*\*[^*]*\*\/\s*)?\[([^\]]*)\]/,
     /\binvoke\s*:\s*(?:async\s*)?\(\s*[\w$]+\s*,\s*(?:\/\*\*[^*]*\*\/\s*)?\[([^\]]*)\]/,
     /^\s*[\w$]+\s*:\s*(?:async\s*)?\(\s*[\w$]+\s*,\s*\[([^\]]*)\]/,
+    /\bconst\s*\[([^\]]*)\]\s*=\s*args\b/,
 ];
 
 /**
@@ -110,57 +113,54 @@ function blockEnd(text, open){
 }
 
 /**
+ * The writes in a spec's text that put a pointer out down as a dword.
+ *
+ * @param {string} name @param {string} list  its parameters
+ * @param {string} text @param {number} from @param {number} to  the spec's, in the file
+ */
+function writesIn(name, list, text, from, to){
+    const segment = text.slice(from, to);
+    const destructured = ARGUMENTS.map(pattern=>pattern.exec(segment)).find(Boolean);
+    const names = (destructured?.[1] ?? '').split(',')
+        .map(each=>each.trim().replace(/\s*=[\s\S]*$/, ''));
+    return outsOf(list).map(word=>names[word]).filter(out=>/^[\w$]+$/.test(out ?? ''))
+        .flatMap(out=>{
+            const write = new RegExp(
+                String.raw`(?:\.set32s?|(?<![\w.$])(?:putU32s?|writeU32|setU32))\(\s*`
+                + String.raw`(?:wholeAddress\(\s*)?${out.replace(/[$]/g, '\\$&')}\b[^;]*`, 'g');
+            return [...segment.matchAll(write)].map(one=>({ name,
+                line: text.slice(0, from + (one.index ?? 0)).split('\n').length,
+                write: one[0].replace(/\s+/g, ' ').slice(0, 80) }));
+        });
+}
+
+/**
  * Each pointer out a file's handlers and methods write as a dword.
  *
  * @param {string} text
  * @returns {{ name: string, line: number, write: string }[]}
  */
 export function dwordOuts(text){
-    /** @type {{ name: string, line: number, write: string }[]} */
-    const found = [];
     const starts = [...text.matchAll(SIGNATURE)];
-    starts.forEach((match, index)=>{
+    const commented = starts.flatMap((match, index)=>{
         const at = match.index ?? 0;
         const list = paramsAt(text, at, match[1]);
-        const outs = list === null ? [] : outsOf(list);
-        if (outs.length === 0)
-        {
-            return;
-        }
         // The spec or method the comment is over: its first brace's block,
         // and no further than the next signature.
         const close = text.indexOf('*/', at) + 2;
         const limit = starts[index + 1]?.index ?? text.length;
         const open = text.indexOf('{', close);
-        if (open < 0 || open > limit || open - close > 200)
-        {
-            return;
-        }
-        const segment = text.slice(close, Math.min(blockEnd(text, open), limit));
-        const destructured = ARGUMENTS.map(pattern=>pattern.exec(segment)).find(Boolean);
-        if (!destructured)
-        {
-            return;
-        }
-        const names = destructured[1].split(',').map(each=>each.trim().replace(/\s*=[\s\S]*$/, ''));
-        for (const word of outs)
-        {
-            const name = names[word];
-            if (!name || !/^[\w$]+$/.test(name))
-            {
-                continue;
-            }
-            const write = new RegExp(String.raw`(?:\.set32s?|(?<![\w.$])(?:putU32|writeU32|setU32))`
-                + String.raw`\(\s*${name.replace(/[$]/g, '\\$&')}\b[^;]*`, 'g');
-            for (const one of segment.matchAll(write))
-            {
-                found.push({ name: match[1],
-                    line: text.slice(0, close + (one.index ?? 0)).split('\n').length,
-                    write: one[0].replace(/\s+/g, ' ').slice(0, 80) });
-            }
-        }
+        return list === null || open < 0 || open > limit || open - close > 200 ? []
+            : writesIn(match[1], list, text, close, Math.min(blockEnd(text, open), limit));
     });
-    return found;
+    const declared = [...text.matchAll(SIG)].flatMap(match=>{
+        const sig = match[1].replace(/'\s*\+\s*'/g, '').slice(1, -1);
+        const parts = /(\w+)\s*\((.*)\)\s*;?$/s.exec(sig);
+        const open = text.lastIndexOf('{', match.index);
+        return parts === null || open < 0 ? []
+            : writesIn(parts[1], parts[2], text, open, blockEnd(text, open));
+    });
+    return [...commented, ...declared].sort((a, b)=>a.line - b.line);
 }
 
 /** @param {string} dir @returns {string[]} */

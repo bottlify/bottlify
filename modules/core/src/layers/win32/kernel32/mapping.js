@@ -1228,13 +1228,13 @@ export function createMappingFunctions(host){
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                if (guest.u32(wholeAddress(base)) !== 0)
+                if (guest.ptr(wholeAddress(base)) !== 0)
                 {
                     host.divergence?.('NtMapViewOfSection',
                         'a view goes where there is room, not at the address asked for');
                 }
                 const offset = wholeAddress(offsetAt) === 0 ? 0 : guest.u32(wholeAddress(offsetAt));
-                const length = guest.u32(wholeAddress(sizeAt)) || section.size - offset;
+                const length = guest.ptr(wholeAddress(sizeAt)) || section.size - offset;
                 if (length <= 0 || offset + length > section.size)
                 {
                     return STATUS.INVALID_VIEW_SIZE;
@@ -1247,8 +1247,8 @@ export function createMappingFunctions(host){
                     {
                         return STATUS.NO_MEMORY;
                     }
-                    guest.set32(wholeAddress(base), address);
-                    guest.set32(wholeAddress(sizeAt), pageRound(length));
+                    guest.setPtr(wholeAddress(base), address);
+                    guest.setPtr(wholeAddress(sizeAt), pageRound(length));
                     return section.image && address !== section.image.image.imageBase
                         ? STATUS.IMAGE_NOT_AT_BASE : STATUS.SUCCESS;
                 });

@@ -162,7 +162,7 @@ export function createHandleTableFunctions(host){
                 {
                     return 0;
                 }
-                guest.set32(wholeAddress(out), record);
+                guest.setPtr(wholeAddress(out), record);
                 return 1;
             },
         },
