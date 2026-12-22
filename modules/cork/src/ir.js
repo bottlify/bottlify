@@ -41,6 +41,8 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  * @typedef {Object} Memory
  * @property {(address: number, size: number) => number} read   unsigned, little-endian
  * @property {(address: number, size: number, value: number) => void} write
+ * @property {(address: number, size: number) => void} [probeStore]  faults as a store of
+ *     `size` bytes there would, and stores nothing
  * @property {(address: number, bytes: Uint8Array) => boolean} [same]  whether memory
  *     still holds `bytes` at `address`, faulting as reading them would: the
  *     interpreter's decode cache check, for a memory that answers it in place

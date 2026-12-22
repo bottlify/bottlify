@@ -740,6 +740,19 @@ export class BlockMemory {
     }
 
     /** @param {number} address @param {number} size */
+    probeStore(address, size){
+        if (this.inaccessible(address, size))
+        {
+            throw this.fault(address, size, true);
+        }
+        this.place(address, true);
+        if (this.crossesFrame(address, size))
+        {
+            this.place((address + size - 1) & ~0xffff, true);
+        }
+    }
+
+    /** @param {number} address @param {number} size */
     inaccessible(address, size){
         const { pageFlags } = this;
         if ((pageFlags[address >>> 12] & PageFlag.INACCESSIBLE) !== 0)
@@ -775,8 +788,11 @@ export class BlockMemory {
      * @param {number} address @param {number} size @param {boolean} write
      */
     fault(address, size, write){
-        const first = (this.pageFlags[address >>> 12] & PageFlag.INACCESSIBLE) !== 0
-            ? address : ((address + size - 1) & ~0xfff) >>> 0;
+        // Of an access within one page its own address, though the page is open by now.
+        const last = (address + size - 1) >>> 0;
+        const first = address >>> 12 === last >>> 12
+            || (this.pageFlags[address >>> 12] & PageFlag.INACCESSIBLE) !== 0
+            ? address : (last & ~0xfff) >>> 0;
         return Object.assign(new Fault(13, this.owner.faultEip),
             { address: first >>> 0, write });
     }
