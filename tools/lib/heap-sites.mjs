@@ -21,17 +21,25 @@ export const NO_CALLER = '(no JS caller)';
 /** What a profile without one sample says of itself. */
 export const NOT_MEASURED = 'not measured: no allocation was sampled';
 
-/** The reading's own sites (`node-heaps.mjs`): a profile handed over is no run's garbage. */
-const READING = /tools\/lib\/node-heaps\.mjs:\d+$/;
+/**
+ * The modules of node that do what a browser does outside the JS heap or not at all: its
+ * hooks on promises, timers, clock, the inspector a measure reads by. Not all of node's: its
+ * TextDecoder is JS too, and the string it answers is made in any browser.
+ */
+const NODE_ONLY = /^node:(internal\/(async_hooks|timers|perf\/|process\/|errors|test_runner\/)|async_hooks|timers|inspector)/;
 
 /** Whether a frame is the VM's or node's rather than a script's. @param {any} frame */
 const builtIn = frame=>frame.url === '' || frame.url.startsWith('node:');
 
-/** A script's path from the repository's root, or from its server's. @param {string} url */
+/**
+ * A script's path from the repository's root, or from its server's; a linked package's from
+ * its own folder, which lies elsewhere on each machine. @param {string} url
+ */
 function pathOf(url){
     if (url.startsWith('file:'))
     {
-        return relative(REPO_ROOT, fileURLToPath(url)).replaceAll('\\', '/');
+        const path = relative(REPO_ROOT, fileURLToPath(url)).replaceAll('\\', '/');
+        return /^(\.\.|node_modules)\//.test(path) ? path.replace(/^.*?([^/]+\/src\/)/, '$1') : path;
     }
     return url.replace(/^[a-z]+:\/\/[^/]*\//, '').replace(/\?.*$/, '');
 }
@@ -68,81 +76,117 @@ export function nodeSites(profile){
 }
 
 /**
+ * What a sample of an object says its size is: V8 writes the object's bytes times how many
+ * such objects the sample stands for, rounded to a whole one.
+ * @param {number} bytes @param {number} interval
+ */
+export const sampledAs = (bytes, interval)=>
+    bytes * Math.round(1 / (1 - Math.exp(-bytes / interval)));
+
+/**
+ * What a sample of a boxed number says its size is, or null where an object of another size
+ * says the same. A number is 12 bytes where pointers are compressed, as in a browser, whose
+ * objects are of whole 4 bytes; else 16. JavaScriptCore boxes none.
+ * @param {{ size: number }[]} samples @param {number} interval
+ */
+function numberAs(samples, interval){
+    const word = samples.some(({ size })=>size % 8 !== 0) ? 4 : 8;
+    const number = word === 4 ? 12 : 16;
+    const said = sampledAs(number, interval);
+    for (let bytes = number + word; bytes <= said; bytes += word)
+    {
+        if (sampledAs(bytes, interval) === said)
+        {
+            return null;
+        }
+    }
+    return said;
+}
+
+/**
  * @typedef {object} Site
  * @property {string} site  `function path:line`, the line its function begins at
  * @property {number} bytes
+ * @property {number | null} numbers  of them, in boxed numbers; null where not told apart
  * @property {number} samples  how many samples the bytes are estimated from: one is noise
  * @property {[string, number][]} via  the built-ins that made them, the most first
  * @property {[string, number][]} callers  the JS functions that called the site, likewise
  */
 
 /** @param {Map<string, number>} by @returns {[string, number][]} */
-const largest = by=>[...by].filter(([, bytes])=>bytes > 0).sort((a, b)=>b[1] - a[1]);
+const largest = by=>[...by].sort((a, b)=>b[1] - a[1]);
 
 /**
- * The sites of a profile, the largest first; with `before`, an earlier profile of the same
- * sampling, only what was allocated since.
- * @param {any} profile @param {any} [before]
+ * The sites of a profile, the largest first.
+ * @param {any} profile  HeapProfiler's SamplingHeapProfile
+ * @param {{ without?: RegExp, host?: boolean, interval?: number }} [options]
+ *     `without`: scripts, by URL, whose own and whose callees' bytes are left out: a
+ *     stand-in's, not the engine's; `host` false: so is what only node makes (`NODE_ONLY`)
+ *     and built-ins for it; `interval`: the sampling's,
+ *     without which numbers are not told from objects
  * @returns {{ total: number, samples: number, sites: Site[] }}
  */
-export function heapSites(profile, before = null){
+export function heapSites(profile, { without, host = true, interval = 0 } = {}){
     const at = nodeSites(profile);
-    /** @type {Map<number, { bytes: number, samples: number }>} */
-    const own = new Map();
-    /** @param {any} from @param {number} sign */
-    const count = (from, sign)=>{
-        const walk = (/** @type {any} */ node)=>{
-            const counted = own.get(node.id) ?? { bytes: 0, samples: 0 };
-            counted.bytes += sign * node.selfSize;
-            own.set(node.id, counted);
-            node.children.forEach(walk);
-        };
-        walk(from.head);
-        for (const sample of from.samples)
-        {
-            // One taken while the profile was being written may be of a node it has not.
-            const counted = own.get(sample.nodeId);
-            if (counted)
-            {
-                counted.samples += sign;
-            }
-        }
-    };
-    count(profile, 1);
-    if (before)
+    const number = interval > 0 ? numberAs(profile.samples, interval) : null;
+    /** @type {Map<number, { samples: number, bytes: number, numbers: number }>} */
+    const sampled = new Map();
+    for (const { nodeId, size } of profile.samples)
     {
-        count(before, -1);
+        const of = sampled.get(nodeId) ?? { samples: 0, bytes: 0, numbers: 0 };
+        sampled.set(nodeId, of);
+        of.samples++;
+        of.bytes += size;
+        of.numbers += size === number ? size : 0;
     }
-    /** @type {Map<string, { bytes: number, samples: number, via: Map<string, number>,
-     *     callers: Map<string, number> }>} */
+    /** @type {Map<string, { bytes: number, numbers: number, samples: number,
+     *     via: Map<string, number>, callers: Map<string, number> }>} */
     const sites = new Map();
     let total = 0;
     let samples = 0;
-    for (const [id, counted] of own)
-    {
-        const place = at.get(id);
-        if (counted.bytes <= 0 || !place || READING.test(place.site))
+    /** @param {any} node @param {boolean} forNode  under a function only node has */
+    const walk = (node, forNode)=>{
+        const { site, via, caller } = /** @type {any} */ (at.get(node.id));
+        if (without?.test(node.callFrame.url))
         {
-            continue;
+            return;
         }
-        const row = sites.get(place.site)
-            ?? { bytes: 0, samples: 0, via: new Map(), callers: new Map() };
-        sites.set(place.site, row);
-        row.bytes += counted.bytes;
-        row.samples += counted.samples;
-        total += counted.bytes;
-        samples += counted.samples;
-        if (place.via)
+        const { url } = node.callFrame;
+        const nodes = url === '' ? forNode : NODE_ONLY.test(url);
+        for (const child of node.children)
         {
-            row.via.set(place.via, (row.via.get(place.via) ?? 0) + counted.bytes);
+            walk(child, nodes);
         }
-        if (place.caller)
+        if (!host && nodes)
         {
-            row.callers.set(place.caller, (row.callers.get(place.caller) ?? 0) + counted.bytes);
+            return;
         }
-    }
-    return { total, samples, sites: [...sites].map(([site, row])=>({ site, bytes: row.bytes,
-        samples: row.samples, via: largest(row.via), callers: largest(row.callers) }))
+        const of = sampled.get(node.id);
+        if (!of || node.selfSize <= 0)
+        {
+            return;
+        }
+        const row = sites.get(site)
+            ?? { bytes: 0, numbers: 0, samples: 0, via: new Map(), callers: new Map() };
+        sites.set(site, row);
+        row.bytes += node.selfSize;
+        row.numbers += node.selfSize * of.numbers / of.bytes;
+        row.samples += of.samples;
+        total += node.selfSize;
+        samples += of.samples;
+        if (via)
+        {
+            row.via.set(via, (row.via.get(via) ?? 0) + node.selfSize);
+        }
+        if (caller)
+        {
+            row.callers.set(caller, (row.callers.get(caller) ?? 0) + node.selfSize);
+        }
+    };
+    walk(profile.head, false);
+    return { total, samples, sites: [...sites].map(([site, row])=>({ ...row, site,
+        numbers: number === null ? null : row.numbers,
+        via: largest(row.via), callers: largest(row.callers) }))
         .sort((a, b)=>b.bytes - a.bytes) };
 }
 
@@ -152,8 +196,8 @@ export const siteLabel = one=>(one.via.length > 0
 
 /**
  * The sites as lines: the thread's bytes, a second and a frame, then a row a site - its
- * share, its bytes a frame (a second without frames, else in all), its samples, the
- * built-ins that made them and the caller that asked for most.
+ * share, its bytes a frame (a second without frames, else in all), how much of them is
+ * boxed numbers, its samples, the built-ins that made them and the caller that asked for most.
  * @param {{ total: number, samples: number, sites: Site[] }} found
  * @param {{ seconds?: number, frames?: number, top?: number }} window
  */
@@ -168,11 +212,13 @@ export function siteLines({ total, samples, sites }, { seconds = 0, frames = 0, 
     const second = seconds > 0 ? `${whole(total / seconds)} a second` : 'a second not measured';
     const frame = frames > 0 ? `${whole(total / frames)} a frame` : 'a frame not measured';
     return [`${whole(total)} bytes, ${second}, ${frame}; ${samples} samples`,
-        ` share  ${unit.padStart(10)}  samples  site`,
+        ` share  ${unit.padStart(10)}  numbers  samples  site`,
         ...sites.slice(0, top).map(one=>{
             const caller = one.callers.length > 0 ? ` < ${one.callers[0][0]}` : '';
             return `${(100 * one.bytes / total).toFixed(1).padStart(5)}%  ${
-                whole(one.bytes / by).padStart(10)}  ${String(one.samples).padStart(7)}  ${
-                siteLabel(one)}${caller}`;
+                whole(one.bytes / by).padStart(10)}  ${
+                (one.numbers === null ? '?' : `${Math.round(100 * one.numbers / one.bytes)}%`)
+                    .padStart(7)}  ${
+                String(one.samples).padStart(7)}  ${siteLabel(one)}${caller}`;
         })];
 }

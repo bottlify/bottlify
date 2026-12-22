@@ -79,6 +79,29 @@ export function describeBatchRooms(cork){
             + ` ${rooms.longestMs.toFixed(2)} ms`;
 }
 
+/** @param {Record<string, number>} of  what a runtime's end of the journal counted */
+const saidOfJournal = of=>`wrote ${of.writes}, in ${of.windows} windows of ${of.records}`
+    + (of.windows === 0 ? ` (${of.pagesNow} pages so far)`
+        : ` on ${(of.pages / of.windows).toFixed(0)} pages each, ${of.mostPages} at most, the`
+            + ` busiest page ${(100 * of.busiest / of.windows / of.records).toFixed(0)} % of one`)
+    + `; ${of.readings} readings found ${of.waiting} records, ${of.mostWaiting} at most`;
+
+/**
+ * How often the executors' journal of code writes lapped a runtime, in one line (cork's
+ * `journalLaps`): each lap checks every region against its bytes. And what was written to it
+ * and found waiting there, which says whether a longer one or an entry a page would do.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeLaps(cork){
+    const one = cork?.journalLaps;
+    return one === undefined ? 'journal laps: not measured'
+        : `journal laps: ${one.laps}; ${one.checked} regions checked, ${one.dropped} dropped,`
+            + ` ${one.ms?.toFixed(1)} ms, longest ${one.longestMs?.toFixed(1)} ms`
+            + (one.journal === undefined ? '' : `; ${saidOfJournal(one.journal)}`);
+}
+
 /**
  * Whether the modules a runtime stored were read again, in one line (cork's `storedModules`,
  * for a run under `timings`).

@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    clearTranslations, createCacheTranslationStore,
+    TRACED_KEYS, clearTranslations, createCacheTranslationStore,
     createMemoryDirectory, fileNameOf, packSeed, recordsPrefixOf, resolveTranslationStore,
     unpackSeed,
 } from './translation-store.js';
@@ -63,7 +63,13 @@ test('the store says whether its translators share: a key put again, a miss of a
     assert.ok(coming.done(true));
     assert.deepEqual(store.getNow('coming'), LARGE);
     assert.deepEqual(store.stats().sharing, { putAgain: 1, missedInFlight: 1, missedThenPut: 2,
-        missedNeverPut: 1 });
+        missedNeverPut: 1, keys: 4, untraced: 0 });
+    for (let i = 0; i < TRACED_KEYS; i++)
+    {
+        store.getNow(`past ${i}`);
+    }
+    const { keys, untraced, missedNeverPut } = store.stats().sharing ?? {};
+    assert.deepEqual([keys, untraced, missedNeverPut], [TRACED_KEYS, 4, TRACED_KEYS - 3]);
     await store.close();
     run.close();
 });

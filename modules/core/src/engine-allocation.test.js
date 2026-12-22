@@ -122,41 +122,53 @@ test('advancing over local writes never steps past an unseen peer', ()=>{
     run.give(at);
 });
 
-test('engine allocation per scheduler turn over its microtask', async t=>{
+/** A run loop over layers that answer nothing, for so many turns a run. @param {any} parts */
+function idleController({ runOnce, suspended = ()=>0 }){
     const zero = ()=>0;
     const none = ()=>null;
-    const step = { ran: true, instructions: 17 };
-    let left = 0;
-    let retired = 0;
+    const loop = { left: 0, retired: 0 };
     const controller = processController({
         core: { modules: [] }, options: {}, wasDisposed: zero, paused: none,
-        kernel: { runOnce: ()=>step }, cpu: { compiledModules: zero, fault: none },
-        win32: { exitCode: ()=>left-- ? null : 0 }, events: { emit: nothing },
+        kernel: { runOnce }, cpu: { compiledModules: zero, fault: none },
+        win32: { exitCode: ()=>loop.left-- ? null : 0 }, events: { emit: nothing },
         journal: { begin: nothing, PhaseKind: {}, compiled: nothing,
             end(/** @type {string} */ name, /** @type {any} */ data){
                 if (name === 'guest')
                 {
-                    retired += data.instructions;
+                    loop.retired += data.instructions;
                 }
             } },
-        bridge: { waitingOnHost: zero, failure: none }, idlers: { value: [] },
+        bridge: { waitingOnHost: zero, suspended, failure: none }, idlers: { value: [] },
         clockSource: zero, creditClock: nothing, fetching: zero, soundOutput: none,
         pacing: { yield: none, now: zero }, showVideoFrame: nothing,
     });
-    const turns = 128;
-    const settled = Promise.resolve();
-    const { heap } = await allocationPerAwait(()=>{
-        left = turns;
+    return { loop, drive: (/** @type {number} */ turns)=>{
+        loop.left = turns;
         return controller.run();
-    }, { calls: 64, empty: async()=>{
-        for (let i = 0; i <= turns; i++)
-        {
-            await settled;
-        }
-    } });
-    assert.ok(retired > 0);
+    } };
+}
+
+test('a scheduler turn with no host call suspended allocates nothing', async t=>{
+    const step = { ran: true, instructions: 17 };
+    const { loop, drive } = idleController({ runOnce: ()=>step });
+    const turns = 1024;
+    const { heap } = await allocationPerAwait(()=>drive(turns), { calls: 64 });
+    assert.ok(loop.retired > 0);
     t.diagnostic(String(heap / turns));
-    assert.ok(heap / turns < 36);
+    assert.ok(heap / turns < 8, `${heap / turns} bytes a turn`);
+});
+
+test('a suspended host call goes on between two turns', async()=>{
+    // Its promise is settled in a turn: what waits on it runs before the next one.
+    /** @type {string[]} */
+    const order = [];
+    const { drive } = idleController({ suspended: ()=>1, runOnce: ()=>{
+        order.push('turn');
+        Promise.resolve().then(()=>order.push('call'));
+        return { ran: true, instructions: 1 };
+    } });
+    await drive(2);
+    assert.deepEqual(order.slice(0, 3), ['turn', 'call', 'turn']);
 });
 
 test('engine allocation parsing the pointer arguments of an export', async t=>{

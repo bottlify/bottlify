@@ -803,6 +803,8 @@ export function createMemoryModule(){
                  * there is none.
                  */
                 framesAt: ()=>/** @type {any} */ (cpu).framesAt(),
+                /** How many frames that table has. */
+                frameCount: ()=>/** @type {any} */ (cpu).frameCount(),
                 /**
                  * Whether the RAM lies in the run's memory, as a process in a space has
                  * it, rather than in a memory of the process's own.

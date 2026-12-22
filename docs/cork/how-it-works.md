@@ -94,11 +94,15 @@ data and optional formation proof. The encoder records the call operands that ma
 as it writes them. A hit copies the bodies into the new module before the loan ends.
 The persistent [region record](../../modules/cork/src/runtime/cache.js) keeps its summary
 as text. Publication and relinking pass that text through. Only a reader that needs
-the summary's fields parses it.
+the summary's fields parses it. What the runtime asks of a running region all the time -
+its blocks, labels and pages, and what its hash is taken over - lies in
+[one run of words](../../modules/cork/src/runtime/region-facts.js) from publication until the
+region is taken out. An executor whose journal of code writes was lapped checks every region
+against those words, without the store.
 
 Each executor's entry hash maps a block address and x87 top to a function table cell
 and a label in that function. Addresses 0 and 0xffffffff mark empty and removed slots,
-so only the host map holds entries at those addresses. Each region record owns its cell,
+so only the host's rows hold entries at those addresses. Each region record owns its cell,
 even when two tops use the same stored function. A relink installs the new function and
 moves the entries before releasing the old cell. A write that changes the code removes
 the entries, including any shortcut for an empty function, before the cell can be reused.

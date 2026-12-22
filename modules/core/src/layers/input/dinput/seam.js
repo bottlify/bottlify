@@ -31,7 +31,7 @@ import { GUID_NULL, readGuid, parseGuid } from '../../../system/guid.js';
 import { wholeAddress } from '../../../system/address.js';
 import { GUID, struct } from '../../../system/layout.js';
 import {
-    createInputDevice, objectsOf, KEYBOARD, MOUSE, DIMOUSE_OFS, MOUSE_BUTTONS,
+    createInputDevice, objectsOf, EVENT, KEYBOARD, MOUSE, DIMOUSE_OFS, MOUSE_BUTTONS,
 } from './devices.js';
 
 export const DI_OK = 0;
@@ -775,10 +775,30 @@ export function createDirectInput(
     /**
      * What each device's SetDataFormat, or SetActionMap, settled on.
      *
-     * @type {WeakMap<object, { dataSize: number, places: Map<number, number>,
-     *     appData?: Map<number, number>, relative?: boolean, centred?: number[] }>}
+     * @typedef {{ dataSize: number, places: Map<number, number>, appData?: Map<number, number>,
+     *     relative?: boolean, centred?: number[], layout?: StateLayout }} DeviceFormat
+     * @type {WeakMap<object, DeviceFormat>}
      */
     const formats = new WeakMap();
+    /**
+     * How a format's state is laid out: each object's own offset and its place, and the
+     * bytes the state is put together in - kept, as a game reads it every frame.
+     *
+     * @typedef {{ from: Int32Array, to: Int32Array, image: Uint8Array,
+     *     view: DataView }} StateLayout
+     * @param {DeviceFormat} format @param {number} size  the state's bytes
+     * @returns {StateLayout}
+     */
+    const layoutOf = (format, size)=>{
+        if (format.layout === undefined || format.layout.image.length !== size)
+        {
+            const image = new Uint8Array(size);
+            format.layout = { from: Int32Array.from(format.places.keys()),
+                to: Int32Array.from(format.places.values()), image,
+                view: new DataView(image.buffer) };
+        }
+        return format.layout;
+    };
     /**
      * Whose each device is, once a SetActionMap gave it to a user: the
      * device itself, by its instance GUID, whichever object of it the map
@@ -1435,37 +1455,41 @@ export function createDirectInput(
             }
             // Each object the format asked for, where it asked: an axis a
             // long, a key or a button a byte. What it did not ask for is zero.
-            const bytes = new Uint8Array(wanted);
-            const view = new DataView(bytes.buffer);
+            const { from, to, image, view } = layoutOf(format, wanted);
+            image.fill(0);
             if (device.kind === KEYBOARD)
             {
                 const keys = device.keyboardState();
-                for (const [own, place] of format.places)
+                for (let index = 0; index < from.length; index++)
                 {
-                    bytes[place] = keys[own];
+                    image[to[index]] = keys[from[index]];
                 }
             }
             else
             {
                 const state = device.mouseState();
-                const axes = [state.x, state.y, state.wheel];
-                for (const [own, place] of format.places)
+                for (let index = 0; index < from.length; index++)
                 {
+                    const own = from[index];
                     if (own < DIMOUSE_OFS.BUTTON0)
                     {
-                        view.setInt32(place, axes[own / 4], true);
+                        view.setInt32(to[index], own === DIMOUSE_OFS.X ? state.x
+                            : own === DIMOUSE_OFS.Y ? state.y : state.wheel, true);
                     }
                     else
                     {
-                        bytes[place] = state.buttons[own - DIMOUSE_OFS.BUTTON0];
+                        image[to[index]] = state.buttons[own - DIMOUSE_OFS.BUTTON0];
                     }
                 }
             }
-            for (const place of format.centred ?? [])
+            if (format.centred !== undefined)
             {
-                view.setUint32(place, 0xffffffff, true);
+                for (let index = 0; index < format.centred.length; index++)
+                {
+                    view.setUint32(format.centred[index], 0xffffffff, true);
+                }
             }
-            guest.setBytes(data, bytes);
+            guest.setBytes(data, image);
             return DI_OK;
         },
 
@@ -1508,50 +1532,47 @@ export function createDirectInput(
             // A null array is still a read: what it would have received is
             // taken out of the buffer, which is how a program flushes it.
             const peek = (flags & DIGDD_PEEK) !== 0;
-            const drained = device.drain(asked, peek);
-            const overflow = drained.overflow;
+            const overflow = device.takeOverflow();
+            const taken = Math.min(asked, device.events.length());
             // An event carries its object's offset in the program's format,
             // and an object the format left out is not reported.
-            const places = formats.get(device)?.places;
-            const appData = formats.get(device)?.appData;
-            const events = places
-                ? drained.events.filter((/** @type {any} */ event)=>places.has(event.offset))
-                    .map((/** @type {any} */ event)=>({ ...event, offset: places.get(event.offset) }))
-                : drained.events;
-
-            if (array !== 0)
+            const format = formats.get(device);
+            let told = 0;
+            for (let index = 0; index < taken; index++)
             {
-                const bytes = new Uint8Array(events.length * entrySize);
-                const view = new DataView(bytes.buffer);
-                events.forEach((/** @type {any} */ event, /** @type {number} */ index)=>{
-                    const at = index * entrySize;
-                    view.setUint32(at + DIDEVICEOBJECTDATA.dwOfs, event.offset, true);
-                    view.setInt32(at + DIDEVICEOBJECTDATA.dwData, event.data, true);
-                    view.setUint32(at + DIDEVICEOBJECTDATA.dwTimeStamp, event.time >>> 0, true);
-                    view.setUint32(at + DIDEVICEOBJECTDATA.dwSequence, event.sequence, true);
+                const own = device.events.read(index, EVENT.OFFSET);
+                const offset = format ? format.places.get(own) : own;
+                if (offset === undefined)
+                {
+                    continue;
+                }
+                if (array !== 0)
+                {
+                    const at = array + told * entrySize;
+                    guest.set32(at + DIDEVICEOBJECTDATA.dwOfs, offset);
+                    guest.set32(at + DIDEVICEOBJECTDATA.dwData,
+                        device.events.read(index, EVENT.DATA));
+                    guest.set32(at + DIDEVICEOBJECTDATA.dwTimeStamp,
+                        device.events.read(index, EVENT.TIME));
+                    guest.set32(at + DIDEVICEOBJECTDATA.dwSequence,
+                        device.events.read(index, EVENT.SEQUENCE));
                     if (entrySize === withAppData)
                     {
                         // -1 for an object no DIPROP_APPDATA or action
                         // named, as Windows reports it (Wine's device8.c).
-                        const value = BigInt(appData?.get(event.offset) ?? NO_APP_DATA);
-                        const field = at + DIDEVICEOBJECTDATA.uAppData;
-                        if (pointerSize === 8)
-                        {
-                            view.setBigInt64(field, value, true);
-                        }
-                        else
-                        {
-                            view.setInt32(field, Number(BigInt.asIntN(32, value)), true);
-                        }
+                        // A UINT_PTR of the program's own, eight bytes at 64 bits.
+                        guest.setIptr(at + DIDEVICEOBJECTDATA.uAppData,
+                            format?.appData?.get(offset) ?? NO_APP_DATA);
                     }
-                });
-                if (bytes.length > 0)
-                {
-                    guest.setBytes(array, bytes);
                 }
+                told++;
+            }
+            if (!peek)
+            {
+                device.events.drop(taken);
             }
 
-            answer32(count, events.length);
+            answer32(count, told);
             // DirectInput 8 says so; earlier versions drop the oldest quietly.
             return overflow && device.version >= 0x0800 ? DI_BUFFEROVERFLOW : DI_OK;
         },

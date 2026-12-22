@@ -21,7 +21,9 @@
  *
  * A record's arguments are the program's own dwords, decoded here as the
  * entry point's handler decodes them: an unsigned or signed integer, a
- * float's bits, a GLboolean's low byte, a double's two words.
+ * float's bits, a GLboolean's low byte, a double's two words. A pointer is one of
+ * them: only a 32-bit program has these routines (`commandCode`), and a 64-bit one's
+ * calls are the host's, its pointers whole.
  *
  * OpenGL 2.0's calls a frame makes most -- the program in use and its
  * uniforms, the attribute arrays, the buffer and framebuffer bindings,

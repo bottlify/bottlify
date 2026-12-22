@@ -15,6 +15,7 @@ import { Codec, openBundle } from '../layers/filesystem/internal/bundle/format.j
 import { createBlockCache, resolveBlockStore } from '../layers/filesystem/internal/bundle/cache.js';
 import { BLOCK_DIRECTORY, blockCacheName } from '../layers/filesystem/internal/bundle/saved.js';
 import { NOT_MEASURED } from '../memory-zones.js';
+import { isVirtual } from './process-layout.js';
 import { BLOCK_MISS, createBundleSource } from '../layers/filesystem/internal/bundle/source.js';
 import { decompressZstd } from '../zstd.js';
 import { inflateRaw } from '../storage.js';
@@ -532,7 +533,7 @@ export async function mountBundle({ options, events, translationStore, home, fra
     // One bundle that fails fails the run: the others stop waiting for its
     // cache's name, and those already mounted stop fetching and close theirs.
     const outcomes = await Promise.allSettled(specs.map(one=>mountOneBundle({ ...one,
-        opened, home, frames,
+        opened, home, frames, untimed: isVirtual(options),
         // A layer's events say whose they are.
         events: one.layer ? { emit: (/** @type {string} */ name, /** @type {any} */ payload)=>
             events.emit(name, { ...payload, layer: one.id }) } : events,
@@ -701,16 +702,19 @@ function missesNamed(source, layer){
  * are: `prefix` is null for it, and nothing seeds the translator from it.
  *
  * @param {{ spec: any, id: string, layer: boolean, events: any, translationStore?: any,
- *     opened: (name: string) => Promise<void>,
+ *     opened: (name: string) => Promise<void>, untimed?: boolean,
  *     home: import('../layers/filesystem/internal/bundle/cache.js').BlocksHome,
  *     frames: import('../layers/cpu/engine.js').RecordFrames | null }} deps
  *     `spec`: the bundle's options. `opened`: told this bundle's cache's
  *     name once its index is read, and waited on before the cache is opened.
- *     `home`: the run's cache, which its blocks are bodies of.
+ *     `home`: the run's cache, which its blocks are bodies of. `untimed`: nothing it
+ *     fetches is by how long requests take (`clock: 'virtual'`): one at a time, all
+ *     waited for.
  * @returns {Promise<MountedBundle>}
  */
 async function mountOneBundle(deps){
-    const { spec, id, layer, events, translationStore, opened, home, frames } = deps;
+    const { spec, id, layer, events, translationStore, opened, home, frames,
+        untimed = false } = deps;
     // Everything below fetches through this, the index included: the first
     // range of the run is as exposed to a dropped connection as the last.
     const retrying = retryingFetch({
@@ -1331,7 +1335,8 @@ async function mountOneBundle(deps){
         // windows, and windows of 16 MiB evicted each other's blocks before
         // the read that wanted them came back for them -- a start fetched
         // four times its bundle and never got going.
-        const window = cache.backed ? windowFor(roundTrip()) : READ_AHEAD_BYTES;
+        const window = cache.backed && !untimed ? windowFor(roundTrip())
+            : READ_AHEAD_BYTES;
         // A stored block of a bottle read from the device is read there when it
         // is wanted: brought in ahead, it would be a body no read takes.
         const asked = new Set(absent.map(block=>block.index));
@@ -1354,7 +1359,7 @@ async function mountOneBundle(deps){
         // way is waited for alone, to its commit (`madeElsewhere`): its room is the other
         // request's, and a room reserved twice is the second taking the first's place
         // while its bytes are still arriving.
-        const local = spec.local === true;
+        const local = spec.local === true && !untimed;
         for (const index of asked)
         {
             waitedOn.add(index);
@@ -1365,7 +1370,8 @@ async function mountOneBundle(deps){
                 .filter(promise=>promise !== undefined);
         const owned = (local ? absent : reaching).filter(block=>!inFlight.has(block.index));
         waiting++;
-        const request = inParallel(groupBlocks(owned), MAX_CONCURRENT_REQUESTS, fetchGroup);
+        const request = inParallel(groupBlocks(owned), untimed ? 1 : MAX_CONCURRENT_REQUESTS,
+            fetchGroup);
         for (const block of owned)
         {
             inFlight.set(block.index, request);
@@ -1521,7 +1527,7 @@ async function mountOneBundle(deps){
     const fill = async()=>{
         // A bottle read from the device has nothing to bring: filled, it was a
         // second copy of itself in the store.
-        if (!cache.backed || spec.prefetch === false || device)
+        if (!cache.backed || spec.prefetch === false || device || untimed)
         {
             return;
         }

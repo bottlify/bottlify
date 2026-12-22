@@ -116,14 +116,31 @@
    "category": "run",
    "browser": false,
    "question": "How many bytes does the engine allocate a call and a frame of a Direct3D 8, Direct3D 9 or OpenGL program, or a round of threads on several executors, and where?",
-   "command": "node tools/run/allocations.mjs [--program d3d8,d3d9,gl,gl-vsync,threads] [--frames 20,80] [--draws 50] [--interval 512] [--top 15] [--runs 1] [--root DIR] [--json]",
+   "command": "node tools/run/allocations.mjs [--program d3d8,d3d9,gl,gl-vsync,threads] [--frames 20,80] [--draws 50] [--interval 1064] [--top 15] [--runs 1] [--root DIR] [--json]",
    "tests": [
     "tools/run/allocations.test.js"
    ],
-   "sample": "node v24.24.0; frames 300 and 1200, 50 draws a frame, sampled every 512 bytes; the difference of the two runs\n\nthreads: 2 calls, 2 host calls a frame\n  engine: 581 bytes a frame (median of -1038, 3802, 581), 291 a call\n       400  (anonymous) modules/core/src/layers/cpu/module.js:1293\n       234  answerExecutors modules/core/src/layers/kernel/internal/threads.js:1895\n       158  now modules/core/src/layers/cpu/internal/cork-host.js:2126 [now, wrappedFn]\n       111  tell modules/core/src/layers/kernel/internal/time.js:50 [next]\n        89  account modules/core/src/layers/kernel/internal/threads.js:1028 [max, sort]\n        87  cross modules/core/src/layers/bridge/internal/dispatch.js:1378 [Map]\n        59  safe.set modules/core/src/layers/log/internal/metrics.js:310\n        50  run modules/core/src/process/controller.js:106\n  executors: 440 bytes a frame (median of -1597, 1015, 440), 220 a call\n       173  (anonymous) modules/core/src/layers/cpu/internal/executor.worker.js:310 [now, wrappedFn]\n        92  serve modules/core/src/layers/cpu/internal/executor.worker.js:173 [now, wrappedFn]\n        89  sleepFrom ../cellar/src/link.js:3932 [now, wrappedFn]\n        56  (no JS caller) [(EXTERNAL), pushAsyncContext, (V8 API)]\n        48  storedInto modules/cork/src/runtime/code-writes.js:306\n        31  js-to-wasm:iiiiii:i 722b6e6a:1\n        26  now modules/core/src/layers/cpu/internal/cork-host.js:2126 [now, wrappedFn]\n        15  vector modules/cork/src/wasm/encoder.js:163 [next, values]\n\nnode v24.24.0; frames 30 and 120, 50 draws a frame, sampled every 512 bytes; the difference of the two runs\n\nd3d8: 356 calls, 1 host calls a frame\n  engine: 140708 bytes a frame, 395 a call\n     23722  entryOf modules/core/src/layers/cpu/internal/cork-host.js:1012\n      6568  moveLayer modules/core/src/layers/graphics/webgpu/internal/fake-device.js:500 [subarray, set]\n      5852  get data modules/core/src/layers/graphics/webgpu/internal/buffers.js:176 [subarray]\n\ngl: 602 calls, 51 host calls a frame\n  engine: 261013 bytes a frame, 434 a call\n     52014  glVertex4f modules/core/src/layers/graphics/opengl/context.js:1913 [push]\n     49190  entryOf modules/core/src/layers/cpu/internal/cork-host.js:1012\n     45613  moveLayer modules/core/src/layers/graphics/webgpu/internal/fake-device.js:500 [subarray, set]",
+   "sample": "node v24.24.0; frames 300 and 1200, 50 draws a frame, sampled every 1064 bytes; the difference of the two runs\n\nthreads: 2 calls, 2 host calls a frame\n  engine: 2153 bytes a frame (median of 1862, 3857, 2153), 1076 a call\n       457  (anonymous) modules/core/src/layers/cpu/module.js:1293\n       273  answerExecutors modules/core/src/layers/kernel/internal/threads.js:1895\n       189  end modules/core/src/layers/log/internal/profiler.js:435 [set, push]\n       123  wait cellar/src/bell.js:1179\n       120  (anonymous) modules/core/src/layers/kernel/internal/threads.js:494 [get]\n       120  cross modules/core/src/layers/bridge/internal/dispatch.js:1378 [Number, Map]\n       115  tell modules/core/src/layers/kernel/internal/time.js:50 [next]\n       108  waitingOnHost modules/core/src/layers/bridge/internal/callback.js:864 [next, values]\n  executors: 624 bytes a frame (median of -2058, 624, 855), 312 a call\n       190  (anonymous) modules/core/src/layers/cpu/internal/executor.worker.js:310 [now, wrappedFn]\n       111  serve modules/core/src/layers/cpu/internal/executor.worker.js:173 [now, wrappedFn]\n        76  storedInto modules/cork/src/runtime/code-writes.js:306\n        75  sleepFrom cellar/src/link.js:3932 [now, wrappedFn]\n        44  js-to-wasm:iiiiii:i 40a9e1ae:1\n        31  now modules/core/src/layers/cpu/internal/cork-host.js:2126 [now, wrappedFn]\n        28  emit modules/cork/src/emit/region.js:2293 [map]\n        22  translateStep modules/cork/src/runtime/forming.js:223\n\nnode v24.24.0; frames 30 and 120, 50 draws a frame, sampled every 1064 bytes; the difference of the two runs\n\nd3d8: 356 calls, 1 host calls a frame\n  engine: 133682 bytes a frame, 376 a call\n     24359  entryOf modules/core/src/layers/cpu/internal/cork-host.js:1012\n      7133  moveLayer modules/core/src/layers/graphics/webgpu/internal/fake-device.js:500 [subarray, set]\n      5585  get data modules/core/src/layers/graphics/webgpu/internal/buffers.js:176 [subarray]\n\ngl: 602 calls, 51 host calls a frame\n  engine: 255842 bytes a frame, 425 a call\n     53166  glVertex4f modules/core/src/layers/graphics/opengl/context.js:1913 [push]\n     49336  entryOf modules/core/src/layers/cpu/internal/cork-host.js:1012\n     42989  moveLayer modules/core/src/layers/graphics/webgpu/internal/fake-device.js:500 [subarray, set]",
    "source": "node tools/run/allocations.mjs --program threads --frames 300,1200 --runs 3 --top 8; the same with --program d3d8,gl --frames 30,120 --top 3, on 9ba1be320 with Cellar f0dc0b3, node 24.24.0 on a 4-core Linux VM, 2026-12-22",
-   "read": "Bytes a frame are the difference of a run of many frames and one of few over the frames between, so the start and the translation cancel out; what making the machine allocated is left out by a reading taken before it runs. Each thread apart: the engine's, which the program's own thread runs on, and the executors' together. With --runs, the median of the pairs, each beside it, since two differ by a tenth, and that pair's sites, the most a frame first: a built-in (push, subarray, an iterator's next) is charged to the script function that called it and named in brackets. A call is the figure over the program's API calls a frame (most reach the host as a ring's batch, so host calls are fewer). fake-device.js is the stand-in GPU's, not the engine's. For threads a frame is a round: each worker's 4096 turns and host call, the main thread polling meanwhile; its idle turns, and with them its figure, vary with the machine's timing, and the executors' few bytes a round lie within that. Sampled every 512 bytes: a site under a few samples is noise.",
+   "read": "Bytes a frame are the difference of a run of many frames and one of few over the frames between, so the start and the translation cancel out; what making the machine allocated is left out by a reading taken before it runs. Each thread apart: the engine's, which the program's own thread runs on, and the executors' together. With --runs, the median of the pairs, each beside it, since two differ by a tenth, and that pair's sites, the most a frame first: a built-in (push, subarray, an iterator's next) is charged to the script function that called it and named in brackets. A call is the figure over the program's API calls a frame (most reach the host as a ring's batch, so host calls are fewer). fake-device.js is the stand-in GPU's, not the engine's. For threads a frame is a round: each worker's 4096 turns and host call, the main thread polling meanwhile; its idle turns, and with them its figure, vary with the machine's timing, and the executors' few bytes a round lie within that. Sampled every 1064 bytes: a site under a few samples is noise.",
    "kind": "instrument"
+  },
+  {
+   "path": "tools/run/jsc-heap.mjs",
+   "category": "run",
+   "kind": "instrument",
+   "browser": false,
+   "question": "How much memory does a run's garbage make JavaScriptCore, Safari's engine, hold, and how much of it is live?",
+   "command": "node tools/run/jsc-heap.mjs --bun PATH [--program input,threads,sound] [--root DIR] [--runs 1] [--settle 4] [--seconds 5]",
+   "tests": [
+    "tools/run/jsc-heap.test.js"
+   ],
+   "parts": [
+    "tools/run/jsc-heap-run.mjs"
+   ],
+   "sample": "Bun 1.5.0, the engine of <6a8810e>\ninput: 322218 calls a second; JS heap: 54 MB live, 322 MB held (most of 14 readings); rss 540 MB; extraMemorySize 875 MB, which we do not understand yet\ninput: 347201 calls a second; JS heap: 55 MB live, 254 MB held (most of 15 readings); rss 514 MB; extraMemorySize 863 MB, which we do not understand yet\nthreads: 24256 calls a second; JS heap: 55 MB live, 115 MB held (most of 18 readings); rss 417 MB; extraMemorySize 2028 MB, which we do not understand yet\nthreads: 30710 calls a second; JS heap: 55 MB live, 115 MB held (most of 19 readings); rss 427 MB; extraMemorySize 2028 MB, which we do not understand yet\n\nBun 1.5.0, the engine of <e34a3ba>\ninput: 787314 calls a second; JS heap: 55 MB live, 111 MB held (most of 18 readings); rss 301 MB; extraMemorySize 827 MB, which we do not understand yet\ninput: 694946 calls a second; JS heap: 55 MB live, 112 MB held (most of 17 readings); rss 300 MB; extraMemorySize 827 MB, which we do not understand yet\nthreads: 21257 calls a second; JS heap: 55 MB live, 113 MB held (most of 19 readings); rss 395 MB; extraMemorySize 1874 MB, which we do not understand yet\nthreads: 21431 calls a second; JS heap: 55 MB live, 113 MB held (most of 19 readings); rss 400 MB; extraMemorySize 1874 MB, which we do not understand yet",
+   "source": "node tools/run/jsc-heap.mjs --bun <bun 1.5.0 from npm> --program input,threads --runs 2, with --root a checkout of 6a8810e, then on e34a3ba, a 4-core Linux VM with the test suites running beside, 2026-12-22 (the checkouts' paths shortened)",
+   "read": "A line a run, of the main thread's heap. Live is the heap's size and held its capacity, both less extraMemorySize, each at its most over the readings: held far above live is garbage JavaScriptCore keeps blocks for. extraMemorySize is what it counts outside its heap; it reads several times the rss, so what it means here is not understood and it is no figure of memory. The input program reads its devices in a loop with no frame between, hundreds of thousands of calls a second, far past any game: it shows that garbage alone makes the heap hold several times its live size, not what a game holds. Workers' heaps are not read. Bun is no dependency of this repository; without --bun, or with one that does not run, the tool says not measured and fails."
   },
   {
    "path": "tools/run/wake-latency.mjs",
@@ -237,9 +254,9 @@
    "tests": [
     "tools/read/heap-sites.test.js"
    ],
-   "sample": "worker.js: 1198586400 bytes, 119846655 a second, 132017 a frame; 36535 samples\n share     a frame  samples  site\n 21.3%       28092     7775  glVertex4f sandbox/src/layers/graphics/opengl/context.js:1913 < make sandbox/src/layers/graphics/opengl/commands.js:157\n 13.8%       18165     5032  commandWord sandbox/src/layers/graphics/d3d8/commands.js:201 < markRing sandbox/src/layers/graphics/opengl/commands.js:655\n 10.9%       14439     3996  storedInto cork/src/runtime/code-writes.js:306 < writeU32Data sandbox/src/layers/cpu/internal/cork-host.js:3936\n  8.8%       11587     3209  call sandbox/src/layers/graphics/remote/replay.js:1832 < ringRun sandbox/src/layers/graphics/opengl/commands.js:759\n  6.2%        8160     2259  glTexCoord4f sandbox/src/layers/graphics/opengl/context.js:2028 < make sandbox/src/layers/graphics/opengl/commands.js:157\n\nfake-graphics.worker.js?pipelineMs=0&features=: 809340292 bytes, 80925937 a second, 89144 a frame; 24678 samples\n share     a frame  samples  site\n 31.6%       28211     7808  glVertex4f sandbox/src/layers/graphics/opengl/context.js:1913 < make sandbox/src/layers/graphics/opengl/commands.js:157\n 12.2%       10893     3016  drawPacked sandbox/src/layers/graphics/opengl/gpu.js:5972 [subarray] < (anonymous) sandbox/src/layers/graphics/opengl/commands.js:131\n 10.3%        9156     2536  activeTextures sandbox/src/layers/graphics/opengl/context-textures.js:770 < scene sandbox/src/layers/graphics/opengl/context-scene.js:486\n  9.3%        8261     2287  glTexCoord4f sandbox/src/layers/graphics/opengl/context.js:2028 < make sandbox/src/layers/graphics/opengl/commands.js:157\n  4.1%        3691     1022  beginRenderPass sandbox/src/layers/graphics/webgpu/internal/fake-device.js:644 [Set, filter, map] < beginPass sandbox/src/layers/graphics/webgpu/backend.js:1027\n\ntranslator.worker.js: 327744 bytes, 32771 a second, 36 a frame; 10 samples\n share     a frame  samples  site\n100.0%          36       10  (no JS caller) [__bottlifyAnchor__]\n\nexecutor e1: 98328 bytes, 9832 a second, 11 a frame; 3 samples\n share     a frame  samples  site\n100.0%          11        3  (no JS caller) [__bottlifyAnchor__]",
+   "sample": "worker.js: 1198586400 bytes, 119846655 a second, 132017 a frame; 36535 samples\n share     a frame  numbers  samples  site\n 21.3%       28092       0%     7775  glVertex4f sandbox/src/layers/graphics/opengl/context.js:1913 < make sandbox/src/layers/graphics/opengl/commands.js:157\n 13.8%       18165     100%     5032  commandWord sandbox/src/layers/graphics/d3d8/commands.js:201 < markRing sandbox/src/layers/graphics/opengl/commands.js:655\n 10.9%       14439       0%     3996  storedInto cork/src/runtime/code-writes.js:306 < writeU32Data sandbox/src/layers/cpu/internal/cork-host.js:3936\n  8.8%       11587       0%     3209  call sandbox/src/layers/graphics/remote/replay.js:1832 < ringRun sandbox/src/layers/graphics/opengl/commands.js:759\n  6.2%        8160       0%     2259  glTexCoord4f sandbox/src/layers/graphics/opengl/context.js:2028 < make sandbox/src/layers/graphics/opengl/commands.js:157\n\nfake-graphics.worker.js?pipelineMs=0&features=: 809340292 bytes, 80925937 a second, 89144 a frame; 24678 samples\n share     a frame  numbers  samples  site\n 31.6%       28211       0%     7808  glVertex4f sandbox/src/layers/graphics/opengl/context.js:1913 < make sandbox/src/layers/graphics/opengl/commands.js:157\n 12.2%       10893       0%     3016  drawPacked sandbox/src/layers/graphics/opengl/gpu.js:5972 [subarray] < (anonymous) sandbox/src/layers/graphics/opengl/commands.js:131\n 10.3%        9156       0%     2536  activeTextures sandbox/src/layers/graphics/opengl/context-textures.js:770 < scene sandbox/src/layers/graphics/opengl/context-scene.js:486\n  9.3%        8261       0%     2287  glTexCoord4f sandbox/src/layers/graphics/opengl/context.js:2028 < make sandbox/src/layers/graphics/opengl/commands.js:157\n  4.1%        3691       1%     1022  beginRenderPass sandbox/src/layers/graphics/webgpu/internal/fake-device.js:644 [Set, filter, map] < beginPass sandbox/src/layers/graphics/webgpu/backend.js:1027\n\ntranslator.worker.js: 327744 bytes, 32771 a second, 36 a frame; 10 samples\n share     a frame  numbers  samples  site\n100.0%          36     100%       10  (no JS caller) [__bottlifyAnchor__]\n\nexecutor e1: 98328 bytes, 9832 a second, 11 a frame; 3 samples\n share     a frame  numbers  samples  site\n100.0%          11     100%        3  (no JS caller) [__bottlifyAnchor__]",
    "source": "game.mjs --worker --graphics-worker --coi --fake-gpu --memory 128 --executors 2 --cpu-profile 10 --cpu-profile-from 10 --heap-profile on a bottle of tools/fixtures/gl-frames-program.mjs (50 draws a frame, 908 frames a second), its four -heap-N.heapprofile, on 9ba1be320 with Cellar f0dc0b3, headless Chrome for Testing 159 on a 4-core Linux VM, 2026-12-22",
-   "read": "A block a worker, the most first: its bytes over the window, a second and a frame, and how many samples they are estimated from. Then its functions by share: bytes a frame (a second without frames, in all without either), samples - a site of one or two is noise - the function and the line it begins at, the built-ins that made its bytes in brackets, and the caller that asked for most after `<`. V8 keeps no statement's line, and charges what it inlined to the function it was inlined into. game.mjs writes the window and the frames into the profile; another's profile needs --seconds and --frames, or the figure reads not measured. A profile without a sample is an error. `(no JS caller)` is the VM's own; here game.mjs's own closing mark (__bottlifyAnchor__) is all the idle workers made. --heap-profile old leaves out what died young, and the block says so."
+   "read": "A block a worker, the most first: its bytes over the window, a second and a frame, and how many samples they are estimated from. Then its functions by share: bytes a frame (a second without frames, in all without either), how much of it is boxed numbers (V8's own, which JavaScriptCore never makes; `?` where the profile does not say its interval), samples - a site of one or two is noise - the function and the line it begins at, the built-ins that made its bytes in brackets, and the caller that asked for most after `<`. V8 keeps no statement's line, and charges what it inlined to the function it was inlined into. game.mjs writes the window and the frames into the profile; another's profile needs --seconds and --frames, or the figure reads not measured. A profile without a sample is an error. `(no JS caller)` is the VM's own; here game.mjs's own closing mark (__bottlifyAnchor__) is all the idle workers made. --heap-profile old leaves out what died young, and the block says so."
   },
   {
    "path": "tools/read/memory-dump.mjs",
@@ -1343,6 +1360,21 @@
    "sample": "starts src/layers/filesystem/internal/page-file.old.test.js\nnone src/layers/filesystem/internal/page-file.old.test.js\nstarts src/layers/filesystem/internal/page-file.test.js\nruns src/layers/filesystem/internal/page-file.test.js",
    "source": "page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840, Node 24.22.3, 2026-12-22",
    "read": "Two lines a file, as it starts and as it ends. `none`: a registry with a dead target was dropped in it, and any finalizer's test after that tests nothing or fails; end what holds the registry instead of dropping it. A file with only `starts` exited by itself and was not measured."
+   },
+   {
+   "path": "tools/checks/check-garbage.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, sound, OpenGL, Direct3D 8 and 9?",
+   "command": "node tools/checks/check-garbage.mjs [scenario...] [--write] [--list]",
+   "tests": [
+    "tools/checks/check-garbage.test.js"
+   ],
+   "parts": [
+    "tools/checks/garbage-run.mjs",
+    "tools/checks/garbage-baseline.json"
+   ]
   },
   {
    "path": "tools/generators/com-interfaces.mjs",
@@ -1529,6 +1561,15 @@
    "tests": []
   },
   {
+   "path": "tools/lib/endless-programs.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Programs that run one path of the engine and never end, for a measure of a settled run",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/lib/heap-sites.mjs",
    "category": "lib",
    "kind": "library",
@@ -1684,14 +1725,14 @@
    "category": "lib",
    "kind": "library",
    "browser": false,
-   "question": "Which lines copy the guest's memory into buffers of their own, and which make buffers at all, by bytes and count, for game.mjs --copies and --allocations",
+   "question": "Which lines copy the guest's memory into buffers of their own, which make buffers at all, and which send a message by structured clone, by bytes and count, for game.mjs --copies and --allocations",
    "command": "",
    "tests": [
     "tools/lib/copy-probe.test.js"
    ],
    "sample": "copies of the guest memory and buffers made, by worker and the line that made them:\n  worker.js (70908E): 492403 copies and buffers made, 2592.2 MB in 406 s, 204 sites\n     598.80 MB      781 x  made Uint8Array          room (.../layers/cpu/internal/record-frame.js:244:27) <- inflateRaw (...record-frame.js:376:13) <- unframe (...record-frame.js:92:20)\n     451.75 MB     2900 x  set-in                   pour (.../bundle-fetch.js:70:27) <- .../bundle-fetch.js:117:9 <- .../process/bundle-mount.js:75:17\n  graphics.worker.js (A76645): 200408 copies and buffers made, 741.2 MB in 406 s, 62 sites\n     170.80 MB     1327 x  made Uint8Array          copyOf (.../graphics/remote/replay.js:3126:21) <- window (...replay.js:3398:20) <- guestBytes (.../opengl/context-textures.js:1236:22)",
    "source": "tools/run/reports/game-2026-12-04T19-25-51-403Z.txt (Doom 3 demo, launcher-config stand, --allocations, 400 s; lines shortened)",
-   "read": "One block per worker, its sites by bytes: `made <how>` is a buffer made, `set-in`/`set-out`/`slice`/`from` a copy into or out of shared memory. A worker the probe could not enter is listed as not measured. Under 1 KiB, buffers made are counted by kind without a site."
+   "read": "One block per worker, its sites by bytes: `made <how>` is a buffer made, `set-in`/`set-out`/`slice`/`from` a copy into or out of shared memory. A worker the probe could not enter is listed as not measured. Under 1 KiB, buffers made are counted by kind without a site. `posted <type>` is a message handed to postMessage to clone, by its `type` and its sender: the bytes of its values, estimated, without what it transfers or shares."
   },
   {
    "path": "tools/lib/memory-dump.mjs",
@@ -1933,6 +1974,15 @@
    "question": "The pieces of an OpenGL test program",
    "command": "",
    "tests": []
+  },
+  {
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "command": "",
+   "tests": [],
+   "path": "tools/fixtures/input-program.mjs",
+   "question": "A program that reads a buffered DirectInput keyboard and mouse and the clocks for ever, as a game does each frame"
   },
   {
    "path": "tools/fixtures/gl-glsl-program.mjs",

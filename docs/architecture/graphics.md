@@ -25,6 +25,11 @@ flowchart TB
   PR -->|"OffscreenCanvas"| CV
 ```
 
+- **What the worker loads.** It starts with none of the APIs' code. Bringing a drawing library -
+  at the start for one the program imports, in its `LoadLibrary` for another - has the worker load
+  what plays that API's devices (`remote/apis.js`: Direct3D 7 to 9, Direct3D 10 and 11, OpenGL) and
+  waits for it, so it is there before the program can wait on the worker for an answer. A device
+  made some other way loads it as its root arrives.
 - **How calls travel.** Each call is written into a binary batch as it is made (`remote/wire.js`),
   in place in the root's ring of calls, placed in the run's memory, where the graphics thread
   reads it (`remote/ring.js`); answers come back through a second ring there, and the graphics

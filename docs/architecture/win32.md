@@ -25,7 +25,11 @@ serves. Whoever may wait brings them (`bring` in
 [`module-table.js`](../../modules/core/src/process/module-table.js)): the start, for every library the
 program and its own DLLs import, the delay-loaded ones too; `LoadLibrary`, whose thread waits as it
 does for a file; and `CoCreateInstance`, for the server of a class nobody registered yet. The x86
-or x86-64 a library's routines are compiled to comes in the same wait. Whatever cannot wait finds
+or x86-64 a library's routines are compiled to comes in the same wait. In the built package a
+library is several files; the build lists them all, and an import asks for them at once
+([`ahead.js`](../../modules/core/src/ahead.js)), one wait for the network rather than
+one after another. A class this machine's Windows does not have (`since`) is not asked for.
+Whatever cannot wait finds
 the code there, or an error that names the library; code that does not come fails the load with
 ERROR_MOD_NOT_FOUND and is said as a loss. Six libraries are always here: kernel32, ntdll, msvcrt,
 advapi32, user32 and gdi32 - every process loads the first two, and each of the six calls the

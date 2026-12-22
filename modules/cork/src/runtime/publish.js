@@ -20,12 +20,11 @@ import { formationOf, hashRegion, releaseBlocks, withRecords } from '../region.j
 import { emitBatch, inputsOf, relinkJob } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
-import { Tables } from './layout.js';
 import { valueBytes } from './values.js';
 import { packRegion, textOfSummary } from './cache.js';
-import { codeSpansOf, crtOf, emptiesOf, spansOf, summaryOf } from './summary.js';
+import { codeSpansOf, crtOf, emptiesOf, summaryOf } from './summary.js';
 import { usesX87 } from './variants.js';
-import { flatSpans } from './spans.js';
+import { hashPlan } from '../region.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 /** @typedef {import('./state.js').Pending} Pending */
@@ -58,7 +57,7 @@ export function createPublish(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { cacheVersion, clock, codeBase, codePages, codeShared, emitLayout, entries,
         formOptions, found, read, settings } = /** @type {import('./state.js').Base} */ (state);
-    const { EVICT_HOLD, GRANULES, WATCH_REGIONS, barrenAdd, batchInstances, bindFunction, byPage,
+    const { EVICT_HOLD, WATCH_REGIONS, barrenAdd, batchInstances, bindFunction, byPage,
         checkedAt, closedIn, closedPages, compiledBytes, countExtents, counts, cover, coverKeys,
         crtFormed, dropped, emitCache, emitOptions, evictedKeys, freeTranslator, heldStarts,
         inFlight, instantiate, joinHeld, noteTaken, keepBatch, noteWay, ownKeys,
@@ -193,8 +192,6 @@ export function createPublish(state){
             barrenAdd(eip, top, 'every block cut');
             return 0;
         }
-        /** @type {Map<number, [number, number]>} */
-        const extents = new Map();
         // Kept for the record a relink stores this region under again.
         const summary = settings.summaries === false ? null
             : summaryOf(region, one.entryTop);
@@ -211,46 +208,23 @@ export function createPublish(state){
                 barrenAdd(eip, top, 'code outside the translation block');
                 return 0;
             }
-            if (end === start)
-            {
-                continue;
-            }
-            // As `markCode` takes the span: the granules of its first and last
-            // byte on each page it touches.
-            const first = start >>> 12;
-            const last = (end - 1) >>> 12;
-            for (let page = first; page <= last; page++)
-            {
-                const from = page === first
-                    ? (start & 0xfff) >>> Tables.CODE_GRANULE_SHIFT : 0;
-                const to = page === last
-                    ? (((end - 1) & 0xfff) >>> Tables.CODE_GRANULE_SHIFT) + 1 : GRANULES;
-                const extent = extents.get(page);
-                if (extent === undefined)
-                {
-                    extents.set(page, [from, to]);
-                }
-                else
-                {
-                    extent[0] = Math.min(extent[0], from);
-                    extent[1] = Math.max(extent[1], to);
-                }
-            }
         }
         /** @type {RegionRecord} */
         const record = {
-            entry: region.entry, pages: region.pages, reads: region.reads,
-            formable: region.formable, slots: [], table: -1,
-            spans: flatSpans(summary?.plan.spans ?? spansOf(region)), extents,
-            ...(summary === null ? {} : { summaryText: textOfSummary(summary) }),
-            entryTop: one.entryTop, hash: region.hash, labels: JSON.stringify(built.labels),
+            entry: region.entry, slots: [], table: -1,
+            facts: rt.facts.put({ pages: region.pages, reads: region.reads,
+                formable: region.formable, labels: built.labels, closed,
+                plan: summary?.plan ?? hashPlan(region) }),
+            ...(summary === null || rt.summaryStored() ? {}
+                : { summaryText: textOfSummary(summary) }),
+            entryTop: one.entryTop, hash: region.hash,
             linked: built.linked === true, wide: one.wide === true, loose: one.loose === true,
             wrapped: one.wrapped === true, flat: one.flat === true,
             narrow: one.narrow === true, floats: one.floats === true,
             frameFallback: one.frameFallback, checked: one.checked === true,
             ownWindows: one.ownWindows === true,
             ...(one.kept === undefined ? {} : { kept: one.kept }),
-            copies: one.copies === true, closed, blocks: built.labels.length,
+            copies: one.copies === true, blocks: built.labels.length,
             anyTop: one.anyTop ?? !withX87,
             ...((one.byHash ?? one.replaces?.byHash) === true ? { byHash: true } : {}),
             ...formationOf(region, one.targets),
@@ -304,10 +278,10 @@ export function createPublish(state){
             const empty = empties?.get(start) ?? 0;
             noteWay(start, 'published');
             let slot = entries.add(start, fn, label, top, record.table, empty);
-            const held = entries.at(slot);
             const holder = recordOf.get(slot);
-            if (held.fn !== fn && holder !== undefined && held.top === top
-                && held.label >= 2 * (holder.blocks ?? Infinity) && label < 2 * built.labels.length)
+            if (entries.fnOf(slot) !== fn && holder !== undefined && entries.topOf(slot) === top
+                && entries.labelOf(slot) >= 2 * (holder.blocks ?? Infinity)
+                && label < 2 * built.labels.length)
             {
                 entries.remove(slot);
                 recordOf.delete(slot);
@@ -319,7 +293,7 @@ export function createPublish(state){
             // record's: an entry two records list is taken away by the first
             // dropped (`evict`) and named still by the other.
             const owner = recordOf.get(slot);
-            if (entries.at(slot).fn === fn && (owner === undefined || !regions.has(owner)))
+            if (entries.fnOf(slot) === fn && (owner === undefined || !regions.has(owner)))
             {
                 record.slots.push(slot);
                 recordOf.set(slot, record);
@@ -658,7 +632,7 @@ export function createPublish(state){
      * @param {string | undefined} key  where the store keeps the module
      */
     const relinkOne = (record, region, instance, store, key)=>{
-        if (!regions.has(record) || JSON.stringify(region.labels) !== record.labels)
+        if (!regions.has(record) || !rt.facts.labelled(record.facts, region.labels))
         {
             return;
         }
@@ -675,9 +649,15 @@ export function createPublish(state){
         if (store !== null)
         {
             const one = storedOf(record);
-            const put = store.put(storeKey(one), packRegion({ ...region,
-                module: new Uint8Array(0), moduleKey: key, linked: true, shape: shapeOf(one) },
-            cacheVersion), key === undefined ? undefined : { needs: key }).catch(()=>{});
+            /** @param {string | null} summaryText */
+            const again = summaryText=>store.put(storeKey(one), packRegion({ ...region,
+                module: new Uint8Array(0), moduleKey: key, linked: true,
+                shape: shapeOf({ ...one, summaryText }) },
+            cacheVersion), key === undefined ? undefined : { needs: key });
+            // Read before the record is put over.
+            const summary = rt.summaryKept(one);
+            const put = (summary instanceof Promise ? summary.then(again) : again(summary))
+                .catch(()=>{});
             if (codeShared !== null)
             {
                 relinkPuts.push(put);

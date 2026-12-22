@@ -84,7 +84,7 @@ export function createSharedRunner64({ memory, layout, precise = true, leafCalls
             env: { memory, ...mathImports(), ...helpers, trap: ()=>0, rdtsc: ()=>0 },
         });
         const unit = { fn: /** @type {Function} */ (instance.exports.region),
-            labels: translation.labels };
+            labels: new Map(translation.labels) };
         regions.set(entry, unit);
         stats.regions++;
         return unit;

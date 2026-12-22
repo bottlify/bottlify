@@ -313,6 +313,11 @@ export function createFileViews(){
         return waits.length === 0 ? null : Promise.all(waits).then(()=>{});
     };
 
+    /** `settle` of the crowded views that are the process's own, or of those that are not.
+     * @param {number} process @param {boolean} own */
+    const settleOf = (process, own)=>settle(
+        view=>(view.process === process) === own && crowded(view));
+
     return {
         /** @param {FileView} view */
         attach(view){
@@ -362,9 +367,10 @@ export function createFileViews(){
          * @param {number} process @param {boolean} own
          */
         agree(process, own){
+            // Apart: a closure here would make its context at every turn, with no view too.
             if (views.size > 1)
             {
-                settle(view=>(view.process === process) === own && crowded(view));
+                settleOf(process, own);
             }
         },
 

@@ -229,6 +229,8 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
      * @type {{ token: number, result: number | null } | null}
      */
     let asking = null;
+    /** What a wait on an object is said to be, made once for each. @param {any} object */
+    const labelOf = object=>(object.label ??= `${object.kind} "${object.name}"`);
     /** @param {any} thread */
     const stopWaiting = thread=>{
         if (thread.remoteSet && remote)
@@ -1084,7 +1086,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
                 thread.queuedOn = [];
                 thread.remoteWait = token;
                 remoteWaits.set(token, thread);
-                scheduler.block(thread, `${object.kind} "${object.name}"`, timed);
+                scheduler.block(thread, labelOf(object), timed);
                 return null;
             }
             // A thread that already owns a mutex takes it again without waiting;
@@ -1105,7 +1107,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
             thread.waitSet = null;
             thread.queuedOn = [object];
             object.waiters.push(thread);
-            scheduler.block(thread, `${object.kind} "${object.name}"`, timed);
+            scheduler.block(thread, labelOf(object), timed);
             return null;
         },
 

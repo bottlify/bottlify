@@ -386,7 +386,7 @@ export function createSyncNatives(host){
                 {
                     queue?.splice(at, 1);
                 }
-            });
+            }, pairing);
         }
         const thread = host.currentThread();
         const queue = keyed.keyed[side];

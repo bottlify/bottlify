@@ -177,8 +177,6 @@ const deviceFormat = ()=>endpointFormat(16, SUBTYPE_PCM);
  *     The task allocator's memory.
  * @property {import('../common/guest.js').Guest} guest  the guest's memory at the process's width
  * @property {(api: string, detail: string) => void} [divergence]
- * @property {{ major: number }} [windows]  The Windows the machine says it is:
- *     MMDevAPI came with Vista, and an XP has no such class to make
  * @property {() => number} [now]  The guest's clock, in milliseconds, which a stream plays
  *     against where nothing is listening.
  * @property {() => any} [output]  The machine's mixer, when anything is listening.
@@ -199,17 +197,9 @@ const deviceFormat = ()=>endpointFormat(16, SUBTYPE_PCM);
 
 /**
  * @param {MmDevApiHost} host
- * @returns {{ streams: () => any[] } | undefined}  the WASAPI streams' account, where
- *     there is an endpoint
+ * @returns {{ streams: () => any[] }}  the WASAPI streams' account
  */
 export function registerMmDevApiClasses(host){
-    // On an XP CoCreateInstance answers REGDB_E_CLASSNOTREG, and a program
-    // that would play to an endpoint plays through DirectSound instead, as
-    // it does on Windows XP.
-    if (host.windows !== undefined && host.windows.major < 6)
-    {
-        return;
-    }
     const { guest } = host;
     const PV = VARIANT.at(guest.pointerSize);
     /** A string in task memory, its terminator after it; 0 when none is left. @param {string} text */

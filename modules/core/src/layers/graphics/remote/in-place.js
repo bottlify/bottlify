@@ -75,6 +75,8 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             reach[reachCount++] = from + over[3 * k + 2];
         }
     };
+    /** Whether a read of no memory was said: once a root. */
+    let saidMissing = false;
     /** Whether a call is being played: what it writes, the recorded one wrote too. */
     let playing = false;
 
@@ -267,7 +269,8 @@ export function createInPlace({ borrower, forward, takesIn = false }){
     /**
      * The bytes copied out: what `readBytes` is asked for, and a span that lies
      * nowhere as one - frames not one after another, or lends over parts of it.
-     * Zeros where no RAM is. Into `out` from `from` when given, the caller's (`readInto`).
+     * Zeros where no RAM is, said the first time. Into `out` from `from` when given, the
+     * caller's (`readInto`).
      *
      * @param {number} address @param {number} length
      * @param {Uint8Array} [out] @param {number} [from]
@@ -281,6 +284,12 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             else
             {
                 out.fill(0, from + offset, from + offset + take);
+                if (!saidMissing && !(takenCount > 0 && reachesTaken(address + offset, take)))
+                {
+                    saidMissing = true;
+                    borrower.lost(`${take} bytes at 0x${(address + offset).toString(16)} a call`
+                        + ' reads lie in no memory of the program: read as zeros');
+                }
             }
         });
         if (takenCount > 0)

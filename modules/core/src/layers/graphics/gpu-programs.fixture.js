@@ -105,6 +105,7 @@ async function guestInRun(){
             whole.set(bytes, at),
         shared: ()=>lent.ram,
         framesAt: ()=>lent.frames,
+        frameCount: ()=>0x10000,
         ramInRun: ()=>true,
         holdPages: ()=>({ lend: -1 }),
         onGrow: ()=>{},

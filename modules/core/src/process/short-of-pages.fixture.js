@@ -69,13 +69,8 @@ export async function shortOfPages(){
  */
 async function spaceHere(run){
     const { openFrames } = await import('@bottlify/cellar');
-    for (let place = 0; ; place++)
-    {
-        if (run.pages.spaceAt(place) !== null)
-        {
-            return openFrames({ pages: run.pages, space: place });
-        }
-    }
+    // The run's one space, the first on its account.
+    return openFrames({ pages: run.pages, space: 0 });
 }
 
 /**
