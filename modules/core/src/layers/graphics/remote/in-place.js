@@ -439,8 +439,10 @@ export function createInPlace({ borrower, forward, takesIn = false }){
                 size = Math.min(PAGE - from % PAGE, size);
                 at = runAt(from, size);
             }
-            seed = at >= 0 ? take(seed, done, borrower.memory(), at, size)
-                : take(seed, done, window(from, size), 0, size);
+            seed = at >= borrower.from
+                ? take(seed, done, borrower.past(), at - borrower.from, size)
+                : at >= 0 ? take(seed, done, borrower.memory(), at, size)
+                    : take(seed, done, window(from, size), 0, size);
             done += size;
         }
         return seed;

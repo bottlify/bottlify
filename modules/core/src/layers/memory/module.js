@@ -858,6 +858,8 @@ export function createMemoryModule(){
                 framesAt: ()=>/** @type {any} */ (cpu).framesAt(),
                 /** How many frames that table has. */
                 frameCount: ()=>/** @type {any} */ (cpu).frameCount(),
+                /** How far past where the table counts from the shared RAM begins. */
+                ramStart: ()=>/** @type {any} */ (cpu).ramStart(),
                 /**
                  * Whether the RAM lies in the run's memory, as a process in a space has
                  * it, rather than in a memory of the process's own.

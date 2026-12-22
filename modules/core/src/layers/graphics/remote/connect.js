@@ -663,6 +663,7 @@ function join(worker, connection, run, link){
  * @param {() => number} [options.framesAt]  where the frame table lies in that RAM's
  *     buffer, -1 where there is none: a lend goes where it puts the range
  * @param {() => number} [options.frameCount]  how many frames it has
+ * @param {() => number} [options.ramStart]  how far past where it counts from the RAM begins
  * @param {() => Uint8Array | null} [options.sharedMemory]  the guest's RAM over a
  *     SharedArrayBuffer, which the worker then writes such pixels into itself; asked
  *     when a root is made, once the machine has memory
@@ -691,7 +692,7 @@ function join(worker, connection, run, link){
  */
 export function connectGraphicsWorker(options){
     const { worker, link, device, presentTo, framePlayed, guest, sharedMemory, framesAt, frameCount,
-        ramInRun, run, memoryGrown, adoptMemory, openWrite, holdPages, divergence, lost,
+        ramStart, ramInRun, run, memoryGrown, adoptMemory, openWrite, holdPages, divergence, lost,
         failed, source, maxFrameLatency, pointerSize = 4 } = options;
     /**
      * A root's lending placed in the run's memory; null, said, where it has no room: the
@@ -824,6 +825,7 @@ export function connectGraphicsWorker(options){
             const memory = sharedMemory?.() ?? null;
             const table = framesAt?.() ?? -1;
             const tableShape = { frames: table, frameCount: frameCount?.() ?? LOW_FRAMES,
+                base: ramStart?.() ?? 0,
                 entryBytes: run.entryBytes };
             // What a Direct3D 8 or 9 unlock or an OpenGL read lets the worker read, lent
             // where it lies, placed in the run's memory beside the RAM it lends from.

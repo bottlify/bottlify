@@ -636,6 +636,7 @@ export function createGraphicsModule(){
                     sharedMemory: ()=>memory.shared() ?? null,
                     framesAt: ()=>memory.framesAt(),
                     frameCount: ()=>memory.frameCount(),
+                    ramStart: ()=>memory.ramStart(),
                     ramInRun: ()=>memory.ramInRun(),
                     run: config?.run,
                     memoryGrown: listener=>memory.onGrow(listener),

@@ -883,8 +883,14 @@ export function createCorkHost(config){
         : Number(reg64[index] & 0xffffffffn));
     const xmm = new Uint32Array(stateBuffer, layout.xmm, long ? 64 : 32);
     let ramWords = new Int32Array(stateBuffer);
+    /**
+     * The memory's byte the RAM is seen from (`ram`, `placed`): a space's one run where it
+     * has one, so a place in it is the guest's address itself - a sum with the run's place is
+     * past what V8 keeps without an object.
+     */
+    let ramFrom = layout.ramBase;
     /** The RAM the memory holds now: a space's, as long as the frames given. */
-    const heldNow = ()=>(spaced ? memory.buffer.byteLength : memorySize);
+    const heldNow = ()=>(spaced ? memory.buffer.byteLength - ramFrom : memorySize);
     // Cork's state page keeps interrupt, APIC and lock together, then Cellar's
     // wait count. Every executor signals the first page and names itself in its own.
     const controls = own.interrupt === undefined ? null
@@ -905,19 +911,31 @@ export function createCorkHost(config){
     };
     nameProcessor(layout.processor ?? 0);
     let held = heldNow();
-    const initialRam = reaching(memory, layout.ramBase + held);
+    const initialRam = reaching(memory, ramFrom + held);
     // Growth replaces the shared buffer object. Older views still address the same bytes.
     const ramBuffers = new WeakSet([initialRam]);
-    let ram = new Uint8Array(initialRam, layout.ramBase, held);
+    let ram = new Uint8Array(initialRam, ramFrom, held);
     /** All of the memory, the RAM within it: what a read into a place beside the RAM copies in. */
     let wholeMemory = new Uint8Array(initialRam);
-    let ramData = new DataView(initialRam);
+    let ramData = new DataView(initialRam, ramFrom, held);
+    /** The RAM's own dwords by place; `ramWords` are the memory's, the frame table's among them. */
+    let dataWords = new Int32Array(initialRam, ramFrom, Math.floor(held / 4));
     if (initialRam !== stateBuffer)
     {
         ramWords = new Int32Array(initialRam);
     }
     /** @type {((held: number) => void)[]} */
     const growListeners = [];
+    /** The views over the RAM made, over as much as the memory holds now. */
+    const viewRam = ()=>{
+        const buffer = reaching(memory, ramFrom + held);
+        ramBuffers.add(buffer);
+        ramWords = new Int32Array(buffer);
+        dataWords = new Int32Array(buffer, ramFrom, Math.floor(held / 4));
+        ramData = new DataView(buffer, ramFrom, held);
+        ram = new Uint8Array(buffer, ramFrom, held);
+        wholeMemory = new Uint8Array(buffer);
+    };
     /**
      * The views over the RAM taken again where a space's memory grew since they
      * were. Answers whether they were.
@@ -936,13 +954,8 @@ export function createCorkHost(config){
         {
             return false;
         }
-        const buffer = reaching(memory, layout.ramBase + now);
-        ramBuffers.add(buffer);
         held = now;
-        ramWords = new Int32Array(buffer);
-        ramData = new DataView(buffer);
-        ram = new Uint8Array(buffer, layout.ramBase, held);
-        wholeMemory = new Uint8Array(buffer);
+        viewRam();
         // A space's memory grew with the frames given: whoever holds views of it is told.
         if (spaced)
         {
@@ -970,8 +983,6 @@ export function createCorkHost(config){
 
     /** The flags word, whole: the record a region left is folded into it first. */
     const eflagsWord = ()=>eflagsOf(blockView, inBlock) >>> 0;
-    /** @param {number} address  A guest address. */
-    const ramOffset = address=>layout.ramBase + address;
     /**
      * A host write that would reach the engine's pages -- the whole RAM made
      * new at once -- writes around them: the machine's state and the
@@ -997,7 +1008,7 @@ export function createCorkHost(config){
      * @param {number} address @param {number} length
      */
     const holds = (address, length)=>address + length <= held
-        || (fitRam(layout.ramBase + address + length) && address + length <= held);
+        || (fitRam(ramFrom + address + length) && address + length <= held);
     /**
      * The frame table's first word (`roadmap/mmu.md`), where the layout has one:
      * a guest address's bytes lie at the address plus its frame's entry, the
@@ -1084,6 +1095,12 @@ export function createCorkHost(config){
             ? { flags: { at: engine.pageFlagsAt(own), bit: PAGE_HELD } } : false });
     /** The space's one run (Cellar's `Frames.window`), null where it has none. */
     const spaceRun = frames?.window ?? null;
+    if (spaceRun !== null)
+    {
+        ramFrom = spaceRun.at;
+        held = heldNow();
+        viewRam();
+    }
     /** The word saying how the run may be read (`runNow`), null where there is none. */
     const runWord = spaceRun === null ? null : new Int32Array(memory.buffer,
         /** @type {NonNullable<typeof frames>} */ (frames).windowStateAt, 1);
@@ -1900,9 +1917,31 @@ export function createCorkHost(config){
         owning(from, to);
     };
     /** Where the bytes of `address` lie in the RAM. @param {number} address */
-    const placed = address=>(mmuWord < 0 ? address : entryWords === 2
-        ? address + entryOf(address) * 0x10000
-        : (address + entryOf(address) * 0x10000) >>> 0);
+    const placed = address=>{
+        if (spaceRun !== null)
+        {
+            const apart = entryOf(address) - spaceRun.at / 0x10000;
+            return apart === 0 ? address : placedApart(address, apart);
+        }
+        return mmuWord < 0 ? address : entryWords === 2
+            ? address + entryOf(address) * 0x10000
+            : (address + entryOf(address) * 0x10000) >>> 0;
+    };
+    /**
+     * Where the bytes of an address not at its place in the space's run lie: past the RAM
+     * where its frame is not backed, which reads as zeros there. The run given up, a frame lies
+     * before the RAM as this host sees it, and nothing it holds would be read right.
+     *
+     * @param {number} address @param {number} apart  its delta less the run's, in frames
+     */
+    const placedApart = (address, apart)=>{
+        if (!isBacked(frameOf(address)))
+        {
+            return held;
+        }
+        throw new Error(`cpu: 0x${address.toString(16)} lies ${apart} frames from its place in`
+            + ' the space\'s one run, which no share of a page may end');
+    };
     /**
      * Whether `[address, address + length)` lies in frames apart in the RAM: one
      * of its frames' entries is not the first's (one entry is one run of the RAM).
@@ -2057,7 +2096,7 @@ export function createCorkHost(config){
     const reach = (/** @type {number} */ end)=>{
         if (end > held)
         {
-            fitRam(layout.ramBase + end);
+            fitRam(ramFrom + end);
         }
     };
     /**
@@ -2078,11 +2117,11 @@ export function createCorkHost(config){
             return;
         }
         // Divided rather than shifted: a space's places may run past 2 GiB.
-        const first = ramOffset(address) / 4;
+        const first = address / 4;
         let at = 0;
         for (; at + 4 <= length; at += 4)
         {
-            ramWords[first + (at >>> 2)] = bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] << 16
+            dataWords[first + (at >>> 2)] = bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] << 16
                 | bytes[at + 3] << 24;
         }
         for (; at < length; at++)
@@ -3515,9 +3554,10 @@ export function createCorkHost(config){
         {
             // Through the frame table, as every host read: the vector's frame need not
             // lie at its own place in the RAM.
-            const vector = ramOffset(placed(entryVector));
-            setEip(long ? Number(ramData.getBigUint64(vector, true))
-                : ramData.getUint32(vector, true));
+            const vector = placed(entryVector);
+            setEip(!holds(vector, long ? 8 : 4) ? 0
+                : long ? Number(ramData.getBigUint64(vector, true))
+                    : ramData.getUint32(vector, true));
         }
         if (hotDecay > 0)
         {
@@ -4164,8 +4204,8 @@ export function createCorkHost(config){
             }
             const address = placed(start);
             return !holds(address, 4) ? 0
-                : (address & 3) === 0 ? ramWords[ramOffset(address) / 4] >>> 0
-                    : ramData.getUint32(ramOffset(address), true);
+                : (address & 3) === 0 ? dataWords[address / 4] >>> 0
+                    : ramData.getUint32(address, true);
         },
         /**
          * Dwords, signed, into an array: a host call's stack words in one call.
@@ -4182,12 +4222,11 @@ export function createCorkHost(config){
                 return;
             }
             const address = placed(hostAt(to));
-            const from = ramOffset(address);
             const inside = holds(address, count * 4);
             for (let word = 0; word < count; word++)
             {
                 into[at + word] = inside || holds(address + word * 4, 4)
-                    ? ramData.getInt32(from + word * 4, true) : 0;
+                    ? ramData.getInt32(address + word * 4, true) : 0;
             }
         },
         /** @param {number} at */
@@ -4198,7 +4237,7 @@ export function createCorkHost(config){
                 return bitsFloat(splitWord(start));
             }
             const address = placed(start);
-            return holds(address, 4) ? ramData.getFloat32(ramOffset(address), true) : 0;
+            return holds(address, 4) ? ramData.getFloat32(address, true) : 0;
         },
 
         writePhysical: writeBlock,
@@ -4224,7 +4263,7 @@ export function createCorkHost(config){
                 return;
             }
             reach(address + 4);
-            ramWords[ramOffset(address) / 4] = value | 0;
+            dataWords[address / 4] = value | 0;
             hostWrites++;
             hostWrittenBytes += 4;
             invalidate(hostAt(at), 4);
@@ -4669,6 +4708,8 @@ export function createCorkHost(config){
         framesAt: ()=>(mmuWord < 0 ? -1 : mmuWord * 4),
         /** How many frames it has: a 64-bit space's reach past 4 GiB. */
         frameCount: ()=>(mmuWord < 0 ? 0 : spaceFrames),
+        /** How far past where the table counts from `ramView` begins: a space's one run. */
+        ramStart: ()=>ramFrom - layout.ramBase,
         /** Whether the RAM lies in the run's memory (a space), not in a memory of its own. */
         ramInRun: ()=>spaced,
         /**
@@ -4677,7 +4718,7 @@ export function createCorkHost(config){
          * @param {boolean} [byPlace]  the caller looks up each address's place (`placed`)
          */
         ramView: (end = 0, byPlace = false)=>{
-            fitRam(end ? layout.ramBase + end : 0);
+            fitRam(end ? ramFrom + end : 0);
             // Not with an image past 4 GiB: read by address, a view would miss its alias.
             return hostAlias === undefined || byPlace ? ram : null;
         },

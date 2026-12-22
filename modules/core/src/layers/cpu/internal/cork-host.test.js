@@ -1302,7 +1302,9 @@ const READ = [0x8b, 0x03, 0xf4];
 test('a read in a space of one run finds what was written, and faults at the null pointer\'s'
     + ' range and past the run\'s end, its last byte over it too', async()=>{
     const { h, from } = await flatHost(READ);
-    assert.equal(h.placed(0x400123), SPACE_RAM + 0x400123, 'the frame past its address by the run');
+    // The RAM is seen from the run on: a place in it is the address itself.
+    assert.equal(h.ramView().byteOffset, SPACE_RAM);
+    assert.equal(h.placed(0x400123), 0x400123);
     h.writePhysical(0x40fffe, Uint8Array.of(0x78, 0x56, 0x34, 0x12));
     assert.deepEqual(from(0x40fffe), { eax: 0x12345678 }, 'over the frames\' edge');
     assert.equal(h.corkDiagnostics().framesMapped, false);
