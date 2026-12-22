@@ -1673,6 +1673,17 @@
    ]
   },
   {
+   "path": "tools/lib/png.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "Pixels as a PNG - a frame opaque as the page shows it, a texture with its alpha - for game.mjs, install-watch.mjs and the live snapshot",
+   "command": "",
+   "tests": [
+    "tools/lib/png.test.js"
+   ]
+  },
+  {
    "path": "tools/lib/timeout-report.mjs",
    "category": "lib",
    "kind": "library",

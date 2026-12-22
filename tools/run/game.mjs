@@ -48,7 +48,6 @@
  * carries is pressed.
  */
 
-import { deflateSync } from 'node:zlib';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
     from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -60,6 +59,7 @@ import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { pausedStack, reportTimeout } from '../lib/timeout-report.mjs';
 import { serveStatic } from '../lib/server.mjs';
+import { toPng } from '../lib/png.mjs';
 import { describeProfile, heapSnapshot, profileWorkers, summarise, summariseAllocations }
     from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
@@ -80,7 +80,6 @@ import { modeOf } from './play/modes.js';
 import { threadWindow } from '../lib/thread-window.mjs';
 import { rootsFromArgv } from '../lib/relay-option.mjs';
 import { frameDrops } from '../../modules/core/src/frame-drops.js';
-import { crc32 } from '../../modules/core/src/system/hash.js';
 import { BUNDLES_DIR } from '../lib/common.mjs';
 
 const TOOL_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
@@ -213,51 +212,6 @@ function listing(tokens){
         }
         return `; the reference machine refuses it: ${/** @type {Error} */ (e).message}\n${text}`;
     }
-}
-
-/**
- * A BGRA buffer as a PNG, so a texture the engine uploaded can simply be
- * opened. Written here rather than pulled in: the engine's pixels are already
- * one fixed format, and this is thirty lines of it.
- *
- * @param {number} width @param {number} height @param {Buffer} bgra
- * @returns {Buffer}
- */
-function toPng(width, height, bgra){
-    const stride = width * 4 + 1;
-    const raw = Buffer.alloc(stride * height);
-    for (let y = 0; y < height; y++)
-    {
-        for (let x = 0; x < width; x++)
-        {
-            const from = (y * width + x) * 4;
-            const to = y * stride + 1 + x * 4;
-            raw[to] = bgra[from + 2];
-            raw[to + 1] = bgra[from + 1];
-            raw[to + 2] = bgra[from];
-            raw[to + 3] = bgra[from + 3];
-        }
-    }
-    /** @param {string} type @param {Buffer} body */
-    const chunk = (type, body)=>{
-        const head = Buffer.alloc(8);
-        head.writeUInt32BE(body.length, 0);
-        head.write(type, 4, 'latin1');
-        const crc = Buffer.alloc(4);
-        crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), body])), 0);
-        return Buffer.concat([head, body, crc]);
-    };
-    const header = Buffer.alloc(13);
-    header.writeUInt32BE(width, 0);
-    header.writeUInt32BE(height, 4);
-    header[8] = 8;
-    header[9] = 6;
-    return Buffer.concat([
-        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-        chunk('IHDR', header),
-        chunk('IDAT', deflateSync(raw)),
-        chunk('IEND', Buffer.alloc(0)),
-    ]);
 }
 
 /** @param {string[]} argv */
@@ -769,18 +723,13 @@ function parse(argv){
     };
 }
 
-/** The engine's RGBA read-back as the BGRA the PNG writer takes. @param {Buffer} rgba */
-const toBgra = rgba=>{
-    const bgra = Buffer.alloc(rgba.length);
-    for (let at = 0; at < rgba.length; at += 4)
-    {
-        bgra[at] = rgba[at + 2];
-        bgra[at + 1] = rgba[at + 1];
-        bgra[at + 2] = rgba[at];
-        bgra[at + 3] = rgba[at + 3];
-    }
-    return bgra;
-};
+/**
+ * A frame the engine read back, in base64, as the picture the page shows.
+ *
+ * @param {number} width @param {number} height @param {string} rgba
+ */
+const framePng = (width, height, rgba)=>
+    toPng(width, height, Buffer.from(rgba, 'base64'), { order: 'rgba', alpha: false });
 
 /**
  * Waits for an expression to answer something other than null.
@@ -2707,21 +2656,10 @@ export async function game(options){
                     }
                     if (desktop)
                     {
-                        // The desktop's rows are its pitch apart, the PNG's
-                        // exactly a row of pixels; a DIB's fourth byte is not
-                        // an alpha, so every pixel is opaque.
-                        const bytes = Buffer.from(desktop.pixels, 'base64');
-                        const packed = Buffer.alloc(desktop.width * desktop.height * 4, 0xff);
-                        for (let y = 0; y < desktop.height; y++)
-                        {
-                            for (let x = 0; x < desktop.width; x++)
-                            {
-                                bytes.copy(packed, (y * desktop.width + x) * 4,
-                                    y * desktop.pitch + x * 4, y * desktop.pitch + x * 4 + 3);
-                            }
-                        }
                         const path = join(REPORTS_DIR, `game-${watchStamp}-desktop-${at}.png`);
-                        writeFileSync(path, toPng(desktop.width, desktop.height, packed));
+                        writeFileSync(path, toPng(desktop.width, desktop.height,
+                            Buffer.from(desktop.pixels, 'base64'),
+                            { order: 'bgra', alpha: false, pitch: desktop.pitch }));
                         console.log(`${at} s  desktop ${path}`);
                     }
                 }, (/** @type {any} */ e)=>{
@@ -2806,9 +2744,7 @@ export async function game(options){
                 console.log(`  shot at ${at} s: no frame presented yet`);
                 return null;
             }
-            const bytes = Buffer.from(shot.pixels, 'base64');
-            // Read back as RGBA whatever the surface's format.
-            const image = toPng(shot.width, shot.height, toBgra(bytes));
+            const image = framePng(shot.width, shot.height, shot.pixels);
             const path = join(REPORTS_DIR,
                 `game-${shotsStamp}-at-${String(at).padStart(5, '0')}s.png`);
             writeFileSync(path, image);
@@ -2864,8 +2800,7 @@ export async function game(options){
                     const taken = answer?.result?.value;
                     for (const frame of taken?.frames ?? [])
                     {
-                        const image = toPng(frame.width, frame.height,
-                            toBgra(Buffer.from(frame.pixels, 'base64')));
+                        const image = framePng(frame.width, frame.height, frame.pixels);
                         writeFileSync(join(folder, `f${String(frame.frameIndex).padStart(7, '0')}`
                             + `-p${frame.presents}.png`), image);
                         written++;
@@ -3056,8 +2991,7 @@ export async function game(options){
                         if (frame)
                         {
                             writeFileSync(join(REPORTS_DIR, `game-${stampOut}-frame.png`),
-                                toPng(frame.width, frame.height,
-                                    toBgra(Buffer.from(frame.pixels, 'base64'))));
+                                framePng(frame.width, frame.height, frame.pixels));
                         }
                         return `${stack}
 the run as it stands: ${path}`;
@@ -3150,7 +3084,7 @@ the run as it stands: ${path}`;
         for (const [index, one] of (result.snaps ?? []).entries())
         {
             // The first as -snap.png as before, every one also by its frame.
-            const image = toPng(one.width, one.height, toBgra(Buffer.from(one.rgba, 'base64')));
+            const image = framePng(one.width, one.height, one.rgba);
             if (index === 0)
             {
                 writeFileSync(join(REPORTS_DIR, `game-${stamp}-snap.png`), image);
@@ -3181,8 +3115,8 @@ the run as it stands: ${path}`;
         }
         if (result.frameRgba && result.frame)
         {
-            writeFileSync(join(REPORTS_DIR, `game-${stamp}-frame.png`), toPng(result.frame.width,
-                result.frame.height, toBgra(Buffer.from(result.frameRgba, 'base64'))));
+            writeFileSync(join(REPORTS_DIR, `game-${stamp}-frame.png`), framePng(
+                result.frame.width, result.frame.height, result.frameRgba));
             delete result.frameRgba;
         }
         if (options.journal && Array.isArray(result.journal))
@@ -3264,14 +3198,9 @@ the run as it stands: ${path}`;
         // what a black or a frozen picture is read from.
         for (const kept of result.graphics?.keptImages ?? [])
         {
-            const rgba = Buffer.from(kept.rgba, 'base64');
-            // toPng takes BGRA.
-            for (let at = 0; at < rgba.length; at += 4)
-            {
-                [rgba[at], rgba[at + 2]] = [rgba[at + 2], rgba[at]];
-            }
             writeFileSync(join(REPORTS_DIR, `game-${stamp}-image-${kept.index}.png`),
-                toPng(kept.width, kept.height, rgba));
+                toPng(kept.width, kept.height, Buffer.from(kept.rgba, 'base64'),
+                    { order: 'rgba', alpha: true }));
         }
         // Every kept frame's lines, one block a frame, beside the graphics
         // dump rather than inside it: tens of megabytes to grep.
@@ -3348,11 +3277,13 @@ the run as it stands: ${path}`;
         {
             const name = `game-${stamp}-${texture.id}-fmt${texture.format}`;
             writeFileSync(join(REPORTS_DIR, `${name}.png`),
-                toPng(texture.width, texture.height, Buffer.from(texture.bgra, 'base64')));
+                toPng(texture.width, texture.height, Buffer.from(texture.bgra, 'base64'),
+                    { order: 'bgra', alpha: true }));
             if (texture.deviceBgra)
             {
                 writeFileSync(join(REPORTS_DIR, `${name}-device.png`), toPng(
-                    texture.width, texture.height, Buffer.from(texture.deviceBgra, 'base64')));
+                    texture.width, texture.height, Buffer.from(texture.deviceBgra, 'base64'),
+                    { order: 'bgra', alpha: true }));
             }
         }
 
