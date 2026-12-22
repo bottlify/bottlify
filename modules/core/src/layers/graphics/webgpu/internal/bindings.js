@@ -514,6 +514,64 @@ export function createUniformPool(options){
         return { buffer: ring, offset: 0, size: block.byteLength, dynamicOffset: at };
     };
 
+    /** The uniforms of one recording, whose pages are held until it is replayed. */
+    class Recorded {
+        /** The bytes reserved in it. */
+        bytes = 0;
+        /** The pages it holds, few. @type {UniformPage[]} */
+        held = [];
+
+        /** @param {UniformPage} target */
+        pin(target){
+            if (!this.held.includes(target))
+            {
+                this.held.push(target);
+                target.holders++;
+            }
+        }
+
+        /**
+         * @param {number} count
+         * @param {UniformSlot | null} [into]  filled and answered, a record its
+         *     holder keeps rather than one made for each reservation
+         */
+        reserve(count, into = null){
+            const at = reserve(count * 4);
+            this.bytes += Math.max(count * 4, UNIFORM_ALIGNMENT);
+            this.pin(page);
+            page.floats.fill(0, at >>> 2, (at >>> 2) + count);
+            if (!into)
+            {
+                return new UniformSlot(page, at, count * 4);
+            }
+            into.page = page;
+            into.generation = page.generation;
+            into.buffer = page.buffer;
+            into.dynamicOffset = at;
+            into.size = count * 4;
+            return into;
+        }
+
+        /** @param {UniformSlot} slot */
+        reuse(slot){
+            if (slot.generation !== slot.page.generation)
+            {
+                return false;
+            }
+            this.pin(slot.page);
+            counts.shared++;
+            return true;
+        }
+
+        release(){
+            for (let k = 0; k < this.held.length; k++)
+            {
+                this.held[k].holders--;
+            }
+            this.held.length = 0;
+        }
+    }
+
     /** What `address` answers. */
     const addressNow = { gpu: /** @type {any} */ (null), offset: 0 };
 
@@ -540,60 +598,7 @@ export function createUniformPool(options){
             throw new RangeError('a compute uniform must belong to a live recording');
         },
 
-        recording(){
-            /** @type {Set<UniformPage>} */
-            const held = new Set();
-            /** @param {UniformPage} target */
-            const pin = target=>{
-                if (!held.has(target))
-                {
-                    held.add(target);
-                    target.holders++;
-                }
-            };
-            return {
-                /** The bytes reserved in it. */
-                bytes: 0,
-                /**
-                 * @param {number} count
-                 * @param {UniformSlot | null} [into]  filled and answered, a record its
-                 *     holder keeps rather than one made for each reservation
-                 */
-                reserve(count, into = null){
-                    const at = reserve(count * 4);
-                    this.bytes += Math.max(count * 4, UNIFORM_ALIGNMENT);
-                    pin(page);
-                    page.floats.fill(0, at >>> 2, (at >>> 2) + count);
-                    if (!into)
-                    {
-                        return new UniformSlot(page, at, count * 4);
-                    }
-                    into.page = page;
-                    into.generation = page.generation;
-                    into.buffer = page.buffer;
-                    into.dynamicOffset = at;
-                    into.size = count * 4;
-                    return into;
-                },
-                /** @param {UniformSlot} slot */
-                reuse(slot){
-                    if (slot.generation !== slot.page.generation)
-                    {
-                        return false;
-                    }
-                    pin(slot.page);
-                    counts.shared++;
-                    return true;
-                },
-                release(){
-                    for (const target of held)
-                    {
-                        target.holders--;
-                    }
-                    held.clear();
-                },
-            };
-        },
+        recording: ()=>new Recorded(),
 
         /**
          * @param {ArrayBufferView | UniformSlot} block

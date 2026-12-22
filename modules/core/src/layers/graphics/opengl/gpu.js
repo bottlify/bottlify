@@ -197,6 +197,9 @@ const NO_GENERATION = /** @type {(number | null)[]} */ (Object.freeze([null, nul
 
 /** The formats every drawable is backed by. */
 const COLOUR_FORMAT = 'bgra8unorm';
+const SHOW_KEY = showKey(COLOUR_FORMAT);
+const SHOW_SHADER = generateShow();
+const SHOW_DESCRIPTOR = showDescriptor(COLOUR_FORMAT);
 const DEPTH_FORMAT = 'depth24plus-stencil8';
 const TEXTURE_FORMAT = 'rgba8unorm';
 /** The most a level of no texels holds of the run's cache on its way up: it goes in pieces. */
@@ -976,7 +979,7 @@ export function createGpuRenderer(services){
      * @property {string[]} dump     the frame's lines, when one was asked for
      * @property {Set<string>} dumped  the program texts the dump already holds
      * @property {number} checked  the bytes of its draws read back (`CHECKED_FRAME_BYTES`)
-     * @property {LockedReads<any>} locked  the locked ranges this frame copied
+     * @property {LockedReads<any> | null} locked  the locked ranges this frame copied
      *     (`lockedFor`), by epoch, slot base and stride
      * @property {{ draws: number, clears: number, copies: number, refused: number,
      *               skipped: number, cut: number, merged: number }} counts
@@ -3261,7 +3264,7 @@ export function createGpuRenderer(services){
                 pipelines: spareCommands.pop() ?? new CommandList(),
                 id: nextFrame++, dump: [],
                 // The locked ranges this frame copied, by epoch, slot base and stride.
-                locked: new LockedReads(),
+                locked: null,
                 dumped: dumpDraws ? new Set() : NOTHING_DUMPED,
                 checked: 0,
                 counts: {
@@ -6333,7 +6336,7 @@ export function createGpuRenderer(services){
         const name = read && checks ? `v${index}@${hex(read.at)}` : '';
         if (read && lock)
         {
-            const copies = recordingOf(context).locked;
+            const copies = recordingOf(context).locked ??= new LockedReads();
             const kept = copies.get(lock.epoch, slot.base, slot.stride);
             if (kept)
             {
@@ -7358,6 +7361,10 @@ export function createGpuRenderer(services){
         return at + 1;
     };
 
+    /** The pipeline that shows a frame, asked for at each: its description is one. */
+    const showPipeline = ()=>pipelineFor(SHOW_KEY, SHOW_SHADER, SHOW_DESCRIPTOR,
+        SINGLE_TEXTURE_PLAN);
+
     /**
      * @param {Recording} recording
      * @param {DrawableSurfaces} target
@@ -7368,8 +7375,7 @@ export function createGpuRenderer(services){
      *     what `read` held once the recording was drawn
      */
     const replay = async(recording, target, shown, read)=>{
-        const show = shown ? pipelineFor(showKey(COLOUR_FORMAT), generateShow(),
-            showDescriptor(COLOUR_FORMAT), SINGLE_TEXTURE_PLAN) : null;
+        const show = shown ? showPipeline() : null;
         // The one that shows the frame is the last.
         const { pipelines: listed } = recording;
         if (show)

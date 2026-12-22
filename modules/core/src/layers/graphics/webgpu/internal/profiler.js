@@ -91,18 +91,21 @@ export function createProfiler(options){
 
     /** What a phase that did not run in a frame reads as. */
     const NOT_RUN = -1;
+    /** A record's numbers and the phases met, once: listed anew they were two lists a frame. */
+    const fields = Object.keys(blankFrame()).filter(name=>name !== 'phases');
+    /** @type {string[]} */
+    const phaseNames = [];
     /** @param {any} entry  a frame's record, as `blankFrame` makes one but for its phases */
     const blank = entry=>{
         const { phases } = entry;
-        for (const name of Object.keys(entry))
+        for (let k = 0; k < fields.length; k++)
         {
-            entry[name] = 0;
+            entry[fields[k]] = 0;
         }
-        for (const name of Object.keys(phases))
+        for (let k = 0; k < phaseNames.length; k++)
         {
-            phases[name] = NOT_RUN;
+            phases[phaseNames[k]] = NOT_RUN;
         }
-        entry.phases = phases;
         entry.index = counters.frames;
         entry.startedAt = options.now();
         return entry;
@@ -170,6 +173,10 @@ export function createProfiler(options){
          * @param {string} name
          */
         phaseBegin(name){
+            if (begun[name] === undefined)
+            {
+                phaseNames.push(name);
+            }
             begun[name] = options.now();
         },
         /** @param {string} name */
