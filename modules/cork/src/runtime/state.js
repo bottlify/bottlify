@@ -152,7 +152,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
         : undefined;
     const codeShared = settings.sharedCode
         ? createSharedCode(memory, settings.sharedCode.at, settings.sharedCode.index,
-            settings.sharedCode.identity) : null;
+            codeBase) : null;
     const pages = createPageTable(memory, layout, codeShared);
     const codePages = codeBlockPages(pages, codeBase);
     // With tail calls, every region function goes into one table shared by

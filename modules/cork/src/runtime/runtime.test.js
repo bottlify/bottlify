@@ -5130,8 +5130,8 @@ test('a region a run took from the store and never entered is forgotten; one it 
 
 for (const answers of ['later', 'now', 'linked'])
 {
-    test(`a stored region whose batch this run mostly does not want is made a module of its own;`
-        + ` a batch mostly wanted is taken whole (a store answering ${answers})`, async()=>{
+    test(`a few regions of a stored batch are cut out of it, until the cuts cost what it does; a`
+        + ` batch mostly wanted is taken whole (a store answering ${answers})`, async()=>{
     // An executor that met one function of another's batch of hundreds held the
     // whole batch for it: Doom 3's third executor 50 MB for 180 regions.
     /** @type {Map<string, Uint8Array>} */
@@ -5146,10 +5146,12 @@ for (const answers of ['later', 'now', 'linked'])
                     keys.map(key=>records.get(key) ?? null) } : {},
         };
         const LOOPS = Array.from({ length: 8 }, (_, i)=>CODE + i * 0x100);
-        /** @param {number[]} hot @param {number} [leaveBatchBytes]  0: any batch's rest counts */
-        const run = async(hot, leaveBatchBytes = 0)=>{
-            const m = machine({ store, bundleId: 'test', leafCalls: false, batchRegions: 8,
-                leaveBatchBytes });
+        /** @param {number[]} hot @param {number} [moduleBytes]  a module's cost beside its wasm
+         * @param {number} [batchRegions] @param {number} [sharedModuleBytes]  0: each run
+         *     compiles for itself, as executors on threads of their own do */
+        const run = async(hot, moduleBytes = 0, batchRegions = 8, sharedModuleBytes = 0)=>{
+            const m = machine({ store, bundleId: 'test', leafCalls: false, batchRegions,
+                maxBatchRegions: batchRegions, moduleBytes, sharedModuleBytes });
             for (const at of LOOPS)
             {
                 m.write(at, COUNTDOWN);
@@ -5172,18 +5174,29 @@ for (const answers of ['later', 'now', 'linked'])
         };
         const whole = await run(LOOPS);
         assert.equal(whole.modules, 1, 'the eight in one batch');
+        const cutOf = (/** @type {any} */ said)=>said.cutBatches;
         const one = await run([LOOPS[3]]);
         assert.ok((one.heldBytes ?? 0) < (whole.heldBytes ?? 0) / 2,
             `one region held ${one.heldBytes} bytes of the batch's ${whole.heldBytes}`);
-        assert.equal(one.foreignBatchesLeft, 1);
-        // A batch whose rest is a few kilobytes is taken whole: leaving it saves little.
+        assert.deepEqual([one.cacheHits, one.cacheMisses], [1, 0], 'taken, not made again');
+        const { batches, bytes, cuts, regions, spent, whole: taken } = cutOf(one);
+        assert.deepEqual([batches, cuts, regions, taken], [1, 1, 1, 0]);
+        assert.equal(bytes, whole.heldBytes);
+        assert.equal(spent, one.heldBytes, 'a cut costs its wasm, and here nothing beside');
+        // A batch smaller than what a module costs beside its wasm is taken whole at once.
         const small = await run([LOOPS[5]], 64 << 10);
         assert.equal(small.heldBytes, whole.heldBytes, 'the small batch taken whole');
-        assert.equal(small.foreignBatchesLeft, 0);
-        // Half of it wanted takes it whole: not the one the run before made alone.
-        const most = await run([LOOPS[0], LOOPS[1], LOOPS[2], LOOPS[4]]);
-        assert.equal(most.heldBytes, whole.heldBytes, 'four of eight take the batch');
-        assert.ok(most.cacheHits >= 4, `taken from the store: ${most.cacheHits}`);
+        assert.equal(cutOf(small).cuts, 0);
+        // Asked for one at a time, the batch is taken once the cuts have cost its wasm.
+        const apart = await run(LOOPS, 0, 1);
+        assert.deepEqual([apart.cacheHits, apart.cacheMisses], [8, 0]);
+        assert.equal(cutOf(apart).whole, 1);
+        assert.ok(cutOf(apart).spent < Number(whole.heldBytes)
+            && Number(apart.heldBytes) < 2 * Number(whole.heldBytes), `held ${apart.heldBytes}`);
+        // A batch a runtime of this thread has compiled already is taken as it is.
+        await run([...LOOPS], 64 << 10, 8, 1 << 20);
+        const shared = await run([LOOPS[6]], 0, 8, 1 << 20);
+        assert.deepEqual([shared.heldBytes, cutOf(shared).cuts], [whole.heldBytes, 0]);
     });
 }
 

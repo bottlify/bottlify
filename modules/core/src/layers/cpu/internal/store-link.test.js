@@ -526,16 +526,16 @@ test('the run\'s kept modules hold the tab\'s account, never the guest\'s room; 
         const kept = withHeldModules(store, 64 << 20, { holderOf: sharedModulesOf, charge });
         const module = ()=>new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0,
             0, 0]));
-        // Each 1 MiB of wasm weighs 14 MiB of the tab: four fill most of it.
+        // Each 3 MiB of wasm weighs 15 MiB of the tab: four fill most of it.
         for (const key of ['a', 'b', 'c', 'd'])
         {
-            kept.hold?.(key, module(), 1 << 20);
+            kept.hold?.(key, module(), 3 << 20);
         }
         const tab = ()=>openAccount(account.tab).figures();
         assert.ok(tab().kinds.translation.bytes >= 56 << 20, 'the tab held by them');
         const guest = openAccount(account.machine, { room: run.room });
         assert.equal(guest.take(48 << 20, 'guest'), true, 'the guest given the machine whole');
-        kept.hold?.('e', module(), 1 << 20);
+        kept.hold?.('e', module(), 3 << 20);
         const holder = sharedModulesOf(kept, 64 << 20, charge);
         assert.equal(holder?.get('a'), undefined, 'the oldest let go for the newest');
         assert.ok(holder?.get('e'), 'the newest kept');

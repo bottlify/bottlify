@@ -477,23 +477,6 @@
     "reason": "brand string leaves built for the CPUID table"
    }
   },
-  "cork/src/runtime/cache.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "region header and its summary, once per region stored to the cache"
-   },
-   "JSON.parse": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "region header once per cache load, its summary once per record taken"
-   },
-   "new TextEncoder": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "once per region packed for the cache"
-   }
-  },
   "cork/src/runtime/emit-built.js": {
    "JSON.stringify": {
     "count": 2,

@@ -6,31 +6,32 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { CODE_WRITE_SLOTS, SHARED_CODE_BYTES, SharedSwitch, createSharedCode }
-    from './shared-code.js';
+import { Worker } from 'node:worker_threads';
+import { storesOnCode } from './code-granules.js';
+import { SharedSwitch, createSharedCode, sharedCodeBytes } from './shared-code.js';
+import { random } from '../testing/sequences.js';
 import { PAGE, Tables, frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, tablesSize }
     from './layout.js';
-import { createMemory, mapFrame, markFrameClosed } from '@bottlify/cellar';
+import { mapFrame, markFrameClosed } from '@bottlify/cellar';
 import { createCodeWrites } from './code-writes.js';
 import { createCorkRuntime } from './runtime.js';
 import { PageFlag, readableFrameOffset } from './pages.js';
 import { unpackRegion } from './cache.js';
 import { keyOf } from './entries.js';
 
-/** A shared memory with room for the record at its start. */
-const memory = ()=>new WebAssembly.Memory({ initial: Math.ceil(SHARED_CODE_BYTES / PAGE),
-    maximum: Math.ceil(SHARED_CODE_BYTES / PAGE), shared: true });
+/** The most a test here makes. */
+const EXECUTORS = 4;
 
-/** The run's memory, whose identities the executors' threads are: one a runtime the file
- * makes, none given back. */
-const run = await createMemory({ memory: { hot: 4 << 20 }, threads: 128 });
+/** A shared memory with room for the record at its start. */
+const memory = ()=>new WebAssembly.Memory({ initial: Math.ceil(sharedCodeBytes(EXECUTORS) / PAGE),
+    maximum: Math.ceil(sharedCodeBytes(EXECUTORS) / PAGE), shared: true });
 
 /**
  * Executor `index`'s view of the record at the start of `m`, as its own thread.
  *
  * @param {WebAssembly.Memory} m @param {number} index
  */
-const executor = (m, index)=>createSharedCode(m, 0, index, run.identities.join());
+const executor = (m, index)=>createSharedCode(m, 0, index);
 
 test('the runtime reuses its journal reader even on empty slices', ()=>{
     const shared = executor(memory(), 0);
@@ -69,67 +70,183 @@ test('a page stays held while any executor holds code on it', ()=>{
     assert.equal(a.release(9), false);
 });
 
-test('each executor reads the stores into code the others met, in order, and not its own', ()=>{
+/** The pages an executor finds written, as it looks. @param {ReturnType<typeof executor>} who */
+const found = who=>{
+    /** @type {number[]} */
+    const pages = [];
+    assert.equal(who.take(page=>pages.push(page)), pages.length);
+    return pages;
+};
+
+test('each executor finds the pages the others wrote, once however often, and not its own', ()=>{
     const m = memory();
     const [a, b, c] = [0, 1, 2].map(index=>executor(m, index));
-    a.publish(0x1000, 4);
-    b.publish(0x2000, 8);
-    a.publish(0x3000, 1);
-    /** @param {ReturnType<typeof createSharedCode>} who */
-    const read = who=>{
-        /** @type {number[][]} */
-        const seen = [];
-        who.take((address, size)=>seen.push([address, size]));
-        return seen;
-    };
-    assert.deepEqual(read(c), [[0x1000, 4], [0x2000, 8], [0x3000, 1]]);
-    assert.deepEqual(read(b), [[0x1000, 4], [0x3000, 1]]);
-    assert.deepEqual(read(a), [[0x2000, 8]]);
-    assert.deepEqual(read(a), [], 'nothing new');
-    // One that joins later reads only what was written after it.
-    const d = executor(m, 3);
-    b.publish(0x4000, 2);
-    assert.deepEqual(read(d), [[0x4000, 2]]);
-});
-
-test('a reader the ring lapped is told everything went', ()=>{
-    const m = memory();
-    const [a, b] = [0, 1].map(index=>executor(m, index));
-    for (let i = 0; i <= CODE_WRITE_SLOTS; i++)
+    for (let i = 0; i < 10_000; i++)
     {
-        a.publish(i * 16, 1);
+        a.mark(1, 1);
     }
-    /** @type {number[][]} */
-    const seen = [];
-    b.take((address, size)=>seen.push([address, size >>> 0]));
-    assert.deepEqual(seen, [[0, 0xffffffff]]);
-    a.publish(0x5000, 4);
-    seen.length = 0;
-    b.take((address, size)=>seen.push([address, size]));
-    assert.deepEqual(seen, [[0x5000, 4]], 'and goes on from there');
+    b.mark(2, 2);
+    a.mark(3, 3);
+    assert.deepEqual(found(c), [1, 2, 3]);
+    assert.deepEqual(found(b), [1, 3]);
+    assert.deepEqual(found(a), [2]);
+    assert.deepEqual(found(a), [], 'nothing new');
+    a.mark(1, 1);
+    assert.deepEqual(found(c), [1], 'written again since');
+    // One that joins later finds only what was written after it.
+    const d = executor(m, 3);
+    assert.deepEqual(found(d), []);
+    b.mark(4, 4);
+    assert.deepEqual(found(d), [4]);
+    assert.deepEqual(a.counts(), { stores: 10_002, marked: 6, looks: 1, pages: 1 },
+        'three pages, each new to two');
+    assert.deepEqual(c.counts(), { stores: 0, marked: 0, looks: 2, pages: 4 });
 });
 
-test('the journal says how many pages a window of its writes lay on, and how far a reader fell'
-    + ' behind', ()=>{
-    const m = memory();
-    const [a, b] = [0, 1].map(index=>executor(m, index));
-    // Three in four on one page, the rest on eight others; then half a window more.
-    for (let i = 0; i < CODE_WRITE_SLOTS * 1.5; i++)
+test('executors marking and looking in any order find what a set of pages each would hold', ()=>{
+    for (const seed of [1, 2, 3])
     {
-        a.publish(i % 4 !== 0 ? 0x5000 + i % 4096 : 0x10000 + (i / 4 % 8) * 4096, 1);
-        if (i === 99 || i === 1099)
+        const next = random(seed);
+        const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
+        const m = memory();
+        const all = Array.from({ length: EXECUTORS }, (_, index)=>executor(m, index));
+        const waiting = all.map(()=>new Set());
+        const LAST = 2 ** 20 - 1;
+        for (let step = 0; step < 4000; step++)
         {
-            b.take(()=>{});
+            const who = pick(EXECUTORS);
+            if (pick(4) === 0)
+            {
+                assert.deepEqual(found(all[who]), [...waiting[who]].sort((x, y)=>x - y));
+                waiting[who].clear();
+                continue;
+            }
+            // Close together, at the edges of words and of the block, and now and then long.
+            const first = [pick(70), pick(2 ** 20), LAST - pick(70), 32 * pick(2 ** 15)][pick(4)];
+            const last = Math.min(LAST, first + (pick(50) === 0 ? pick(5000) : pick(3)));
+            all[who].mark(first, last);
+            for (let page = first; page <= last; page++)
+            {
+                waiting.forEach((pages, reader)=>reader !== who && pages.add(page));
+            }
         }
     }
-    b.take(()=>{});
-    b.take(()=>{});
-    assert.deepEqual(a.journal(), { writes: 1.5 * CODE_WRITE_SLOTS, windows: 1, pages: 9,
-        mostPages: 9, busiest: 0.75 * CODE_WRITE_SLOTS, readings: 0, waiting: 0, mostWaiting: 0,
-        records: CODE_WRITE_SLOTS, pagesNow: 9 });
-    const { readings, waiting, mostWaiting } = b.journal();
-    assert.deepEqual([readings, waiting, mostWaiting], [3, 1.5 * CODE_WRITE_SLOTS,
-        1.5 * CODE_WRITE_SLOTS - 1100], 'a look that finds none is no reading');
+    const m = memory();
+    const [a, b] = [0, 1].map(index=>executor(m, index));
+    a.mark(0, 2 ** 20 - 1);
+    assert.equal(b.take(()=>{}), 2 ** 20, 'the whole block');
+});
+
+test('threads writing and looking at once: a store marked before a look is seen by it', async()=>{
+    // Each writer's pages lie among the others', in the same words of marks. It stores to a page
+    // plainly, marks it, and then says how far it is: a look begun after that must find the page
+    // and read the store. Mostly the same few pages, so that they are often marked already.
+    const [PAGES, WRITERS, ROUNDS] = [96, 3, 300_000];
+    const m = memory();
+    const reader = executor(m, 0);
+    const [code, said] = [0, 1].map(()=>new Int32Array(new SharedArrayBuffer(PAGES * 4)));
+    const done = new Int32Array(new SharedArrayBuffer(4));
+    const workers = Array.from({ length: WRITERS }, (_, i)=>new Worker(`
+        const { workerData: { m, code, said, done, url, i, WRITERS, PAGES, ROUNDS } }
+            = require('node:worker_threads');
+        import(url).then(({ createSharedCode })=>{
+            const own = createSharedCode(m, 0, i + 1);
+            for (let n = 1; n <= ROUNDS; n++)
+            {
+                const page = i + WRITERS * (n % 50 === 0 ? n / 50 % (PAGES / WRITERS) : n % 2);
+                code[page] = n;
+                own.mark(page, page);
+                Atomics.store(said, page, n);
+            }
+            Atomics.add(done, 0, 1);
+        });`, { eval: true, workerData: { m, code, said, done, i, WRITERS, PAGES, ROUNDS,
+        url: new URL('./shared-code.js', import.meta.url).href } }));
+    const ended = Promise.all(workers.map(worker=>new Promise((resolve, reject)=>{
+        worker.on('error', reject);
+        worker.on('exit', resolve);
+    })));
+    const seen = new Int32Array(PAGES);
+    let looks = 0, missed = 0;
+    const look = ()=>{
+        const before = Array.from(said, (_, page)=>Atomics.load(said, page));
+        reader.take(page=>{
+            seen[page] = code[page];
+        });
+        looks++;
+        missed += before.filter((n, page)=>seen[page] < n).length;
+    };
+    while (Atomics.load(done, 0) < WRITERS)
+    {
+        for (let i = 0; i < 200; i++)
+        {
+            look();
+        }
+        await new Promise(resolve=>setImmediate(resolve));
+    }
+    await ended;
+    look();
+    assert.equal(missed, 0, `of ${looks} looks`);
+    assert.deepEqual([...seen], [...code], 'the last store to every page');
+    assert.ok(reader.counts().looks > 100, 'the writers were met at work');
+});
+
+test('a store to a page found marked already is seen all the same, however the reader falls'
+    + ' between the store and its mark', async()=>{
+    // Round by round: the writer stores and marks twice, as fast as it can, while the reader
+    // does nothing but look. Found marked by the first, the second mark must still put its store
+    // before it: one that only looked at the bit lost it. Stores to lines the thread does not
+    // have go first, so that the one to the code waits behind them.
+    const ROUNDS = 300_000;
+    const m = memory();
+    const reader = executor(m, 0);
+    /** The code; the round asked for; the round done, each on a line of its own. */
+    const words = new Int32Array(new SharedArrayBuffer(192));
+    words[32] = -1;
+    const worker = new Worker(`
+        const { workerData: { m, words, url, ROUNDS } } = require('node:worker_threads');
+        import(url).then(({ createSharedCode })=>{
+            const own = createSharedCode(m, 0, 1);
+            const far = new Int32Array(1 << 23);
+            Atomics.store(words, 32, 0);
+            for (let n = 1; n <= ROUNDS; n++)
+            {
+                while (Atomics.load(words, 16) !== n) {}
+                words[0] = 2 * n - 1;
+                own.mark(5, 5);
+                for (let k = 0; k < 12; k++)
+                {
+                    far[Math.imul(12 * n + k, 0x9e3779b1) >>> 9] = n;
+                }
+                words[0] = 2 * n;
+                own.mark(5, 5);
+                Atomics.store(words, 32, n);
+            }
+        });`, { eval: true, workerData: { m, words, ROUNDS,
+        url: new URL('./shared-code.js', import.meta.url).href } });
+    const ended = new Promise((resolve, reject)=>{
+        worker.on('error', reject);
+        worker.on('exit', resolve);
+    });
+    while (Atomics.load(words, 32) !== 0)
+    {
+        await new Promise(resolve=>setImmediate(resolve));
+    }
+    let seen = 0, missed = 0;
+    const apply = ()=>{
+        seen = words[0];
+    };
+    for (let n = 1; n <= ROUNDS; n++)
+    {
+        Atomics.store(words, 16, n);
+        while (Atomics.load(words, 32) !== n)
+        {
+            reader.take(apply);
+        }
+        reader.take(apply);
+        missed += seen === 2 * n ? 0 : 1;
+    }
+    await ended;
+    assert.equal(missed, 0, `of ${ROUNDS} rounds`);
 });
 
 test('stack pages one executor is told of, and switches one flips, every executor reads', ()=>{
@@ -146,43 +263,16 @@ test('stack pages one executor is told of, and switches one flips, every executo
     b.raise(SharedSwitch.READS_CHECKED);
     a.raise(SharedSwitch.STACKS_TESTED);
     assert.equal(a.switches(), SharedSwitch.READS_CHECKED | SharedSwitch.STACKS_TESTED);
-    // The ring is untouched by either.
-    a.publish(0x1000, 4);
-    /** @type {number[][]} */
-    const seen = [];
-    b.take((address, size)=>seen.push([address, size]));
-    assert.deepEqual(seen, [[0x1000, 4]]);
+    // The marks are untouched by either.
+    a.mark(1, 1);
+    assert.deepEqual(found(b), [1]);
 });
 
-test('a store past 4 GiB reaches the other executors whole', ()=>{
+test('a record is of one block of code: opened for another, it says so', ()=>{
     const m = memory();
-    const [a, b] = [0, 1].map(index=>executor(m, index));
-    a.publish(2 ** 33 + 0x1230, 8);
-    /** @type {number[][]} */
-    const seen = [];
-    b.take((address, size)=>seen.push([address, size]));
-    assert.deepEqual(seen, [[2 ** 33 + 0x1230, 8]]);
-});
-
-test('an executor\'s second runtime over the record opens it: nothing another executor wrote is'
-    + ' dropped', ()=>{
-    // A process's executor with a low block runs two runtimes over one record; the second made
-    // the journal again, and the first lost a store another executor had published.
-    const m = memory();
-    const image = executor(m, 0);
-    const other = executor(m, 1);
-    other.publish(0x1000, 4);
-    const low = createSharedCode(m, 0, 0, run.identity);
-    other.publish(0x2000, 4);
-    /** @param {ReturnType<typeof createSharedCode>} who */
-    const read = who=>{
-        /** @type {number[][]} */
-        const seen = [];
-        who.take((address, size)=>seen.push([address, size]));
-        return seen;
-    };
-    assert.deepEqual(read(image), [[0x1000, 4], [0x2000, 4]]);
-    assert.deepEqual(read(low), [[0x2000, 4]], 'the low runtime reads from its own start');
+    createSharedCode(m, 0, 0, 2 ** 32);
+    createSharedCode(m, 0, 1, 2 ** 32);
+    assert.throws(()=>createSharedCode(m, 0, 2, 0), /a record of block 1, opened for 0: a process of several executors has one block of code/);
 });
 
 function sharedRuntimes(layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16 }),
@@ -190,7 +280,7 @@ function sharedRuntimes(layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 1
 {
     const profile = blockProfile ? Tables.BLOCK_PROFILE_SIZE : 0;
     const at = pagesFor(layout, tablesSize(layout) + profile) * PAGE;
-    const initial = Math.ceil((at + SHARED_CODE_BYTES) / PAGE);
+    const initial = Math.ceil((at + sharedCodeBytes(EXECUTORS)) / PAGE);
     const ram = new WebAssembly.Memory({ initial, maximum: initial, shared: true });
     const bytes = new Uint8Array(ram.buffer, layout.ramBase);
     const view = new DataView(ram.buffer);
@@ -198,7 +288,7 @@ function sharedRuntimes(layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 1
         memory: ram, layout,
         read: address=>bytes[readableFrameOffset(view, layout, address, 1) ?? -1] ?? 0,
         config: { ...more, blockProfile,
-            sharedCode: { at, index, identity: run.identities.join() } },
+            sharedCode: { at, index } },
         imports: { trap: ()=>0, rdtsc: ()=>0 },
     }));
     return { a, b, bytes, ram, layout, at };
@@ -303,80 +393,111 @@ test('stores meet each 4 GiB code block only in their intersection, including re
         }
     });
 
-test('a lapped journal drops the regions whose bytes changed and keeps the rest', async()=>{
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`an executor asleep through any number of stores drops the pages written alone,`
+        + ` ${bits}-bit`,
+    async()=>{
+        const { memoryTranslationStore } = await import('./cache.js');
+        const turn = ()=>new Promise(resolve=>setTimeout(resolve, 1));
+        let read = 0;
+        // Every record is answered a turn later, as one gone to the disk is.
+        const store = { ...memoryTranslationStore(), readCurrent: async()=>{
+            read++;
+            await turn();
+            return null;
+        } };
+        const { a, b, bytes } = sharedRuntimes(ownLayout({ ramSize: 4 << 20,
+            hashSlots: 1 << 16, bits }), false, { store, bundleId: 'test' });
+        const starts = Array.from({ length: 30 }, (_, i)=>0x100000 + i * 0x1000);
+        for (const [i, at] of starts.entries())
+        {
+            // mov eax, i; jnz over the hlt; hlt; hlt
+            bytes.set([0xb8, i, 0, 0, 0, 0x75, 0x01, 0xf4, 0xf4], at);
+            b.noteHot(at);
+            b.noteHot(at);
+        }
+        while (starts.some(at=>b.entryOf(at) < 0))
+        {
+            await b.translatePending();
+            await turn();
+        }
+        const rewritten = starts.filter((_, i)=>i % 7 === 3);
+        read = 0;
+        // Far more than the journal of stores held that lay here before.
+        for (let i = 0; i < 20_000; i++)
+        {
+            const at = rewritten[i % rewritten.length];
+            bytes[at + 1] = i;
+            a.codeWritten(at + 1, 1);
+        }
+        assert.ok(starts.every(at=>b.entryOf(at) >= 0), 'not told before it looks');
+        assert.equal(b.takeCodeWrites(), rewritten.length);
+        assert.deepEqual(starts.filter(at=>b.entryOf(at) < 0), rewritten);
+        assert.equal(read, 0, 'the store was not asked');
+        assert.equal(b.takeCodeWrites(), 0);
+        const { stores, marked } = /** @type {any} */ (a.diagnostics()).codeMarks;
+        assert.deepEqual([stores, marked], [20_000, rewritten.length]);
+    });
+}
+
+test('the stores into code are told on it from beside it by what the reader drops', async()=>{
     const { a, b, bytes } = sharedRuntimes();
-    // Two regions on pages of their own: one rewritten while the reader was lapped.
-    const kept = 0x100000;
-    const written = 0x102000;
-    bytes[kept] = 0xf4;
-    bytes[written] = 0xf4;
-    for (const entry of [kept, written])
+    const at = 0x100000;
+    // Two functions, 0x400 of data between them.
+    for (const entry of [at, at + 0x440])
     {
+        bytes.set([0x40, 0xf4], entry);
         b.noteHot(entry);
         b.noteHot(entry);
     }
     await b.translatePending();
-    assert.ok(b.entryOf(kept) >= 0 && b.entryOf(written) >= 0);
-    bytes[written] = 0xc3;
-    for (let i = 0; i <= CODE_WRITE_SLOTS; i++)
+    assert.ok(b.entryOf(at) >= 0 && b.entryOf(at + 0x440) >= 0);
+    for (let i = 0; i < 100; i++)
     {
-        a.codeWritten(written, 1);
+        a.codeWritten(at + 0x100 + i, 1);
     }
+    a.codeWritten(at + 1, 1);
+    a.codeWritten(at + 0x441, 64);
     b.takeCodeWrites();
-    assert.equal(b.entryOf(written), -1, 'the region whose byte changed goes');
-    assert.ok(b.entryOf(kept) >= 0, 'the region whose bytes are as formed stays');
-    assert.equal(b.diagnostics().invalidations, 1);
-    const { ms, longestMs, journal, ...laps } = /** @type {any} */ (b.diagnostics()).journalLaps;
-    assert.deepEqual(laps, { laps: 1, checked: 2, dropped: 1 });
-    assert.ok(ms > 0 && ms === longestMs, 'its one lap timed');
-    assert.deepEqual([journal.readings, journal.mostWaiting], [1, CODE_WRITE_SLOTS + 1]);
-    assert.equal(/** @type {any} */ (a.diagnostics()).journalLaps.laps, 0, 'its own writes');
+    const { on, beside, unknown, unplaced, long, pages } = storesOnCode([a, b].map(runtime=>
+        /** @type {any} */ (runtime.diagnostics()).codeMarks.granules));
+    assert.deepEqual([on, beside, unknown, unplaced, long], [2, 100, 0, 0, 1]);
+    assert.deepEqual(pages, [{ page: 0x100, stores: 102, beside: 100, granules: 2 }]);
 });
 
-for (const bits of /** @type {const} */ ([32, 64]))
-{
-    test(`a lap with every region's record on the disk drops the changed ones alone, ${bits}-bit`,
-        async()=>{
-            const { memoryTranslationStore } = await import('./cache.js');
-            const turn = ()=>new Promise(resolve=>setTimeout(resolve, 1));
-            let read = 0;
-            // Every record is answered a turn later, as one gone to the disk is.
-            const store = { ...memoryTranslationStore(), readCurrent: async()=>{
-                read++;
-                await turn();
-                return null;
-            } };
-            const { a, b, bytes } = sharedRuntimes(ownLayout({ ramSize: 4 << 20,
-                hashSlots: 1 << 16, bits }), false, { store, bundleId: 'test' });
-            const starts = Array.from({ length: 30 }, (_, i)=>0x100000 + i * 0x1000);
-            for (const [i, at] of starts.entries())
-            {
-                // mov eax, i; jnz over the hlt; hlt; hlt
-                bytes.set([0xb8, i, 0, 0, 0, 0x75, 0x01, 0xf4, 0xf4], at);
-                b.noteHot(at);
-                b.noteHot(at);
-            }
-            while (starts.some(at=>b.entryOf(at) < 0))
-            {
-                await b.translatePending();
-                await turn();
-            }
-            const rewritten = starts.filter((_, i)=>i % 7 === 3);
-            rewritten.forEach(at=>{
-                bytes[at + 1] ^= 0x80;
-            });
-            read = 0;
-            for (let i = 0; i <= CODE_WRITE_SLOTS; i++)
-            {
-                a.codeWritten(starts[0], 1);
-            }
-            b.takeCodeWrites();
-            assert.deepEqual(starts.filter(at=>b.entryOf(at) < 0), rewritten);
-            assert.equal(read, 0, 'the store was not asked');
-            const { laps, checked, dropped } = /** @type {any} */ (b.diagnostics()).journalLaps;
-            assert.deepEqual([laps, checked, dropped], [1, 30, rewritten.length]);
-        });
-}
+test('a page dropped for a store says how many of its regions a store had changed', async()=>{
+    const { a, b, bytes } = sharedRuntimes();
+    const [data, patched] = [0x100000, 0x110000];
+    const translate = async()=>{
+        for (const [runtime, at] of /** @type {const} */ ([[a, data], [b, data], [b, data + 0x80],
+            [b, patched], [b, patched + 0x80]]))
+        {
+            bytes.set([0x40, 0xf4], at);
+            runtime.noteHot(at);
+            runtime.noteHot(at);
+            await runtime.translatePending();
+            assert.ok(runtime.entryOf(at) >= 0);
+        }
+    };
+    await translate();
+    // Data between the two functions of one page; the first of the other's rewritten.
+    bytes[data + 0x40] = 9;
+    a.codeWritten(data + 0x40, 1);
+    bytes[patched] = 0x48;
+    a.codeWritten(patched, 1);
+    b.takeCodeWrites();
+    const dropsOf = (/** @type {any} */ runtime)=>runtime.diagnostics().codeMarks.drops;
+    assert.deepEqual(dropsOf(a).found, { pages: 1, unchanged: 1, regions: 1, same: 1 });
+    assert.deepEqual(dropsOf(b).looked, { pages: 2, unchanged: 1, regions: 4, same: 3 });
+    assert.deepEqual([dropsOf(a).looked.pages, dropsOf(b).found.pages], [0, 0]);
+    // The bytes already there written again change nothing.
+    await translate();
+    bytes[patched] = 0x40;
+    a.codeWritten(patched, 1);
+    b.takeCodeWrites();
+    assert.deepEqual(dropsOf(b).looked, { pages: 3, unchanged: 2, regions: 6, same: 5 });
+});
 
 test('a range crossing the far end also invalidates the last page of the low block', async()=>{
     const end = 2 ** 32;
@@ -403,7 +524,7 @@ test('a shared high code block clips stacks and refuses partial publication acro
         const layout = ownLayout({ ramSize: 4 << 20, ramBase: 0, hashSlots: 1 << 16,
             stateAt: 4 << 20, bits: 64, space: base * 2, codeBase: base });
         const { a, b, ram, at } = sharedRuntimes(layout);
-        const observer = createSharedCode(ram, at, 2, run.identities.join());
+        const observer = createSharedCode(ram, at, 2, base);
         a.noteStack(0x7000, 4096);
         assert.equal(observer.onStack(7), true);
         a.noteStack(base - 2, 4);
@@ -482,7 +603,7 @@ test('one executor of a process relinks at a time', ()=>{
 const executorPair = (bits, configs)=>{
     const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16, bits });
     const at = pagesFor(layout, tablesSize(layout)) * PAGE;
-    const initial = Math.ceil((at + SHARED_CODE_BYTES) / PAGE);
+    const initial = Math.ceil((at + sharedCodeBytes(EXECUTORS)) / PAGE);
     const ram = new WebAssembly.Memory({ initial, maximum: initial, shared: true });
     const bytes = new Uint8Array(ram.buffer, layout.ramBase);
     const view = new DataView(ram.buffer);
@@ -512,7 +633,7 @@ const executorPair = (bits, configs)=>{
             memory: ram, layout,
             read: address=>bytes[readableFrameOffset(view, layout, address, 1) ?? -1] ?? 0,
             config: { store: one, bundleId: 'test', relinkAfter: 1, relinkQuiet: 0,
-                sharedCode: { at, index, identity: run.identities.join() }, ...configs[index] },
+                sharedCode: { at, index }, ...configs[index] },
             imports: { trap: ()=>0, rdtsc: ()=>0 },
         }));
     /** @param {number} entry @param {number} i */
@@ -767,7 +888,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         // Two executors meeting one thread's new code together each made a module of it.
         const layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16, bits });
         const at = pagesFor(layout, tablesSize(layout)) * PAGE;
-        const initial = Math.ceil((at + SHARED_CODE_BYTES) / PAGE);
+        const initial = Math.ceil((at + sharedCodeBytes(EXECUTORS)) / PAGE);
         const ram = new WebAssembly.Memory({ initial, maximum: initial, shared: true });
         const bytes = new Uint8Array(ram.buffer, layout.ramBase);
         const view = new DataView(ram.buffer);
@@ -779,10 +900,10 @@ for (const bits of /** @type {const} */ ([32, 64]))
             read: address=>bytes[readableFrameOffset(view, layout, address, 1) ?? -1] ?? 0,
             config: { store: { getNow: ()=>null, get: async()=>null, put: async()=>{} },
                 bundleId: 'test', formingMarkMs,
-                sharedCode: { at, index: 0, identity: run.identities.join() } },
+                sharedCode: { at, index: 0 } },
             imports: { trap: ()=>0, rdtsc: ()=>0 },
         });
-        createSharedCode(ram, at, 1, run.identities.join()).markForming(keyOf(entry, 0));
+        createSharedCode(ram, at, 1).markForming(keyOf(entry, 0));
         for (const [ms, formed] of /** @type {const} */ ([[60_000, false], [0, true]]))
         {
             const one = runtime(ms);

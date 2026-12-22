@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { describeBatchRooms, describeBuffers, describeFrames, describeKept, describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
-    describeLaps, describeStoredModules, describeWriteWatch, liveWriteWatch,
+    describeCodeDrops, describeStart, describeCodeMarks,
+    describeStoresOnCode, describeStoredModules, describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
@@ -110,6 +111,9 @@ test('link calls count promises separately on each side and require a frame deno
     assert.match(lines[1], /0 with promises, 0.00 per/);
     assert.match(lines[2], /to executor 2: 9 value calls, 2 with promises, 0.50 per/);
     assert.match(lines[3], /from executor 2: 23 value calls, 9 with promises, 2.25 per/);
+    assert.deepEqual(describeLinks({ executors: { remotes: [{ index: 1, spent: null,
+        answer: 'not answered yet: asked 900 ms ago, a slice out on it' }] } }),
+    ['from executor 1: not answered yet: asked 900 ms ago, a slice out on it']);
     assert.ok(describeLinks({ ...result, presents: 0 }).every(s=>s.includes('not measured per')));
     assert.deepEqual(describeLinks({}), ['link calls: not measured']);
 });
@@ -237,16 +241,45 @@ test('a timeout uses the last frame report and says when it could not read one',
     }
 });
 
-test('the journal\'s laps are one line, and not measured where a runtime does not say', ()=>{
-    assert.equal(describeLaps({}), 'journal laps: not measured');
-    const laps = { laps: 2, checked: 90, dropped: 7, ms: 5, longestMs: 3.25 };
-    const said = 'journal laps: 2; 90 regions checked, 7 dropped, 5.0 ms, longest 3.3 ms';
-    assert.equal(describeLaps({ journalLaps: laps }), said, 'a process of one executor');
-    const journal = { records: 4096, writes: 9000, windows: 2, pages: 30, mostPages: 20,
-        busiest: 6144, pagesNow: 4, readings: 8, waiting: 700, mostWaiting: 500 };
-    assert.equal(describeLaps({ journalLaps: { ...laps, journal } }), `${said}; wrote 9000, in 2`
-        + ' windows of 4096 on 15 pages each, 20 at most, the busiest page 75 % of one; 8 readings'
-        + ' found 700 records, 500 at most');
-    assert.ok(describeLaps({ journalLaps: { ...laps, journal: { ...journal, windows: 0 } } })
-        .includes('in 0 windows of 4096 (4 pages so far)'));
+test('the marks of code are one line, and not measured where a process has one executor', ()=>{
+    assert.equal(describeCodeMarks({}), 'code marks: not measured');
+    assert.equal(describeCodeMarks({ codeMarks: { stores: 900, marked: 31, looks: 8, pages: 40 } }),
+        'code marks: 900 stores told the other executors, 31 new to one; 8 looks found 40 pages');
+});
+
+test('where the stores into code fell is one line over the executors, and says when one did not'
+    + ' answer', ()=>{
+    const marks = (/** @type {any} */ granules)=>({ codeMarks: { granules } });
+    const writer = marks({ stores: [[0x401, [[3, 60], [9, 30]]], [0x500, [[0, 5]]]], code: [],
+        unplaced: 5, long: 2 });
+    const reader = marks({ stores: [], code: [[0x401, [3, 4]]], unplaced: 0, long: 0 });
+    const gone = 'closed, no thread on it any more; never answered a report';
+    assert.equal(describeStoresOnCode(writer, [{ index: 1, cork: reader },
+        { index: 2, cork: null, answer: gone }]),
+    `stores on code: not measured; executor 2: ${gone}`);
+    assert.equal(describeStoresOnCode(writer, []), 'stores on code: not measured');
+    assert.equal(describeStoresOnCode(writer, [{ index: 1, cork: reader }]),
+        'stores on code: in 32 bytes with code 60'
+        + ' (60.0 %), beside the page\'s code 30 (30.0 %), on a page nobody dropped code of 5'
+        + ' (5.0 %), not followed 5 (5.0 %); 2 longer than 32 bytes; 2 pages, the busiest 0x401:'
+        + ' 90, 30 beside, code in 2 of 128; 0x500: 5, 0 beside, code in 0 of 128');
+});
+
+test('the drops of code pages are one line, by who dropped them', ()=>{
+    assert.equal(describeCodeDrops({ codeMarks: {} }), 'code drops: not measured');
+    const by = (/** @type {number[]} */ ...[pages, unchanged, regions, same])=>
+        ({ pages, unchanged, regions, same });
+    assert.equal(describeCodeDrops({ codeMarks: { drops: { found: by(1, 0, 2, 1),
+        looked: by(9, 8, 40, 38), ms: 3.4 } } }), 'code drops: at its own stores 1 pages, 0 with no'
+        + ' byte of a region changed; 2 regions, 1 unchanged; at a look 9 pages, 8 with no byte of'
+        + ' a region changed; 40 regions, 38 unchanged; counted in 3 ms');
+});
+
+test('what an executor took of the stored translations is one line', ()=>{
+    assert.equal(describeStart({}), 'stored translations: not measured');
+    assert.equal(describeStart({ cacheHits: 90, cacheMisses: 10, cutBatches: { batches: 2,
+        bytes: 3 << 20, cuts: 5, regions: 8, spent: 1 << 19, whole: 1 }, heldModules: 7,
+    heldBytes: 4 << 20 }), 'stored translations: 90 of 100 regions taken; 8 cut out of 2 batches'
+        + ' (3.0 MiB) in 5 cuts (0.5 MiB), 1 of those batches taken whole since; holds 7 modules,'
+        + ' 4.0 MiB');
 });

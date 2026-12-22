@@ -71,7 +71,9 @@ import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } fro
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
 import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeKept,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
-    describeLaps, describeStoredModules, describeWriteWatch, liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
+    describeCodeDrops, describeCodeMarks, describeStart,
+    describeStoredModules, describeStoresOnCode, describeWriteWatch,
+    liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -947,7 +949,9 @@ function describeCork(cork, say){
     say(`    ${describeKept(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
     say(`    ${describeStoredModules(cork)}`);
-    say(`    ${describeLaps(cork)}`);
+    say(`    ${describeStart(cork)}`);
+    say(`    ${describeCodeMarks(cork)}`);
+    say(`    ${describeCodeDrops(cork)}`);
     // Modules alive past those held: code a relink replaced that something still keeps.
     say(`    ${describeModuleLives(cork)}`);
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).
@@ -1236,7 +1240,7 @@ function describe(result, context, calls, symbols){
     {
         say(`  executors: REFUSED -- ${executors.refused}`);
     }
-    else if (executors?.others > 0)
+    else if (executors?.others > 0 || executors?.remotes?.length > 0)
     {
         say(`  executors: ${executors.others + 1}, ${executors.slices ?? 'not measured'} slices`
             + ` on the others, at most ${executors.mostAtOnce ?? 'not measured'} threads at once`);
@@ -1333,6 +1337,7 @@ function describe(result, context, calls, symbols){
         // made and holds counts a module once, what they took may be held by several.
         const corks = [result.cork, ...(executors.remotes ?? []).map((/** @type {any} */ one)=>
             one.cork)].filter(Boolean);
+        say(`    ${describeStoresOnCode(result.cork, executors.remotes ?? [])}`);
         if (corks.every(cork=>cork.adoptedBytes !== undefined))
         {
             const sum = (/** @type {(cork: any) => number} */ of)=>(corks.reduce((total, cork)=>

@@ -205,9 +205,9 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [hotThreshold]     Times the interpreter reaches a jump target before the
  *     address is a region candidate (the cork host's count), 128 at most: past it no count
  *     of a byte reaches it. Default 64.
- * @property {number} [leaveBatchBytes]  A stored batch no instance of which runs here is left,
- *     its wanted regions made again alone, only where it is mostly unwanted and the unwanted
- *     part is more wasm than this. Default 65536.
+ * @property {number} [moduleBytes]  What the process keeps for a wasm module beside its bytes:
+ *     regions are cut out of a stored batch until the cuts, each with this, have cost its wasm;
+ *     then the batch is taken whole. Default 16384.
  * @property {number} [hotDecay]  Instructions a host retires between two halvings of every
  *     hot count, which makes a count a rate (0: counts only grow). Default 134217728.
  * @property {number} [maxRegionBlocks]  Default 128.
@@ -277,11 +277,10 @@ export function engineContractProblem(engineModule, url){
  *     translation's working tables (cork's `emit/workspace.js`); the cpu layer sets it where
  *     the process runs in the run's memory. Absent, a thread that translates must have one
  *     placed by its host, or it fails.
- * @property {{ at: number, index: number, identity: import('@bottlify/cellar').Identity }
- *     | null} [sharedCode]  Where the process's record of code shared between its executors
- *     lies in memory, which executor this runtime is and its thread's identity in the run's
- *     memory (a writer of the record's journal), when other executors share its page flags
- *     (cork's `shared-code.js`); the cpu layer sets it. Absent or null, one executor.
+ * @property {{ at: number, index: number } | null} [sharedCode]  Where the process's record of
+ *     code shared between its executors lies in memory and which executor this runtime is, when
+ *     other executors share its page flags (cork's `shared-code.js`); the cpu layer sets it.
+ *     Absent or null, one executor.
  * @property {() => boolean} [awaited]  Whether another executor waits for this thread's
  *     answer: forming and looking up regions stop at the next region, as when their time is
  *     up, and go on once it is answered. Absent, nothing waits.
@@ -675,8 +674,9 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [missPrecision]  Of the modes, for another x87 precision control.
  * @property {number} [missFloats]     Of the modes, with floats where this run rounds.
  * @property {number} [missNoModule]   Misses whose record named a module the store no longer had.
- * @property {number} [foreignBatchesLeft]  Batch modules another runtime made, not taken for too
- *     few of their regions wanted (under half): those regions made again here.
+ * @property {{ batches: number, bytes: number, cuts: number, regions: number, spent: number,
+ *     whole: number }} [cutBatches]  The stored batches regions were cut out of, with their wasm,
+ *     the cuts and their regions, what the cuts cost, and the batches taken whole since.
  * @property {number} [hitsFormedAgain]  Hits formed again as their record says, the region formed
  *     here otherwise (beside other regions, or before its callees were known).
  * @property {number} [formedAsRecorded]  Hits formed once, as their record says: the store

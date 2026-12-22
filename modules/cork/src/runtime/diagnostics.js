@@ -216,7 +216,6 @@ export function createDiagnostics(state){
         // bytes, formed again by it with other bytes, or other modes (x87
         // precision, floats, the stack shape's tests).
         cacheHits: 0, cacheMisses: 0, missNoRecord: 0, formingElsewhere: 0, missNoModule: 0,
-        foreignBatchesLeft: 0,
         missChanged: 0,
         missBytes: 0, missFormedOther: 0, missModes: 0, missPrecision: 0, missFloats: 0,
         hitsFormedAgain: 0, formedAsRecorded: 0,
@@ -243,8 +242,6 @@ export function createDiagnostics(state){
         windowsOwn: 0,
         // Stores into pages of code the runtime was told of (`storedInto`).
         codeStores: 0,
-        // The laps of the executors' journal, each checking every region against its bytes.
-        laps: { laps: 0, checked: 0, dropped: 0, ms: 0, longestMs: 0 },
         // The milliseconds of translating, by the part of a batch they are:
         // `translateMs` is their sum, so a frame's own figure and the split
         // always agree.
@@ -721,9 +718,8 @@ export function createDiagnostics(state){
             storedFormed: counts.storedFormed,
             toStoredRegion: counts.toStoredRegion,
             missNoModule: counts.missNoModule,
-            // Batches another runtime made that this one did not take, too few of their
-            // regions wanted: those regions made again here (`takesBatch`).
-            foreignBatchesLeft: counts.foreignBatchesLeft,
+            // The stored batches this one cut regions out of rather than take whole.
+            cutBatches: rt.cutBatches(),
             // Store hits whose batch module a runtime sharing the store had
             // compiled already, and what the shared modules hold.
             sharedModules: counts.sharedModules,
@@ -795,8 +791,9 @@ export function createDiagnostics(state){
             ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false && settings.traceStore
                 ? { storeTrace } : {}),
             invalidations: counts.invalidations,
-            journalLaps: { ...counts.laps, ...rt.codeShared === null ? {}
-                : { journal: rt.codeShared.journal() } },
+            // The stores into code that went between the process's executors (`shared-code.js`).
+            ...rt.codeShared === null ? {} : { codeMarks: { ...rt.codeShared.counts(),
+                granules: rt.codeGranules(), drops: rt.codeDrops() } },
             dropped: counts.dropped,
             queued: rt.queue.size,
             barren: rt.barren.size,

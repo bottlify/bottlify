@@ -8,12 +8,11 @@ import { RUN_HOLDER, openAccount, openCharge } from '@bottlify/cellar';
 
 /**
  * What a byte of a translated module held costs the tab, its own included:
- * the compiled machine code, the engine's metadata for the module, and the
- * translator's records of its regions on the JavaScript heap. Measured on the
- * .NET Framework 4.8's setup in Chrome, five processes standing: 14
- * (`roadmap/decisions.md` A245).
+ * the engine's copy and metadata, the compiled machine code, and the
+ * translator's records of its regions on the JavaScript heap, each measured
+ * apart (`roadmap/decisions.md` A245).
  */
-export const TRANSLATION_WEIGHT = 14;
+export const TRANSLATION_WEIGHT = 5;
 
 /** The run's charge for the modules kept for its processes, by its tab's account. @type {WeakMap<object, ReturnType<typeof openCharge>>} */
 const sharedCharges = new WeakMap();

@@ -111,7 +111,7 @@ export function createCorkRuntime(env){
         frameMissed, watchable
     } = join(rt, createVariants(rt, env.onStackChecks));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
-        codeWritten,
+        codeWritten, tellOthers,
         takeWrites, markWritten, takeCodeWrites, noteStack } = join(rt, createCodeWrites(rt));
     const { openTranslator, coveredOut, coveredIn, attachTranslator, detachTranslator,
         closeTranslators, keepHanded
@@ -319,7 +319,7 @@ export function createCorkRuntime(env){
                 const size = pages.staleSize();
                 pages.clearStale();
                 storeIntoBlock(address, size);
-                codeShared?.publish(address, size);
+                tellOthers(address, size);
                 if (wide)
                 {
                     exit.staleAt = address;

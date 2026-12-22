@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { storesOnCode } from '../../modules/cork/src/runtime/code-granules.js';
+
 /**
  * The run-level lines of a game report (`tools/run/game.mjs`): which process
  * the report is of, and the run's cache as its keeper stood. Both are the
@@ -79,27 +81,88 @@ export function describeBatchRooms(cork){
             + ` ${rooms.longestMs.toFixed(2)} ms`;
 }
 
-/** @param {Record<string, number>} of  what a runtime's end of the journal counted */
-const saidOfJournal = of=>`wrote ${of.writes}, in ${of.windows} windows of ${of.records}`
-    + (of.windows === 0 ? ` (${of.pagesNow} pages so far)`
-        : ` on ${(of.pages / of.windows).toFixed(0)} pages each, ${of.mostPages} at most, the`
-            + ` busiest page ${(100 * of.busiest / of.windows / of.records).toFixed(0)} % of one`)
-    + `; ${of.readings} readings found ${of.waiting} records, ${of.mostWaiting} at most`;
-
 /**
- * How often the executors' journal of code writes lapped a runtime, in one line (cork's
- * `journalLaps`): each lap checks every region against its bytes. And what was written to it
- * and found waiting there, which says whether a longer one or an entry a page would do.
+ * What went between the executors of a process of the stores into code, in one line (cork's
+ * `codeMarks`): the stores each told the others, those that marked a page not waiting already,
+ * and the looks that found pages.
  *
  * @param {any} cork  a runtime's diagnostics
  * @returns {string}
  */
-export function describeLaps(cork){
-    const one = cork?.journalLaps;
-    return one === undefined ? 'journal laps: not measured'
-        : `journal laps: ${one.laps}; ${one.checked} regions checked, ${one.dropped} dropped,`
-            + ` ${one.ms?.toFixed(1)} ms, longest ${one.longestMs?.toFixed(1)} ms`
-            + (one.journal === undefined ? '' : `; ${saidOfJournal(one.journal)}`);
+export function describeCodeMarks(cork){
+    const one = cork?.codeMarks;
+    return one === undefined ? 'code marks: not measured'
+        : `code marks: ${one.stores} stores told the other executors, ${one.marked} new to one;`
+            + ` ${one.looks} looks found ${one.pages} pages`;
+}
+
+/**
+ * What an executor took of the translations stored before it, in one line: its hits and
+ * misses, and the regions it cut out of stored batches rather than take those whole.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeStart(cork){
+    const cut = cork?.cutBatches;
+    if (cut === undefined)
+    {
+        return 'stored translations: not measured';
+    }
+    return `stored translations: ${cork.cacheHits} of ${cork.cacheHits + cork.cacheMisses} regions`
+        + ` taken; ${cut.regions} cut out of ${cut.batches} batches (${mib(cut.bytes)} MiB) in`
+        + ` ${cut.cuts} cuts (${mib(cut.spent)} MiB), ${cut.whole} of those batches taken whole`
+        + ` since; holds ${cork.heldModules} modules, ${mib(cork.heldBytes)} MiB`;
+}
+
+/**
+ * Of the pages of code an executor dropped for stores there, how many had no region whose
+ * bytes a store had changed, in one line (cork's `codeMarks.drops`): translations thrown away
+ * for nothing, by the finder of the store and at an executor's look at the others'.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeCodeDrops(cork){
+    const drops = cork?.codeMarks?.drops;
+    if (drops === undefined)
+    {
+        return 'code drops: not measured';
+    }
+    /** @param {{ pages: number, unchanged: number, regions: number, same: number }} by */
+    const said = by=>`${by.pages} pages, ${by.unchanged} with no byte of a region changed;`
+        + ` ${by.regions} regions, ${by.same} unchanged`;
+    return `code drops: at its own stores ${said(drops.found)}; at a look ${said(drops.looked)};`
+        + ` counted in ${drops.ms.toFixed(0)} ms`;
+}
+
+/**
+ * Where the stores into code fell, over a process's executors, in one line (cork's
+ * `codeMarks.granules`, joined by `storesOnCode`): on bytes near code, which must leave
+ * translated code, or on data between a page's code, which leaves it for its place alone.
+ *
+ * @param {any} own  the process's own executor's diagnostics
+ * @param {{ index: number, cork?: any, answer?: string | null }[]} remotes  the others' rows
+ * @returns {string}
+ */
+export function describeStoresOnCode(own, remotes){
+    const rows = [{ index: 0, cork: own }, ...remotes];
+    const silent = rows.filter(row=>row.cork?.codeMarks?.granules === undefined);
+    if (remotes.length === 0 || silent.length > 0)
+    {
+        // Of some executors alone, code that one dropped would count as none.
+        return `stores on code: not measured${silent.map(({ index, answer })=>
+            `; executor ${index}: ${answer ?? 'counts none'}`).join('')}`;
+    }
+    const each = rows.map(row=>row.cork.codeMarks.granules);
+    const { on, beside, unknown, unplaced, long, pages } = storesOnCode(each);
+    const all = Math.max(1, on + beside + unknown + unplaced);
+    const share = (/** @type {number} */ n)=>`${n} (${(100 * n / all).toFixed(1)} %)`;
+    return `stores on code: in 32 bytes with code ${share(on)}, beside the page's code`
+        + ` ${share(beside)}, on a page nobody dropped code of ${share(unknown)}, not followed`
+        + ` ${share(unplaced)}; ${long} longer than 32 bytes; ${pages.length} pages, the busiest`
+        + ` ${pages.slice(0, 6).map(one=>`0x${one.page.toString(16)}: ${one.stores}, ${one.beside}`
+            + ` beside, code in ${one.granules} of 128`).join('; ')}`;
 }
 
 /**
@@ -321,7 +384,14 @@ export function describeLinks(result){
     for (const one of result.executors?.remotes ?? [])
     {
         describe(`to executor ${one.index}`, one.said);
-        describe(`from executor ${one.index}`, one.spent?.waits);
+        if (one.spent?.waits)
+        {
+            describe(`from executor ${one.index}`, one.spent.waits);
+        }
+        else
+        {
+            lines.push(`from executor ${one.index}: ${one.answer ?? 'not measured'}`);
+        }
     }
     return lines.length ? lines : ['link calls: not measured'];
 }

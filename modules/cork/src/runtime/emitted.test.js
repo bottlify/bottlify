@@ -262,7 +262,7 @@ const EMITTED = {
     // A switch's base read from a register leads near its jump.
     234: 'e9dd876dd714ad18',
     // rdtsc's import takes what is left of the budget.
-    235: 'c6cb4a36a629f956',
+    236: '32ad4a21a523d4d4',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

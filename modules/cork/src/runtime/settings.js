@@ -72,11 +72,9 @@ export const SETTINGS = {
             + ' tables; without it a thread that translates fails.' },
     // Null for a process on one executor (`shared-code.js`).
     sharedCode: { kind: 'host',
-        value: /** @type {{ at: number, index: number,
-            identity: import('@bottlify/cellar').Identity } | null} */ (null), shown: 'none',
-        doc: 'Where the process\'s record of code shared between its executors lies, which'
-            + ' executor this runtime is, and its thread\'s identity in the run\'s memory (a writer'
-            + ' of the record\'s journal), when other executors share its page flags.' },
+        value: /** @type {{ at: number, index: number } | null} */ (null), shown: 'none',
+        doc: 'Where the process\'s record of code shared between its executors lies, and which'
+            + ' executor this runtime is, when other executors share its page flags.' },
     doorbell: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The words a translation worker rings after it answers: the count of answers'
             + ' posted and the bell the engine thread sleeps on, its count followed by the'
@@ -327,10 +325,10 @@ export const SETTINGS = {
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
         doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'
             + ' of a byte reaches it.' },
-    leaveBatchBytes: { kind: 'test', value: 64 << 10, shown: '64 KiB',
-        doc: 'A stored batch no instance of which runs here is left, its wanted regions made'
-            + ' again alone, only where it is mostly unwanted and the unwanted part is more'
-            + ' wasm than this.' },
+    moduleBytes: { kind: 'test', value: 16 << 10, shown: '16 KiB',
+        doc: 'What the process keeps for a wasm module beside its bytes. Regions are cut out of'
+            + ' a stored batch until the cuts, each with this, have cost its wasm; then the'
+            + ' batch is taken whole.' },
     hotDecay: { kind: 'test', value: 2 ** 27, shown: '2^27',
         doc: 'Instructions a host retires between two halvings of every hot count, which makes'
             + ' a count a rate (0: counts only grow).' },

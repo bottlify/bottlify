@@ -156,7 +156,7 @@ const ENGINE_EXPORTS = Object.freeze([
     'createEngine', 'ownLayout', 'pagesFor', 'Tables', 'STATE_BLOCK_SIZE',
     'interpret', 'blockState', 'eflagsOf', 'setEflags', 'executorLayout', 'executorBytes',
     'tablesSize', 'blockFields',
-    'SHARED_CODE_BYTES', 'WASM_INTERPRETER_STATICS_AT', 'WASM_INTERPRETER_STATICS',
+    'sharedCodeBytes', 'WASM_INTERPRETER_STATICS_AT', 'WASM_INTERPRETER_STATICS',
 ]);
 
 /**
@@ -649,7 +649,7 @@ export function createCorkHost(config){
     const past = tables + profileSize + (wasmWanted ? engine.WASM_INTERPRETER_AREA : 0);
     // Every other executor's: its state page, its tables and what lies past them.
     const executorPages = Math.ceil((executorBytes(own) - tables + past) / 65536);
-    const sharedPages = executors > 1 ? Math.ceil(engine.SHARED_CODE_BYTES / 65536) : 0;
+    const sharedPages = executors > 1 ? Math.ceil(engine.sharedCodeBytes(executors) / 65536) : 0;
     /**
      * The guest's memory, where this host makes it: shared, so another worker -- an
      * executor, the graphics worker, the sound worklet -- reads and writes it in place.
@@ -2444,8 +2444,7 @@ export function createCorkHost(config){
             ...(cacheBytes === undefined ? {} : { cacheBytes }),
             charge: translationCharge,
             sharedCharge,
-            ...(sharedAt < 0 ? {} : { sharedCode: { at: sharedAt, index: executor,
-                identity: runOf('the executors\' shared record of code').identity } }) },
+            ...(sharedAt < 0 ? {} : { sharedCode: { at: sharedAt, index: executor } }) },
         ...virtualClock ? { now } : {},
         // The code the translator forms, where its frames put it (`placed`): past the
         // RAM held, nothing, which a copy keeps as zeros.

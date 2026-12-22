@@ -96,10 +96,13 @@ The persistent [region record](../../modules/cork/src/runtime/cache.js) keeps it
 [summary](../../modules/cork/src/runtime/summary.js) as words, written once from the region's
 blocks. A relink passes them through, a later run reads what it needs of them where they lie, and
 publication copies the parts a running region shares with them. What the runtime asks of a
-running region all the time - its blocks, labels and pages, and what its hash is taken over -
-lies in [one run of words](../../modules/cork/src/runtime/region-facts.js) from publication until the
-region is taken out. An executor whose journal of code writes was lapped checks every region
-against those words, without the store.
+running region all the time - its blocks, labels and pages - lies in
+[one run of words](../../modules/cork/src/runtime/region-facts.js) from publication until the region
+is taken out.
+
+A process of several executors has one 4 GiB block of code, and the record its executors share
+([`shared-code.js`](../../modules/cork/src/runtime/shared-code.js)) is of that block's pages; the
+second runtime for a block below 4 GiB beside an image above it exists with one executor alone.
 
 Each executor's entry hash maps a block address and x87 top to a function table cell
 and a label in that function. Addresses 0 and 0xffffffff mark empty and removed slots,

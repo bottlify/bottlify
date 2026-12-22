@@ -10,8 +10,61 @@ import {
     CACHE_VERSION, RECORD_ROOM, cacheKeys, memoryTranslationStore, moduleKey, packRegion,
     seedRecords, unpackRegion,
 } from './cache.js';
+import { random } from '../testing/sequences.js';
 import { summaryOfLists } from '../testing/summary-lists.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
+
+/** What a record says, every part asked for. @param {any} read */
+const said = read=>(read === null ? null : { module: [...read.module], labels: read.labels,
+    cut: read.cut, closed: read.closed, privateLabels: read.privateLabels,
+    entryTop: read.entryTop, instructions: read.instructions, exportName: read.exportName,
+    moduleKey: read.moduleKey, linked: read.linked, shape: read.shape });
+
+test('records of every shape read back as they were put, from any byte; damaged, they are a miss or'
+    + ' read without a fault', ()=>{
+    const next = random(0x227);
+    const pick = (/** @type {number} */ n)=>Math.floor(next() * n);
+    const some = (/** @type {number} */ most, /** @type {() => any} */ one)=>
+        Array.from({ length: pick(most) }, one);
+    const maybe = (/** @type {any} */ value)=>(pick(2) ? value : {});
+    const word = ()=>[pick(2 ** 32), 0xffffffff, 0][pick(3)];
+    // As a run's samples and registers give them, past 4 GiB too.
+    const address = ()=>[pick(2 ** 32), pick(2 ** 47), 2 ** 32 - 1, -4][pick(4)];
+    const flag = (/** @type {string} */ name)=>maybe({ [name]: true });
+    let misses = 0;
+    for (let round = 0; round < 3000; round++)
+    {
+        const summary = summaryOfLists({ pages: new Set(some(4, ()=>pick(2 ** 20))), plan: {
+            spans: some(5, ()=>[4096, 4096 + pick(99)]), named: some(3, word), tables: [],
+            helpers: [] } });
+        const region = { module: Uint8Array.from(some(9, ()=>pick(256))),
+            labels: some(9, ()=>[word(), pick(65536)]), cut: some(4, ()=>pick(65536)),
+            entryTop: pick(9), instructions: pick(99999),
+            ...maybe({ closed: [word(), ...some(3, word)] }),
+            ...maybe({ privateLabels: some(3, ()=>[pick(65536), word()]) }),
+            ...maybe({ exportName: `r${pick(3000)}` }), ...maybe({ linked: true }),
+            ...maybe({ moduleKey: `cork/227st/x-${pick(9)}/a b/module/${pick(1e9).toString(16)}-1f` }),
+            ...maybe({ shape: { hash: pick(2 ** 32).toString(16).padStart(8, '0')
+                + pick(2 ** 32).toString(16).padStart(8, '0'),
+            ...flag('wide'), ...flag('narrow'), ...flag('floats'), ...flag('moved'),
+            ...flag('checked'), ...flag('ownWindows'), ...flag('copies'),
+            ...maybe({ frameFallback: 1 + pick(3) }), ...maybe({ stops: some(4, address) }),
+            ...maybe({ bases: some(3, ()=>[pick(16), address()]) }),
+            ...maybe({ targets: some(3, ()=>[address(), some(4, address)]) }),
+            ...maybe({ summary }) } }) };
+        const packed = packRegion(/** @type {any} */ (region));
+        const past = pick(4);
+        const bytes = new Uint8Array(packed.length + past).subarray(past);
+        bytes.set(packed);
+        assert.deepEqual(said(unpackRegion(bytes)), said({ ...region }), `round ${round}`);
+        const damaged = bytes.slice();
+        damaged[8 + pick(damaged.length - 8 - region.module.length)] ^= 1 << pick(8);
+        misses += said(unpackRegion(damaged)) === null ? 1 : 0;
+        const short = said(unpackRegion(bytes.subarray(0, pick(bytes.length))));
+        assert.ok(short === null || short.module.length < region.module.length);
+    }
+    assert.ok(misses > 500, `${misses} damaged records refused`);
+});
 
 test('a record round-trips, and bytes of another version or shape are a miss', ()=>{
     const region = {
@@ -39,9 +92,11 @@ test('a record round-trips, and bytes of another version or shape are a miss', (
     // A summary comes back as its words, at whatever byte they lay; the module after it whole.
     const summary = summaryOfLists({ pages: new Set([1]), plan: { spans: [[0x1000, 0x1010]],
         named: [7], tables: [], helpers: [] } });
-    for (const exportName of ['r', 'r0', 'r00', 'r000'])
+    for (const past of [0, 1, 2, 3])
     {
-        const summed = packRegion({ ...region, exportName, shape: { ...shape, summary } });
+        const packed = packRegion({ ...region, shape: { ...shape, summary } });
+        const summed = new Uint8Array(packed.length + past).subarray(past);
+        summed.set(packed);
         const read = unpackRegion(summed);
         assert.deepEqual(read?.shape, { ...shape, summary });
         assert.deepEqual([...read?.module ?? []], [...region.module]);

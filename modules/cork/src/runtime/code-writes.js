@@ -16,6 +16,7 @@
  * `markWritten`) and the threads' stacks (`noteStack`) - all end here.
  */
 
+import { createCodeGranules } from './code-granules.js';
 import { GUEST_PAGE, PageFlag } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
 
@@ -31,6 +32,43 @@ export function createCodeWrites(state){
     } = /** @type {import('./state.js').Base} */ (state);
     const { WATCH_KEYS, barren, bringsIn, byPage, counts, pageKeys, readsFaulted,
         stackCodeSeen, stackPages, unpublish, unqueue, unwatch, watchable, watched } = rt;
+    /** Where stores into code fell and the code was (`code-granules.js`). */
+    const granules = import.meta.BOTTLIFY_DIAGNOSTICS !== false && codeShared !== null
+        ? createCodeGranules() : null;
+    /** Of the pages dropped whole, as one is with several executors: by who dropped it, the
+     * finder of the store or an executor at its look, how many pages and regions, and how many
+     * of either no store had changed a byte of; and what counting them cost. */
+    const drops = { found: { pages: 0, unchanged: 0, regions: 0, same: 0 },
+        looked: { pages: 0, unchanged: 0, regions: 0, same: 0 }, ms: 0 };
+    let looking = false;
+    /** @param {Set<RegionRecord>} on  the regions of a page about to go */
+    const noteDrop = on=>{
+        const began = performance.now();
+        const by = looking ? drops.looked : drops.found;
+        let same = 0;
+        for (const record of on)
+        {
+            same += rt.facts.hash(record.facts, read) === record.hash ? 1 : 0;
+        }
+        by.pages++;
+        by.regions += on.size;
+        by.same += same;
+        by.unchanged += same === on.size ? 1 : 0;
+        drops.ms += performance.now() - began;
+    };
+    /** The code of a page about to be dropped for a store there.
+     * @param {number} page @param {Iterable<RegionRecord>} on */
+    const noteCode = (page, on)=>{
+        for (const record of on)
+        {
+            rt.facts.granules(record.facts, (at, from, to)=>{
+                if (at === page)
+                {
+                    granules?.code(page, from, to);
+                }
+            });
+        }
+    };
     /** @type {Map<number, number>} page -> times invalidated, the stamp a batch checks */
     const generation = new Map();
     /**
@@ -262,17 +300,6 @@ export function createCodeWrites(state){
         return changed;
     };
 
-    /**
-     * Whether a region's bytes read otherwise now than when it was formed: by every
-     * byte forming read where it keeps them, else by the hash of its record's
-     * summary; one with neither to be had now has changed.
-     *
-     * @param {RegionRecord} record
-     */
-    const bytesChanged = record=>{
-        return rt.facts.hash(record.facts, read) !== record.hash;
-    };
-
     /** @param {any} record */
     const sourcesOf = record=>
         /** @type {{ start: number, bytes: Uint8Array }[]} */ (record.sources);
@@ -322,6 +349,11 @@ export function createCodeWrites(state){
                 continue;
             }
             const on = byPage.get(page);
+            if (granules !== null && on !== undefined && on.size > 0)
+            {
+                noteCode(page, on);
+                noteDrop(on);
+            }
             // With other executors beside this one a page goes whole, as before:
             // their stores reach this one's regions only when it next looks
             // (`takeCodeWrites`), and keeping regions across that gap is not
@@ -458,6 +490,19 @@ export function createCodeWrites(state){
         pages.markWrittenRange(address, size);
         storeIntoBlock(address, size, own);
     };
+    /** @param {number} offset @param {number} length */
+    const markPages = (offset, length)=>{
+        codeShared?.mark(Math.floor(offset / 4096), Math.floor((offset + length - 1) / 4096));
+        granules?.store(offset, length);
+    };
+    /** The pages of a store into code, already made, marked for the process's other executors.
+     * @param {number} address @param {number} size */
+    const tellOthers = (address, size)=>{
+        if (codeShared !== null)
+        {
+            inBlock(address, size, markPages, true);
+        }
+    };
     /**
      * A store this executor met reached code: `stored` as the program's own,
      * and the other executors of the process are told their translations of
@@ -471,7 +516,7 @@ export function createCodeWrites(state){
             return;
         }
         stored(address, size, true);
-        codeShared?.publish(address, size);
+        tellOthers(address, size);
     };
     /**
      * The pages of `[address, address + length)` written since they were
@@ -517,29 +562,8 @@ export function createCodeWrites(state){
     const markWritten = (address, length)=>{
         pages.markWrittenRange(address, length);
     };
-    /** @param {number} address @param {number} size */
-    const applyCodeWrite = (address, size)=>{
-        if (size === -1 || size === 0xffffffff)
-        {
-            // A lap loses the addresses. Check every region against its bytes.
-            const { laps } = counts;
-            // Timed always: a lap is rare, and its cost is one hitch.
-            const began = performance.now();
-            laps.laps++;
-            laps.checked += rt.regions.size;
-            const changed = new Set([...rt.regions].filter(bytesChanged));
-            laps.dropped += changed.size;
-            for (const [page, on] of [...byPage])
-            {
-                invalidatePage(page, [...on].filter(record=>changed.has(record)));
-            }
-            const took = performance.now() - began;
-            laps.ms += took;
-            laps.longestMs = Math.max(laps.longestMs, took);
-            return;
-        }
-        storeIntoBlock(address, size);
-    };
+    /** A page of the block another executor wrote. @param {number} page */
+    const pageWritten = page=>storedInto(page * 4096, 4096);
     /**
      * The stores into code the process's other executors met since this
      * one last looked: its translations of those pages go. Asked before
@@ -564,7 +588,15 @@ export function createCodeWrites(state){
         {
             rt.flatPageClosed();
         }
-        return codeShared?.take(applyCodeWrite) ?? 0;
+        looking = true;
+        try
+        {
+            return codeShared?.take(pageWritten) ?? 0;
+        }
+        finally
+        {
+            looking = false;
+        }
     };
     /**
      * Unchecked stack stores target the low 4 GiB, regardless of where
@@ -610,6 +642,9 @@ export function createCodeWrites(state){
         formableFrom,
         stored,
         codeWritten,
+        tellOthers,
+        codeGranules: ()=>granules?.report(),
+        codeDrops: ()=>(granules === null ? undefined : drops),
         takeWrites,
         markWritten,
         takeCodeWrites,

@@ -1296,6 +1296,30 @@ export function scalars(layers){
 }
 
 /**
+ * Asks the processes for their diagnostics until every executor has answered once: they answer
+ * between slices, which on a busy game took longer than a moment, and one that had not was
+ * missing from the run's report.
+ *
+ * @param {() => Promise<(any[] | null)[]>} ask  each process's layer tables, asked anew
+ * @param {{ forMs?: number, everyMs?: number }} [limits]
+ * @returns {Promise<number>}  the executors still without an answer
+ */
+export async function executorsAnswered(ask, { forMs = 5000, everyMs = 250 } = {}){
+    const until = performance.now() + forMs;
+    for (;;)
+    {
+        const waiting = (await ask()).flatMap(tables=>(tables ?? [])
+            .find((/** @type {any} */ one)=>one.name === 'cpu')?.metrics?.executors ?? [])
+            .filter((/** @type {any} */ one)=>one.waiting === true).length;
+        if (waiting === 0 || performance.now() >= until)
+        {
+            return waiting;
+        }
+        await new Promise(resolve=>setTimeout(resolve, everyMs));
+    }
+}
+
+/**
  * The process a run's report is read from: the one that presented the most
  * frames. The facade speaks for the process started last, and a benchmark
  * that starts helpers after itself (a system scanner beside 3DMark) would
@@ -2119,10 +2143,14 @@ export function createHarness(canvas, how = {}){
                 posted, notAnswered: captured.notAnswered ?? null };
         }
 
-        // The other executors answer their diagnostics between their slices, so a
-        // first ask, and a moment for the answers, before the one the report reads.
+        // A first ask, and a moment for the answers, so what is read is of the run's end; then
+        // until every executor has answered.
         app.diagnostics();
         await new Promise(resolve=>setTimeout(resolve, 500));
+        // A failed look at the processes is said below, where it is read.
+        await executorsAnswered(async()=>[app.diagnostics(),
+            ...(await app.standing().catch(()=>[])).map((/** @type {any} */ one)=>
+                one.diagnostics)]);
         const facadeLayers = app.diagnostics();
         const facadeFrames = facadeLayers.find((/** @type {any} */ entry)=>entry.name === 'log')
             ?.metrics?.frames ?? 0;
@@ -2185,14 +2213,16 @@ export function createHarness(canvas, how = {}){
                 ? JSON.parse(metrics('kernel').placement) : null,
             own: typeof metrics('kernel').sharedTime === 'string'
                 ? JSON.parse(metrics('kernel').sharedTime) : metrics('kernel').sharedTime ?? null,
-            remotes: (metrics('cpu').executors ?? []).map((/** @type {any} */ one)=>({
-                index: one.index, retired: one.retired ?? null, spent: one.spent ?? null,
-                said: one.said ?? null, interpretedFrom: one.interpretedFrom ?? null,
-                // Why its last report was not answered, where it was not.
-                answer: one.answer ?? null, unanswered: one.unanswered ?? null,
-                // Its own translator's account, less the lists a profile run fills.
-                cork: one.cork ? { ...one.cork, blockCounts: undefined, storeTrace: undefined }
-                    : null })),
+            // Those closed by the end among them, each with why no newer report is here.
+            remotes: [...metrics('cpu').executors ?? [], ...metrics('cpu').executorsGone ?? []]
+                .map((/** @type {any} */ one)=>({
+                    index: one.index, retired: one.retired ?? null, spent: one.spent ?? null,
+                    said: one.said ?? null, interpretedFrom: one.interpretedFrom ?? null,
+                    // Why its last report was not answered, where it was not.
+                    answer: one.answer ?? null, unanswered: one.unanswered ?? null,
+                    // Its own translator's account, less the lists a profile run fills.
+                    cork: one.cork ? { ...one.cork, blockCounts: undefined, storeTrace: undefined }
+                        : null })),
         };
         result.threads = {
             byState: metrics('kernel').byState ?? {},

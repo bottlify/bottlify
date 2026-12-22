@@ -23,6 +23,7 @@ import { NO_FACTS } from './region-facts.js';
 import { formRegion, formationOf, formedWith, releaseBlocks } from '../region.js';
 import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
+import { Cut, cutModule } from './cut-module.js';
 import { TRANSFER_CHECKS_VARIANT, cacheKeys, moduleKey, packRegion,
     unpackRegion } from './cache.js';
 import { regionOfSummary, summaryOf } from './summary.js';
@@ -40,57 +41,8 @@ import { usedAt, usedSlot } from './layout.js';
  */
 const BLOCKS_EVERY_MS = 3000;
 
-/** A batch module a lookup did not take (`takesBatch`): its regions are made again. */
-const LEFT = new Uint8Array(0);
-
-/**
- * The regions of a batch module: its functions exported as `r<index>` (`emitBatch`),
- * read off the export section of its bytes, or off a compiled module.
- *
- * @param {Uint8Array | WebAssembly.Module} module
- */
-export function regionsIn(module){
-    if (module instanceof WebAssembly.Module)
-    {
-        return WebAssembly.Module.exports(module).filter(one=>one.kind === 'function'
-            && /^r\d+$/.test(one.name)).length;
-    }
-    let at = 8;
-    const leb = ()=>{
-        let value = 0;
-        for (let shift = 0; ; shift += 7)
-        {
-            const byte = module[at++];
-            value += (byte & 0x7f) * 2 ** shift;
-            if (byte < 0x80)
-            {
-                return value;
-            }
-        }
-    };
-    while (at < module.length)
-    {
-        const id = module[at++];
-        const size = leb();
-        const end = at + size;
-        if (id === 7)
-        {
-            let regions = 0;
-            for (let count = leb(); count > 0; count--)
-            {
-                const length = leb();
-                const name = String.fromCharCode(...module.subarray(at, at + length));
-                at += length;
-                const kind = module[at++];
-                leb();
-                regions += kind === 0 && /^r\d+$/.test(name) ? 1 : 0;
-            }
-            return regions;
-        }
-        at = end;
-    }
-    return 0;
-}
+/** No bytes of a module's own: a record's that names its batch's. */
+const NO_MODULE = new Uint8Array(0);
 
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
@@ -254,7 +206,7 @@ export function createStore(state){
     };
     /**
      * The running regions whose records name a module another executor relinked of the
-     * same code, to move there as a store hit takes its module (`takesBatch`), and the
+     * same code, to move there as a store hit takes its module (`takeModule`), and the
      * rest: the executors then hold one copy of the bytes, one compiled module in V8.
      *
      * @param {import('./state.js').RegionRecord[]} records  running, none relinked here
@@ -292,17 +244,18 @@ export function createStore(state){
         for (const [key, ones] of byModule)
         {
             const instance = batchInstances.get(key) ?? null;
-            const bytes = instance !== null ? undefined
-                : await Promise.resolve(storedModule(store, key, ones.length)).catch(()=>null)
-                    ?? null;
-            if (bytes === null || bytes === LEFT)
+            const taken = instance !== null ? undefined : await Promise.resolve(storedModule(
+                store, key, ones.map(({ cached })=>cached))).catch(()=>null) ?? null;
+            if (taken === null)
             {
                 left.push(...ones.map(({ record })=>record));
                 continue;
             }
             for (const { record, cached } of ones)
             {
-                waiting.push({ one: record, built: cached, instance, source: key, bytes,
+                waiting.push({ one: record, built: cached, instance,
+                    source: taken instanceof Cut ? taken : key,
+                    bytes: taken instanceof Cut ? taken.bytes : taken,
                     relink: { store: null, key } });
             }
         }
@@ -814,25 +767,21 @@ export function createStore(state){
      *
      * @param {any} one  a formed region
      * @param {import('./cache.js').CachedRegion | null} cached
-     * @param {Uint8Array | WebAssembly.Module | null} [moduleBytes]  compiled
+     * @param {import('./state.js').StoredModule | Cut | null} [moduleBytes]  compiled
      *     already where a runtime sharing the store compiled it
      */
     const settle = (one, cached, moduleBytes)=>{
         one.cached = cached;
-        if (cached !== null && moduleBytes === LEFT)
-        {
-            // Its batch mostly unwanted here (`takesBatch`): made again, alone.
-            one.cached = null;
-            counts.cacheMisses++;
-            trace('missed', one);
-            return;
-        }
         if (cached === null)
         {
             if (one.storedOther !== true)
             {
                 counts.missNoRecord++;
             }
+        }
+        else if (moduleBytes instanceof Cut)
+        {
+            one.cut = moduleBytes;
         }
         else if (moduleBytes !== undefined)
         {
@@ -887,26 +836,25 @@ export function createStore(state){
     };
 
     /**
-     * Whether a batch module no instance of which runs here is taken for the regions
-     * of it this step wants: unless they are under half of its regions and the rest
-     * are more than `leaveBatchBytes` of wasm. One taken for a single region held all
-     * of them - Doom 3's third executor 50 MB of modules for 180 regions; the rest
-     * are made again here, alone. A small batch is taken whole: leaving it saves
-     * little, and a region made again is a module made again.
-     *
-     * @param {Uint8Array | WebAssembly.Module | null} module
-     * @param {number} wanted  this step's regions naming it
+     * What was cut out of each stored batch, by its module's key: the cuts and their regions,
+     * what they cost the process, the batch's wasm, and whether it was taken whole since.
+     * @type {Map<string, { cuts: number, regions: number, spent: number, bytes: number,
+     *     whole: boolean }>}
      */
-    const takesBatch = (module, wanted)=>{
-        if (module === null)
+    const cutFrom = new Map();
+    /** Those batches together. */
+    const cutBatches = ()=>{
+        const said = { batches: 0, bytes: 0, cuts: 0, regions: 0, spent: 0, whole: 0 };
+        for (const one of cutFrom.values())
         {
-            return true;
+            said.batches++;
+            said.bytes += one.bytes;
+            said.cuts += one.cuts;
+            said.regions += one.regions;
+            said.spent += one.spent;
+            said.whole += one.whole ? 1 : 0;
         }
-        const count = regionsIn(module);
-        const bytes = module instanceof WebAssembly.Module
-            ? rt.compiledBytes.get(module) ?? Infinity : module.length;
-        return wanted * 2 >= count
-            || bytes * (count - wanted) / Math.max(1, count) <= settings.leaveBatchBytes;
+        return said;
     };
 
     /**
@@ -926,24 +874,36 @@ export function createStore(state){
     const moduleIn = bytes=>(bytes === null
         ? null : unpackRegion(bytes, cacheVersion)?.module ?? null);
     /**
-     * What a step takes of a batch module naming `wanted` of its regions: null for none,
-     * LEFT where it leaves it (`takesBatch`), else what `keep` makes of it.
-     *
+     * What a step takes of a stored batch no instance of which runs here: its regions cut out
+     * (`cutModule`) until the cuts have cost what the batch would. Nobody can tell at the first
+     * whether the run wants a few regions or all by steps; so it costs twice the better at most.
      * @template {Uint8Array | WebAssembly.Module} M
-     * @param {M | null} module @param {number} wanted
+     * @param {string} key @param {M | null} module  compiled: on this thread already, and taken
+     * @param {(import('./cache.js').CachedRegion | null)[]} wanted  the step's hits in it
      * @param {(module: M) => import('./state.js').StoredModule | null} [keep]
+     * @returns {import('./state.js').StoredModule | Cut | null}  null for no module
      */
-    const takeModule = (module, wanted, keep = kept=>kept)=>{
-        if (module === null)
+    const takeModule = (key, module, wanted, keep = kept=>kept)=>{
+        if (module === null || module instanceof WebAssembly.Module)
         {
-            return null;
+            return module && keep(module);
         }
-        if (!takesBatch(module, wanted))
+        const before = cutFrom.get(key);
+        const spent = (before?.spent ?? 0) + settings.moduleBytes;
+        const names = new Set(wanted.map(one=>one?.exportName ?? 'r0'));
+        const cut = spent >= module.length ? null : cutModule(module, names);
+        if (cut === null || spent + cut.length >= module.length)
         {
-            counts.foreignBatchesLeft++;
-            return LEFT;
+            if (before !== undefined)
+            {
+                before.whole = true;
+            }
+            return keep(module);
         }
-        return keep(module);
+        cutFrom.set(key, { cuts: (before?.cuts ?? 0) + 1,
+            regions: (before?.regions ?? 0) + names.size, spent: spent + cut.length,
+            bytes: module.length, whole: false });
+        return new Cut(cut);
     };
     /**
      * A batch module compiled from its record inside the store's read (`withRecord`),
@@ -987,27 +947,28 @@ export function createStore(state){
      * A batch module the store holds, as a step takes it (`takeModule`): compiled in the
      * read (`withRecord`), or from the copy `bytes` hands. Undefined or a promise: later.
      *
-     * @param {any} store @param {string} key @param {number} wanted
+     * @param {any} store @param {string} key
+     * @param {(import('./cache.js').CachedRegion | null)[]} wanted  the step's hits in it
      * @param {(key: string) => Uint8Array | null | undefined | Promise<Uint8Array | null>}
      *     [bytes]
-     * @returns {import('./state.js').StoredModule | null | undefined
-     *     | Promise<import('./state.js').StoredModule | null>}
+     * @returns {import('./state.js').StoredModule | Cut | null | undefined
+     *     | Promise<import('./state.js').StoredModule | Cut | null>}
      */
     const storedModule = (store, key, wanted, bytes = name=>store.get(name))=>{
         const compiled = sharedModule(key);
         if (compiled !== undefined)
         {
-            return takeModule(compiled, wanted);
+            return takeModule(key, compiled, wanted);
         }
         if (typeof store.withRecord === 'function')
         {
             return store.withRecord(key, (/** @type {Uint8Array} */ record)=>takeModule(
-                moduleIn(record), wanted, module=>compileStored(store, key, module)));
+                key, moduleIn(record), wanted, module=>compileStored(store, key, module)));
         }
         const answer = bytes(key);
         return answer instanceof Promise
-            ? answer.then(got=>takeModule(moduleIn(got), wanted))
-            : answer === undefined ? undefined : takeModule(moduleIn(answer), wanted);
+            ? answer.then(got=>takeModule(key, moduleIn(got), wanted))
+            : answer === undefined ? undefined : takeModule(key, moduleIn(answer), wanted);
     };
     // Current region records name their modules by key. Decode them inside
     // the Cellar read. An older record with inline wasm needs an owned read
@@ -1022,7 +983,7 @@ export function createStore(state){
             {
                 return lent ? inline : cached;
             }
-            cached.module = LEFT;
+            cached.module = NO_MODULE;
         }
         return cached;
     };
@@ -1035,7 +996,7 @@ export function createStore(state){
         const cached = unpackRegion(answer, cacheVersion);
         if (cached && !cached.module.length)
         {
-            cached.module = LEFT;
+            cached.module = NO_MODULE;
         }
         return cached;
     };
@@ -1323,7 +1284,7 @@ export function createStore(state){
                 any = true;
                 const key = lookup.wanted[lookup.modules.size];
                 const module = storedModule(store, key,
-                    lookup.cached.filter(cached=>cached?.moduleKey === key).length, one);
+                    lookup.cached.filter(cached=>cached?.moduleKey === key), one);
                 if (module === undefined || module instanceof Promise)
                 {
                     return 'later';
@@ -1392,9 +1353,9 @@ export function createStore(state){
      */
     const lookUpLater = (formed, store, answered, known)=>{
         // A batch module is read once for every record naming it.
-        /** @type {Map<string, Promise<import('./state.js').StoredModule | null>>} */
+        /** @type {Map<string, Promise<import('./state.js').StoredModule | Cut | null>>} */
         const modules = new Map();
-        /** @param {string} key @param {number} wanted */
+        /** @param {string} key @param {(import('./cache.js').CachedRegion | null)[]} wanted */
         const moduleOf = (key, wanted)=>{
             let pending = modules.get(key);
             if (pending === undefined)
@@ -1422,15 +1383,6 @@ export function createStore(state){
             return accepted(one, record, other === null ? null : await got(other));
         };
         Promise.all(formed.map(one=>recordOf(one).catch(()=>null))).then(records=>{
-            /** How many of the batch's records each module holds. @type {Map<string, number>} */
-            const inModule = new Map();
-            for (const record of records)
-            {
-                if (record?.moduleKey !== undefined)
-                {
-                    inModule.set(record.moduleKey, (inModule.get(record.moduleKey) ?? 0) + 1);
-                }
-            }
             return Promise.all(formed.map(async(one, at)=>{
                 try
                 {
@@ -1438,7 +1390,8 @@ export function createStore(state){
                     const batchKey = moduleWanted(cached);
                     // Its batch's module, unless this run instantiated it already.
                     settle(one, cached, batchKey === undefined ? undefined
-                        : await moduleOf(batchKey, inModule.get(batchKey) ?? 0));
+                        : await moduleOf(batchKey,
+                            records.filter(record=>record?.moduleKey === batchKey)));
                 }
                 catch {
                     settle(one, null);
@@ -1454,6 +1407,7 @@ export function createStore(state){
         storedOf,
         summaryKept,
         summaryStored,
+        cutBatches,
         relinkedElsewhere,
         formAt,
         formNew,
