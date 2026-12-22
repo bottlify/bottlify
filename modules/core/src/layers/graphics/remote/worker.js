@@ -1036,14 +1036,18 @@ export function serveGraphics(scope, deps){
                 resolve();
             })));
             capture?.close(captured);
-            // What it still held let go of here, then every name with it.
-            rooms.releaseAll();
             if (api === 'opengl')
             {
                 played.root.close();
             }
             backend.giveBack();
-            texelCache?.close();
+            // What it still held let go of here, then every name with it: a frame waiting
+            // for its pipelines reads its uniforms and texels from there as it is submitted.
+            track(group, new Promise(resolve=>backend.frames.whenSubmitted(()=>{
+                rooms.releaseAll();
+                texelCache?.close();
+                resolve();
+            })));
             // The engine's lender closed before the rings did: the lending goes back to the run.
             borrower.close();
             const left = (rootsOf.get(/** @type {number} */ (source)) ?? 1) - 1;

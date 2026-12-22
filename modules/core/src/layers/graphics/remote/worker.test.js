@@ -122,9 +122,11 @@ function rootOn(send, data){
 /**
  * A worker over the fake GPU, opened, counting its frames: every message it posted kept,
  * and every frame it told on the run's link (`told`).
+ *
+ * @param {ReturnType<typeof createFakeDevice>} [gpu]
+ * @param {import('../../cache/scratch.js').Hold} [hold]
  */
-async function openedWorker(){
-    const gpu = createFakeDevice();
+async function openedWorker(gpu = createFakeDevice(), hold = roomyHold){
     Object.assign(gpu.device, { queue: gpu.queue });
     /** @type {any[]} */
     const posted = [];
@@ -132,7 +134,7 @@ async function openedWorker(){
     const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
         onmessage: null };
     const linking = linked();
-    const served = serveGraphics(scope, { hold: roomyHold, run: linking.run,
+    const served = serveGraphics(scope, { hold, run: linking.run,
         handlers: linking.handlers,
         gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
             requestDevice: async()=>gpu.device }) },
@@ -1350,6 +1352,57 @@ test('the backend\'s scratches are held in the run\'s cache under names the run 
         await linking.close();
         await keeper.close();
     }
+});
+
+test('a root that ends while a frame of it waits for its pipelines keeps what that frame reads'
+    + ' until it is submitted, and then lets all of it go', async()=>{
+    /** What a frame's submit wrote to the GPU, its root ended or not while it waited. @param {boolean} ends */
+    const writtenBy = async ends=>{
+        const gpu = createFakeDevice({ pipelineDelayMs: 50 });
+        /** The rooms the worker holds now, by the name asked. @type {Set<string>} */
+        const held = new Set();
+        const { scope, served, linking } = await openedWorker(gpu, (key, size, urgent)=>{
+            const got = roomyHold(`ends-${ends}/${key}`, size, urgent);
+            held.add(key);
+            return got && { bytes: got.bytes, release: ()=>{
+                held.delete(key);
+                got.release();
+            } };
+        });
+        const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
+        try
+        {
+            const { device } = deviceOn(sender);
+            device.BeginScene();
+            assert.equal(device.SetFVF(0x004 | 0x040), D3D_OK);
+            assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1,
+                new Uint8Array(20 * 3).fill(7), 20), D3D_OK);
+            device.EndScene();
+            void device.Present();
+            sender.flush();
+            await settle();
+            const rooms = ()=>[...held].filter(key=>key.startsWith('d3d/')).length;
+            assert.deepEqual([gpu.count('submit'), rooms()], [0, 1], 'the frame waits');
+            if (ends)
+            {
+                sender.close();
+                await settle();
+                assert.deepEqual([served.roots(), gpu.count('submit')], [0, 0]);
+            }
+            await new Promise(resolve=>setTimeout(resolve, 200));
+            assert.ok(gpu.count('submit') > 0, 'submitted once its pipelines came');
+            assert.equal(rooms(), ends ? 0 : 1);
+            return gpu.of('writeBuffer').map(({ bytes })=>Buffer.from(bytes).toString('hex'));
+        }
+        finally
+        {
+            sender.close();
+            await linking.close();
+        }
+    };
+    const whole = await writtenBy(false);
+    assert.ok(whole.some(bytes=>/[^0]/.test(bytes)));
+    assert.deepEqual(await writtenBy(true), whole);
 });
 
 test('debug calls and deferred events use the run link without message listeners', async t=>{

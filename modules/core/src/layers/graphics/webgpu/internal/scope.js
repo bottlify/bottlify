@@ -27,6 +27,28 @@ export class Cuts {
         this.before = -1;
         this.last = -1;
         this.shows = false;
+        /** What the owner's end left to do once no cut waits. @type {(() => void) | null} */
+        this.atEnd = null;
+    }
+
+    /**
+     * The owner has ended (`giveBack`): `then` runs once every frame it cut is submitted,
+     * now where none waits. What those frames read on the processor lasts until then.
+     *
+     * @param {() => void} then
+     */
+    whenSubmitted(then){
+        this.atEnd = then;
+        this.finish();
+    }
+
+    finish(){
+        const then = this.atEnd;
+        if (then !== null && this.waiting.size === 0)
+        {
+            this.atEnd = null;
+            then();
+        }
     }
 
     /**
@@ -99,6 +121,7 @@ export class Cuts {
             lowest = Math.min(lowest, waiting);
         }
         this.submits = Math.max(this.submits, lowest);
+        this.finish();
     }
 }
 
