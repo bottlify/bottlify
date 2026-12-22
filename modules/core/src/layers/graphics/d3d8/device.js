@@ -85,7 +85,7 @@ import {
 } from './declaration.js';
 import { elementsOfFvf, fixedFunctionLayoutOf } from '../d3d9/declaration.js';
 import {
-    REGISTER, SHADER_KIND, createConstantFile, functionOf, parseShader,
+    REGISTER, SHADER_KIND, ShaderFunction, createConstantFile, functionOf, parseShader,
 } from '../d3d9/shader.js';
 import { D3D8_COMMANDS } from './commands.js';
 
@@ -155,8 +155,12 @@ const CLIP_PLANES = 32;
  *     What a pixel shader handle names.
  * @property {number} handle
  * @property {Uint32Array} tokens  The function as the program gave it.
+ * @property {import('../d3d9/shader.js').ShaderVersion} version
  * @property {import('../d3d9/shader.js').ParsedShader} parsed
  */
+
+/** A vertex shader's function as the translator reads it. @param {Uint32Array} tokens */
+const readDeclared = tokens=>declaredShader(parseShader(tokens));
 
 /**
  * Whether a function is a shader of this kind no newer than a version.
@@ -3637,8 +3641,6 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return D3DERR_INVALIDCALL;
             }
-            /** @type {import('../d3d9/shader.js').ParsedShader | null} */
-            let parsed = null;
             /** @type {Uint32Array | null} */
             let tokens = null;
             if (functionCode)
@@ -3660,19 +3662,17 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                parsed = declaredShader(read);
             }
             else if (!readableByFixedFunction(declared))
             {
                 return D3DERR_INVALIDCALL;
             }
             const handle = nextHandle();
-            vertexShaders.set(handle, {
-                handle, declaration: declared, tokens, parsed,
-                layout: parsed
-                    ? null
-                    : fixedFunctionLayoutOf({ id: handle, elements: declared.elements }),
-            });
+            vertexShaders.set(handle, tokens
+                ? Object.assign(new ShaderFunction(tokens, readDeclared),
+                    { handle, declaration: declared, layout: null })
+                : { handle, declaration: declared, tokens: null, parsed: null,
+                    layout: fixedFunctionLayoutOf({ id: handle, elements: declared.elements }) });
             out.handle = handle;
             return D3D_OK;
         },
@@ -3811,7 +3811,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 return D3DERR_INVALIDCALL;
             }
             const handle = nextHandle();
-            pixelShaders.set(handle, { handle, tokens, parsed });
+            pixelShaders.set(handle, Object.assign(new ShaderFunction(tokens), { handle }));
             out.handle = handle;
             return D3D_OK;
         },
@@ -3892,15 +3892,15 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         get stageProcessing(){
             const handle = isShaderHandle(boundVertexShader);
             const shader = handle ? vertexShaders.get(boundVertexShader) ?? null : null;
-            const programmed = shader?.parsed ? shader : null;
+            const programmed = shader?.tokens ? shader : null;
             // A vertex format draws through the fixed function's pixel stage
             // too, whatever 1.0 to 1.3 pixel shader is bound, as the drivers
             // of the shader-model-1 generation did (decisions.md A46); Wine and
             // later drivers run the bound shader over the fixed vertex stage.
             const bound = pixelShaders.get(boundPixelShader) ?? null;
             const fvfAlone = services.driverRules !== 'current' && !handle && bound !== null
-                && (bound.parsed?.version?.major ?? 0) === 1
-                && (bound.parsed?.version?.minor ?? 0) <= 3;
+                && bound.version.major === 1
+                && bound.version.minor <= 3;
             const pixel = fvfAlone ? null : bound;
             // Asked for by every draw: the answer is kept while the bindings
             // and the shader objects they name are the ones it was made from.
@@ -3928,10 +3928,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             answer.program = drawable && (programmed || pixel) ? program : null;
             if (answer.program)
             {
-                program.vertex = programmed?.parsed ?? null;
                 program.vertexShader = programmed;
                 program.vertexId = programmed?.handle ?? 0;
-                program.pixel = pixel?.parsed ?? null;
                 program.pixelShader = pixel;
                 program.pixelId = pixel?.handle ?? 0;
                 // The declaration a handle carries, or the one its vertex format

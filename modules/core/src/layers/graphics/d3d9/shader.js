@@ -535,11 +535,88 @@ export function functionOf(tokens){
  *           GetFunction
  */
 
+/**
+ * A shader's function and what it reads as, read the first time it is asked for and kept:
+ * a renderer asks at the first draw through it. A thread that hands its draws to another
+ * never does, and 1209 shaders of a game were 21 MB of its heap read.
+ */
+export class ShaderFunction {
+    /** @type {ParsedShader | null} */
+    #parsed = null;
+    #read;
+
+    /**
+     * @param {Uint32Array} tokens  end token included
+     * @param {(tokens: Uint32Array) => ParsedShader} [read]
+     */
+    constructor(tokens, read = parseShader){
+        this.tokens = tokens;
+        this.version = /** @type {ShaderVersion} */ (versionOf(tokens[0]));
+        this.#read = read;
+    }
+
+    get parsed(){
+        return this.#parsed ??= this.#read(this.tokens);
+    }
+}
+
 /** Shader ids are never reused: a pipeline keyed by one must not find another. */
 let lastShaderId = 0;
 
+class Shader9 extends ShaderFunction {
+    /** @param {string} kind @param {Uint32Array} tokens @param {any} count */
+    constructor(kind, tokens, count){
+        super(tokens);
+        this.id = ++lastShaderId;
+        this.kind = kind;
+        // Where guest code may count its references (`ReferenceCount.place`),
+        // as a declaration's: set before every draw, as a declaration is.
+        this.counter = count;
+    }
+
+    get refCount(){
+        return this.counter.value;
+    }
+
+    get destroyed(){
+        return this.counter.destroyed;
+    }
+
+    addRef(){
+        return this.counter.addRef();
+    }
+
+    release(){
+        return this.counter.release();
+    }
+
+    /**
+     * The bytecode, and how many bytes it is.
+     *
+     * `room` is the caller's buffer size in bytes, or null for a caller
+     * only asking the size. A buffer too small is refused, and the size is
+     * reported either way so the caller can come back with enough.
+     *
+     * @param {{ bytes?: number, tokens?: Uint32Array }} out
+     * @param {number | null} [room]
+     */
+    GetFunction(out, room = null){
+        out.bytes = this.tokens.length * 4;
+        if (room === null)
+        {
+            return D3D_OK;
+        }
+        if (room < this.tokens.length * 4)
+        {
+            return D3DERR_INVALIDCALL;
+        }
+        out.tokens = this.tokens;
+        return D3D_OK;
+    }
+}
+
 /**
- * A shader object: the bytecode it was made from, read once.
+ * A shader object over the bytecode it was made from.
  *
  * @param {Object} options
  * @param {string} options.kind
@@ -547,52 +624,8 @@ let lastShaderId = 0;
  * @param {import('./resources.js').ReferenceCount} options.count
  * @returns {Shader}
  */
-export function createShader(options){
-    const tokens = functionOf(options.tokens);
-    const parsed = parseShader(tokens);
-    return {
-        id: ++lastShaderId,
-        kind: options.kind,
-        version: parsed.version,
-        tokens,
-        parsed,
-        get refCount(){
-            return options.count.value;
-        },
-        get destroyed(){
-            return options.count.destroyed;
-        },
-        // Where guest code may count its references (`ReferenceCount.place`),
-        // as a declaration's: set before every draw, as a declaration is.
-        counter: options.count,
-        addRef: ()=>options.count.addRef(),
-        release: ()=>options.count.release(),
-
-        /**
-         * The bytecode, and how many bytes it is.
-         *
-         * `room` is the caller's buffer size in bytes, or null for a caller
-         * only asking the size. A buffer too small is refused, and the size is
-         * reported either way so the caller can come back with enough.
-         *
-         * @param {{ bytes?: number, tokens?: Uint32Array }} out
-         * @param {number | null} [room]
-         */
-        GetFunction(out, room = null){
-            out.bytes = tokens.length * 4;
-            if (room === null)
-            {
-                return D3D_OK;
-            }
-            if (room < tokens.length * 4)
-            {
-                return D3DERR_INVALIDCALL;
-            }
-            out.tokens = tokens;
-            return D3D_OK;
-        },
-    };
-}
+export const createShader = options=>
+    new Shader9(options.kind, functionOf(options.tokens), options.count);
 
 /**
  * @typedef {Object} ConstantFile
