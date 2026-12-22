@@ -130,13 +130,9 @@ class CountedByTheApi {
     }
 
     /**
-     * Forwarded with the interface it was called through, because an API
-     * whose generations count separately needs to know which one. A
-     * reference taken through an interface puts its pointer on the way
-     * back: the bridge answers a query from the object's own interfaces
-     * without coming through `publish`, and a program then hands that
-     * pointer back -- an IDirect3DTexture2 exists only as a query's
-     * answer, and SetTexture takes one.
+     * Told the interface it came through, since DirectDraw's generations count apart. Its
+     * pointer goes on the way back: one QueryInterface answered never came through `publish`,
+     * and a program hands it to SetTexture.
      *
      * @param {string | undefined} id
      */
