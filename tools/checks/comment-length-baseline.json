@@ -924,7 +924,7 @@
  "modules/core/src/layers/win32/shell32/icons.js": 5,
  "modules/core/src/layers/win32/shell32/internet-shortcut.js": 2,
  "modules/core/src/layers/win32/shell32/namespace.js": 3,
- "modules/core/src/layers/win32/shell32/shelllink.js": 7,
+ "modules/core/src/layers/win32/shell32/shelllink.js": 5,
  "modules/core/src/layers/win32/shell32/taskbar.js": 1,
  "modules/core/src/layers/win32/shlwapi/datablocks.js": 1,
  "modules/core/src/layers/win32/shlwapi/forwards.js": 1,

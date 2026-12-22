@@ -29,7 +29,7 @@ test('the taskbar list is made, takes every call of XP\'s two interfaces, and ha
         assert.deepEqual(list2.methods.slice(3).map((/** @type {any} */ method)=>method.name),
             ['HrInit', 'AddTab', 'DeleteTab', 'ActivateTab', 'SetActiveAlt',
                 'MarkFullscreenWindow']);
-        assert.equal(argBytesOf(list2.methods.at(-1)), 12);
+        assert.equal(argBytesOf(list2.methods.at(-1), { method: true }), 12);
         for (const method of list2.methods.slice(3))
         {
             assert.equal(await method.invoke(object, [0x10010, 1]), 0, `${method.name} is taken`);
