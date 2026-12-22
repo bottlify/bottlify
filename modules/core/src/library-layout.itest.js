@@ -99,8 +99,6 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 'ucrtbase.dll'];
             assert.deepEqual([...leftOutAt64].sort(), bits === 32 ? [] : [
                 ...crt.flatMap(dll=>[`${dll}!_EH_prolog`, `${dll}!_chkesp`]),
-                'ntdll.dll!RtlActivateActivationContextUnsafeFast',
-                'ntdll.dll!RtlDeactivateActivationContextUnsafeFast',
                 'ntdll.dll!RtlInterlockedPushListSList',
             ].sort());
         });

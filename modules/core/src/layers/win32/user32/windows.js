@@ -67,7 +67,7 @@ import { sameState } from './manager.js';
 import { createClassRegistry } from './classes.js';
 import { boundsOf, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
-import { addressParams, forwarded, messageOf, paramsOf, passedOn, wholeAddress, wideOf }
+import { addressParams, forwarded, halvesOf, messageOf, paramsOf, passedOn, wholeAddress, wideOf }
     from '../common/pointers.js';
 import { afterWait } from './after-wait.js';
 import { withGuestBlock } from '../common/kept.js';
@@ -3584,11 +3584,12 @@ export function createWindowFunctions(host){
      * SetWindowLongPtr: its value whole in the extra bytes, its low half in a
      * field GWLP_ names; answers the long it replaced.
      *
-     * @param {number} hwnd @param {number} index @param {number} low @param {number} high
+     * @param {number} hwnd @param {number} index @param {number | bigint} value
      * @param {boolean} unicode
      * @returns {bigint | Promise<bigint>}
      */
-    const changeWindowLongPtr = (hwnd, index, low, high, unicode)=>{
+    const changeWindowLongPtr = (hwnd, index, value, unicode)=>{
+        const [low, high] = halvesOf(value);
         const record = live(hwnd);
         if (!record)
         {
@@ -3600,10 +3601,9 @@ export function createWindowFunctions(host){
         {
             // A procedure or an instance of an image past 4 GiB: whole, as
             // the bridge joins a declared address (a high half that names one).
-            const high32 = high >>> 0;
-            const value = (at === GWL_WNDPROC || at === GWL_HINSTANCE) && high32 !== 0
-                && high32 < 2 ** 21 ? high32 * 2 ** 32 + (low >>> 0) : low;
-            return andThen(changeWindowLong(record, index, value, unicode), done=>{
+            const field = (at === GWL_WNDPROC || at === GWL_HINSTANCE) && high !== 0
+                && high < 2 ** 21 ? high * 2 ** 32 + low : low | 0;
+            return andThen(changeWindowLong(record, index, field, unicode), done=>{
                 if (done === false)
                 {
                     return 0n;
@@ -9167,19 +9167,13 @@ export function createWindowFunctions(host){
             },
             SetWindowLongPtrA: {
                 sig: 'LONG_PTR SetWindowLongPtrA(HWND hWnd, int nIndex, LONG_PTR dwNewLong)',
-                argBytes: 16,
-                quadwords: [2],
                 /** @param {number[]} args */
-                handler: ([hwnd, index, low, high])=>changeWindowLongPtr(hwnd, index, low, high,
-                    false),
+                handler: ([hwnd, index, value])=>changeWindowLongPtr(hwnd, index, value, false),
             },
             SetWindowLongPtrW: {
                 sig: 'LONG_PTR SetWindowLongPtrW(HWND hWnd, int nIndex, LONG_PTR dwNewLong)',
-                argBytes: 16,
-                quadwords: [2],
                 /** @param {number[]} args */
-                handler: ([hwnd, index, low, high])=>changeWindowLongPtr(hwnd, index, low, high,
-                    true),
+                handler: ([hwnd, index, value])=>changeWindowLongPtr(hwnd, index, value, true),
             },
         } : {},
 

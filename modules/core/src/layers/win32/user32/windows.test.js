@@ -6347,12 +6347,12 @@ test('GetWindowLongPtrW and GetClassLongPtrW read a procedure as the wide calls 
     assert.equal(fns.GetWindowLongPtrA.handler([hwnd, GWLP_WNDPROC]), BigInt(WNDPROC));
     assert.equal(Number(fns.GetWindowLongPtrW.handler([hwnd, GWLP_WNDPROC]) & 0xffff0000n),
         0xffff0000, 'an ANSI procedure, read wide: a handle, as GetWindowLongW answers');
-    fns.SetWindowLongPtrW.handler([hwnd, GWLP_WNDPROC, 0x402000, 0]);
+    fns.SetWindowLongPtrW.handler([hwnd, GWLP_WNDPROC, 0x402000]);
     assert.equal(fns.GetWindowLongPtrW.handler([hwnd, GWLP_WNDPROC]), 0x402000n,
         'set wide, read wide: its address');
     assert.equal(fns.GetWindowLongW.handler([hwnd, GWLP_WNDPROC]), 0x402000);
 
-    fns.SetClassLongPtrW.handler([hwnd, GCLP_WNDPROC, 0x403000, 0]);
+    fns.SetClassLongPtrW.handler([hwnd, GCLP_WNDPROC, 0x403000]);
     assert.equal(fns.GetClassLongPtrW.handler([hwnd, GCLP_WNDPROC]), 0x403000n);
     assert.equal(fns.GetClassLongW.handler([hwnd, GCLP_WNDPROC]), 0x403000);
 });
@@ -6376,16 +6376,16 @@ test('a 64-bit window\'s GWLP_ longs: an address zero-extended, USERDATA and ID 
     assert.notEqual(fns.RegisterClassA.handler([CLASS_STRUCT]), 0);
     const hwnd = createWindow(fns, memory);
     const high = 0x9000_2000;
-    fns.SetWindowLongPtrA.handler([hwnd, GWLP_WNDPROC, high, 0]);
+    fns.SetWindowLongPtrA.handler([hwnd, GWLP_WNDPROC, high]);
     assert.equal(fns.GetWindowLongPtrA.handler([hwnd, GWLP_WNDPROC]), BigInt(high));
-    fns.SetWindowLongPtrA.handler([hwnd, GWLP_HINSTANCE, high, 0]);
+    fns.SetWindowLongPtrA.handler([hwnd, GWLP_HINSTANCE, high]);
     assert.equal(fns.GetWindowLongPtrA.handler([hwnd, GWLP_HINSTANCE]), BigInt(high));
     for (const index of [GWLP_USERDATA, GWLP_ID])
     {
-        assert.equal(fns.SetWindowLongPtrA.handler([hwnd, index, 0x89abcdef, 0x01234567]), 0n);
+        assert.equal(fns.SetWindowLongPtrA.handler([hwnd, index, 0x0123456789abcdefn]), 0n);
         assert.equal(fns.GetWindowLongPtrA.handler([hwnd, index]), 0x0123456789abcdefn,
             'all eight bytes');
-        assert.equal(fns.SetWindowLongPtrA.handler([hwnd, index, high, 0]),
+        assert.equal(fns.SetWindowLongPtrA.handler([hwnd, index, high]),
             0x0123456789abcdefn, 'answers the long it replaced, whole');
         assert.equal(fns.GetWindowLongPtrA.handler([hwnd, index]), BigInt(high),
             'an address past 2 GiB is itself');

@@ -144,6 +144,10 @@ export const sizeOf = value=>wholeAddress(Number(value));
  */
 export const numberAt = (guest, at)=>(guest.pointerSize === 8 ? guest.u64(at) : guest.u32(at));
 
+/** A pointer-sized integer's two dwords, the low one first. @param {number | bigint} value */
+export const halvesOf = value=>[lowDword(value),
+    Number(BigInt.asUintN(64, BigInt(value)) >> 32n)];
+
 /**
  * A LONG_PTR a program gave, as an export answers it to that program: a dword is widened by its
  * sign on the way out, so a number its dword does not say goes as a bigint.

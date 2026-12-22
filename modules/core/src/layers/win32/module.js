@@ -5969,7 +5969,7 @@ export function createWin32Module(){
                         {
                             return;
                         }
-                        journal.write('trace', 'input.message',
+                        journal.trace('input.message',
                             'hwnd=0x{0} msg=0x{1} wParam=0x{2} lParam=0x{3}',
                             message.hwnd.toString(16), message.message.toString(16),
                             message.wParam.toString(16), message.lParam.toString(16));
@@ -5977,7 +5977,7 @@ export function createWin32Module(){
                     traceActivation: text=>{
                         if (journal.enabled('input.activate', journal.Level.TRACE))
                         {
-                            journal.write('trace', 'input.activate', '{0}', text);
+                            journal.trace('input.activate', '{0}', text);
                         }
                     },
                     dispatch: (wndProc, message, thread, guarded)=>{
@@ -6315,7 +6315,7 @@ export function createWin32Module(){
                         handles,
                         // A program's error event in the run's journal, as Event
                         // Viewer would show it: a runtime says there why it stops.
-                        reportError: (source, id, strings)=>journal.write('error', 'eventlog',
+                        reportError: (source, id, strings)=>journal.error('eventlog',
                             '{0} event {1}: {2}', source, id, strings.join(' | ')),
                         // The logs and their sources are named in the registry,
                         // and a backup is a file of the volume.

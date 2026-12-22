@@ -68,7 +68,7 @@ import {
 } from '../../../system/port.js';
 import { NO_ROOM, guestPut, readNamed, withFile } from '../kernel32/vfs.js';
 import {
-    forwarded, lowDword, numberAt, wholeAddress, wholeAnswer, wholeNumber, wideOf,
+    forwarded, halvesOf, lowDword, numberAt, wholeAddress, wholeAnswer, wholeNumber, wideOf,
 } from '../common/pointers.js';
 import { downcaseName, downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
@@ -2014,11 +2014,12 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     /**
      * SetClassLongPtr: answers the long it replaced.
      *
-     * @param {number} hwnd @param {number} index @param {number} low @param {number} high
+     * @param {number} hwnd @param {number} index @param {number | bigint} value
      * @param {boolean} unicode  Set through the wide call.
      * @returns {bigint}
      */
-    const setClassLongPtr = (hwnd, index, low, high, unicode)=>{
+    const setClassLongPtr = (hwnd, index, value, unicode)=>{
+        const [low, high] = halvesOf(value);
         const cls = classOfWindow(hwnd);
         if (!cls || atomRefused(index))
         {
@@ -6836,20 +6837,14 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             SetClassLongPtrA: {
                 sig: 'ULONG_PTR SetClassLongPtrA(HWND hWnd, int nIndex, LONG_PTR dwNewLong)',
                 returns: 'pointer',
-                argBytes: 16,
-                quadwords: [2],
                 /** @param {number[]} args */
-                handler: ([hwnd, index, low, high])=>setClassLongPtr(hwnd, index, low, high,
-                    false),
+                handler: ([hwnd, index, value])=>setClassLongPtr(hwnd, index, value, false),
             },
             SetClassLongPtrW: {
                 sig: 'ULONG_PTR SetClassLongPtrW(HWND hWnd, int nIndex, LONG_PTR dwNewLong)',
                 returns: 'pointer',
-                argBytes: 16,
-                quadwords: [2],
                 /** @param {number[]} args */
-                handler: ([hwnd, index, low, high])=>setClassLongPtr(hwnd, index, low, high,
-                    true),
+                handler: ([hwnd, index, value])=>setClassLongPtr(hwnd, index, value, true),
             },
         } : {},
 
