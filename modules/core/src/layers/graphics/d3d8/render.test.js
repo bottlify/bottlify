@@ -4150,6 +4150,32 @@ test('recorded: a draw that changes no state reuses the preparation before it', 
         'each draw still owns its own block in the arena');
 });
 
+test('recorded: a preparation asks for its pipeline by key at each recording, and holds none',
+    async()=>{
+        const h = harness();
+        const { backend } = h;
+        const asked = backend.pipelineFor;
+        /** @type {(string | undefined)[]} */
+        const keys = [];
+        /** @type {Promise<any>[]} */
+        const answered = [];
+        // The cache let go of what it built and builds it again, as one past its limit does.
+        backend.pipelineFor = (/** @type {any} */ state, /** @type {string} */ key)=>{
+            keys.push(key);
+            const made = asked(state, key).then((/** @type {any} */ one)=>({ ...one }));
+            answered.push(made);
+            return made;
+        };
+        const first = await twoDraws(h);
+        const second = await twoDraws(h);
+        assert.equal(second.prepared.built, first.prepared.built, 'prepared for once');
+        assert.equal(keys.length, 2, 'asked for once a recording');
+        assert.ok(keys[0], 'by a key kept with the preparation');
+        assert.equal(keys[1], keys[0]);
+        const [before, after] = await Promise.all(answered);
+        assert.notEqual(before, after);
+    });
+
 test('recorded: the world transform reaches each draw of one prepared state', async()=>{
     // Recorded commands. The world matrix moves between most draws of a frame,
     // which is why the device counter that gates the reuse deliberately ignores

@@ -22,7 +22,7 @@ import { argBytesOf } from '../../../system/signature.js';
 import { glRun } from './run.fixture.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { createGlContext } from './context.js';
-import { bytesAllocatedBy } from './allocation.fixture.js';
+import { settledBytes } from './allocation.fixture.js';
 import { roomy } from '../../cache/testing.fixture.js';
 
 const DATA = 0x2000;
@@ -111,12 +111,17 @@ const WORDS = [GL.TEXTURE_2D, 0xfffffffd, 0x3f800000, 1, 0x40000000, GL.LESS, 0x
 /** @param {number} i */
 const word = i=>WORDS[i % WORDS.length];
 
-test('every call the ring carries is made as its entry point makes it', ()=>{
-    const { bytes, log, table, context } = logged();
+/**
+ * Each call `named` picks, made by its export's handler and by a record with the same words:
+ * the same calls on the context, with the same values.
+ *
+ * @param {ReturnType<typeof logged>} library @param {(name: string) => boolean} named
+ * @param {(i: number) => number} wordAt  an argument that is no pointer, count or choice
+ */
+function compared({ bytes, log, table, context }, named, wordAt){
     const guest = portOver(bytes);
-    const floats = new Float32Array(160).map((unused, i)=>i * 0.5 + 0.25);
-    bytes.set(new Uint8Array(floats.buffer), DATA);
-    for (const [name, entry] of Object.entries(GL_COMMANDS.COMMANDS))
+    for (const [name, entry] of Object.entries(GL_COMMANDS.COMMANDS)
+        .filter(([call])=>named(call)))
     {
         assert.ok(table[name], `${name} is an export`);
         assert.equal(argBytesOf(table[name]), entry.args * 4, `${name} pops what its record holds`);
@@ -132,7 +137,7 @@ test('every call the ring carries is made as its entry point makes it', ()=>{
             const args = Array.from({ length: entry.args }, (unused, i)=>(i === entry.pointer
                 ? (entry.nullable ? /** @type {number} */ (choice) : DATA)
                 : choose && i === choose.arg ? /** @type {number} */ (choice)
-                    : count && i === count.arg ? 10 : word(i)));
+                    : count && i === count.arg ? 10 : wordAt(i)));
             const copied = choose
                 ? choose.cases.find(([value])=>value === choice)?.[1] ?? choose.otherwise
                 : count ? (args[entry.pointer ?? 0] === 0 ? 0 : args[count.arg] << count.shift)
@@ -168,6 +173,41 @@ test('every call the ring carries is made as its entry point makes it', ()=>{
                 ? [...guest.snapshot(arg.address, arg.length)] : arg))), direct,
             `${name}${choice ? ` (${choice})` : ''} from guest memory`);
         }
+    }
+}
+
+test('every call the ring carries is made as its entry point makes it', ()=>{
+    const library = logged();
+    const floats = new Float32Array(160).map((unused, i)=>i * 0.5 + 0.25);
+    library.bytes.set(new Uint8Array(floats.buffer), DATA);
+    compared(library, ()=>true, word);
+});
+
+test('calls of fractions, bytes and vectors with seeded words are made as their entry points make'
+    + ' them, not-a-number and a zero of either sign included', ()=>{
+    let seed = 0x2f6e2b1;
+    const next = ()=>{
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        return (seed >>> 4 ^ seed << 13) >>> 0;
+    };
+    const SPECIAL = [0x7fc00000, 0x7f800001, 0xffc12345, 0x80000000, 0, 0x7f800000, 0xff800000, 1,
+        0x3f800000, 0xffffffff];
+    const any = ()=>(next() % 4 === 0 ? SPECIAL[next() % SPECIAL.length] : next());
+    const library = logged();
+    const view = new DataView(library.bytes.buffer);
+    // What takes numbers rather than names of things and counts of them.
+    const numbers = new RegExp('^gl(Color|Vertex[234]|TexCoord[234]|MultiTexCoord|Normal|Rotate'
+        + '|Translate|Scale|Ortho|Frustum|ClearColor|ClearDepth|DepthRange|PolygonOffset|LineWidth'
+        + '|PointSize|BlendColor|AlphaFunc|Uniform[1234][fi]$|Light|Fog|TexEnv|TexGen|LoadMatrix'
+        + '|MultMatrix|Program(Env|Local))');
+    for (let round = 0; round < 60; round++)
+    {
+        for (let k = 0; k < 160; k++)
+        {
+            view.setUint32(DATA + k * 4, any(), true);
+        }
+        compared(library, name=>numbers.test(name) && name !== 'glColorPointer'
+            && name !== 'glColorMask', any);
     }
 });
 
@@ -339,7 +379,7 @@ async function garbageOf(context, span){
     };
     play();
     play();
-    return await bytesAllocatedBy(play, { windows: 6 }) / (ROUNDS * RECORDS);
+    return await settledBytes(play, 4 * ROUNDS * RECORDS) / (ROUNDS * RECORDS);
 }
 
 /** Calls whose context methods still take fractions one by one, each a number on the heap. */

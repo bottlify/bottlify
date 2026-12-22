@@ -51,7 +51,8 @@ import { D3DLOCK_NO_DIRTY_UPDATE, levelExtent } from '../d3d9/resources.js';
 import { D3DRS as D3DRS9, sampledOnes } from '../d3d9/constants.js';
 import { resourceId } from '../webgpu/internal/bindings.js';
 import {
-    constantBlocks, createProgramCache, keptBlocks, samplerDimension, shapeKey, vertexLayoutOf,
+    constantBlocks, createProgramCache, keptBlocks, programKey, samplerDimension, shapeKey,
+    vertexLayoutOf,
 } from '../webgpu/internal/programmable.js';
 import {
     FOG_RANGE_LOCATION, HYBRID_CONSTANTS, HYBRID_LIGHTING, VERTEX_SAMPLER_BINDING, fixedVertexStage,
@@ -7689,7 +7690,7 @@ export function createRenderer(options){
     const throughShaders = { version: undefined, contentVersion: 0, stride: 0, topology: '',
         state: /** @type {any} */ (null), uniforms: EMPTY_BLOCK, template: null,
         stageBindings: [], lighting: null, fogSetting: '', layout: null, textures: NO_TEXTURES,
-        truncated: null, usedAt: 0, pipeline: null, recordedIn: 0, pipelineIndex: 0,
+        truncated: null, usedAt: 0, pipelineKey: null, recordedIn: 0, pipelineIndex: 0,
         program: blankProgram() };
 
     /**
@@ -8139,7 +8140,7 @@ export function createRenderer(options){
             // pipeline in it: kept with the pieces, where a draw's own
             // preparation is made for it alone.
             samplerBindings: null,
-            pipeline: null,
+            pipelineKey: null,
             usedAt: 0,
             recordedIn: 0,
             pipelineIndex: 0,
@@ -8337,8 +8338,8 @@ export function createRenderer(options){
         return {
             // What the fragment stage's block carries past the cascade's rows.
             tail: tailOf(state),
-            // What `record` asks the pipeline for once a frame by.
-            pipeline: null,
+            // What `record` asks for the pipeline by, once a frame.
+            pipelineKey: null,
             usedAt: 0,
             recordedIn: 0,
             pipelineIndex: 0,
@@ -9144,10 +9145,13 @@ export function createRenderer(options){
         const holder = prepared.program?.held ?? prepared;
         if (holder.recordedIn !== frame.arena.serial)
         {
-            // Asked for by its key once: the backend lets no pipeline go before the device.
-            const pipeline = holder.pipeline ??= prepared.program
-                ? programs.get(prepared.state, prepared.program.source)
-                : backend.pipelineFor(prepared.state);
+            // By its key at each recording: a pipeline kept here would outlive the cache's
+            // letting go of it, and one asked for is one the cache goes on keeping.
+            const pipeline = prepared.program
+                ? programs.get(prepared.state, prepared.program.source,
+                    holder.pipelineKey ??= programKey(prepared.state, prepared.program.source))
+                : backend.pipelineFor(prepared.state,
+                    holder.pipelineKey ??= pipelineKey(prepared.state));
             let index = frame.pipelineIndices.get(pipeline);
             if (index === undefined)
             {
@@ -9357,7 +9361,7 @@ export function createRenderer(options){
      * @property {import('../webgpu/internal/vertexformat.js').VertexLayout | null} layout
      * @property {(any | null)[]} textures
      * @property {CascadeTruncation | null} truncated
-     * @property {any} pipeline                 Its pipeline, once a draw asked for it.
+     * @property {string | null} pipelineKey    Its pipeline's, once a draw asked for it.
      * @property {number} usedAt                When a cache last served it (`keptRecently`).
      * @property {number} recordedIn            The recording the index below belongs to, by its
      *     arena's serial.
@@ -10372,7 +10376,7 @@ export function createRenderer(options){
             layout,
             textures: cascade.textures,
             truncated: cascade.truncated,
-            pipeline: null,
+            pipelineKey: null,
             usedAt: 0,
             recordedIn: 0,
             pipelineIndex: 0,
@@ -11662,7 +11666,7 @@ export function createRenderer(options){
                 layout: null,
                 textures: [],
                 truncated: null,
-                pipeline: null,
+                pipelineKey: null,
                 usedAt: 0,
                 recordedIn: 0,
                 pipelineIndex: 0,

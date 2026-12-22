@@ -1340,10 +1340,11 @@ export function createBackend(options){
          * promise rather than compiling twice.
          *
          * @param {import('./internal/pipeline.js').PipelineState} state
+         * @param {string} [key]  the state's `pipelineKey`, for a caller that keeps it
          * @returns {Promise<any>}
          */
-        pipelineFor(state){
-            return pipelines.get(state);
+        pipelineFor(state, key){
+            return pipelines.get(state, key);
         },
 
         uploadTexture,
