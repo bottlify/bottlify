@@ -598,6 +598,8 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  *           only inside it: what a caller copies on (into guest memory) is read
  *           where it lies. The count the range had, or a promise of it.
  * @property {(node: any, offset: number, bytes: Uint8Array) => number} write
+ * @property {(node: any) => boolean} [makeRoom]  Room made after a write refused as a full
+ *           disk, no guest memory borrowed: whether to ask again.
  * @property {(node: any, offset: number, bytes: Uint8Array)
  *     => number | Promise<number>} [writeOrFetch]
  *           write, or a promise when the file must be copied up from blocks
@@ -672,6 +674,8 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  *           Named pipes: CreateFile opens a client end by a pipe's name, a closed
  *           end is told, CancelIo and CancelIoEx cancel what waits on one.
  * @property {FileSystem} files
+ * @property {<T>(work: () => T) => T} [outsideFrames]  Work done where the program's frames
+ *           it puts out are free at once, no guest memory borrowed (the memory layer's).
  * @property {(path: string, sd: number) => void} [recordFileSecurity]
  *           Keeps the SECURITY_ATTRIBUTES' descriptor CreateFile or CreateDirectory
  *           was given as the new object's security. A no-op when absent.
@@ -1148,6 +1152,8 @@ export function createFileFunctions(host){
         }
         let done = 0;
         let piece = 0;
+        /** Whether room was made for the piece at `done` already: once each. */
+        let asked = false;
         /**
          * A parked write consumes the current range before returning. Resume
          * at the next byte once it settles, borrowing fresh ranges then.
@@ -1177,8 +1183,16 @@ export function createFileFunctions(host){
                     /** @type {ReturnType<typeof store>} */ (0));
                 if (stored === DISK_FULL)
                 {
-                    return DISK_FULL;
+                    // Room is made with the program's bytes let go of: made while they are
+                    // borrowed, their own frame can be given away under the write.
+                    asked = !asked && host.outsideFrames?.(()=>files.makeRoom?.(node)) === true;
+                    if (!asked)
+                    {
+                        return DISK_FULL;
+                    }
+                    continue;
                 }
+                asked = false;
                 if (typeof stored !== 'number')
                 {
                     return /** @type {Promise<number>} */ (stored).then(wrote=>{

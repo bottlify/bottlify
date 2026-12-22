@@ -94,6 +94,8 @@ import { grainsOf } from '@bottlify/cellar';
  *           the other's, each copying a piece before it first changes it.
  * @property {(path: string, contents: FileContents) => void} [adoptContents]
  *           Makes a file of contents another store handed out.
+ * @property {() => boolean} [makeRoom]  Room made after a write refused as a full
+ *           disk (`createPageFile`), by a caller that borrows no guest memory.
  * @property {() => number} [heldBytes]  What the store holds of the tab's
  *           memory: the bytes of every piece it keeps, lent ones included.
  */

@@ -1527,6 +1527,14 @@ export function createCpuModule(){
                 shareFrames: (at, length, other)=>
                     state.host?.frames?.()?.share(at, length, other) ?? null,
                 /**
+                 * `work` with this thread outside its section of the space, so what it
+                 * puts out is free at once: no guest memory may be borrowed meanwhile.
+                 *
+                 * @template T @param {() => T} work @returns {T}
+                 */
+                outsideFrames: work=>(state.host?.outsideFrames
+                    ? state.host.outsideFrames(work) : work()),
+                /**
                  * @param {number} at @param {number} length @param {unknown} pages
                  * @param {(reason: string) => void} [refused]
                  */

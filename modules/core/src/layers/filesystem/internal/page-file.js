@@ -28,9 +28,10 @@
  * the two to that.
  */
 
-import { zero } from '@bottlify/cellar';
+import { NoRoom, zero } from '@bottlify/cellar';
 import { ErrorCode, fsError } from './errors.js';
 import { PIECE_SIZE, SMALLEST_PIECE, zeroes } from './memory-store.js';
+import { URGENT } from './urgent.js';
 
 /**
  * Where the pieces are kept: one space of the run's cache, its bodies only
@@ -46,7 +47,7 @@ import { PIECE_SIZE, SMALLEST_PIECE, zeroes } from './memory-store.js';
  * @property {(key: string) => void} drop
  * @property {(prefix: string) => void} dropPrefix  every body under `prefix`
  * @property {(key: string) => 'hot' | 'cold' | null} look
- * @property {(key: string, length: number)
+ * @property {(key: string, length: number, options?: { urgent?: boolean })
  *     => { bytes: Uint8Array, release: () => void } | null} hold
  */
 
@@ -114,6 +115,8 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     let keptBytes = 0;
     /** The cache's last refusal of a put, said once. @type {Error | null} */
     let refused = null;
+    /** The bytes the last write refused for a full disk had no room for. */
+    let wanted = PIECE_SIZE;
     /** The first write refused for a full disk, said once. @type {Error | null} */
     let full = null;
     /** The first piece the cache could not bring back to be read, said once. @type {Error | null} */
@@ -199,7 +202,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     /**
      * `length` bytes of zeroes held in the cache: room made by putting the
      * pieces being written, which a body may take to the disk and a hold may
-     * not; a full disk (`DISK_FULL`) where none is left.
+     * not; a full disk (`DISK_FULL`) where none is left, which `makeRoom` may still make.
      *
      * @param {number} length
      * @returns {{ bytes: Uint8Array, release: () => void }}
@@ -221,14 +224,45 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             }
         }
         counts.diskFull++;
-        const error = fsError(ErrorCode.DISK_FULL,
+        wanted = length;
+        throw fsError(ErrorCode.DISK_FULL,
             `the run's cache has no room to hold ${length} bytes the program writes`);
-        if (!full)
+    };
+
+    /**
+     * Room for the piece a write was refused as a full disk for, and for one more where there
+     * is any (a guest frame reaches into two at most): asked of the programs' frames
+     * (`URGENT`), so by a caller that borrows none and is in no section of a space - one it
+     * borrows would be given away under it. False where nothing can go, said once as a loss.
+     */
+    const makeRoom = ()=>{
+        /** @type {{ release: () => void }[]} */
+        const held = [];
+        try
         {
-            full = error;
-            onFailure?.(error, 'loss');
+            for (let piece = 0; piece < 2; piece++)
+            {
+                const one = space.hold(`w${nextHold++}`, wanted, URGENT);
+                one && held.push(one);
+            }
         }
-        throw error;
+        catch (e){
+            if (!(e instanceof NoRoom))
+            {
+                throw e;
+            }
+        }
+        for (const one of held)
+        {
+            one.release();
+        }
+        if (held.length === 0 && !full)
+        {
+            full = fsError(ErrorCode.DISK_FULL,
+                'the run\'s cache has no room for what the program writes, nor its frames any');
+            onFailure?.(full, 'loss');
+        }
+        return held.length > 0;
     };
 
     /**
@@ -558,6 +592,8 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
                 finishClose();
             }
         },
+
+        makeRoom,
 
         /** Bytes of pieces being written, held in the cache. */
         workingBytes: ()=>workingTotal,
@@ -1012,6 +1048,8 @@ export function createPageFileStore(pageFile){
             requireParent(path);
             entries.set(path, { directory: true, size: 0, pieces: [] });
         },
+
+        makeRoom: ()=>pageFile.makeRoom(),
 
         /** The page file's pieces held in memory, every store on it together. */
         heldBytes: ()=>pageFile.workingBytes(),

@@ -361,9 +361,14 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
             assert.match(touched.losses.join(), /block 0 not read again for a page mapped from it/);
         });
 
-    test(`a view written out by the call that lets its frames go is written whole (${bits}-bit)`,
-        { timeout: 60000 }, async t=>{
-            const size = 36 * MIB;
+    // The page file is short of a run of pages while the view's clean frames could go. 80 MiB
+    // at 32 bits is the case where room made in the middle of the write - the shortcut -
+    // answered success with two frames of another's bytes in the file.
+    for (const mib of bits === 32 ? [36, 80] : [36, 48, 64])
+    {
+        test(`a view of ${mib} MiB written out by the call that lets its frames go is written`
+            + ` whole (${bits}-bit)`, { timeout: 60000 }, async t=>{
+            const size = mib * MIB;
             const data = patterned(size);
             const source = await countedBundle({ 'data.bin': data });
             t.after(()=>source.cleanup());
@@ -384,6 +389,7 @@ for (const bits of /** @type {(32 | 64)[]} */ ([32, 64]))
             const out = await app.files.read('C:\\out.bin');
             assert.ok(out && Buffer.compare(out, data) === 0, 'the file is the view');
         });
+    }
 }
 
 for (const [how, options, packing] of RUNS.slice(0, 4))

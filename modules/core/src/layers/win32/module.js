@@ -4534,6 +4534,7 @@ export function createWin32Module(){
                             }
                         },
                         files: volume,
+                        outsideFrames: memory.outsideFrames,
                         // What CreateFile and CreateDirectory were given is
                         // kept as the file's security (advapi32's store).
                         /** @param {string} path @param {number} sd */

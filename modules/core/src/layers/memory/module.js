@@ -781,6 +781,14 @@ export function createMemoryModule(){
                 shareFrames: (at, length, other)=>live() && !holds.borrowed(at, length)
                     ? /** @type {any} */ (cpu).shareFrames(at, length, other) ?? null : null,
                 /**
+                 * `work` done where frames it has put out are free at once (the cpu
+                 * layer's `outsideFrames`): the caller borrows no guest memory.
+                 *
+                 * @template T @param {() => T} work @returns {T}
+                 */
+                outsideFrames: work=>(live()
+                    ? /** @type {any} */ (cpu).outsideFrames(work) : work()),
+                /**
                  * @param {number} at @param {number} length @param {unknown} pages
                  * @param {(reason: string) => void} [refused]
                  */

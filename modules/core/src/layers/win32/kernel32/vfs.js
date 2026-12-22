@@ -1306,6 +1306,13 @@ export function createVolume(fs, fetchBlocks){
         },
 
         /**
+         * Whether room was made on the drive of `node` after a write it refused as full.
+         *
+         * @param {any} node
+         */
+        makeRoom: node=>node.tree?.makeRoom?.() === true,
+
+        /**
          * `action` over the volume as it is here, asked again once the blocks it missed
          * are fetched: its answer, or a promise of it.
          *

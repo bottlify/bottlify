@@ -1309,6 +1309,9 @@ export function createOverlay({
             return node.reparse ?? { tag: IO_REPARSE_TAG_MOUNT_POINT, data: null };
         },
 
+        /** Room for a write refused as a full disk, where the writable layer can make any. */
+        makeRoom: ()=>writable.makeRoom?.() === true,
+
         /**
          * The number of the file or directory at `components` on this volume:
          * the same under every name it has and across renames, never another

@@ -23,6 +23,7 @@ export const cpuForMemory = raw=>({
     hint: ()=>true,
     mapFile: ()=>false,
     shareFrames: ()=>null,
+    outsideFrames: (/** @type {() => any} */ work)=>work(),
     takeFrames: ()=>null,
     own: ()=>{},
     unback: ()=>{},
