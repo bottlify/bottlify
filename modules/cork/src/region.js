@@ -2886,6 +2886,21 @@ function mergeSpans(scratch, length, ranges = NO_TARGETS, keep){
 }
 
 /**
+ * The bytes a region's code is made of, as `[start, end)` spans: its blocks',
+ * and the runtime helpers' and import thunks' its calls were formed as
+ * (`helper`), which no block holds: a store into any of them is a store into
+ * the region's code.
+ *
+ * @param {{ blocks: Block[] }} region
+ * @returns {[number, number][]}
+ */
+export function codeSpans({ blocks }){
+    return [...blocks.map(block=>/** @type {[number, number]} */ ([block.start, block.end])),
+        ...helpersOf(blocks).map(({ address, length })=>/** @type {[number, number]} */ (
+            [address, address + length]))];
+}
+
+/**
  * The runtime helpers the region's calls were formed as, each once, by address.
  *
  * @param {Block[]} blocks
