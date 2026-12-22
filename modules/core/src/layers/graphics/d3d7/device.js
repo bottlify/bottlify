@@ -695,6 +695,8 @@ export function createDirect3D7(ddraw, services = {}){
         /** @type {Map<number, { light: Light, enabled: boolean }>} */
         const lights = new Map();
         const material = defaultMaterial();
+        /** Moved each time `material` is written over: the object stays the same. */
+        let materialVersion = 0;
         const viewportOf = createViewports();
         /**
          * The last power SetMaterial gave that was not zero, which is what
@@ -1014,6 +1016,9 @@ export function createDirect3D7(ddraw, services = {}){
             },
             get material(){
                 return material;
+            },
+            get materialVersion(){
+                return materialVersion;
             },
             get backBuffer(){
                 return targetAdapters.get(presenting) ?? targetAdapterFor(renderTarget);
@@ -1565,6 +1570,7 @@ export function createDirect3D7(ddraw, services = {}){
                     return DDERR_INVALIDPARAMS;
                 }
                 writeMaterial(material, value);
+                materialVersion++;
                 if (material.Power !== 0)
                 {
                     processedPower = material.Power;
