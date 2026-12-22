@@ -89,6 +89,19 @@ output equal to the processor's, regions of the usual 128 blocks; today is cork 
 | CoreMark, today | 0.16 | 0.37 | 1.55 | 1.6 | 10.7 |
 | CoreMark, skeleton | 0.16 | 0.34 | 1.28 | 1.4 | 7.7 |
 
+- The bench's rows, 3 rounds, checksums right, cork 8cbf42372 against the skeleton (wasm held at
+  the end, KB; share of the processor's speed, %):
+
+  | | held, today | held, skeleton | speed, today | speed, skeleton |
+  | --- | ---: | ---: | ---: | ---: |
+  | `containers`, x86 | 410 | 233 | 29.8 | 28.7 |
+  | `containers`, x64 | 468 | 259 | 24.9 | 25.3 |
+  | `vm`, x86 | 248 | 257 | 17.6 | 17.7 |
+  | `vm`, x64 | 322 | 325 | 11.5 | 11.5 |
+  | `lz`, x86 | 114 | 115 | 14.9 | 15.1 |
+  | `lz`, x64 | 146 | 145 | 12.0 | 12.1 |
+
+  What grows in `vm` is not known yet: to be read off its regions, today's beside the skeleton's.
 - The time compares more than the skeleton: its arm has the next-page fix, which is worth a
   quarter of CoreMark's time by itself. Its share on SQLite and Lua is not measured apart.
 - What is held varies a little run to run with the relinks' timing (Lua 4.6 to 6.6 MB).

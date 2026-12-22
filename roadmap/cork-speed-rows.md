@@ -77,3 +77,8 @@ before a flagged next page no longer calls its helper. It costs 1.6 % more wasm 
 - What `vm` spends today, by samples of its hot function's machine code: 38 % in moves between
   registers and the stack, against 23 % in `42c066d5`. The loop has more values to keep than the
   processor has registers. One region from the function's start does not change it.
+- Where those moves come from, by taking calls out: a framed access's rare path called a helper
+  from inside the loop. With no call there, on `cloud/cork-frame-exit`, 3 rounds against 8cbf42372
+  on another machine (4-core Xeon at 2.10 GHz): `vm` x87 0.82 of the time, `lz` x87 0.80, `vm` x64
+  0.90, `lz` x64 0.99, `entities` 0.96, `containers` 1.01. The helper was called 0 times on six
+  programs of seven. The machine code before and after is still to be compared.
