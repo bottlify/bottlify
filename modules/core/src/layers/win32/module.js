@@ -2584,6 +2584,8 @@ export function createWin32Module(){
                     return entry && { at: (modules.moduleBase?.(module) ?? module) + entry.rva,
                         size: entry.size };
                 },
+                postMessage: (hwnd, message, wParam, lParam)=>
+                    queue.post({ hwnd, message, wParam, lParam }),
                 // A film MCI opens is played as a filter graph plays one: the
                 // same decoder, clock, window and presenter.
                 film: ()=>arrived('quartz.dll', ()=>quartz.film()),

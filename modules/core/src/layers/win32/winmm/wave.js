@@ -254,11 +254,9 @@ export function expandG711(byte, alaw){
 }
 
 /**
- * Retain a sound for asynchronous playback: samples in one block of the heap,
- * the caller's to free. PCM moves guest to guest once, and what is encoded is
- * expanded straight into the block. An image that is a heap block of its own
- * (`owned`, a file read for this) is taken over: PCM is played where it lies in
- * it, and the image given back otherwise. Null for what is not read.
+ * A sound's samples in one block of the heap, the caller's to free; null for an
+ * image not read. `owned`: the image is a heap block itself and taken over, PCM
+ * played where it lies in it.
  *
  * @param {Guest} guest
  * @param {{allocate: (size: number) => number, free: (at: number) => void}} heap

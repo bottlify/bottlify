@@ -37,7 +37,9 @@
 import { keepWave, WAVE_FORMAT_ALAW, WAVE_FORMAT_MULAW } from './wave.js';
 import { MAX_PERIOD } from './timers.js';
 import { SOUND_ADAPTER_NAME, SOUND_DEVICE_INTERFACE } from '../devices.js';
+import { createMciCalls } from './mci-calls.js';
 import { createMciVideo } from './mci-video.js';
+import { createMciWave } from './mci-wave.js';
 import { forwarded, lowDword, pointerArg, wholeAddress } from '../common/pointers.js';
 import { bufferPort, guestFields, verifyGuestRange } from '../../../system/port.js';
 import { signed } from '../../../system/signature.js';
@@ -108,227 +110,6 @@ const MIDI_ERROR_TEXT = new Map([
     [70, 'The operation is not possible in the mode the device was opened in.'],
     [71, 'The MIDI message is not to be passed on.'],
 ]);
-
-/** MCI's error space begins above the shared one. */
-const MCIERR_INVALID_DEVICE_ID = 257;
-const MCIERR_UNRECOGNIZED_COMMAND = 261;
-const MCIERR_INVALID_DEVICE_NAME = 263;
-const MCIERR_CANNOT_LOAD_DRIVER = 266;
-const MCIERR_MISSING_COMMAND_STRING = 267;
-const MCIERR_CANNOT_USE_ALL = 279;
-const MCIERR_EXTENSION_NOT_FOUND = 281;
-const MCIERR_OUTOFRANGE = 282;
-const MCIERR_MISSING_DEVICE_NAME = 292;
-const MCIERR_NULL_PARAMETER_BLOCK = 297;
-
-/** The id `all` names: every open device at once. */
-const MCI_ALL_DEVICE_ID = 0xffffffff;
-
-/**
- * mciGetDeviceID's answer for a name no device of the video driver
- * (`mci-video.js`) has: only `all` names one.
- *
- * @param {string} name
- */
-const deviceIdOf = name=>(name.trim().toLowerCase() === 'all' ? MCI_ALL_DEVICE_ID : 0);
-
-/**
- * The MCI device types Windows registers a driver for. Naming one opens that
- * driver, and there being no hardware behind it here is what makes it fail
- * to load -- the answer a machine with no CD drive gives for `cdaudio`.
- */
-const MCI_DEVICE_TYPES = new Set([
-    'animation', 'avivideo', 'cdaudio', 'dat', 'digitalvideo', 'mpegvideo', 'other',
-    'overlay', 'scanner', 'sequencer', 'vcr', 'videodisc', 'waveaudio',
-]);
-
-/** The file extensions a registered MCI driver would open by itself. */
-const MCI_EXTENSIONS = new Set([
-    'aif', 'aifc', 'aiff', 'asf', 'au', 'avi', 'cda', 'm1v', 'mid', 'midi', 'mp2', 'mp3',
-    'mpa', 'mpe', 'mpeg', 'mpg', 'rmi', 'snd', 'wav', 'wma', 'wmv',
-]);
-
-/** The command verbs MCI's parser knows, for any device. */
-const MCI_COMMANDS = new Set([
-    'break', 'capability', 'capture', 'close', 'configure', 'copy', 'cue', 'cut', 'delete',
-    'escape', 'freeze', 'info', 'list', 'load', 'monitor', 'open', 'paste', 'pause', 'play',
-    'put', 'quality', 'realize', 'record', 'reserve', 'restore', 'resume', 'save', 'seek',
-    'set', 'setaudio', 'setvideo', 'signal', 'sound', 'spin', 'status', 'step', 'stop',
-    'sysinfo', 'undo', 'unfreeze', 'update', 'where', 'window',
-]);
-
-/** MCI_OPEN, its flags, and the device-type ids MCI_OPEN_TYPE_ID names. */
-const MCI_OPEN = 0x0803;
-const MCI_OPEN_ELEMENT = 0x0200;
-const MCI_OPEN_TYPE_ID = 0x1000;
-const MCI_OPEN_TYPE = 0x2000;
-const MCI_DEVTYPE_FIRST = 0x0201;
-const MCI_DEVTYPE_LAST = 0x020b;
-
-/**
- * What mciGetErrorString says for each MCI error, MCIERR_BASE (256) up, in
- * this build's own wording; a code with no text here is one MCI does not
- * know, and a driver's own codes, from MCIERR_CUSTOM_DRIVER_BASE, are the
- * driver's to explain.
- */
-const MCI_ERROR_TEXT = new Map([
-    [257, 'The device identifier is not one an open device has.'],
-    [259, 'The command parameter is not one this command takes.'],
-    [261, 'The command is not one MCI knows.'],
-    [262, 'The device reported a hardware problem.'],
-    [263, 'The device name is not a known device or alias.'],
-    [264, 'There is not enough memory for this command.'],
-    [265, 'The device name is already the alias of an open device.'],
-    [266, 'The device driver could not be loaded.'],
-    [267, 'No command was given.'],
-    [268, 'The answer is longer than the buffer given for it.'],
-    [269, 'The command needs a string that was not given.'],
-    [270, 'An integer in the command is not valid.'],
-    [271, 'The parser met an internal error.'],
-    [272, 'The device driver met an internal error.'],
-    [273, 'The command needs a parameter that was not given.'],
-    [274, 'The device does not support this command.'],
-    [275, 'The file was not found.'],
-    [276, 'The device is not ready.'],
-    [277, 'MCI met an internal error.'],
-    [278, 'The device driver reported an error.'],
-    [279, 'This command cannot be given to all devices at once.'],
-    [280, 'Errors occurred in more than one device.'],
-    [281, 'No device type is registered for the file\'s extension.'],
-    [282, 'The parameter is out of range for this command.'],
-    [284, 'The flags given cannot be used together.'],
-    [286, 'The file was not saved.'],
-    [287, 'The device type must be given.'],
-    [288, 'The device is in use; wait and try again.'],
-    [289, 'The alias is already in use by this application.'],
-    [290, 'A constant in the command is not valid for it.'],
-    [291, 'The device is already in use and must be opened shareable.'],
-    [292, 'The command needs a device name or alias.'],
-    [293, 'The time format is not valid.'],
-    [294, 'A quotation mark in the command is not closed.'],
-    [295, 'A flag is given more than once.'],
-    [296, 'The file is not in a format the device can use.'],
-    [297, 'The command was given a null parameter block.'],
-    [298, 'The resource was not named.'],
-    [299, 'A new file must be given an alias.'],
-    [300, 'A device opened automatically cannot notify.'],
-    [301, 'The device does not take a file name.'],
-    [302, 'The command is not applicable to this device.'],
-    [303, 'A device opened automatically cannot take this command.'],
-    [304, 'The command needs a file name.'],
-    [305, 'There are characters after the end of the command.'],
-    [306, 'The device is not installed.'],
-    [307, 'The current directory could not be read.'],
-    [308, 'The current directory could not be set.'],
-    [309, 'The current drive could not be set.'],
-    [310, 'The device or driver name is too long.'],
-    [311, 'The device or driver name is too long.'],
-    [312, 'The command needs an integer.'],
-    [320, 'Every wave output device is in use.'],
-    [321, 'The wave output device set is in use.'],
-    [322, 'Every wave input device is in use.'],
-    [323, 'The wave input device set is in use.'],
-    [324, 'No wave output device can play the file.'],
-    [325, 'No wave input device can record.'],
-    [326, 'No wave output device can play the file\'s format.'],
-    [327, 'The wave output device set cannot play the file\'s format.'],
-    [328, 'No wave input device can record the format.'],
-    [329, 'The wave input device set cannot record the format.'],
-    [336, 'The file\'s time division does not suit the sequencer.'],
-    [337, 'The MIDI port is in use.'],
-    [338, 'The MIDI port does not exist.'],
-    [339, 'The MIDI map names a device that is not there.'],
-    [340, 'The MIDI port reported an error.'],
-    [341, 'The sequencer could not get a timer.'],
-    [342, 'No MIDI port is set.'],
-    [343, 'There is no MIDI device to play on.'],
-    [346, 'There is no window to show the display in.'],
-    [347, 'The window could not be made.'],
-    [348, 'The file could not be read.'],
-    [349, 'The file could not be written.'],
-    [350, 'The device identity could not be established.'],
-]);
-
-/**
- * What opening an MCI device or file answers on a machine that has none: a
- * type a driver is registered for, or a file of an extension one opens, fails
- * to load its driver; anything else names no device at all. A `type!element`
- * name is its type.
- *
- * @param {string} name
- */
-const openFailure = name=>{
-    const lower = name.toLowerCase();
-    const type = lower.includes('!') ? lower.slice(0, lower.indexOf('!')) : lower;
-    if (MCI_DEVICE_TYPES.has(type))
-    {
-        return MCIERR_CANNOT_LOAD_DRIVER;
-    }
-    const dot = lower.lastIndexOf('.');
-    if (dot > Math.max(lower.lastIndexOf('\\'), lower.lastIndexOf('/')))
-    {
-        return MCI_EXTENSIONS.has(lower.slice(dot + 1))
-            ? MCIERR_CANNOT_LOAD_DRIVER : MCIERR_EXTENSION_NOT_FOUND;
-    }
-    return MCIERR_INVALID_DEVICE_NAME;
-};
-
-/**
- * A command string's words, quotes taken off.
- *
- * @param {string} command
- */
-const mciWords = command=>(command.trim().match(/"[^"]*"|\S+/g) ?? [])
-    .map(word=>word.replace(/^"(.*)"$/, '$1'));
-
-/**
- * mciSendString's answer and the text it returns, for a command no device of
- * the video driver (`mci-video.js`) takes: there is no other driver here, so
- * every command that needs a device opens one first, as the string interface
- * does for a device named by type or file -- and that open is where it fails.
- * Closing everything and counting devices are the two things that succeed.
- *
- * @param {string} command
- * @returns {{ error: number, text: string }}
- */
-const mciString = command=>{
-    const words = mciWords(command);
-    if (words.length === 0)
-    {
-        return { error: MCIERR_MISSING_COMMAND_STRING, text: '' };
-    }
-    const verb = words[0].toLowerCase();
-    const device = words[1];
-    const rest = words.slice(2).map(word=>word.toLowerCase());
-    if (!MCI_COMMANDS.has(verb))
-    {
-        return { error: MCIERR_UNRECOGNIZED_COMMAND, text: '' };
-    }
-    if (device === undefined)
-    {
-        return { error: MCIERR_MISSING_DEVICE_NAME, text: '' };
-    }
-    const all = device.toLowerCase() === 'all';
-    if (verb === 'sysinfo')
-    {
-        return rest.includes('quantity')
-            ? { error: 0, text: '0' }
-            : { error: MCIERR_OUTOFRANGE, text: '' };
-    }
-    if (verb === 'close')
-    {
-        return { error: all ? 0 : MCIERR_INVALID_DEVICE_NAME, text: '' };
-    }
-    if (all)
-    {
-        return { error: MCIERR_CANNOT_USE_ALL, text: '' };
-    }
-    const type = verb === 'open' ? rest.indexOf('type') : -1;
-    return {
-        error: openFailure(type >= 0 && words[type + 3] !== undefined ? words[type + 3] : device),
-        text: '',
-    };
-};
 
 /** joyGetDevCaps/joyGetPosEx on an id no device answers to. */
 const JOYERR_PARMS = 165;
@@ -599,6 +380,8 @@ const MMTIME_SIZE = 12;
  *           A film the filter graph's machinery plays, for MCI's video
  *           devices (`mci-video.js`). Absent, every film MCI is asked to open
  *           fails to load its driver, as on a machine without one.
+ * @property {(hwnd: number, message: number, wParam: number, lParam: number) => void}
+ *           [postMessage]  Posts a message to a window: MCI's MM_MCINOTIFY.
  * @property {(key: number) => boolean} [keyDown]
  *           Whether a virtual key is held now: a film's break key.
  * @property {(bytes: number) => number} [allocate]  the process heap, where a sound
@@ -766,104 +549,6 @@ export function createWinmmFunctions(host){
             }
             writeText(buffer, room, text, wide);
             return MMSYSERR_NOERROR;
-        },
-    });
-
-    /**
-     * The video driver: films opened by MCI, played by the filter graph's
-     * machinery. Absent where nothing can play one, and then every open of a
-     * film fails to load its driver as before.
-     */
-    const video = host.film
-        ? createMciVideo({ film: host.film, keyDown: host.keyDown ?? (()=>false),
-            divergence: host.divergence })
-        : null;
-
-    /**
-     * mciSendString, for either width. A command the video driver takes may
-     * answer later -- an open reads the file, a `play ... wait` lasts the film
-     * -- and the calling thread waits for it, as it does on Windows.
-     *
-     * @param {boolean} wide
-     */
-    const sendString = wide=>({
-        argBytes: 16,
-        /** @param {number[]} args */
-        handler: ([command, buffer, room])=>{
-            if (!command)
-            {
-                return MCIERR_MISSING_COMMAND_STRING;
-            }
-            const text = guest.text(command, wide, wide ? 2048 : 1024);
-            /** @param {{ error: number, text?: string }} answer */
-            const answered = answer=>{
-                writeText(buffer, room, answer.text ?? '', wide);
-                return answer.error;
-            };
-            /** @param {{ error: number, text?: string } | null} ours  Null: not the video's. */
-            const settled = ours=>answered(ours ?? mciString(text));
-            const ours = video?.command(mciWords(text)) ?? null;
-            return ours instanceof Promise ? ours.then(settled) : settled(ours);
-        },
-    });
-
-    /**
-     * mciSendCommand, for either width: MCI_OPEN_PARMS is one layout, its
-     * strings of the call's width.
-     *
-     * @param {boolean} wide
-     */
-    const sendCommand = wide=>({
-        argBytes: 16,
-        /** @param {number[]} args */
-        handler: ([, message, flags, parameters])=>{
-            if ((message >>> 0) !== MCI_OPEN)
-            {
-                return MCIERR_INVALID_DEVICE_ID;
-            }
-            if (!parameters)
-            {
-                return MCIERR_NULL_PARAMETER_BLOCK;
-            }
-            /** @param {number} offset */
-            const field = offset=>guest.ptr(parameters + offset);
-            /** @param {number} address @param {number} limit */
-            const text = (address, limit)=>guest.text(address, wide, wide ? limit * 2 : limit);
-            if ((flags & MCI_OPEN_TYPE) !== 0)
-            {
-                const type = field(8);
-                if ((flags & MCI_OPEN_TYPE_ID) !== 0)
-                {
-                    const id = type & 0xffff;
-                    return id >= MCI_DEVTYPE_FIRST && id <= MCI_DEVTYPE_LAST
-                        ? MCIERR_CANNOT_LOAD_DRIVER : MCIERR_INVALID_DEVICE_NAME;
-                }
-                return openFailure(text(type, 128));
-            }
-            if ((flags & MCI_OPEN_ELEMENT) !== 0)
-            {
-                return openFailure(text(field(12), 260));
-            }
-            return MCIERR_MISSING_DEVICE_NAME;
-        },
-    });
-
-    /**
-     * mciGetErrorString, for either width.
-     *
-     * @param {boolean} wide
-     */
-    const errorString = wide=>({
-        argBytes: 12,
-        /** @param {number[]} args */
-        handler: ([error, buffer, room])=>{
-            const text = MCI_ERROR_TEXT.get(error >>> 0);
-            if (text === undefined || !buffer)
-            {
-                return 0;
-            }
-            writeText(buffer, room, text, wide);
-            return 1;
         },
     });
 
@@ -1157,27 +842,16 @@ export function createWinmmFunctions(host){
     const noDevices = argBytes=>({ argBytes, handler: ()=>0 });
 
     /**
-     * The one sound PlaySound plays at a time: starting another stops it, and
-     * `over` tells the call that waits for it.
+     * The one sound PlaySound plays at a time: starting another stops it.
      *
-     * @type {{ clip: import('./player.js').Clip, block: number, over: () => void } | null}
+     * @type {import('./player.js').Clip | null}
      */
     let playing = null;
 
     const stopSound = ()=>{
-        const sound = playing;
-        playing = null;
-        try
+        if (playing)
         {
-            sound?.clip.track?.close();
-        }
-        finally
-        {
-            if (sound)
-            {
-                host.free?.(sound.block);
-                sound.over();
-            }
+            player.stop(playing);
         }
     };
 
@@ -1206,12 +880,19 @@ export function createWinmmFunctions(host){
             }
             stopSound();
             const waits = (flags & SND_ASYNC) === 0;
-            const clip = player.start(wave, 0, wave.length, !waits && (flags & SND_LOOP) !== 0);
-            kept = true;
-            const sound = playing = { clip, block: wave.block, over: ()=>{} };
-            return waits ? new Promise(done=>{
-                sound.over = ()=>done(1);
+            /** @type {(answer: number) => void} */
+            let done = ()=>{};
+            const answer = waits ? new Promise(resolve=>{
+                done = resolve;
             }) : 1;
+            playing = player.start(wave, 0, wave.length, { loop: !waits && (flags & SND_LOOP) !== 0,
+                over: ()=>{
+                    playing = null;
+                    free?.(wave.block);
+                    done(1);
+                } });
+            kept = true;
+            return answer;
         }
         finally
         {
@@ -1433,10 +1114,7 @@ export function createWinmmFunctions(host){
                         device.track.gain = gain();
                     }
                 }
-                if (playing?.clip.track)
-                {
-                    playing.clip.track.gain = gain();
-                }
+                player.regain();
                 return MMSYSERR_NOERROR;
             },
         },
@@ -1906,62 +1584,22 @@ export function createWinmmFunctions(host){
         auxSetVolume: noDevice(8, MMSYSERR_BADDEVICEID),
 
         /**
-         * MCI, which drives CD audio and video among other things. No MCI
-         * device is ever open here, so a command to a device id finds none,
-         * and an open fails the way it fails where the driver has nothing to
-         * drive.
+         * MCI: waveaudio and film devices, and no hardware behind any other type
+         * (`mci.js`).
          */
-        mciSendCommandA: sendCommand(false),
-        mciSendCommandW: sendCommand(true),
-
-        /**
-         * The string form of the same machine: what it answers is written to
-         * the caller's buffer, and an error leaves the buffer empty.
-         */
-        mciSendStringA: signed(
-            'MCIERROR mciSendStringA(LPCSTR lpszCommand, '
-                + 'LPSTR lpszReturnString, UINT cchReturn, HWND hwndCallback)',
-            sendString(false)),
-        mciSendStringW: signed(
-            'MCIERROR mciSendStringW(LPCWSTR, LPWSTR, UINT, HWND)',
-            sendString(true)),
-
-        /** No device of any name is open, and `all` is every device's id. */
-        mciGetDeviceIDA: {
-            sig: 'MCIDEVICEID mciGetDeviceIDA(LPCSTR pszDevice)',
-            /** @param {number[]} args */
-            handler: ([name])=>(!name ? 0 : deviceIdOf(guest.cstr(name, 128))
-                || (video?.deviceId(guest.cstr(name, 128)) ?? 0)),
-        },
-        mciGetDeviceIDW: {
-            sig: 'MCIDEVICEID mciGetDeviceIDW(LPCWSTR pszDevice)',
-            /** @param {number[]} args */
-            handler: ([name])=>(!name ? 0 : deviceIdOf(guest.wstr(name, 256))
-                || (video?.deviceId(guest.wstr(name, 256)) ?? 0)),
-        },
-        /** An element id belongs to a device that opened it, and none is open. */
-        mciGetDeviceIDFromElementIDA: {
-            sig: 'MCIDEVICEID mciGetDeviceIDFromElementIDA(DWORD dwElementID, '
-                + 'LPCSTR lpstrType)',
-            handler: ()=>0,
-        },
-        mciGetDeviceIDFromElementIDW: {
-            sig: 'MCIDEVICEID mciGetDeviceIDFromElementIDW(DWORD, '
-                + 'LPCWSTR)',
-            handler: ()=>0,
-        },
-
-        /**
-         * TRUE with the text of an MCI error, cut to the buffer; FALSE, and
-         * the buffer left alone, for a code MCI has no text for.
-         */
-        mciGetErrorStringA: signed(
-            'BOOL mciGetErrorStringA(MCIERROR mcierr, LPSTR pszText, '
-                + 'UINT cchText)',
-            errorString(false)),
-        mciGetErrorStringW: signed(
-            'BOOL mciGetErrorStringW(MCIERROR, LPWSTR, UINT)',
-            errorString(true)),
+        ...createMciCalls({
+            guest,
+            drivers: {
+                waveaudio: host.allocate && host.free && host.readFile ? createMciWave({ guest,
+                    player, allocate: host.allocate, free: host.free, readFile: host.readFile,
+                    openOutput: host.openOutput, divergence: host.divergence }) : null,
+                video: host.film ? createMciVideo({ film: host.film,
+                    keyDown: host.keyDown ?? (()=>false), divergence: host.divergence }) : null,
+            },
+            post: host.postMessage,
+            writeText,
+            divergence: host.divergence,
+        }),
 
         /**
          * Joysticks. The input layer is a stub, so there are none -- and a
@@ -2011,15 +1649,7 @@ export function createWinmmFunctions(host){
                 settle(device);
                 flush(device, MMSYSERR_NOERROR, false);
             }
-            if (playing)
-            {
-                const { clip } = playing;
-                player.tick(clip);
-                if (!clip.loop && player.position(clip) >= clip.piece.length)
-                {
-                    stopSound();
-                }
-            }
+            player.tick();
         },
 
         /**

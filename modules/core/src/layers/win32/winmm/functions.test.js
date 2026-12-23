@@ -1335,7 +1335,7 @@ test('an MCI string ending just short of the end of its memory is read without r
 
 test('MCI answers a command string as a machine with no MCI device does', ()=>{
     // mci.c test_mciParser for the parse errors; mcicda.c for what opening the
-    // CD player gives where it cannot load; and nothing ever opens here.
+    // CD player gives where it cannot load; a build that reads no file has no driver.
     const m = machine();
     const MCIERR_UNRECOGNIZED_COMMAND = 261;
     const MCIERR_INVALID_DEVICE_NAME = 263;
