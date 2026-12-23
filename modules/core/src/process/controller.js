@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { retryWait } from '../system/run-link.js';
 import { deadlineOf } from '@bottlify/cellar';
 import { FIRST_PROCESS_ID } from './process-layout.js';
 import { frameDrops } from '../frame-drops.js';
@@ -133,8 +134,9 @@ export function processController(deps){
             const pending = { suspended: 0, fetching: 0, idlers: 0, spun: 0 };
             /** @type {Promise<unknown>[]} */
             const wakes = [];
-            const until = { timer: false, sleep: false, deadlineMs: /** @type {number | null} */ (null),
-                wakes };
+            /** @type {import('../system/run-link.js').Idle & { timer: boolean, sleep: boolean,
+             *     deadlineMs: number | null }} */
+            const until = { timer: false, sleep: false, deadlineMs: null, wakes };
             const idle = { ...pending, others: false };
             const guest = { instructions: 0 };
             const looking = lookingForAnswer(bridge);
@@ -384,7 +386,14 @@ export function processController(deps){
                         until.timer = wait.timer;
                         until.sleep = wait.timer;
                         until.deadlineMs = nextDeadlineMs();
-                        await pacing.wait(until);
+                        until.retry = undefined;
+                        try
+                        {
+                            await pacing.wait(until);
+                        }
+                        catch (e){
+                            await retryWait(until, e);
+                        }
                         // This time passed for the guest too, and it is the only
                         // time nothing credits. A thread suspended on a host call
                         // is parked on `hlt` and still counts as runnable, so the
@@ -564,45 +573,40 @@ export function processController(deps){
                         // identical from here without asking.
                         const waitingOnTime = kernel.nextDeadline() !== null
                             || (win32.queue?.()?.nextTimerDue?.() ?? null) !== null;
-                        if (waitingOnTime)
+                        // A parked frame can arrive on this event loop. While other
+                        // processes run or a call is nested we must also poll for their work.
+                        const coming = waitingOnTime ? null : kernel.framesComing?.() ?? null;
+                        if (waitingOnTime || options.othersRunning?.() || nested)
                         {
-                            journal.begin('idle-deadline', journal.PhaseKind.HOST);
-                            wakes.length = 0;
-                            until.timer = false;
-                            until.sleep = true;
-                            until.deadlineMs = nextDeadlineMs();
-                            await pacing.wait(until);
-                            journal.end('idle-deadline');
-                            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
-                            {
-                                journal.note(`idle-deadline ${kernel.nextDeadlineOn?.()
-                                    ?? 'timer'}`, journal.measured());
-                            }
-                            continue;
-                        }
-                        // Or another process of the run is running beside this
-                        // one, and what every thread here waits on -- a child's
-                        // exit, an object it sets -- is its to answer; or a
-                        // thread waits inside a call, on what whoever sets
-                        // its object answers.
-                        // A thread may wait too for a frame of its memory that this
-                        // thread's event loop brings back (`framesComing`).
-                        const coming = kernel.framesComing?.() ?? null;
-                        if (options.othersRunning?.() || nested)
-                        {
-                            journal.begin('idle-host-wait', journal.PhaseKind.HOST);
+                            const phase = waitingOnTime ? 'idle-deadline' : 'idle-host-wait';
+                            journal.begin(phase, journal.PhaseKind.HOST);
                             wakes.length = 0;
                             if (coming !== null)
                             {
                                 wakes.push(coming);
                             }
-                            until.timer = true;
+                            until.timer = !waitingOnTime;
                             until.sleep = true;
-                            until.deadlineMs = null;
-                            await pacing.wait(until);
-                            journal.end('idle-host-wait');
-                            journal.note(nested ? 'idle-host-wait inside a call'
-                                : 'idle-host-wait other process', journal.measured());
+                            until.deadlineMs = waitingOnTime ? nextDeadlineMs() : null;
+                            until.retry = undefined;
+                            try
+                            {
+                                await pacing.wait(until);
+                            }
+                            catch (e){
+                                await retryWait(until, e);
+                            }
+                            journal.end(phase);
+                            if (!waitingOnTime)
+                            {
+                                journal.note(nested ? 'idle-host-wait inside a call'
+                                    : 'idle-host-wait other process', journal.measured());
+                            }
+                            else if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
+                            {
+                                journal.note(`idle-deadline ${kernel.nextDeadlineOn?.()
+                                    ?? 'timer'}`, journal.measured());
+                            }
                             continue;
                         }
                         if (coming !== null)

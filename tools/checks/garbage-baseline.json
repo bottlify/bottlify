@@ -1,7 +1,7 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "67ac15b63",
+  "commit": "fdba6bd6b",
   "node": "v26.15.0"
  },
  "scenarios": {
@@ -63,7 +63,6 @@
      "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 59.9,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 137,
      "handler modules/core/src/layers/win32/kernel32/process.js": 72.9,
-     "idleAsync modules/core/src/system/run-link.js": 769,
      "lookAsync cellar/src/bell.js": 360,
      "run modules/core/src/process/controller.js": 202,
      "sleep modules/core/src/layers/kernel/module.js": 85.6,
@@ -86,7 +85,6 @@
      "called modules/core/src/layers/graphics/remote/channel.js": 178,
      "cross modules/core/src/layers/bridge/internal/dispatch.js": 172,
      "finish modules/core/src/layers/bridge/internal/callback.js": 44.7,
-     "idleAsync modules/core/src/system/run-link.js": 82.1,
      "listenedOf cellar/src/wake.js": 6.24,
      "lookAsync cellar/src/bell.js": 195,
      "over cellar/src/link.js": 27.6,
@@ -99,7 +97,7 @@
      "sweepNext cellar/src/keeper.js": 2.19,
      "tell cellar/src/wake.js": 9.12,
      "turn cellar/src/bell.js": 793,
-     "woken cellar/src/bell.js": 21
+     "woken cellar/src/bell.js": 5.25
     },
     "numbers": 413
    },
@@ -154,7 +152,6 @@
      "frameOf modules/core/src/layers/win32/user32/frame.js": 204,
      "guestFields modules/core/src/system/port.js": 112,
      "handedOut modules/core/src/layers/graphics/seam/d3d8.js": 46,
-     "idleAsync modules/core/src/system/run-link.js": 549,
      "listenedOf cellar/src/wake.js": 112,
      "lookAsync cellar/src/bell.js": 551,
      "make modules/core/src/layers/graphics/remote/replay.js": 53.9,
@@ -249,7 +246,6 @@
      "drainRings modules/core/src/layers/graphics/seam/d3d9.js": 339,
      "finish modules/core/src/layers/bridge/internal/callback.js": 33.5,
      "handedOut modules/core/src/layers/graphics/seam/d3d9.js": 27.7,
-     "idleAsync modules/core/src/system/run-link.js": 163,
      "listenedOf cellar/src/wake.js": 21.3,
      "lookAsync cellar/src/bell.js": 222,
      "mirrorCommandState modules/core/src/layers/graphics/seam/shadow.js": 292,

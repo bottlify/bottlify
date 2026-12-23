@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { idleOn } from './system/run-link.js';
 import { ByteRange, roomDenied } from './system/byte-range.js';
 import { visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
@@ -291,30 +292,46 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
 {
     /** Turns kept on the thread and trips to the event loop, by why. @type {Record<string, number>} */
     const counts = {};
-    // A nap to a deadline is an async wait's timeout, not a timer, so it is
-    // neither clamped to milliseconds as nested timers are nor a message.
-    // Spinning macrotasks to a deadline instead posted one message per lap -- a
-    // program sleeping a millisecond a frame had its engine post 80 000 a
-    // second, whose garbage held 356 MB of a worker's heap in Chromium and more
-    // where JavaScriptCore lets it grow.
+    /**
+     * Only a timer needs a cancellation callback. Keep its closure out of
+     * the link wait, which wakes on host answers itself.
+     * @param {number} limit @param {Promise<unknown>[]} wakes
+     */
+    const waitForDevice = (limit, wakes)=>{
+        // Bound the gap between guest device updates even without input.
+        /** @type {{ clear?: () => void } | undefined} */
+        const watch = wakes.length ? {} : undefined;
+        const look = timedWait({
+            hidden,
+            macrotask,
+            timer: ()=>nap ? nap(limit, watch) : /** @type {Promise<void>} */(new Promise(resolve=>{
+                const deadline = timerAt(deadlineOf(limit), resolve);
+                if (watch)
+                {
+                    watch.clear = deadline.clear;
+                }
+            })),
+        });
+        return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.())
+            : look;
+    };
     return {
         counts: ()=>({ ...counts }),
         now,
         ...pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, counts }),
-        wait({ timer, sleep, deadlineMs, wakes }){
+        wait(until){
+            const { timer, sleep, deadlineMs, wakes } = until;
             const limit = deadlineMs === null ? lookMs : Math.min(deadlineMs, lookMs);
             // The link samples the bell before pumping. Input either reaches
             // this turn or wakes it, including a post while the pump is busy.
             if (inbound && sleep && (timer || (deadlineMs !== null && limit > 0)))
             {
-                return inbound.idleAsync(Math.max(0, limit), undefined, wakes);
+                return idleOn(until, inbound, Math.max(0, limit));
             }
             if (!timer)
             {
-                // Nothing can run until the guest's own deadline: sleep to it,
-                // a look at most, so a message from the page that wakes a
-                // thread waits no longer than an idle machine's look. A hidden
-                // page keeps its macrotasks, which nothing throttles.
+                // A nap's own timeout avoids both nested timer clamping and a posted
+                // message per lap. A hidden page keeps its unthrottled macrotasks.
                 if (nap && sleep && deadlineMs !== null && deadlineMs > 0 && !hidden())
                 {
                     counts.napped = (counts.napped ?? 0) + 1;
@@ -322,22 +339,7 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
                 }
                 return macrotask();
             }
-            // Bound the gap between guest device updates even without input.
-            /** @type {{ clear?: () => void } | undefined} */
-            const watch = wakes.length ? {} : undefined;
-            const look = timedWait({
-                hidden,
-                macrotask,
-                timer: ()=>nap ? nap(limit, watch) : /** @type {Promise<void>} */(new Promise(resolve=>{
-                    const deadline = timerAt(deadlineOf(limit), resolve);
-                    if (watch)
-                    {
-                        watch.clear = deadline.clear;
-                    }
-                })),
-            });
-            return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.())
-                : look;
+            return waitForDevice(limit, wakes);
         },
     };
 }
@@ -3460,7 +3462,7 @@ async function buildApp(options){
         const soonest = thread === null ? timer
             : timer === null || thread <= timer ? thread : timer;
         let wall = soonest === null ? null : Math.max(0, soonest - clock.virtualTime());
-        const feeding = clockSource() - filmTickedAt < FILM_ACTIVE_MS
+        const feeding = filmTickedAt !== -Infinity && clockSource() - filmTickedAt < FILM_ACTIVE_MS
             || (soundOutput()?.tracks() ?? 0) > 0;
         if (feeding && (wall === null || wall > DEVICE_LOOK_MS))
         {
