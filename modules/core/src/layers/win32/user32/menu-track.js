@@ -115,7 +115,7 @@ export const POPUP_CLASS = '#32768';
  *     menuOf: (handle: number) => any, submenuOf: (item: any) => any, bar: BarOf,
  *     take: (thread: unknown) => any, threadId: (thread: unknown) => number | null,
  *     filter: (message: any, code: number, thread: unknown) => any, deliver: Function,
- *     translate: Function, repaintBar: Function, lineHeight: () => number }} TrackingHost
+ *     translate: Function, lineHeight: () => number, repaintBar: (of: any) => any }} TrackingHost
  */
 
 /** @param {TrackingHost} given */
