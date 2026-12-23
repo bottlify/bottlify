@@ -88,6 +88,7 @@ const I32_REINTERPRET_F32 = 0xbc;
 const I32_EXTEND16_S = 0xc1;
 const I64_REINTERPRET_F64 = 0xbd;
 import { BlockEdges, FLAGS, JUMP, TEST } from './edges.js';
+import { owedInto, owesBytes, touch, writesLow } from './low-bytes.js';
 import { SITE, callsOut, guestOf, inlineReturns, sited, withBlocks } from '../region.js';
 import {
     analyseX87, floatCondition, prepareX87, sameState, x87BlockEnd, x87BlockStart,
@@ -1848,6 +1849,16 @@ export class RegionEmitter {
                     long: this.width.bits === 64,
                     readsTested: context.flat !== true || this.layout.runBase !== undefined,
                     codeBase: this.layout.codeBase ?? 0 });
+        /** By block, the low bytes owed as it starts, as bits (`low-bytes.js`); null for none. */
+        this.owedIn = this.width.bits === 32 && context.undo === undefined
+            ? owedInto(this.region.blocks, this.labels) : null;
+        /** The registers whose low byte is owed here, and those it is right in both of. */
+        this.owedBytes = 0;
+        this.heldBytes = 0;
+        /** Whether a byte the current instruction writes may be owed. */
+        this.owing = false;
+        /** The locals of the low bytes of eax to ebx, -1 until made. */
+        this.byteLocals = i32Table(4).fill(-1);
         // Room for what a region's code comes to, a good sixteen bytes of wasm
         // for each of its bytes, rather than doubling up to it.
         this.b = context.m.draft(Math.min(1 << 16, 2 ** Math.ceil(Math.log2(Math.max(64,
@@ -2337,6 +2348,99 @@ export class RegionEmitter {
         }
     }
 
+    /** The local a register's low byte lies in, zero-extended. @param {number} r */
+    byteLocal(r){
+        if (this.byteLocals[r] < 0)
+        {
+            this.byteLocals[r] = this.localTypes.length + STATE_PARAMS;
+            this.localTypes.push(ValType.i32);
+        }
+        return this.byteLocals[r];
+    }
+
+    /** Whether that local has the byte as it is. @param {number} r */
+    hasByte(r){
+        return ((this.owedBytes | this.heldBytes) >> r & 1) !== 0;
+    }
+
+    /** Its byte is in the local alone. @param {number} r */
+    oweByte(r){
+        this.owedBytes |= 1 << r;
+        this.heldBytes &= ~(1 << r);
+    }
+
+    /** The register is written whole: nothing is owed to it. @param {number} r */
+    dropByte(r){
+        this.owedBytes &= ~(1 << r);
+        this.heldBytes &= ~(1 << r);
+    }
+
+    /**
+     * An owed low byte put into its register. In a branch only that way has it, so it stays
+     * owed: paid twice it is the same.
+     *
+     * @param {number} r
+     */
+    payByte(r){
+        const local = this.width.regLocal[r];
+        this.b.localGet(local).i32const(0xffffff00 | 0).op(I32.and).localGet(this.byteLocal(r))
+            .op(I32.or).localSet(local);
+        if (this.controls.length === this.blockDepth)
+        {
+            this.owedBytes &= ~(1 << r);
+            this.heldBytes |= 1 << r;
+        }
+    }
+
+    /** Every low byte owed, paid. */
+    payBytes(){
+        for (let r = 0; r < 4; r++)
+        {
+            if ((this.owedBytes >> r & 1) !== 0)
+            {
+                this.payByte(r);
+            }
+        }
+    }
+
+    /** Takes a register's low byte out into its local. @param {number} r */
+    takeByte(r){
+        this.b.localGet(this.width.regLocal[r]).i32const(0xff).op(I32.and)
+            .localSet(this.byteLocal(r));
+        if (this.controls.length === this.blockDepth)
+        {
+            this.heldBytes |= 1 << r;
+        }
+    }
+
+    /**
+     * The low bytes as the block at `label` takes them, before a way into it: those it
+     * starts with owed in their locals, the others in their registers.
+     *
+     * @param {number} label
+     */
+    bringBytes(label){
+        const wanted = this.owedIn?.[label] ?? 0;
+        for (let r = 0; r < 4; r++)
+        {
+            const bit = 1 << r;
+            if ((wanted & bit) !== 0 && !this.hasByte(r))
+            {
+                this.takeByte(r);
+            }
+            else if ((wanted & bit) === 0 && (this.owedBytes & bit) !== 0)
+            {
+                this.payByte(r);
+            }
+        }
+    }
+
+    /** The low bytes as block `index` starts with them. @param {number} index */
+    startBytes(index){
+        this.owedBytes = this.owedIn?.[index] ?? 0;
+        this.heldBytes = 0;
+    }
+
     /** The i32 local a run of pushes keeps esp as it is after the run in (`stackRun`). */
     stackRunLocal(){
         if (this.runLocal < 0)
@@ -2766,6 +2870,19 @@ export class RegionEmitter {
         this.b.i32const(1).globalSet(this.context.entered);
         this.loadState(true);
         this.resetRun(true);
+        // Any block may be the one entered: the bytes one of them starts with owed.
+        let owed = 0;
+        for (let i = this.owedIn === null ? -1 : this.owedIn.length - 1; i >= 0; i--)
+        {
+            owed |= /** @type {Uint8Array} */ (this.owedIn)[i];
+        }
+        for (let r = 0; r < 4; r++)
+        {
+            if ((owed >> r & 1) !== 0)
+            {
+                this.takeByte(r);
+            }
+        }
     }
 
     /**
@@ -5819,6 +5936,7 @@ export class RegionEmitter {
         this.blockRetired = this.copying ? 0 : this.countIn[index];
         this.blockCarried = this.blockRetired;
         this.staleCheck = false;
+        this.startBytes(index);
         this.current = block.instructions[0];
         if (this.x87.active)
         {
@@ -5876,6 +5994,7 @@ export class RegionEmitter {
      * @param {number} index  the block fallen into
      */
     fallInto(index){
+        this.bringBytes(index);
         this.bringCount(this.copying ? 0 : this.countIn[index]);
         if (this.takesFrom(index))
         {
@@ -6050,6 +6169,7 @@ export class RegionEmitter {
         this.blockCarried = this.blockRetired;
         this.blockDepth = this.controls.length;
         this.blockIndex = index;
+        this.startBytes(index);
         this.at = -1;
         // Until the next block starts, what is written is this block's: its
         // instructions and its ways out.
@@ -6664,6 +6784,8 @@ export class RegionEmitter {
         {
             this.lows.clear();
         }
+        // Another copy of the block, in a loop hoisted, starts as the first did.
+        this.startBytes(index);
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && this.context.markBlocks)
         {
             // By the block's place in the region as formed, which its reader
@@ -6710,7 +6832,28 @@ export class RegionEmitter {
             {
                 emitGroupChecks(this, windows);
             }
+            // With no byte apart and none written there is nothing to owe or to pay.
+            this.owing = this.width.bits === 32 && this.context.undo === undefined
+                && ((this.owedBytes | this.heldBytes) !== 0 || writesLow(instruction))
+                && owesBytes(instruction);
+            if (!this.owing && this.owedBytes !== 0)
+            {
+                this.payBytes();
+                this.owedBytes = 0;
+            }
             const done = emitInstruction(this, instruction, flagsLive);
+            if (this.owing)
+            {
+                // Paid by the instruction as it read the register, or written whole.
+                const { changed } = touch(instruction);
+                this.owedBytes &= ~changed;
+                this.heldBytes &= ~changed;
+                this.owing = false;
+            }
+            else
+            {
+                this.heldBytes = 0;
+            }
             if (this.frames !== null)
             {
                 this.frames.armed = -1;
@@ -6778,6 +6921,11 @@ export class RegionEmitter {
             }
         }
         this.settleLows(null, true);
+        if (this.loopsOntoItself(index))
+        {
+            // Its way back may be a branch of the loop's own making.
+            this.bringBytes(index);
+        }
         return true;
     }
 
@@ -6955,7 +7103,7 @@ export class RegionEmitter {
         {
             this.open(controlName('entry', k), EMPTY);
         }
-        b.localGet(this.width.regLocal[table.index]);
+        b.localGet(registerLocal(this, table.index));
         b.brTable(table.entries.map((_, i)=>{
             const k = arms.indexOf(i);
             return k < 0 ? this.depthOf('switchOn') : this.depthOf(controlName('entry', k));
@@ -7138,7 +7286,7 @@ export class RegionEmitter {
         const wide = !instruction.prefixes.address;
         const long = this.width.bits === 64;
         const quad = long && wide;
-        b.localGet(this.width.regLocal[1]);
+        b.localGet(registerLocal(this, 1));
         if (long && !wide)
         {
             b.op(I64.wrap);
@@ -7221,6 +7369,7 @@ export class RegionEmitter {
             this.exitAt(target, Exit.UNTRANSLATED);
             return;
         }
+        this.bringBytes(label);
         if (this.x87.active && !x87Edge(this, label))
         {
             // The target block is compiled for another top than the one
@@ -7521,6 +7670,7 @@ export class RegionEmitter {
         }
         // This way out has the owed lanes; the block's way on still owes them.
         this.settleLows(null, false);
+        this.payBytes();
         if (this.staleCheck)
         {
             // The instruction stored and leaves in the same breath (a call):

@@ -2562,6 +2562,11 @@ export function readOp(e, operand){
         case 'reg':
         {
             const reg = /** @type {number} */ (operand.reg);
+            if (operand.size === 1 && !operand.high && e.hasByte(reg))
+            {
+                b.localGet(e.byteLocal(reg));
+                return;
+            }
             b.localGet(registerLocal(e, reg));
             if (isLong(e))
             {
@@ -2693,13 +2698,29 @@ function finishWrite(e, operand, offset, exact = false){
  */
 export function writeReg(e, reg, size, high, exact = false){
     const { b } = e;
-    const local = registerLocal(e, reg);
     if (isLong(e))
     {
-        writeLongReg(e, local, size, high, exact);
+        writeLongReg(e, registerLocal(e, reg), size, high, exact);
         return;
     }
-    if (size === 4 || !high && widenedNext(e, reg, size))
+    if (size === 1 && !high && e.owing)
+    {
+        if (!exact)
+        {
+            b.i32const(0xff).op(I32.and);
+        }
+        b.localSet(e.byteLocal(reg));
+        e.oweByte(reg);
+        return;
+    }
+    if (size === 4)
+    {
+        e.dropByte(reg);
+        b.localSet(registerLocal(e, reg));
+        return;
+    }
+    const local = registerLocal(e, reg);
+    if (!high && widenedNext(e, reg, size))
     {
         b.localSet(local);
         return;

@@ -277,6 +277,8 @@ const EMITTED = {
     243: 'be780e0c884622fb',
     // A block charges the count its likeliest way in brings, at a join too.
     244: '3ad3675554ade839',
+    // A low byte lies apart from its register until that is read whole.
+    245: '3bc9f5553c0086e2',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

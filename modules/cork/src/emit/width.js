@@ -119,11 +119,19 @@ export const widthOf = (layout, features = {})=>(layout.bits === 64 ? WIDTH_64
     : layout.placed === true && features.simd === true ? WIDTH_32_PLACED : WIDTH_32);
 
 /**
- * The local a guest register lives in, in the region being emitted.
+ * The local a guest register lives in, in the region being emitted, whole: a low byte owed to
+ * it (`low-bytes.js`) is paid first.
  *
- * @param {{ width: Width }} e @param {number} r
+ * @param {{ width: Width, owedBytes: number, payByte: (r: number) => void }} e
+ * @param {number} r
  */
-export const registerLocal = (e, r)=>e.width.regLocal[r];
+export const registerLocal = (e, r)=>{
+    if (e.owedBytes !== 0 && (e.owedBytes >> r & 1) !== 0)
+    {
+        e.payByte(r);
+    }
+    return e.width.regLocal[r];
+};
 
 /** What a shift or rotate takes of its count: mod 64 for a quadword, mod 32 else. @param {number} size */
 export const shiftCountMask = size=>(size === 8 ? 63 : 31);
