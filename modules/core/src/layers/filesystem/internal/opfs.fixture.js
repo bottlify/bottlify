@@ -14,7 +14,8 @@
 import { utf8 } from '../../../system/text.js';
 
 /**
- * @typedef {{ kind: 'file', data: Uint8Array, locked: boolean, modified: number }} FileNode
+ * @typedef {{ kind: 'file', data: Uint8Array, locked: boolean, modified: number,
+ *     room?: ArrayBuffer }} FileNode
  * @typedef {{ kind: 'directory', children: Map<string, FileNode | DirectoryNode> }} DirectoryNode
  */
 
@@ -69,9 +70,15 @@ export function fakeOpfs({ quota = Infinity } = {}){
                     {
                         throw new DOMException('the origin is out of room', 'QuotaExceededError');
                     }
-                    const grown = new Uint8Array(end);
-                    grown.set(node.data);
-                    node.data = grown;
+                    // Room for as much again: an append that copied the file each time took
+                    // seconds over a page file of some hundred megabytes.
+                    if (node.data.buffer !== node.room || end > node.room.byteLength)
+                    {
+                        const room = new Uint8Array(end * 2);
+                        room.set(node.data);
+                        node.room = room.buffer;
+                    }
+                    node.data = new Uint8Array(node.room, 0, end);
                 }
                 node.data.set(from, at);
                 node.modified = ++clock;

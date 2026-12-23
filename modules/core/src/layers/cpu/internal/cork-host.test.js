@@ -1017,7 +1017,16 @@ test('a source\'s frame whose bytes are not there yet is waited for and then rea
     const h = spaceHost({ run: await spaceRun() });
     const source = testSource({ later: [0x4001] });
     assert.equal(h.source(0x40000000, 0x40020000, source), true);
+    // The figures look at every page of the run: a short machine faults thousands a second.
+    const frames = h.frames();
+    const { figures } = frames;
+    let asked = 0;
+    frames.figures = ()=>{
+        asked++;
+        return figures.call(frames);
+    };
     assert.deepEqual([...h.readPhysical(0x40010004, 1)], [0x01]);
+    assert.equal(asked, 0, 'a fault asks the frames for no figures');
     assert.deepEqual([...source.fills], [[0x4001, 1]]);
     assert.equal(h.frames().figures().fillLater, 1, 'once on its way, not lost');
     assert.equal(h.frames().figures().fillFailed, 0);
