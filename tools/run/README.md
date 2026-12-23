@@ -142,6 +142,15 @@ too).
 | `--prefetch` | off | with `--store local`: fill the rest of the cache from the bundle in the background beyond whatever the run itself reads, for a fuller warm-up between runs at the cost of the bandwidth to do it |
 | `--export-translations FILE` | off | once the run ends, what the translator made of the title (`app.exportTranslations()`, the store kept to what its lookups can reach) is written to FILE as the seed a bundle carries; `node tools/bundles/make-btl.mjs translations <bundle-id> FILE` puts it into the bundle, so every first run of it starts from those translations. The store is the origin's file system (`--worker` for its synchronous handles), so a run on a kept profile (`--user-data-dir`, `--port`) exports what earlier runs made as well |
 
+`--cpu-profile`, `--heap-snapshot` and `--memory-dump` change what the others measure: take each in a
+run of its own. A profile keeps its samples in the renderer (malloc 78 and 81 MB in a dump, 45 and 43
+without) and slows the frames by about a tenth; a snapshot stops the engine for seconds, collects its
+heap first and leaves malloc larger (98 MB) in a dump taken after it; a dump collects every isolate,
+so a heap profile or a snapshot after it no longer sees the garbage. `/snapshot` needs
+`--cpu-profile`: read what a heap holds from it, not the footprint or the frame rate. (Two runs each
+of `gl-frames-program.mjs`, 50 draws, `--fake-gpu --executors 2 --memory 128`, the dump at 18 s, the
+snapshot at 10 s; headless Chromium 1243, 4-core Linux VM, 2026-12-23.)
+
 The run is headless unless `--headed`, on a fresh profile unless `--user-data-dir` names one.
 The browser flags it needs are in [`browser.mjs`](../lib/browser.mjs) (below).
 
