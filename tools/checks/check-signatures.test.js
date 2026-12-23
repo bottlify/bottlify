@@ -11,7 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compare, exportsOf, untypedOf } from './check-signatures.mjs';
+import { compare, exportsOf, routineCuts, untypedOf } from './check-signatures.mjs';
 
 const handler = ()=>0;
 
@@ -39,4 +39,14 @@ test('a count that rose fails, and one that fell until it is written down', ()=>
     assert.equal(told({ a: 3, b: 1 }, 3), 1);
     assert.equal(told({ a: 2, b: 1, c: 1 }, 3), 1);
     assert.equal(told({ a: 2 }, 2), 2);
+});
+
+test('a routine of the program\'s called at its low dword is found, however it is called', ()=>{
+    const calls = (/** @type {string} */ text)=>routineCuts(text).map(({ call })=>call);
+    assert.deepEqual(calls('await call(proc >>> 0, [data], thread)'), ['call(proc >>> 0']);
+    assert.deepEqual(calls('host.call(\n    job.entry | 0,\n    [])'), ['call( job.entry | 0']);
+    assert.deepEqual(calls('h.callGuest({ args, entry: to >>> 0 })'),
+        ['callGuest({ args, entry: to >>> 0']);
+    assert.deepEqual(calls('call(wholeAddress(proc), [point.x >>> 0])'), []);
+    assert.deepEqual(routineCuts('one();\ncall(p >>> 0)').map(({ line })=>line), [2]);
 });

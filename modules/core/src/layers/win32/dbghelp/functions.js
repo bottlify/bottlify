@@ -18,7 +18,7 @@
  */
 
 import { fieldsOf, read, struct, write } from '../../../system/layout.js';
-import { forwarded, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 
 const ERROR_INVALID_ADDRESS = 487;
 /** The signatures an image begins with: MZ, and PE with two zero bytes. */
@@ -244,7 +244,7 @@ export function createDbghelpFunctions(host){
         {
             return fail(0, ERROR_INVALID_PARAMETER);
         }
-        const context = forwarded(args, 2);
+        const context = args[2];
         const thread = host.callerThread?.();
         for (const { base, name } of host.modules()
             .filter(each=>session.all || session.bases.has(each.base)))

@@ -52,7 +52,7 @@ import {
     IID_IOBJECT_WITH_SITE, IOBJECT_WITH_SITE_SLOTS, IID_IVIDEO_FRAME_STEP, IVIDEO_FRAME_STEP_SLOTS,
 } from './interfaces.js';
 import { describe, handlersOf } from '../common/com-interface.js';
-import { lowDword, lParamOf } from '../common/pointers.js';
+import { lowDword } from '../common/pointers.js';
 import { createStreaming } from './stream.js';
 import { createSystemClock } from './clock.js';
 import { createMemoryAllocator } from './allocator.js';
@@ -357,7 +357,7 @@ function newGraphState(){
  * @typedef {Object} QuartzHost
  * @property {import('../common/guest.js').Guest} guest
  * @property {(message: { hwnd: number, message: number,
- *                        wParam: number, lParam: number }) => void} post
+ *                        wParam: number, lParam: number | bigint }) => void} post
  *           Puts a message in the thread's queue, which is how a graph reaches
  *           the window a program gave it.
  * @property {{ open: (path: string) => VideoClip | Promise<VideoClip | null> | null }
@@ -489,7 +489,7 @@ function createQuartz(host){
         }
         if (hwnd !== 0)
         {
-            host.post({ hwnd, message, wParam: 0, ...lParamOf(instance) });
+            host.post({ hwnd, message, wParam: 0, lParam: instance });
         }
     };
 

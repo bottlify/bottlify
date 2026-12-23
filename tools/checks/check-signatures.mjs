@@ -17,7 +17,8 @@
  *   - `patches`: places where a handler makes an address or a dword of its own parameter again
  *     (`wholeAddress(p)`, `p >>> 0`, `p | 0`, ...) though its declared type did at the boundary,
  *     or compares an unsigned one with -1; and every remake in a handler whose spec has no
- *     signature written in it. A sign changed on purpose (`p >>> 0` of an `int`) is none.
+ *     signature written in it. A sign changed on purpose (`p >>> 0` of an `int`) is none. A
+ *     routine of the program's called at its low dword is one wherever it is.
  *
  * The exports are read of win32 and the layers above it as the bridge is handed them, so one
  * made by a helper or an alias counts as any other. COM methods are check-method-signatures.mjs's.
@@ -78,6 +79,20 @@ export function exportsOf(libraries){
 }
 
 /**
+ * Where a routine of the program's is called at its low dword (`call(proc >>> 0, ...)`,
+ * `callGuest({ entry: proc >>> 0 })`): one in an image kept past 4 GiB lies elsewhere, and
+ * the program ran zeros there. It is passed on as it came: the bridge makes it whole, once.
+ *
+ * @param {string} text  a source file's
+ * @returns {{ line: number, call: string }[]}
+ */
+export function routineCuts(text){
+    const cut = /\b(?:call|callGuest)\(\s*(?:\{[^}]*?\bentry:\s*)?[\w$.[\]]+\s*(?:>>>|\|)\s*0\b/g;
+    return [...text.matchAll(cut)].map(one=>({
+        line: text.slice(0, one.index).split('\n').length, call: one[0].replace(/\s+/g, ' ') }));
+}
+
+/**
  * The patches of every handler of the layers, by patch.
  *
  * @returns {Record<string, string[]>}
@@ -93,7 +108,13 @@ export function patches(){
             continue;
         }
         const path = join(entry.parentPath, entry.name);
-        const source = sourceOf(path, readFileSync(path, 'utf8'));
+        const text = readFileSync(path, 'utf8');
+        for (const { line, call } of routineCuts(text))
+        {
+            (found['a routine at its dword'] ??= []).push(
+                `${path.slice(REPO_ROOT.length + 1)}:${line} ${call}`);
+        }
+        const source = sourceOf(path, text);
         for (const { sites, spec } of handlersOf(source))
         {
             const declared = declaredOf(spec);

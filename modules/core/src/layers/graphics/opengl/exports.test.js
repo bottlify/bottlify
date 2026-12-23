@@ -138,7 +138,6 @@ test('a double-precision entry point takes twice the stack of its float twin', (
     // The whole reason the sizes are written out rather than derived: a
     // GLdouble is two words, and every derivation from a JavaScript parameter
     // list says one.
-    const { table } = library();
 
     assert.equal(bytesOf('glVertex3f'), 12);
     assert.equal(bytesOf('glVertex3d'), 24);
@@ -151,7 +150,6 @@ test('a double-precision entry point takes twice the stack of its float twin', (
 });
 
 test('an argument list is the C one, not the implementation\'s', ()=>{
-    const { table } = library();
 
     // glGenTextures answers with an array here and takes an out-pointer there.
     assert.equal(bytesOf('glGenTextures'), 8);

@@ -27,7 +27,8 @@ import { writeRecords } from '../../../system/records.js';
 import { decodeAnsi, encodeAnsi, encodeAnsiInto } from '../kernel32/locale.js';
 import { withGuestBlock } from '../common/kept.js';
 import { userLayouts } from './structs.js';
-import { addressParams, messageAddress, wholeAddress } from '../common/pointers.js';
+import { withParams } from '../common/message.js';
+import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
 const WM_CREATE = 0x0001;
@@ -200,7 +201,7 @@ const andThen = (value, then)=>(typeof value?.then === 'function'
  * @property {number} message
  * @property {number} wParam
  * @property {number} lParam
- * @property {import('../common/pointers.js').WideParams} [wide]
+ * @property {import('../common/message.js').Params['whole']} [whole]
  * @property {boolean} [unicode]  whether its text is wide; ANSI when absent
  */
 
@@ -230,13 +231,14 @@ export function translated(memory, message, toUnicode, call, style = undefined){
     }
     /** @type {M} */
     const converted = { ...message, unicode: toUnicode };
-    const source = messageAddress(message);
+    const source = message.lParam;
     switch (message.message >>> 0){
         case WM_CHAR:
         case WM_DEADCHAR:
         case WM_SYSCHAR:
         case WM_SYSDEADCHAR:
-            return call({ ...converted, wParam: convertCharacter(message.wParam, toUnicode) });
+            return call(withParams(converted,
+                { wParam: convertCharacter(message.wParam, toUnicode) }));
         case WM_SETTEXT:
         {
             if (source === 0)
@@ -366,13 +368,7 @@ export function translated(memory, message, toUnicode, call, style = undefined){
  * @param {number} address @param {number} [kind] @returns {M}
  */
 function withAddress(memory, message, address, kind = message.message){
-    const changed = { ...message, message: kind, lParam: address };
-    const wide = addressParams(memory.guest.pointerSize, address, message.wide);
-    if (wide)
-    {
-        changed.wide = wide;
-    }
-    return changed;
+    return { ...withParams(message, { lParam: address }), message: kind };
 }
 
 /**

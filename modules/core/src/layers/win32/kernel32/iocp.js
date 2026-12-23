@@ -34,7 +34,7 @@ import { overlappedLayout, overlappedPosition, overlappedResult } from '../commo
 import { dueInMs } from './due-time.js';
 import { nameToWalk, readObjectAttributes } from './object-attributes.js';
 import { TAKEN } from './named-objects.js';
-import { pointerArg, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 
 /** Codes this surface reports. */
 const ERROR_SUCCESS = 0;
@@ -406,7 +406,7 @@ export function createIoCompletionPorts(host){
             handler: args=>{
                 const [file, existing] = args;
                 // The key comes back as it went in, all of a 64-bit caller's.
-                const key = pointerArg(args, 2);
+                const key = args[2];
                 reportHangs();
                 const bindable = (file >>> 0) !== INVALID_HANDLE_VALUE && file !== 0;
                 if ((existing >>> 0) !== 0)
@@ -458,7 +458,7 @@ export function createIoCompletionPorts(host){
                 }
                 post(port, {
                     transferred: transferred >>> 0,
-                    key: pointerArg(args, 2),
+                    key: args[2],
                     overlapped: wholeAddress(overlapped),
                 });
                 host.setLastError(ERROR_SUCCESS);

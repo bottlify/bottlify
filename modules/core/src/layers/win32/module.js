@@ -160,7 +160,10 @@ function messageEntryText(guest, entry){
     return guest.text(entry + 4, wide, Math.max(0, guest.u16(entry) - 4));
 }
 import { SHARED_RESOURCE_HANDLE } from './ntdll/query.js';
-import { paramsOf, recordAnswer, wholeAddress } from './common/pointers.js';
+import {
+    SUBCLASS_PROCEDURE, WINDOW_PROCEDURE, messageParams, numberOf, paramsOf,
+} from './common/message.js';
+import { wholeAddress } from './common/pointers.js';
 import { createEventSignals } from './event-signals.js';
 import { safeArrayLayout } from './common/safearray.js';
 import { utf16z } from './common/utf16.js';
@@ -906,11 +909,11 @@ export function createWin32Module(){
             /**
              * One library's, each by its name.
              *
-             * @param {string} library
+             * @param {() => Record<string, any>} library  read at the call
              * @returns {(name: string, args: number[], thread?: any) => any}
              */
             const exportsOf = library=>(name, args, thread)=>
-                bridge.callExport(libraries[library][name], args, thread);
+                bridge.callExport(library()[name], args, thread);
             const { arrived } = lazyLibraries;
             const SAFEARRAY = safeArrayLayout(pointerSize);
             /**
@@ -1391,6 +1394,7 @@ export function createWin32Module(){
             /** @type {{ text: string | null, version: number }} */
             const pasteboard = { text: null, version: 0 };
             const queue = createMessageQueue({
+                pointerSize,
                 onThreadEnd: kernel.onThreadEnd,
                 now: ()=>kernel.clock.virtualTime(),
                 timeNow: ()=>kernel.timeNow(),
@@ -1747,7 +1751,7 @@ export function createWin32Module(){
                 },
                 queueApc: (thread, routine, args)=>apcs.queue(thread, routine, args),
                 // CallNamedPipe's steps, each the export a program would call.
-                call: exportsOf('KERNEL32.dll'),
+                call: exportsOf(()=>libraries['KERNEL32.dll']),
                 divergence: config?.divergence,
             });
 
@@ -1974,7 +1978,7 @@ export function createWin32Module(){
                                 libraries['MSVFW32.dll'].ICDecompress
                                     .handler([hic, flags, format, data, output, bits]),
                         },
-                        acm: { call: exportsOf('MSACM32.dll') },
+                        acm: { call: exportsOf(()=>libraries['MSACM32.dll']) },
                         allocate: bytes=>heap.allocate(bytes),
                         free: address=>heap.free(address),
                         callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
@@ -2908,10 +2912,10 @@ export function createWin32Module(){
                 if (apartmentClass === 0)
                 {
                     const procedure = bridge.register('<OleMainThreadWndProc>', {
-                        argBytes: 16,
+                        sig: WINDOW_PROCEDURE,
                         /** @param {number[]} args */
                         handler: ([hwnd, message, wParam, lParam])=>{
-                            const own = apartmentProcedures.get(hwnd >>> 0);
+                            const own = apartmentProcedures.get(hwnd);
                             if (own && message === 0x0400)
                             {
                                 return own(message);
@@ -2920,7 +2924,7 @@ export function createWin32Module(){
                             {
                                 // Detach first. A cancellation callback may open
                                 // another apartment window while this one closes.
-                                apartmentProcedures.delete(hwnd >>> 0);
+                                apartmentProcedures.delete(hwnd);
                                 const done = own(message);
                                 if (typeof done !== 'number')
                                 {
@@ -3149,7 +3153,7 @@ export function createWin32Module(){
             // which a program reaches through COM as well as through exports.
             /** @param {string} name @param {number[]} args @returns {Promise<number>} */
             const kernel32Call = async(name, args)=>
-                (await exportsOf('KERNEL32.dll')(name, args)) >>> 0;
+                (await exportsOf(()=>libraries['KERNEL32.dll'])(name, args)) >>> 0;
             /** @returns {import('./mfplat/bytestream.js').FileCalls} */
             const mfFiles = ()=>({
                 open: async(path, access, share, disposition, flags)=>{
@@ -3285,7 +3289,7 @@ export function createWin32Module(){
                     allocate: bytes=>heap.allocate(bytes),
                     /** @param {number} address */
                     free: address=>heap.free(address),
-                    oleaut32: exportsOf('OLEAUT32.dll'),
+                    oleaut32: exportsOf(()=>libraries['OLEAUT32.dll']),
                 },
                 system: calling(reached('ole32.dll')),
                 threadId: ()=>kernel.currentThread().id >>> 0,
@@ -3364,7 +3368,7 @@ export function createWin32Module(){
                 threadStart: ()=>threadCalls.start(),
                 // What a callback asks to be done once it returns, by the
                 // kernel32 call that does it, on the pool thread it ran on.
-                call: exportsOf('KERNEL32.dll'),
+                call: exportsOf(()=>libraries['KERNEL32.dll']),
                 callGuest: call=>bridge.callGuest(call),
                 // A thread pool I/O object takes its file's completions as a
                 // port would.
@@ -3638,8 +3642,8 @@ export function createWin32Module(){
              *
              * @param {unknown} thread @param {string} name @param {number[]} args
              */
-            const callAs = async(thread, name, args)=>(await exportsOf('KERNEL32.dll')(
-                name, args, thread)) >>> 0;
+            const callAs = async(thread, name, args)=>
+                (await exportsOf(()=>libraries['KERNEL32.dll'])(name, args, thread)) >>> 0;
 
             /**
              * A program started by CreateProcessW on a thread's behalf, as
@@ -3746,7 +3750,7 @@ export function createWin32Module(){
                 call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                 callerThread: ()=>bridge.callerThread(),
                 procedure: (name, handler)=>bridge.register(`<${name}>`,
-                    { argBytes: 16, handler }),
+                    { sig: WINDOW_PROCEDURE, handler }),
                 findResource: (instance, type, name)=>
                     modules.findResource?.(instance, type, name) ?? null,
                 moduleBase: instance=>modules.moduleBase?.(instance) ?? 0,
@@ -4965,12 +4969,14 @@ export function createWin32Module(){
                         guest,
                         files: volume,
                         drives: ()=>filesystem.drives(),
-                        user32: exportsOf('USER32.dll'),
+                        user32: exportsOf(()=>libraries['USER32.dll']),
                         callerThread: ()=>bridge.callerThread(),
                         allocate: bytes=>heap.allocate(bytes),
                         release: address=>heap.free(address),
                         procedure: (name, handler)=>bridge.register(`<${name}>`,
-                            { argBytes: 16, handler }),
+                            { sig: WINDOW_PROCEDURE,
+                                /** @param {number[]} args */
+                                handler: args=>handler(args.map(numberOf)) }),
                     },
                     // The item dialogs' shell items, and the program's objects they call.
                     items: {
@@ -5127,8 +5133,8 @@ export function createWin32Module(){
                     free: address=>allocator.free(wholeAddress(address)),
                     withFile: withVolumeFile,
                     writeFile: (path, bytes)=>saveFile(volume, path, bytes) === true,
-                    gdi32: exportsOf('GDI32.dll'),
-                    user32: exportsOf('USER32.dll'),
+                    gdi32: exportsOf(()=>libraries['GDI32.dll']),
+                    user32: exportsOf(()=>libraries['USER32.dll']),
                     // A program's IStream, called on the thread that called GDI+.
                     callGuest: (entry, args)=>bridge.callGuest({ entry, args,
                         thread: kernel.currentThread() }),
@@ -5657,7 +5663,7 @@ export function createWin32Module(){
                     trustedRoots: ()=>config?.trustedRoots,
                     now: ()=>kernel.clock.wallClock(),
                     divergence: config?.divergence,
-                    crypt32: exportsOf('CRYPT32.dll'),
+                    crypt32: exportsOf(()=>libraries['CRYPT32.dll']),
                     allocate: bytes=>{
                         const at = heap.allocate(bytes);
                         if (at !== 0)
@@ -5806,7 +5812,7 @@ export function createWin32Module(){
                         glyph: (code, font, read, arg)=>config?.graphics?.glyph?.(code, font, read,
                             arg) ?? null,
                     },
-                    gdi: exportsOf('GDI32.dll') }),
+                    gdi: exportsOf(()=>libraries['GDI32.dll']) }),
                 // The monitor configuration API: one physical monitor, no DDC/CI.
                 'dxva2.dll': ({ createDxva2Functions })=>createDxva2Functions({ guest,
                     setLastError: setError, isMonitor: monitor=>monitor === PRIMARY_MONITOR }),
@@ -5965,32 +5971,22 @@ export function createWin32Module(){
                         }
                     },
                     dispatch: (wndProc, message, thread, guarded)=>{
-                        // The four arguments a window procedure declares, in
-                        // order: at 64 bits a WPARAM widens as the UINT it is
-                        // kept as, an LPARAM as the LONG (`callback.js`).
-                        // A value a 64-bit caller passed that a dword does not
-                        // say - a pointer past 2 GiB in an LPARAM, any past
-                        // 4 GiB - goes whole (`paramsOf`).
+                        // The four arguments a window procedure declares.
                         /** @type {(number | bigint)[]} */
-                        const args = [message.hwnd >>> 0, message.message >>> 0,
-                            ...paramsOf(message)];
+                        const args = [message.hwnd, message.message, ...paramsOf(message)];
                         if (guarded)
                         {
                             return callGuarded({ entry: wndProc,
                                 args: /** @type {any} */ (args), thread, failed: 0 });
                         }
                         const answer = bridge.callGuest({ entry: wndProc, args, thread });
-                        const { wide } = message;
-                        // An LRESULT a dword does not say, for the sender that
-                        // asked to be told (`wholeAnswer`).
-                        return wide === undefined ? answer : answer.then((
+                        // The LRESULT whole, a bigint where its dword does not say it.
+                        return pointerSize === 4 ? answer : answer.then((
                             /** @type {number} */ value)=>{
                             const { high } = /** @type {{ high?: number }} */ (answer);
-                            if (high !== undefined && high !== ((value | 0) < 0 ? 0xffffffff : 0))
-                            {
-                                recordAnswer(wide, BigInt(high) << 32n | BigInt(value >>> 0));
-                            }
-                            return value;
+                            return high === undefined || high === (value < 0 ? 0xffffffff : 0)
+                                ? value
+                                : BigInt.asIntN(64, BigInt(high) << 32n | BigInt(value >>> 0));
                         });
                     },
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
@@ -6131,11 +6127,10 @@ export function createWin32Module(){
                      *     lParam: number }) => number | Promise<number>} handler
                      */
                     registerProcedure: (name, handler)=>bridge.register(name, {
-                        argBytes: 16,
+                        sig: WINDOW_PROCEDURE,
                         /** @param {number[]} args */
                         handler: ([hwnd, message, wParam, lParam])=>handler({
-                            hwnd: hwnd >>> 0, message: message >>> 0,
-                            wParam: wParam >>> 0, lParam: lParam >>> 0,
+                            hwnd, message, ...messageParams(wParam, lParam, pointerSize),
                         }),
                     }),
                     // A class name under the thread's activation context: a
@@ -6186,7 +6181,7 @@ export function createWin32Module(){
                                 // comctl32's own SetWindowSubclass.
                                 subclassing: {
                                     procedure: (name, handler)=>bridge.register(`<${name}>`,
-                                        { argBytes: 24, handler }),
+                                        { sig: SUBCLASS_PROCEDURE, handler }),
                                     call: (name, args)=>calling(reached('COMCTL32.dll'))(
                                         'COMCTL32.dll', name, args) ?? 0,
                                     callerThread: ()=>bridge.callerThread(),

@@ -2093,7 +2093,7 @@ export function createTokenFunctions(host){
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [granted, desired])=>{
             const covered = (granted & desired) >>> 0;
-            return (all ? covered === (desired >>> 0) : covered !== 0) ? 1 : 0;
+            return (all ? covered === desired : covered !== 0) ? 1 : 0;
         },
     });
 
@@ -2127,8 +2127,16 @@ export function createTokenFunctions(host){
          */
         [TOKEN_NATIVES]: probedNatives({
             // No public header declares the first two: a count of bytes is all there is.
-            RtlAreAllAccessesGranted: { argBytes: 8, ...accessesGranted(true) },
-            RtlAreAnyAccessesGranted: { argBytes: 8, ...accessesGranted(false) },
+            RtlAreAllAccessesGranted: {
+                sig: 'BOOLEAN RtlAreAllAccessesGranted(ACCESS_MASK GrantedAccess, '
+                    + 'ACCESS_MASK DesiredAccess)',
+                ...accessesGranted(true),
+            },
+            RtlAreAnyAccessesGranted: {
+                sig: 'BOOLEAN RtlAreAnyAccessesGranted(ACCESS_MASK GrantedAccess, '
+                    + 'ACCESS_MASK DesiredAccess)',
+                ...accessesGranted(false),
+            },
             RtlMapGenericMask: mapGenericMask,
             NtOpenProcessToken: {
                 sig: 'NTSTATUS NtOpenProcessToken(HANDLE ProcessHandle, '

@@ -7,8 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    argBytesOf, declarationOf, isDeclared, kindOf, parametersOf, partsOf, pointersOf, resultKindOf,
-    returnsPointer, shapeOf, slotsOf,
+    argBytesOf, declarationOf, isDeclared, kindOf, layoutOf, namesOf, outsOf, parametersOf, partsOf,
+    pointersOf, resultKindOf, returnsPointer, shapeOf, slotsOf,
 } from './signature.js';
 
 test('each parameter has the kind its typedef names, and its dwords of the 32-bit stack', ()=>{
@@ -130,4 +130,87 @@ test('a spec is declared by a signature, a decorated name or a field, not by its
     assert.equal(isDeclared(/** @type {any} */ ({ argBytes: 8, addresses: [1] })), true);
     assert.equal(isDeclared(/** @type {any} */ ({ argBytes: 8 }), { name: 'MsiLoadStringW' }),
         false);
+});
+
+test('a signature is laid out as the 32-bit stack has it', ()=>{
+    const layout = layoutOf('AUDCLNT_SHAREMODE mode, DWORD flags, REFERENCE_TIME duration,'
+        + ' REFERENCE_TIME period, const WAVEFORMATEX *format, LPCGUID session');
+    assert.deepEqual(layout.quad, [2, 4]);
+    assert.deepEqual(layoutOf('double x, float y, GUID g, POINT p').floats, { 0: 'f64', 2: 'f32' });
+    assert.deepEqual(layoutOf('CLSID clsid, POINT pt').structs, { 0: 4 });
+    assert.deepEqual(layoutOf('void').quad, []);
+});
+
+test('a return type is an address by its star, its LP prefix or its name', ()=>{
+    for (const type of ['LPVOID', 'void *', 'const char*', 'PVOID', 'HMODULE', 'SIZE_T', 'FARPROC',
+        'IDirect3D9*', 'LPWSTR'])
+    {
+        assert.equal(returnsPointer(type), true, type);
+    }
+    for (const type of ['HANDLE', 'LRESULT', 'BOOL', 'DWORD', 'HRESULT', 'LONG_PTR', 'HWND', 'int'])
+    {
+        assert.equal(returnsPointer(type), false, type);
+    }
+});
+
+test('the dwords that hold an address, as the 32-bit layout counts them', ()=>{
+    assert.deepEqual(pointersOf('LPVOID at, SIZE_T size, DWORD type, DWORD protect'), [0, 1]);
+    assert.deepEqual(pointersOf('HANDLE file, LONGLONG offset, PVOID out, const char *name'),
+        [3, 4]);
+    assert.deepEqual(pointersOf('GUID g, void *p'), [4]);
+    assert.deepEqual(pointersOf('void'), []);
+});
+
+test('a pointer out is a pointer typedef with one star more, or any type with two', ()=>{
+    assert.deepEqual(outsOf('REFIID riid, LPVOID *ppv'), [1]);
+    assert.deepEqual(outsOf('UINT32 index, IDWriteFont**'), [1]);
+    assert.deepEqual(outsOf('WCHAR const **text, LPOLESTR *name, LPSTREAM *stream'), [0, 1, 2]);
+    assert.deepEqual(outsOf('DWORD *count, RECT*, FILETIME *time, SIZE_T *size, void const *key'),
+        [], 'a count, a structure, a size and an address in are none');
+});
+
+test('a P... name that is an enum by value holds no address', ()=>{
+    assert.deepEqual(pointersOf('PROCESS_DPI_AWARENESS value'), []);
+    assert.deepEqual(pointersOf('HANDLE request, POWER_REQUEST_TYPE type'), []);
+    assert.deepEqual(pointersOf('POWER_INFORMATION_LEVEL level, PVOID in, ULONG size, PVOID out,'
+        + ' ULONG outSize'), [1, 3]);
+    assert.deepEqual(pointersOf('HKEY root, const GUID *scheme, const GUID *sub,'
+        + ' POWER_DATA_ACCESSOR access, ULONG index, UCHAR *buffer, DWORD *size'), [1, 2, 5, 6]);
+});
+
+test('a REF... typedef is a const pointer: REFIID, REFCLSID, REFGUID are addresses', ()=>{
+    assert.deepEqual(pointersOf('REFCLSID rclsid, LPUNKNOWN outer, DWORD context, REFIID riid,'
+        + ' LPVOID *out', { addresses: true }), [0, 1, 3, 4]);
+    assert.deepEqual(pointersOf('REFGUID g, REFPROPVARIANT v, REFPROPERTYKEY k, REFFMTID f,'
+        + ' REFKNOWNFOLDERID id'), [0, 1, 2, 3, 4]);
+    // Not a REF typedef of a pointer: a 100 ns count and a double of seconds by value.
+    assert.deepEqual(pointersOf('REFERENCE_TIME start, REFTIME seconds, void *p'), [4]);
+});
+
+test('a bare name is of the type before it, as C declares it; a lone type is unnamed', ()=>{
+    // gluUnProject: three doubles before the pointers, not three dwords.
+    assert.deepEqual(pointersOf('GLdouble winX, winY, winZ, const GLdouble *model,'
+        + ' const GLdouble *proj, const GLint *viewport, GLdouble *objX, *objY, *objZ'),
+    [6, 7, 8, 9, 10, 11]);
+    assert.deepEqual(pointersOf('HWND, int, LPCSTR, UINT'), [2]);
+    // A va_list is the address of the arguments.
+    assert.deepEqual(pointersOf('char *buffer, const char *format, va_list'), [0, 1, 2]);
+});
+
+test('a signature that names several functions at once is each of them', ()=>{
+    assert.deepEqual(namesOf('EnumSystemLocalesA/W'), ['EnumSystemLocalesA', 'EnumSystemLocalesW']);
+    assert.deepEqual(namesOf('GetTextExtentExPointA/W/I'),
+        ['GetTextExtentExPointA', 'GetTextExtentExPointW', 'GetTextExtentExPointI']);
+    assert.deepEqual(namesOf('Get/SetConsoleCursorInfo'),
+        ['GetConsoleCursorInfo', 'SetConsoleCursorInfo']);
+    assert.deepEqual(namesOf('Read/WriteConsoleOutputA/W'), ['ReadConsoleOutputA',
+        'ReadConsoleOutputW', 'WriteConsoleOutputA', 'WriteConsoleOutputW']);
+    assert.deepEqual(namesOf('Module32First/Module32FirstW'), ['Module32First', 'Module32FirstW']);
+    assert.deepEqual(namesOf('lstrlenA'), ['lstrlenA']);
+    assert.deepEqual(layoutOf('HDC hdc, const DEVMODEA/W *init').quad, []);
+});
+
+test('a size is wide but no address', ()=>{
+    assert.deepEqual(pointersOf('LPVOID at, SIZE_T size', { addresses: true }), [0]);
+    assert.deepEqual(pointersOf('ULONG_PTR key, void *p', { addresses: true }), [1]);
 });

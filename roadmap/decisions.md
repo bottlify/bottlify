@@ -620,16 +620,14 @@ builds this project's fixtures emits /EHs tables, so no program here exercises i
 called by the dispatcher throws from inside the walk, which the 64-bit dispatcher has no test for.
 Revisit when a 64-bit program is found that needs it. *2026-10-29.*
 
-**A63. A 64-bit process's window messages carry 32-bit WPARAM and LPARAM values.** The
-message queue and every handler that sends, posts or answers a message keep its parameters as
-the dwords a 32-bit process has; at 64 bits a value is widened as its type widens a 32-bit one,
-a WPARAM (UINT_PTR) zero-extended and an LPARAM (LONG_PTR) sign-extended, when it reaches a
-window procedure, a hook procedure (and the next one through CallNextHookEx) or a MSG, and an
-LRESULT is sign-extended into RAX, a late one included. Every
-pointer and handle the engine hands out lies below 2 GiB, so a pointer in either parameter
-reaches the procedure whole and -1 is -1; a value that needs the high half of a quadword loses
-it. Carrying quadwords through the queue would change every handler that reads a message;
-revisit when a program is found that passes one. *2026-10-29.*
+**A63. A message's WPARAM and LPARAM are kept whole, and a value no number holds is its dword to
+the host's own controls.** The queue, a send, a post, a hook and a MSG hold the two as numbers: a
+WPARAM (UINT_PTR) unsigned, an LPARAM (LONG_PTR) by its sign, the dwords unsigned in a 32-bit
+process. A program's procedure is handed what was sent, and the sender what the procedure
+answered, all 64 bits of either. A quadword past 2^53 - a program's own value, no pointer or
+handle of ours - is kept as a bigint beside its low dword, and a control on this side (a list box,
+DefWindowProc) reckons with the dword: Windows' own would read such a wParam as an index it
+refuses. *2026-10-29, where the two were dwords; revisited 2026-12-23.*
 
 **A64. A run is on a 64-bit Windows when its first program is a 64-bit one.** A 64-bit process
 needs a 64-bit Windows beneath it, and a 32-bit process started on that machine runs under WOW64:
@@ -2672,8 +2670,7 @@ movs and runs on one executor only on such a host.
 **A278. A 64-bit handler's `size_t` / `SIZE_T` result is sign-extended into RAX.** Handlers answer
 in dwords, and the C runtime's sizes carry their errors as `(size_t)-1` and `(size_t)-2` (mbrtowc's
 INCOMPLETE, wcstombs' failure): only a sign-extension makes those the quadword a 64-bit caller
-compares against. So a size is no address to the bridge (`check-wide-arguments.mjs` refuses
-`returns: 'pointer'` over one). The cost: a host size of 2 GiB or more comes back wrong unless its
+compares against. So a size is no address to the bridge. The cost: a host size of 2 GiB or more comes back wrong unless its
 handler answers a quadword. Pointer-sized integers (`ULONG_PTR`, `UINT_PTR`, `DWORD_PTR`,
 `uintptr_t`, `WPARAM`) are decided by meaning: GetClassLongPtr's value may be an address and is
 declared one. A function that has guest code is the exception, because its code answers too: its
@@ -2888,8 +2885,7 @@ read. The answer follows the same table: RAX takes a dword answer zero-extended 
 a kind no dword answer places (a float, a quadword, a misspelling) is refused when the function is
 registered, where a misspelt `'ptr'` used to be sign-extended. What did not change: every value
 is the one it was (the gate, `arguments.test.js`, holds the new decode to the old on seeded
-registers and stacks), the size's cost of A278 stands, and A63's queue still carries a message's
-parameters as dwords. A handler still takes dwords; handing it one value per parameter is the
+registers and stacks), and the size's cost of A278 stands. A handler still takes dwords; handing it one value per parameter is the
 next step of the same card, and changes every handler that reads a wide argument.
 *2026-11-30.* *Revisited 2026-12-23:* the
 kinds are read at 32 bits too, and say all there is: an address, a DWORD and a handle reach a

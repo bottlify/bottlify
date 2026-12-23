@@ -38,7 +38,7 @@ import { keepWave } from './wave.js';
 import { MAX_PERIOD } from './timers.js';
 import { SOUND_ADAPTER_NAME, SOUND_DEVICE_INTERFACE } from '../devices.js';
 import { createMciVideo } from './mci-video.js';
-import { lowDword, pointerArg, wholeAddress } from '../common/pointers.js';
+import { lowDword, wholeAddress } from '../common/pointers.js';
 import { bufferPort, guestFields, verifyGuestRange, writeMade } from '../../../system/port.js';
 import { namesOf, partsOf, signed } from '../../../system/signature.js';
 import { withGuestBytes } from '../common/guest.js';
@@ -1602,7 +1602,7 @@ export function createWinmmFunctions(host){
                     openedAs: id,
                     bytesPerSecond,
                     callbackKind: (flags >>> 0) & CALLBACK_TYPEMASK,
-                    callbackTarget: pointerArg(args, 3),
+                    callbackTarget: args[3],
                     callbackInstance: args[4],
                     queue: [],
                     playedBytes: 0,

@@ -19,7 +19,7 @@
  * about.
  */
 
-import { countOf, pointerArg, sizeOf, wholeAddress } from '../common/pointers.js';
+import { countOf, sizeOf, wholeAddress } from '../common/pointers.js';
 import { createGlobalMemory, MOVEABLE_USER_FLAGS } from './moveable.js';
 import { IMAGE_ALLOCATION_PROTECT, imageLayout } from './image-protection.js';
 import { askChild } from './cross-process.js';
@@ -1635,13 +1635,6 @@ export function createHeapFunctions(host){
             + ` of ${state.free} free, ${state.used} used in ${state.blocks} blocks`
             + (holders ? ` (${holders})` : ''));
     };
-
-    /**
-     * A SIZE_T argument whole: in a 64-bit process its high dword comes beside
-     * the low one (`pointerArg`), and a heap's block is below 4 GiB, where the
-     * host reads it by a dword - refused, not its low half taken.
-     */
-    const wholeSize = pointerArg;
 
     /** @param {number} address @param {number} length */
     const zero = (address, length)=>{
@@ -3596,7 +3589,7 @@ export function createHeapFunctions(host){
                 {
                     return 0;
                 }
-                const whole = wholeSize(args, 2);
+                const whole = args[2];
                 const size = wholeAddress(whole);
                 if (whole !== size || !fits(heap, size, 0))
                 {
@@ -3627,7 +3620,7 @@ export function createHeapFunctions(host){
                 {
                     return 0;
                 }
-                const moved = wholeSize(args, 3) === bytes >>> 0
+                const moved = args[3] === bytes >>> 0
                     && fits(heap, bytes >>> 0, block.size)
                     ? reallocate(block, bytes >>> 0, {
                         zeroTail: (flags & HEAP_ZERO_MEMORY) !== 0,

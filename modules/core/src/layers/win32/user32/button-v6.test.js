@@ -199,10 +199,8 @@ test('a 64-bit program\'s structures past 4 GiB are read and filled where they l
         clientSize: ()=>({ width: 400, height: 200 }) });
     const record = { style: BS_COMMANDLINK, title: 'WWWW', controlsVersion: 6 };
     const state = {};
-    /** The dword, and the whole beside it. @param {number} message @param {number} [wParam] */
-    const send = (message, wParam = 0)=>v6.answer(record, state, { message,
-        wParam: wParam % 2 ** 32, lParam: AT % 2 ** 32,
-        wide: { l: BigInt(AT), ...wParam >= 2 ** 32 ? { w: BigInt(wParam) } : {} } });
+    /** @param {number} message @param {number} [wParam] */
+    const send = (message, wParam = 0)=>v6.answer(record, state, { message, wParam, lParam: AT });
     // BUTTON_IMAGELIST: himl, the margin at 8, uAlign at 24.
     guest.setPtr(AT, 0x1_0000_0700);
     guest.set32s(AT + 8, [1, 2, 3, 4, 2]);

@@ -35,7 +35,6 @@ import {
 } from '../user32/controls.js';
 import { mulDiv } from '../kernel32/system.js';
 import { PBRANGE, fieldsIn } from './structs.js';
-import { messageAddress } from '../common/pointers.js';
 
 const WS_EX_WINDOWEDGE = 0x00000100;
 const WS_EX_CLIENTEDGE = 0x00000200;
@@ -249,7 +248,7 @@ export function createProgressProcedure(host, tk){
             case PBM_GETPOS:
                 return held.pos;
             case PBM_GETRANGE: {
-                const out = messageAddress(message);
+                const out = message.lParam;
                 if (out !== 0)
                 {
                     put(out, RANGE, 'iLow', held.min);

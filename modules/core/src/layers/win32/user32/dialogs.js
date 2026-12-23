@@ -52,13 +52,14 @@ import { createTabWalk } from './tabwalk.js';
 import { readText, writeText } from './unicode.js';
 import { WHOLE } from '../common/guest.js';
 import { after } from '../common/after.js';
+import { messageParams, numberOf } from '../common/message.js';
 import {
     DLGC_BUTTON, DLGC_DEFPUSHBUTTON, DLGC_HASSETSEL, DLGC_WANTALLKEYS,
     DLGC_WANTTAB, DLGWINDOWEXTRA, dialogLongs, IDCANCEL, IDOK, WM_GETDLGCODE, WM_SETFONT,
     WM_SETTEXT,
 } from './controls.js';
 import {
-    lParamOf, lowDword, messageOf, pointerWidth, wholeAddress, wholeAnswer, wholeNumber, wideOf,
+    lowDword, pointerWidth, wholeAddress, wholeNumber,
 } from '../common/pointers.js';
 
 /** DLGTEMPLATE, the fixed part before the variable-length names. */
@@ -278,7 +279,6 @@ const MAX_INTEGER_RESOURCE = 0x10000;
 /** The longest resource name read out of guest memory. */
 const MAX_RESOURCE_NAME = 256;
 
-/** @typedef {import('../common/pointers.js').WideParams} WideParams */
 
 /**
  * @typedef {Object} DialogHost
@@ -290,9 +290,9 @@ const MAX_RESOURCE_NAME = 256;
  * @property {ReturnType<typeof import('./messages.js').createMessageQueue>} queue
  * @property {{ width: number, height: number, bitsPerPixel: number }} [screen]
  * @property {(hwnd: number, message: number, wParam: number, lParam: number,
- *     thread?: unknown, unicode?: boolean, wide?: WideParams) => number | Promise<number>} send
+ *     thread?: unknown, unicode?: boolean) => number | Promise<number>} send
  * @property {(hwnd: number, message: number, wParam: number, lParam: number,
- *     thread?: unknown, unicode?: boolean, how?: { wide?: WideParams })
+ *     thread?: unknown, unicode?: boolean)
  *     => number | Promise<number | null>} [sendAcross]
  *           SendMessage as a program calls it: to another thread's window it
  *           waits for that thread to take it.
@@ -601,8 +601,9 @@ export function createDialogFunctions(options){
      * @param {number} lParam
      * @returns {number | Promise<number | null>}
      */
-    const programSend = (hwnd, message, wParam, lParam)=>(host.sendAcross ?? host.send)(hwnd,
-        message, wParam, lParam, host.callerThread?.());
+    const programSend = (hwnd, message, wParam, lParam)=>after(/** @type {any} */ (
+        (host.sendAcross ?? host.send)(hwnd, message, wParam, lParam, host.callerThread?.())),
+    numberOf);
 
     /**
      * A control by identifier: the first immediate child of that id, in
@@ -628,14 +629,9 @@ export function createDialogFunctions(options){
         {
             return 0;
         }
-        const { wParam, lParam } = messageOf(args, 3, 4);
-        const wide = wideOf(args, 3, 4, true);
-        const thread = host.callerThread?.();
-        return after(host.sendAcross
-            ? host.sendAcross(control.hwnd, args[2] >>> 0, wParam, lParam, thread, unicode,
-                wide ? { wide } : {})
-            : host.send(control.hwnd, args[2] >>> 0, wParam, lParam, thread, unicode, wide),
-        (/** @type {number | null} */ answer)=>wholeAnswer(answer, wide));
+        const [, , message, wParam, lParam] = args;
+        return (host.sendAcross ?? host.send)(control.hwnd, message, wParam, lParam,
+            host.callerThread?.(), unicode);
     };
 
     /**
@@ -658,8 +654,7 @@ export function createDialogFunctions(options){
     {
         // WM_INITDIALOG's lParam and the CREATESTRUCT's lpCreateParams, whole in a 64-bit process.
         const long = host.guest.pointerSize === 8;
-        const param = long ? lParamOf(initParam) : { lParam: lowDword(initParam), wide: undefined };
-        const createParam = long ? BigInt.asUintN(64, BigInt(initParam)) : param.lParam;
+        const createParam = long ? BigInt.asUintN(64, BigInt(initParam)) : initParam;
         const thread = caller ?? host.callerThread?.();
         const described = template === 0
             ? null
@@ -869,8 +864,7 @@ export function createDialogFunctions(options){
                 const answered = host.send(dialog.hwnd, WM_INITDIALOG,
                     // The control that takes the focus unless the procedure says
                     // otherwise: the first that stops the Tab key.
-                    nextTabStop(dialog, 0, true)?.hwnd ?? 0, param.lParam, thread, false,
-                    param.wide);
+                    nextTabStop(dialog, 0, true)?.hwnd ?? 0, initParam, thread);
                 return after(answered, ()=>{
                     // A template that said WS_VISIBLE is shown only now, after the
                     // procedure has had its say. A procedure that ended the dialog
@@ -1437,7 +1431,7 @@ export function createDialogFunctions(options){
                     return 0;
                 }
                 return host.defDlgProc(record, {
-                    hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3),
+                    hwnd, message, ...messageParams(args[2], args[3], host.guest.pointerSize),
                 }, host.callerThread?.());
             },
         },
@@ -1458,7 +1452,7 @@ export function createDialogFunctions(options){
                     return 0;
                 }
                 return host.defDlgProc(record, {
-                    hwnd: hwnd >>> 0, message: message >>> 0, ...messageOf(args, 2, 3),
+                    hwnd, message, ...messageParams(args[2], args[3], host.guest.pointerSize),
                     unicode: true,
                 }, host.callerThread?.());
             },

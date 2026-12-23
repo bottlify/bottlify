@@ -22,7 +22,7 @@ import { writeRecords } from '../../../system/records.js';
  */
 
 import { threadIdOf } from './messages.js';
-import { forwarded, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { readText, writeText } from './unicode.js';
 
@@ -387,7 +387,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
      */
     const enumDesktops = (args, unicode)=>{
         const [handle, callback] = args;
-        const lParam = /** @type {number} */ (forwarded(args, 2, true));
+        const lParam = args[2];
         if ((handle >>> 0) !== 0 && !named(handle, 'station'))
         {
             return fail(ERROR_INVALID_HANDLE);
@@ -673,7 +673,7 @@ export function createDesktopFunctions({ host, topLevel, windowOf, toBottom }){
             /** @param {number[]} args */
             handler: args=>{
                 const [handle, callback] = args;
-                const lParam = /** @type {number} */ (args[2]);
+                const lParam = args[2];
                 const entry = (handle >>> 0) === 0 ? { object: input } : named(handle, 'desktop');
                 const call = host.call;
                 if (!entry)

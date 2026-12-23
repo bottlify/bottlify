@@ -73,9 +73,8 @@ import { isDriven } from './drive.js';
  *     dword answer is sign-extended there, as a HANDLE of -1 is
  *     INVALID_HANDLE_VALUE whole; the callers of a function that answers a
  *     dword read EAX alone, and its high half is no one's.
- *     `tools/checks/check-wide-arguments.mjs` holds each spec to the return
- *     type its signature comment writes; a function with guest code takes
- *     its `returns` from the type its source declares (`guestExport`).
+ *     A signature says it (`shapeOf`); a function with guest code takes
+ *     it from the type its source declares (`guestExport`).
  * @property {Record<number, number>} [structs]  The structures wider than eight
  *     bytes passed by value -- a GUID, a VARIANT -- by their first dword's index,
  *     and how many dwords each is: the 32-bit signature has them inline, an
@@ -142,7 +141,7 @@ import { isDriven } from './drive.js';
  * @property {{ calls: number, handled: number, fellThrough: number,
  *     mismatches: number, ms: number } | null} hookStats
  * @property {boolean} readsError
- * @property {number[] & { high?: number[] }} args  A waiting call keeps both halves.
+ * @property {number[]} args
  * @property {number} kept          How many of them the ring keeps.
  * @property {number} writer
  *     Where the memory layer charges what this call writes into the guest,
@@ -1069,12 +1068,8 @@ class Dispatcher {
      * An x86-64 call's arguments, as the x64 convention passes them: the first
      * four in RCX, RDX, R8 and R9 -- RDX as the stub kept it, in R11, before
      * the trap spent DX -- and the rest on the stack past the return address
-     * and the 32 bytes of home space the caller leaves for the four. Each
-     * argument is its slot's low dword: a handler takes dwords. Its high dword
-     * goes into `args.high` beside it, for a handler that takes a pointer past
-     * 4 GiB whole (`pointerArg`): a space's image and its data lie
-     * there. A quadword or a float the function declares (`quadwords`,
-     * `floats`) is read whole into the dwords the 32-bit signature has it in.
+     * and the 32 bytes of home space the caller leaves for the four; each the
+     * value its kind says (`readLongArguments`).
      *
      * @param {Entry} entry @param {number} rsp
      * @returns {number} the return address at RSP, whole: a caller in an image
@@ -1087,9 +1082,7 @@ class Dispatcher {
             this.divergence?.(entry.name, 'has no signature: a 64-bit caller\'s arguments are'
                 + ' taken as dwords, an address past 4 GiB as its low one');
         }
-        const args = entry.args;
-        const high = args.high ??= argumentArray(entry.plan.count);
-        readLongArguments(entry.plan, this.cpu, this.memory, rsp, args, high);
+        readLongArguments(entry.plan, this.cpu, this.memory, rsp, entry.args);
         return this.longReturn(rsp);
     }
 
