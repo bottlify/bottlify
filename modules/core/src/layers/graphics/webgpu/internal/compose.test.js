@@ -16,7 +16,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { baseOf, compositionPlan, needsComposing } from './compose.js';
+import { bytesPerCall } from '../../../../../../../tools/fixtures/allocation.mjs';
+import { baseOf, compositionPlan, visibleProcess } from './compose.js';
 import { createFakeDevice } from './checked-device.js';
 import { createPresenter } from './presenter.js';
 import { testScratch } from '../../../cache/testing.fixture.js';
@@ -152,7 +153,7 @@ for (let seed = 1; seed <= 24; seed++)
         }
         const canvas = gpu.screen.getCurrentTexture();
         const shown = new Uint32Array(canvas.bytes.buffer.slice(0));
-        if (!needsComposing(windows))
+        if (visibleProcess(windows) !== -1)
         {
             // The process with windows showing, whoever presented last; with
             // none showing, the last frame.
@@ -173,10 +174,11 @@ for (let seed = 1; seed <= 24; seed++)
 
 test('one process\'s windows need no composing; two do', ()=>{
     const rect = { left: 0, top: 0, right: 10, bottom: 10 };
-    assert.equal(needsComposing([{ processId: 1, rect, visible: true },
-        { processId: 1, rect, visible: true }, { processId: 2, rect, visible: false }]), false);
-    assert.equal(needsComposing([{ processId: 1, rect, visible: true },
-        { processId: 2, rect, visible: true }]), true);
+    assert.equal(visibleProcess([{ processId: 1, rect, visible: true },
+        { processId: 1, rect, visible: true }, { processId: 2, rect, visible: false }]), 1);
+    assert.equal(visibleProcess([{ processId: 1, rect, visible: true },
+        { processId: 2, rect, visible: true }]), -1);
+    assert.equal(visibleProcess([{ processId: 2, rect, visible: true, parent: 8 }]), null);
 });
 
 test('the base is the foreground window\'s process, else the topmost visible window\'s', ()=>{
@@ -218,3 +220,26 @@ test('a frame of a process with no window showing is kept, not shown over the on
         assert.equal(gpu.screen.getCurrentTexture().bytes[0], 0x33,
             'none showing: the newest frame, as before');
     });
+
+test('one visible process needs no per-frame window list', async t=>{
+    const rect = { left: 0, top: 0, right: 4, bottom: 4 };
+    const windows = [{ processId: 1, visible: true, rect }, { processId: 2, visible: false, rect }];
+    let copies = 0;
+    let shown = 0;
+    const encoder = { copyTextureToTexture: ()=>copies++, finish: ()=>null };
+    const presenter = createPresenter({
+        scratches: testScratch,
+        device: { createTexture: ()=>({}), createCommandEncoder: ()=>encoder },
+        queue: { submit: ()=>{} }, windows: ()=>windows, presentTo: ()=>shown++,
+    });
+    t.after(()=>presenter.dispose());
+    const surface = { width: 4, height: 4, format: 'bgra8unorm', texture: {} };
+    const frame = { source: 1, frameIndex: 0, surface };
+    const made = await bytesPerCall(()=>{
+        frame.frameIndex++;
+        presenter.show(frame);
+    });
+    assert.equal(copies, frame.frameIndex);
+    assert.equal(shown, copies);
+    assert.ok(made < 32, `${made} bytes a single-process frame`);
+});

@@ -24,13 +24,14 @@
  * @typedef {{ left: number, top: number, right: number, bottom: number }} Rect
  * @typedef {{ width: number, height: number }} Size
  * @typedef {{ processId: number, rect: Rect, visible: boolean, parent?: number }} PlacedWindow
+ * @typedef {Pick<readonly PlacedWindow[], 'length' | 'at'>} WindowOrder
  * @typedef {{ source: number, x: number, y: number, width: number, height: number,
  *     toX: number, toY: number }} Copy
  */
 
 /**
  * @param {Object} options
- * @param {PlacedWindow[]} options.windows  the run's top-level windows, the topmost first
+ * @param {WindowOrder} options.windows  the run's top-level windows, the topmost first
  * @param {Map<number, Size>} options.layers  each process's newest picture, by process
  * @param {number} options.base  the process whose layer is the screen under the windows
  * @param {Size} options.screen
@@ -46,8 +47,9 @@ export function compositionPlan({ windows, layers, base, screen }){
             width: Math.min(under.width, screen.width),
             height: Math.min(under.height, screen.height) });
     }
-    for (const window of [...windows].reverse())
+    for (let i = windows.length - 1; i >= 0; i--)
     {
+        const window = /** @type {PlacedWindow} */ (windows.at(i));
         const layer = layers.get(window.processId);
         if (!window.visible || !layer || (window.parent ?? 0) !== 0)
         {
@@ -72,7 +74,7 @@ export function compositionPlan({ windows, layers, base, screen }){
  * The process whose layer is the screen under the windows: the foreground
  * window's, else the topmost visible window's that has a layer, else any.
  *
- * @param {PlacedWindow[]} windows  the topmost first
+ * @param {WindowOrder} windows  the topmost first
  * @param {Map<number, Size>} layers
  * @param {number | null} foreground  the foreground window's process, if any
  * @returns {number | null}
@@ -82,24 +84,36 @@ export function baseOf(windows, layers, foreground){
     {
         return foreground;
     }
-    const top = windows.find(window=>window.visible && layers.has(window.processId));
-    return top ? top.processId : layers.keys().next().value ?? null;
+    for (let i = 0; i < windows.length; i++)
+    {
+        const window = /** @type {PlacedWindow} */ (windows.at(i));
+        if (window.visible && layers.has(window.processId))
+        {
+            return window.processId;
+        }
+    }
+    return layers.keys().next().value ?? null;
 }
 
 /**
- * Whether the screen needs composing at all: visible top-level windows of more
- * than one process. With one, its picture is the screen as it always was.
+ * The one process with visible top-level windows, null with none, or
+ * -1 when the compositor needs pictures from several processes.
  *
- * @param {PlacedWindow[]} windows
+ * @param {WindowOrder} windows
  */
-export function needsComposing(windows){
-    const processes = new Set();
-    for (const window of windows)
+export function visibleProcess(windows){
+    let source = null;
+    for (let i = 0; i < windows.length; i++)
     {
+        const window = /** @type {PlacedWindow} */ (windows.at(i));
         if (window.visible && (window.parent ?? 0) === 0)
         {
-            processes.add(window.processId);
+            if (source !== null && source !== window.processId)
+            {
+                return -1;
+            }
+            source = window.processId;
         }
     }
-    return processes.size > 1;
+    return source;
 }
