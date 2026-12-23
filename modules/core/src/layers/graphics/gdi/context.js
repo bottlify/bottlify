@@ -38,8 +38,8 @@ import {
 } from './blit.js';
 import { DSTINVERT, PATCOPY, PATINVERT, R2_COPYPEN } from './rop.js';
 import {
-    PS_NULL, PS_SOLID, createPainter, ellipse, fillRect, frameRect, line, polyPolygon, polygon,
-    rectangle,
+    PEN_DASHES, PS_NULL, PS_SOLID, createPainter, ellipse, fillRect, frameRect, line,
+    polyPolygon, polygon, rectangle,
 } from './shapes.js';
 import { MONOCHROME, colorToPixel, intersectRect, isEmptyRect, pixelToColor, surfaceBounds }
     from './surface.js';
@@ -349,8 +349,14 @@ export function createGdiDrawing(options = {}){
     const penOf = context=>{
         const record = objects.get(context.state.pen);
         const pen = record && record.type === 'pen' ? record.attributes : DEFAULT_PEN;
+        // Dashes are a one-pixel pen's: CreatePen's wider ones are whole.
+        const dashes = (pen.width | 0) <= 1
+            && ((pen.extended ?? 0) & PS_TYPE_MASK) !== PS_GEOMETRIC
+            ? PEN_DASHES[pen.style] : undefined;
         return { ...pen, color: context.surface.mono === true
-            ? monoPenColor(context, pen.color >>> 0) : resolveColor(context, pen.color) };
+            ? monoPenColor(context, pen.color >>> 0) : resolveColor(context, pen.color),
+        ...dashes ? { dashes, gap: context.state.bkMode === OPAQUE
+            ? resolveColor(context, context.state.bkColor) : null } : {} };
     };
 
     /**
