@@ -28,26 +28,32 @@ export const random = seed=>{
     };
 };
 
-/** What a data entry is given as: its address, or the pointer it holds. */
-export const at = (/** @type {string} */ name)=>({ address: name });
+/** Where a value lies: a data entry by name, or eight bytes of the main routine's own frame. */
+export const FRAME = Object.freeze({ frame: true });
+/** What one is given as: its address, or the pointer it holds. */
+export const at = (/** @type {Place} */ place)=>({ address: place });
 export const held = (/** @type {string} */ name)=>({ value: name });
 
 /**
- * @typedef {number | { address: string } | { value: string }} Argument
+ * @typedef {string | typeof FRAME} Place
+ * @typedef {number | { address: Place } | { value: string }} Argument
  * @typedef {Object} Writer
  * @property {boolean} long
  * @property {(name: string, args?: Argument[]) => void} call
  * @property {() => void} fold  EAX into the exit code.
- * @property {(name: string, offset?: number) => void} foldWord  A dword of the data into it.
+ * @property {(place: Place, offset?: number) => void} foldWord  A dword there into it.
  * @property {(one: string, other: string) => void} foldSame  Whether two dwords are the same.
- * @property {(name: string, offset: number, value: number) => void} store
+ * @property {(place: Place, offset: number, value: number) => void} store
+ * @property {(source: Place, offset: number, into: string) => void} copy  A dword.
  * @property {(name: string, offset?: number) => void} keep  EAX or RAX into a data entry.
  * @property {(name: string) => void} load  A data entry's pointer into EAX or RAX.
  * @property {(name: string) => void} address  Its address.
+ * @property {(name: string, value: number) => void} add  A number to a data entry's dword.
  * @property {(label: string) => void} label
  * @property {(jump: 'jz' | 'jnz' | 'jmp', label: string) => void} jump
  * @property {() => void} test  EAX against zero.
  * @property {(name: string, offset: number, value: number) => void} compare
+ * @property {(one: string, other: string) => void} compareWords
  * @property {() => void} exit  ExitProcess with what was folded.
  */
 
@@ -82,11 +88,17 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
                     parts.push(...bytes);
                     size += bytes.length;
                 };
+                /** An operand in the frame: [ebp+disp32], or rbp, by the same ModRM's mod. */
+                const inFrame = (/** @type {number[]} */ op, /** @type {number} */ offset)=>
+                    put(...op.slice(0, -1), op[op.length - 1] | 0x80, ...u32(offset));
                 /** An operand by its place, RIP-relative at 64 bits: `after`, the bytes past it. */
                 const operand = (/** @type {number[]} */ op, /** @type {number} */ to, after = 0)=>{
                     put(...op);
                     put(...u32(long ? to - (code(from + size) + 4 + after) : to));
                 };
+                const operandAt = (/** @type {number[]} */ op, /** @type {Place} */ place,
+                    /** @type {number} */ offset, after = 0)=>(typeof place === 'string'
+                    ? operand(op, placed(place) + offset, after) : inFrame(op, offset));
                 const REGISTERS = [[0xb9, 0x0d, 0x48], [0xba, 0x15, 0x48], [0xb8, 0x05, 0x4c],
                     [0xb9, 0x0d, 0x4c]];
                 /** @type {Writer} */
@@ -101,9 +113,13 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
                                 {
                                     put(0x68, ...u32(arg));
                                 }
-                                else if ('address' in arg)
+                                else if ('address' in arg && typeof arg.address === 'string')
                                 {
                                     put(0x68, ...u32(addressOf(arg.address)));
+                                }
+                                else if ('address' in arg)
+                                {
+                                    put(0x55); // push ebp
                                 }
                                 else
                                 {
@@ -116,10 +132,16 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
                         {
                             const arg = args[i];
                             const [move, modrm, rex] = i < 4 ? REGISTERS[i] : [0xb8, 0x05, 0x48];
-                            if (typeof arg !== 'number')
+                            if (typeof arg !== 'number' && 'address' in arg
+                                && typeof arg.address !== 'string')
+                            {
+                                inFrame([rex, 0x8d, modrm], 0);
+                            }
+                            else if (typeof arg !== 'number')
                             {
                                 operand([rex, 'address' in arg ? 0x8d : 0x8b, modrm],
-                                    'address' in arg ? addressOf(arg.address) : placed(arg.value));
+                                    'address' in arg ? addressOf(/** @type {string} */ (arg.address))
+                                        : placed(arg.value));
                             }
                             else
                             {
@@ -135,8 +157,8 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
                     },
                     // imul edi, edi, 31; add edi, eax
                     fold: ()=>put(0x6b, 0xff, 0x1f, 0x01, 0xc7),
-                    foldWord(name, offset = 0){
-                        operand([0x8b, 0x05], placed(name) + offset);
+                    foldWord(place, offset = 0){
+                        operandAt([0x8b, 0x05], place, offset);
                         w.fold();
                     },
                     foldSame(one, other){
@@ -145,8 +167,12 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
                         put(0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0); // sete al; movzx eax, al
                         w.fold();
                     },
-                    store(name, offset, value){
-                        operand([0xc7, 0x05], placed(name) + offset, 4);
+                    copy(source, offset, into){
+                        operandAt([0x8b, 0x05], source, offset);
+                        operand([0x89, 0x05], placed(into));
+                    },
+                    store(place, offset, value){
+                        operandAt([0xc7, 0x05], place, offset, 4);
                         put(...u32(value));
                     },
                     keep: (name, offset = 0)=>operand([...long ? [0x48] : [], 0x89, 0x05],
@@ -154,6 +180,10 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
                     load: name=>operand([...long ? [0x48] : [], 0x8b, 0x05], placed(name)),
                     // lea rax, [name] / mov eax, name
                     address: name=>operand(long ? [0x48, 0x8d, 0x05] : [0xb8], addressOf(name)),
+                    add(name, value){
+                        operand([0x81, 0x05], placed(name), 4);
+                        put(...u32(value));
+                    },
                     label: label=>void parts.push({ label }),
                     jump(jump, to){
                         parts.push({ jump, to });
@@ -164,19 +194,26 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
                         operand([0x81, 0x3d], placed(name) + offset, 4);
                         put(...u32(value));
                     },
+                    compareWords(one, other){
+                        operand([0x8b, 0x05], placed(one));
+                        operand([0x3b, 0x05], placed(other));
+                    },
                     exit(){
                         put(...long ? [0x89, 0xf9] : [0x57]);
                         operand([0xff, 0x15], iat('ExitProcess'));
                     },
                 };
-                // The home space and room for twelve arguments, RSP a multiple of 16 at a call.
+                // The home space, room for twelve arguments and the frame's eight bytes, RSP a
+                // multiple of 16 at a call.
                 if (long)
                 {
                     put(0x48, 0x83, 0xec, 0x68);
                 }
                 if (from === 0)
                 {
-                    put(0x31, 0xff); // xor edi, edi
+                    // sub esp, 8; mov ebp, esp / lea rbp, [rsp+96]; xor edi, edi
+                    put(...long ? [0x48, 0x8d, 0x6c, 0x24, 0x60] : [0x83, 0xec, 0x08, 0x89, 0xe5],
+                        0x31, 0xff);
                 }
                 body(w);
                 const bytes = assemble(parts);

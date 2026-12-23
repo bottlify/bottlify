@@ -27,19 +27,19 @@ const UNKNOWN = 0x80008000;
 export const USER_WORDS = new Uint32Array(1);
 
 /**
- * BOOL GetCursorPos(LPPOINT lpPoint)
+ * BOOL GetCursorPos(LPPOINT lpPoint): into a POINT on the calling thread's own stack, all of
+ * it committed, so the write cannot fault. Any other pointer, a bad one among them, is the host's.
  *
  * @guestCode stdcall
  * @param {Guest} guest @param {ptr} point
  * @returns {i32}
  */
-export function GetCursorPos({ u32, setU32, host }, point){
-    if (point === 0)
-    {
-        return 0;
-    }
+export function GetCursorPos({ u32, setU32, ptr, teb, host, pointerBytes }, point){
+    const block = teb();
+    const top = ptr(block + pointerBytes);
+    const limit = ptr(block + pointerBytes * 2);
     const at = u32(USER_WORDS[0] + CURSOR);
-    if (at === UNKNOWN)
+    if (point < limit || point >= top || point + 7 >= top || at === UNKNOWN)
     {
         return host();
     }

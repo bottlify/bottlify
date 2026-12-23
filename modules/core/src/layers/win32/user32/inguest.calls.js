@@ -15,7 +15,7 @@ const FUNCTIONS = /** @type {const} */ ({
         convention: 'stdcall',
         params: ['ptr'],
         returns: 'i32',
-        uses: ['u32', 'setU32', 'host'],
+        uses: ['u32', 'setU32', 'ptr', 'teb', 'host', 'pointerBytes'],
         wide: true,
     },
     ShowCursor: {

@@ -269,7 +269,8 @@ sequenceDiagram
   else wants is taken and given back in the guest the same way, on a word of the mutex's own,
   which the host takes over as soon as anyone waits, the mutex is abandoned or the host otherwise
   touches it. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
-  keeps. GetCursorPos reads the cursor from a word the host writes at each move, and ShowCursor
+  keeps. GetCursorPos reads the cursor from a word the host writes at each move, into a POINT on the
+  calling thread's stack (any other pointer is the host's to answer), and ShowCursor
   changes its count there, the host called only as the count crosses zero and the cursor shows or
   hides. GetForegroundWindow reads a word the run's thread keeps in every process's memory,
   written with the run's own as the foreground moves. PeekMessage of a whole queue answers there while the thread's word says the queue is
