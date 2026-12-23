@@ -109,15 +109,13 @@ export const POPUP_CLASS = '#32768';
 
 /**
  * What the loop needs of the window manager: `controls`, the system controls' host; `take`, the
- * next message as GetMessage takes it, or nothing yet; `bar`, a window's bar on the screen;
- * `lineHeight`, the system font's, which an item drawn by the program is offered.
+ * next message as GetMessage takes it; `bar`, a window's bar; `lineHeight`, the system font's.
  *
  * @typedef {{ host: any, controls: any, toolkit: any, live: (hwnd: number) => any,
  *     menuOf: (handle: number) => any, submenuOf: (item: any) => any, bar: BarOf,
- *     lineHeight: () => number,
  *     take: (thread: unknown) => any, threadId: (thread: unknown) => number | null,
  *     filter: (message: any, code: number, thread: unknown) => any, deliver: Function,
- *     translate: Function, repaintBar: (record: any) => unknown }} TrackingHost
+ *     translate: Function, repaintBar: Function, lineHeight: () => number }} TrackingHost
  */
 
 /** @param {TrackingHost} given */
