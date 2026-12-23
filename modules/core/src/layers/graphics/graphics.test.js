@@ -17,7 +17,7 @@ import { clientUncovered, graphicsModule, swapChainShows, uncoveredRegion,
     windowsAbove }
     from './module.js';
 import { createPresenter } from './webgpu/internal/presenter.js';
-import { createFakeDevice } from './webgpu/internal/checked-device.js';
+import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 import { FVF } from './webgpu/internal/vertexformat.js';
 import { createLogModule } from '../log/module.js';
 import { createLogReader } from '../log/reader.js';

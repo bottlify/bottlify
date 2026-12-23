@@ -113,7 +113,7 @@ test('V8 says a boxed number\'s size as sampledAs has it', async()=>{
 
 test('a stand-in\'s bytes and those of what it called are left out when asked', ()=>{
     const { total, sites } = heapSites(profileOf(node('(root)', '', 0, 0, [
-        node('draw', FILE, 3, 100, [node('record', 'http://h/fake-device.js', 5, 400,
+        node('draw', FILE, 3, 100, [node('record', 'http://h/fake-device.fixture.js', 5, 400,
             [node('push', '', 0, 30), node('back', FILE, 9, 20)])])])),
     { without: /fake-device\.js$/ });
     assert.equal(total, 100);

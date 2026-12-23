@@ -22,7 +22,7 @@ import { D3DFMT, D3DPOOL, D3DRS, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from './const
 import { D3DBLEND, D3DCLEAR, D3DPT, D3DTA, D3DTOP, D3DTSS } from '../d3d8/constants.js';
 import { createDirect3D9 } from './device.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 
 import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';

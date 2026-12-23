@@ -21,7 +21,7 @@ import { createOpengl } from './exports.js';
 import { GL } from './constants.js';
 import { glRun } from './run.fixture.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { playedAtOnce } from '../remote/direct3d.js';
 import { playedOpengl, recordedOpengl } from '../remote/opengl.js';
 import { sharedGuest } from '../remote/lending.fixture.js';

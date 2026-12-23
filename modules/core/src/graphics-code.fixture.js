@@ -16,7 +16,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createApp } from './app.js';
 import { graphicsThread } from './host/graphics-thread.fixture.js';
-import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 
 const gpu = createFakeDevice();
 const { thread, openWorker } = graphicsThread({ frames: 'none' });

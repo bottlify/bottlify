@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FVF, decodeFvf } from './vertexformat.js';
-import { pipelineRefusal } from './fake-device.js';
+import { pipelineRefusal } from './fake-device.fixture.js';
 
 /** Two texture coordinate sets, both the default two floats. */
 const twoSets = 2 << FVF.TEXCOUNT_SHIFT;

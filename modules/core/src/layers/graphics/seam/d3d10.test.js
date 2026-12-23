@@ -61,7 +61,7 @@ import {
     EFFECT_VARIABLE_INTERFACES, ID3D10EFFECTPASS_SLOTS, ID3D10EFFECTTECHNIQUE_SLOTS,
     ID3D10EFFECTTYPE_SLOTS, ID3D10EFFECTVARIABLE_SLOTS, ID3D10EFFECT_SLOTS,
 } from './d3d10-effect.js';
-import { createFakeDevice } from '../webgpu/internal/checked-device.js';
+import { createFakeDevice } from '../webgpu/internal/checked-device.fixture.js';
 import { createGraphicsLibraries } from './exports.js';
 import { PCI_VENDOR_IDS } from './adapter.js';
 import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';

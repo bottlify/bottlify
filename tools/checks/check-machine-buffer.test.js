@@ -31,6 +31,11 @@ test('a shared buffer, a wasm memory and a maker of Cellar are sites', ()=>{
     });
 });
 
+test('a buffer made to grow is a site, whoever makes it', ()=>{
+    assert.deepEqual(sites('new ArrayBuffer(16, { maxByteLength: 64 });'), { maxByteLength: 1 });
+    assert.deepEqual(sites('// maxByteLength'), {});
+});
+
 test('an ArrayBuffer is a site unless it is a small constant or a DataView\'s body', ()=>{
     const code = [
         'const a = new ArrayBuffer(8);',
@@ -42,7 +47,7 @@ test('an ArrayBuffer is a site unless it is a small constant or a DataView\'s bo
         'const g = new ArrayBuffer(4 << 20);',
         'const h = new ArrayBuffer(16, { maxByteLength: 1 << 30 });',
     ].join('\n');
-    assert.deepEqual(sites(code), { 'new ArrayBuffer(n)': 3 });
+    assert.deepEqual(sites(code), { 'new ArrayBuffer(n)': 3, maxByteLength: 1 });
 });
 
 test('a definition of the name, a comment, a string and an import are not a site', ()=>{

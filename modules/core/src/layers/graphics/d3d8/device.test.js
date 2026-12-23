@@ -18,7 +18,7 @@ import { D3DRS as D3DRS9 } from '../d3d9/constants.js';
 import { DEFAULT_RENDER_STATES, resolveRenderStateDefault } from './renderstates.js';
 import { DEVICE_STATE, LIGHT_ENABLED, createDirect3D8 } from './device.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { bitsFloat, floatBits } from '../../../system/floats.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 

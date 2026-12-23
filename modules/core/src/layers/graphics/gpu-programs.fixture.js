@@ -16,7 +16,7 @@ import { serveGraphics } from './remote/worker.js';
 import { linkedGraphics } from './remote/worker.fixture.js';
 import { joinGraphicsClient, placeGraphicsClient } from './remote/client-link.js';
 import { lendingOver } from './remote/lending.fixture.js';
-import { createFakeDevice } from './webgpu/internal/checked-device.js';
+import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 import { textureBytes } from './webgpu/ledger.js';
 import { FVF } from './webgpu/internal/vertexformat.js';
 import { D3DFMT, D3DPOOL, D3D_OK } from './d3d9/constants.js';

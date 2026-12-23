@@ -28,7 +28,7 @@ import { WORKER_YIELD_MS, placeHooks, watchFrom } from '../../../src/host/serve.
 import { rangeFetcher } from '../../../src/bundle-fetch.js';
 import { requireGraphicsWorker } from '../../../src/host/graphics-worker.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../../../src/layers/graphics/webgpu/features.js';
-import { createFakeDevice } from '../../../src/layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../../../src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { createInputRoute } from '../../../src/layers/input/route.js';
 import { drainTable, packCapture, toBase64 } from './sound-drain.js';
 

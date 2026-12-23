@@ -15,7 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { roomy } from '../cache/testing.fixture.js';
 import { graphicsModule } from './module.js';
-import { createFakeDevice } from './webgpu/internal/checked-device.js';
+import { createFakeDevice } from './webgpu/internal/checked-device.fixture.js';
 import { D3DFMT, D3D_OK } from './d3d9/constants.js';
 import { D3DCLEAR } from './d3d8/constants.js';
 import { GL } from './opengl/constants.js';

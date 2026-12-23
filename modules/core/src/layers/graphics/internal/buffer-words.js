@@ -11,8 +11,7 @@
 const bufferWords = new WeakMap();
 
 /**
- * A buffer's one view of whole words, made the first time it is asked for:
- * a growable buffer's tracks its length.
+ * A buffer's one view of whole words, made the first time it is asked for.
  *
  * @param {ArrayBufferLike} buffer
  */
@@ -20,10 +19,7 @@ export function wordsOf(buffer){
     let view = bufferWords.get(buffer);
     if (view === undefined)
     {
-        const growing = /** @type {any} */ (buffer).resizable
-            || /** @type {any} */ (buffer).growable;
-        view = growing ? new Uint32Array(buffer)
-            : new Uint32Array(buffer, 0, Math.floor(buffer.byteLength / 4));
+        view = new Uint32Array(buffer, 0, Math.floor(buffer.byteLength / 4));
         bufferWords.set(buffer, view);
     }
     return view;

@@ -20,7 +20,7 @@ import { graphicsThread } from '../../modules/core/src/host/graphics-thread.fixt
 import { openEngineEnd, placePageLink } from '../../modules/core/src/host/page-link.js';
 import { WORKER_YIELD_MS } from '../../modules/core/src/host/serve.js';
 import { createFakeDevice }
-    from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.js';
+    from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { INPUT_CALLS } from '../fixtures/input-program.mjs';
 import { ENDLESS } from '../lib/endless-programs.mjs';
 import { heapSites } from '../lib/heap-sites.mjs';

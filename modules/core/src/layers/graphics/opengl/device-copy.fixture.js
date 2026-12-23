@@ -5,7 +5,7 @@
  */
 
 /**
- * What a fake device (`webgpu/internal/fake-device.js`) holds of a GL
+ * What a fake device (`webgpu/internal/fake-device.fixture.js`) holds of a GL
  * texture now: its latest copy (`gl-texture:<name>`), with the copy's format,
  * its levels, and the bytes of a level and layer, blocks or texels as the
  * fake keeps them.

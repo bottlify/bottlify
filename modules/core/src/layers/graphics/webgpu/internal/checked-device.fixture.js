@@ -13,7 +13,7 @@
 
 import assert from 'node:assert/strict';
 import { after } from 'node:test';
-import { createFakeDevice as createUnchecked } from './fake-device.js';
+import { createFakeDevice as createUnchecked } from './fake-device.fixture.js';
 
 /** What was refused in this file, for its end. @type {string[]} */
 const refusals = [];

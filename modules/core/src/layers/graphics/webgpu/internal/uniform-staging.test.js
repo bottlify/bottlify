@@ -18,7 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createUniformPool } from './bindings.js';
-import { createFakeDevice } from './checked-device.js';
+import { createFakeDevice } from './checked-device.fixture.js';
 import { createScratches } from '../../../cache/scratch.js';
 import { testCache } from '../../../cache/testing.fixture.js';
 

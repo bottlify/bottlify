@@ -27,7 +27,7 @@ import { createDirect3D8 } from './device.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { colorToFloats } from './render.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF, decodeFvf } from '../webgpu/internal/vertexformat.js';
 import {
     clear as referenceClear, createReferenceSurface, fillRect, toBase64,

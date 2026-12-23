@@ -23,7 +23,7 @@ import { sharedGuest } from '../remote/lending.fixture.js';
 import { random } from '../remote/played-fixtures.js';
 import { placeRings } from '../remote/ring.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from './constants.js';
 import { commandSlot } from './commands.js';

@@ -18,7 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bytesPerCall } from '../../../../../../../tools/fixtures/allocation.mjs';
 import { baseOf, compositionPlan, visibleProcess } from './compose.js';
-import { createFakeDevice } from './checked-device.js';
+import { createFakeDevice } from './checked-device.fixture.js';
 import { createPresenter } from './presenter.js';
 import { testScratch } from '../../../cache/testing.fixture.js';
 

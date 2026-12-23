@@ -29,7 +29,7 @@ import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { texturedFrames } from '../../../tools/fixtures/d3d9-program.mjs';
 import { waitingParent } from '../../../tools/fixtures/spawn-program.mjs';
 import { directSoundTone } from '../../../tools/fixtures/tone-program.mjs';
-import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 import { fromRead } from './bundle-fetch.fixture.js';
 
 /** @param {number} value */

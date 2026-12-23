@@ -24,7 +24,7 @@ const PLAYED = `
 const { parentPort, workerData } = require('node:worker_threads');
 const at = path=>import(new URL(path, workerData.here).href);
 Promise.all([at('./opengl.js'), at('./channel.js'), at('./lending.js'), at('./ring.js'),
-    at('../opengl/root.js'), at('../webgpu/backend.js'), at('../webgpu/internal/fake-device.js'),
+    at('../opengl/root.js'), at('../webgpu/backend.js'), at('../webgpu/internal/fake-device.fixture.js'),
     at('../../cache/testing.fixture.js'), import(workerData.cellar)]).then(([{ playedOpengl },
     { createReceiver }, { createBorrower }, { ringsAt }, { createOpenglRoot }, { createBackend },
     { createFakeDevice }, { deviceRooms, testScratch }, { openMemory }])=>{

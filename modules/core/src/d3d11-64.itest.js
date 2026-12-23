@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
 import { runInGraphicsThread } from './host/graphics-thread.fixture.js';
-import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
+import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.fixture.js';
 
 const FIXTURE = new URL('../test/fixtures/d3d11_64.exe', import.meta.url);
 const CHECKS = 10;

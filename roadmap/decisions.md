@@ -2985,19 +2985,19 @@ Found by `executors-parked-calls.itest.js`: on one executor, three workers sleep
 critical section while the main thread suspends and resumes each, half the runs never ended.
 *2026-12-11.*
 
-**A299. WebGPU uploads use fixed memory directly and stage only resizable backing stores.**
+**A299. WebGPU uploads use fixed memory directly, and nothing the engine makes can grow in place.**
 In headless Chrome 159 on Apple GPU with cross-origin isolation, both
 `GPUQueue.writeBuffer` and `GPUQueue.writeTexture` accepted a four-byte view at offset four
 of a fixed SharedArrayBuffer and of shared WebAssembly.Memory. Both rejected the same view
 over a growable SharedArrayBuffer or resizable ArrayBuffer, even with an explicit length.
-The queue requires fixed capacity. For these two cases, `uploadable.js` reuses one fixed
-1 MiB staging buffer. Each write copies before it returns, so large uploads go in pieces -
-aligned byte ranges for buffers, bands of block rows per texture layer, and whole block
-columns when even one row is too wide.
+The queue requires fixed capacity. A staging buffer served those two cases until no part of
+the engine made such a buffer: the run's memory is a WebAssembly.Memory, whose buffer is of a
+fixed length however it grows. `check-machine-buffer` fails on a new one, and the queue itself
+throws on a view of one.
 The test wrote RGBA bytes 42, 43, 44, 45 to a buffer and a one-pixel rgba8unorm texture.
 Readback through a mapped GPU buffer matched all eight bytes for all four inputs with
-the adapter. Repeat both direct calls and readback before removing the staging buffer.
-*2026-12-14.*
+the adapter.
+*2026-12-14; the staging buffer went 2026-12-23.*
 
 **A300. The translation store requires Cellar's countNames.**
 Opening the store and reporting statistics count committed records in the shared

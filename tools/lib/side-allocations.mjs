@@ -119,7 +119,7 @@ export function allocatedBySide(profile){
         const frame = node.callFrame;
         booked += frame.url.endsWith('/allocation-control.fixture.js') ? node.selfSize : 0;
         strayed += frame.functionName === 'control' ? node.selfSize : 0;
-        const here = inDevice || frame.url.endsWith('/fake-device.js');
+        const here = inDevice || frame.url.endsWith('/fake-device.fixture.js');
         if (here)
         {
             device.add(node.id);

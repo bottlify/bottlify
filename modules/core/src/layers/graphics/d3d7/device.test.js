@@ -26,7 +26,7 @@ import {
 import { D3DCLEAR, D3DPT, D3DTA, D3DTOP, D3DTSS } from '../d3d8/constants.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { createBackend } from '../webgpu/backend.js';
-import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createFakeDevice } from '../webgpu/internal/fake-device.fixture.js';
 import { UNIFORM_AT } from '../d3d8/render.js';
 import { createDirectDraw, depthFormatForDepth } from '../ddraw/objects.js';
 import {

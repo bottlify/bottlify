@@ -16,7 +16,7 @@ import { test } from 'node:test';
 import { bytesPerCall } from '../../../../../../../tools/fixtures/allocation.mjs';
 import assert from 'node:assert/strict';
 import { createBackend } from '../backend.js';
-import { createFakeDevice } from './checked-device.js';
+import { createFakeDevice } from './checked-device.fixture.js';
 import {
     GAMMA_ENTRIES, GAMMA_WGSL, createPresenter, expandRow, gammaTable, isIdentityRamp,
 } from './presenter.js';
