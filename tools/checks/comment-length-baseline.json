@@ -658,7 +658,7 @@
  "modules/core/src/layers/win32/kernel32/reparse.js": 1,
  "modules/core/src/layers/win32/kernel32/resource-update.js": 3,
  "modules/core/src/layers/win32/kernel32/resources.js": 3,
- "modules/core/src/layers/win32/kernel32/seh.js": 12,
+ "modules/core/src/layers/win32/kernel32/seh.js": 11,
  "modules/core/src/layers/win32/kernel32/seh64.js": 9,
  "modules/core/src/layers/win32/kernel32/semaphore-guest.js": 1,
  "modules/core/src/layers/win32/kernel32/shared-data.js": 2,

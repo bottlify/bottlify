@@ -2623,6 +2623,13 @@ export function createWin32Module(){
             const registerNames = ['eax', 'ebx', 'ecx', 'edx', 'esi', 'edi', 'ebp', 'esp', 'eip'];
             /** The handler of the dispatch's own frame: ExceptionContinueSearch. */
             let dispatcherFrameTrap = 0;
+            // Read when a fault asks: kernel32's table is built after this.
+            const guardPages = {
+                touch: (/** @type {number} */ address)=>Boolean(/** @type {any} */ (
+                    libraries['KERNEL32.dll'])?.[GUARD_PAGES]?.touch(address)),
+                commitGuard: (/** @type {number} */ page)=>Boolean(/** @type {any} */ (
+                    libraries['KERNEL32.dll'])?.[GUARD_PAGES]?.commitGuard(page)),
+            };
             const seh = createSeh({
                 guest,
                 isMapped,
@@ -2643,13 +2650,7 @@ export function createWin32Module(){
                 currentThread: ()=>kernel.currentThread(),
                 // A thread past the bottom of its stack has none to dispatch on.
                 stackOverflowed: (/** @type {number} */ esp)=>kernel.stackOverflowed(esp),
-                // Read when a fault asks: kernel32's table is built after this.
-                guardPages: {
-                    touch: address=>Boolean(/** @type {any} */ (libraries['KERNEL32.dll'])?.[
-                        GUARD_PAGES]?.touch(address)),
-                    commitGuard: page=>Boolean(/** @type {any} */ (libraries['KERNEL32.dll'])?.[
-                        GUARD_PAGES]?.commitGuard(page)),
-                },
+                guardPages,
                 /** @param {string} text */
                 trace: text=>trace(text),
                 // Its debugger, when its parent debugs it (`debug-events.js`).
@@ -2722,6 +2723,8 @@ export function createWin32Module(){
                         long: where.long }, { below: where.below ?? where.rsp }),
                     currentThread: ()=>kernel.currentThread(),
                     isMapped,
+                    teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
+                    guardPages,
                     stackOverflowed: (/** @type {number} */ rsp)=>kernel.stackOverflowed(rsp),
                     controlWord: config?.fpu?.controlWord,
                     setControlWord: config?.fpu?.setControlWord,
