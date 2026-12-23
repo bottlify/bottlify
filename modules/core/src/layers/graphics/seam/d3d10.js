@@ -4874,7 +4874,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             const hr = operation(mask, ...rest.map(value=>value >>> 0));
             if (mask && hr === S_OK)
             {
-                memory.writeMemory(wholeAddress(address), mask);
+                memory.writeMemory(address, mask);
             }
             return hr;
         },
@@ -4896,7 +4896,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             const hr = operation(readMask(a), readMask(b), result);
             if (result && hr === S_OK)
             {
-                memory.writeMemory(wholeAddress(out), result);
+                memory.writeMemory(out, result);
             }
             return hr;
         },
@@ -5045,9 +5045,9 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return (size >>> 0) > LARGEST_BLOB
+                return size > LARGEST_BLOB
                     ? E_OUTOFMEMORY
-                    : blobInto(out, new Uint8Array(size >>> 0), E_OUTOFMEMORY);
+                    : blobInto(out, new Uint8Array(size), E_OUTOFMEMORY);
             },
         },
         D3D10GetInputSignatureBlob: signatureEntry('D3D10GetInputSignatureBlob', ['ISGN']),
@@ -5169,7 +5169,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                 + 'D3D10_DEVICE_STATE_TYPES, UINT)',
             /** @param {number[]} args */
             handler: ([maskAt, type, entry])=>stateBlockMask.GetSetting(readMask(maskAt),
-                type >>> 0, entry >>> 0),
+                type >>> 0, entry),
         },
         D3D10StateBlockMaskDifference: combineEntry('D3D10StateBlockMaskDifference',
             stateBlockMask.Difference),
@@ -5259,7 +5259,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                         const id = readGuid(memory.guest, guid);
                         /** @type {{ object?: any }} */
                         const held = {};
-                        const hr = root().CreateDXGIFactory2(flags >>> 0, id, held);
+                        const hr = root().CreateDXGIFactory2(flags, id, held);
                         if (hr !== S_OK)
                         {
                             guest.setPtr(out, 0);

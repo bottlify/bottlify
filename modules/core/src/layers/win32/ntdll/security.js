@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 import { partsOf } from '../../../system/signature.js';
 
 /**
@@ -166,7 +165,7 @@ export function createSecurityFunctions(host){
         sig,
         /** @param {number[]} args */
         handler: ([descriptor, out, defaulted])=>{
-            if ((descriptor >>> 0) === 0)
+            if (descriptor === 0)
             {
                 return STATUS_INVALID_PARAMETER;
             }
@@ -179,7 +178,7 @@ export function createSecurityFunctions(host){
             const sid = (control & SE_SELF_RELATIVE) === 0 || value === 0 ? value
                 : (descriptor + value) >>> 0;
             guest.setPtr(out, sid);
-            guest.set8(wholeAddress(defaulted),
+            guest.set8(defaulted,
                 sid !== 0 && (control & defaultedBit) !== 0 ? 1 : 0);
             return STATUS_SUCCESS;
         },
@@ -205,9 +204,9 @@ export function createSecurityFunctions(host){
             {
                 return 0;
             }
-            const end = wholeAddress(acl) + guest.u16(acl + 2);
+            const end = acl + guest.u16(acl + 2);
             const count = guest.u16(acl + 4);
-            let at = wholeAddress(acl) + ACL_HEADER;
+            let at = acl + ACL_HEADER;
             for (let index = 0; index < count; index++)
             {
                 if (at >= end)

@@ -182,6 +182,7 @@
     "src/system/records.js",
     "src/system/signature.js",
     "src/system/text.js",
+    "src/system/undname.js",
     "src/system/x86.js",
     "src/zstd.js"
   ],

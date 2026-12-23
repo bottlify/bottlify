@@ -254,19 +254,19 @@ export function createUsKeyFunctions(host){
             sig: 'LONG SHRegCloseUSKey(HUSKEY hUSKey)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const key = keys.get(handle >>> 0);
+                const key = keys.get(handle);
                 if (!key)
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                keys.delete(handle >>> 0);
+                keys.delete(handle);
                 let status = ERROR_SUCCESS;
                 for (const open of [key.user, key.machine].filter(Boolean))
                 {
                     const closed = registry('RegCloseKey', [open]);
                     status = closed !== ERROR_SUCCESS ? closed : status;
                 }
-                host.free?.(handle >>> 0);
+                host.free?.(handle);
                 return status;
             },
         },
@@ -356,7 +356,7 @@ export function createUsKeyFunctions(host){
 
         ...both('LONG SHRegDeleteUSValue(HUSKEY hUSKey, LPCSTR pszValue, '
             + 'SHREGDEL_FLAGS delRegFlags)', (width, [handle, value, flags])=>{
-            const key = keys.get(handle >>> 0);
+            const key = keys.get(handle);
             if (!key)
             {
                 return ERROR_INVALID_PARAMETER;
@@ -373,7 +373,7 @@ export function createUsKeyFunctions(host){
         /** SHDeleteEmptyKey under the sides the flags name. */
         ...both('LONG SHRegDeleteEmptyUSKey(HUSKEY hUSKey, LPCSTR pszSubKey, '
             + 'SHREGDEL_FLAGS delRegFlags)', (width, [handle, subKey, flags])=>{
-            const key = keys.get(handle >>> 0);
+            const key = keys.get(handle);
             if (!key)
             {
                 return ERROR_INVALID_PARAMETER;
@@ -401,7 +401,7 @@ export function createUsKeyFunctions(host){
         ...both('LONG SHRegEnumUSKey(HUSKEY hUSKey, DWORD dwIndex, LPSTR pszName, '
             + 'LPDWORD pcchName, SHREGENUM_FLAGS enumRegFlags)',
         (width, [handle, index, name, size, flags])=>{
-            const key = keys.get(handle >>> 0);
+            const key = keys.get(handle);
             const [open] = key ? sidesOf(key, flags) : [0];
             return open ? registry(`RegEnumKeyEx${width}`, [open, index, name, size, 0, 0, 0,
                 0])

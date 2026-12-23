@@ -853,7 +853,7 @@ export function createTextureTools(host){
         sig,
         /** @param {number[]} args */
         handler: ([device])=>{
-            if (wholeAddress(device) === 0 || !host.callGuest || !host.heap)
+            if (device === 0 || !host.callGuest || !host.heap)
             {
                 return 0;
             }
@@ -861,7 +861,7 @@ export function createTextureTools(host){
             return (async()=>{
                 // Into the guest only once the handler has returned.
                 await null;
-                const caps = await capsOf(wholeAddress(device), thread);
+                const caps = await capsOf(device, thread);
                 if (typeof caps === 'number')
                 {
                     return 0;
@@ -885,13 +885,13 @@ export function createTextureTools(host){
                 + 'D3DPOOL Pool)',
             /** @param {number[]} args */
             handler: ([device, widthAt, heightAt, levelsAt, usage, formatAt])=>{
-                if (wholeAddress(device) === 0 || !host.callGuest || !host.heap)
+                if (device === 0 || !host.callGuest || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
                 const asked = { width: given(widthAt), height: given(heightAt),
-                    levels: given(levelsAt), usage: usage >>> 0, format: given(formatAt) };
-                return requirements(wholeAddress(device), asked,
+                    levels: given(levelsAt), usage, format: given(formatAt) };
+                return requirements(device, asked,
                     host.currentThread?.()).then(found=>
                     answered(found, [[widthAt, 'width'], [heightAt, 'height'],
                         [levelsAt, 'levels'], [formatAt, 'format']]));
@@ -904,12 +904,12 @@ export function createTextureTools(host){
                 + 'D3DPOOL Pool)',
             /** @param {number[]} args */
             handler: ([device, sizeAt, levelsAt, usage, formatAt])=>{
-                if (wholeAddress(device) === 0 || !host.callGuest || !host.heap)
+                if (device === 0 || !host.callGuest || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return cubeRequirements(wholeAddress(device), given(sizeAt), given(levelsAt),
-                    usage >>> 0, given(formatAt), host.currentThread?.()).then(found=>
+                return cubeRequirements(device, given(sizeAt), given(levelsAt),
+                    usage, given(formatAt), host.currentThread?.()).then(found=>
                     answered(found, [[sizeAt, 'width'], [levelsAt, 'levels'],
                         [formatAt, 'format']]));
             },
@@ -921,13 +921,13 @@ export function createTextureTools(host){
                 + 'D3DFORMAT *pFormat, D3DPOOL Pool)',
             /** @param {number[]} args */
             handler: ([device, widthAt, heightAt, depthAt, levelsAt, usage, formatAt])=>{
-                if (wholeAddress(device) === 0 || !host.callGuest || !host.heap)
+                if (device === 0 || !host.callGuest || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return volumeRequirements(wholeAddress(device), { width: given(widthAt),
+                return volumeRequirements(device, { width: given(widthAt),
                     height: given(heightAt), depth: given(depthAt), levels: given(levelsAt),
-                    usage: usage >>> 0, format: given(formatAt) }, host.currentThread?.())
+                    usage: usage, format: given(formatAt) }, host.currentThread?.())
                     .then(found=>answered(found, [[widthAt, 'width'], [heightAt, 'height'],
                         [depthAt, 'depth'], [levelsAt, 'levels'], [formatAt, 'format']]));
             },
@@ -943,23 +943,23 @@ export function createTextureTools(host){
                 + 'LPDIRECT3DTEXTURE9 *ppTexture)',
             /** @param {number[]} args */
             handler: ([device, width, height, levels, usage, format, pool, out])=>{
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     guest.setPtr(out, 0);
                 }
-                if (wholeAddress(device) === 0 || wholeAddress(out) === 0 || !host.callGuest
+                if (device === 0 || out === 0 || !host.callGuest
                     || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
                 const thread = host.currentThread?.();
-                return requirements(wholeAddress(device), { width: width >>> 0,
-                    height: height >>> 0,
-                    levels: levels >>> 0, usage: usage >>> 0, format: format >>> 0 }, thread)
+                return requirements(device, { width,
+                    height: height,
+                    levels: levels, usage, format: format >>> 0 }, thread)
                     .then(found=>(typeof found === 'number' ? found
                         : method(thread, device, DEVICE.CreateTexture, [found.width,
                             found.height, found.levels, found.usage, found.format, pool >>> 0,
-                            wholeAddress(out), 0])));
+                            out, 0])));
             },
         },
 
@@ -970,20 +970,20 @@ export function createTextureTools(host){
                 + 'LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)',
             /** @param {number[]} args */
             handler: ([device, size, levels, usage, format, pool, out])=>{
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     guest.setPtr(out, 0);
                 }
-                if (wholeAddress(device) === 0 || wholeAddress(out) === 0 || !host.callGuest
+                if (device === 0 || out === 0 || !host.callGuest
                     || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
                 const thread = host.currentThread?.();
-                return cubeRequirements(wholeAddress(device), size >>> 0, levels >>> 0, usage >>> 0,
+                return cubeRequirements(device, size, levels, usage,
                     format >>> 0, thread).then(found=>(typeof found === 'number' ? found
                     : method(thread, device, DEVICE.CreateCubeTexture, [found.width,
-                        found.levels, found.usage, found.format, pool >>> 0, wholeAddress(out),
+                        found.levels, found.usage, found.format, pool >>> 0, out,
                         0])));
             },
         },
@@ -995,23 +995,23 @@ export function createTextureTools(host){
                 + 'D3DPOOL Pool, LPDIRECT3DVOLUMETEXTURE9 *ppVolumeTexture)',
             /** @param {number[]} args */
             handler: ([device, width, height, depth, levels, usage, format, pool, out])=>{
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
                     guest.setPtr(out, 0);
                 }
-                if (wholeAddress(device) === 0 || wholeAddress(out) === 0 || !host.callGuest
+                if (device === 0 || out === 0 || !host.callGuest
                     || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
                 const thread = host.currentThread?.();
-                return volumeRequirements(wholeAddress(device), { width: width >>> 0,
-                    height: height >>> 0, depth: depth >>> 0, levels: levels >>> 0,
-                    usage: usage >>> 0, format: format >>> 0 }, thread)
+                return volumeRequirements(device, { width,
+                    height: height, depth, levels,
+                    usage: usage, format: format >>> 0 }, thread)
                     .then(found=>(typeof found === 'number' ? found
                         : method(thread, device, DEVICE.CreateVolumeTexture, [found.width,
                             found.height, found.depth, found.levels, found.usage, found.format,
-                            pool >>> 0, wholeAddress(out), 0])));
+                            pool >>> 0, out, 0])));
             },
         },
 
@@ -1025,13 +1025,13 @@ export function createTextureTools(host){
                 + 'LPD3DXFILL3D pFunction, LPVOID pData)',
             /** @param {number[]} args */
             handler: ([texture, fill, data])=>{
-                if (wholeAddress(texture) === 0 || wholeAddress(fill) === 0 || !host.callGuest
+                if (texture === 0 || fill === 0 || !host.callGuest
                     || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return textureWork(guest, work=>fillVolume(wholeAddress(texture),
-                    wholeAddress(fill), wholeAddress(data), host.currentThread?.(), work));
+                return textureWork(guest, work=>fillVolume(texture,
+                    fill, data, host.currentThread?.(), work));
             },
         },
 
@@ -1045,13 +1045,13 @@ export function createTextureTools(host){
                 + 'LPVOID pData)',
             /** @param {number[]} args */
             handler: ([texture, fill, data])=>{
-                if (wholeAddress(texture) === 0 || wholeAddress(fill) === 0 || !host.callGuest
+                if (texture === 0 || fill === 0 || !host.callGuest
                     || !host.heap)
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return textureWork(guest, work=>fillTexture(wholeAddress(texture),
-                    wholeAddress(fill), wholeAddress(data), host.currentThread?.(), work));
+                return textureWork(guest, work=>fillTexture(texture,
+                    fill, data, host.currentThread?.(), work));
             },
         },
 
@@ -1066,14 +1066,14 @@ export function createTextureTools(host){
             /** @param {number[]} args */
             handler: ([texture, , source, filter])=>{
                 const kind = filter & 0xff;
-                if (wholeAddress(texture) === 0 || !host.callGuest || !host.heap
-                    || ((filter >>> 0) !== D3DX_DEFAULT
+                if (texture === 0 || !host.callGuest || !host.heap
+                    || (filter !== D3DX_DEFAULT
                         && (kind < D3DX_FILTER_NONE || kind > D3DX_FILTER_BOX)))
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return textureWork(guest, work=>filterTexture(wholeAddress(texture),
-                    source >>> 0, filter >>> 0, host.currentThread?.(), work));
+                return textureWork(guest, work=>filterTexture(texture,
+                    source, filter, host.currentThread?.(), work));
             },
         },
     };

@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
 /**
@@ -132,20 +131,20 @@ export function createDropFunctions(host, decode, encode){
             {
                 return 0;
             }
-            if ((index >>> 0) === COUNT_FILES)
+            if (index === COUNT_FILES)
             {
                 return read.paths.length;
             }
-            const path = read.paths[index >>> 0];
+            const path = read.paths[index];
             if (path === undefined)
             {
                 return 0;
             }
-            if ((buffer >>> 0) === 0 || (room >>> 0) === 0)
+            if (buffer === 0 || room === 0)
             {
                 return wide ? path.length : encode(path).length;
             }
-            const cut = path.slice(0, (room >>> 0) - 1);
+            const cut = path.slice(0, room - 1);
             if (wide)
             {
                 guest.writeWide(buffer, cut);
@@ -178,7 +177,7 @@ export function createDropFunctions(host, decode, encode){
                 {
                     return 0;
                 }
-                if (wholeAddress(point) !== 0)
+                if (point !== 0)
                 {
                     const bytes = new Uint8Array(8);
                     const view = new DataView(bytes.buffer);

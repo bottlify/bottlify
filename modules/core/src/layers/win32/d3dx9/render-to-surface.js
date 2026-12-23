@@ -200,7 +200,7 @@ export function createRenderToSurface(host, textures){
         methods: [
             { sig: 'HRESULT GetDevice(LPDIRECT3DDEVICE9 *ppDevice)',
                 name: 'GetDevice', invoke: (object, [out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }
@@ -211,7 +211,7 @@ export function createRenderToSurface(host, textures){
                 } },
             { sig: 'HRESULT GetDesc(D3DXRTS_DESC *pDesc)',
                 name: 'GetDesc', invoke: (object, [at])=>{
-                    if ((at >>> 0) === 0)
+                    if (at === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }
@@ -222,7 +222,7 @@ export function createRenderToSurface(host, textures){
             { sig: 'HRESULT BeginScene(LPDIRECT3DSURFACE9 pSurface, CONST D3DVIEWPORT9 *pViewport)',
                 name: 'BeginScene', invoke: (object, [surface, viewport])=>{
                     const state = object.state;
-                    if (state.inScene || (surface >>> 0) === 0)
+                    if (state.inScene || surface === 0)
                     {
                         return D3DERR_INVALIDCALL;
                     }

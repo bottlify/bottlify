@@ -215,13 +215,13 @@ export function createConsoleIoFunctions(host){
         SetConsoleCP: {
             sig: 'BOOL SetConsoleCP(UINT wCodePageID)',
             /** @param {number[]} args */
-            handler: ([page])=>((page >>> 0) === CONSOLE_CODE_PAGE ? 1
+            handler: ([page])=>(page === CONSOLE_CODE_PAGE ? 1
                 : fail(ERROR_INVALID_PARAMETER)),
         },
         SetConsoleOutputCP: {
             sig: 'BOOL SetConsoleOutputCP(UINT wCodePageID)',
             /** @param {number[]} args */
-            handler: ([page])=>((page >>> 0) === CONSOLE_CODE_PAGE ? 1
+            handler: ([page])=>(page === CONSOLE_CODE_PAGE ? 1
                 : fail(ERROR_INVALID_PARAMETER)),
         },
 

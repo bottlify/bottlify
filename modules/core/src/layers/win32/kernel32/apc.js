@@ -395,11 +395,11 @@ export function createApcs(host){
                             {
                                 return STATUS_INVALID_PARAMETER;
                             }
-                            if (wholeAddress(out) === 0)
+                            if (out === 0)
                             {
                                 return STATUS_ACCESS_VIOLATION;
                             }
-                            guest.setPtr(wholeAddress(out), kernel.handles.open('reserve',
+                            guest.setPtr(out, kernel.handles.open('reserve',
                                 { type: type >>> 0, busy: false }));
                             return STATUS_SUCCESS;
                         },
@@ -480,7 +480,7 @@ export function createApcs(host){
                     + 'DWORD dwMilliseconds, BOOL bAlertable)',
                 /** @param {number[]} args */
                 handler: ([signal, waitOn, milliseconds, alertable])=>{
-                    const kind = kernel.handles.typeOf(signal >>> 0);
+                    const kind = kernel.handles.typeOf(signal);
                     const signalled = kind === 'event'
                         ? host.call('SetEvent')([signal])
                         : kind === 'mutex'

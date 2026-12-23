@@ -356,7 +356,7 @@ export function createCompilerSeam(deps){
             /** @param {number[]} args */
             handler: ([data, size, name, defines, include, entry, target, flags, effectFlags,
                 secondaryFlags, secondary, , codeOut, errorsOut])=>{
-                if ((secondaryFlags >>> 0) !== 0 || secondary !== 0)
+                if (secondaryFlags !== 0 || secondary !== 0)
                 {
                     report('D3DCompile2: secondary data is not taken; compiled without it');
                 }
@@ -394,14 +394,14 @@ export function createCompilerSeam(deps){
             sig: 'HRESULT D3DCreateBlob(SIZE_T, ID3DBlob**)',
             /** @param {number[]} args */
             handler: ([size, out])=>(out === 0 ? D3DERR_INVALIDCALL
-                : blobInto(out, new Uint8Array(size >>> 0), E_FAIL)),
+                : blobInto(out, new Uint8Array(size), E_FAIL)),
         },
         D3DGetBlobPart: {
             sig: 'HRESULT D3DGetBlobPart(LPCVOID, SIZE_T, D3D_BLOB_PART, UINT, ID3DBlob**)',
             /** @param {number[]} args */
             handler: ([data, size, part, flags, out])=>{
                 const which = PARTS[part >>> 0];
-                if (out === 0 || (flags >>> 0) !== 0 || !which)
+                if (out === 0 || flags !== 0 || !which)
                 {
                     return D3DERR_INVALIDCALL;
                 }
@@ -438,7 +438,7 @@ export function createCompilerSeam(deps){
                 {
                     return found.hr;
                 }
-                const gone = new Set(STRIPS.filter(([flag])=>((strip >>> 0) & flag) !== 0)
+                const gone = new Set(STRIPS.filter(([flag])=>(strip & flag) !== 0)
                     .flatMap(([, names])=>names));
                 return blobInto(out, repacked(found.container, name=>!gone.has(name)), E_FAIL);
             },
@@ -456,11 +456,11 @@ export function createCompilerSeam(deps){
             sig: 'HRESULT D3DReflect(LPCVOID, SIZE_T, REFIID, void**)',
             /** @param {number[]} args */
             handler: ([data, size, riid, out])=>{
-                if (data === 0 || out === 0 || (size >>> 0) === 0)
+                if (data === 0 || out === 0 || size === 0)
                 {
                     return 0x80070057 | 0;
                 }
-                const input = checkedSpan(memory.guest, wholeAddress(data), size >>> 0);
+                const input = checkedSpan(memory.guest, data, size);
                 return deps.reflect(input, riid, out);
             },
         },

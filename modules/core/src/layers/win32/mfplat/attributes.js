@@ -463,7 +463,7 @@ export function createAttributes(kit, host){
                 {
                     putU32s(length, [item.value.length]);
                 }
-                if (item.value.length + 1 > (size >>> 0))
+                if (item.value.length + 1 > size)
                 {
                     return E_NOT_SUFFICIENT_BUFFER;
                 }
@@ -503,7 +503,7 @@ export function createAttributes(kit, host){
                 {
                     return item;
                 }
-                if (item.value.length > (size >>> 0))
+                if (item.value.length > size)
                 {
                     return E_NOT_SUFFICIENT_BUFFER;
                 }
@@ -628,7 +628,7 @@ export function createAttributes(kit, host){
         { sig: 'HRESULT GetItemByIndex(UINT32 index, GUID *key, PROPVARIANT *value)',
             name: 'GetItemByIndex', invoke: (object, [index, key, out])=>{
             /** @type {[string, Item] | undefined} */
-                const entry = [...object.state.items][index >>> 0];
+                const entry = [...object.state.items][index];
                 if (!entry)
                 {
                     return E_INVALIDARG;

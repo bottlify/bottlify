@@ -263,7 +263,7 @@ export function createImageCertificateFunctions(host){
                     guest.set32(countAt, matching.length);
                     if (indices !== 0)
                     {
-                        matching.slice(0, room >>> 0).forEach((index, at)=>
+                        matching.slice(0, room).forEach((index, at)=>
                             guest.set32(indices + at * 4, index));
                     }
                     return 1;
@@ -275,7 +275,7 @@ export function createImageCertificateFunctions(host){
                 + 'LPWIN_CERTIFICATE Certificate, PDWORD RequiredLength)',
             handler: (/** @type {number[]} */ [handle, index, out, lengthAt])=>
                 withImage(handle, (_file, _bytes, table)=>{
-                    const certificate = table.certificates[index >>> 0];
+                    const certificate = table.certificates[index];
                     if (!certificate || !lengthAt)
                     {
                         return fail(ERROR_INVALID_PARAMETER);
@@ -329,12 +329,12 @@ export function createImageCertificateFunctions(host){
                     {
                         return fail(ERROR_ACCESS_DENIED);
                     }
-                    if ((index >>> 0) >= table.certificates.length)
+                    if (index >= table.certificates.length)
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
                     return rewrite(file, size, table, table.certificates
-                        .filter((_, at)=>at !== (index >>> 0)).map(one=>one.bytes));
+                        .filter((_, at)=>at !== index).map(one=>one.bytes));
                 }),
         },
     };

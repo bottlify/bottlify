@@ -205,6 +205,28 @@ export function typedArguments(plan, args, high){
 }
 
 /**
+ * The arguments of a call the host makes, each the value its kind says of one the caller holds
+ * whole or as a dword of either sign; one no kind is declared for, or a bigint, as it is given.
+ *
+ * @param {ArgumentPlan} plan @param {(number | bigint)[]} values
+ * @returns {any[]}
+ */
+export function wholeArguments({ kinds, word }, values){
+    const args = values.slice();
+    for (let slot = 0; slot < kinds.length; slot++)
+    {
+        const at = word[slot];
+        const value = args[at];
+        const kind = kinds[slot];
+        if (typeof value === 'number' && !AS_THEY_STAND.has(kind))
+        {
+            args[at] = valueOf(kind, value, Math.floor(value / 2 ** 32) >>> 0);
+        }
+    }
+    return args;
+}
+
+/**
  * Reads an x86-64 call's arguments as the x64 convention passes them - the
  * first four slots in RCX, RDX (kept in R11), R8 and R9, a float among them in
  * its XMM register, the rest on the stack past the return address and the 32

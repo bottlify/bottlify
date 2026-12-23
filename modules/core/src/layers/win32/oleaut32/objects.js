@@ -643,7 +643,7 @@ export function createTypeLibraryObjects(host){
                 {
                     return E_INVALIDARG;
                 }
-                const description = state.library.typeInfos[index >>> 0];
+                const description = state.library.typeInfos[index];
                 if (!description)
                 {
                     guest.setPtr(out, 0);
@@ -657,7 +657,7 @@ export function createTypeLibraryObjects(host){
             name: 'GetTypeInfoType',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [index, out])=>{
-                const description = object.state.library.typeInfos[index >>> 0];
+                const description = object.state.library.typeInfos[index];
                 if (!description || out === 0)
                 {
                     return description ? E_INVALIDARG : TYPE_E_ELEMENTNOTFOUND;
@@ -938,7 +938,7 @@ export function createTypeLibraryObjects(host){
                     return E_INVALIDARG;
                 }
                 const type = state.description;
-                const fn = functionsOf(type)[index >>> 0];
+                const fn = functionsOf(type)[index];
                 if (!fn)
                 {
                     guest.setPtr(out, 0);
@@ -977,7 +977,7 @@ export function createTypeLibraryObjects(host){
                 {
                     return E_INVALIDARG;
                 }
-                const variable = state.description.variables[index >>> 0];
+                const variable = state.description.variables[index];
                 if (!variable)
                 {
                     guest.setPtr(out, 0);
@@ -1020,7 +1020,7 @@ export function createTypeLibraryObjects(host){
                 }
                 else
                 {
-                    block.u32(VD.oInst, offsetOf(state, index >>> 0));
+                    block.u32(VD.oInst, offsetOf(state, index));
                 }
                 const address = block.commit(host.heap, guest.setBytes);
                 guest.setPtr(out, address);
@@ -1043,9 +1043,9 @@ export function createTypeLibraryObjects(host){
             /** @type {TypeInfoState} */
             const state = object.state;
             const type = state.description;
-            const fn = functionsOf(type).find(entry=>entry.memberId === (memberId | 0));
+            const fn = functionsOf(type).find(entry=>entry.memberId === memberId);
             const variable = fn ? null
-                : type.variables.find(entry=>entry.memberId === (memberId | 0));
+                : type.variables.find(entry=>entry.memberId === memberId);
             if (!fn && !variable)
             {
                 return TYPE_E_ELEMENTNOTFOUND;
@@ -1055,7 +1055,7 @@ export function createTypeLibraryObjects(host){
             const all = fn
                 ? [fn.name ?? '', ...fn.parameters.map(parameter=>parameter.name ?? '')]
                 : [variable?.name ?? ''];
-            const given = all.slice(0, max >>> 0);
+            const given = all.slice(0, max);
             for (let index = 0; index < given.length; index++)
             {
                 if (!giveString(names + index * P, given[index]))
@@ -1079,9 +1079,9 @@ export function createTypeLibraryObjects(host){
                 {
                     return E_INVALIDARG;
                 }
-                // Index -1 on a dual interface's dispinterface names the
+                // Index -1, a UINT, on a dual interface's dispinterface names the
                 // vtable interface behind it: the same type, seen the other way.
-                if (index === -1)
+                if (index === 0xffffffff)
                 {
                     if (type.kind !== TKIND_DISPATCH)
                     {
@@ -1090,7 +1090,7 @@ export function createTypeLibraryObjects(host){
                     guest.set32(out, DUAL_TWIN_HREFTYPE);
                     return S_OK;
                 }
-                const implemented = type.implementedTypes[index >>> 0];
+                const implemented = type.implementedTypes[index];
                 if (!implemented)
                 {
                     return TYPE_E_ELEMENTNOTFOUND;
@@ -1102,7 +1102,7 @@ export function createTypeLibraryObjects(host){
             name: 'GetImplTypeFlags',
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [index, out])=>{
-                const implemented = object.state.description.implementedTypes[index >>> 0];
+                const implemented = object.state.description.implementedTypes[index];
                 if (!implemented || out === 0)
                 {
                     return implemented ? E_INVALIDARG : TYPE_E_ELEMENTNOTFOUND;
@@ -1115,7 +1115,7 @@ export function createTypeLibraryObjects(host){
             /** @param {ComAdapter} object @param {number[]} args */
             invoke: (object, [names, count, out])=>
                 getIDsOfNames(object.state.owner.library, object.state.description,
-                    names, count >>> 0, out) },
+                    names, count, out) },
         { sig: 'HRESULT Invoke(PVOID pvInstance, MEMBERID memid, WORD wFlags, '
               + 'DISPPARAMS *pDispParams, VARIANT *pVarResult, EXCEPINFO *pExcepInfo, '
               + 'UINT *puArgErr)',
@@ -1130,7 +1130,7 @@ export function createTypeLibraryObjects(host){
                 return E_INVALIDARG;
             }
             const fn = invoker.find(inheritedFunctionsOf(state.owner.library, type),
-                memid | 0, flags & 0xffff);
+                memid, flags & 0xffff);
             if (!fn)
             {
                 return DISP_E_MEMBERNOTFOUND;
@@ -1154,8 +1154,8 @@ export function createTypeLibraryObjects(host){
             }
             else
             {
-                const variable = type.variables.find(entry=>entry.memberId === (memberId | 0));
-                described = functionsOf(type).find(entry=>entry.memberId === (memberId | 0))
+                const variable = type.variables.find(entry=>entry.memberId === memberId);
+                described = functionsOf(type).find(entry=>entry.memberId === memberId)
                         ?? (variable ? { name: variable.name, helpString: null } : undefined);
             }
             if (!described)

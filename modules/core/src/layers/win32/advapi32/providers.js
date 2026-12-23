@@ -165,21 +165,21 @@ export function createProviderRegistry(host){
         sig,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [index, reserved, flags, typeOut, buffer, size])=>{
-            if ((reserved >>> 0) !== 0 || (size >>> 0) === 0)
+            if (reserved !== 0 || size === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            if ((flags >>> 0) !== 0)
+            if (flags !== 0)
             {
                 return fail(NTE_BAD_FLAGS);
             }
             const list = ofTypes ? types() : providers();
-            const entry = list[index >>> 0];
+            const entry = list[index];
             if (!entry)
             {
                 return fail(ERROR_NO_MORE_ITEMS);
             }
-            if ((typeOut >>> 0) !== 0)
+            if (typeOut !== 0)
             {
                 guest.set32(typeOut, entry.type);
             }
@@ -198,20 +198,20 @@ export function createProviderRegistry(host){
             + 'LPSTR pszProvName, DWORD *pcbProvName)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [type, reserved, flags, buffer, size])=>{
-            if ((reserved >>> 0) !== 0 || (size >>> 0) === 0)
+            if (reserved !== 0 || size === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            if (((flags >>> 0) & ~(CRYPT_MACHINE_DEFAULT | CRYPT_USER_DEFAULT)) !== 0
-                || (flags >>> 0) === (CRYPT_MACHINE_DEFAULT | CRYPT_USER_DEFAULT))
+            if ((flags & ~(CRYPT_MACHINE_DEFAULT | CRYPT_USER_DEFAULT)) !== 0
+                || flags === (CRYPT_MACHINE_DEFAULT | CRYPT_USER_DEFAULT))
             {
                 return fail(NTE_BAD_FLAGS);
             }
-            if ((type >>> 0) === 0 || (type >>> 0) > 999)
+            if (type === 0 || type > 999)
             {
                 return fail(NTE_BAD_PROV_TYPE);
             }
-            const name = defaultOf(type >>> 0, ((flags >>> 0) & CRYPT_MACHINE_DEFAULT) === 0);
+            const name = defaultOf(type, (flags & CRYPT_MACHINE_DEFAULT) === 0);
             if (name === null)
             {
                 return fail(NTE_PROV_TYPE_ENTRY_BAD);
@@ -235,22 +235,21 @@ export function createProviderRegistry(host){
             + 'DWORD dwFlags)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [nameAddress, type, reserved, flags])=>{
-            if ((reserved >>> 0) !== 0 || (nameAddress >>> 0) === 0)
+            if (reserved !== 0 || nameAddress === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            const bits = flags >>> 0;
-            if ((bits & ~(CRYPT_MACHINE_DEFAULT | CRYPT_USER_DEFAULT | CRYPT_DELETE_DEFAULT)) !== 0
-                || (bits & (CRYPT_MACHINE_DEFAULT | CRYPT_USER_DEFAULT)) === 0)
+            if ((flags & ~(CRYPT_MACHINE_DEFAULT | CRYPT_USER_DEFAULT | CRYPT_DELETE_DEFAULT)) !== 0
+                || (flags & (CRYPT_MACHINE_DEFAULT | CRYPT_USER_DEFAULT)) === 0)
             {
                 return fail(NTE_BAD_FLAGS);
             }
-            if ((type >>> 0) === 0 || (type >>> 0) > 999)
+            if (type === 0 || type > 999)
             {
                 return fail(NTE_BAD_PROV_TYPE);
             }
-            const machine = (bits & CRYPT_MACHINE_DEFAULT) !== 0;
-            if ((bits & CRYPT_DELETE_DEFAULT) !== 0)
+            const machine = (flags & CRYPT_MACHINE_DEFAULT) !== 0;
+            if ((flags & CRYPT_DELETE_DEFAULT) !== 0)
             {
                 if (machine)
                 {
@@ -259,13 +258,13 @@ export function createProviderRegistry(host){
                 const base = hive.root(HKEY_CURRENT_USER);
                 if (base !== null)
                 {
-                    hive.remove(base, `${USER_TYPES_PATH} ${String(type >>> 0).padStart(3, '0')}`);
+                    hive.remove(base, `${USER_TYPES_PATH} ${String(type).padStart(3, '0')}`);
                 }
                 return 1;
             }
             const provider = providerNamed(
                 guest.text(nameAddress, wide, wide ? MAX_NAME * 2 : MAX_NAME));
-            if (provider === null || provider.type !== (type >>> 0))
+            if (provider === null || provider.type !== type)
             {
                 return fail(NTE_PROV_TYPE_NOT_DEF);
             }
@@ -275,8 +274,8 @@ export function createProviderRegistry(host){
                 return fail(ERROR_INVALID_PARAMETER);
             }
             const key = hive.create(root, machine
-                ? `${PROVIDER_TYPES_PATH}\\${typeKeyName(type >>> 0)}`
-                : `${USER_TYPES_PATH} ${String(type >>> 0).padStart(3, '0')}`).key;
+                ? `${PROVIDER_TYPES_PATH}\\${typeKeyName(type)}`
+                : `${USER_TYPES_PATH} ${String(type).padStart(3, '0')}`).key;
             hive.setValue(key, 'Name', REG_SZ, encodeAnsi(`${provider.name}\0`));
             return 1;
         },

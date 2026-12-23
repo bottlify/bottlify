@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * riched32 and riched20 as libraries a program can load.
@@ -41,7 +40,7 @@ export function createRichedLibraries(host){
                     + 'IUnknown **ppUnk)',
                 /** @param {number[]} args */
                 handler: ([, , out])=>{
-                    if (wholeAddress(out) === 0)
+                    if (out === 0)
                     {
                         return E_INVALIDARG;
                     }

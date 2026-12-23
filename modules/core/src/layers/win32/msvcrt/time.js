@@ -693,8 +693,8 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: ([destination, max, format, block])=>{
-            const text = wholeAddress(format) === 0 ? null
-                : strftime(guest.cstr(wholeAddress(format), MAX_STRING), tmAt(block),
+            const text = format === 0 ? null
+                : strftime(guest.cstr(format, MAX_STRING), tmAt(block),
                     C_TIME_NAMES, standard);
             return finishFormat(destination, max, text, put.ansi);
         },
@@ -706,8 +706,8 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: ([destination, max, format, block])=>{
-            const text = wholeAddress(format) === 0 ? null
-                : strftime(guest.wstr(wholeAddress(format), MAX_STRING * 2), tmAt(block),
+            const text = format === 0 ? null
+                : strftime(guest.wstr(format, MAX_STRING * 2), tmAt(block),
                     C_TIME_NAMES, standard);
             return finishFormat(destination, max, text, put.utf16);
         },
@@ -719,9 +719,9 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: ([destination, max, format, block, timeNames])=>{
-            const text = wholeAddress(format) === 0 ? null
-                : strftime(guest.cstr(wholeAddress(format), MAX_STRING), tmAt(block),
-                    wholeAddress(timeNames) === 0 ? C_TIME_NAMES : readTimeNames(timeNames),
+            const text = format === 0 ? null
+                : strftime(guest.cstr(format, MAX_STRING), tmAt(block),
+                    timeNames === 0 ? C_TIME_NAMES : readTimeNames(timeNames),
                     standard);
             return finishFormat(destination, max, text, put.ansi);
         },
@@ -926,7 +926,7 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [pointer])=>{
-            const tm = wholeAddress(pointer) === 0 ? null : convert(read(pointer));
+            const tm = pointer === 0 ? null : convert(read(pointer));
             if (!tm)
             {
                 fail(EINVAL);
@@ -948,11 +948,11 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [block, pointer])=>{
-            if (wholeAddress(block) === 0)
+            if (block === 0)
             {
                 return fail(EINVAL);
             }
-            const tm = wholeAddress(pointer) === 0 ? null : convert(read(pointer));
+            const tm = pointer === 0 ? null : convert(read(pointer));
             writeTm(block, tm ?? INVALID_TM);
             return tm ? 0 : fail(EINVAL);
         },
@@ -1013,7 +1013,7 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [pointer])=>{
-            const tm = wholeAddress(pointer) === 0 ? null : localtimeOf(read(pointer));
+            const tm = pointer === 0 ? null : localtimeOf(read(pointer));
             const text = tm ? asctime(tm) : null;
             if (text === null)
             {
@@ -1036,12 +1036,12 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [buffer, size, pointer])=>{
-            if (wholeAddress(buffer) === 0 || (size >>> 0) === 0)
+            if (buffer === 0 || size === 0)
             {
                 return fail(EINVAL);
             }
-            guest.set8(wholeAddress(buffer), 0);
-            if (wholeAddress(pointer) === 0)
+            guest.set8(buffer, 0);
+            if (pointer === 0)
             {
                 return fail(EINVAL);
             }
@@ -1051,7 +1051,7 @@ export function createTimeFunctions(host){
             {
                 return fail(EINVAL);
             }
-            if ((size >>> 0) < text.length + 1)
+            if (size < text.length + 1)
             {
                 return fail(ERANGE);
             }
@@ -1071,13 +1071,13 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [buffer, size])=>{
-            if (wholeAddress(buffer) === 0 || (size >>> 0) === 0)
+            if (buffer === 0 || size === 0)
             {
                 return fail(EINVAL);
             }
-            if ((size >>> 0) < 9)
+            if (size < 9)
             {
-                guest.set8(wholeAddress(buffer), 0);
+                guest.set8(buffer, 0);
                 return fail(ERANGE);
             }
             put.ansi(buffer, stampOf(format));
@@ -1109,11 +1109,11 @@ export function createTimeFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [out])=>{
-            if (wholeAddress(out) === 0)
+            if (out === 0)
             {
                 return fail(EINVAL);
             }
-            guest.set32(wholeAddress(out), variable(name));
+            guest.set32(out, variable(name));
             return 0;
         },
     });
@@ -1128,9 +1128,9 @@ export function createTimeFunctions(host){
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [destination])=>{
             const now = seconds();
-            if (wholeAddress(destination) !== 0)
+            if (destination !== 0)
             {
-                guest.set32(wholeAddress(destination), now);
+                guest.set32(destination, now);
             }
             return now | 0;
         },
@@ -1146,7 +1146,7 @@ export function createTimeFunctions(host){
                 // Signed: a caller subtracts in the order it chose, and a
                 // negative difference is a meaningful answer rather than a
                 // wrapped one.
-                host.fpu?.setResult((later | 0) - (earlier | 0));
+                host.fpu?.setResult(later - earlier);
                 return 0;
             },
         }
@@ -1179,21 +1179,20 @@ export function createTimeFunctions(host){
                 const milliseconds = host.systemTimeMs();
                 const now = Math.floor(milliseconds / 1000);
                 const local = toLocal(now);
-                const block = wholeAddress(result);
                 const at = wide ? 8 : 4;
                 if (wide)
                 {
-                    guest.set64(block, BigInt(now));
+                    guest.set64(result, BigInt(now));
                 }
                 else
                 {
-                    guest.set32(block, now);
+                    guest.set32(result, now);
                 }
-                guest.set16(block + at, Math.floor(milliseconds) % 1000);
-                guest.set16(block + at + 2, Math.trunc(zone().timezone / 60) & 0xffff);
-                guest.set16(block + at + 4, local.isdst & 0xffff);
+                guest.set16(result + at, Math.floor(milliseconds) % 1000);
+                guest.set16(result + at + 2, Math.trunc(zone().timezone / 60) & 0xffff);
+                guest.set16(result + at + 4, local.isdst & 0xffff);
                 // The tail the compiler pads the struct with.
-                guest.set16(block + at + 6, 0);
+                guest.set16(result + at + 6, 0);
                 return 0;
             },
         };
@@ -1206,9 +1205,9 @@ export function createTimeFunctions(host){
                 convention: 'cdecl',
                 /** @param {number[]} args */
                 handler: (/** @type {number[]} */ [destination])=>{
-                    if (wholeAddress(destination) !== 0)
+                    if (destination !== 0)
                     {
-                        guest.set64(wholeAddress(destination), BigInt(seconds()));
+                        guest.set64(destination, BigInt(seconds()));
                     }
                     return answer64(seconds());
                 },
@@ -1326,7 +1325,7 @@ export function createTimeFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([block])=>{
-                const text = wholeAddress(block) === 0 ? null : asctime(readTm(block));
+                const text = block === 0 ? null : asctime(readTm(block));
                 if (text === null)
                 {
                     fail(EINVAL);

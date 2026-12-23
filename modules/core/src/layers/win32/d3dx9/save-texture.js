@@ -494,7 +494,7 @@ export function createTextureSaver(host, buffers){
     const toFile = (sig, wide, surface)=>({
         sig,
         handler: ([file, fileFormat, source, palette, rect])=>{
-            if (!wholeAddress(file) || !wholeAddress(source) || !host.callGuest || !host.heap)
+            if (!file || !source || !host.callGuest || !host.heap)
             {
                 return D3DERR_INVALIDCALL;
             }
@@ -507,7 +507,7 @@ export function createTextureSaver(host, buffers){
                 return E_NOTIMPL;
             }
             return textureWork(guest, work=>encode(work, partsOf(sig).name, fileFormat >>> 0,
-                wholeAddress(palette), wholeAddress(source), surface, wholeAddress(rect), 0,
+                palette, source, surface, wholeAddress(rect), 0,
                 async bytes=>await writeFile(path, bytes) ? D3D_OK : E_FAIL));
         },
     });
@@ -523,17 +523,17 @@ export function createTextureSaver(host, buffers){
     const toMemory = (sig, surface)=>({
         sig,
         handler: ([out, fileFormat, source, palette, rect])=>{
-            if (wholeAddress(out))
+            if (out)
             {
                 guest.setPtr(out, 0);
             }
-            if (!wholeAddress(out) || !wholeAddress(source) || !host.callGuest || !host.heap)
+            if (!out || !source || !host.callGuest || !host.heap)
             {
                 return D3DERR_INVALIDCALL;
             }
             return textureWork(guest, work=>encode(work, partsOf(sig).name, fileFormat >>> 0,
-                wholeAddress(palette), wholeAddress(source), surface, wholeAddress(rect),
-                wholeAddress(out)));
+                palette, source, surface, wholeAddress(rect),
+                out));
         },
     });
 

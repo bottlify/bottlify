@@ -1370,7 +1370,7 @@ export function createDialogFunctions(options){
             /** @param {number[]} args */
             handler: ([instance, template, parent, dialogFunc, initParam, flags])=>
                 createDialog(instance, template, parent, dialogFunc, initParam,
-                    (flags >>> 0) === 0),
+                    flags === 0),
         },
         DialogBoxIndirectParamAorW: {
             sig: 'INT_PTR DialogBoxIndirectParamAorW(HINSTANCE hInstance, '
@@ -1378,7 +1378,7 @@ export function createDialogFunctions(options){
                 + 'LPARAM lParamInit, DWORD flags)',
             /** @param {number[]} args */
             handler: ([instance, template, parent, dialogFunc, initParam, flags])=>
-                dialogBox(instance, template, parent, dialogFunc, initParam, (flags >>> 0) === 0),
+                dialogBox(instance, template, parent, dialogFunc, initParam, flags === 0),
         },
 
         /** HWND CreateDialogIndirectParamW(...), a Unicode dialog. */
@@ -1489,7 +1489,7 @@ export function createDialogFunctions(options){
                 const above = record.parent !== 0 ? record.parent : record.owner ?? 0;
                 const thread = host.callerThread?.();
                 return after(live(above) ? host.enable?.(above, true, thread) ?? 0 : 0,
-                    ()=>after(host.hide?.(hwnd >>> 0, thread) ?? 0, ()=>1));
+                    ()=>after(host.hide?.(hwnd, thread) ?? 0, ()=>1));
             },
         },
 
@@ -1514,7 +1514,7 @@ export function createDialogFunctions(options){
                 {
                     return 0;
                 }
-                return after(programSend(control.hwnd, BM_SETCHECK, check >>> 0, 0), ()=>1);
+                return after(programSend(control.hwnd, BM_SETCHECK, check, 0), ()=>1);
             },
         },
 
@@ -1552,9 +1552,9 @@ export function createDialogFunctions(options){
                     return 0;
                 }
                 const told = host.children(dialog)
-                    .filter(record=>(record.id | 0) >= (first | 0) && (record.id | 0) <= (last | 0))
+                    .filter(record=>(record.id | 0) >= first && (record.id | 0) <= last)
                     .map(record=>programSend(record.hwnd, BM_SETCHECK,
-                        (record.id | 0) === (check | 0) ? BST_CHECKED : BST_UNCHECKED, 0));
+                        (record.id | 0) === check ? BST_CHECKED : BST_UNCHECKED, 0));
                 return told.some(answer=>typeof answer !== 'number')
                     ? Promise.all(told).then(()=>1)
                     : 1;
@@ -1580,7 +1580,7 @@ export function createDialogFunctions(options){
             /** @param {number[]} args */
             handler: ([hwnd, rect])=>{
                 const dialog = live(hwnd);
-                if (!dialog || wholeAddress(rect) === 0)
+                if (!dialog || rect === 0)
                 {
                     return 0;
                 }
@@ -1588,8 +1588,8 @@ export function createDialogFunctions(options){
                 // by: a program placing a control by hand lands where the
                 // template would have put it.
                 const cell = unitsFor(dialog.dialogFont ?? 0);
-                const units = readRect(guest, wholeAddress(rect));
-                writeRect(guest, wholeAddress(rect), {
+                const units = readRect(guest, rect);
+                writeRect(guest, rect, {
                     left: acrossFor(units.left, cell),
                     top: downFor(units.top, cell),
                     right: acrossFor(units.right, cell),
@@ -1614,7 +1614,7 @@ export function createDialogFunctions(options){
                 {
                     return 0;
                 }
-                return after(programSend(control.hwnd, WM_SETTEXT, 0, wholeAddress(text)), ()=>1);
+                return after(programSend(control.hwnd, WM_SETTEXT, 0, text), ()=>1);
             },
         },
 
@@ -1627,13 +1627,12 @@ export function createDialogFunctions(options){
             sig: 'UINT GetDlgItemTextA(HWND hDlg, int nIDDlgItem, LPSTR lpString, int cchMax)',
             /** @param {number[]} args */
             handler: ([hwnd, id, out, max])=>{
-                const room = max | 0;
-                if (wholeAddress(out) === 0 || room <= 0)
+                if (out === 0 || max <= 0)
                 {
                     return 0;
                 }
                 const control = controlOf(hwnd, id);
-                return guest.writeAnsi(wholeAddress(out), control?.title ?? '', room);
+                return guest.writeAnsi(out, control?.title ?? '', max);
             },
         },
 
@@ -1641,12 +1640,11 @@ export function createDialogFunctions(options){
             sig: 'UINT GetDlgItemTextW(HWND hDlg, int nIDDlgItem, LPWSTR lpString, int cchMax)',
             /** @param {number[]} args */
             handler: ([hwnd, id, out, max])=>{
-                const room = max | 0;
-                if (wholeAddress(out) === 0 || room <= 0)
+                if (out === 0 || max <= 0)
                 {
                     return 0;
                 }
-                return writeText(host, wholeAddress(out), controlOf(hwnd, id)?.title ?? '', room,
+                return writeText(host, out, controlOf(hwnd, id)?.title ?? '', max,
                     true);
             },
         },
@@ -1667,9 +1665,9 @@ export function createDialogFunctions(options){
                 const control = controlOf(hwnd, id);
                 const value = control ? dialogInteger(String(control.title ?? ''), signed !== 0)
                     : null;
-                if (wholeAddress(translatedOut) !== 0)
+                if (translatedOut !== 0)
                 {
-                    guest.setBytes(wholeAddress(translatedOut),
+                    guest.setBytes(translatedOut,
                         Uint8Array.of(value === null ? 0 : 1,
                             0, 0, 0));
                 }
@@ -1691,7 +1689,7 @@ export function createDialogFunctions(options){
                 {
                     return 0;
                 }
-                const text = String(signed !== 0 ? value | 0 : value >>> 0);
+                const text = String(signed !== 0 ? value | 0 : value);
                 const address = host.allocate(text.length + 1);
                 if (address === 0)
                 {
@@ -1736,7 +1734,7 @@ export function createDialogFunctions(options){
             /** @param {number[]} args */
             handler: ([hwnd, from, previous])=>{
                 const dialog = live(hwnd);
-                const start = (from >>> 0) === (hwnd >>> 0) ? 0 : from >>> 0;
+                const start = from === hwnd ? 0 : from;
                 if (!dialog || (start === 0 && (previous >>> 0) !== 0))
                 {
                     return 0;
@@ -1756,7 +1754,7 @@ export function createDialogFunctions(options){
             /** @param {number[]} args */
             handler: ([hwnd, from, previous])=>{
                 const dialog = live(hwnd);
-                const start = (from >>> 0) === (hwnd >>> 0) ? 0 : from >>> 0;
+                const start = from === hwnd ? 0 : from;
                 if (!dialog || (start === 0 && (previous >>> 0) !== 0))
                 {
                     return 0;
@@ -1775,19 +1773,19 @@ export function createDialogFunctions(options){
         IsDialogMessageA: {
             sig: 'BOOL IsDialogMessageA(HWND hDlg, LPMSG lpMsg)',
             /** @param {number[]} args */
-            handler: ([dialog, msg])=>isDialogMessage(dialog >>> 0,
-                readMessage(guest, wholeAddress(msg),
-                    userLayouts(host.pointerSize)), wholeAddress(msg)),
+            handler: ([dialog, msg])=>isDialogMessage(dialog,
+                readMessage(guest, msg,
+                    userLayouts(host.pointerSize)), msg),
         },
 
         /** BOOL IsDialogMessageW(HWND hDlg, LPMSG lpMsg), a wide caller's message. */
         IsDialogMessageW: {
             sig: 'BOOL IsDialogMessageW(HWND hDlg, LPMSG lpMsg)',
             /** @param {number[]} args */
-            handler: ([dialog, msg])=>isDialogMessage(dialog >>> 0,
-                { ...readMessage(guest, wholeAddress(msg), userLayouts(host.pointerSize)),
+            handler: ([dialog, msg])=>isDialogMessage(dialog,
+                { ...readMessage(guest, msg, userLayouts(host.pointerSize)),
                     unicode: true },
-                wholeAddress(msg)),
+                msg),
         },
     };
 }

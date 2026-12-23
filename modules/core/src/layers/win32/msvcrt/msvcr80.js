@@ -92,9 +92,9 @@ export function createMsvcr80Functions(crt, host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: ([text, delimiters, context])=>{
-            const start = wholeAddress(context) === 0 ? 0
-                : wholeAddress(text) || guest.ptr(context);
-            if (wholeAddress(delimiters) === 0 || start === 0)
+            const start = context === 0 ? 0
+                : text || guest.ptr(context);
+            if (delimiters === 0 || start === 0)
             {
                 fail(EINVAL);
                 return 0;
@@ -102,7 +102,7 @@ export function createMsvcr80Functions(crt, host){
             /** @param {number} address */
             const read = address=>(unit === 1 ? guest.u8(address) : guest.u16(address));
             const set = new Set();
-            for (let at = wholeAddress(delimiters); read(at) !== 0; at += unit)
+            for (let at = delimiters; read(at) !== 0; at += unit)
             {
                 set.add(read(at));
             }
@@ -142,12 +142,12 @@ export function createMsvcr80Functions(crt, host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: ([out, path, flags, share, mode])=>{
-            if (wholeAddress(out) === 0)
+            if (out === 0)
             {
                 return fail(EINVAL);
             }
             guest.set32(out, -1);
-            if (wholeAddress(path) === 0)
+            if (path === 0)
             {
                 return fail(EINVAL);
             }
@@ -192,16 +192,15 @@ export function createMsvcr80Functions(crt, host){
             /** @param {number[]} args */
             handler: ([type])=>{
                 const before = threadLocale;
-                const asked = type | 0;
-                if (asked === 1 || asked === 2)
+                if (type === 1 || type === 2)
                 {
-                    threadLocale = asked;
+                    threadLocale = type;
                 }
-                else if (asked === -1)
+                else if (type === -1)
                 {
                     threadLocale = 2;
                 }
-                else if (asked !== 0)
+                else if (type !== 0)
                 {
                     return -1;
                 }
@@ -216,7 +215,7 @@ export function createMsvcr80Functions(crt, host){
             /** @param {number[]} args */
             handler: ([handler])=>{
                 const before = purecallHandler;
-                purecallHandler = wholeAddress(handler);
+                purecallHandler = handler;
                 return before;
             },
         },
@@ -243,23 +242,23 @@ export function createMsvcr80Functions(crt, host){
             guestEntry(inGuestPrint._vsnprintf_s, PRINT_CODE._vsnprintf_s, host, {
                 /** @param {number[]} args */
                 handler: ([buffer, size, count, format, list])=>{
-                    if (wholeAddress(buffer) === 0 || (size >>> 0) === 0
-                        || wholeAddress(format) === 0)
+                    if (buffer === 0 || size === 0
+                        || format === 0)
                     {
                         fail(EINVAL);
                         return -1;
                     }
-                    const room = (size >>> 0) - 1;
-                    const limit = (count >>> 0) === TRUNCATE ? room : Math.min(count >>> 0, room);
+                    const room = size - 1;
+                    const limit = count === TRUNCATE ? room : Math.min(count, room);
                     const written = crt._vsnprintf.handler([buffer, limit, format, list]) | 0;
                     if (written >= 0)
                     {
-                        guest.set8(wholeAddress(buffer) + written, 0);
+                        guest.set8(buffer + written, 0);
                         return written;
                     }
-                    if ((count >>> 0) === TRUNCATE || (count >>> 0) <= room)
+                    if (count === TRUNCATE || count <= room)
                     {
-                        guest.set8(wholeAddress(buffer) + limit, 0);
+                        guest.set8(buffer + limit, 0);
                         return -1;
                     }
                     guest.set8(buffer, 0);
@@ -277,7 +276,7 @@ export function createMsvcr80Functions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([file, name, mode])=>{
-                if (wholeAddress(file) === 0)
+                if (file === 0)
                 {
                     return fail(EINVAL);
                 }
@@ -411,7 +410,7 @@ export function createMsvcr80Functions(crt, host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([stream, format, list])=>{
-                if (wholeAddress(format) === 0)
+                if (format === 0)
                 {
                     fail(EINVAL);
                     return -1;
@@ -429,21 +428,21 @@ export function createMsvcr80Functions(crt, host){
             guestEntry(inGuestPrint.vswprintf_s, PRINT_CODE.vswprintf_s, host, {
                 /** @param {number[]} args */
                 handler: ([buffer, size, format, list])=>{
-                    if (wholeAddress(buffer) === 0 || (size >>> 0) === 0
-                        || wholeAddress(format) === 0)
+                    if (buffer === 0 || size === 0
+                        || format === 0)
                     {
                         fail(EINVAL);
                         return -1;
                     }
                     const length = crt._vsnwprintf.handler([0, 0, format, list]) | 0;
-                    if (length < 0 || length + 1 > (size >>> 0))
+                    if (length < 0 || length + 1 > size)
                     {
                         guest.set16(buffer, 0);
                         fail(length < 0 ? EINVAL : ERANGE);
                         return -1;
                     }
                     crt._vsnwprintf.handler([buffer, size, format, list]);
-                    guest.set16(wholeAddress(buffer) + length * 2, 0);
+                    guest.set16(buffer + length * 2, 0);
                     return length;
                 },
             })),

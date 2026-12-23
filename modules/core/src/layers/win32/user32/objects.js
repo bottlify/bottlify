@@ -898,15 +898,15 @@ export function createObjectFunctions(options){
             const menu = menuOf(handle);
             const found = menu ? findItem(menu, id, flags) : null;
             const text = found ? String(found.menu.items[found.at].text ?? '') : '';
-            if ((buffer >>> 0) === 0)
+            if (buffer === 0)
             {
                 return text.length;
             }
-            if ((room | 0) <= 0)
+            if (room <= 0)
             {
                 return 0;
             }
-            return guest.setText(wholeAddress(buffer), text, wide, room | 0);
+            return guest.setText(buffer, text, wide, room);
         },
     });
 
@@ -927,14 +927,14 @@ export function createObjectFunctions(options){
                 host.setLastError?.(ERROR_INVALID_MENU_HANDLE);
                 return 0;
             }
-            const size = (info >>> 0) === 0 ? 0 : guest.u32(wholeAddress(info));
+            const size = info === 0 ? 0 : guest.u32(info);
             const layout = MENUINFO_LAYOUTS.find(each=>each.SIZE === size);
             if (!layout)
             {
                 host.setLastError?.(ERROR_INVALID_PARAMETER);
                 return 0;
             }
-            const mask = guest.u32(wholeAddress(info) + 4);
+            const mask = guest.u32(info + 4);
             const fields = /** @type {const} */ ([[MIM_STYLE, 'style', layout.STYLE],
                 [MIM_MAXHEIGHT, 'maxHeight', layout.MAX_HEIGHT],
                 [MIM_BACKGROUND, 'background', layout.BACKGROUND],
@@ -948,7 +948,7 @@ export function createObjectFunctions(options){
                         if ((mask & bit) !== 0)
                         {
                             each.info = { ...each.info,
-                                [name]: guest.u32(wholeAddress(info) + at) };
+                                [name]: guest.u32(info + at) };
                         }
                     }
                 };
@@ -970,7 +970,7 @@ export function createObjectFunctions(options){
             {
                 if ((mask & bit) !== 0)
                 {
-                    guest.set32s(wholeAddress(info) + at, [menu.info?.[name] ?? 0]);
+                    guest.set32s(info + at, [menu.info?.[name] ?? 0]);
                 }
             }
             return 1;
@@ -1525,7 +1525,7 @@ export function createObjectFunctions(options){
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, position, byPosition, info])=>{
             const menu = menuOf(handle);
-            if ((info >>> 0) === 0)
+            if (info === 0)
             {
                 host.setLastError?.(ERROR_INVALID_PARAMETER);
                 return 0;
@@ -1543,8 +1543,8 @@ export function createObjectFunctions(options){
             }
             // A position past the last item, -1 among them, is the end.
             const at = (byPosition >>> 0) !== 0
-                ? ((position >>> 0) < menu.items.length ? position >>> 0 : endOf(menu))
-                : menu.items.findIndex((/** @type {any} */ item)=>item.id === (position >>> 0));
+                ? (position < menu.items.length ? position : endOf(menu))
+                : menu.items.findIndex((/** @type {any} */ item)=>item.id === position);
             // A member the mask does not name was not given: what the
             // structure holds there is whatever the caller left in it.
             const given = (/** @type {number} */ bit, /** @type {number} */ value)=>
@@ -1590,7 +1590,7 @@ export function createObjectFunctions(options){
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, item, byPosition, info])=>{
             const found = itemNamed(handle, item, byPosition);
-            if (!found || (info >>> 0) === 0)
+            if (!found || info === 0)
             {
                 return 0;
             }
@@ -1665,7 +1665,7 @@ export function createObjectFunctions(options){
         sig: 'BOOL SetMenuItemInfo(HMENU, UINT, BOOL, LPCMENUITEMINFOA)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [handle, item, byPosition, info])=>{
-            if ((info >>> 0) === 0)
+            if (info === 0)
             {
                 host.setLastError?.(ERROR_INVALID_PARAMETER);
                 return 0;
@@ -1733,21 +1733,20 @@ export function createObjectFunctions(options){
         sig: 'HACCEL LoadAccelerators(HINSTANCE hInstance, LPCSTR lpTableName)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [instance, name])=>{
-            const module = wholeAddress(instance);
-            const raw = wholeAddress(name);
-            const key = raw < MAX_INTEGER_RESOURCE
-                ? raw
-                : readText(host, raw, wide, MAX_RESOURCE_NAME);
+            const key = name < MAX_INTEGER_RESOURCE
+                ? name
+                : readText(host, name, wide, MAX_RESOURCE_NAME);
             // A resource name compares without regard to case.
-            const loadedAs = `${module}:${typeof key === 'number' ? `#${key}` : key.toUpperCase()}`;
+            const named = typeof key === 'number' ? `#${key}` : key.toUpperCase();
+            const loadedAs = `${instance}:${named}`;
             const held = loadedAccelerators.get(loadedAs);
             if (held !== undefined)
             {
                 return held;
             }
             const found = /** @type {{ rva: number, size: number } | null} */ (
-                host.findResource?.(module, RT_ACCELERATOR, key) ?? null);
-            const base = host.moduleBase?.(module) ?? 0;
+                host.findResource?.(instance, RT_ACCELERATOR, key) ?? null);
+            const base = host.moduleBase?.(instance) ?? 0;
             if (found === null || base === 0)
             {
                 return 0;
@@ -1968,7 +1967,7 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
-                record.contextHelpId = id >>> 0;
+                record.contextHelpId = id;
                 return 1;
             },
         },
@@ -2203,8 +2202,8 @@ export function createObjectFunctions(options){
                     return 0;
                 }
                 const item = found.menu.items[found.at];
-                item.unchecked = unchecked >>> 0;
-                item.checked = checked >>> 0;
+                item.unchecked = unchecked;
+                item.checked = checked;
                 return 1;
             },
         },
@@ -2349,12 +2348,12 @@ export function createObjectFunctions(options){
             /** @param {number[]} args */
             handler: ([hwnd, menu])=>{
                 const record = live(hwnd);
-                if (!record || ((menu >>> 0) !== 0 && !menuOf(menu)))
+                if (!record || (menu !== 0 && !menuOf(menu)))
                 {
                     return 0;
                 }
                 const previous = record.menu;
-                record.menu = menu >>> 0;
+                record.menu = menu;
                 return menuChanged?.(record, previous) ?? 1;
             },
         },
@@ -2386,15 +2385,15 @@ export function createObjectFunctions(options){
             /** @param {number[]} args */
             handler: ([hwnd, handle, item, out])=>{
                 const menu = menuOf(handle);
-                if (!menu || (item >>> 0) >= menu.items.length || wholeAddress(out) === 0)
+                if (!menu || item >= menu.items.length || out === 0)
                 {
                     return 0;
                 }
                 const record = live(hwnd);
                 const origin = record ? menuBar?.(record) ?? { x: 0, y: 0 } : { x: 0, y: 0 };
-                const layout = record && (record.menu >>> 0) === (handle >>> 0)
+                const layout = record && (record.menu >>> 0) === handle
                     ? layOutBar(record, menu) : null;
-                const rect = layout?.rects[item >>> 0] ?? { left: 0, top: 0, right: 0, bottom: 0 };
+                const rect = layout?.rects[item] ?? { left: 0, top: 0, right: 0, bottom: 0 };
                 const top = origin.y - (layout?.height ?? 0);
                 guest.set32s(out, [rect.left + origin.x, rect.top + top,
                     rect.right + origin.x, rect.bottom + top]);
@@ -2423,22 +2422,22 @@ export function createObjectFunctions(options){
                     host.setLastError?.(ERROR_INVALID_WINDOW_HANDLE);
                     return 0;
                 }
-                if ((object | 0) === OBJID_CLIENT)
+                if (object === OBJID_CLIENT)
                 {
                     host.setLastError?.(ERROR_INVALID_MENU_HANDLE);
                     return 0;
                 }
-                const menu = (object | 0) === OBJID_MENU ? menuOf(record.menu) : null;
+                const menu = object === OBJID_MENU ? menuOf(record.menu) : null;
                 if (!menu)
                 {
                     return 0;
                 }
-                if (wholeAddress(out) === 0 || BAR.get(wholeAddress(out), 'cbSize') !== BAR.SIZE)
+                if (out === 0 || BAR.get(out, 'cbSize') !== BAR.SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                if ((item | 0) < 0 || (item | 0) > menu.items.length)
+                if (item < 0 || item > menu.items.length)
                 {
                     return 0;
                 }
@@ -2446,20 +2445,20 @@ export function createObjectFunctions(options){
                 const origin = menuBar?.(record) ?? { x: 0, y: 0, width: 0 };
                 /** @type {{ left: number, top: number, right: number, bottom: number } | null} */
                 let rect = null;
-                if (layout && (item | 0) === 0 && layout.rects.length > 0)
+                if (layout && item === 0 && layout.rects.length > 0)
                 {
                     rect = { left: 0, top: 0, right: layout.width, bottom: layout.height - 1 };
                 }
-                else if (layout && (item | 0) > 0)
+                else if (layout && item > 0)
                 {
-                    rect = layout.rects[(item | 0) - 1];
+                    rect = layout.rects[item - 1];
                 }
                 const top = origin.y - (layout?.height ?? 0);
-                guest.set32s(wholeAddress(out) + BAR.at.rcBar, rect
+                guest.set32s(out + BAR.at.rcBar, rect
                     ? [rect.left + origin.x, rect.top + top, rect.right + origin.x,
                         rect.bottom + top]
                     : [0, 0, 0, 0]);
-                BAR.put(wholeAddress(out), { hMenu: record.menu, hwndMenu: 0, focused: 0 });
+                BAR.put(out, { hMenu: record.menu, hwndMenu: 0, focused: 0 });
                 return 1;
             },
         },
@@ -2492,8 +2491,8 @@ export function createObjectFunctions(options){
             sig: 'BOOL TrackPopupMenu(HMENU hMenu, UINT uFlags, int x, int y, int nReserved, '
                 + 'HWND hWnd, const RECT *prcRect)',
             /** @param {number[]} args */
-            handler: ([handle, flags, x, y, , hwnd])=>trackPopup?.(handle, flags >>> 0, x | 0,
-                y | 0, hwnd) ?? 0,
+            handler: ([handle, flags, x, y, , hwnd])=>trackPopup?.(handle, flags, x,
+                y, hwnd) ?? 0,
         },
 
         /** The same menu; the area to keep clear of (`lptpm`) is not looked at. */
@@ -2501,8 +2500,8 @@ export function createObjectFunctions(options){
             sig: 'BOOL TrackPopupMenuEx(HMENU hMenu, UINT uFlags, int x, int y, HWND hwnd, '
                 + 'LPTPMPARAMS lptpm)',
             /** @param {number[]} args */
-            handler: ([handle, flags, x, y, hwnd])=>trackPopup?.(handle, flags >>> 0, x | 0,
-                y | 0, hwnd) ?? 0,
+            handler: ([handle, flags, x, y, hwnd])=>trackPopup?.(handle, flags, x,
+                y, hwnd) ?? 0,
         },
 
         /** Ends the menu being tracked; nothing with none, which succeeds too. */
@@ -2533,9 +2532,9 @@ export function createObjectFunctions(options){
                 let at = -1;
                 if ((item | 0) !== -1)
                 {
-                    at = (byPosition >>> 0) !== 0
-                        ? ((item >>> 0) < menu.items.length ? item >>> 0 : -1)
-                        : menu.items.findIndex((/** @type {any} */ each)=>each.id === (item >>> 0));
+                    at = byPosition !== 0
+                        ? (item < menu.items.length ? item : -1)
+                        : menu.items.findIndex((/** @type {any} */ each)=>each.id === item);
                     if (at === -1)
                     {
                         return 0;
@@ -2562,8 +2561,8 @@ export function createObjectFunctions(options){
         GetMenuDefaultItem: {
             sig: 'UINT GetMenuDefaultItem(HMENU hMenu, UINT fByPos, UINT gmdiFlags)',
             /** @param {number[]} args */
-            handler: ([handle, byPosition, flags])=>defaultItem(handle, byPosition >>> 0 !== 0,
-                flags >>> 0, 0),
+            handler: ([handle, byPosition, flags])=>defaultItem(handle, byPosition !== 0,
+                flags, 0),
         },
 
         /**
@@ -2584,8 +2583,6 @@ export function createObjectFunctions(options){
                     host.setLastError?.(ERROR_INVALID_MENU_HANDLE);
                     return 0;
                 }
-                const from = first >>> 0;
-                const to = last >>> 0;
                 // The ids the range could name are the ones the menu holds:
                 // walking every number between two ids may be four billion
                 // steps for a group of three.
@@ -2593,7 +2590,7 @@ export function createObjectFunctions(options){
                 let names = [];
                 if ((flags & MF_BYPOSITION) !== 0)
                 {
-                    for (let at = from; at <= Math.min(to, menu.items.length - 1); at++)
+                    for (let at = first; at <= Math.min(last, menu.items.length - 1); at++)
                     {
                         names.push(at);
                     }
@@ -2603,7 +2600,7 @@ export function createObjectFunctions(options){
                     /** @param {any} level */
                     const ids = level=>level.items.flatMap((/** @type {any} */ item)=>
                         [item.id, ...(menuOf(item.submenu) ? ids(menuOf(item.submenu)) : [])]);
-                    names = [...new Set(ids(menu))].filter(id=>id >= from && id <= to)
+                    names = [...new Set(ids(menu))].filter(id=>id >= first && id <= last)
                         .sort((a, b)=>a - b);
                 }
                 let group = null;
@@ -2621,7 +2618,7 @@ export function createObjectFunctions(options){
                     {
                         continue;
                     }
-                    if (name === (check >>> 0))
+                    if (name === check)
                     {
                         item.type |= MFT_RADIOCHECK;
                         item.state |= MF_CHECKED;
@@ -2672,7 +2669,7 @@ export function createObjectFunctions(options){
                     host.setLastError?.(ERROR_INVALID_MENU_HANDLE);
                     return 0;
                 }
-                menu.help = id >>> 0;
+                menu.help = id;
                 return 1;
             },
         },
@@ -2690,12 +2687,12 @@ export function createObjectFunctions(options){
         LoadMenuIndirectA: {
             sig: 'HMENU LoadMenuIndirectA(const MENUTEMPLATE *lpMenuTemplate)',
             /** @param {number[]} args */
-            handler: ([template])=>(wholeAddress(template) === 0 ? 0 : loadMenuIndirect(template)),
+            handler: ([template])=>(template === 0 ? 0 : loadMenuIndirect(template)),
         },
         LoadMenuIndirectW: {
             sig: 'HMENU LoadMenuIndirectW(const MENUTEMPLATE *lpMenuTemplate)',
             /** @param {number[]} args */
-            handler: ([template])=>(wholeAddress(template) === 0 ? 0 : loadMenuIndirect(template)),
+            handler: ([template])=>(template === 0 ? 0 : loadMenuIndirect(template)),
         },
 
         /**
@@ -2755,7 +2752,7 @@ export function createObjectFunctions(options){
             sig: 'BOOL DestroyAcceleratorTable(HACCEL hAccel)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const record = accelerators.get(handle >>> 0);
+                const record = accelerators.get(handle);
                 if (!record)
                 {
                     return 0;
@@ -2804,7 +2801,7 @@ export function createObjectFunctions(options){
                     return 0;
                 }
                 clipboard.open = true;
-                clipboard.owner = hwnd >>> 0;
+                clipboard.owner = hwnd;
                 return 1;
             },
         },
@@ -2860,7 +2857,7 @@ export function createObjectFunctions(options){
         IsClipboardFormatAvailable: {
             sig: 'BOOL IsClipboardFormatAvailable(UINT format)',
             /** @param {number[]} args */
-            handler: ([format])=>(clipboardFormats().includes(format >>> 0) ? 1 : 0),
+            handler: ([format])=>(clipboardFormats().includes(format) ? 1 : 0),
         },
 
         CountClipboardFormats: {
@@ -2881,8 +2878,8 @@ export function createObjectFunctions(options){
                     return 0;
                 }
                 const formats = clipboardFormats();
-                const at = (format >>> 0) === 0 ? -1 : formats.indexOf(format >>> 0);
-                return at === -1 && (format >>> 0) !== 0 ? 0 : formats[at + 1] ?? 0;
+                const at = format === 0 ? -1 : formats.indexOf(format);
+                return at === -1 && format !== 0 ? 0 : formats[at + 1] ?? 0;
             },
         },
 
@@ -2894,10 +2891,10 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
-                clipboard.formats.set(format >>> 0, memory >>> 0);
+                clipboard.formats.set(format, memory);
                 clipboard.changed = true;
                 ownership.changes++;
-                return wholeAddress(memory);
+                return memory;
             },
         },
 
@@ -2911,7 +2908,7 @@ export function createObjectFunctions(options){
             sig: 'HANDLE GetClipboardData(UINT uFormat)',
             /** @param {number[]} args */
             handler: ([format])=>(clipboard.open
-                ? clipboard.formats.get(format >>> 0) ?? pastedHandle(format >>> 0)
+                ? clipboard.formats.get(format) ?? pastedHandle(format)
                 : 0),
         },
 
@@ -2985,17 +2982,17 @@ export function createObjectFunctions(options){
                     viewer = 0;
                     return 1;
                 }
-                if (first === (remove >>> 0))
+                if (first === remove)
                 {
-                    viewer = next >>> 0;
+                    viewer = next;
                     return 1;
                 }
                 if (!send)
                 {
                     return 1;
                 }
-                const told = /** @type {any} */ (send(first, WM_CHANGECBCHAIN, remove >>> 0,
-                    next >>> 0, host.callerThread?.()));
+                const told = /** @type {any} */ (send(first, WM_CHANGECBCHAIN, remove,
+                    next, host.callerThread?.()));
                 return typeof told?.then === 'function'
                     ? told.then((/** @type {number} */ answer)=>(answer === 0 ? 1 : 0))
                     : (told === 0 ? 1 : 0);
@@ -3012,13 +3009,11 @@ export function createObjectFunctions(options){
             /** @param {number[]} args */
             handler: ([, x, y, width, height, and, xor])=>{
                 const MAX_SIDE = 256;
-                const across = width | 0;
-                const down = height | 0;
-                if (across <= 0 || down <= 0 || across > MAX_SIDE || down > MAX_SIDE)
+                if (width <= 0 || height <= 0 || width > MAX_SIDE || height > MAX_SIDE)
                 {
                     return 0;
                 }
-                return fromPlanes('cursor', { x: x | 0, y: y | 0 }, across, down, 1, and, xor);
+                return fromPlanes('cursor', { x, y }, width, height, 1, and, xor);
             },
         },
 
@@ -3033,16 +3028,14 @@ export function createObjectFunctions(options){
             /** @param {number[]} args */
             handler: ([, width, height, planes, bitsPixel, and, xor])=>{
                 const MAX_SIDE = 256;
-                const across = width | 0;
-                const down = height | 0;
                 const depth = (planes & 0xff) * (bitsPixel & 0xff);
-                if (across <= 0 || down <= 0 || across > MAX_SIDE || down > MAX_SIDE
+                if (width <= 0 || height <= 0 || width > MAX_SIDE || height > MAX_SIDE
                     || ![1, 4, 8, 16, 24, 32].includes(depth))
                 {
                     return 0;
                 }
-                const hotSpot = { x: across >> 1, y: down >> 1 };
-                return fromPlanes('icon', hotSpot, across, down, depth, and, xor);
+                const hotSpot = { x: width >> 1, y: height >> 1 };
+                return fromPlanes('icon', hotSpot, width, height, depth, and, xor);
             },
         },
 
@@ -3087,7 +3080,7 @@ export function createObjectFunctions(options){
             sig: 'HICON CreateIconIndirect(PICONINFO piconinfo)',
             /** @param {number[]} args */
             handler: ([info])=>{
-                if (wholeAddress(info) === 0)
+                if (info === 0)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -3175,20 +3168,19 @@ export function createObjectFunctions(options){
             sig: 'HICON CopyIcon(HICON hIcon)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                const raw = wholeAddress(handle);
-                const kind = host.handles.typeOf?.(raw) ?? null;
+                const kind = host.handles.typeOf?.(handle) ?? null;
                 if (kind === 'icon' || kind === 'cursor')
                 {
-                    const object = host.handles.resolve?.(raw, kind) ?? null;
+                    const object = host.handles.resolve?.(handle, kind) ?? null;
                     if (object)
                     {
                         return host.handles.open('icon', { ...object });
                     }
                 }
                 // A standard icon is its own number and in no table.
-                if (kind === null && raw !== 0 && raw < MAX_INTEGER_RESOURCE)
+                if (kind === null && handle !== 0 && handle < MAX_INTEGER_RESOURCE)
                 {
-                    return host.handles.open('icon', { standard: raw, width: 32, height: 32,
+                    return host.handles.open('icon', { standard: handle, width: 32, height: 32,
                         hotSpot: { x: 16, y: 16 } });
                 }
                 host.setLastError?.(ERROR_INVALID_CURSOR_HANDLE);
@@ -3199,7 +3191,7 @@ export function createObjectFunctions(options){
         DestroyCursor: {
             sig: 'BOOL DestroyCursor(HCURSOR hCursor)',
             /** @param {number[]} args */
-            handler: ([handle])=>(destroyObjectHandle(host, handle >>> 0) ? 1 : 0),
+            handler: ([handle])=>(destroyObjectHandle(host, handle) ? 1 : 0),
         },
 
         /**
@@ -3212,17 +3204,17 @@ export function createObjectFunctions(options){
             sig: 'HANDLE CopyImage(HANDLE h, UINT type, int cx, int cy, UINT flags)',
             /** @param {number[]} args */
             handler: ([handle, type, cx, cy, flags])=>{
-                if (type >>> 0 === IMAGE_BITMAP)
+                if (type === IMAGE_BITMAP)
                 {
-                    const copy = host.copyBitmap?.(handle >>> 0, cx | 0, cy | 0, flags >>> 0) ?? 0;
+                    const copy = host.copyBitmap?.(handle, cx, cy, flags) ?? 0;
                     if (copy !== 0 && (flags & LR_COPYDELETEORG) !== 0)
                     {
-                        host.deleteObject?.(handle >>> 0);
+                        host.deleteObject?.(handle);
                     }
                     return copy;
                 }
-                const kind = type >>> 0 === IMAGE_ICON ? 'icon'
-                    : type >>> 0 === IMAGE_CURSOR ? 'cursor' : null;
+                const kind = type === IMAGE_ICON ? 'icon'
+                    : type === IMAGE_CURSOR ? 'cursor' : null;
                 if (kind === null)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
@@ -3232,7 +3224,7 @@ export function createObjectFunctions(options){
                 const held = which=>{
                     try
                     {
-                        return host.handles.resolve?.(handle >>> 0, which) ?? null;
+                        return host.handles.resolve?.(handle, which) ?? null;
                     }
                     catch {
                         return null;
@@ -3244,9 +3236,9 @@ export function createObjectFunctions(options){
                 {
                     return 0;
                 }
-                const own = iconBits(object, pictureOf?.(handle >>> 0));
-                const width = (cx | 0) > 0 ? cx | 0 : own.width;
-                const height = (cy | 0) > 0 ? cy | 0 : own.height;
+                const own = iconBits(object, pictureOf?.(handle));
+                const width = cx > 0 ? cx : own.width;
+                const height = cy > 0 ? cy : own.height;
                 /** @type {any} */
                 const copied = { ...object };
                 if (width !== own.width || height !== own.height)
@@ -3260,7 +3252,7 @@ export function createObjectFunctions(options){
                 const copy = host.handles.open(kind, copied);
                 if (copy && (flags & LR_COPYDELETEORG) !== 0)
                 {
-                    destroyObjectHandle(host, handle >>> 0);
+                    destroyObjectHandle(host, handle);
                 }
                 return copy;
             },
@@ -3280,7 +3272,7 @@ export function createObjectFunctions(options){
                 const held = which=>{
                     try
                     {
-                        return host.handles.resolve?.(handle >>> 0, which) ?? null;
+                        return host.handles.resolve?.(handle, which) ?? null;
                     }
                     catch {
                         return null;
@@ -3288,7 +3280,7 @@ export function createObjectFunctions(options){
                 };
                 const icon = held('icon');
                 const object = icon ?? held('cursor');
-                if (!object || wholeAddress(out) === 0)
+                if (!object || out === 0)
                 {
                     host.setLastError?.(ERROR_INVALID_CURSOR_HANDLE);
                     return 0;
@@ -3296,7 +3288,7 @@ export function createObjectFunctions(options){
                 const hotSpot = object.hotSpot ?? (icon
                     ? { x: (object.width ?? 32) >> 1, y: (object.height ?? 32) >> 1 }
                     : { x: 0, y: 0 });
-                const bits = iconBits(object, pictureOf?.(handle >>> 0));
+                const bits = iconBits(object, pictureOf?.(handle));
                 const maskBitmap = host.bitmapFromBits?.(bits.width,
                     bits.maskHeight ?? (bits.colour ? bits.height : bits.height * 2), 1,
                     bits.mask) ?? 0;
@@ -3321,7 +3313,7 @@ export function createObjectFunctions(options){
         DestroyIcon: {
             sig: 'BOOL DestroyIcon(HICON hIcon)',
             /** @param {number[]} args */
-            handler: ([handle])=>(destroyObjectHandle(host, handle >>> 0) ? 1 : 0),
+            handler: ([handle])=>(destroyObjectHandle(host, handle) ? 1 : 0),
         },
 
         LoadIconA: {
@@ -3343,7 +3335,7 @@ export function createObjectFunctions(options){
             /** @param {number[]} args */
             handler: ([hwnd, bar, info])=>{
                 const record = live(hwnd);
-                if (!record || wholeAddress(info) === 0
+                if (!record || info === 0
                     || guest.u32(info + SCROLLINFO.cbSize) !== SCROLLINFO.SIZE)
                 {
                     return 0;
@@ -3381,7 +3373,7 @@ export function createObjectFunctions(options){
             /** @param {number[]} args */
             handler: ([hwnd, bar, info])=>{
                 const record = live(hwnd);
-                if (!record || wholeAddress(info) === 0
+                if (!record || info === 0
                     || guest.u32(info + SCROLLINFO.cbSize) !== SCROLLINFO.SIZE)
                 {
                     return 0;
@@ -3416,7 +3408,7 @@ export function createObjectFunctions(options){
                 }
                 const held = scrollOf(record, bar);
                 const previous = held.pos;
-                held.pos = position | 0;
+                held.pos = position;
                 clampScroll(held);
                 return previous;
             },
@@ -3436,13 +3428,13 @@ export function createObjectFunctions(options){
                     return 0;
                 }
                 const held = scrollOf(record, bar);
-                if (wholeAddress(minOut) !== 0)
+                if (minOut !== 0)
                 {
-                    guest.set32s(wholeAddress(minOut), [held.min]);
+                    guest.set32s(minOut, [held.min]);
                 }
-                if (wholeAddress(maxOut) !== 0)
+                if (maxOut !== 0)
                 {
-                    guest.set32s(wholeAddress(maxOut), [held.max]);
+                    guest.set32s(maxOut, [held.max]);
                 }
                 return 1;
             },
@@ -3458,8 +3450,8 @@ export function createObjectFunctions(options){
                     return 0;
                 }
                 const held = scrollOf(record, bar);
-                held.min = min | 0;
-                held.max = max | 0;
+                held.min = min;
+                held.max = max;
                 clampScroll(held);
                 return 1;
             },
@@ -3504,9 +3496,9 @@ export function createObjectFunctions(options){
                 for (const which of bars)
                 {
                     const held = scrollOf(record, which);
-                    if (held.arrows !== (arrows >>> 0))
+                    if (held.arrows !== arrows)
                     {
-                        held.arrows = arrows >>> 0;
+                        held.arrows = arrows;
                         changed = 1;
                     }
                 }

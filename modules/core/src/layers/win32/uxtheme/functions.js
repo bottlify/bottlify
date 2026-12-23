@@ -499,7 +499,7 @@ export function createThemeFunctions(host){
         GetThemeSysColor: {
             sig: 'COLORREF GetThemeSysColor(HTHEME hTheme, int iColorId)',
             /** @param {number[]} args */
-            handler: ([theme, colorId])=>((theme >>> 0) === 0
+            handler: ([theme, colorId])=>(theme === 0
                 ? user32('GetSysColor', [colorId]) : noThemeValue()),
         },
 
@@ -510,7 +510,7 @@ export function createThemeFunctions(host){
         GetThemeSysColorBrush: {
             sig: 'HBRUSH GetThemeSysColorBrush(HTHEME hTheme, int iColorId)',
             /** @param {number[]} args */
-            handler: ([theme, colorId])=>((theme >>> 0) === 0
+            handler: ([theme, colorId])=>(theme === 0
                 ? user32('GetSysColorBrush', [colorId]) : noThemeValue()),
         },
 
@@ -518,21 +518,21 @@ export function createThemeFunctions(host){
         GetThemeSysSize: {
             sig: 'int GetThemeSysSize(HTHEME hTheme, int iSizeId)',
             /** @param {number[]} args */
-            handler: ([theme, sizeId])=>((theme >>> 0) === 0
+            handler: ([theme, sizeId])=>(theme === 0
                 ? user32('GetSystemMetrics', [sizeId]) : noThemeValue()),
         },
 
         GetThemeSysBool: {
             sig: 'BOOL GetThemeSysBool(HTHEME hTheme, int iBoolId)',
             /** @param {number[]} args */
-            handler: ([theme, boolId])=>((theme >>> 0) === 0
+            handler: ([theme, boolId])=>(theme === 0
                 ? systemBool(boolId) : noThemeValue()),
         },
 
         GetThemeSysFont: {
             sig: 'HRESULT GetThemeSysFont(HTHEME hTheme, int iFontId, LOGFONTW *plf)',
             /** @param {number[]} args */
-            handler: ([theme, fontId, out])=>((theme >>> 0) === 0
+            handler: ([theme, fontId, out])=>(theme === 0
                 ? systemFont(fontId, out) : E_HANDLE),
         },
 
@@ -605,7 +605,7 @@ export function createThemeFunctions(host){
                 {
                     return E_HANDLE;
                 }
-                return after(user32('SendMessageW', [hwnd >>> 0, WM_THEMECHANGED, 0, 0]),
+                return after(user32('SendMessageW', [hwnd, WM_THEMECHANGED, 0, 0]),
                     ()=>S_OK);
             },
         },
@@ -644,7 +644,7 @@ export function createThemeFunctions(host){
             sig: 'void SetThemeAppProperties(DWORD dwFlags)',
             /** @param {number[]} args */
             handler: ([flags])=>{
-                appProperties = flags >>> 0;
+                appProperties = flags;
                 return 0;
             },
         },
@@ -751,7 +751,7 @@ function win7Functions(host, gdi32, isWindow){
                 + 'BP_BUFFERFORMAT dwFormat, BP_PAINTPARAMS *pPaintParams, HDC *phdc)',
             /** @param {number[]} args */
             handler: ([target, rect, format, params, dcOut])=>{
-                if ((target >>> 0) === 0 || !rect
+                if (target === 0 || !rect
                     || (format >>> 0) > BPBF_TOPDOWNMONODIB)
                 {
                     return 0;
@@ -783,7 +783,7 @@ function win7Functions(host, gdi32, isWindow){
                     guest.set32s(info, [40, right - left,
                         (format >>> 0) === BPBF_TOPDOWNDIB || mono ? top - bottom : bottom - top,
                         (mono ? 1 : 32) << 16 | 1, 0, 0, 0, 0, 0, 0, 0, 0xffffff, 0]);
-                    const dc = gdi32('CreateCompatibleDC', [target >>> 0]) >>> 0;
+                    const dc = gdi32('CreateCompatibleDC', [target]) >>> 0;
                     const bitmap = dc === 0 ? 0
                         : gdi32('CreateDIBSection', [dc, info, 0, info + request.bits, 0]) >>> 0;
                     if (bitmap === 0)
@@ -797,7 +797,7 @@ function win7Functions(host, gdi32, isWindow){
                     const previous = gdi32('SelectObject', [dc, bitmap]) >>> 0;
                     gdi32('SetViewportOrgEx', [dc, -left | 0, -top | 0, 0]);
                     const handle = nextBuffer++;
-                    buffers.set(handle, { target: target >>> 0, rect: box, dc, bitmap, previous,
+                    buffers.set(handle, { target, rect: box, dc, bitmap, previous,
                         bits: guest.ptr(info + request.bits), format: format >>> 0, blend });
                     if (dcOut !== 0)
                     {
@@ -825,7 +825,7 @@ function win7Functions(host, gdi32, isWindow){
                 {
                     return E_INVALIDARG;
                 }
-                buffers.delete(handle >>> 0);
+                buffers.delete(handle);
                 const [left, top, right, bottom] = buffer.rect;
                 const [width, height] = [right - left, bottom - top];
                 const free = ()=>{

@@ -629,14 +629,14 @@ export function createMailslots(host){
                 + 'DWORD lReadTimeout, LPSECURITY_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([name, maxSize, timeout])=>create(
-                wholeAddress(name) === 0 ? null : guest.cstr(wholeAddress(name), WHOLE_NAME),
+                name === 0 ? null : guest.cstr(name, WHOLE_NAME),
                 maxSize, timeout),
         },
         CreateMailslotW: {
             sig: 'HANDLE CreateMailslotW(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES)',
             /** @param {number[]} args */
             handler: ([name, maxSize, timeout])=>create(
-                wholeAddress(name) === 0 ? null : guest.wstr(wholeAddress(name),
+                name === 0 ? null : guest.wstr(name,
                     WHOLE_NAME * 2),
                 maxSize, timeout),
         },
@@ -652,11 +652,11 @@ export function createMailslots(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                writeDwordIf(wholeAddress(maxSize), slot.maxSize);
-                writeDwordIf(wholeAddress(nextSize),
+                writeDwordIf(maxSize, slot.maxSize);
+                writeDwordIf(nextSize,
                     slot.messages[0]?.length ?? MAILSLOT_NO_MESSAGE);
-                writeDwordIf(wholeAddress(count), slot.messages.length);
-                writeDwordIf(wholeAddress(timeout), slot.timeout);
+                writeDwordIf(count, slot.messages.length);
+                writeDwordIf(timeout, slot.timeout);
                 host.setLastError(ERROR_SUCCESS);
                 return 1;
             },
@@ -680,7 +680,7 @@ export function createMailslots(host){
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                slot.timeout = timeout >>> 0;
+                slot.timeout = timeout;
                 host.setLastError(ERROR_SUCCESS);
                 return 1;
             },

@@ -981,10 +981,10 @@ export function createImageLists(host){
     const loadImage = loader=>({
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [instance, name, cx, grow, key, type, flags])=>{
-            if ((type >>> 0) !== IMAGE_BITMAP)
+            if (type !== IMAGE_BITMAP)
             {
                 host.divergence?.(`ImageList_${loader}`,
-                    `an image list of type ${type >>> 0} is not loaded: only a bitmap's`);
+                    `an image list of type ${type} is not loaded: only a bitmap's`);
                 return 0;
             }
             const bitmap = ownStrip(instance, name)
@@ -999,14 +999,14 @@ export function createImageLists(host){
                 }
                 return 0;
             }
-            const width = (cx | 0) > 0 ? cx | 0 : size.height;
-            const masked = (key >>> 0) !== CLR_NONE;
+            const width = cx > 0 ? cx : size.height;
+            const masked = key !== CLR_NONE;
             const handle = functions.ImageList_Create.handler([width, size.height,
                 ILC_COLOR24 | (masked ? ILC_MASK : 0),
                 Math.max(1, Math.floor(size.width / width)), grow]);
             if (handle !== 0)
             {
-                add(handle, bitmap, 0, masked ? key >>> 0 : null);
+                add(handle, bitmap, 0, masked ? key : null);
             }
             gdi('DeleteObject', bitmap);
             return handle;
@@ -1038,11 +1038,11 @@ export function createImageLists(host){
                 {
                     return E_NOINTERFACE;
                 }
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
-                if (wholeAddress(outer) !== 0)
+                if (outer !== 0)
                 {
                     return CLASS_E_NOAGGREGATION;
                 }
@@ -1058,11 +1058,11 @@ export function createImageLists(host){
             sig: 'HIMAGELIST ImageList_Create(int cx, int cy, UINT flags, int cInitial, int cGrow)',
             /** @param {number[]} args */
             handler: ([cx, cy, flags, initial, grow])=>{
-                if ((cx | 0) <= 0 || (cy | 0) <= 0)
+                if (cx <= 0 || cy <= 0)
                 {
                     return 0;
                 }
-                return makeList(cx | 0, cy | 0, flags >>> 0, Math.max(initial | 0, 0), grow | 0);
+                return makeList(cx, cy, flags, Math.max(initial, 0), grow);
             },
         },
 
@@ -1119,7 +1119,7 @@ export function createImageLists(host){
         ImageList_AddMasked: {
             sig: 'int ImageList_AddMasked(HIMAGELIST himl, HBITMAP hbmImage, COLORREF crMask)',
             /** @param {number[]} args */
-            handler: ([handle, bitmap, key])=>add(handle, bitmap, 0, key >>> 0),
+            handler: ([handle, bitmap, key])=>add(handle, bitmap, 0, key),
         },
 
         ImageList_Replace: {
@@ -1127,13 +1127,13 @@ export function createImageLists(host){
             /** @param {number[]} args */
             handler: ([handle, index, bitmap, mask])=>{
                 const list = listOf(handle);
-                if (!list || (index | 0) < 0 || (index | 0) >= list.count)
+                if (!list || index < 0 || index >= list.count)
                 {
                     return 0;
                 }
-                if (host.gdi32 && (bitmap >>> 0) !== 0)
+                if (host.gdi32 && bitmap !== 0)
                 {
-                    place(list, index | 0, bitmap >>> 0, 0, (mask ?? 0) >>> 0);
+                    place(list, index, bitmap, 0, (mask ?? 0) >>> 0);
                 }
                 return 1;
             },
@@ -1148,17 +1148,16 @@ export function createImageLists(host){
             /** @param {number[]} args */
             handler: ([handle, index, icon])=>{
                 const list = listOf(handle);
-                const at = index | 0;
-                if (!list || (icon >>> 0) === 0 || at < -1 || at >= list.count)
+                if (!list || icon === 0 || index < -1 || index >= list.count)
                 {
                     return -1;
                 }
                 return withIcon(icon, ({ color, mask })=>{
-                    if (at === -1 && !makeRoom(list, 1))
+                    if (index === -1 && !makeRoom(list, 1))
                     {
                         return -1;
                     }
-                    const placed = at === -1 ? list.count++ : at;
+                    const placed = index === -1 ? list.count++ : index;
                     placeIcon(list, placed, color, mask);
                     return placed;
                 });
@@ -1174,19 +1173,19 @@ export function createImageLists(host){
             /** @param {number[]} args */
             handler: ([handle, index])=>{
                 const list = listOf(handle);
-                if (!list || (index | 0) < -1 || (index | 0) >= list.count)
+                if (!list || index < -1 || index >= list.count)
                 {
                     return 0;
                 }
-                if ((index | 0) === -1)
+                if (index === -1)
                 {
                     list.count = 0;
                     list.alpha = [];
                     resize(list, list.grow, 0);
                     return 1;
                 }
-                list.alpha?.splice(index | 0, 1);
-                const at = (index | 0) * list.cx;
+                list.alpha?.splice(index, 1);
+                const at = index * list.cx;
                 for (const bitmap of [list.image, list.mask].filter(held=>held !== 0))
                 {
                     withDCs([bitmap], dc=>gdi('BitBlt', dc, at, 0, (list.count - 1) * list.cx - at,
@@ -1208,7 +1207,7 @@ export function createImageLists(host){
             /** @param {number[]} args */
             handler: ([handle, cx, cy])=>{
                 const list = listOf(handle);
-                if (!list || wholeAddress(cx) === 0 || wholeAddress(cy) === 0)
+                if (!list || cx === 0 || cy === 0)
                 {
                     return 0;
                 }
@@ -1230,12 +1229,12 @@ export function createImageLists(host){
             /** @param {number[]} args */
             handler: ([handle, cx, cy])=>{
                 const list = listOf(handle);
-                if (!list || (cx | 0) <= 0 || (cy | 0) <= 0)
+                if (!list || cx <= 0 || cy <= 0)
                 {
                     return 0;
                 }
                 const before = { cx: list.cx, cy: list.cy };
-                Object.assign(list, { cx: cx | 0, cy: cy | 0 });
+                Object.assign(list, { cx, cy });
                 if (!resize(list, list.initial + 1, 0))
                 {
                     Object.assign(list, before);
@@ -1257,12 +1256,11 @@ export function createImageLists(host){
             /** @param {number[]} args */
             handler: ([handle, count])=>{
                 const list = listOf(handle);
-                const wanted = count >>> 0;
-                if (!list || !resize(list, wanted + 1, Math.min(list.count, wanted)))
+                if (!list || !resize(list, count + 1, Math.min(list.count, count)))
                 {
                     return 0;
                 }
-                list.count = wanted;
+                list.count = count;
                 return 1;
             },
         },
@@ -1281,7 +1279,7 @@ export function createImageLists(host){
                     return CLR_NONE;
                 }
                 const previous = list.background;
-                list.background = color >>> 0;
+                list.background = color;
                 return previous;
             },
         },
@@ -1301,13 +1299,13 @@ export function createImageLists(host){
             /** @param {number[]} args */
             handler: ([handle, track, dx, dy])=>{
                 const list = listOf(handle);
-                if (!list || (track | 0) < 0 || (track | 0) >= list.count)
+                if (!list || track < 0 || track >= list.count)
                 {
                     return 0;
                 }
                 letGo();
                 drag = {
-                    list: handle >>> 0, image: track | 0, dx: dx | 0, dy: dy | 0,
+                    list: handle, image: track, dx, dy,
                     window: 0, x: 0, y: 0, shown: true, owned: 0,
                 };
                 dragging = true;
@@ -1332,7 +1330,7 @@ export function createImageLists(host){
                 {
                     return 0;
                 }
-                drag = { ...drag, window: window >>> 0, x: x | 0, y: y | 0 };
+                drag = { ...drag, window, x, y };
                 return 1;
             },
         },
@@ -1353,7 +1351,7 @@ export function createImageLists(host){
                 {
                     return 0;
                 }
-                drag = { ...drag, x: x | 0, y: y | 0 };
+                drag = { ...drag, x, y };
                 return 1;
             },
         },
@@ -1362,7 +1360,7 @@ export function createImageLists(host){
             sig: 'BOOL ImageList_DragShowNolock(BOOL fShow)',
             /** @param {number[]} args */
             handler: ([show])=>{
-                drag = { ...drag, shown: (show | 0) !== 0 };
+                drag = { ...drag, shown: show !== 0 };
                 return dragging ? 1 : 0;
             },
         },
@@ -1380,11 +1378,11 @@ export function createImageLists(host){
                 {
                     return 0;
                 }
-                if (wholeAddress(point) !== 0)
+                if (point !== 0)
                 {
                     putPoint(point, drag);
                 }
-                if (wholeAddress(hotspot) !== 0)
+                if (hotspot !== 0)
                 {
                     putPoint(hotspot, { x: drag.dx, y: drag.dy });
                 }
@@ -1403,7 +1401,7 @@ export function createImageLists(host){
             sig: 'BOOL ImageList_Draw(HIMAGELIST, int i, HDC, int x, int y, UINT fStyle)',
             /** @param {number[]} args */
             handler: ([handle, index, hdc, x, y, style])=>(drawImage({
-                handle, index, hdc, x: x | 0, y: y | 0, style,
+                handle, index, hdc, x, y, style,
             }) ? 1 : 0),
         },
         ImageList_DrawEx: {
@@ -1411,20 +1409,20 @@ export function createImageLists(host){
                 + 'COLORREF rgbBk, COLORREF rgbFg, UINT fStyle)',
             /** @param {number[]} args */
             handler: ([handle, index, hdc, x, y, dx, dy, background, , style])=>(drawImage({
-                handle, index, hdc, x: x | 0, y: y | 0, cx: dx | 0, cy: dy | 0,
-                background: background >>> 0, style,
+                handle, index, hdc, x, y, cx: dx, cy: dy,
+                background: background, style,
             }) ? 1 : 0),
         },
         ImageList_DrawIndirect: {
             sig: 'BOOL ImageList_DrawIndirect(IMAGELISTDRAWPARAMS *pimldp)',
             /** @param {number[]} args */
             handler: ([params])=>{
-                if (wholeAddress(params) === 0)
+                if (params === 0)
                 {
                     return 0;
                 }
                 /** @param {string} name */
-                const field = name=>get(wholeAddress(params), DRAWN, name);
+                const field = name=>get(params, DRAWN, name);
                 // Its third version ends with dwRop.
                 if (field('cbSize') < DRAWN.fState)
                 {
@@ -1458,7 +1456,7 @@ export function createImageLists(host){
                 + 'int dx, int dy)',
             /** @param {number[]} args */
             handler: ([first, firstIndex, second, secondIndex, dx, dy])=>merge(first,
-                firstIndex | 0, second, secondIndex | 0, dx | 0, dy | 0),
+                firstIndex, second, secondIndex, dx, dy),
         },
 
         /**
@@ -1477,7 +1475,7 @@ export function createImageLists(host){
                 {
                     return 0;
                 }
-                const merged = merge(drag.list, drag.image, cursor, index | 0, dx | 0, dy | 0);
+                const merged = merge(drag.list, drag.image, cursor, index, dx, dy);
                 if (merged === 0)
                 {
                     return 0;
@@ -1499,13 +1497,13 @@ export function createImageLists(host){
             /** @param {number[]} args */
             handler: ([handle, image, overlay])=>{
                 const list = listOf(handle);
-                const at = overlay | 0;
-                const index = image | 0;
-                if (!list || at < 1 || at > MAX_OVERLAYS || index < -1 || index >= list.count)
+                if (!list || overlay < 1 || overlay > MAX_OVERLAYS
+                    || image < -1 || image >= list.count)
                 {
                     return 0;
                 }
-                list.overlays = list.overlays.map((held, slot)=>(slot === at - 1 ? index : held));
+                list.overlays = list.overlays.map(
+                    (held, slot)=>(slot === overlay - 1 ? image : held));
                 return 1;
             },
         },
@@ -1562,7 +1560,7 @@ export function createImageLists(host){
             /** @param {number[]} args */
             handler: ([destination, to, source, from, flags])=>{
                 const list = listOf(source);
-                if (!list || destination >>> 0 !== source >>> 0
+                if (!list || destination !== source
                     || [to, from].some(index=>(index | 0) < 0 || (index | 0) >= list.count))
                 {
                     return 0;
@@ -1578,18 +1576,18 @@ export function createImageLists(host){
                         const spare = gdi('CreateBitmap', list.cx, list.cy, 1,
                             bitmap === list.mask ? 1 : 32, 0);
                         withDCs([spare, bitmap], (keep, strip)=>{
-                            gdi('BitBlt', keep, 0, 0, list.cx, list.cy, strip, (to | 0) * list.cx,
+                            gdi('BitBlt', keep, 0, 0, list.cx, list.cy, strip, to * list.cx,
                                 0, SRCCOPY);
-                            gdi('BitBlt', strip, (to | 0) * list.cx, 0, list.cx, list.cy, strip,
-                                (from | 0) * list.cx, 0, SRCCOPY);
-                            gdi('BitBlt', strip, (from | 0) * list.cx, 0, list.cx, list.cy, keep,
+                            gdi('BitBlt', strip, to * list.cx, 0, list.cx, list.cy, strip,
+                                from * list.cx, 0, SRCCOPY);
+                            gdi('BitBlt', strip, from * list.cx, 0, list.cx, list.cy, keep,
                                 0, 0, SRCCOPY);
                         });
                         gdi('DeleteObject', spare);
                     }
                     else
                     {
-                        blit(bitmap, to | 0, from | 0);
+                        blit(bitmap, to, from);
                     }
                 }
                 return 1;
@@ -1608,15 +1606,15 @@ export function createImageLists(host){
             /** @param {number[]} args */
             handler: ([handle, start, entries, quads])=>{
                 const list = listOf(handle);
-                if (!list || depthOf(list) > 8 || (quads >>> 0) === 0)
+                if (!list || depthOf(list) > 8 || quads === 0)
                 {
                     return 0;
                 }
                 const size = 1 << depthOf(list);
-                const wanted = Math.max(0, Math.min(entries >>> 0, size - (start >>> 0)));
+                const wanted = Math.max(0, Math.min(entries, size - start));
                 list.colorsSet = true;
                 // Each RGBQUAD read where it lies: blue, green, red, the reserved byte dropped.
-                return setColors(list, start >>> 0, Array.from({ length: wanted },
+                return setColors(list, start, Array.from({ length: wanted },
                     (_, index)=>guest.u32(quads + index * 4) & 0xffffff));
             },
         },

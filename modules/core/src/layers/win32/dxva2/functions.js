@@ -105,7 +105,7 @@ export function createDxva2Functions(host){
         GetNumberOfPhysicalMonitorsFromHMONITOR: {
             sig: 'BOOL GetNumberOfPhysicalMonitorsFromHMONITOR(HMONITOR, LPDWORD)',
             handler: ([monitor, out])=>{
-                if (!host.isMonitor(monitor >>> 0))
+                if (!host.isMonitor(monitor))
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
@@ -126,11 +126,11 @@ export function createDxva2Functions(host){
             sig: 'BOOL GetPhysicalMonitorsFromHMONITOR(HMONITOR, '
                 + 'DWORD dwPhysicalMonitorArraySize, LPPHYSICAL_MONITOR pPhysicalMonitorArray)',
             handler: ([monitor, count, array])=>{
-                if (!host.isMonitor(monitor >>> 0))
+                if (!host.isMonitor(monitor))
                 {
                     return fail(ERROR_INVALID_HANDLE);
                 }
-                if ((count >>> 0) !== 1 || !array)
+                if (count !== 1 || !array)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -152,12 +152,12 @@ export function createDxva2Functions(host){
             sig: 'BOOL DestroyPhysicalMonitors(DWORD dwPhysicalMonitorArraySize, '
                 + 'LPPHYSICAL_MONITOR)',
             handler: ([count, array])=>{
-                if ((count >>> 0) !== 0 && !array)
+                if (count !== 0 && !array)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 let all = true;
-                for (let index = 0; index < (count >>> 0); index++)
+                for (let index = 0; index < count; index++)
                 {
                     all = open.delete(guest.ptr(array + index * MONITOR.SIZE
                         + MONITOR.hPhysicalMonitor)) && all;

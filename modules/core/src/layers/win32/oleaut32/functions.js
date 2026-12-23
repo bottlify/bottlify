@@ -2096,12 +2096,12 @@ export function createAutomationFunctions(host){
                 return E_INVALIDARG;
             }
             english(partsOf(sig).name, lcid);
-            const answer = convert(guest.wstr(wholeAddress(strIn), WHOLE), flags >>> 0);
+            const answer = convert(guest.wstr(strIn, WHOLE), flags);
             if (typeof answer === 'number')
             {
                 return answer;
             }
-            guest.setBytes(wholeAddress(out), answer);
+            guest.setBytes(out, answer);
             return S_OK;
         },
     });
@@ -2302,9 +2302,9 @@ export function createAutomationFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            const left = readOperand(wholeAddress(pleft));
-            const right = readOperand(wholeAddress(pright));
-            return writeOutcome(wholeAddress(presult), typeof left === 'number' ? left
+            const left = readOperand(pleft);
+            const right = readOperand(pright);
+            return writeOutcome(presult, typeof left === 'number' ? left
                 : typeof right === 'number' ? right : operation(left, right));
         },
     });
@@ -2324,8 +2324,8 @@ export function createAutomationFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            const value = readOperand(wholeAddress(pin));
-            return writeOutcome(wholeAddress(presult),
+            const value = readOperand(pin);
+            return writeOutcome(presult,
                 typeof value === 'number' ? value : operation(value));
         },
     });
@@ -2554,7 +2554,7 @@ export function createAutomationFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                return defaultValue(wholeAddress(dispatch), lcid, host.callerThread?.(), value=>{
+                return defaultValue(dispatch, lcid, host.callerThread?.(), value=>{
                     const outcome = coerce(value, target);
                     if (typeof outcome === 'number')
                     {
@@ -2704,9 +2704,9 @@ export function createAutomationFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            const sign = change(guest.u8(wholeAddress(pin) + 3));
-            guest.copy(wholeAddress(pout) + 2, wholeAddress(pin) + 2, 14);
-            guest.set8(wholeAddress(pout) + 3, sign);
+            const sign = change(guest.u8(pin + 3));
+            guest.copy(pout + 2, pin + 2, 14);
+            guest.set8(pout + 3, sign);
             return S_OK;
         },
     });
@@ -2734,7 +2734,7 @@ export function createAutomationFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            const sign = guest.u8(wholeAddress(args[0]) + 3);
+            const sign = guest.u8(args[0] + 3);
             const exact = /** @type {import('./varmath.js').Exact} */ (value.exact);
             const magnitude = exact.value < 0n ? -exact.value : exact.value;
             const answer = operation(magnitude, exact.scale, sign !== 0, args);
@@ -2801,11 +2801,11 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT VarR8Round(double dblIn, int nDig, double *pDblOut)',
             /** @param {number[]} args */
             handler: ([low, high, places, out])=>{
-                if ((places | 0) < 0 || wholeAddress(out) === 0)
+                if (places < 0 || out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setF64(wholeAddress(out), roundNumber(doubleOf(low, high), places | 0));
+                guest.setF64(out, roundNumber(doubleOf(low, high), places));
                 return S_OK;
             },
         },
@@ -2966,17 +2966,16 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayAllocDescriptor(UINT cDims, SAFEARRAY **ppsaOut)',
             /** @param {number[]} args */
             handler: ([cDims, out])=>{
-                const dims = wholeAddress(cDims);
-                if (dims === 0 || dims > 0xffff)
+                if (cDims === 0 || cDims > 0xffff)
                 {
                     return E_INVALIDARG;
                 }
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
-                const psa = allocateDescriptor(dims);
-                guest.setPtr(wholeAddress(out), psa);
+                const psa = allocateDescriptor(cDims);
+                guest.setPtr(out, psa);
                 return psa === 0 ? E_UNEXPECTED : S_OK;
             },
         },
@@ -2989,17 +2988,16 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayAllocDescriptorEx(VARTYPE vt, UINT cDims, SAFEARRAY **ppsaOut)',
             /** @param {number[]} args */
             handler: ([vt, cDims, out])=>{
-                const dims = wholeAddress(cDims);
-                if (dims === 0 || dims > 0xffff)
+                if (cDims === 0 || cDims > 0xffff)
                 {
                     return E_INVALIDARG;
                 }
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
-                const psa = allocateDescriptor(dims);
-                guest.setPtr(wholeAddress(out), psa);
+                const psa = allocateDescriptor(cDims);
+                guest.setPtr(out, psa);
                 if (psa === 0)
                 {
                     return E_UNEXPECTED;
@@ -3012,7 +3010,7 @@ export function createAutomationFunctions(host){
         SafeArrayAllocData: {
             sig: 'HRESULT SafeArrayAllocData(SAFEARRAY *psa)',
             /** @param {number[]} args */
-            handler: ([psa])=>allocateData(wholeAddress(psa)),
+            handler: ([psa])=>allocateData(psa),
         },
 
         SafeArrayDestroyData: {
@@ -3021,7 +3019,7 @@ export function createAutomationFunctions(host){
             handler: ([psa])=>{
                 const thread = host.callerThread?.();
                 const owed = nothingOwed();
-                const hr = destroyData(wholeAddress(psa), owed);
+                const hr = destroyData(psa, owed);
                 return hr !== S_OK ? hr : settle(owed, thread, S_OK);
             },
         },
@@ -3030,13 +3028,13 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayDestroyDescriptor(SAFEARRAY *psa)',
             /** @param {number[]} args */
             handler: ([psa])=>{
-                if (wholeAddress(psa) === 0)
+                if (psa === 0)
                 {
                     return S_OK;
                 }
                 const thread = host.callerThread?.();
                 const owed = nothingOwed();
-                const hr = destroyDescriptor(wholeAddress(psa), owed);
+                const hr = destroyDescriptor(psa, owed);
                 return hr !== S_OK ? hr : settle(owed, thread, S_OK);
             },
         },
@@ -3045,15 +3043,15 @@ export function createAutomationFunctions(host){
             sig: 'SAFEARRAY *SafeArrayCreateEx(VARTYPE vt, UINT cDims, '
                 + 'SAFEARRAYBOUND *rgsabound, void *pvExtra)',
             /** @param {number[]} args */
-            handler: ([vt, cDims, rgsabound, extra])=>createArray(vt & 0xffff, cDims >>> 0,
-                wholeAddress(rgsabound), wholeAddress(extra)),
+            handler: ([vt, cDims, rgsabound, extra])=>createArray(vt & 0xffff, cDims,
+                rgsabound, extra),
         },
 
         SafeArrayCreateVector: {
             sig: 'SAFEARRAY *SafeArrayCreateVector(VARTYPE vt, LONG lLbound, ULONG cElements)',
             /** @param {number[]} args */
             handler: ([vt, lower, elements])=>createArray(vt & 0xffff, 1, 0, 0,
-                { lower: lower | 0, elements: elements >>> 0 }),
+                { lower, elements }),
         },
 
         SafeArrayCreateVectorEx: {
@@ -3061,7 +3059,7 @@ export function createAutomationFunctions(host){
                 + 'void *pvExtra)',
             /** @param {number[]} args */
             handler: ([vt, lower, elements, extra])=>createArray(vt & 0xffff, 1, 0,
-                wholeAddress(extra), { lower: lower | 0, elements: elements >>> 0 }),
+                extra, { lower, elements }),
         },
 
         /**
@@ -3072,8 +3070,8 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayCopyData(SAFEARRAY *psaSource, SAFEARRAY *psaTarget)',
             /** @param {number[]} args */
             handler: ([psaSource, psaTarget])=>{
-                const source = safeArrayAt(wholeAddress(psaSource));
-                const target = safeArrayAt(wholeAddress(psaTarget));
+                const source = safeArrayAt(psaSource);
+                const target = safeArrayAt(psaTarget);
                 if (!source || !target || source.dims !== target.dims
                     || source.elementBytes !== target.elementBytes || target.data === 0
                     || source.bounds.some((bound, index)=>
@@ -3083,9 +3081,9 @@ export function createAutomationFunctions(host){
                 }
                 const thread = host.callerThread?.();
                 const owed = nothingOwed();
-                clearElements(wholeAddress(psaTarget), owed);
+                clearElements(psaTarget, owed);
                 const hr = source.data === 0 ? S_OK
-                    : copyElements(source, target.data, owed, wholeAddress(psaSource));
+                    : copyElements(source, target.data, owed, psaSource);
                 return settle(owed, thread, hr);
             },
         },
@@ -3094,12 +3092,12 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayGetIID(SAFEARRAY *psa, GUID *pguid)',
             /** @param {number[]} args */
             handler: ([psa, guid])=>{
-                const array = safeArrayAt(wholeAddress(psa));
-                if (!array || wholeAddress(guid) === 0 || (array.features & FADF_HAVEIID) === 0)
+                const array = safeArrayAt(psa);
+                if (!array || guid === 0 || (array.features & FADF_HAVEIID) === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.copy(wholeAddress(guid), wholeAddress(psa) - DESCRIPTOR_PREFIX, 16);
+                guest.copy(guid, psa - DESCRIPTOR_PREFIX, 16);
                 return S_OK;
             },
         },
@@ -3108,12 +3106,12 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArraySetIID(SAFEARRAY *psa, REFGUID guid)',
             /** @param {number[]} args */
             handler: ([psa, guid])=>{
-                const array = safeArrayAt(wholeAddress(psa));
-                if (!array || (guid >>> 0) === 0 || (array.features & FADF_HAVEIID) === 0)
+                const array = safeArrayAt(psa);
+                if (!array || guid === 0 || (array.features & FADF_HAVEIID) === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.copy(wholeAddress(psa) - DESCRIPTOR_PREFIX, wholeAddress(guid), 16);
+                guest.copy(psa - DESCRIPTOR_PREFIX, guid, 16);
                 return S_OK;
             },
         },
@@ -3126,8 +3124,8 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayGetVartype(SAFEARRAY *psa, VARTYPE *pvt)',
             /** @param {number[]} args */
             handler: ([psa, pvt])=>{
-                const array = safeArrayAt(wholeAddress(psa));
-                if (!array || wholeAddress(pvt) === 0)
+                const array = safeArrayAt(psa);
+                if (!array || pvt === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -3136,7 +3134,7 @@ export function createAutomationFunctions(host){
                 // SafeArrayAllocDescriptorEx made for IDispatch -- answers
                 // VT_UNKNOWN, as Windows answers.
                 const type = (features & FADF_RECORD) !== 0 ? VT_RECORD
-                    : (features & FADF_HAVEVARTYPE) !== 0 ? guest.u16(wholeAddress(psa) - 4)
+                    : (features & FADF_HAVEVARTYPE) !== 0 ? guest.u16(psa - 4)
                         : (features & FADF_DISPATCH) !== 0 ? VT_DISPATCH
                             : (features & (FADF_HAVEIID | FADF_UNKNOWN)) !== 0 ? VT_UNKNOWN
                                 : (features & FADF_BSTR) !== 0 ? VT_BSTR
@@ -3145,7 +3143,7 @@ export function createAutomationFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                guest.set16(wholeAddress(pvt), type);
+                guest.set16(pvt, type);
                 return S_OK;
             },
         },
@@ -3154,14 +3152,14 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArraySetRecordInfo(SAFEARRAY *psa, IRecordInfo *prinfo)',
             /** @param {number[]} args */
             handler: ([psa, info])=>{
-                const array = safeArrayAt(wholeAddress(psa));
+                const array = safeArrayAt(psa);
                 if (!array || (array.features & FADF_RECORD) === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const held = recordInfoOf(psa);
-                guest.setPtr(wholeAddress(psa) + SAFEARRAY.RECORD_INFO, wholeAddress(info));
-                return settle({ addRef: wholeAddress(info) !== 0 ? [wholeAddress(info)] : [],
+                guest.setPtr(psa + SAFEARRAY.RECORD_INFO, info);
+                return settle({ addRef: info !== 0 ? [info] : [],
                     release: held !== 0 ? [held] : [], recordClear: [], recordCopy: [] },
                 host.callerThread?.(), S_OK);
             },
@@ -3171,13 +3169,13 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayGetRecordInfo(SAFEARRAY *psa, IRecordInfo **prinfo)',
             /** @param {number[]} args */
             handler: ([psa, out])=>{
-                const array = safeArrayAt(wholeAddress(psa));
-                if (!array || wholeAddress(out) === 0 || (array.features & FADF_RECORD) === 0)
+                const array = safeArrayAt(psa);
+                if (!array || out === 0 || (array.features & FADF_RECORD) === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const info = recordInfoOf(psa);
-                guest.setPtr(wholeAddress(out), info);
+                guest.setPtr(out, info);
                 return settle({ addRef: info !== 0 ? [info] : [], release: [], recordClear: [],
                     recordCopy: [] }, host.callerThread?.(), S_OK);
             },
@@ -3250,12 +3248,12 @@ export function createAutomationFunctions(host){
             + 'int iGroup, ULONG dwFlags, BSTR *pbstrOut)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ args)=>{
-            const out = wholeAddress(args[6]);
-            if (wholeAddress(args[0]) === 0 || out === 0)
+            const out = args[6];
+            if (args[0] === 0 || out === 0)
             {
                 return E_INVALIDARG;
             }
-            const number = formatNumberOf(wholeAddress(args[0]));
+            const number = formatNumberOf(args[0]);
             if (typeof number === 'number')
             {
                 return number;
@@ -3277,19 +3275,19 @@ export function createAutomationFunctions(host){
                 + 'int nFirstWeek, ULONG dwFlags, BSTR *pbstrOut)',
             /** @param {number[]} args */
             handler: ([pin, format, firstDay, firstWeek, , out])=>{
-                if (wholeAddress(pin) === 0 || wholeAddress(out) === 0 || (firstDay | 0) < 0
-                    || (firstDay | 0) > 7 || (firstWeek | 0) < 0 || (firstWeek | 0) > 3)
+                if (pin === 0 || out === 0 || firstDay < 0
+                    || firstDay > 7 || firstWeek < 0 || firstWeek > 3)
                 {
                     return E_INVALIDARG;
                 }
-                const value = formattable(wholeAddress(pin));
+                const value = formattable(pin);
                 if (typeof value === 'number')
                 {
                     return value;
                 }
-                const text = wholeAddress(format) === 0 ? ''
-                    : guest.wstr(wholeAddress(format), WHOLE);
-                return answerText(wholeAddress(out), formatValue(value, text, firstDay | 0,
+                const text = format === 0 ? ''
+                    : guest.wstr(format, WHOLE);
+                return answerText(out, formatValue(value, text, firstDay,
                     real=>textOfReal(real, 15)));
             },
         },
@@ -3306,11 +3304,11 @@ export function createAutomationFunctions(host){
                 + 'BSTR *pbstrOut)',
             /** @param {number[]} args */
             handler: ([pin, named, , out])=>{
-                if (wholeAddress(pin) === 0 || wholeAddress(out) === 0)
+                if (pin === 0 || out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const value = readOperand(wholeAddress(pin));
+                const value = readOperand(pin);
                 if (typeof value === 'number')
                 {
                     return value;
@@ -3318,7 +3316,7 @@ export function createAutomationFunctions(host){
                 // Null formats as no string at all.
                 if (value.type === VT_NULL)
                 {
-                    return answerText(wholeAddress(out), null);
+                    return answerText(out, null);
                 }
                 const date = value.type === VT_BSTR ? dateOutcome(String(value.text))
                     : coerce(value, VT_DATE);
@@ -3326,8 +3324,8 @@ export function createAutomationFunctions(host){
                 {
                     return date;
                 }
-                const text = formatNamedDate(Number(date.real), named | 0);
-                return text === null ? E_INVALIDARG : answerText(wholeAddress(out), text);
+                const text = formatNamedDate(Number(date.real), named);
+                return text === null ? E_INVALIDARG : answerText(out, text);
             },
         },
 
@@ -3340,24 +3338,24 @@ export function createAutomationFunctions(host){
                 + 'ULONG dwFlags, BSTR *pbstrOut)',
             /** @param {number[]} args */
             handler: ([weekday, abbreviated, firstDay, , out])=>{
-                if (wholeAddress(out) === 0 || (weekday | 0) < 1 || (weekday | 0) > 7
-                    || (firstDay | 0) < 0 || (firstDay | 0) > 7)
+                if (out === 0 || weekday < 1 || weekday > 7
+                    || firstDay < 0 || firstDay > 7)
                 {
                     return E_INVALIDARG;
                 }
-                const first = (firstDay | 0) === 0 ? 1 : firstDay | 0;
-                return answerText(wholeAddress(out),
-                    dayName(((weekday | 0) - 1 + first - 1) % 7, (abbreviated | 0) !== 0));
+                const first = firstDay === 0 ? 1 : firstDay;
+                return answerText(out,
+                    dayName((weekday - 1 + first - 1) % 7, abbreviated !== 0));
             },
         },
 
         VarMonthName: {
             sig: 'HRESULT VarMonthName(int iMonth, int fAbbrev, ULONG dwFlags, BSTR *pbstrOut)',
             /** @param {number[]} args */
-            handler: ([month, abbreviated, , out])=>(wholeAddress(out) === 0 || (month | 0) < 1
-                || (month | 0) > 12 ? E_INVALIDARG
-                : answerText(wholeAddress(out), monthName((month | 0) - 1,
-                    (abbreviated | 0) !== 0))),
+            handler: ([month, abbreviated, , out])=>(out === 0 || month < 1
+                || month > 12 ? E_INVALIDARG
+                : answerText(out, monthName(month - 1,
+                    abbreviated !== 0))),
         },
 
         /**
@@ -3369,14 +3367,14 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT GetAltMonthNames(LCID lcid, LPOLESTR **str)',
             /** @param {number[]} args */
             handler: ([lcid, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const names = ALTERNATE_MONTHS.get(lcid & 0x3ff);
                 if (!names)
                 {
-                    guest.setPtr(wholeAddress(out), 0);
+                    guest.setPtr(out, 0);
                     return S_OK;
                 }
                 // One table per language for the life of the process, as
@@ -3394,7 +3392,7 @@ export function createAutomationFunctions(host){
                         + index * POINTER, at));
                     alternateTables.set(lcid & 0x3ff, table);
                 }
-                guest.setPtr(wholeAddress(out), table);
+                guest.setPtr(out, table);
                 return S_OK;
             },
         },
@@ -3408,25 +3406,25 @@ export function createAutomationFunctions(host){
                 + 'int iFirstDay, int iFirstWeek, LCID lcid, int *pcbActual)',
             /** @param {number[]} args */
             handler: ([format, tokens, room, firstDay, , , actual])=>{
-                if (wholeAddress(tokens) === 0 || (room | 0) < TOKEN_HEADER)
+                if (tokens === 0 || room < TOKEN_HEADER)
                 {
                     return E_INVALIDARG;
                 }
-                const text = wholeAddress(format) === 0 ? ''
-                    : guest.wstr(wholeAddress(format), WHOLE);
+                const text = format === 0 ? ''
+                    : guest.wstr(format, WHOLE);
                 const bytes = new Uint8Array(TOKEN_HEADER + text.length * 2);
                 const view = new DataView(bytes.buffer);
                 view.setUint16(0, text.length, true);
                 view.setUint16(2, firstDay & 0xffff, true);
                 bytes.set(utf16(text), TOKEN_HEADER);
-                if (bytes.length > (room | 0))
+                if (bytes.length > room)
                 {
                     return 0x80020013 | 0;
                 }
-                guest.setBytes(wholeAddress(tokens), bytes);
-                if (wholeAddress(actual) !== 0)
+                guest.setBytes(tokens, bytes);
+                if (actual !== 0)
                 {
-                    guest.set32(wholeAddress(actual), bytes.length);
+                    guest.set32(actual, bytes.length);
                 }
                 return S_OK;
             },
@@ -3437,18 +3435,18 @@ export function createAutomationFunctions(host){
                 + 'LPBYTE pbTokCur, ULONG dwFlags, BSTR *pbstrOut, LCID lcid)',
             /** @param {number[]} args */
             handler: ([pin, , tokens, , out, lcid])=>{
-                if (wholeAddress(pin) === 0 || wholeAddress(tokens) === 0
-                    || wholeAddress(out) === 0)
+                if (pin === 0 || tokens === 0
+                    || out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 english('VarFormatFromTokens', lcid);
-                const length = guest.u16(wholeAddress(tokens));
-                const firstDay = guest.i16(wholeAddress(tokens) + 2);
+                const length = guest.u16(tokens);
+                const firstDay = guest.i16(tokens + 2);
                 const text = String.fromCharCode(...Array.from({ length },
-                    (_, index)=>guest.u16(wholeAddress(tokens) + TOKEN_HEADER + index * 2)));
-                const value = formattable(wholeAddress(pin));
-                return typeof value === 'number' ? value : answerText(wholeAddress(out),
+                    (_, index)=>guest.u16(tokens + TOKEN_HEADER + index * 2)));
+                const value = formattable(pin);
+                return typeof value === 'number' ? value : answerText(out,
                     formatValue(value, text, firstDay, real=>textOfReal(real, 15)));
             },
         },
@@ -3461,21 +3459,20 @@ export function createAutomationFunctions(host){
             sig: 'BSTR SysAllocString(const OLECHAR *psz)',
             /** @param {number[]} args */
             handler: ([psz])=>{
-                const source = wholeAddress(psz);
                 // Documented, and relied on: a NULL string allocates nothing
                 // and answers NULL rather than an empty string.
-                if (source === 0)
+                if (psz === 0)
                 {
                     return 0;
                 }
-                return allocateFrom(source, lengthOfWide(source));
+                return allocateFrom(psz, lengthOfWide(psz));
             },
         },
 
         SysAllocStringLen: {
             sig: 'BSTR SysAllocStringLen(const OLECHAR *strIn, UINT ui)',
             /** @param {number[]} args */
-            handler: ([strIn, ui])=>allocateFrom(wholeAddress(strIn), ui >>> 0),
+            handler: ([strIn, ui])=>allocateFrom(strIn, ui),
         },
 
         /**
@@ -3487,15 +3484,13 @@ export function createAutomationFunctions(host){
             sig: 'BSTR SysAllocStringByteLen(LPCSTR psz, UINT len)',
             /** @param {number[]} args */
             handler: ([psz, len])=>{
-                const source = wholeAddress(psz);
-                const bytes = wholeAddress(len);
                 // A length with the top bit set is no string on a 32-bit
                 // system, refused before anything is read.
-                if (bytes >= 0x80000000)
+                if (len >= 0x80000000)
                 {
                     return 0;
                 }
-                return copyToBstr(source, bytes);
+                return copyToBstr(psz, len);
             },
         },
 
@@ -3503,21 +3498,19 @@ export function createAutomationFunctions(host){
             sig: 'INT SysReAllocString(BSTR *pbstr, const OLECHAR *psz)',
             /** @param {number[]} args */
             handler: ([pbstr, psz])=>{
-                const slot = wholeAddress(pbstr);
-                if (slot === 0)
+                if (pbstr === 0)
                 {
                     return 0;
                 }
-                const source = wholeAddress(psz);
-                const replacement = source === 0
+                const replacement = psz === 0
                     ? 0
-                    : allocateFrom(source, lengthOfWide(source));
-                if (source !== 0 && replacement === 0)
+                    : allocateFrom(psz, lengthOfWide(psz));
+                if (psz !== 0 && replacement === 0)
                 {
                     return 0;
                 }
-                freeBstr(guest.ptr(slot));
-                guest.setPtr(slot, replacement);
+                freeBstr(guest.ptr(pbstr));
+                guest.setPtr(pbstr, replacement);
                 return 1;
             },
         },
@@ -3526,20 +3519,18 @@ export function createAutomationFunctions(host){
             sig: 'INT SysReAllocStringLen(BSTR *pbstr, const OLECHAR *psz, UINT len)',
             /** @param {number[]} args */
             handler: ([pbstr, psz, len])=>{
-                const slot = wholeAddress(pbstr);
-                if (slot === 0)
+                if (pbstr === 0)
                 {
                     return 0;
                 }
                 // A reallocation: without a source the characters already
                 // there stay, and a string that is not growing keeps its
                 // block, as the heap's realloc keeps one it can shrink in.
-                const old = guest.ptr(slot);
+                const old = guest.ptr(pbstr);
                 const oldBytes = old === 0 ? 0 : guest.u32(old - PREFIX_BYTES);
-                const bytes = (len >>> 0) * 2;
-                const source = wholeAddress(psz);
-                const from = source !== 0 ? source : old;
-                const kept = source !== 0 ? bytes : Math.min(oldBytes, bytes);
+                const bytes = len * 2;
+                const from = psz !== 0 ? psz : old;
+                const kept = psz !== 0 ? bytes : Math.min(oldBytes, bytes);
                 if (old !== 0 && bytes <= oldBytes)
                 {
                     // Moved within the guest, overlapping or not, before the rest is zeroed.
@@ -3559,7 +3550,7 @@ export function createAutomationFunctions(host){
                     guest.copy(replacement, from, kept);
                 }
                 freeBstr(old);
-                guest.setPtr(slot, replacement);
+                guest.setPtr(pbstr, replacement);
                 return 1;
             },
         },
@@ -3569,7 +3560,7 @@ export function createAutomationFunctions(host){
             /** @param {number[]} args */
             handler: ([bstr])=>{
                 // Documented as a no-op for NULL, so wrappers pass it on.
-                freeBstr(wholeAddress(bstr));
+                freeBstr(bstr);
                 return 0;
             },
         },
@@ -3578,14 +3569,14 @@ export function createAutomationFunctions(host){
         SysStringLen: {
             sig: 'UINT SysStringLen(BSTR pbstr)',
             /** @param {number[]} args */
-            handler: ([bstr])=>byteLengthOf(wholeAddress(bstr)) >>> 1,
+            handler: ([bstr])=>byteLengthOf(bstr) >>> 1,
         },
 
         /** In bytes */
         SysStringByteLen: {
             sig: 'UINT SysStringByteLen(BSTR bstr)',
             /** @param {number[]} args */
-            handler: ([bstr])=>byteLengthOf(wholeAddress(bstr)),
+            handler: ([bstr])=>byteLengthOf(bstr),
         },
 
         /**
@@ -3596,20 +3587,20 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT VarBstrCat(BSTR bstrLeft, BSTR bstrRight, BSTR *pbstrResult)',
             /** @param {number[]} args */
             handler: ([left, right, result])=>{
-                if (wholeAddress(result) === 0)
+                if (result === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const leftBytes = byteLengthOf(wholeAddress(left));
-                const rightBytes = byteLengthOf(wholeAddress(right));
+                const leftBytes = byteLengthOf(left);
+                const rightBytes = byteLengthOf(right);
                 const bstr = copyToBstr(0, leftBytes + rightBytes);
                 if (bstr === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
-                guest.copy(bstr, wholeAddress(left), leftBytes);
-                guest.copy(bstr + leftBytes, wholeAddress(right), rightBytes);
-                guest.setPtr(wholeAddress(result), bstr);
+                guest.copy(bstr, left, leftBytes);
+                guest.copy(bstr + leftBytes, right, rightBytes);
+                guest.setPtr(result, bstr);
                 return S_OK;
             },
         },
@@ -3624,8 +3615,8 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT VarBstrCmp(BSTR bstrLeft, BSTR bstrRight, LCID lcid, ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([left, right, lcid, flags])=>{
-                const leftBytes = byteLengthOf(wholeAddress(left));
-                const rightBytes = byteLengthOf(wholeAddress(right));
+                const leftBytes = byteLengthOf(left);
+                const rightBytes = byteLengthOf(right);
                 // Empty is no string or no characters: a lone NUL is a
                 // character, greater than nothing.
                 const leftEmpty = leftBytes === 0;
@@ -3635,16 +3626,14 @@ export function createAutomationFunctions(host){
                     return leftEmpty === rightEmpty ? VARCMP_EQ
                         : leftEmpty ? VARCMP_LT : VARCMP_GT;
                 }
-                const a = wholeAddress(left);
-                const b = wholeAddress(right);
-                verifyGuestRange(guest, a, leftBytes);
-                verifyGuestRange(guest, b, rightBytes);
-                if ((lcid >>> 0) !== 0)
+                verifyGuestRange(guest, left, leftBytes);
+                verifyGuestRange(guest, right, rightBytes);
+                if (lcid !== 0)
                 {
-                    return compareStrings(guest.text(a, true, leftBytes, true),
-                        guest.text(b, true, rightBytes, true), flags >>> 0) - 1;
+                    return compareStrings(guest.text(left, true, leftBytes, true),
+                        guest.text(right, true, rightBytes, true), flags) - 1;
                 }
-                const order = compareGuestBytes(guest.foldBytes, a, b,
+                const order = compareGuestBytes(guest.foldBytes, left, right,
                     Math.min(leftBytes, rightBytes));
                 return VARCMP_EQ + (order || Math.sign(leftBytes - rightBytes));
             },
@@ -3660,8 +3649,8 @@ export function createAutomationFunctions(host){
             sig: 'ULONG BSTR_UserSize(ULONG *pFlags, ULONG StartingSize, BSTR *pBstr)',
             /** @param {number[]} args */
             handler: ([, start, pbstr])=>{
-                const units = (byteLengthOf(guest.ptr(wholeAddress(pbstr))) + 1) >>> 1;
-                return ((((start >>> 0) + 3) & ~3) + WIRE_BSTR_HEADER + units * 2) >>> 0;
+                const units = (byteLengthOf(guest.ptr(pbstr)) + 1) >>> 1;
+                return (((start + 3) & ~3) + WIRE_BSTR_HEADER + units * 2) >>> 0;
             },
         },
 
@@ -3674,14 +3663,13 @@ export function createAutomationFunctions(host){
                 + 'BSTR *pBstr)',
             /** @param {number[]} args */
             handler: ([, buffer, pbstr])=>{
-                const from = wholeAddress(buffer);
-                const pad = (4 - (from & 3)) & 3;
-                const bstr = guest.ptr(wholeAddress(pbstr));
+                const pad = (4 - (buffer & 3)) & 3;
+                const bstr = guest.ptr(pbstr);
                 const bytes = byteLengthOf(bstr);
                 const units = (bytes + 1) >>> 1;
                 // Written into the buffer where it lies, the characters moved within the guest.
-                const header = from + pad;
-                guest.fill(from, 0, pad);
+                const header = buffer + pad;
+                guest.fill(buffer, 0, pad);
                 guest.set32s(header, [units, bstr === 0 ? 0xffffffff : bytes, units]);
                 guest.copy(header + WIRE_BSTR_HEADER, bstr, units * 2);
                 return wholeAddress(header + WIRE_BSTR_HEADER + units * 2);
@@ -3694,12 +3682,11 @@ export function createAutomationFunctions(host){
                 + 'BSTR *pBstr)',
             /** @param {number[]} args */
             handler: ([, buffer, pbstr])=>{
-                const at = Math.ceil(wholeAddress(buffer) / 4) * 4;
+                const at = Math.ceil(buffer / 4) * 4;
                 const bytes = guest.u32(at + 4);
                 const units = guest.u32(at + 8);
-                const slot = wholeAddress(pbstr);
-                freeBstr(guest.ptr(slot));
-                guest.setPtr(slot, bytes === 0xffffffff ? 0
+                freeBstr(guest.ptr(pbstr));
+                guest.setPtr(pbstr, bytes === 0xffffffff ? 0
                     : copyToBstr(at + WIRE_BSTR_HEADER, Math.min(bytes, units * 2)));
                 return wholeAddress(at + WIRE_BSTR_HEADER + units * 2);
             },
@@ -3709,9 +3696,8 @@ export function createAutomationFunctions(host){
             sig: 'void BSTR_UserFree(ULONG *pFlags, BSTR *pBstr)',
             /** @param {number[]} args */
             handler: ([, pbstr])=>{
-                const slot = wholeAddress(pbstr);
-                freeBstr(guest.ptr(slot));
-                guest.setPtr(slot, 0);
+                freeBstr(guest.ptr(pbstr));
+                guest.setPtr(pbstr, 0);
                 return 0;
             },
         },
@@ -3727,8 +3713,8 @@ export function createAutomationFunctions(host){
                 + 'VARIANT *pVar)',
             ([, buffer, pvar])=>{
                 const owed = nothingOwed();
-                clear(wholeAddress(pvar), owed);
-                return settle(owed, host.callerThread?.(), wholeAddress(buffer));
+                clear(pvar, owed);
+                return settle(owed, host.callerThread?.(), buffer);
             }),
 
         /** Its contents, as VariantClear */
@@ -3737,7 +3723,7 @@ export function createAutomationFunctions(host){
             /** @param {number[]} args */
             handler: ([, pvar])=>{
                 const owed = nothingOwed();
-                clear(wholeAddress(pvar), owed);
+                clear(pvar, owed);
                 return settle(owed, host.callerThread?.(), 0);
             },
         },
@@ -3754,8 +3740,8 @@ export function createAutomationFunctions(host){
             'unsigned char * LPSAFEARRAY_UserUnmarshal(ULONG *pFlags, unsigned char *pBuffer, '
                 + 'LPSAFEARRAY *ppsa)',
             ([, buffer, ppsa])=>{
-                guest.setPtr(wholeAddress(ppsa), 0);
-                return wholeAddress(buffer);
+                guest.setPtr(ppsa, 0);
+                return buffer;
             }),
 
         /** The array, as SafeArrayDestroy */
@@ -3765,21 +3751,20 @@ export function createAutomationFunctions(host){
              * @param {number[]} args
              * @returns {number | Promise<number>}
              */
-            handler: ([, ppsa])=>table.SafeArrayDestroy.handler([guest.ptr(wholeAddress(ppsa))]),
+            handler: ([, ppsa])=>table.SafeArrayDestroy.handler([guest.ptr(ppsa)]),
         },
 
         VariantInit: {
             sig: 'void VariantInit(VARIANTARG *pvarg)',
             /** @param {number[]} args */
             handler: ([pvarg])=>{
-                const variant = wholeAddress(pvarg);
-                if (variant !== 0)
+                if (pvarg !== 0)
                 {
                     // Documented as setting only the type. The union is zeroed
                     // too, because nothing may legitimately read the value of a
                     // VT_EMPTY variant and leaving the stack's leftovers there
                     // makes a wrong read look like a plausible one.
-                    guest.fill(variant, 0, VARIANT_BYTES);
+                    guest.fill(pvarg, 0, VARIANT_BYTES);
                 }
                 return 0;
             },
@@ -3789,18 +3774,17 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT VariantClear(VARIANTARG *pvarg)',
             /** @param {number[]} args */
             handler: ([pvarg])=>{
-                const variant = wholeAddress(pvarg);
-                if (variant === 0)
+                if (pvarg === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if (!isVariantType(guest.u16(variant)))
+                if (!isVariantType(guest.u16(pvarg)))
                 {
                     return DISP_E_BADVARTYPE;
                 }
                 const thread = host.callerThread?.();
                 const owed = nothingOwed();
-                const hr = clear(variant, owed);
+                const hr = clear(pvarg, owed);
                 return hr !== S_OK ? hr : settle(owed, thread, S_OK);
             },
         },
@@ -3812,16 +3796,15 @@ export function createAutomationFunctions(host){
             handler: ([pvargDest, pvargSrc])=>{
                 const thread = host.callerThread?.();
                 const owed = nothingOwed();
-                const dest = wholeAddress(pvargDest);
-                const src = wholeAddress(pvargSrc);
                 // A record with no IRecordInfo to copy it by is copied as it is.
-                if (dest !== 0 && src !== 0 && dest !== src && guest.u16(src) === VT_RECORD
-                    && guest.ptr(src + VARIANT_VALUE + POINTER) !== 0
-                    && isVariantType(guest.u16(dest)))
+                if (pvargDest !== 0 && pvargSrc !== 0 && pvargDest !== pvargSrc
+                    && guest.u16(pvargSrc) === VT_RECORD
+                    && guest.ptr(pvargSrc + VARIANT_VALUE + POINTER) !== 0
+                    && isVariantType(guest.u16(pvargDest)))
                 {
-                    return copyRecord(dest, src, thread);
+                    return copyRecord(pvargDest, pvargSrc, thread);
                 }
-                return settle(owed, thread, copyVariant(dest, src, owed));
+                return settle(owed, thread, copyVariant(pvargDest, pvargSrc, owed));
             },
         },
 
@@ -3829,9 +3812,7 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT VariantCopyInd(VARIANT *pvarDest, const VARIANTARG *pvargSrc)',
             /** @param {number[]} args */
             handler: ([pvarDest, pvargSrc])=>{
-                const dest = wholeAddress(pvarDest);
-                const src = wholeAddress(pvargSrc);
-                if (dest === 0 || src === 0)
+                if (pvarDest === 0 || pvargSrc === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -3839,23 +3820,23 @@ export function createAutomationFunctions(host){
                 const owed = nothingOwed();
                 // What is not a reference is copied as VariantCopy copies it,
                 // which leaves a variant copied onto itself as it was.
-                if ((guest.u16(src) & VT_BYREF) === 0)
+                if ((guest.u16(pvargSrc) & VT_BYREF) === 0)
                 {
-                    return settle(owed, thread, copyVariant(dest, src, owed));
+                    return settle(owed, thread, copyVariant(pvarDest, pvargSrc, owed));
                 }
                 // A reference is followed to a value of a type a variant holds
                 // by value -- an array included -- and that value copied as
                 // VariantCopy copies it; a reference to anything else, or to
                 // nothing, is an invalid argument.
-                const declared = guest.u16(src);
+                const declared = guest.u16(pvargSrc);
                 const type = declared & VT_TYPEMASK;
-                const target = guest.ptr(src + VARIANT_VALUE);
+                const target = guest.ptr(pvargSrc + VARIANT_VALUE);
                 if (type <= VT_NULL || type === 15 || type >= 24
                     || (declared & (VT_VECTOR | VT_RESERVED)) !== 0 || target === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if (dest !== src && !isVariantType(guest.u16(dest)))
+                if (pvarDest !== pvargSrc && !isVariantType(guest.u16(pvarDest)))
                 {
                     return DISP_E_BADVARTYPE;
                 }
@@ -3907,11 +3888,11 @@ export function createAutomationFunctions(host){
                 {
                     guest.setBytes(scratch, bytes);
                 }
-                if (dest === src)
+                if (pvarDest === pvargSrc)
                 {
-                    guest.fill(dest, 0, VARIANT_BYTES);
+                    guest.fill(pvarDest, 0, VARIANT_BYTES);
                 }
-                const hr = copyVariant(dest, scratch, owed);
+                const hr = copyVariant(pvarDest, scratch, owed);
                 host.heap.free(scratch);
                 return settle(owed, thread, hr);
             },
@@ -3924,7 +3905,7 @@ export function createAutomationFunctions(host){
             handler: ([pvargDest, pvarSrc, wFlags, vt])=>{
                 const thread = host.callerThread?.();
                 const owed = nothingOwed();
-                return whenAnswered(changeType(wholeAddress(pvargDest), wholeAddress(pvarSrc),
+                return whenAnswered(changeType(pvargDest, pvarSrc,
                     wFlags & 0xffff, vt & 0xffff, owed, 0, thread), hr=>settle(owed, thread, hr));
             },
         },
@@ -3938,14 +3919,14 @@ export function createAutomationFunctions(host){
                 + 'LCID lcid, USHORT wFlags, VARTYPE vt)',
             /** @param {number[]} args */
             handler: ([pvargDest, pvarSrc, lcid, wFlags, vt])=>{
-                if ((lcid >>> 0) !== 0)
+                if (lcid !== 0)
                 {
                     report('OLE Automation',
                         'VariantChangeTypeEx ignores the locale and converts invariantly');
                 }
                 const thread = host.callerThread?.();
                 const owed = nothingOwed();
-                return whenAnswered(changeType(wholeAddress(pvargDest), wholeAddress(pvarSrc),
+                return whenAnswered(changeType(pvargDest, pvarSrc,
                     wFlags & 0xffff, vt & 0xffff, owed, lcid, thread),
                 hr=>settle(owed, thread, hr));
             },
@@ -3988,50 +3969,49 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT VarRound(LPVARIANT pvarIn, int cDecimals, LPVARIANT pvarResult)',
             /** @param {number[]} args */
             handler: ([pin, places, pout])=>{
-                if ((places | 0) < 0 || wholeAddress(pin) === 0 || wholeAddress(pout) === 0)
+                if (places < 0 || pin === 0 || pout === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const value = operand(wholeAddress(pin));
+                const value = operand(pin);
                 if (value === null)
                 {
                     return DISP_E_BADVARTYPE;
                 }
-                const out = wholeAddress(pout);
                 const number = Number(value.number);
                 switch (value.type)
                 {
                     case VT_NULL:
-                        return writeVariant(out, VT_NULL, new Uint8Array(0));
+                        return writeVariant(pout, VT_NULL, new Uint8Array(0));
                     case VT_BSTR: {
                         // Read to its terminator, as a Var*FromStr reads one:
                         // a plain OLECHAR string passed as a BSTR is read too.
-                        const read = readOperand(wholeAddress(pin));
+                        const read = readOperand(pin);
                         const parsed = typeof read === 'number' ? null
                             : parseText(String(read.text));
                         return parsed === null ? DISP_E_TYPEMISMATCH
-                            : writeVariant(out, VT_R8, valueBytes(view=>
+                            : writeVariant(pout, VT_R8, valueBytes(view=>
                                 view.setFloat64(0, roundNumber(parsed, places), true)));
                     }
                     case VT_CY: {
                         const rounded = round(/** @type {any} */ (value.exact), places);
-                        return writeVariant(out, VT_CY,
+                        return writeVariant(pout, VT_CY,
                             cyBytes(rounded.value * 10n ** BigInt(4 - rounded.scale)));
                     }
                     case VT_DECIMAL: {
                         const bytes = decimalBytes(round(/** @type {any} */ (value.exact), places));
-                        return bytes === null ? DISP_E_OVERFLOW : writeDecimal(out, bytes);
+                        return bytes === null ? DISP_E_OVERFLOW : writeDecimal(pout, bytes);
                     }
                     case VT_R4:
-                        return writeVariant(out, VT_R4, valueBytes(view=>
+                        return writeVariant(pout, VT_R4, valueBytes(view=>
                             view.setFloat32(0, roundNumber(number, places), true)));
                     case VT_R8:
                     case VT_DATE:
-                        return writeVariant(out, value.type, valueBytes(view=>
+                        return writeVariant(pout, value.type, valueBytes(view=>
                             view.setFloat64(0, roundNumber(number, places), true)));
                     case VT_EMPTY:
                     case VT_BOOL:
-                        return writeVariant(out, VT_I2,
+                        return writeVariant(pout, VT_I2,
                             valueBytes(view=>view.setInt16(0, number, true)));
                     case VT_I1:
                     case VT_UI1:
@@ -4042,8 +4022,8 @@ export function createAutomationFunctions(host){
                     case VT_INT:
                     case VT_UINT: {
                         // The operands may be the same variant.
-                        const bits = guest.u64(wholeAddress(pin) + VARIANT_VALUE);
-                        setScalarVariant(guest, out, value.type, bits);
+                        const bits = guest.u64(pin + VARIANT_VALUE);
+                        setScalarVariant(guest, pout, value.type, bits);
                         return S_OK;
                     }
                     default:
@@ -4061,7 +4041,7 @@ export function createAutomationFunctions(host){
                 + 'ULONG dwFlags)',
             /** @param {number[]} args */
             handler: ([pleft, pright, lcid, flags])=>{
-                if (wholeAddress(pleft) === 0 || wholeAddress(pright) === 0)
+                if (pleft === 0 || pright === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -4076,13 +4056,13 @@ export function createAutomationFunctions(host){
                         && value.flags === VT_BYREF && (guest.u16(pvar) & VT_BYREF) === 0
                         ? variantValue(VT_BSTR, { text: '' }) : value;
                 };
-                const left = read(wholeAddress(pleft));
-                const right = read(wholeAddress(pright));
+                const left = read(pleft);
+                const right = read(pright);
                 if (typeof left === 'number' || typeof right === 'number')
                 {
                     return typeof left === 'number' ? left : /** @type {number} */ (right);
                 }
-                return compareValues(left, right, reserved, lcid >>> 0, flags >>> 0);
+                return compareValues(left, right, reserved, lcid, flags);
             },
         },
 
@@ -4094,16 +4074,16 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT VarCat(LPVARIANT left, LPVARIANT right, LPVARIANT out)',
             /** @param {number[]} args */
             handler: ([pleft, pright, pout])=>{
-                const left = readOperand(wholeAddress(pleft));
-                const right = readOperand(wholeAddress(pright));
+                const left = readOperand(pleft);
+                const right = readOperand(pright);
                 if (typeof left === 'number' || typeof right === 'number')
                 {
-                    return writeOutcome(wholeAddress(pout), typeof left === 'number' ? left
+                    return writeOutcome(pout, typeof left === 'number' ? left
                         : /** @type {number} */ (right));
                 }
                 if (left.type !== VT_DISPATCH && right.type !== VT_DISPATCH)
                 {
-                    return writeOutcome(wholeAddress(pout), concatenation(left, right));
+                    return writeOutcome(pout, concatenation(left, right));
                 }
                 // An object joins as its default value; Invoke's failure is
                 // the call's.
@@ -4114,7 +4094,7 @@ export function createAutomationFunctions(host){
                         ? fetchDefault(objectIn(/** @type {number} */ (pvar) >>> 0), 0, thread)
                         : value;
                 });
-                return Promise.all(sides).then(([a, b])=>writeOutcome(wholeAddress(pout),
+                return Promise.all(sides).then(([a, b])=>writeOutcome(pout,
                     typeof a === 'number' ? a : typeof b === 'number' ? b : concatenation(a, b)));
             },
         },
@@ -4155,7 +4135,7 @@ export function createAutomationFunctions(host){
                     return E_INVALIDARG;
                 }
                 udateWords(fields).forEach((value, index)=>
-                    guest.set16(wholeAddress(out) + index * 2, value));
+                    guest.set16(out + index * 2, value));
                 return S_OK;
             },
         },
@@ -4165,14 +4145,14 @@ export function createAutomationFunctions(host){
             /** @param {number[]} args */
             handler: ([udate, flags, out])=>{
                 const words = Array.from({ length: 8 },
-                    (_, index)=>guest.i16(wholeAddress(udate) + index * 2));
+                    (_, index)=>guest.i16(udate + index * 2));
                 if (words[0] > 9999 || words[0] < -9999)
                 {
                     return E_INVALIDARG;
                 }
                 const { year, month } = rollYear(words[0], words[1]);
-                guest.setF64(wholeAddress(out), dateOf({ year, month, day: words[3], hour: words[4],
-                    minute: words[5], second: words[6] }, flags >>> 0));
+                guest.setF64(out, dateOf({ year, month, day: words[3], hour: words[4],
+                    minute: words[5], second: words[6] }, flags));
                 return S_OK;
             },
         },
@@ -4187,13 +4167,13 @@ export function createAutomationFunctions(host){
             /** @param {number[]} args */
             handler: ([time, out])=>{
                 const [year, month, , day, hour, minute, second] = Array.from({ length: 8 },
-                    (_, index)=>guest.i16(wholeAddress(time) + index * 2));
+                    (_, index)=>guest.i16(time + index * 2));
                 if (year < 0 || year > 9999 || month < 1 || month > 12 || day > 31
                     || hour > 23 || minute > 59 || second > 59)
                 {
                     return 0;
                 }
-                guest.setF64(wholeAddress(out), dateOf({
+                guest.setF64(out, dateOf({
                     year: year < 50 ? 2000 + year : year < 100 ? 1900 + year : year,
                     month, day, hour, minute, second }));
                 return 1;
@@ -4210,7 +4190,7 @@ export function createAutomationFunctions(host){
                     return 0;
                 }
                 udateWords(fields).slice(0, 8).forEach((value, index)=>
-                    guest.set16(wholeAddress(out) + index * 2, value));
+                    guest.set16(out + index * 2, value));
                 return 1;
             },
         },
@@ -4232,7 +4212,7 @@ export function createAutomationFunctions(host){
                 {
                     return 0;
                 }
-                guest.setF64(wholeAddress(out),
+                guest.setF64(out,
                     dateOf({ year, month, day: date & 0x1f, hour, minute, second }));
                 return 1;
             },
@@ -4247,9 +4227,9 @@ export function createAutomationFunctions(host){
                 {
                     return 0;
                 }
-                guest.set16(wholeAddress(dateOut), fields.day | fields.month << 5
+                guest.set16(dateOut, fields.day | fields.month << 5
                     | (fields.year - 1980) << 9);
-                guest.set16(wholeAddress(timeOut), fields.second >>> 1 | fields.minute << 5
+                guest.set16(timeOut, fields.second >>> 1 | fields.minute << 5
                     | fields.hour << 11);
                 return 1;
             },
@@ -4265,15 +4245,14 @@ export function createAutomationFunctions(host){
                 + 'NUMPARSE *pnumprs, BYTE *rgbDig)',
             /** @param {number[]} args */
             handler: ([strIn, lcid, , pnumprs, rgbDig])=>{
-                const numprs = wholeAddress(pnumprs);
-                if (wholeAddress(strIn) === 0 || numprs === 0 || wholeAddress(rgbDig) === 0)
+                if (strIn === 0 || pnumprs === 0 || rgbDig === 0)
                 {
                     return E_INVALIDARG;
                 }
                 english('VarParseNumFromStr', lcid);
-                const capacity = guest.i32(numprs + NUMPARSE_C_DIG);
-                const allowed = guest.u32(numprs + NUMPARSE_IN_FLAGS);
-                const text = guest.wstr(wholeAddress(strIn), WHOLE);
+                const capacity = guest.i32(pnumprs + NUMPARSE_C_DIG);
+                const allowed = guest.u32(pnumprs + NUMPARSE_IN_FLAGS);
+                const text = guest.wstr(strIn, WHOLE);
                 const parsed = parseNumberText(text, allowed, capacity);
                 if (parsed === null)
                 {
@@ -4283,16 +4262,16 @@ export function createAutomationFunctions(host){
                 // of the string makes USE_ALL refuse it.
                 if ((allowed & NUMPRS_USE_ALL) !== 0 && parsed.used < text.length)
                 {
-                    guest.setBytes(wholeAddress(rgbDig), Uint8Array.from(parsed.written));
+                    guest.setBytes(rgbDig, Uint8Array.from(parsed.written));
                     return DISP_E_TYPEMISMATCH;
                 }
-                guest.set32(numprs + NUMPARSE_C_DIG, parsed.count);
-                guest.set32(numprs + NUMPARSE_IN_FLAGS, allowed);
-                guest.set32(numprs + NUMPARSE_OUT_FLAGS, parsed.flags);
-                guest.set32(numprs + NUMPARSE_CCH_USED, parsed.used);
-                guest.set32(numprs + NUMPARSE_BASE_SHIFT, parsed.baseShift);
-                guest.set32(numprs + NUMPARSE_PWR10, parsed.pwr10);
-                guest.setBytes(wholeAddress(rgbDig), Uint8Array.from(parsed.written));
+                guest.set32(pnumprs + NUMPARSE_C_DIG, parsed.count);
+                guest.set32(pnumprs + NUMPARSE_IN_FLAGS, allowed);
+                guest.set32(pnumprs + NUMPARSE_OUT_FLAGS, parsed.flags);
+                guest.set32(pnumprs + NUMPARSE_CCH_USED, parsed.used);
+                guest.set32(pnumprs + NUMPARSE_BASE_SHIFT, parsed.baseShift);
+                guest.set32(pnumprs + NUMPARSE_PWR10, parsed.pwr10);
+                guest.setBytes(rgbDig, Uint8Array.from(parsed.written));
                 return S_OK;
             },
         },
@@ -4306,17 +4285,15 @@ export function createAutomationFunctions(host){
                 + 'VARIANT *pvar)',
             /** @param {number[]} args */
             handler: ([pnumprs, rgbDig, vtBits, pvar])=>{
-                const numprs = wholeAddress(pnumprs);
-                if (numprs === 0 || wholeAddress(rgbDig) === 0 || wholeAddress(pvar) === 0)
+                if (pnumprs === 0 || rgbDig === 0 || pvar === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const count = Math.max(guest.i32(numprs + NUMPARSE_C_DIG), 0);
-                const at = wholeAddress(rgbDig);
-                const shift = guest.i32(numprs + NUMPARSE_BASE_SHIFT);
+                const count = Math.max(guest.i32(pnumprs + NUMPARSE_C_DIG), 0);
+                const shift = guest.i32(pnumprs + NUMPARSE_BASE_SHIFT);
                 const magnitude = shift === 0
-                    ? BigInt(guest.foldBytes(at, count, joinDigits, '') || '0')
-                    : guest.foldBytes(at, count, (bits, offset, part)=>{
+                    ? BigInt(guest.foldBytes(rgbDig, count, joinDigits, '') || '0')
+                    : guest.foldBytes(rgbDig, count, (bits, offset, part)=>{
                         const width = BigInt(shift);
                         for (const digit of part)
                         {
@@ -4324,9 +4301,9 @@ export function createAutomationFunctions(host){
                         }
                         return bits;
                     }, BigInt(0));
-                const negative = (guest.u32(numprs + NUMPARSE_OUT_FLAGS) & NUMPRS_NEG) !== 0;
-                const made = numberVariant(magnitude, count, guest.i32(numprs + NUMPARSE_PWR10),
-                    shift, negative, vtBits >>> 0);
+                const negative = (guest.u32(pnumprs + NUMPARSE_OUT_FLAGS) & NUMPRS_NEG) !== 0;
+                const made = numberVariant(magnitude, count, guest.i32(pnumprs + NUMPARSE_PWR10),
+                    shift, negative, vtBits);
                 if (made === null)
                 {
                     return DISP_E_OVERFLOW;
@@ -4335,7 +4312,7 @@ export function createAutomationFunctions(host){
                 // A DECIMAL fills the variant from its third byte on.
                 variant.set(made.bytes, made.type === VT_DECIMAL ? 0 : VARIANT_VALUE);
                 variant[0] = made.type;
-                guest.setBytes(wholeAddress(pvar), variant);
+                guest.setBytes(pvar, variant);
                 return S_OK;
             },
         },
@@ -4358,22 +4335,21 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SetErrorInfo(ULONG dwReserved, IErrorInfo *perrinfo)',
             /** @param {number[]} args */
             handler: ([reserved, errorInfo])=>{
-                if ((reserved >>> 0) !== 0)
+                if (reserved !== 0)
                 {
                     return E_INVALIDARG;
                 }
                 const thread = host.callerThread?.() ?? null;
                 const held = heldErrorInfo.get(thread) ?? 0;
-                const given = wholeAddress(errorInfo);
-                if (given === 0)
+                if (errorInfo === 0)
                 {
                     heldErrorInfo.delete(thread);
                 }
                 else
                 {
-                    heldErrorInfo.set(thread, given);
+                    heldErrorInfo.set(thread, errorInfo);
                 }
-                return settle({ addRef: given !== 0 ? [given] : [],
+                return settle({ addRef: errorInfo !== 0 ? [errorInfo] : [],
                     release: held !== 0 ? [held] : [], recordClear: [], recordCopy: [] }, thread,
                 S_OK);
             },
@@ -4383,16 +4359,16 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT GetErrorInfo(ULONG dwReserved, IErrorInfo **pperrinfo)',
             /** @param {number[]} args */
             handler: ([reserved, out])=>{
-                if ((reserved >>> 0) !== 0)
+                if (reserved !== 0)
                 {
                     return E_INVALIDARG;
                 }
                 const thread = host.callerThread?.() ?? null;
                 const held = heldErrorInfo.get(thread) ?? 0;
                 heldErrorInfo.delete(thread);
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
-                    guest.setPtr(wholeAddress(out), held);
+                    guest.setPtr(out, held);
                 }
                 return held === 0 ? S_FALSE : S_OK;
             },
@@ -4410,11 +4386,11 @@ export function createAutomationFunctions(host){
             /** @param {number[]} args */
             handler: ([, , out])=>{
                 const MK_E_UNAVAILABLE = 0x800401e3;
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setPtr(wholeAddress(out), 0);
+                guest.setPtr(out, 0);
                 return MK_E_UNAVAILABLE;
             },
         },
@@ -4428,21 +4404,21 @@ export function createAutomationFunctions(host){
         LoadTypeLib: {
             sig: 'HRESULT LoadTypeLib(LPCOLESTR szFile, ITypeLib **pptlib)',
             /** @param {number[]} args */
-            handler: ([file, out])=>loadTypeLib(wholeAddress(file), wholeAddress(out)),
+            handler: ([file, out])=>loadTypeLib(file, out),
         },
         LoadTypeLibEx: {
             sig: 'HRESULT LoadTypeLibEx(LPCOLESTR szFile, REGKIND regkind, ITypeLib **pptlib)',
             /** @param {number[]} args */
             handler: ([file, regKind, out])=>{
                 const REGKIND_REGISTER = 1;
-                const loaded = loadTypeLib(wholeAddress(file), wholeAddress(out));
+                const loaded = loadTypeLib(file, out);
                 if ((regKind >>> 0) !== REGKIND_REGISTER)
                 {
                     return loaded;
                 }
                 /** @param {number} result */
                 const register = result=>(result === S_OK
-                    ? registerTypeLib([guest.ptr(wholeAddress(out)), file, 0])
+                    ? registerTypeLib([guest.ptr(out), file, 0])
                     : result);
                 return loaded instanceof Promise ? loaded.then(register) : register(loaded);
             },
@@ -4459,13 +4435,13 @@ export function createAutomationFunctions(host){
                 + 'ITypeLib **)',
             /** @param {number[]} args */
             handler: ([guid, major, minor, , out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setPtr(wholeAddress(out), 0);
+                guest.setPtr(out, 0);
                 const key = registrationKey(
-                    guest.guid(wholeAddress(guid)), major & 0xffff, minor & 0xffff, false);
+                    guest.guid(guid), major & 0xffff, minor & 0xffff, false);
                 const win32 = key && host.hive ? host.hive.open(key, '0\\win32') : null;
                 const value = win32 && host.hive ? host.hive.getValue(win32, '') : null;
                 if (!value)
@@ -4479,7 +4455,7 @@ export function createAutomationFunctions(host){
                 {
                     return E_OUTOFMEMORY;
                 }
-                const loaded = loadTypeLib(bstr, wholeAddress(out));
+                const loaded = loadTypeLib(bstr, out);
                 /** @param {number} result */
                 const done = result=>{
                     freeBstr(bstr);
@@ -4513,7 +4489,7 @@ export function createAutomationFunctions(host){
                 {
                     return TYPE_E_REGISTRYACCESS;
                 }
-                const id = guest.guid(wholeAddress(guid));
+                const id = guest.guid(guid);
                 const version = `TypeLib\\${id}\\${versionKey(major & 0xffff, minor & 0xffff)}`;
                 if (!hive.open(root, version))
                 {
@@ -4538,8 +4514,8 @@ export function createAutomationFunctions(host){
         SafeArrayCreate: {
             sig: 'SAFEARRAY *SafeArrayCreate(VARTYPE vt, UINT cDims, SAFEARRAYBOUND *rgsabound)',
             /** @param {number[]} args */
-            handler: ([vt, cDims, rgsabound])=>createArray(vt & 0xffff, cDims >>> 0,
-                wholeAddress(rgsabound), 0),
+            handler: ([vt, cDims, rgsabound])=>createArray(vt & 0xffff, cDims,
+                rgsabound, 0),
         },
 
         /**
@@ -4552,7 +4528,7 @@ export function createAutomationFunctions(host){
             handler: ([psa])=>{
                 const thread = host.callerThread?.();
                 const owed = nothingOwed();
-                const hr = destroyArray(wholeAddress(psa), owed);
+                const hr = destroyArray(psa, owed);
                 return hr !== S_OK ? hr : settle(owed, thread, S_OK);
             },
         },
@@ -4567,8 +4543,8 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayRedim(SAFEARRAY *psa, SAFEARRAYBOUND *psaboundNew)',
             /** @param {number[]} args */
             handler: ([psa, psaboundNew])=>{
-                const array = safeArrayAt(wholeAddress(psa));
-                if (!array || array.dims === 0 || wholeAddress(psaboundNew) === 0)
+                const array = safeArrayAt(psa);
+                if (!array || array.dims === 0 || psaboundNew === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -4580,7 +4556,7 @@ export function createAutomationFunctions(host){
                 const inner = array.bounds.slice(1)
                     .reduce((total, bound)=>total * bound.elements, 1);
                 const before = array.bounds[0].elements * inner;
-                const elements = guest.u32(wholeAddress(psaboundNew));
+                const elements = guest.u32(psaboundNew);
                 const after = elements * inner;
                 const stride = array.elementBytes;
                 const thread = host.callerThread?.();
@@ -4602,9 +4578,9 @@ export function createAutomationFunctions(host){
                         guest.copy(data, array.data, before * stride);
                         host.heap.free(array.data);
                     }
-                    guest.setPtr(wholeAddress(psa) + SAFEARRAY.DATA, data);
+                    guest.setPtr(psa + SAFEARRAY.DATA, data);
                 }
-                guest.copy(wholeAddress(psa) + SAFEARRAY.BOUNDS, wholeAddress(psaboundNew), 8);
+                guest.copy(psa + SAFEARRAY.BOUNDS, psaboundNew, 8);
                 return settle(owed, thread, S_OK);
             },
         },
@@ -4619,12 +4595,12 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayGetElement(SAFEARRAY *psa, LONG *rgIndices, void *pv)',
             /** @param {number[]} args */
             handler: ([psa, rgIndices, pv])=>{
-                const at = elementAt(wholeAddress(psa), wholeAddress(rgIndices));
+                const at = elementAt(psa, rgIndices);
                 if ('error' in at)
                 {
                     return at.error;
                 }
-                if (wholeAddress(pv) === 0)
+                if (pv === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -4637,7 +4613,7 @@ export function createAutomationFunctions(host){
                     {
                         return E_OUTOFMEMORY;
                     }
-                    guest.setPtr(wholeAddress(pv), copy);
+                    guest.setPtr(pv, copy);
                     return S_OK;
                 }
                 const thread = host.callerThread?.();
@@ -4645,20 +4621,20 @@ export function createAutomationFunctions(host){
                 if ((features & FADF_RECORD) !== 0)
                 {
                     // A record is copied by its own IRecordInfo.
-                    owed.recordCopy.push([recordInfoOf(psa), at.address, wholeAddress(pv)]);
+                    owed.recordCopy.push([recordInfoOf(psa), at.address, pv]);
                     return settle(owed, thread, S_OK);
                 }
                 if ((features & FADF_VARIANT) !== 0)
                 {
-                    guest.fill(wholeAddress(pv), 0, VARIANT_BYTES);
-                    return settle(owed, thread, copyVariant(wholeAddress(pv), at.address, owed));
+                    guest.fill(pv, 0, VARIANT_BYTES);
+                    return settle(owed, thread, copyVariant(pv, at.address, owed));
                 }
                 const held = guest.ptr(at.address);
                 if ((features & (FADF_UNKNOWN | FADF_DISPATCH)) !== 0 && held !== 0)
                 {
                     owed.addRef.push(held);
                 }
-                guest.copy(wholeAddress(pv), at.address, elementBytes);
+                guest.copy(pv, at.address, elementBytes);
                 return settle(owed, thread, S_OK);
             },
         },
@@ -4666,7 +4642,7 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayPutElement(SAFEARRAY *psa, LONG *rgIndices, void *pv)',
             /** @param {number[]} args */
             handler: ([psa, rgIndices, pv])=>{
-                const at = elementAt(wholeAddress(psa), wholeAddress(rgIndices));
+                const at = elementAt(psa, rgIndices);
                 if ('error' in at)
                 {
                     return at.error;
@@ -4676,9 +4652,8 @@ export function createAutomationFunctions(host){
                 {
                     // The argument is the BSTR itself, not a pointer to one;
                     // NULL is the empty string, as SysStringByteLen reads it.
-                    const source = wholeAddress(pv);
-                    const copy = source === 0 ? allocateBstr(new Uint8Array(0))
-                        : copyToBstr(source, byteLengthOf(source));
+                    const copy = pv === 0 ? allocateBstr(new Uint8Array(0))
+                        : copyToBstr(pv, byteLengthOf(pv));
                     if (copy === 0)
                     {
                         return E_OUTOFMEMORY;
@@ -4693,28 +4668,28 @@ export function createAutomationFunctions(host){
                 {
                     // Like the other types, the argument is the value itself;
                     // NULL empties the slot.
-                    if (wholeAddress(pv) !== 0)
+                    if (pv !== 0)
                     {
-                        owed.addRef.push(wholeAddress(pv));
+                        owed.addRef.push(pv);
                     }
                     releaseElement(features, at.address, owed);
-                    guest.setPtr(at.address, wholeAddress(pv));
+                    guest.setPtr(at.address, pv);
                     return settle(owed, thread, S_OK);
                 }
-                if (wholeAddress(pv) === 0)
+                if (pv === 0)
                 {
                     return E_INVALIDARG;
                 }
                 if ((features & FADF_RECORD) !== 0)
                 {
-                    owed.recordCopy.push([recordInfoOf(psa), wholeAddress(pv), at.address]);
+                    owed.recordCopy.push([recordInfoOf(psa), pv, at.address]);
                     return settle(owed, thread, S_OK);
                 }
                 if ((features & FADF_VARIANT) !== 0)
                 {
-                    return settle(owed, thread, copyVariant(at.address, wholeAddress(pv), owed));
+                    return settle(owed, thread, copyVariant(at.address, pv, owed));
                 }
-                guest.copy(at.address, wholeAddress(pv), elementBytes);
+                guest.copy(at.address, pv, elementBytes);
                 return S_OK;
             },
         },
@@ -4727,16 +4702,16 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayPtrOfIndex(SAFEARRAY *psa, LONG *rgIndices, void **ppvData)',
             /** @param {number[]} args */
             handler: ([psa, rgIndices, ppvData])=>{
-                if (wholeAddress(ppvData) === 0)
+                if (ppvData === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const at = elementAt(wholeAddress(psa), wholeAddress(rgIndices));
+                const at = elementAt(psa, rgIndices);
                 if ('error' in at)
                 {
                     return at.error;
                 }
-                guest.setPtr(wholeAddress(ppvData), at.address);
+                guest.setPtr(ppvData, at.address);
                 return S_OK;
             },
         },
@@ -4749,8 +4724,8 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayAccessData(SAFEARRAY *psa, void **ppvData)',
             /** @param {number[]} args */
             handler: ([psa, out])=>{
-                const array = safeArrayAt(wholeAddress(psa));
-                if (!array || wholeAddress(out) === 0)
+                const array = safeArrayAt(psa);
+                if (!array || out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -4758,8 +4733,8 @@ export function createAutomationFunctions(host){
                 {
                     return E_UNEXPECTED;
                 }
-                guest.set32(wholeAddress(psa) + SAFEARRAY.LOCKS, array.locks + 1);
-                guest.setPtr(wholeAddress(out), array.data);
+                guest.set32(psa + SAFEARRAY.LOCKS, array.locks + 1);
+                guest.setPtr(out, array.data);
                 return S_OK;
             },
         },
@@ -4767,7 +4742,7 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayUnaccessData(SAFEARRAY *psa)',
             /** @param {number[]} args */
             handler: ([psa])=>{
-                const array = safeArrayAt(wholeAddress(psa));
+                const array = safeArrayAt(psa);
                 if (!array)
                 {
                     return E_INVALIDARG;
@@ -4776,7 +4751,7 @@ export function createAutomationFunctions(host){
                 {
                     return E_UNEXPECTED;
                 }
-                guest.set32(wholeAddress(psa) + SAFEARRAY.LOCKS, array.locks - 1);
+                guest.set32(psa + SAFEARRAY.LOCKS, array.locks - 1);
                 return S_OK;
             },
         },
@@ -4789,20 +4764,20 @@ export function createAutomationFunctions(host){
         SafeArrayGetDim: {
             sig: 'UINT SafeArrayGetDim(SAFEARRAY *psa)',
             /** @param {number[]} args */
-            handler: ([psa])=>safeArrayAt(wholeAddress(psa))?.dims ?? 0,
+            handler: ([psa])=>safeArrayAt(psa)?.dims ?? 0,
         },
         SafeArrayGetElemsize: {
             sig: 'UINT SafeArrayGetElemsize(SAFEARRAY *psa)',
             /** @param {number[]} args */
-            handler: ([psa])=>safeArrayAt(wholeAddress(psa))?.elementBytes ?? 0,
+            handler: ([psa])=>safeArrayAt(psa)?.elementBytes ?? 0,
         },
         SafeArrayGetUBound: {
             sig: 'HRESULT SafeArrayGetUBound(SAFEARRAY *psa, UINT nDim, LONG *plUbound)',
             /** @param {number[]} args */
             handler: ([psa, nDim, out])=>{
-                const array = safeArrayAt(wholeAddress(psa));
-                const bound = array?.bounds[array.dims - (nDim >>> 0)];
-                if (!array || wholeAddress(out) === 0)
+                const array = safeArrayAt(psa);
+                const bound = array?.bounds[array.dims - nDim];
+                if (!array || out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -4810,7 +4785,7 @@ export function createAutomationFunctions(host){
                 {
                     return DISP_E_BADINDEX;
                 }
-                guest.set32(wholeAddress(out), bound.lower + bound.elements - 1);
+                guest.set32(out, bound.lower + bound.elements - 1);
                 return S_OK;
             },
         },
@@ -4818,9 +4793,9 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayGetLBound(SAFEARRAY *psa, UINT nDim, LONG *plLbound)',
             /** @param {number[]} args */
             handler: ([psa, nDim, out])=>{
-                const array = safeArrayAt(wholeAddress(psa));
-                const bound = array?.bounds[array.dims - (nDim >>> 0)];
-                if (!array || wholeAddress(out) === 0)
+                const array = safeArrayAt(psa);
+                const bound = array?.bounds[array.dims - nDim];
+                if (!array || out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -4828,7 +4803,7 @@ export function createAutomationFunctions(host){
                 {
                     return DISP_E_BADINDEX;
                 }
-                guest.set32(wholeAddress(out), bound.lower);
+                guest.set32(out, bound.lower);
                 return S_OK;
             },
         },
@@ -4842,7 +4817,7 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayLock(SAFEARRAY *psa)',
             /** @param {number[]} args */
             handler: ([psa])=>{
-                const array = safeArrayAt(wholeAddress(psa));
+                const array = safeArrayAt(psa);
                 if (!array)
                 {
                     return E_INVALIDARG;
@@ -4852,7 +4827,7 @@ export function createAutomationFunctions(host){
                 {
                     return E_UNEXPECTED;
                 }
-                guest.set32(wholeAddress(psa) + SAFEARRAY.LOCKS, array.locks + 1);
+                guest.set32(psa + SAFEARRAY.LOCKS, array.locks + 1);
                 return S_OK;
             },
         },
@@ -4860,7 +4835,7 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayUnlock(SAFEARRAY *psa)',
             /** @param {number[]} args */
             handler: ([psa])=>{
-                const array = safeArrayAt(wholeAddress(psa));
+                const array = safeArrayAt(psa);
                 if (!array)
                 {
                     return E_INVALIDARG;
@@ -4869,7 +4844,7 @@ export function createAutomationFunctions(host){
                 {
                     return E_UNEXPECTED;
                 }
-                guest.set32(wholeAddress(psa) + SAFEARRAY.LOCKS, array.locks - 1);
+                guest.set32(psa + SAFEARRAY.LOCKS, array.locks - 1);
                 return S_OK;
             },
         },
@@ -4884,29 +4859,29 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT SafeArrayCopy(SAFEARRAY *psa, SAFEARRAY **ppsaOut)',
             /** @param {number[]} args */
             handler: ([psa, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setPtr(wholeAddress(out), 0);
+                guest.setPtr(out, 0);
                 // No array copies as none; one with no element size, as
                 // nothing to copy.
-                if (wholeAddress(psa) === 0)
+                if (psa === 0)
                 {
                     return S_OK;
                 }
-                if (guest.u32(wholeAddress(psa) + 4) === 0)
+                if (guest.u32(psa + 4) === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const thread = host.callerThread?.();
                 const owed = nothingOwed();
-                const copy = copyArray(wholeAddress(psa), owed);
+                const copy = copyArray(psa, owed);
                 if (copy.hr !== S_OK)
                 {
                     return copy.hr;
                 }
-                guest.setPtr(wholeAddress(out), copy.descriptor);
+                guest.setPtr(out, copy.descriptor);
                 return settle(owed, thread, S_OK);
             },
         },
@@ -4921,38 +4896,37 @@ export function createAutomationFunctions(host){
                 + 'VARIANT *pvarResult, UINT *puArgErr)',
             /** @param {number[]} args */
             handler: ([pdispparams, position, vtTarg, pvarResult, puArgErr])=>{
-                const params = wholeAddress(pdispparams);
-                if (params === 0)
+                if (pdispparams === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const args = guest.u32(params);
-                const count = guest.u32(params + 8);
-                const named = guest.u32(params + 12);
+                const args = guest.u32(pdispparams);
+                const count = guest.u32(pdispparams + 8);
+                const named = guest.u32(pdispparams + 12);
                 const positional = count - named;
-                if ((position >>> 0) >= positional)
+                if (position >= positional)
                 {
                     return DISP_E_PARAMNOTFOUND;
                 }
                 // What a failure names is the argument's place in rgvarg,
                 // where the positional ones sit last and in reverse.
-                const slot = count - 1 - (position >>> 0);
-                if (wholeAddress(pvarResult) === 0)
+                const slot = count - 1 - position;
+                if (pvarResult === 0)
                 {
-                    if (wholeAddress(puArgErr) !== 0)
+                    if (puArgErr !== 0)
                     {
-                        guest.set32(wholeAddress(puArgErr), slot);
+                        guest.set32(puArgErr, slot);
                     }
                     return E_INVALIDARG;
                 }
                 const source = args + slot * VARIANT_BYTES;
                 const thread = host.callerThread?.();
                 const owed = nothingOwed();
-                return whenAnswered(changeType(wholeAddress(pvarResult), source, 0, vtTarg & 0xffff,
+                return whenAnswered(changeType(pvarResult, source, 0, vtTarg & 0xffff,
                     owed, 0, thread), result=>{
-                    if (result !== S_OK && wholeAddress(puArgErr) !== 0)
+                    if (result !== S_OK && puArgErr !== 0)
                     {
-                        guest.set32(wholeAddress(puArgErr), slot);
+                        guest.set32(puArgErr, slot);
                     }
                     return settle(owed, thread, result);
                 });
@@ -4968,13 +4942,13 @@ export function createAutomationFunctions(host){
                 + 'DISPID *rgdispid)',
             /** @param {number[]} args */
             handler: ([ptinfo, rgszNames, cNames, rgdispid])=>{
-                const typeInfo = typeLibraries?.typeInfoAt(wholeAddress(ptinfo)) ?? null;
+                const typeInfo = typeLibraries?.typeInfoAt(ptinfo) ?? null;
                 if (!typeInfo)
                 {
                     return E_INVALIDARG;
                 }
-                return typeInfo.getIDsOfNames(wholeAddress(rgszNames), cNames >>> 0,
-                    wholeAddress(rgdispid));
+                return typeInfo.getIDsOfNames(rgszNames, cNames,
+                    rgdispid);
             },
         },
 
@@ -5027,16 +5001,15 @@ export function createAutomationFunctions(host){
                         + (host.call ? '' : ' or call into the program at all'));
                     return DISP_E_BADVARTYPE;
                 }
-                const self = wholeAddress(instance);
                 /** @type {(number | bigint)[]} */
-                const pushed = self === 0 ? [] : [self];
+                const pushed = instance === 0 ? [] : [instance];
                 /** Copies of the variants x64 passes by address. @type {number[]} */
                 const copies = [];
                 const free = ()=>copies.forEach(copy=>host.heap.free(copy));
-                for (let index = 0; index < (count >>> 0); index++)
+                for (let index = 0; index < count; index++)
                 {
-                    const type = guest.u16(wholeAddress(types) + index * 2);
-                    const variant = guest.ptr(wholeAddress(values) + index * POINTER);
+                    const type = guest.u16(types + index * 2);
+                    const variant = guest.ptr(values + index * POINTER);
                     if (POINTER === 8 && type === VT_VARIANT)
                     {
                         const copy = host.heap.allocate(VARIANT_BYTES);
@@ -5063,18 +5036,18 @@ export function createAutomationFunctions(host){
                     }
                 }
                 const at = wholeAddress(Number(offset));
-                const entry = self === 0 ? at : guest.ptr(guest.ptr(self) + at);
+                const entry = instance === 0 ? at : guest.ptr(guest.ptr(instance) + at);
                 const calling = host.call(entry, pushed, host.callerThread?.());
                 return calling.then(answer=>{
                     free();
-                    if (wholeAddress(result) !== 0)
+                    if (result !== 0)
                     {
-                        guest.fill(wholeAddress(result), 0, VARIANT_BYTES);
-                        guest.set16(wholeAddress(result), returned);
-                        guest.set32(wholeAddress(result) + VARIANT_VALUE, answer >>> 0);
+                        guest.fill(result, 0, VARIANT_BYTES);
+                        guest.set16(result, returned);
+                        guest.set32(result + VARIANT_VALUE, answer >>> 0);
                         if (POINTER === 8 && (wide64.has(returned) || isAddress(returned)))
                         {
-                            guest.set32(wholeAddress(result) + VARIANT_VALUE + 4,
+                            guest.set32(result + VARIANT_VALUE + 4,
                                 /** @type {any} */ (calling).high ?? 0);
                         }
                     }
@@ -5098,13 +5071,13 @@ export function createAutomationFunctions(host){
                         'loss');
                     return E_NOTIMPL;
                 }
-                if ((riid >>> 0) === 0)
+                if (riid === 0)
                 {
                     return E_POINTER;
                 }
-                return pictures.create(wholeAddress(desc), guest.guid(wholeAddress(riid)),
+                return pictures.create(desc, guest.guid(riid),
                     (own >>> 0) !== 0,
-                    wholeAddress(out));
+                    out);
             },
         },
 
@@ -5122,12 +5095,12 @@ export function createAutomationFunctions(host){
                     report('OLE Automation', 'OleLoadPicture: no COM to publish with', 'loss');
                     return E_NOTIMPL;
                 }
-                if ((riid >>> 0) === 0)
+                if (riid === 0)
                 {
                     return E_POINTER;
                 }
-                return pictures.load(wholeAddress(stream), size | 0, guest.guid(wholeAddress(riid)),
-                    wholeAddress(out));
+                return pictures.load(stream, size, guest.guid(riid),
+                    out);
             },
         },
 
@@ -5143,14 +5116,14 @@ export function createAutomationFunctions(host){
             handler: ([path, , , , riid, out])=>{
                 // A call missing its name or its out pointer is refused whole,
                 // the out pointer left as it was.
-                if (wholeAddress(out) === 0 || wholeAddress(path) === 0)
+                if (out === 0 || path === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setPtr(wholeAddress(out), 0);
-                return pictureAtPath(guest.wstr(wholeAddress(path), WHOLE),
-                    (riid >>> 0) === 0 ? IID_IPICTURE : guest.guid(wholeAddress(riid)),
-                    wholeAddress(out));
+                guest.setPtr(out, 0);
+                return pictureAtPath(guest.wstr(path, WHOLE),
+                    riid === 0 ? IID_IPICTURE : guest.guid(riid),
+                    out);
             },
         },
 
@@ -5200,19 +5173,18 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT OleTranslateColor(OLE_COLOR clr, HPALETTE hpal, COLORREF *pcolorref)',
             /** @param {number[]} args */
             handler: ([color, palette, out])=>{
-                const clr = wholeAddress(color);
-                let answer = clr;
-                switch (clr >>> 24)
+                let answer = color;
+                switch (color >>> 24)
                 {
                     case 0x00:
-                        answer = (palette >>> 0) !== 0 ? (0x02000000 | clr) >>> 0 : clr;
+                        answer = palette !== 0 ? (0x02000000 | color) >>> 0 : color;
                         break;
                     case 0x01: {
-                        if ((palette >>> 0) !== 0)
+                        if (palette !== 0)
                         {
                             const entry = host.heap.allocate(4);
                             const found = entry === 0 ? 1 : Number(host.gdi32?.('GetPaletteEntries')
-                                ?.handler([palette, clr & 0xffff, 1, entry]) ?? 1);
+                                ?.handler([palette, color & 0xffff, 1, entry]) ?? 1);
                             if (entry !== 0)
                             {
                                 host.heap.free(entry);
@@ -5227,19 +5199,19 @@ export function createAutomationFunctions(host){
                     case 0x02:
                         break;
                     case 0x80:
-                        if ((clr & 0xffff) > COLOR_MENUBAR)
+                        if ((color & 0xffff) > COLOR_MENUBAR)
                         {
                             return E_INVALIDARG;
                         }
-                        answer = Number(host.user32?.('GetSysColor')?.handler([clr & 0xff]) ?? 0)
+                        answer = Number(host.user32?.('GetSysColor')?.handler([color & 0xff]) ?? 0)
                             >>> 0;
                         break;
                     default:
                         return E_INVALIDARG;
                 }
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
-                    guest.set32(wholeAddress(out), answer);
+                    guest.set32(out, answer);
                 }
                 return S_OK;
             },
@@ -5255,9 +5227,9 @@ export function createAutomationFunctions(host){
             /** @param {number[]} args */
             handler: ([, , out])=>{
                 report('OLE Automation', 'OleCreateFontIndirect: no IFont object is implemented');
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
-                    guest.setPtr(wholeAddress(out), 0);
+                    guest.setPtr(out, 0);
                 }
                 return E_NOTIMPL;
             },
@@ -5270,12 +5242,12 @@ export function createAutomationFunctions(host){
                 + 'ITypeInfo *ptinfo, IUnknown **ppunkStdDisp)',
             /** @param {number[]} args */
             handler: ([outer, self, typeInfo, out])=>{
-                if (wholeAddress(out) === 0 || wholeAddress(self) === 0
-                    || wholeAddress(typeInfo) === 0)
+                if (out === 0 || self === 0
+                    || typeInfo === 0)
                 {
-                    if (wholeAddress(out) !== 0)
+                    if (out !== 0)
                     {
-                        guest.setPtr(wholeAddress(out), 0);
+                        guest.setPtr(out, 0);
                     }
                     return E_INVALIDARG;
                 }
@@ -5284,10 +5256,10 @@ export function createAutomationFunctions(host){
                     report('CreateStdDispatch', 'no guest calls to make, so no object');
                     return E_NOTIMPL;
                 }
-                return stdDispatches.create(wholeAddress(outer), wholeAddress(self),
-                    wholeAddress(typeInfo))
+                return stdDispatches.create(outer, self,
+                    typeInfo)
                     .then(pointer=>{
-                        guest.setPtr(wholeAddress(out), pointer);
+                        guest.setPtr(out, pointer);
                         return pointer === 0 ? E_OUTOFMEMORY : S_OK;
                     });
             },
@@ -5301,12 +5273,12 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT GetRecordInfoFromTypeInfo(ITypeInfo *pTypeInfo, IRecordInfo **ppRecInfo)',
             /** @param {number[]} args */
             handler: ([typeInfo, out])=>{
-                if (wholeAddress(typeInfo) === 0 || wholeAddress(out) === 0)
+                if (typeInfo === 0 || out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setPtr(wholeAddress(out), 0);
-                const loaded = typeLibraries?.typeInfoAt(wholeAddress(typeInfo)) ?? null;
+                guest.setPtr(out, 0);
+                const loaded = typeLibraries?.typeInfoAt(typeInfo) ?? null;
                 if (!loaded || !recordInfos)
                 {
                     report('GetRecordInfoFromTypeInfo', 'only a type this library loaded is'
@@ -5318,9 +5290,9 @@ export function createAutomationFunctions(host){
                     return E_INVALIDARG;
                 }
                 return recordInfos.create(loaded.library, loaded.description,
-                    wholeAddress(typeInfo))
+                    typeInfo)
                     .then(pointer=>{
-                        guest.setPtr(wholeAddress(out), pointer);
+                        guest.setPtr(out, pointer);
                         return pointer === 0 ? E_OUTOFMEMORY : S_OK;
                     });
             },
@@ -5334,13 +5306,12 @@ export function createAutomationFunctions(host){
             sig: 'void ClearCustData(CUSTDATA *pCustData)',
             /** @param {number[]} args */
             handler: ([pcust])=>{
-                const custom = wholeAddress(pcust);
-                if (custom === 0)
+                if (pcust === 0)
                 {
                     return 0;
                 }
-                const count = guest.u32(custom);
-                const items = guest.u32(custom + 4);
+                const count = guest.u32(pcust);
+                const items = guest.u32(pcust + 4);
                 const thread = host.callerThread?.();
                 const owed = nothingOwed();
                 if (items !== 0)
@@ -5351,7 +5322,7 @@ export function createAutomationFunctions(host){
                     }
                     host.heap.free(items);
                 }
-                guest.fill(custom, 0, 8);
+                guest.fill(pcust, 0, 8);
                 return settle(owed, thread, 0);
             },
         },
@@ -5360,12 +5331,12 @@ export function createAutomationFunctions(host){
             sig: 'HRESULT CreateErrorInfo(ICreateErrorInfo **pperrinfo)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const pointer = errorInfos?.create() ?? 0;
-                guest.setPtr(wholeAddress(out), pointer);
+                guest.setPtr(out, pointer);
                 return pointer === 0 ? E_OUTOFMEMORY : S_OK;
             },
         },

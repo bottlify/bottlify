@@ -194,8 +194,8 @@ export function createLzFunctions(host){
             sig: 'LONG LZCopy(INT hfSource, INT hfDest)',
             /** @param {number[]} args */
             handler: ([source, destination])=>{
-                const from = open.get(source | 0);
-                const to = open.get(destination | 0);
+                const from = open.get(source);
+                const to = open.get(destination);
                 if (!from)
                 {
                     return LZERROR_BADINHANDLE >>> 0;
@@ -212,7 +212,7 @@ export function createLzFunctions(host){
             sig: 'void LZClose(INT hFile)',
             /** @param {number[]} args */
             handler: ([handle])=>{
-                open.delete(handle | 0);
+                open.delete(handle);
                 return 0;
             },
         },

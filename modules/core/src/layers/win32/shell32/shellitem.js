@@ -348,7 +348,7 @@ export function createShellItems(host, namespace){
                 }
                 const attributes = ((item?.attributes ?? 0) & mask) >>> 0;
                 answerOut(out, attributes);
-                return attributes === (mask >>> 0) ? S_OK : S_FALSE;
+                return attributes === mask ? S_OK : S_FALSE;
             } },
         /**
          * By what the two name, without regard to case: S_OK and 0 for the
@@ -463,11 +463,11 @@ export function createShellItems(host, namespace){
     const enumMethods = [
         ...IUNKNOWN_METHODS,
         { sig: 'HRESULT Next(ULONG celt, IShellItem **rgelt, ULONG *pceltFetched)', name: 'Next',
-            invoke: (object, [count, out, fetched])=>(wholeAddress(out) === 0 ? E_INVALIDARG
-                : nextItems(object.state, count, wholeAddress(out), fetched)) },
+            invoke: (object, [count, out, fetched])=>(out === 0 ? E_INVALIDARG
+                : nextItems(object.state, count, out, fetched)) },
         { sig: 'HRESULT Skip(ULONG celt)', name: 'Skip', invoke: (object, [count])=>{
             const { state } = object;
-            const wanted = state.at + (count >>> 0);
+            const wanted = state.at + count;
             state.at = Math.min(wanted, state.paths.length);
             return state.at === wanted ? S_OK : S_FALSE;
         } },
@@ -515,15 +515,15 @@ export function createShellItems(host, namespace){
                 ((how & 0xf) === 2 ? all | one : all & one), (how & 0xf) === 2 ? 0 : -1)
                 & mask) >>> 0;
             answerOut(out, found);
-            return found === (mask >>> 0) ? S_OK : S_FALSE;
+            return found === mask ? S_OK : S_FALSE;
         } },
         { sig: 'HRESULT GetCount(DWORD *pdwNumItems)', name: 'GetCount', invoke: (object, [out])=>{
             answerOut(out, object.state.paths.length);
-            return wholeAddress(out) === 0 ? E_INVALIDARG : S_OK;
+            return out === 0 ? E_INVALIDARG : S_OK;
         } },
         { sig: 'HRESULT GetItemAt(DWORD dwIndex, IShellItem **ppsi)', name: 'GetItemAt',
             invoke: (object, [index, out])=>{
-                const path = object.state.paths[index >>> 0];
+                const path = object.state.paths[index];
                 return path === undefined ? E_INVALIDARG : pointerOut(out, itemOfPath(path));
             } },
         { sig: 'HRESULT EnumItems(IEnumShellItems **ppenumShellItems)', name: 'EnumItems',
@@ -561,23 +561,23 @@ export function createShellItems(host, namespace){
                 + 'IShellFolder *psfParent, PCUITEMID_CHILD pidl, IShellItem **ppsi)',
             /** @param {number[]} args */
             handler: ([parent, folder, child, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 answerPtr(out, 0);
-                const own = wholeAddress(child) === 0 ? null : listAt(child);
+                const own = child === 0 ? null : listAt(child);
                 if (own === null)
                 {
                     return E_INVALIDARG;
                 }
-                if (wholeAddress(parent) !== 0)
+                if (parent !== 0)
                 {
                     const above = listAt(parent);
                     return above === null ? E_INVALIDARG
                         : handOut(joined(above, own), IID_ISHELLITEM, out);
                 }
-                if (wholeAddress(folder) !== 0)
+                if (folder !== 0)
                 {
                     const text = namespace.folderAt(folder);
                     if (text === undefined)
@@ -596,8 +596,8 @@ export function createShellItems(host, namespace){
             /** @param {number[]} args */
             handler: ([pidl, riid, out])=>{
                 answerPtr(out, 0);
-                const list = wholeAddress(pidl) === 0 ? null : listAt(pidl);
-                return list === null || wholeAddress(out) === 0 ? E_INVALIDARG
+                const list = pidl === 0 ? null : listAt(pidl);
+                return list === null || out === 0 ? E_INVALIDARG
                     : handOut(list, iidAt(riid), out);
             },
         },
@@ -612,9 +612,9 @@ export function createShellItems(host, namespace){
             /** @param {number[]} args */
             handler: ([name, , riid, out])=>{
                 answerPtr(out, 0);
-                const text = wholeAddress(name) === 0 ? null
+                const text = name === 0 ? null
                     : guest.wstr(name, 0x8000) ?? null;
-                if (text === null || wholeAddress(out) === 0)
+                if (text === null || out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -634,9 +634,9 @@ export function createShellItems(host, namespace){
             handler: ([parent, name, , riid, out])=>{
                 answerPtr(out, 0);
                 const above = itemAt(parent);
-                const text = wholeAddress(name) === 0 ? null
+                const text = name === 0 ? null
                     : guest.wstr(name, 0x8000) ?? null;
-                if (!above || text === null || wholeAddress(out) === 0)
+                if (!above || text === null || out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -655,12 +655,12 @@ export function createShellItems(host, namespace){
             sig: 'HRESULT SHGetIDListFromObject(IUnknown *punk, PIDLIST_ABSOLUTE *ppidl)',
             /** @param {number[]} args */
             handler: ([object, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 answerPtr(out, 0);
-                if (wholeAddress(object) === 0)
+                if (object === 0)
                 {
                     return E_NOINTERFACE;
                 }
@@ -682,7 +682,7 @@ export function createShellItems(host, namespace){
             sig: 'HRESULT SHGetItemFromObject(IUnknown *punk, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([object, riid, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }

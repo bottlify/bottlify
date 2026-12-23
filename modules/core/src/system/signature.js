@@ -509,6 +509,8 @@ const KIND_TYPES = [
         'REFERENCE_TIME', 'MFTIME', 'USN', 'CY', 'CURRENCY', 'int64', '__time64_t', 'GROUPID']],
     ['f32', [...SINGLE]],
     ['f64', [...DOUBLE]],
+    // Addresses whose names do not say so.
+    ['ptr', ['cef_string_list_t', 'cef_string_map_t', 'cef_string_userfree_t']],
     ['size', [...SIZES]],
     ['iptr', ['LONG_PTR', 'INT_PTR', 'LPARAM', 'LRESULT', 'intptr_t', 'SSIZE_T', 'ptrdiff_t',
         // A time_t is a pointer's width: 32 bits in the 32-bit C runtime, 64 in the 64-bit one.
@@ -843,7 +845,8 @@ export const signatureIn = (spec, form)=>spec.sig ?? (form?.name?.startsWith('?'
  * Whether a spec says what its arguments are, by a signature or field by field, and not only
  * how many bytes they fill.
  *
- * @param {{ sig?: string, argBytes?: number }} spec @param {{ thiscall?: boolean, name?: string }} [form]
+ * @param {{ sig?: string, argBytes?: number }} spec
+ * @param {{ thiscall?: boolean, name?: string }} [form]
  */
 export const isDeclared = (spec, form)=>signatureIn(spec, form) !== undefined
     || SHAPE_FIELDS.some(field=>field !== 'argBytes' && field in spec);

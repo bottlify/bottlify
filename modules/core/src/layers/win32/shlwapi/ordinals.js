@@ -373,7 +373,7 @@ export function createOrdinalFunctions(host){
     const shFormatDateTime = wide=>({
         /** @param {number[]} args */
         handler: async([fileTime, flags, buffer, room])=>{
-            if ((buffer >>> 0) === 0 || (room | 0) <= 0 || (fileTime >>> 0) === 0)
+            if (buffer === 0 || (room | 0) <= 0 || fileTime === 0)
             {
                 return 0;
             }
@@ -410,12 +410,12 @@ export function createOrdinalFunctions(host){
     const getAcceptLanguages = wide=>({
         /** @param {number[]} args */
         handler: async([buffer, countAt])=>{
-            if ((countAt >>> 0) === 0)
+            if (countAt === 0)
             {
                 return E_INVALIDARG;
             }
             const room = guest.u32(countAt);
-            if ((buffer >>> 0) !== 0 && room === 0)
+            if (buffer !== 0 && room === 0)
             {
                 return E_INVALIDARG;
             }
@@ -438,7 +438,7 @@ export function createOrdinalFunctions(host){
                 return status === ERROR_SUCCESS ? guest.cstr(data, 0x3f0) : null;
             });
             const text = stored ?? await defaultLanguage();
-            if ((buffer >>> 0) === 0)
+            if (buffer === 0)
             {
                 guest.set32(countAt, text.length);
                 return S_OK;
@@ -574,11 +574,11 @@ export function createOrdinalFunctions(host){
                 + 'IConnectionPoint **lppCP)',
             /** @param {number[]} args */
             handler: ([sink, riid, connect, unknown, cookie, pointOut])=>{
-                if (wholeAddress(pointOut) !== 0)
+                if (pointOut !== 0)
                 {
                     guest.setPtr(pointOut, 0);
                 }
-                if (wholeAddress(unknown) === 0)
+                if (unknown === 0)
                 {
                     return E_FAIL;
                 }
@@ -596,11 +596,11 @@ export function createOrdinalFunctions(host){
                         return status;
                     }
                     const point = guest.u32(out + 4);
-                    status = (connect | 0) !== 0
+                    status = connect !== 0
                         ? yield* method(point, SLOT.Advise, sink, cookie)
                         : yield* method(point, SLOT.Unadvise,
-                            wholeAddress(cookie) === 0 ? 0 : guest.u32(cookie));
-                    if (status < 0 || wholeAddress(pointOut) === 0)
+                            cookie === 0 ? 0 : guest.u32(cookie));
+                    if (status < 0 || pointOut === 0)
                     {
                         yield* release(point);
                     }
@@ -636,7 +636,7 @@ export function createOrdinalFunctions(host){
                 + 'const GUID *group, DWORD cmdId, DWORD cmdOpt, VARIANT *pIn, VARIANT *pOut)',
             /** @param {number[]} args */
             handler: ([unknown, service, group, command, options, input, output])=>{
-                if (wholeAddress(unknown) === 0)
+                if (unknown === 0)
                 {
                     return E_FAIL;
                 }
@@ -672,7 +672,7 @@ export function createOrdinalFunctions(host){
                 + 'IServiceProvider *pService, DWORD *pCookie)',
             /** @param {number[]} args */
             handler: ([unknown, service, provided, cookie])=>{
-                if (wholeAddress(unknown) === 0)
+                if (unknown === 0)
                 {
                     return E_FAIL;
                 }
@@ -691,7 +691,7 @@ export function createOrdinalFunctions(host){
                         return status;
                     }
                     const proffer = guest.u32(out + 4);
-                    if (wholeAddress(provided) !== 0)
+                    if (provided !== 0)
                     {
                         status = yield* method(proffer, SLOT.ProfferService, service, provided,
                             cookie);
@@ -699,8 +699,8 @@ export function createOrdinalFunctions(host){
                     else
                     {
                         status = yield* method(proffer, SLOT.RevokeService,
-                            wholeAddress(cookie) === 0 ? 0 : guest.u32(cookie));
-                        if (wholeAddress(cookie) !== 0)
+                            cookie === 0 ? 0 : guest.u32(cookie));
+                        if (cookie !== 0)
                         {
                             guest.set32(cookie, 0);
                         }
@@ -719,9 +719,9 @@ export function createOrdinalFunctions(host){
             sig: 'HRESULT IUnknown_GetClassID(IUnknown *lpUnknown, CLSID *clsid)',
             /** @param {number[]} args */
             handler: ([unknown, clsid])=>{
-                if (wholeAddress(unknown) === 0)
+                if (unknown === 0)
                 {
-                    if (wholeAddress(clsid) !== 0)
+                    if (clsid !== 0)
                     {
                         guest.fill(clsid, 0, 16);
                     }
@@ -752,8 +752,8 @@ export function createOrdinalFunctions(host){
                 + 'LPLONG pValue)',
             /** @param {number[]} args */
             handler: ([bag, name, value])=>{
-                if (wholeAddress(bag) === 0 || wholeAddress(name) === 0
-                    || wholeAddress(value) === 0)
+                if (bag === 0 || name === 0
+                    || value === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -786,18 +786,18 @@ export function createOrdinalFunctions(host){
             /** @param {number[]} args */
             handler: async([data, size, process])=>{
                 const mapping = await kernel32('CreateFileMappingA',
-                    [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, Math.max(size >>> 0, 1), 0]);
+                    [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, Math.max(size, 1), 0]);
                 if (!mapping)
                 {
                     return 0;
                 }
-                if (wholeAddress(data) !== 0 && (size >>> 0) !== 0)
+                if (data !== 0 && size !== 0)
                 {
                     const view = (await kernel32('MapViewOfFile',
                         [mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0])) >>> 0;
                     if (view)
                     {
-                        guest.copy(view, wholeAddress(data), size >>> 0);
+                        guest.copy(view, data, size);
                         await kernel32('UnmapViewOfFile', [view]);
                     }
                 }
@@ -815,7 +815,7 @@ export function createOrdinalFunctions(host){
             sig: 'PVOID SHLockShared(HANDLE hShared, DWORD dwProcId)',
             /** @param {number[]} args */
             handler: async([shared, process])=>{
-                if ((shared >>> 0) === 0)
+                if (shared === 0)
                 {
                     return 0;
                 }
@@ -850,7 +850,7 @@ export function createOrdinalFunctions(host){
             sig: 'BOOL SHFreeShared(HANDLE hShared, DWORD dwProcId)',
             /** @param {number[]} args */
             handler: async([shared, process])=>{
-                if ((shared >>> 0) === 0)
+                if (shared === 0)
                 {
                     return 1;
                 }
@@ -868,8 +868,8 @@ export function createOrdinalFunctions(host){
             sig: 'HANDLE SHMapHandle(HANDLE hShared, DWORD dwSrcProcId, DWORD dwDstProcId, '
                 + 'DWORD dwAccess, DWORD dwOptions)',
             /** @param {number[]} args */
-            handler: async([shared, from, to, access, options])=>((shared >>> 0) === 0 ? 0
-                : (await duplicate(shared, from, to, access >>> 0, options >>> 0)) >>> 0),
+            handler: async([shared, from, to, access, options])=>(shared === 0 ? 0
+                : (await duplicate(shared, from, to, access, options)) >>> 0),
         },
 
         GetAcceptLanguagesA: signed(
@@ -909,13 +909,13 @@ export function createOrdinalFunctions(host){
             sig: 'HWND SHSetParentHwnd(HWND hWnd, HWND hWndParent)',
             /** @param {number[]} args */
             handler: async([hwnd, parent])=>{
-                if ((hwnd >>> 0) === 0)
+                if (hwnd === 0)
                 {
                     return 0;
                 }
                 const style = (await user32('GetWindowLongA', [hwnd, GWL_STYLE])) >>> 0;
                 const kind = style & (WS_CHILD | WS_POPUP);
-                if ((parent >>> 0) === 0)
+                if (parent === 0)
                 {
                     if ((style & WS_CHILD) !== 0)
                     {
@@ -941,16 +941,16 @@ export function createOrdinalFunctions(host){
             sig: 'int SHSearchMapInt(const int *lpKeys, const int *lpValues, int iLen, int iKey)',
             /** @param {number[]} args */
             handler: ([keys, values, length, key])=>{
-                if (wholeAddress(keys) === 0 || wholeAddress(values) === 0)
+                if (keys === 0 || values === 0)
                 {
                     return -1;
                 }
                 // Read as the arrays they are: one past what is mapped faults
                 // at once, as Windows' walk would when it got there.
-                const count = Math.max(0, length | 0);
+                const count = Math.max(0, length);
                 for (let at = 0; at < count; at++)
                 {
-                    if (guest.i32(wholeAddress(keys) + at * 4) === (key | 0))
+                    if (guest.i32(keys + at * 4) === key)
                     {
                         return guest.u32(values + at * 4) | 0;
                     }
@@ -965,7 +965,7 @@ export function createOrdinalFunctions(host){
                 + 'DWORD init_blocks)',
             /** @param {number[]} args */
             handler: ([size, inc, info, mem, blocks])=>{
-                if (wholeAddress(info) === 0)
+                if (info === 0)
                 {
                     return 0;
                 }
@@ -1007,7 +1007,7 @@ export function createOrdinalFunctions(host){
             /** @param {number[]} args */
             handler: async([info, where, block])=>{
                 const state = fdsa(info);
-                const at = Math.min(where >>> 0, state.count);
+                const at = Math.min(where, state.count);
                 let mem = state.mem;
                 if (state.count >= state.room)
                 {
@@ -1030,7 +1030,7 @@ export function createOrdinalFunctions(host){
                 }
                 guest.copy(mem + (at + 1) * state.size, mem + at * state.size,
                     (state.count - at) * state.size);
-                guest.copy(mem + at * state.size, wholeAddress(block), state.size);
+                guest.copy(mem + at * state.size, block, state.size);
                 guest.set32(info + FDSA.count, state.count + 1);
                 return at;
             },
@@ -1042,13 +1042,12 @@ export function createOrdinalFunctions(host){
             /** @param {number[]} args */
             handler: ([info, where])=>{
                 const state = fdsa(info);
-                if ((where >>> 0) >= state.count)
+                if (where >= state.count)
                 {
                     return 0;
                 }
-                const at = wholeAddress(where);
-                guest.copy(state.mem + at * state.size, state.mem + (at + 1) * state.size,
-                    (state.count - at - 1) * state.size);
+                guest.copy(state.mem + where * state.size, state.mem + (where + 1) * state.size,
+                    (state.count - where - 1) * state.size);
                 guest.set32(info + FDSA.count, state.count - 1);
                 return 1;
             },
@@ -1096,7 +1095,7 @@ export function createOrdinalFunctions(host){
                     if (hwnd)
                     {
                         await user32('SetWindowLongA', [hwnd, 0, extra]);
-                        if (wholeAddress(procedure) !== 0)
+                        if (procedure !== 0)
                         {
                             await user32('SetWindowLongA', [hwnd, GWLP_WNDPROC, procedure]);
                         }
@@ -1109,9 +1108,9 @@ export function createOrdinalFunctions(host){
             sig: 'BOOL GUIDFromStringA(LPCSTR idstr, CLSID *id)',
             /** @param {number[]} args */
             handler: ([text, guid])=>{
-                const bytes = wholeAddress(text) === 0 ? null
+                const bytes = text === 0 ? null
                     : parseGuid(guest.cstr(text, 64));
-                if (bytes === null || wholeAddress(guid) === 0)
+                if (bytes === null || guid === 0)
                 {
                     return 0;
                 }
@@ -1124,9 +1123,9 @@ export function createOrdinalFunctions(host){
             sig: 'BOOL GUIDFromStringW(LPCWSTR idstr, CLSID *id)',
             /** @param {number[]} args */
             handler: ([text, guid])=>{
-                const bytes = wholeAddress(text) === 0 ? null
+                const bytes = text === 0 ? null
                     : parseGuid(guest.wstr(text, 64 * 2));
-                if (bytes === null || wholeAddress(guid) === 0)
+                if (bytes === null || guid === 0)
                 {
                     return 0;
                 }
@@ -1148,11 +1147,11 @@ export function createOrdinalFunctions(host){
             argBytes: 12 + PACK_MOST * 12,
             /** @param {number[]} args */
             handler: ([params, variants, count, ...rest])=>{
-                if (wholeAddress(params) === 0)
+                if (params === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const total = Math.min(count >>> 0, PACK_MOST);
+                const total = Math.min(count, PACK_MOST);
                 let next = 0;
                 for (let at = 0; at < total; at++)
                 {
@@ -1185,7 +1184,7 @@ export function createOrdinalFunctions(host){
                 + 'DWORD outLen, LPCWSTR filename)',
             /** @param {number[]} args */
             handler: ([app, key, out, room, file])=>{
-                if ((room >>> 0) === 0 || wholeAddress(out) === 0)
+                if (room === 0 || out === 0)
                 {
                     return 0;
                 }
@@ -1221,7 +1220,7 @@ export function createOrdinalFunctions(host){
             sig: 'DWORD SHGetObjectCompatFlags(IUnknown *pUnk, const CLSID *clsid)',
             /** @param {number[]} args */
             handler: async([, clsid])=>{
-                if (wholeAddress(clsid) === 0)
+                if (clsid === 0)
                 {
                     return 0;
                 }
@@ -1320,7 +1319,7 @@ export function createOrdinalFunctions(host){
                 + 'void **data, DWORD *count)',
             /** @param {number[]} args */
             handler: async([flags, subKey, value, type, dataOut, count])=>{
-                if (wholeAddress(dataOut) === 0)
+                if (dataOut === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1353,7 +1352,7 @@ export function createOrdinalFunctions(host){
                             return fromWin32(status);
                         }
                         guest.setPtr(dataOut, block);
-                        if (wholeAddress(count) !== 0)
+                        if (count !== 0)
                         {
                             guest.set32(count, guest.u32(size));
                         }

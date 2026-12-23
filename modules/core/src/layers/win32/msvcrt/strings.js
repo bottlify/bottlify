@@ -23,7 +23,7 @@ import { EINVAL } from './globals.js';
 import { guestEntry } from './guest-code.js';
 import * as inGuest from './inguest.js';
 import { COMPILED } from './inguest.calls.js';
-import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { pointerWidth } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
 /**
@@ -175,9 +175,9 @@ export function createStringFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([string, delimiters])=>{
-                if (wholeAddress(string) !== 0)
+                if (string !== 0)
                 {
-                    tokenAt = wholeAddress(string);
+                    tokenAt = string;
                 }
                 if (tokenAt === 0)
                 {
@@ -229,7 +229,7 @@ export function createStringFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([string])=>{
-                if (wholeAddress(string) === 0)
+                if (string === 0)
                 {
                     return 0;
                 }
@@ -254,12 +254,12 @@ export function createStringFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([source, destination, count])=>{
-                const length = (count | 0) & ~1;
+                const length = count & ~1;
                 if (length <= 0)
                 {
                     return 0;
                 }
-                transformBytes(guest, wholeAddress(destination), wholeAddress(source), length,
+                transformBytes(guest, destination, source, length,
                     'swap');
                 return 0;
             },
@@ -275,17 +275,15 @@ export function createStringFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([left, right])=>{
-                if (wholeAddress(left) === 0 || wholeAddress(right) === 0)
+                if (left === 0 || right === 0)
                 {
                     host.errno?.(EINVAL);
                     return NLS_COMPARE_ERROR;
                 }
-                const a = wholeAddress(left);
-                const b = wholeAddress(right);
                 for (let at = 0; at < MAX_STRING; at++)
                 {
-                    const x = guest.u8(a + at);
-                    const y = guest.u8(b + at);
+                    const x = guest.u8(left + at);
+                    const y = guest.u8(right + at);
                     if (x !== y)
                     {
                         return x < y ? -1 >>> 0 : 1;
@@ -310,16 +308,15 @@ export function createStringFunctions(host){
             convention: 'cdecl',
             /** @param {number[]} args */
             handler: ([destination, source, count])=>{
-                const room = count >>> 0;
-                if (wholeAddress(source) === 0 || (wholeAddress(destination) === 0 && room !== 0))
+                if (source === 0 || (destination === 0 && count !== 0))
                 {
                     host.errno?.(EINVAL);
                     return INT_MAX;
                 }
-                const length = lengthOf(wholeAddress(source));
-                if (room !== 0)
+                const length = lengthOf(source);
+                if (count !== 0)
                 {
-                    guest.copy(destination, source, Math.min(room, length + 1));
+                    guest.copy(destination, source, Math.min(count, length + 1));
                 }
                 return length;
             },
@@ -335,18 +332,17 @@ export function createStringFunctions(host){
             guestEntry(inGuest._memicmp, COMPILED._memicmp, host, {
                 /** @param {number[]} args */
                 handler: ([left, right, count])=>{
-                    const length = count >>> 0;
-                    if (length === 0)
+                    if (count === 0)
                     {
                         return 0;
                     }
-                    if (wholeAddress(left) === 0 || wholeAddress(right) === 0)
+                    if (left === 0 || right === 0)
                     {
                         host.errno?.(EINVAL);
                         return NLS_COMPARE_ERROR;
                     }
-                    return compareMapped(guest, wholeAddress(left), wholeAddress(right),
-                        length, inGuest.LOWER);
+                    return compareMapped(guest, left, right,
+                        count, inGuest.LOWER);
                 },
             })),
 
@@ -370,9 +366,9 @@ export function createStringFunctions(host){
          * is meant to know - so `_tolower(0)` is 0x20.
          */
         _tolower: { sig: 'int _tolower(int c)',
-            convention: 'cdecl', handler: (/** @type {number[]} */ [code])=>((code | 0) + 0x20) | 0 },
+            convention: 'cdecl', handler: (/** @type {number[]} */ [code])=>(code + 0x20) | 0 },
         _toupper: { sig: 'int _toupper(int c)',
-            convention: 'cdecl', handler: (/** @type {number[]} */ [code])=>((code | 0) - 0x20) | 0 },
+            convention: 'cdecl', handler: (/** @type {number[]} */ [code])=>(code - 0x20) | 0 },
     };
 
     // The table `_pctype` points at and `_isctype` reads: one mask per byte,
@@ -418,12 +414,11 @@ export function createStringFunctions(host){
         convention: 'cdecl',
         /** @param {number[]} args */
         handler: ([code, type])=>{
-            const value = code | 0;
-            if (value < -1 || value > 0xff)
+            if (code < -1 || code > 0xff)
             {
                 return 0;
             }
-            return (ctypeTable[value + 1] & type) !== 0 ? 1 : 0;
+            return (ctypeTable[code + 1] & type) !== 0 ? 1 : 0;
         },
     };
 

@@ -15,8 +15,9 @@
  *     cut to a dword. An export several libraries publish is counted in each.
  *   - `untyped`: exports whose `sig` names a type `system/signature.js` has no kind for.
  *   - `patches`: places where a handler makes an address or a dword of its own parameter again
- *     (`wholeAddress(p)`, `p >>> 0`, `p | 0`, `p === -1`, ...), which its type decides once at
- *     the boundary.
+ *     (`wholeAddress(p)`, `p >>> 0`, `p | 0`, ...) though its declared type did at the boundary,
+ *     or compares an unsigned one with -1; and every remake in a handler whose spec has no
+ *     signature written in it. A sign changed on purpose (`p >>> 0` of an `int`) is none.
  *
  * The exports are read of the layer as the bridge is handed it (`layerAt`), so a spec made by a
  * helper or an alias counts as any other. COM methods are check-method-signatures.mjs's.
@@ -27,7 +28,7 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
-import { handlersOf, sourceOf } from './handler-parameters.mjs';
+import { declaredOf, handlersOf, settled, sourceOf } from './handler-parameters.mjs';
 import { parametersOf, partsOf, resultKindOf, signatureIn } from '../../modules/core/src/system/signature.js';
 import { layerAt } from './check-wide-addresses.mjs';
 
@@ -93,10 +94,15 @@ export function patches(){
         }
         const path = join(entry.parentPath, entry.name);
         const source = sourceOf(path, readFileSync(path, 'utf8'));
-        for (const { sites } of handlersOf(source))
+        for (const { sites, spec } of handlersOf(source))
         {
-            for (const { patch, node } of sites)
+            const declared = declaredOf(spec);
+            for (const { patch, place, node } of sites)
             {
+                if (declared ? !settled(patch, declared.get(place)) : patch === '=== -1')
+                {
+                    continue;
+                }
                 const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
                 (found[patch] ??= []).push(`${path.slice(REPO_ROOT.length + 1)}:${line + 1} ${
                     node.getText(source).slice(0, 60)}`);

@@ -185,12 +185,12 @@ export function createSubclassFunctions(host){
                 + 'UINT_PTR uIdSubclass, DWORD_PTR dwRefData)',
             /** @param {number[]} args */
             handler: ([hwnd, proc, id, ref])=>{
-                if (wholeAddress(proc) === 0 || (hwnd >>> 0) === 0 || !user32('IsWindow', [hwnd])
+                if (proc === 0 || hwnd === 0 || !user32('IsWindow', [hwnd])
                     || !host.procedure)
                 {
                     return 0;
                 }
-                let held = windows.get(hwnd >>> 0);
+                let held = windows.get(hwnd);
                 if (!held)
                 {
                     stub ||= host.procedure('comctl32 subclass', dispatch);
@@ -199,10 +199,10 @@ export function createSubclassFunctions(host){
                         original: wholeAddress(user32('SetWindowLongW',
                             [hwnd, GWLP_WNDPROC, stub])),
                     };
-                    windows.set(hwnd >>> 0, held);
+                    windows.set(hwnd, held);
                     property('SetPropA', hwnd, [1]);
                 }
-                const same = held.chain.find(each=>each.proc === wholeAddress(proc)
+                const same = held.chain.find(each=>each.proc === proc
                     && each.id === unsigned(id));
                 if (same)
                 {
@@ -210,7 +210,7 @@ export function createSubclassFunctions(host){
                 }
                 else
                 {
-                    held.chain.push({ proc: wholeAddress(proc), id: unsigned(id),
+                    held.chain.push({ proc, id: unsigned(id),
                         ref: unsigned(ref), order: ++installed });
                 }
                 return 1;
@@ -227,11 +227,11 @@ export function createSubclassFunctions(host){
             /** @param {number[]} args */
             handler: ([hwnd, proc, id, out])=>{
                 const found =
-                    windows.get(hwnd >>> 0)?.chain.find(each=>each.proc === wholeAddress(proc)
+                    windows.get(hwnd)?.chain.find(each=>each.proc === proc
                     && each.id === unsigned(id));
-                if (wholeAddress(out) !== 0)
+                if (out !== 0)
                 {
-                    write(guest, wholeAddress(out), PROGRAM_WORD.at(guest.pointerSize), 'value',
+                    write(guest, out, PROGRAM_WORD.at(guest.pointerSize), 'value',
                         found?.ref ?? 0);
                 }
                 return found ? 1 : 0;
@@ -243,15 +243,15 @@ export function createSubclassFunctions(host){
                 + 'UINT_PTR uIdSubclass)',
             /** @param {number[]} args */
             handler: ([hwnd, proc, id])=>{
-                const held = windows.get(hwnd >>> 0);
-                const at = held?.chain.findIndex(each=>each.proc === wholeAddress(proc)
+                const held = windows.get(hwnd);
+                const at = held?.chain.findIndex(each=>each.proc === proc
                     && each.id === unsigned(id)) ?? -1;
                 if (!held || at < 0)
                 {
                     return 0;
                 }
                 held.chain.splice(at, 1);
-                settle(hwnd >>> 0, held);
+                settle(hwnd, held);
                 return 1;
             },
         },

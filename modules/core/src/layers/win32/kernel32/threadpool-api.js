@@ -1022,29 +1022,29 @@ export function createThreadpoolApi(core){
             ([instance])=>(objects.mayRunLong(instance) ? 1 : 0)),
         SetEventWhenCallbackReturns: fn('VOID SetEventWhenCallbackReturns(PTP_CALLBACK_INSTANCE, '
             + 'HANDLE)', ([instance, event])=>{
-            objects.onCompletion(instance, 'SetEvent', [event >>> 0]);
+            objects.onCompletion(instance, 'SetEvent', [event]);
             return 0;
         }),
         ReleaseSemaphoreWhenCallbackReturns: fn('VOID ReleaseSemaphoreWhenCallbackReturns('
             + 'PTP_CALLBACK_INSTANCE, HANDLE, DWORD)', ([instance, semaphore, count])=>{
-            objects.onCompletion(instance, 'ReleaseSemaphore', [semaphore >>> 0, count >>> 0,
+            objects.onCompletion(instance, 'ReleaseSemaphore', [semaphore, count,
                 0]);
             return 0;
         }),
         ReleaseMutexWhenCallbackReturns: fn('VOID ReleaseMutexWhenCallbackReturns('
             + 'PTP_CALLBACK_INSTANCE, HANDLE)', ([instance, mutex])=>{
-            objects.onCompletion(instance, 'ReleaseMutex', [mutex >>> 0]);
+            objects.onCompletion(instance, 'ReleaseMutex', [mutex]);
             return 0;
         }),
         LeaveCriticalSectionWhenCallbackReturns: fn('VOID '
             + 'LeaveCriticalSectionWhenCallbackReturns(PTP_CALLBACK_INSTANCE, '
             + 'PCRITICAL_SECTION)', ([instance, section])=>{
-            objects.onCompletion(instance, 'LeaveCriticalSection', [wholeAddress(section)]);
+            objects.onCompletion(instance, 'LeaveCriticalSection', [section]);
             return 0;
         }),
         FreeLibraryWhenCallbackReturns: fn('VOID FreeLibraryWhenCallbackReturns('
             + 'PTP_CALLBACK_INSTANCE, HMODULE)', ([instance, module])=>{
-            objects.onCompletion(instance, 'FreeLibrary', [wholeAddress(module)]);
+            objects.onCompletion(instance, 'FreeLibrary', [module]);
             return 0;
         }),
         DisassociateCurrentThreadFromCallback: fn('VOID DisassociateCurrentThreadFromCallback('

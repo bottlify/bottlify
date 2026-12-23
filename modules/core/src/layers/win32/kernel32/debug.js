@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
 
 /**
  * What a program says about itself.
@@ -57,13 +56,13 @@ export function createDebugFunctions(host){
             sig: 'VOID OutputDebugStringA(LPCSTR lpOutputString)',
             /** @param {number[]} args */
             handler: ([text])=>{
-                if (wholeAddress(text) === 0)
+                if (text === 0)
                 {
                     return 0;
                 }
-                const said = guest.cstr(wholeAddress(text), MAX_TRACE);
+                const said = guest.cstr(text, MAX_TRACE);
                 host.say(said);
-                return tell(wholeAddress(text), said.length + 1, false);
+                return tell(text, said.length + 1, false);
             },
         },
 
@@ -71,13 +70,13 @@ export function createDebugFunctions(host){
             sig: 'VOID OutputDebugStringW(LPCWSTR lpOutputString)',
             /** @param {number[]} args */
             handler: ([text])=>{
-                if (wholeAddress(text) === 0)
+                if (text === 0)
                 {
                     return 0;
                 }
-                const said = guest.wstr(wholeAddress(text), MAX_TRACE * 2);
+                const said = guest.wstr(text, MAX_TRACE * 2);
                 host.say(said);
-                return tell(wholeAddress(text), said.length + 1, true);
+                return tell(text, said.length + 1, true);
             },
         },
 

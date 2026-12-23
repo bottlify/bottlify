@@ -893,6 +893,24 @@ export function createWin32Module(){
                 }
                 return libraries[name];
             };
+            /**
+             * Exports as the libraries that import them call them; null from one not there.
+             *
+             * @param {(library: string) => Record<string, any> | undefined} from
+             * @returns {(library: string, name: string, args: number[], thread?: any) => any}
+             */
+            const calling = from=>(library, name, args, thread)=>{
+                const spec = from(library)?.[name];
+                return spec ? bridge.callExport(spec, args, thread) : null;
+            };
+            /**
+             * One library's, each by its name.
+             *
+             * @param {string} library
+             * @returns {(name: string, args: number[], thread?: any) => any}
+             */
+            const exportsOf = library=>(name, args, thread)=>
+                bridge.callExport(libraries[library][name], args, thread);
             const { arrived } = lazyLibraries;
             const SAFEARRAY = safeArrayLayout(pointerSize);
             /**
@@ -1090,7 +1108,7 @@ export function createWin32Module(){
                     sig: 'void *nvapi_QueryInterface(unsigned int id)',
                     convention: 'cdecl',
                     handler: (/** @type {number[]} */ [id])=>{
-                        const found = NVAPI_INTERFACES.get(id >>> 0);
+                        const found = NVAPI_INTERFACES.get(id);
                         return found ? /** @type {any} */ (modules.find(name))?.addressOf(found) ?? 0
                             : 0;
                     },
@@ -1729,8 +1747,7 @@ export function createWin32Module(){
                 },
                 queueApc: (thread, routine, args)=>apcs.queue(thread, routine, args),
                 // CallNamedPipe's steps, each the export a program would call.
-                call: (name, args, thread)=>bridge.answering(thread,
-                    ()=>/** @type {any} */ (libraries['KERNEL32.dll'])[name].handler(args)),
+                call: exportsOf('KERNEL32.dll'),
                 divergence: config?.divergence,
             });
 
@@ -1957,7 +1974,7 @@ export function createWin32Module(){
                                 libraries['MSVFW32.dll'].ICDecompress
                                     .handler([hic, flags, format, data, output, bits]),
                         },
-                        acm: { call: (name, args)=>libraries['MSACM32.dll'][name].handler(args) },
+                        acm: { call: exportsOf('MSACM32.dll') },
                         allocate: bytes=>heap.allocate(bytes),
                         free: address=>heap.free(address),
                         callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
@@ -2497,11 +2514,11 @@ export function createWin32Module(){
                         const id = nextServiceJob++;
                         serviceJobs.set(id, job);
                         serviceJobStub ||= bridge.register('<service-job>', {
-                            argBytes: 4,
+                            sig: 'DWORD ServiceJob(DWORD job)',
                             /** @param {number[]} args */
                             handler: ([at])=>{
-                                const owed = serviceJobs.get(at >>> 0);
-                                serviceJobs.delete(at >>> 0);
+                                const owed = serviceJobs.get(at);
+                                serviceJobs.delete(at);
                                 return owed ? owed(kernel.currentThread()).then(()=>0) : 0;
                             },
                         });
@@ -2844,7 +2861,7 @@ export function createWin32Module(){
                     return Promise.resolve(raiseRpc(code));
                 }
                 rpcRaiseTrap ||= bridge.register('<RpcRaiseException>', {
-                    argBytes: 4,
+                    sig: 'void RpcRaiseException(RPC_STATUS exception)',
                     /** @param {number[]} args */
                     handler: ([status])=>raiseRpc(status),
                 });
@@ -3124,16 +3141,7 @@ export function createWin32Module(){
                 registry: com, vtables: comVtables, heap, guest,
                 callGuest: call=>bridge.callGuest(call),
                 callerThread: ()=>kernel.currentThread(),
-                system: (library, name, args, thread)=>{
-                    const named = reached('USER32.dll', 'OLEAUT32.dll');
-                    const entry = named(library)?.[name];
-                    if (!entry)
-                    {
-                        return null;
-                    }
-                    return thread ? bridge.answering(thread, ()=>entry.handler(args))
-                        : entry.handler(args);
-                },
+                system: calling(reached('USER32.dll', 'OLEAUT32.dll')),
                 divergence: config?.divergence,
             }));
 
@@ -3141,7 +3149,7 @@ export function createWin32Module(){
             // which a program reaches through COM as well as through exports.
             /** @param {string} name @param {number[]} args @returns {Promise<number>} */
             const kernel32Call = async(name, args)=>
-                (await libraries['KERNEL32.dll'][name].handler(args)) >>> 0;
+                (await exportsOf('KERNEL32.dll')(name, args)) >>> 0;
             /** @returns {import('./mfplat/bytestream.js').FileCalls} */
             const mfFiles = ()=>({
                 open: async(path, access, share, disposition, flags)=>{
@@ -3277,22 +3285,9 @@ export function createWin32Module(){
                     allocate: bytes=>heap.allocate(bytes),
                     /** @param {number} address */
                     free: address=>heap.free(address),
-                    /** @param {string} name @param {number[]} args */
-                    oleaut32: (name, args)=>libraries['OLEAUT32.dll'][name].handler(args),
+                    oleaut32: exportsOf('OLEAUT32.dll'),
                 },
-                /**
-                 * @param {string} library @param {string} name @param {number[]} args
-                 * @param {unknown} [thread]
-                 */
-                system: (library, name, args, thread)=>{
-                    const entry = reached('ole32.dll')(library)?.[name];
-                    if (!entry)
-                    {
-                        return null;
-                    }
-                    return thread ? bridge.answering(thread, ()=>entry.handler(args))
-                        : entry.handler(args);
-                },
+                system: calling(reached('ole32.dll')),
                 threadId: ()=>kernel.currentThread().id >>> 0,
                 now: ()=>kernel.clock.wallClock(),
                 divergence: config?.divergence,
@@ -3369,7 +3364,7 @@ export function createWin32Module(){
                 threadStart: ()=>threadCalls.start(),
                 // What a callback asks to be done once it returns, by the
                 // kernel32 call that does it, on the pool thread it ran on.
-                call: (name, args)=>libraries['KERNEL32.dll'][name].handler(args),
+                call: exportsOf('KERNEL32.dll'),
                 callGuest: call=>bridge.callGuest(call),
                 // A thread pool I/O object takes its file's completions as a
                 // port would.
@@ -3643,8 +3638,8 @@ export function createWin32Module(){
              *
              * @param {unknown} thread @param {string} name @param {number[]} args
              */
-            const callAs = async(thread, name, args)=>(await bridge.answering(thread,
-                ()=>libraries['KERNEL32.dll'][name].handler(args))) >>> 0;
+            const callAs = async(thread, name, args)=>(await exportsOf('KERNEL32.dll')(
+                name, args, thread)) >>> 0;
 
             /**
              * A program started by CreateProcessW on a thread's behalf, as
@@ -4970,8 +4965,7 @@ export function createWin32Module(){
                         guest,
                         files: volume,
                         drives: ()=>filesystem.drives(),
-                        user32: (name, args, thread)=>bridge.answering(thread, ()=>
-                            /** @type {any} */ (libraries['USER32.dll'])[name].handler(args)),
+                        user32: exportsOf('USER32.dll'),
                         callerThread: ()=>bridge.callerThread(),
                         allocate: bytes=>heap.allocate(bytes),
                         release: address=>heap.free(address),
@@ -5133,8 +5127,8 @@ export function createWin32Module(){
                     free: address=>allocator.free(wholeAddress(address)),
                     withFile: withVolumeFile,
                     writeFile: (path, bytes)=>saveFile(volume, path, bytes) === true,
-                    gdi32: (name, args)=>libraries['GDI32.dll'][name].handler(args) >>> 0,
-                    user32: (name, args)=>libraries['USER32.dll'][name].handler(args) >>> 0,
+                    gdi32: exportsOf('GDI32.dll'),
+                    user32: exportsOf('USER32.dll'),
                     // A program's IStream, called on the thread that called GDI+.
                     callGuest: (entry, args)=>bridge.callGuest({ entry, args,
                         thread: kernel.currentThread() }),
@@ -5217,16 +5211,7 @@ export function createWin32Module(){
                         vtables: comVtables, makeObject: createComObject,
                         call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                         callerThread: ()=>bridge.callerThread(),
-                        system: (library, name, args, thread)=>{
-                            const named = reached('KERNEL32.dll', 'SHLWAPI.dll', 'ole32.dll');
-                            const entry = named(library)?.[name];
-                            if (!entry)
-                            {
-                                return null;
-                            }
-                            return thread ? bridge.answering(thread, ()=>entry.handler(args))
-                                : entry.handler(args);
-                        },
+                        system: calling(reached('KERNEL32.dll', 'SHLWAPI.dll', 'ole32.dll')),
                         window: {
                             create: (handler, thread)=>(thread
                                 ? bridge.answering(thread, ()=>apartmentWindow(handler))
@@ -5672,7 +5657,7 @@ export function createWin32Module(){
                     trustedRoots: ()=>config?.trustedRoots,
                     now: ()=>kernel.clock.wallClock(),
                     divergence: config?.divergence,
-                    crypt32: (name, args)=>libraries['CRYPT32.dll'][name].handler(args),
+                    crypt32: exportsOf('CRYPT32.dll'),
                     allocate: bytes=>{
                         const at = heap.allocate(bytes);
                         if (at !== 0)
@@ -5821,7 +5806,7 @@ export function createWin32Module(){
                         glyph: (code, font, read, arg)=>config?.graphics?.glyph?.(code, font, read,
                             arg) ?? null,
                     },
-                    gdi: (name, args)=>libraries['GDI32.dll'][name].handler(args) >>> 0 }),
+                    gdi: exportsOf('GDI32.dll') }),
                 // The monitor configuration API: one physical monitor, no DDC/CI.
                 'dxva2.dll': ({ createDxva2Functions })=>createDxva2Functions({ guest,
                     setLastError: setError, isMonitor: monitor=>monitor === PRIMARY_MONITOR }),
@@ -6202,8 +6187,8 @@ export function createWin32Module(){
                                 subclassing: {
                                     procedure: (name, handler)=>bridge.register(`<${name}>`,
                                         { argBytes: 24, handler }),
-                                    call: (name, args)=>libraries['COMCTL32.dll']?.[name]
-                                        ?.handler(args) ?? 0,
+                                    call: (name, args)=>calling(reached('COMCTL32.dll'))(
+                                        'COMCTL32.dll', name, args) ?? 0,
                                     callerThread: ()=>bridge.callerThread(),
                                 },
                             }),
@@ -6259,9 +6244,7 @@ export function createWin32Module(){
                         setLastError: setError,
                         // The performance-data keys stamp their block with the
                         // clocks the program reads itself, and name this machine.
-                        /** @param {string} library @param {string} name @param {number[]} args */
-                        system: (library, name, args)=>reached('KERNEL32.dll')(library)
-                            ?.[name]?.handler(args),
+                        system: calling(reached('KERNEL32.dll')),
                         computerName: COMPUTER_NAME,
                         // RegGetValue answers a REG_EXPAND_SZ expanded, against
                         // the process's environment as it is when asked.
@@ -6339,9 +6322,7 @@ export function createWin32Module(){
                         },
                         // A performance query's header is stamped with the
                         // clocks the program reads itself.
-                        /** @param {string} library @param {string} name @param {number[]} args */
-                        system: (library, name, args)=>reached('KERNEL32.dll')(library)
-                            ?.[name]?.handler(args),
+                        system: calling(reached('KERNEL32.dll')),
                         fileExists: path=>volume.stat(path)?.exists === true,
                         computerName: COMPUTER_NAME,
                         // The service the manager started this process for: COM's LocalService.
@@ -6444,17 +6425,7 @@ export function createWin32Module(){
                     // clipboard, accelerators and the GDI deletions a medium's
                     // release makes are user32's, gdi32's and kernel32's. The
                     // table is still being built here.
-                    /** @param {string} library @param {string} name @param {number[]} args @param {any} [thread] */
-                    system: (library, name, args, thread)=>{
-                        const named = reached('KERNEL32.dll', 'USER32.dll', 'GDI32.dll');
-                        const entry = named(library)?.[name];
-                        if (!entry)
-                        {
-                            return null;
-                        }
-                        return thread ? bridge.answering(thread, ()=>entry.handler(args))
-                            : entry.handler(args);
-                    },
+                    system: calling(reached('KERNEL32.dll', 'USER32.dll', 'GDI32.dll')),
                     currentThread: ()=>kernel.currentThread(),
                     heap,
                     // An HGLOBAL a memory stream stands on is kernel32's, whose

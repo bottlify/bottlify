@@ -475,7 +475,7 @@ export function createNamedSecurityFunctions(host){
             descriptor])=>{
             const outs = [[OWNER_SECURITY_INFORMATION, owner], [GROUP_SECURITY_INFORMATION, group],
                 [DACL_SECURITY_INFORMATION, dacl], [SACL_SECURITY_INFORMATION, sacl]];
-            if ((descriptor >>> 0) === 0 && (outs.every(([, out])=>(out >>> 0) === 0)
+            if (descriptor === 0 && (outs.every(([, out])=>(out >>> 0) === 0)
                 || outs.some(([bit, out])=>(wanted & bit) !== 0 && (out >>> 0) === 0)))
             {
                 return ERROR_INVALID_PARAMETER;
@@ -489,7 +489,7 @@ export function createNamedSecurityFunctions(host){
             {
                 return ERROR_NOT_ENOUGH_MEMORY;
             }
-            const { bytes, offsets } = descriptorOf(object.kind, object.name, wanted >>> 0);
+            const { bytes, offsets } = descriptorOf(object.kind, object.name, wanted);
             const block = host.allocate(bytes.length);
             guest.setBytes(block, bytes);
             for (const [out, offset] of [[owner, offsets.owner], [group, offsets.group],
@@ -500,7 +500,7 @@ export function createNamedSecurityFunctions(host){
                     guest.set32(out, offset === 0 ? 0 : block + offset);
                 }
             }
-            if ((descriptor >>> 0) !== 0)
+            if (descriptor !== 0)
             {
                 guest.setPtr(descriptor, block);
             }
@@ -562,11 +562,11 @@ export function createNamedSecurityFunctions(host){
             }
             if (object.kind === 'file')
             {
-                keepFileSecurity(object.name, given >>> 0, owner, group, dacl);
+                keepFileSecurity(object.name, given, owner, group, dacl);
             }
             else if (object.kind === 'service')
             {
-                host.services?.()?.keep(object.name, partsGiven(given >>> 0, owner, group, dacl));
+                host.services?.()?.keep(object.name, partsGiven(given, owner, group, dacl));
             }
             return ERROR_SUCCESS;
         },
@@ -589,12 +589,12 @@ export function createNamedSecurityFunctions(host){
             {
                 return setError(object);
             }
-            const { bytes } = descriptorOf('file', object.name, wanted >>> 0);
-            if ((needed >>> 0) !== 0)
+            const { bytes } = descriptorOf('file', object.name, wanted);
+            if (needed !== 0)
             {
                 guest.set32(needed, bytes.length);
             }
-            if ((length >>> 0) < bytes.length || (descriptor >>> 0) === 0)
+            if (length < bytes.length || descriptor === 0)
             {
                 return setError(ERROR_INSUFFICIENT_BUFFER);
             }
@@ -624,7 +624,7 @@ export function createNamedSecurityFunctions(host){
             {
                 return setError(ERROR_INVALID_SECURITY_DESCR);
             }
-            recordDescriptor(object.name, given >>> 0, parts);
+            recordDescriptor(object.name, given, parts);
             return 1;
         },
     });
@@ -640,18 +640,18 @@ export function createNamedSecurityFunctions(host){
             + 'PSECURITY_DESCRIPTOR pSecurityDescriptor, LPDWORD lpcbSecurityDescriptor)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [key, wanted, descriptor, size])=>{
-            if ((key >>> 0) === 0)
+            if (key === 0)
             {
                 return ERROR_INVALID_HANDLE;
             }
-            if ((size >>> 0) === 0)
+            if (size === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
-            const { bytes } = descriptorOf('key', '', wanted >>> 0);
+            const { bytes } = descriptorOf('key', '', wanted);
             const room = guest.u32(size);
             guest.set32(size, bytes.length);
-            if (room < bytes.length || (descriptor >>> 0) === 0)
+            if (room < bytes.length || descriptor === 0)
             {
                 return ERROR_INSUFFICIENT_BUFFER;
             }
@@ -670,7 +670,7 @@ export function createNamedSecurityFunctions(host){
             + 'PSECURITY_DESCRIPTOR pSecurityDescriptor)',
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [key, , descriptor])=>{
-            if ((key >>> 0) === 0)
+            if (key === 0)
             {
                 return ERROR_INVALID_HANDLE;
             }

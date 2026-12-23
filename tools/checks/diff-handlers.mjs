@@ -129,8 +129,10 @@ async function sideOf(root, bits){
             const { answer, threw } = await outcome(spec.handler, args);
             const number = typeof answer === 'number' || typeof answer === 'bigint';
             return threw !== undefined ? `threw ${threw}` : !number ? `${typeof answer}`
-                : bits === 64 ? decode.longAnswer(answer, null, decode.zeroExtendsOf(shape))
-                    .toString(16) : BigInt.asUintN(32, BigInt(answer)).toString(16);
+                // A double or a float goes to a register of its own.
+                : typeof answer === 'number' && !Number.isInteger(answer) ? `real ${answer}`
+                    : bits === 64 ? decode.longAnswer(answer, null, decode.zeroExtendsOf(shape))
+                        .toString(16) : BigInt.asUintN(32, BigInt(answer)).toString(16);
         },
     };
 }

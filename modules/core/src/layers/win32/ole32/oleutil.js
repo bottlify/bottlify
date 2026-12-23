@@ -164,16 +164,8 @@ export function createOleUtil(env){
      * @param {unknown} [thread]
      * @returns {Promise<number | null>}
      */
-    const system = async(library, name, args, thread)=>{
-        const answer = env.system?.(library, name, args, thread);
-        if (answer === null || answer === undefined)
-        {
-            return null;
-        }
-        // An address past 4 GiB (GlobalLock's) whole, a dword as the signed one it is.
-        const value = await answer;
-        return value >= 2 ** 32 ? value : value | 0;
-    };
+    const system = async(library, name, args, thread)=>
+        (await env.system?.(library, name, args, thread)) ?? null;
 
     /** The formats said once to be beyond copying. @type {Set<string>} */
     const said = new Set();

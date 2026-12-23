@@ -128,8 +128,7 @@ export function createWaitFunctions(host){
                 + 'WAIT_TYPE WaitType, BOOLEAN Alertable, PLARGE_INTEGER Timeout)',
             /** @param {number[]} args */
             handler: ([count, handles, type, alertable, timeout])=>{
-                const total = count >>> 0;
-                if (total === 0 || total > MAXIMUM_WAIT_OBJECTS)
+                if (count === 0 || count > MAXIMUM_WAIT_OBJECTS)
                 {
                     return STATUS_INVALID_PARAMETER_1;
                 }
@@ -137,15 +136,14 @@ export function createWaitFunctions(host){
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const list = wholeAddress(handles);
-                for (let at = 0; at < total; at++)
+                for (let at = 0; at < count; at++)
                 {
-                    if (standard(guest.ptr(list + at * guest.pointerSize)))
+                    if (standard(guest.ptr(handles + at * guest.pointerSize)))
                     {
                         return STATUS.INVALID_HANDLE;
                     }
                 }
-                return status(kernel32.WaitForMultipleObjectsEx.handler([total, handles,
+                return status(kernel32.WaitForMultipleObjectsEx.handler([count, handles,
                     type === WAIT_ALL ? 1 : 0, milliseconds(timeout), alertable & 0xff]));
             },
         },

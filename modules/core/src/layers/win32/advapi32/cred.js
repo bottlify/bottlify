@@ -5,7 +5,6 @@
  */
 
 import { guestFields } from '../../../system/port.js';
-import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 
 /**
@@ -285,7 +284,7 @@ export function createCredFunctions(host){
             sig: 'BOOL CredWriteA(PCREDENTIALA Credential, DWORD Flags)',
             /** @param {number[]} args */
             handler: ([credential])=>{
-                if (wholeAddress(credential) === 0)
+                if (credential === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -335,16 +334,16 @@ export function createCredFunctions(host){
                 + 'PCREDENTIALA *Credential)',
             /** @param {number[]} args */
             handler: ([targetName, type, flags, out])=>{
-                if (!validType(type >>> 0) || wholeAddress(targetName) === 0
-                    || wholeAddress(out) === 0)
+                if (!validType(type) || targetName === 0
+                    || out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if ((flags >>> 0) !== 0)
+                if (flags !== 0)
                 {
                     return fail(ERROR_INVALID_FLAGS);
                 }
-                const at = find(guest.cstr(targetName, 0x8000), type >>> 0);
+                const at = find(guest.cstr(targetName, 0x8000), type);
                 if (at < 0)
                 {
                     return fail(ERROR_NOT_FOUND);
@@ -358,15 +357,15 @@ export function createCredFunctions(host){
             sig: 'BOOL CredDeleteA(LPCSTR TargetName, DWORD Type, DWORD Flags)',
             /** @param {number[]} args */
             handler: ([targetName, type, flags])=>{
-                if (!validType(type >>> 0) || wholeAddress(targetName) === 0)
+                if (!validType(type) || targetName === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if ((flags >>> 0) !== 0)
+                if (flags !== 0)
                 {
                     return fail(ERROR_INVALID_FLAGS);
                 }
-                const at = find(guest.cstr(targetName, 0x8000), type >>> 0);
+                const at = find(guest.cstr(targetName, 0x8000), type);
                 if (at < 0)
                 {
                     return fail(ERROR_NOT_FOUND);
@@ -385,11 +384,11 @@ export function createCredFunctions(host){
                 + 'PCREDENTIALA **Credentials)',
             /** @param {number[]} args */
             handler: ([filterName, flags, count, out])=>{
-                if (wholeAddress(count) === 0 || wholeAddress(out) === 0)
+                if (count === 0 || out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if ((flags >>> 0) !== 0)
+                if (flags !== 0)
                 {
                     return fail(ERROR_INVALID_FLAGS);
                 }
@@ -414,12 +413,12 @@ export function createCredFunctions(host){
                 + 'DWORD Flags, DWORD *Count, PCREDENTIALA **Credentials)',
             /** @param {number[]} args */
             handler: ([info, flags, count, out])=>{
-                if (wholeAddress(info) === 0 || wholeAddress(count) === 0
-                    || wholeAddress(out) === 0)
+                if (info === 0 || count === 0
+                    || out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                if ((flags >>> 0) !== 0)
+                if (flags !== 0)
                 {
                     return fail(ERROR_INVALID_FLAGS);
                 }
@@ -446,9 +445,9 @@ export function createCredFunctions(host){
             sig: 'VOID CredFree(PVOID Buffer)',
             /** @param {number[]} args */
             handler: ([buffer])=>{
-                if (wholeAddress(buffer) !== 0)
+                if (buffer !== 0)
                 {
-                    host.release?.(wholeAddress(buffer));
+                    host.release?.(buffer);
                 }
                 return 0;
             },
@@ -462,11 +461,11 @@ export function createCredFunctions(host){
             sig: 'BOOL CredGetSessionTypes(DWORD MaximumPersistCount, LPDWORD MaximumPersist)',
             /** @param {number[]} args */
             handler: ([count, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                for (let type = 0; type < (count >>> 0); type++)
+                for (let type = 0; type < count; type++)
                 {
                     guest.set32(out + type * 4,
                         validType(type) ? CRED_PERSIST_SESSION : 0);
@@ -484,7 +483,7 @@ export function createCredFunctions(host){
                 + 'LPSTR *MarshaledCredential)',
             /** @param {number[]} args */
             handler: ([kind, credential, out])=>{
-                if (wholeAddress(credential) === 0 || wholeAddress(out) === 0)
+                if (credential === 0 || out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -528,8 +527,8 @@ export function createCredFunctions(host){
                 + 'PCRED_MARSHAL_TYPE CredType, PVOID *Credential)',
             /** @param {number[]} args */
             handler: ([marshaled, kindOut, out])=>{
-                if (wholeAddress(marshaled) === 0 || wholeAddress(kindOut) === 0
-                    || wholeAddress(out) === 0)
+                if (marshaled === 0 || kindOut === 0
+                    || out === 0)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }

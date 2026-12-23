@@ -8,7 +8,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { handlersOf, sourceOf } from './handler-parameters.mjs';
+import { declaredOf, handlersOf, settled, sourceOf } from './handler-parameters.mjs';
 
 /** @param {string} code */
 const read = code=>handlersOf(sourceOf('one.js', code)).map(({ key, sites })=>
@@ -34,4 +34,19 @@ test('another value is no parameter: one computed, one declared again, an object
         { const size = 4; use(size >>> 0); }
         return next === -1 ? self.at >>> 0 : size >>> 2;
     } }; const other = { method: ([at])=>wholeAddress(at) };`), [['handler', []]]);
+});
+
+test('a patch is needless by the type the signature states; one that changes a sign is not', ()=>{
+    const [{ spec, sites }] = handlersOf(sourceOf('one.js', `const One = {
+        sig: 'BOOL One(HWND hwnd, LONGLONG far, '
+            + 'const void *at, int index, SIZE_T size, LPARAM param)',
+        handler: ([hwnd, low, high, at, index, size, param])=>[wholeAddress(at), hwnd >>> 0,
+            hwnd === -1, index | 0, index >>> 0, index === -1, size >>> 0, low >>> 0,
+            param | 0] };`));
+    const declared = declaredOf(spec);
+    assert.deepEqual(sites.map(({ patch, place })=>settled(patch, declared?.get(place))),
+        [true, true, true, true, false, false, true, false, false]);
+    const [helped] = handlersOf(sourceOf('two.js',
+        'const made = sig=>({ sig, handler: ([at])=>wholeAddress(at) });'));
+    assert.equal(declaredOf(helped.spec), undefined, 'its signature is not written there');
 });

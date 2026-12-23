@@ -65,8 +65,8 @@ export function createRandomFunctions(host){
             sig: 'ULONG RtlUniform(PULONG Seed)',
             /** @param {number[]} args */
             handler: ([pointer])=>{
-                const next = uniformStep(guest.u32(wholeAddress(pointer)));
-                guest.set32(wholeAddress(pointer), next);
+                const next = uniformStep(guest.u32(pointer));
+                guest.set32(pointer, next);
                 return next;
             },
         },

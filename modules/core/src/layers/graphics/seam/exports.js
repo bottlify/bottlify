@@ -44,7 +44,6 @@ import { createShaderValidator } from './shader-validator.js';
 import { createFocusWindows } from './focus.js';
 import { DEVICE_STATE } from '../d3d9/device.js';
 import { wholeAddress } from '../../../system/address.js';
-import { argBytesOf } from '../../../system/signature.js';
 import { LIBRARIES_32 } from '../../../system/libraries-32.js';
 
 const DD_OK = 0;
@@ -603,9 +602,8 @@ export function createGraphicsLibraries(
                 unbroken: true,
                 /** @param {import('../../win32/msvcrt/guest-code.js').CodeBuilder} builder */
                 code: builder=>{
-                    const trap = builder.register({ convention: 'stdcall',
-                        argBytes: argBytesOf(entry),
-                        lastError: false, handler: entry.handler });
+                    const trap = builder.register({ ...entry, code: undefined,
+                        convention: 'stdcall', lastError: false });
                     const code = commandCode(0, 0,
                         { ...shape, slot: GL_COMMANDS.commandSlot(name), thread: true });
                     builder.jump(code.length - 4, trap);
@@ -709,7 +707,7 @@ export function createGraphicsLibraries(
                 sig: 'HRESULT ValidatePixelShader(const DWORD *code, const D3DCAPS8 *caps, '
                     + 'BOOL errorReturn, char **errors)',
                 /** @param {number[]} args */
-                handler: ([code, caps, errorReturn, errors])=>((code >>> 0) === 0
+                handler: ([code, caps, errorReturn, errors])=>(code === 0
                     ? E_FAIL
                     : validated(
                         shaderFault(code, caps, 0, {
@@ -734,7 +732,8 @@ export function createGraphicsLibraries(
                 // naming the copy of one (`vtableDecoy`).
                 /** @param {import('../../win32/msvcrt/guest-code.js').CodeBuilder} builder */
                 code: builder=>{
-                    const trap = builder.register({ convention: 'stdcall', argBytes: 4,
+                    const trap = builder.register({ convention: 'stdcall',
+                        sig: 'IDirect3D9* Direct3DCreate9(UINT SDKVersion)',
                         lastError: false, handler: d3d9Create });
                     builder.jump(1, trap);
                     return Uint8Array.of(0xe9, 0, 0, 0, 0, ...VTABLE_STORE);
@@ -928,12 +927,12 @@ export function createGraphicsLibraries(
                         return DDERR_INVALIDPARAMS;
                     }
                     const object = graphics.create('ddraw', ddraw().rootOptions(7));
-                    const made = object.createClipper(flags >>> 0, { outer: wholeAddress(outer) });
+                    const made = object.createClipper(flags, { outer });
                     if (made.hr !== DD_OK)
                     {
                         return made.hr;
                     }
-                    memory.guest.setPtr(wholeAddress(out), publisher.publish(
+                    memory.guest.setPtr(out, publisher.publish(
                         made.clipper, ddraw().interfaces.clipper, IID_IDirectDrawClipper));
                     return DD_OK;
                 },

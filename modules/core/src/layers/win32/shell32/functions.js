@@ -50,7 +50,7 @@ import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { fileAttributes, msToFileTime } from '../kernel32/filetime.js';
 import { WIN32_FIND_DATAA } from '../kernel32/files.js';
 import { urlOfShortcut } from './internet-shortcut.js';
-import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { pointerWidth } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
 /**
@@ -569,34 +569,33 @@ export function createShellFunctions(host){
     const fileOperation = wide=>({
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [operation])=>{
-            const at = wholeAddress(operation);
-            if (at === 0)
+            if (operation === 0)
             {
                 return ERROR_INVALID_PARAMETER;
             }
             const volume = fileVolume();
             if (!volume)
             {
-                guest.set32(at + SHFILEOPSTRUCT_ABORTED, 1);
+                guest.set32(operation + SHFILEOPSTRUCT_ABORTED, 1);
                 return ERROR_CALL_NOT_IMPLEMENTED;
             }
-            const from = listAt(dwordAt(at, SHFILEOPSTRUCT_FROM), wide);
-            const flags = dwordAt(at, SHFILEOPSTRUCT_FLAGS) & 0xffff;
+            const from = listAt(dwordAt(operation, SHFILEOPSTRUCT_FROM), wide);
+            const flags = dwordAt(operation, SHFILEOPSTRUCT_FLAGS) & 0xffff;
             if (from !== null)
             {
-                guest.set32(at + SHFILEOPSTRUCT_ABORTED, 0);
+                guest.set32(operation + SHFILEOPSTRUCT_ABORTED, 0);
             }
             if ((flags & FOF_WANTMAPPINGHANDLE) !== 0)
             {
                 // Renames made on a collision are not kept as a mapping
                 // object, so there is none to hand over.
-                guest.set32(at + SHFILEOPSTRUCT_MAPPINGS, 0);
+                guest.set32(operation + SHFILEOPSTRUCT_MAPPINGS, 0);
             }
             const deps = { volume, resolve: host.resolve, divergence: host.divergence };
             return runFileOperation(deps, {
-                func: dwordAt(at, SHFILEOPSTRUCT_FUNC),
+                func: dwordAt(operation, SHFILEOPSTRUCT_FUNC),
                 from,
-                to: listAt(dwordAt(at, SHFILEOPSTRUCT_TO), wide),
+                to: listAt(dwordAt(operation, SHFILEOPSTRUCT_TO), wide),
                 flags,
             });
         },
@@ -632,13 +631,13 @@ export function createShellFunctions(host){
     const notifyIcon = {
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [message, data])=>{
-            if ((data >>> 0) === 0)
+            if (data === 0)
             {
                 return 0;
             }
-            const icon = `${dwordAt(wholeAddress(data), 4)}:${dwordAt(wholeAddress(data), 8)}`;
+            const icon = `${dwordAt(data, 4)}:${dwordAt(data, 8)}`;
             const known = trayIcons.has(icon);
-            switch (message >>> 0)
+            switch (message)
             {
                 case NIM_ADD:
                     if (known)
@@ -1090,14 +1089,13 @@ export function createShellFunctions(host){
     const shellExecuteEx = wide=>({
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [info])=>{
-            const at = wholeAddress(info);
-            if (at === 0)
+            if (info === 0)
             {
                 return 0;
             }
-            const mask = dwordAt(at, SEI_MASK);
+            const mask = dwordAt(info, SEI_MASK);
             /** @param {number} offset */
-            const field = offset=>textOf(dwordAt(at, offset), wide);
+            const field = offset=>textOf(dwordAt(info, offset), wide);
             const expanded = (mask & SEE_MASK_DOENVSUBST) !== 0 ? substitute : (/** @type {string | null} */ text)=>text;
             // A class asked for and not named is no class to open with.
             const given = (mask & SEE_MASK_CLASSNAME) !== 0 ? field(SEI_CLASS) : null;
@@ -1106,10 +1104,10 @@ export function createShellFunctions(host){
                 ? { answer: SE_ERR_NOASSOC, record: null }
                 : start(field(SEI_VERB), expanded(field(SEI_FILE)), field(SEI_PARAMETERS),
                     expanded(field(SEI_DIRECTORY)), given);
-            guest.set32(at + SHELLEXECUTEINFO_HINSTAPP, started.answer);
+            guest.set32(info + SHELLEXECUTEINFO_HINSTAPP, started.answer);
             if ((mask & SEE_MASK_NOCLOSEPROCESS) !== 0)
             {
-                guest.set32(at + SHELLEXECUTEINFO_PROCESS, started.record?.handle ?? 0);
+                guest.set32(info + SHELLEXECUTEINFO_PROCESS, started.record?.handle ?? 0);
             }
             return started.answer === LAUNCH_SUCCESS ? 1 : 0;
         },
@@ -1123,8 +1121,8 @@ export function createShellFunctions(host){
     const pathFromList = wide=>({
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [list, path])=>{
-            const found = pathOf(wholeAddress(list));
-            (wide ? writeWidePath : writePath)(wholeAddress(path), found ?? '');
+            const found = pathOf(list);
+            (wide ? writeWidePath : writePath)(path, found ?? '');
             return found === null ? 0 : 1;
         },
     });
@@ -1278,7 +1276,7 @@ export function createShellFunctions(host){
                 return 0;
             };
             const text = wideStringOf(line, MAX_COMMAND_LINE);
-            if (text === null || (count >>> 0) === 0)
+            if (text === null || count === 0)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
@@ -1330,16 +1328,16 @@ export function createShellFunctions(host){
             {
                 if (host.launcher.imageOf(name) === null)
                 {
-                    write(wholeAddress(result), '');
+                    write(result, '');
                     return SE_ERR_FNF;
                 }
-                write(wholeAddress(result), NOTEPAD);
+                write(result, NOTEPAD);
                 return LAUNCH_SUCCESS;
             }
             const volume = readableVolume();
             if (name === null || !host.resolve || !volume)
             {
-                write(wholeAddress(result), '');
+                write(result, '');
                 return SE_ERR_NOASSOC;
             }
             // The file is found before its type is asked about: in the
@@ -1350,20 +1348,20 @@ export function createShellFunctions(host){
             const found = placed !== spelled ? placed : programOf(spelled);
             if (found === null || volume.stat(found)?.isDirectory)
             {
-                write(wholeAddress(result), '');
+                write(result, '');
                 return found === null ? SE_ERR_FNF : SE_ERR_NOASSOC;
             }
             const extension = extensionOf(found);
             if (SELF_EXECUTABLE.has(extension))
             {
-                write(wholeAddress(result), host.resolve(found));
+                write(result, host.resolve(found));
                 return LAUNCH_SUCCESS;
             }
             const named = extension === '' ? null : associations?.classOf(`.${extension}`);
             const command = named ? associations?.commandOf(named, null) : null;
             const image = command
                 ? imageOfCommand(argify(command.value, host.resolve(found), '').trim()) : null;
-            write(wholeAddress(result), image ?? '');
+            write(result, image ?? '');
             return image === null ? SE_ERR_NOASSOC : LAUNCH_SUCCESS;
         },
     });
@@ -1388,15 +1386,14 @@ export function createShellFunctions(host){
             {
                 return 0;
             }
-            const first = index | 0;
-            if (first === -1 && (large >>> 0) === 0 && (small >>> 0) === 0)
+            if (index === -1 && large === 0 && small === 0)
             {
                 return after(readFileIcons(volume, path, -1), found=>found.count);
             }
-            const wanted = first < -1 ? Math.min(1, count >>> 0)
-                : Math.min(count >>> 0, MAX_EXTRACTED);
-            const arrays = /** @type {[number, number][]} */ ([[wholeAddress(large), LARGE_ICON],
-                [wholeAddress(small), SMALL_ICON]]).filter(([array])=>array !== 0);
+            const wanted = index < -1 ? Math.min(1, count)
+                : Math.min(count, MAX_EXTRACTED);
+            const arrays = /** @type {[number, number][]} */ ([[large, LARGE_ICON],
+                [small, SMALL_ICON]]).filter(([array])=>array !== 0);
             if (!host.icon)
             {
                 host.divergence?.('ExtractIconEx',
@@ -1423,7 +1420,7 @@ export function createShellFunctions(host){
                         return false;
                     }
                     const [array, side] = arrays[which];
-                    return after(readFileIcons(volume, path, first < -1 ? first : first + n,
+                    return after(readFileIcons(volume, path, index < -1 ? index : index + n,
                         side), found=>{
                         const handle = found.picture ? make(found.picture) : 0;
                         guest.setPtr(array + n * guest.pointerSize, handle);
@@ -1451,7 +1448,7 @@ export function createShellFunctions(host){
             const name = (textOf(file, wide) ?? '').trim();
             const volume = readableVolume();
             const path = name === '' || !volume ? null : locate(volume, name);
-            if (path === null || !volume || (indexAt >>> 0) === 0)
+            if (path === null || !volume || indexAt === 0)
             {
                 return 0;
             }
@@ -1464,7 +1461,7 @@ export function createShellFunctions(host){
                         + 'icon is here to give: NULL');
                     return 0;
                 }
-                if ((idAt >>> 0) !== 0)
+                if (idAt !== 0)
                 {
                     const id = found.id ?? 0;
                     guest.setBytes(idAt, Uint8Array.of(id & 0xff, id >>> 8 & 0xff));
@@ -1489,11 +1486,11 @@ export function createShellFunctions(host){
     const dataFromList = wide=>({
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [, list, format, out, size])=>{
-            const path = pathOf(wholeAddress(list));
-            const needed = (format | 0) === SHGDFIL_FINDDATA
+            const path = pathOf(list);
+            const needed = format === SHGDFIL_FINDDATA
                 ? wide ? WIN32_FIND_DATAW_SIZE : WIN32_FIND_DATAA.SIZE
-                : (format | 0) === SHGDFIL_DESCRIPTIONID ? SHDESCRIPTIONID_SIZE : 0;
-            if (path === null || needed === 0 || (out >>> 0) === 0 || (size | 0) < needed)
+                : format === SHGDFIL_DESCRIPTIONID ? SHDESCRIPTIONID_SIZE : 0;
+            if (path === null || needed === 0 || out === 0 || size < needed)
             {
                 return E_INVALIDARG;
             }
@@ -1504,7 +1501,7 @@ export function createShellFunctions(host){
             }
             const bytes = new Uint8Array(needed);
             const view = new DataView(bytes.buffer);
-            if ((format | 0) === SHGDFIL_DESCRIPTIONID)
+            if (format === SHGDFIL_DESCRIPTIONID)
             {
                 view.setUint32(0, /^[A-Za-z]:\\$/.test(path) ? SHDID_COMPUTER_FIXED
                     : entry.isDirectory ? SHDID_FS_DIRECTORY : SHDID_FS_FILE, true);
@@ -1595,7 +1592,7 @@ export function createShellFunctions(host){
                 {
                     return 0;
                 }
-                const wanted = (accept | 0) !== 0 ? style | WS_EX_ACCEPTFILES
+                const wanted = accept !== 0 ? style | WS_EX_ACCEPTFILES
                     : style & ~WS_EX_ACCEPTFILES;
                 if (wanted !== style)
                 {
@@ -1645,7 +1642,7 @@ export function createShellFunctions(host){
             sig: 'HRESULT DllGetVersion(DLLVERSIONINFO *pdvi)',
             /** @param {number[]} args */
             handler: ([info])=>{
-                if (wholeAddress(info) === 0)
+                if (info === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1677,8 +1674,8 @@ export function createShellFunctions(host){
             sig: 'BOOL SHGetSpecialFolderPathA(HWND, LPSTR pszPath, int csidl, BOOL fCreate)',
             /** @param {number[]} args */
             handler: ([, path, csidl])=>{
-                const folder = folderOf(csidl | 0);
-                writePath(wholeAddress(path), folder ?? '');
+                const folder = folderOf(csidl);
+                writePath(path, folder ?? '');
                 return folder === null ? 0 : 1;
             },
         },
@@ -1687,8 +1684,8 @@ export function createShellFunctions(host){
             sig: 'BOOL SHGetSpecialFolderPathW(HWND, LPWSTR pszPath, int csidl, BOOL fCreate)',
             /** @param {number[]} args */
             handler: ([, path, csidl])=>{
-                const folder = folderOf(csidl | 0);
-                writeWidePath(wholeAddress(path), folder ?? '');
+                const folder = folderOf(csidl);
+                writeWidePath(path, folder ?? '');
                 return folder === null ? 0 : 1;
             },
         },
@@ -1702,8 +1699,8 @@ export function createShellFunctions(host){
                 + 'LPSTR pszPath)',
             /** @param {number[]} args */
             handler: ([, csidl, , , path])=>{
-                const folder = folderOf(csidl | 0);
-                writePath(wholeAddress(path), folder ?? '');
+                const folder = folderOf(csidl);
+                writePath(path, folder ?? '');
                 return folder === null ? E_INVALIDARG : S_OK;
             },
         },
@@ -1712,8 +1709,8 @@ export function createShellFunctions(host){
             sig: 'HRESULT SHGetFolderPathW(HWND, int csidl, HANDLE, DWORD, LPWSTR)',
             /** @param {number[]} args */
             handler: ([, csidl, , , path])=>{
-                const folder = folderOf(csidl | 0);
-                writeWidePath(wholeAddress(path), folder ?? '');
+                const folder = folderOf(csidl);
+                writeWidePath(path, folder ?? '');
                 return folder === null ? E_INVALIDARG : S_OK;
             },
         },
@@ -1736,7 +1733,7 @@ export function createShellFunctions(host){
             sig: 'HRESULT SHGetMalloc(IMalloc **ppMalloc)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -1896,9 +1893,9 @@ export function createShellFunctions(host){
             sig: 'HRESULT SHGetSpecialFolderLocation(HWND hwnd, int csidl, LPITEMIDLIST *ppidl)',
             /** @param {number[]} args */
             handler: ([, csidl, out])=>{
-                const virtual = ((csidl | 0) & ~CSIDL_FLAG_MASK);
+                const virtual = (csidl & ~CSIDL_FLAG_MASK);
                 const folder = virtual === CSIDL_DRIVES ? MY_COMPUTER
-                    : virtual === CSIDL_CONTROLS ? CONTROL_PANEL : folderOf(csidl | 0);
+                    : virtual === CSIDL_CONTROLS ? CONTROL_PANEL : folderOf(csidl);
                 if (folder === null)
                 {
                     guest.setPtr(out, 0);
@@ -1922,13 +1919,13 @@ export function createShellFunctions(host){
             sig: 'HRESULT SHGetDesktopFolder(IShellFolder **ppshf)',
             /** @param {number[]} args */
             handler: ([out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 if (namespace)
                 {
-                    return namespace.desktop(wholeAddress(out));
+                    return namespace.desktop(out);
                 }
                 guest.setPtr(out, 0);
                 host.divergence?.('SHGetDesktopFolder',
@@ -1977,7 +1974,7 @@ export function createShellFunctions(host){
                 + 'HICON *phiconLarge, HICON *phiconSmall, UINT nIconSize)',
             /** @param {number[]} args */
             handler: ([file, index, , large, small])=>{
-                if (wholeAddress(large) === 0 && wholeAddress(small) === 0)
+                if (large === 0 && small === 0)
                 {
                     return S_OK;
                 }
@@ -1990,7 +1987,7 @@ export function createShellFunctions(host){
                 + 'HICON *phiconLarge, HICON *phiconSmall, UINT nIconSize)',
             /** @param {number[]} args */
             handler: ([file, index, , large, small])=>{
-                if (wholeAddress(large) === 0 && wholeAddress(small) === 0)
+                if (large === 0 && small === 0)
                 {
                     return S_OK;
                 }
@@ -2008,11 +2005,11 @@ export function createShellFunctions(host){
                 + 'IBindCtx *pbc, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([folder, list, , riid, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if (wholeAddress(folder) === 0)
+                if (folder === 0)
                 {
                     return namespace ? namespace.bind(list, riid, out) : E_FAIL;
                 }
@@ -2025,8 +2022,8 @@ export function createShellFunctions(host){
                 const entry = guest.method(folder, 5);
                 return host.drive((function* (){
                     return yield { entry,
-                        args: [wholeAddress(folder), wholeAddress(list), 0, wholeAddress(riid),
-                            wholeAddress(out)] };
+                        args: [folder, list, 0, riid,
+                            out] };
                 })());
             },
         },
@@ -2044,16 +2041,16 @@ export function createShellFunctions(host){
                 + 'PCUITEMID_CHILD *ppidlLast)',
             /** @param {number[]} args */
             handler: ([list, riid, out, last])=>{
-                if (wholeAddress(last) !== 0)
+                if (last !== 0)
                 {
                     guest.setPtr(last, 0);
                 }
-                if (wholeAddress(out) === 0 || (riid >>> 0) === 0)
+                if (out === 0 || riid === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                if (wholeAddress(list) === 0)
+                if (list === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -2062,9 +2059,9 @@ export function createShellFunctions(host){
                     host.divergence?.('SHBindToParent', 'no shell namespace: E_FAIL');
                     return E_FAIL;
                 }
-                const bound = namespace.parent(wholeAddress(list), wholeAddress(riid),
-                    wholeAddress(out));
-                if (bound.hr === S_OK && wholeAddress(last) !== 0)
+                const bound = namespace.parent(list, riid,
+                    out);
+                if (bound.hr === S_OK && last !== 0)
                 {
                     guest.setPtr(last, bound.last);
                 }
@@ -2095,11 +2092,11 @@ export function createShellFunctions(host){
                 + 'DWORD dwReserved, PIDLIST_ABSOLUTE *ppidl)',
             /** @param {number[]} args */
             handler: ([window, csidl, , reserved, out])=>{
-                if (wholeAddress(out) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                if ((reserved >>> 0) !== 0)
+                if (reserved !== 0)
                 {
                     guest.setPtr(out, 0);
                     return E_INVALIDARG;

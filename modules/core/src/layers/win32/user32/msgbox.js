@@ -436,7 +436,7 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
             sig: 'int MessageBoxA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uType)',
             /** @param {number[]} args */
             handler: ([owner, text, caption, type])=>
-                messageBox(owner, textAt(text, false), captionAt(caption, false), type >>> 0,
+                messageBox(owner, textAt(text, false), captionAt(caption, false), type,
                     false),
         },
 
@@ -444,7 +444,7 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
             sig: 'int MessageBoxW(HWND, LPCWSTR lpText, LPCWSTR lpCaption, UINT uType)',
             /** @param {number[]} args */
             handler: ([owner, text, caption, type])=>
-                messageBox(owner, textAt(text, true), captionAt(caption, true), type >>> 0, true),
+                messageBox(owner, textAt(text, true), captionAt(caption, true), type, true),
         },
 
         /** The labels are the system's whatever language is asked for. */
@@ -452,7 +452,7 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
             sig: 'int MessageBoxExA(HWND, LPCSTR, LPCSTR, UINT uType, WORD wLanguageId)',
             /** @param {number[]} args */
             handler: ([owner, text, caption, type])=>
-                messageBox(owner, textAt(text, false), captionAt(caption, false), type >>> 0,
+                messageBox(owner, textAt(text, false), captionAt(caption, false), type,
                     false),
         },
 
@@ -460,7 +460,7 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
             sig: 'int MessageBoxExW(HWND, LPCWSTR, LPCWSTR, UINT uType, WORD wLanguageId)',
             /** @param {number[]} args */
             handler: ([owner, text, caption, type])=>
-                messageBox(owner, textAt(text, true), captionAt(caption, true), type >>> 0, true),
+                messageBox(owner, textAt(text, true), captionAt(caption, true), type, true),
         },
     };
 }

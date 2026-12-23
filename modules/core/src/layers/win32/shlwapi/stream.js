@@ -21,7 +21,6 @@
 
 import { IUNKNOWN_METHODS } from '../ole32/objects.js';
 import { createAdapter } from '../oleaut32/objects.js';
-import { wholeAddress } from '../common/pointers.js';
 import { writeStreamStat } from '../common/statstg.js';
 import { signed } from '../../../system/signature.js';
 
@@ -361,7 +360,7 @@ export function createStreams(host){
             name: 'Read', invoke: async(object, [buffer, wanted, countOut])=>{
                 const state = stateOf(object);
                 answerOut(countOut, 0);
-                if (buffer === 0 && (wanted >>> 0) !== 0)
+                if (buffer === 0 && wanted !== 0)
                 {
                     return STG_E_INVALIDPOINTER;
                 }
@@ -369,13 +368,13 @@ export function createStreams(host){
                 let count = 0;
                 if (backing.kind === 'memory')
                 {
-                    count = backing.available(position, wanted >>> 0);
+                    count = backing.available(position, wanted);
                     backing.read(position, buffer, count);
                 }
-                else if (wanted >>> 0)
+                else if (wanted)
                 {
-                    count = await scratch((wanted >>> 0) + 4, async block=>{
-                        const got = await backing.read(position, block, wanted >>> 0);
+                    count = await scratch(wanted + 4, async block=>{
+                        const got = await backing.read(position, block, wanted);
                         // Preserve the caller's bytes if ReadFile reports failure.
                         if (got)
                         {
@@ -386,7 +385,7 @@ export function createStreams(host){
                 }
                 state.position += count;
                 answerOut(countOut, count);
-                return count < (wanted >>> 0) ? S_FALSE : S_OK;
+                return count < wanted ? S_FALSE : S_OK;
             } },
         /** A stream opened to read refuses with the count untouched. */
         { sig: 'HRESULT Write(const void *pv, ULONG cb, ULONG *pcbWritten)',
@@ -396,7 +395,7 @@ export function createStreams(host){
                 {
                     return STG_E_ACCESSDENIED;
                 }
-                if ((count >>> 0) === 0)
+                if (count === 0)
                 {
                     answerOut(countOut, 0);
                     return S_OK;
@@ -406,27 +405,26 @@ export function createStreams(host){
                     return STG_E_INVALIDPOINTER;
                 }
                 const { backing, position } = state;
-                const length = count >>> 0;
                 const ok = backing.kind === 'memory'
-                    ? backing.write(position, buffer, length)
-                    : await scratch(length + 4, async block=>{
+                    ? backing.write(position, buffer, count)
+                    : await scratch(count + 4, async block=>{
                         // Take ownership before the seek can suspend this call.
-                        guest.copy(block + 4, buffer, length);
-                        return backing.write(position, block, length);
+                        guest.copy(block + 4, buffer, count);
+                        return backing.write(position, block, count);
                     });
                 if (!ok)
                 {
                     return backing.kind === 'memory' ? E_OUTOFMEMORY : STG_E_ACCESSDENIED;
                 }
-                state.position += count >>> 0;
-                answerOut(countOut, count >>> 0);
+                state.position += count;
+                answerOut(countOut, count);
                 return S_OK;
             } },
         { sig: 'HRESULT Seek(LARGE_INTEGER dlibMove, DWORD dwOrigin, '
               + 'ULARGE_INTEGER *plibNewPosition)',
         name: 'Seek', invoke: async(object, [low, high, origin, positionOut])=>{
             const state = stateOf(object);
-            if ((origin >>> 0) > 2)
+            if (origin > 2)
             {
                 return E_INVALIDARG;
             }
@@ -689,12 +687,12 @@ export function createStreams(host){
     const shCreateStreamOnFile = width=>({
         /** @param {number[]} args */
         handler: ([path, mode, out])=>{
-            if (((mode >>> 0) & (STGM_CONVERT | STGM_DELETEONRELEASE | STGM_TRANSACTED)) !== 0)
+            if ((mode & (STGM_CONVERT | STGM_DELETEONRELEASE | STGM_TRANSACTED)) !== 0)
             {
                 answerPtr(out, 0);
                 return E_INVALIDARG;
             }
-            return openFile(width, path, mode >>> 0, 0, false, out);
+            return openFile(width, path, mode, 0, false, out);
         },
     });
 
@@ -714,12 +712,12 @@ export function createStreams(host){
                 + 'DWORD dwAttributes, BOOL fCreate, IStream *pstmTemplate, IStream **ppstm)',
             /** @param {number[]} args */
             handler: ([path, mode, attributes, create, , out])=>{
-                if (((mode >>> 0) & STGM_TRANSACTED) !== 0 && (mode & STGM_ACCESS) === STGM_READ)
+                if ((mode & STGM_TRANSACTED) !== 0 && (mode & STGM_ACCESS) === STGM_READ)
                 {
                     answerPtr(out, 0);
                     return E_INVALIDARG;
                 }
-                return openFile('W', path, mode >>> 0, attributes >>> 0, create !== 0, out);
+                return openFile('W', path, mode, attributes, create !== 0, out);
             },
         },
 
@@ -733,8 +731,7 @@ export function createStreams(host){
                 let stream = 0;
                 try
                 {
-                    const from = wholeAddress(initial);
-                    if (from && !backing.write(0, from, size >>> 0))
+                    if (initial && !backing.write(0, initial, size))
                     {
                         return 0;
                     }

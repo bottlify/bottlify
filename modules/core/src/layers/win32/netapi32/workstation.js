@@ -81,7 +81,7 @@ export function createWorkstationFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const at = allocate(bytes >>> 0);
+                const at = allocate(bytes);
                 guest.setPtr(out, at);
                 return at === 0 ? ERROR_NOT_ENOUGH_MEMORY : NERR_SUCCESS;
             },
