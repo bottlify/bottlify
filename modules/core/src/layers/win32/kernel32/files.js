@@ -3442,12 +3442,11 @@ export function createFileFunctions(host){
     /**
      * An object name as the native calls take it -- `\??\C:\dir\file`, or
      * `\??\UNC\server\share\file` -- as the path the volume takes, or the
-     * status that says why it is not one. A name relative to a directory
-     * handle joins that directory's path; the only directory handles are the
-     * native open's own.
+     * status that says why it is not one (`making`: it may name what is not there
+     * yet). A name relative to a directory handle joins that directory's path.
      *
      * @param {number} attributes  OBJECT_ATTRIBUTES
-     * @param {boolean} [making]  What it names may be made by it.
+     * @param {boolean} [making]
      * @returns {{ path: string, status?: undefined } | { status: number, path?: undefined }}
      */
     const nativeName = (attributes, making = false)=>{
