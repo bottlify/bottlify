@@ -8,7 +8,8 @@ process's memory. *Measured*, *calculated* and *guessed* are marked; the conditi
 - **A base, a limit and a delta held in locals, with the table behind them, does not pay as the
   general form.** Of the machine instructions through the table it leaves 1.00 (geomean of seven
   rows; the eighth is below), and 0.97 to 1.04 of the time on three of them.
-- **One run at a constant, as 32-bit code has, does**: 0.72 of the instructions over eight rows, and
+- **One run at a constant, as 32-bit code has, does**: 0.65 of the table's instructions in the
+  guest's own code, 0.72 with the engine's work beside it, over eight rows; and
   0.73, 0.34, 0.80 and 0.73 of the time on four. It takes the 2.05 of 30 November to 1.47. It serves
   what lies in the run - image, stacks, heap - and not the reservations past 4 GiB.
 - **Sixteen reservations of 512 MB cannot each have one base.** They are 8 GiB and the run's memory
@@ -19,6 +20,32 @@ process's memory. *Measured*, *calculated* and *guessed* are marked; the conditi
 
 Proposed order: the seam, then one run at 64 bits with a way out to the table, then the pieces, once
 a stretch of a real Unity game is recorded to judge them by.
+
+## Counted again: the guest's own code alone (measured)
+
+The tables further down mix translated code with the engine's JavaScript. These part them, by the
+meter of 2026-12-23 (`code`: the guest's translated code after the first 300 million instructions;
+`start`: all the process does in those, V8's compiles too). Same trees and conditions; geomean of
+the eight workloads, over November's.
+
+| | code | start |
+| --- | ---: | ---: |
+| 64 bits, the table (now) | 2.02 | 2.14 |
+| 64 bits, one run | **1.31** | 1.67 |
+| 64 bits, the table, the three rules of forming off | 1.91 | 2.03 |
+| 64 bits, one run, the three rules off | 1.19 | 1.51 |
+| 32 bits SSE, one run (now) | 1.18 | 1.50 |
+| 32 bits SSE, the table | 1.68 | 1.83 |
+| 32 bits x87, one run (now) | 1.20 | 1.43 |
+| 32 bits x87, the table | 1.69 | 1.73 |
+
+- One run takes 0.65 of the table's code at 64 bits, and 0.70 and 0.71 at 32. At 64 bits it leaves a
+  program near where 32 bits stand now.
+- The rules of forming (`unrunStops`, `translateOnce`, no wasm loop past 32 blocks) are 5 % of the
+  table's code and 9 % of one run's.
+- With SEAM never raised, through the table: `lz` 14.98 to 8.12, `api` 8.74 to 7.77, `spread` 7.95 to
+  7.51, `containers` and `vm` level.
+- A base, a limit and a delta in locals: `lz` 7.47, the other four measured 0.96 to 1.03 of the table.
 
 ## November against now (measured)
 
