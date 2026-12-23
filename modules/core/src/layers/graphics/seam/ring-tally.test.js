@@ -6,62 +6,85 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { commandSlot, played, runCommands } from '../d3d9/commands.js';
+import { commandSlot, runCommands } from '../d3d9/commands.js';
 import { D3DRS } from '../d3d8/constants.js';
-import { WINDOW_MS, createRingTally, ringLines } from './ring-tally.js';
+import { RingTally, ringPlay } from './ring-tally.js';
 
-test('a window tells what asked for the ring, and what a run spent on each part of it', ()=>{
-    let clock = 5;
-    const counts = { ms: 100, kinds: { Draw: { calls: 7, timed: 3, timedMs: 1 },
-        Set: { calls: 9, timed: 0, timedMs: 0 } } };
-    const tally = createRingTally(()=>structuredClone(counts), ()=>clock);
-    /** @param {string} why @param {number} calls */
-    const play = (why, calls)=>{
-        const began = tally.begin();
-        tally.run(clock, clock + 1, clock + 6);
-        counts.ms += 3;
-        counts.kinds.Draw.calls += calls;
-        counts.kinds.Draw.timed += 1;
-        counts.kinds.Draw.timedMs += 0.5;
-        clock += 8;
-        tally.end(why, calls, began);
+const SET = commandSlot('SetRenderState');
+/** Two calls, as the ring carries them. */
+const RECORDS = new Uint8Array(new Uint32Array([SET, 16, D3DRS.LIGHTING, 1,
+    SET, 16, D3DRS.LIGHTING, 0]).buffer);
+
+/** A tally on a clock of the test's own, and what a call and the parts of a run take on it. */
+const clocked = ()=>{
+    let time = 100;
+    const tally = new RingTally(()=>time);
+    const pass = (/** @type {number} */ ms)=>{
+        time += ms;
     };
-    play('Present', 10);
-    play('the drain between turns', 20);
-    play('the drain between turns', 30);
-    assert.equal(tally.figures(), null, 'no window is over');
-    clock = 5 + WINDOW_MS;
-    play('Lock', 99);
-    const figures = /** @type {any} */ (tally.figures());
-    assert.deepEqual(figures, { ms: WINDOW_MS, runs: 3, objectsMs: 3, playMs: 9, recordMs: 6,
-        asked: { Present: { plays: 1, calls: 10, ms: 8 },
-            'the drain between turns': { plays: 2, calls: 50, ms: 16 } },
-        // The kind no call was made of is not told.
-        kinds: [{ name: 'Draw', calls: 60, timed: 3, timedMs: 1.5 }] },
-    'and none of the play that closed it');
-    const lines = ringLines(figures);
-    assert.match(lines[0], /^command ring over 30\.0 s, a second: 0\.1 runs/);
-    assert.match(lines[1], /played for the drain between turns: 0\.1 plays, 1\.7 calls, 0\.5 ms/);
-    assert.match(lines[3], /Draw: 2\.0 calls, 500\.00 us each \(3 timed\), 1\.0 ms/);
-});
+    const run = (within = ()=>{})=>{
+        tally.finding();
+        pass(1);
+        tally.making();
+        const made = runCommands({ SetRenderState: ()=>{
+            pass(2);
+            within();
+            return 0;
+        } }, RECORDS, [], assert.fail);
+        pass(5);
+        tally.handed();
+        return made;
+    };
+    return { tally, pass, run };
+};
 
-test('a kind no run timed says so, rather than that it took nothing', ()=>{
-    const lines = ringLines({ ms: 1000, runs: 1, objectsMs: 0, playMs: 0, recordMs: 0, asked: {},
-        kinds: [{ name: 'Set', calls: 4, timed: 0, timedMs: 0 }] });
-    assert.match(lines[1], /Set: 4\.0 calls, time not measured/);
-});
-
-test('a command set counts every call it makes, and times one run in sixteen', ()=>{
-    const records = new Uint32Array([commandSlot('SetRenderState'), 16, D3DRS.LIGHTING, 1,
-        commandSlot('SetRenderState'), 16, D3DRS.LIGHTING, 0]);
-    const bytes = new Uint8Array(records.buffer);
-    const before = played().kinds.SetRenderState;
-    for (let run = 0; run < 32; run++)
+test('a tally tells what asked for the ring, and what a run spent on each part of it', ()=>{
+    const { tally, pass, run } = clocked();
+    assert.deepEqual(ringPlay(true, tally), [], 'nothing before');
+    let calls = 40;
+    for (const why of ['Present', 'the drain between turns', 'the drain between turns'])
     {
-        assert.equal(runCommands({ SetRenderState: ()=>0 }, bytes, [], assert.fail), 2);
+        tally.played(why, ()=>{
+            calls += run();
+        }, ()=>calls);
     }
-    const after = played();
-    assert.equal(after.kinds.SetRenderState.calls - before.calls, 64);
-    assert.equal(after.kinds.SetRenderState.timed - before.timed, 4);
-    assert.ok(after.ms > 0);
+    pass(970);
+    assert.deepEqual(tally.figures(), { ms: 1000, runs: 3, objectsMs: 3, playMs: 12, recordMs: 15,
+        asked: { Present: { plays: 1, calls: 2, ms: 10 },
+            'the drain between turns': { plays: 2, calls: 4, ms: 20 } },
+        // The first run in sixteen is the timed one.
+        kinds: { SetRenderState: { calls: 6, timed: 2, timedMs: 4 } } });
+    const lines = ringPlay(undefined, tally);
+    assert.match(lines[0], /over 1\.0 s, a second: 3\.0 runs, objects found 3\.0 ms, calls made 12/);
+    assert.match(lines[1], /played for the drain between turns: 2\.0 plays, 4\.0 calls, 20\.0 ms/);
+    assert.match(lines[3], /SetRenderState: 6\.0 calls, 2000\.00 us each \(2 timed\), 12\.0 ms/);
+    assert.equal(ringPlay(false, tally).length, 4, 'the last lines as it stops');
+    assert.deepEqual(ringPlay(undefined, tally), []);
+});
+
+test('a run made inside another is in that one\'s time, and counted once', ()=>{
+    const { tally, run } = clocked();
+    ringPlay(true, tally);
+    let inner = 0;
+    run(()=>{
+        if (inner++ === 0)
+        {
+            run();
+        }
+    });
+    const { runs, objectsMs, playMs, recordMs, kinds } = tally.figures();
+    // Inside the outer's first call: 1 to find, 2 calls of 2, 5 to record.
+    assert.deepEqual([runs, objectsMs, playMs, recordMs], [1, 1, 14, 5]);
+    assert.equal(kinds.SetRenderState.calls, 4);
+});
+
+test('off, a tally hears of no run, and one that told of nothing says so', ()=>{
+    const { tally, run } = clocked();
+    assert.equal(run(), 2);
+    assert.equal(tally.figures().runs, 0);
+    assert.deepEqual(ringPlay(true, tally), []);
+    assert.match(ringPlay(undefined, tally)[0], /not measured \(no run in 0\.0 s\)/);
+    // A run no tally was told of, as the graphics worker's: not counted as this ring's.
+    runCommands({ SetRenderState: ()=>0 }, RECORDS, [], assert.fail);
+    assert.deepEqual(tally.figures().kinds, {});
 });

@@ -32,17 +32,17 @@ import { vertexCountOf } from './primitives.js';
 import { sizedList } from '../internal/sized-list.js';
 import { SpanWords } from '../internal/span-words.js';
 
-/** Whether calls are counted: not in a build without diagnostics. */
-const COUNTED = import.meta.BOTTLIFY_DIAGNOSTICS !== false;
-/** One run in this many has its calls timed: a clock read a call would weigh as much as some. */
-const TIMED_RUN = 16;
-
 /**
- * @typedef {Object} Played  what a command set's runs came to on this thread since it began
- * @property {number} ms  in the runs' calls
- * @property {Record<string, { calls: number, timed: number, timedMs: number }>} kinds
- *     by the call's name: made, and of them those timed and for how long
+ * What counts the calls of the run being made on this thread, while a seam asked for it
+ * (`seam/ring-tally.js`): the graphics worker's runs, and every other ring's, find none.
+ * @typedef {{ begin: () => void, made: (name: string) => void, end: () => void }} CallCounter
  */
+/** @type {CallCounter | null} */
+let counting = null;
+/** @param {CallCounter | null} counter */
+export const countCalls = counter=>{
+    counting = counter;
+};
 
 /** Where a record's arguments start, in dwords. */
 const ARGS = 2;
@@ -421,7 +421,8 @@ export function commandSet(slots, table){
         // drains a ring) gets one of its own.
         const run = running ? makeRun() : idleRun;
         // A run made inside another is in that one's time already.
-        const began = COUNTED && running === 0 ? performance.now() : -1;
+        const counts = running === 0 ? counting : null;
+        counts?.begin();
         running++;
         try
         {
@@ -430,11 +431,7 @@ export function commandSet(slots, table){
         finally
         {
             running--;
-            if (began >= 0)
-            {
-                runsMs += performance.now() - began;
-                runsMade++;
-            }
+            counts?.end();
             // Nothing is kept of the records past the run, nor of its objects.
             run.all = EMPTY_WORDS;
             run.records = EMPTY_BYTES;
@@ -443,17 +440,6 @@ export function commandSet(slots, table){
         }
     };
     let running = 0;
-    let runsMs = 0;
-    let runsMade = 0;
-    /** By slot: calls made, those timed, and their time. */
-    const callsOf = new Float64Array(bySlot.length);
-    const timedOf = new Float64Array(bySlot.length);
-    const timeOf = new Float64Array(bySlot.length);
-    /** @returns {Played} */
-    const played = ()=>({ ms: runsMs, kinds: Object.fromEntries([...names].map(([, name])=>{
-        const slot = commandSlot(name);
-        return [name, { calls: callsOf[slot], timed: timedOf[slot], timedMs: timeOf[slot] }];
-    })) });
 
     /**
      * Where a run is and the reader its calls get (`CommandArgs`).
@@ -524,15 +510,12 @@ export function commandSet(slots, table){
         run.next = 0;
         const call = run.call;
         let made = 0;
-        const timing = COUNTED && running === 1 && runsMade % TIMED_RUN === 0;
-        let clock = timing ? performance.now() : 0;
         // A batch can end at or beyond byte 2^32 in the run's memory.
         let at = base + Math.floor(from / 4);
         const last = base + Math.floor(Math.min(to, records.length) / 4);
         while (at < last)
         {
-            const slot = commandWord(all, at);
-            const entry = bySlot[slot];
+            const entry = bySlot[commandWord(all, at)];
             const length = commandWord(all, at + 1) >>> 2;
             if (entry === undefined || length < ARGS + entry.args || at + length > last)
             {
@@ -568,16 +551,9 @@ export function commandSet(slots, table){
             call.bytes = copied * 4;
             const hr = entry.make(device, call);
             made++;
-            if (COUNTED)
+            if (counting !== null)
             {
-                callsOf[slot]++;
-            }
-            if (timing)
-            {
-                const now = performance.now();
-                timedOf[slot]++;
-                timeOf[slot] += now - clock;
-                clock = now;
+                counting.made(/** @type {string} */ (names.get(entry)));
             }
             if (traced.limit > 0)
             {
@@ -594,7 +570,7 @@ export function commandSet(slots, table){
     };
 
     return { COMMANDS: table, commandSlot, commandObjects, runCommands, appliesBlocks,
-        tokensApplied, played };
+        tokensApplied };
 }
 
 /**

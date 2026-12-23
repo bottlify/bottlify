@@ -85,7 +85,7 @@ import {
 } from './routines/locks.js';
 import { COMPILED as IN_GUEST } from './inguest.calls.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
-import { createRingTally } from './ring-tally.js';
+import { ringTally } from './ring-tally.js';
 import { D3DTSS } from '../d3d8/constants.js';
 import { loudRefusals } from './refusals.js';
 
@@ -3064,7 +3064,6 @@ export function createDirect3D8Seam(
                 /** @type {ReturnType<typeof createShadow>} */
                 /** The objects each run names, a list the device's runs share. */
                 const runObjects = /** @type {any[][]} */ ([]);
-                const tally = createRingTally(D3D8_COMMANDS.played);
                 const shadow = createShadow({
                     ringBytes,
                     allocate,
@@ -3079,14 +3078,13 @@ export function createDirect3D8Seam(
                         ? publisher.publish(surface, surfaceInterfaces, IID_IDirect3DSurface8)
                         : 0),
                     countCell: surface=>publisher.countCell(surface),
-                    tally,
                     commands: { take: records=>{
-                        const began = tally.now();
+                        ringTally.finding();
                         const objects = D3D8_COMMANDS.commandObjects(records, publisher.objectAt,
                             null, runObjects);
-                        const found = tally.now();
+                        ringTally.making();
                         const made = held.device.commands(records, objects);
-                        tally.run(began, found, tally.now());
+                        ringTally.handed();
                         // A state block applied or a target set in the ring:
                         // the block is brought to what the blocks applied hold
                         // and to the viewport, and what a draw is checked

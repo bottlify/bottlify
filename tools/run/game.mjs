@@ -85,7 +85,6 @@ import { modeOf } from './play/modes.js';
 import { threadWindow } from '../lib/thread-window.mjs';
 import { rootsFromArgv } from '../lib/relay-option.mjs';
 import { frameDrops } from '../../modules/core/src/frame-drops.js';
-import { ringLines } from '../../modules/core/src/layers/graphics/seam/ring-tally.js';
 import { BUNDLES_DIR } from '../lib/common.mjs';
 
 const TOOL_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
@@ -1690,10 +1689,6 @@ function describe(result, context, calls, symbols){
             say(`      host buffer locks: ${counts(shadow.hostLocks)}`);
             say(`      host level locks: ${counts(shadow.hostLevelLocks)}`);
             say(`        by level: ${counts(shadow.hostLevelKinds)}`);
-            // The last whole half minute of the run: play, where the run ends in play.
-            (shadow.ringPlay ? ringLines(shadow.ringPlay) : ['command ring: not measured (no'
-                + ' whole window of 30 s, or a build without diagnostics)'])
-                .forEach(line=>say(`      ${line}`));
         }
         if (graphics.compressedTextures)
         {

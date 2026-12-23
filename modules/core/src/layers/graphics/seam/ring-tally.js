@@ -5,103 +5,161 @@
  */
 
 /**
- * Where the engine's thread spends the play of a Direct3D 8 or 9 command ring: what asked for
- * each play and what it took, and of a run its objects found, its calls made and the rest, which
- * is the recording of it for the graphics worker. Told a window at a time, so a report made in
- * play is of play and not of the load before it.
+ * Where the engine's thread spends the play of the Direct3D 8 and 9 command rings, while asked
+ * for (`ringPlay`, a debugging switch on a running program): what asked for each play and what
+ * it took, and of a run its objects found, its calls made and the rest, which is the recording
+ * of it for the graphics worker. Off, it costs a look at `on`. One for the thread, whatever
+ * devices there are, so that its parts are of the same runs.
  */
 
-/** A window's length, and how a report names the last whole one. */
-export const WINDOW_MS = 30000;
+import { countCalls } from '../d3d8/commands.js';
 
-/** @typedef {{ plays: number, calls: number, ms: number }} Asked  plays of the ring, their calls */
-
-const blank = ()=>({ began: 0, lasted: 0, runs: 0, objectsMs: 0, commandsMs: 0,
-    /** What asked, by name: a method of the host's, a Release, the drain between turns. */
-    asked: /** @type {Record<string, Asked>} */ ({}),
-    /** The command set's own counts at the window's start (`CommandSet.played`). */
-    before: /** @type {Played | null} */ (null),
-    played: /** @type {Played | null} */ (null) });
+/** One run in this many has its calls timed: a clock read a call weighs as much as some. */
+const TIMED_RUN = 16;
 
 /**
- * @typedef {import('../d3d8/commands.js').Played} Played
+ * @typedef {{ plays: number, calls: number, ms: number }} Asked  plays of a ring, their calls
+ * @typedef {{ calls: number, timed: number, timedMs: number }} Kind  calls of one name, and of
+ *     them those timed and for how long
  */
 
+export class RingTally {
+    on = false;
+    since = 0;
+    runs = 0;
+    objectsMs = 0;
+    callsMs = 0;
+    wholeMs = 0;
+    /** @type {Record<string, Asked>} */
+    asked = {};
+    /** @type {Record<string, Kind>} */
+    kinds = {};
+    /** When what is being told of began: a run's part, its calls, the last call timed. */
+    whole = 0;
+    part = 0;
+    clock = 0;
+    /** Runs open, one within another: the inner one is in the outer one's time. */
+    depth = 0;
+
+    /** @param {() => number} [now] */
+    constructor(now = ()=>performance.now()){
+        this.now = now;
+    }
+
+    clear(){
+        this.since = this.now();
+        this.runs = this.objectsMs = this.callsMs = this.wholeMs = this.depth = 0;
+        this.asked = {};
+        this.kinds = {};
+        countCalls(null);
+    }
+
+    /**
+     * A ring played by `play`, whose calls `taken` counts.
+     * @param {string} why @param {() => void} play @param {() => number} taken
+     */
+    played(why, play, taken){
+        const began = this.now();
+        const before = taken();
+        play();
+        const calls = taken() - before;
+        const asked = this.asked[why] ??= { plays: 0, calls: 0, ms: 0 };
+        asked.plays++;
+        asked.calls += calls;
+        asked.ms += this.now() - began;
+    }
+
+    // A run told part by part, so that nothing is made for it while the tally is off.
+
+    /** A run begins: its objects are looked for. */
+    finding(){
+        if (this.on && this.depth++ === 0)
+        {
+            this.whole = this.now();
+        }
+    }
+
+    /** They are found, and its device given it. */
+    making(){
+        if (this.on && this.depth === 1)
+        {
+            const now = this.now();
+            this.objectsMs += now - this.whole;
+            this.whole = now;
+            countCalls(this);
+        }
+    }
+
+    /** The device is done with it: its calls made, and recorded where it records. */
+    handed(){
+        if (this.on && --this.depth === 0)
+        {
+            countCalls(null);
+            this.runs++;
+            this.wholeMs += this.now() - this.whole;
+        }
+    }
+
+    /** The run's calls begin (`runCommands`). */
+    begin(){
+        this.part = this.clock = this.now();
+    }
+
+    /** One of them made. @param {string} name */
+    made(name){
+        const kind = this.kinds[name] ??= { calls: 0, timed: 0, timedMs: 0 };
+        kind.calls++;
+        if (this.runs % TIMED_RUN === 0)
+        {
+            const now = this.now();
+            kind.timed++;
+            kind.timedMs += now - this.clock;
+            this.clock = now;
+        }
+    }
+
+    /** All of them made. */
+    end(){
+        this.callsMs += this.now() - this.part;
+    }
+
+    /** What it came to since it was turned on, to be read before the next run. */
+    figures(){
+        return { ms: this.now() - this.since, runs: this.runs, objectsMs: this.objectsMs,
+            playMs: this.callsMs, recordMs: this.wholeMs - this.callsMs,
+            asked: this.asked, kinds: this.kinds };
+    }
+}
+
+/** This thread's. */
+export const ringTally = new RingTally();
+
 /**
- * @param {() => Played} played  the command set's counts since the run began
- * @param {() => number} [now]
+ * Turns the tally on, from nothing, or off, or leaves it; answers what it came to until then
+ * as a report's lines, or none while it was off.
+ *
+ * @param {boolean} [on] @param {RingTally} [tally]
+ * @returns {string[]}
  */
-export function createRingTally(played, now = ()=>performance.now()){
-    let current = blank();
-    /** @type {ReturnType<typeof blank> | null} */
-    let whole = null;
-    /** Begins a window where none runs, and closes one that is over. @param {number} at */
-    const turn = at=>{
-        if (current.before !== null && at - current.began < WINDOW_MS)
-        {
-            return;
-        }
-        if (current.before !== null)
-        {
-            current.lasted = at - current.began;
-            current.played = played();
-            whole = current;
-            current = blank();
-        }
-        current.began = at;
-        current.before = played();
-    };
-    return {
-        now,
-        /** Before a play of the ring; answers when it began. */
-        begin(){
-            const at = now();
-            turn(at);
-            return at;
-        },
-        /**
-         * The ring played, since `began`.
-         * @param {string} why @param {number} calls @param {number} began
-         */
-        end(why, calls, began){
-            const asked = current.asked[why] ??= { plays: 0, calls: 0, ms: 0 };
-            asked.plays++;
-            asked.calls += calls;
-            asked.ms += now() - began;
-        },
-        /**
-         * A run handed to the device: when it began, its objects were found, and it ended.
-         * @param {number} began @param {number} found @param {number} ended
-         */
-        run(began, found, ended){
-            current.runs++;
-            current.objectsMs += found - began;
-            current.commandsMs += ended - found;
-        },
-        /** The last whole window's figures, or null while none is over. */
-        figures(){
-            if (whole === null || whole.before === null || whole.played === null)
-            {
-                return null;
-            }
-            const { before, played: after } = whole;
-            const kinds = Object.entries(after.kinds).map(([name, kind])=>{
-                const was = before.kinds[name];
-                return { name, calls: kind.calls - was.calls, timed: kind.timed - was.timed,
-                    timedMs: kind.timedMs - was.timedMs };
-            }).filter(kind=>kind.calls > 0);
-            const playMs = after.ms - before.ms;
-            return { ms: whole.lasted, runs: whole.runs, objectsMs: whole.objectsMs, playMs,
-                recordMs: whole.commandsMs - playMs, asked: whole.asked, kinds };
-        },
-    };
+export function ringPlay(on, tally = ringTally){
+    const lines = tally.on ? ringLines(tally.figures()) : [];
+    if (on !== undefined)
+    {
+        tally.on = on;
+        tally.clear();
+    }
+    return lines;
 }
 
 /**
- * The figures as a report's lines: per second, and each kind's time from the runs timed.
- * @param {NonNullable<ReturnType<ReturnType<typeof createRingTally>['figures']>>} figures
+ * The figures as lines: per second, and each kind's time from the runs timed.
+ * @param {ReturnType<RingTally['figures']>} figures
  */
 export function ringLines({ ms, runs, objectsMs, playMs, recordMs, asked, kinds }){
+    if (runs === 0)
+    {
+        return [`command ring: not measured (no run in ${(ms / 1000).toFixed(1)} s)`];
+    }
     const perSecond = (/** @type {number} */ total)=>(total * 1000 / ms).toFixed(1);
     const lines = [`command ring over ${(ms / 1000).toFixed(1)} s, a second: ${perSecond(runs)}`
         + ` runs, objects found ${perSecond(objectsMs)} ms, calls made ${perSecond(playMs)} ms,`
@@ -112,7 +170,7 @@ export function ringLines({ ms, runs, objectsMs, playMs, recordMs, asked, kinds 
             + ` calls, ${perSecond(one.ms)} ms`);
     }
     // The timed runs' share, laid over all of the kind's calls.
-    const costs = kinds.map(kind=>({ ...kind,
+    const costs = Object.entries(kinds).map(([name, kind])=>({ name, ...kind,
         us: kind.timed > 0 ? kind.timedMs * 1000 / kind.timed : null }));
     for (const kind of costs.sort((a, b)=>(b.us ?? 0) * b.calls - (a.us ?? 0) * a.calls))
     {

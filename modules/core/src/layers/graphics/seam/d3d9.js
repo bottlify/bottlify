@@ -104,8 +104,8 @@ import {
 } from './routines/locks.js';
 import { COMPILED as IN_GUEST } from './inguest.calls.js';
 import { D3DTSS9 } from '../d3d9/samplerstates.js';
-import { COMMANDS, commandObjects, commandSlot, played } from '../d3d9/commands.js';
-import { createRingTally } from './ring-tally.js';
+import { COMMANDS, commandObjects, commandSlot } from '../d3d9/commands.js';
+import { ringTally } from './ring-tally.js';
 import { loudRefusals } from './refusals.js';
 import { createPresentWindows } from './present-window.js';
 import { wholeAddress } from '../../../system/address.js';
@@ -3615,7 +3615,6 @@ export function createDirect3D9Seam(
         {
             /** The lists the objects each run names go into, the device's own (`commandObjects`). */
             const runObjects = /** @type {any[][]} */ ([]);
-            const tally = createRingTally(played);
             // Made before the interface is published, because publishing is
             // when the block's address is written one word past `this`.
             /** @type {ReturnType<typeof createShadow>} */
@@ -3636,14 +3635,13 @@ export function createDirect3D9Seam(
                     : 0),
                 countCell: surface=>publisher.countCell(surface),
                 name: 'IDirect3DDevice9',
-                tally,
                 commands: { take: records=>{
-                    const began = tally.now();
+                    ringTally.finding();
                     const objects = commandObjects(records, publisher.objectAt, null,
                         runObjects);
-                    const found = tally.now();
+                    ringTally.making();
                     const made = held.device.commands(records, objects);
-                    tally.run(began, found, tally.now());
+                    ringTally.handed();
                     if (shadow.stale())
                     {
                         // A state block applied or a target set in the ring:

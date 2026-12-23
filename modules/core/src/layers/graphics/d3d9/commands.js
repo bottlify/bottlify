@@ -117,4 +117,4 @@ const set = commandSet([...IDIRECT3DDEVICE9_SLOTS, ...STATE_BLOCK_SLOTS, ...TEXT
         make: (d, c)=>c.object()?.Apply() ?? D3DERR_INVALIDCALL },
 });
 
-export const { COMMANDS, commandSlot, commandObjects, runCommands, played } = set;
+export const { COMMANDS, commandSlot, commandObjects, runCommands } = set;

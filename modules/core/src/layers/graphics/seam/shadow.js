@@ -63,6 +63,7 @@ import {
 } from './block.js';
 import { RECT_BYTES, usagesOf } from './routines/command.js';
 import { indexedBytes } from '../d3d8/commands.js';
+import { ringTally } from './ring-tally.js';
 import { ANSWERED_TRANSFORMS } from './routines/getters.js';
 import { transformInto } from './structs.js';
 
@@ -684,8 +685,6 @@ export function createDeviceRings(ringAt){
  *     ring carries (`commandCode`), and how the host makes one: a device
  *     without them gets no ring.
  * @property {ShadowPhases} [phases]  Where `sync`'s time is accounted.
- * @property {ReturnType<typeof import('./ring-tally.js').createRingTally>} [tally]  And by
- *     what asked for it.
  * @property {number} [ringBytes]  The command ring's size, `DEVICE_RING_BYTES` unless
  *     given: a gate that fills it many times over gives a smaller one.
  */
@@ -710,7 +709,6 @@ export function createShadow(deps){
     const { device } = deps;
     // Nothing timed in a production bundle, and no phase looked for.
     const phases = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? deps.phases ?? null : null;
-    const tally = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? deps.tally ?? null : null;
     const name = deps.name ?? 'IDirect3DDevice8';
     let address = 0;
     let refused = 0;
@@ -1669,17 +1667,12 @@ export function createShadow(deps){
         }
         const why = asking;
         asking = UNNAMED;
-        const waiting = tally !== null && commandReader !== null && !taking
-            && commandReader.waiting() > 0;
-        if (!waiting)
+        if (ringTally.on && commandReader !== null && !taking && commandReader.waiting() > 0)
         {
-            syncNow();
+            ringTally.played(why, syncNow, commandReader.taken);
             return;
         }
-        const calls = commandReader?.taken() ?? 0;
-        const began = tally?.begin() ?? 0;
         syncNow();
-        tally?.end(why, (commandReader?.taken() ?? 0) - calls, began);
     };
     /** What asks for the next play of the ring, for the tally. */
     let asking = UNNAMED;
@@ -2361,8 +2354,6 @@ export function createShadow(deps){
                 .slice(0, 12)),
             // Calls the command ring carried past the bridge, and those it holds yet.
             commandCalls: commandReader?.taken() ?? 0,
-            // Where a window of the ring's play went (`ring-tally.js`).
-            ringPlay: tally?.figures() ?? null,
             commandsQueued: commandReader?.queued() ?? 0,
             // Why routines left for the host, as they counted (`LEFT_HELD`...).
             left: address === 0 ? { held: 0, full: 0, checks: 0 } : {
