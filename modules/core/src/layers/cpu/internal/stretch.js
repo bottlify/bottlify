@@ -20,10 +20,6 @@ import { utf8 } from '../../../system/text.js';
  * address, or whether another thread went on after a cut. A turn ends where the host had the
  * guest leave, at a crossing or a halt, which is one place in any code. Not by a count: code
  * translated and interpreted count some instructions otherwise, and so do two translators.
- * A cut is a turn that met no crossing for `PATIENCE`: a wait in the program's own loop, which
- * may store at every turn, so a play stops at that very turn. The turn's last `WATCHED`
- * instructions are interpreted, and the record has where they stored and the thread's whole
- * state at the cut (`header.cutAt`); the play goes there an instruction at a time.
  */
 const Stop = Object.freeze({ TRAP: 1, FAULT: 2, END: 3, CUT: 4 });
 /** What the host did before the guest went on. */
@@ -37,7 +33,12 @@ const ENTRY_BYTES = 20;
 const PAGE = 4096;
 /** A slice given past a turn's budget, to its next crossing, and one played. */
 const TURN = 1e6;
-/** How long past its budget a turn may go without a crossing before it is cut. */
+/**
+ * How long past its budget a turn may go without a crossing before it is cut: a wait in the
+ * program's own loop, which may store at every turn, so a play stops at that very turn. The
+ * turn's last `WATCHED` instructions are interpreted, and the record has where they stored and
+ * the thread's state at the cut (`header.cutAt`); the play goes there an instruction at a time.
+ */
 const PATIENCE = 2e7;
 /** How many instructions before a cut have their stores watched. A play looks for the cut within
  * half of them by its own count, two translators counting some instructions otherwise: whatever
