@@ -604,6 +604,7 @@ export function createKernelModule(){
                     const thread = state.scheduler.create({
                         entry,
                         stackTop: top,
+                        stackBase: region,
                         stackLimit: low,
                         tebAddress: tebAddress ?? 0,
                         name,
@@ -636,7 +637,6 @@ export function createKernelModule(){
                         thread.context.reg32[0] = (first?.entry ?? start ?? entry) | 0;
                         thread.context.reg32[3] = (first?.block ?? parameter) | 0;
                     }
-                    thread.stackBase = region;
                     thread.handle = state.handles.open('thread', thread);
                     if (start !== undefined)
                     {

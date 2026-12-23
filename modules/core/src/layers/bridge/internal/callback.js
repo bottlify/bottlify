@@ -203,7 +203,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
 
     /** @param {any} thread @param {number} address */
     const onStack = (thread, address)=>thread.stackLimit === undefined
-        || (address >= thread.stackLimit >>> 0 && address <= thread.stackTop >>> 0);
+        || (address >= thread.stackLimit >>> 0 && address <= thread.stackBase >>> 0);
 
     /**
      * Forgets every callback and host call a thread's own code has left by a
@@ -418,14 +418,14 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         for (const other of kernel.threads('walk'))
         {
             if (other === thread || other.state === 'terminated' || other.stackLimit === undefined
-                || !(frameBase >= other.stackLimit && frameBase <= other.stackTop))
+                || !(frameBase >= other.stackLimit && frameBase < other.stackBase))
             {
                 continue;
             }
             throw new Error(`bridge: a callback frame for ${thread.name} at`
                 + ` 0x${(frameBase >>> 0).toString(16)} is on ${other.name}'s stack`
                 + ` (0x${(other.stackLimit >>> 0).toString(16)}`
-                + `..0x${(other.stackTop >>> 0).toString(16)})`);
+                + `..0x${(other.stackBase >>> 0).toString(16)})`);
         }
         if (!long)
         {

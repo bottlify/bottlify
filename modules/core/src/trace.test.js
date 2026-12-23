@@ -225,7 +225,7 @@ test('every other thread\'s stack is read from where it stopped, past a kilobyte
     const text = formatTrace(captureTrace(machine({
         stack: { ...table, [parked + 0x408]: IMAGE + 0x1500 },
         threads: [
-            { name: 'thread-18', state: 'blocked', resumeStack: parked, stackTop: STACK + 0x10000,
+            { name: 'thread-18', state: 'blocked', resumeStack: parked, stackBase: STACK + 0x10000,
                 context: { reg32: [0, 0, 0, 0, STACK + 0x100, 0, 0, 0] } },
             { name: 'thread-9', state: 'terminated',
                 context: { reg32: [0, 0, 0, 0, parked, 0, 0, 0] } },
