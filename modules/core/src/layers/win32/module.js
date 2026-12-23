@@ -21,7 +21,8 @@ import { createProcessFunctions, createThreadState, PERFORMANCE_FREQUENCY }
     from './kernel32/process.js';
 import { SKIP_THREAD_ATTACH, TEB, blockLayouts } from './kernel32/teb.js';
 import { createModuleFunctions } from './kernel32/modules.js';
-import { CLOSE_HANDLE, createFileFunctions, withSystemLibraries } from './kernel32/files.js';
+import { CLOSE_HANDLE, createFileFunctions, searchDirectories, withSystemLibraries }
+    from './kernel32/files.js';
 import { createRichEditControls } from './riched/richedit.js';
 import { loadGuestCode } from '../../system/guest-code.js';
 import { createLazyLibraries } from './lazy-libraries.js';
@@ -2547,6 +2548,27 @@ export function createWin32Module(){
                 },
             });
 
+            /**
+             * A file's whole path, as the file calls resolve its name; with `search`, a
+             * bare one is first looked for where OpenFile looks. A name no path can be
+             * made of names no file.
+             *
+             * @param {string} name @param {boolean} search
+             */
+            const locateFile = (name, search)=>{
+                try
+                {
+                    const found = search && !/[\\/:]/.test(name)
+                        ? searchDirectories(modules.imagePath(), filesystem.currentDirectory())
+                            .map(directory=>`${directory.replace(/\\$/, '')}\\${name}`)
+                            .find(path=>volume.stat(path)?.exists) : undefined;
+                    return filesystem.resolve(found ?? name).path || name;
+                }
+                catch (e){
+                    void e;
+                    return name;
+                }
+            };
             // Built here rather than with the other tables because two things need
             // it: the library a program links against, and whoever drives the
             // machine, which has to move the play cursor from outside a guest call.
@@ -4837,6 +4859,7 @@ export function createWin32Module(){
                         call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                         callerThread: ()=>bridge.callerThread(),
                         divergence: config?.divergence,
+                        locate: locateFile,
                     }),
                 }),
 
