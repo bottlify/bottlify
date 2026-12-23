@@ -2128,6 +2128,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/scan-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A program that measures a text over and over: bytes through al and cl, a table look-up and a pointer in a short loop of several blocks, as a game's own code has them",
+   "command": "node tools/fixtures/scan-program.mjs OUT.exe [ROUNDS] [LENGTH]",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/threads-program.mjs",
    "category": "fixtures",
    "kind": "fixture",

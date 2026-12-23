@@ -13,7 +13,7 @@
  *
  * DIR is what `translator-bench-setup.mjs` makes. The rows are whole programs at both widths,
  * from their start to their end, on the guest's own clock: the PE workloads of
- * `modules/cork/bench`, SQLite's speedtest1 and a game's script frame in Lua. A program whose
+ * `modules/cork/bench`, SQLite's speedtest1, a game's script frame in Lua and a scan of a text (`scan32`). A program whose
  * exit code or number of instructions differs between the trees is an error, not a figure.
  * Every count is `pe-count.mjs --windows whole`'s: machine instructions of an x86-64 host a
  * guest instruction, which one tree repeats to `FLOOR`, whatever else the machine does. A
@@ -40,12 +40,15 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { launch, median } from '../lib/by-turns.mjs';
 import { isMain } from '../lib/common.mjs';
+import { scanProgram } from '../fixtures/scan-program.mjs';
 
 /** What one tree's counts part by between runs, as a share: under it a row is level. */
 export const FLOOR = 0.0005;
 /** What a time parts by between launches where the base says no more itself. */
 const TIME_FLOOR = 0.01;
 const APP = { memorySize: 2 ** 30 };
+/** The texts `scan32` measures: some thousand million instructions. */
+const SCAN_ROUNDS = 1_500_000;
 const PE_COUNT = fileURLToPath(new URL('./pe-count.mjs', import.meta.url));
 
 /** Each workload's iterations, a thousand million instructions or so of the guest's. */
@@ -62,6 +65,7 @@ const PE = { vm: 12, entities: 1000, math: 550, path: 1500, lz: 10, containers: 
  * @property {string} [stretch]  or a recorded stretch of a run, by its file
  * @property {(size: number) => string} args
  * @property {number} size       its iterations for a count
+ * @property {boolean} [fixed]    it takes no iterations: it has no time by turns
  */
 
 /** @type {Row[]} */
@@ -74,6 +78,8 @@ export const ROWS = [
             args: (/** @type {number} */ n)=>`--verify --size ${n} t.db` },
         { name: `lua-frame${bits}`, exe: `lua${bits}.exe`, file: 'frame.lua', size: 400,
             args: (/** @type {number} */ n)=>`frame.lua ${n}` }]),
+    // A short loop of several blocks, bytes and a look-up: made here, so an older stand has it.
+    { name: 'scan32', exe: 'scan32.exe', size: 1, fixed: true, args: ()=>'' },
 ];
 
 /**
@@ -81,7 +87,7 @@ export const ROWS = [
  * @param {string} file @returns {Row}
  */
 export const stretchRow = file=>({ name: basename(file, '.stretch'), stretch: resolve(file),
-    size: 1, args: ()=>'' });
+    size: 1, fixed: true, args: ()=>'' });
 
 /** @typedef {{ code: number, all: number, compile: number, left: number }} Part */
 /** @typedef {Part & { start: Part, rest: Part, regions: number, wasm: number, guest: number,
@@ -233,6 +239,8 @@ if (isMain(import.meta.url))
         throw new Error(`not measured: ${options.stand} has no ${missing.join(' and no ')}`
             + ' (translator-bench-setup.mjs makes them)');
     }
+    writeFileSync(join(options.stand, 'programs', 'scan32.exe'),
+        scanProgram({ rounds: SCAN_ROUNDS }));
     const rows = [...options.stretches.map(stretchRow), ...ROWS]
         .filter(({ name })=>options.rows.test(name));
     const counts = await countAll(rows, options);
@@ -261,7 +269,7 @@ if (isMain(import.meta.url))
             throw new Error(`${row.name}: the trees did other work: exit ${was.exit} and ${
                 is.exit}, ${was.guest} and ${is.guest} instructions`);
         }
-        const clock = options.launches > 0 && row.stretch === undefined
+        const clock = options.launches > 0 && row.fixed !== true
             ? await timed(row, options) : {};
         const all = is.all / was.all;
         const verdict = verdictOf({ all, ...clock });
