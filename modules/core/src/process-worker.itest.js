@@ -803,7 +803,8 @@ test('a program in a worker of its own that is stopped leaves the run its tables
         /** @type {any[]} */
         const errors = [];
         app.on('error', (/** @type {any} */ payload)=>errors.push(payload));
-        assert.equal(await app.run({ timeoutMs: 90_000 }), -1);
+        // The limit is what stops it, counted from the worker's own first turn.
+        assert.equal(await app.run({ timeoutMs: 3000 }), -1);
         assert.ok(errors.some(payload=>payload.reason === 'process'), 'the stop was said');
         const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
         assert.ok(cpu?.metrics.instructions > 0, 'what it ran is still read');

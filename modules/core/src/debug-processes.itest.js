@@ -68,6 +68,8 @@ test('the first process by its id is the program, not the child the facade speak
             .find((/** @type {any} */ table)=>table.name === 'bridge').metrics.byFunction);
         assert.match(await calls(first.id), /CreateProcessA/, 'the program made the call');
         assert.doesNotMatch(await calls(second.id), /CreateProcessA/, 'the child did not');
-        app.stop?.();
+        // Neither program ends by itself, and a stop only ends the slice: the run was waited
+        // out to its limit, a minute.
+        await app.dispose();
         await running;
     });
