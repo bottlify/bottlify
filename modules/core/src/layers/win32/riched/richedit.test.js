@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RICHEDIT_CLASSES, createRichEditControls, rtfToText } from './richedit.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, testAtWidths } from '../common/guest.fixture.js';
 
 const WM_USER = 0x0400;
 const EM_EXGETSEL = WM_USER + 52;
@@ -18,6 +18,10 @@ const EM_GETTEXTRANGE = WM_USER + 75;
 const SF_TEXT = 1;
 const SF_RTF = 2;
 const SFF_SELECTION = 0x8000;
+
+/** EDITSTREAM's and TEXTRANGE's offsets, packed by 4: a 64-bit pointer is not aligned by 8. */
+const EDITSTREAM = { 4: { error: 4, callback: 8 }, 8: { error: 8, callback: 12 } };
+const TEXTRANGE_TEXT = 8;
 
 /** @param {string} text */
 const latin1 = text=>Uint8Array.from([...text].map(character=>character.charCodeAt(0)));
@@ -53,9 +57,9 @@ test('a \\u is followed by as many characters for an older reader as \\uc says',
  * everything it does not answer itself, and a program's stream callback that
  * hands over `source` a few bytes at a time.
  *
- * @param {Uint8Array} source @param {number} [step]
+ * @param {Uint8Array} source @param {number} [step] @param {4 | 8} [pointerSize]
  */
-function richEdit(source, step = 7){
+function richEdit(source, step = 7, pointerSize = 4){
     const memory = new Uint8Array(0x10000);
     let heap = 0x8000;
     let offered = 0;
@@ -72,7 +76,7 @@ function richEdit(source, step = 7){
     const view = new DataView(memory.buffer);
     const CALLBACK = 0x401000;
     // The stream's bytes are read where the callback put them, never taken out.
-    const guest = Object.assign(guestOver(memory), {
+    const guest = Object.assign(guestOver(memory, pointerSize), {
         snapshot: ()=>assert.fail('the stream taken out to the host'),
     });
     const host = /** @type {any} */ ({
@@ -109,10 +113,6 @@ function richEdit(source, step = 7){
             }
             return states.get(record);
         },
-        writeU32: (/** @type {number} */ at, /** @type {number} */ value)=>
-            view.setUint32(at, value >>> 0, true),
-        writeString: (/** @type {number} */ at, /** @type {string} */ text)=>
-            memory.set(latin1(`${text}\0`), at),
         editProc: (/** @type {any} */ record, /** @type {any} */ message)=>{
             toEdit.push(message);
             if (message.message === 0x00b1)
@@ -126,22 +126,24 @@ function richEdit(source, step = 7){
     const definitions = createRichEditControls(host, toolkit);
     const record = { hwnd: 0x40, title: '' };
     const STREAM = 0x100;
-    view.setUint32(STREAM, 0x1234, true);
-    view.setUint32(STREAM + 8, CALLBACK, true);
+    guest.setPtr(STREAM, 0x1234);
+    guest.setPtr(STREAM + EDITSTREAM[pointerSize].callback, CALLBACK);
     /** @param {number} message @param {number} wParam @param {number} lParam */
-    const send = (message, wParam, lParam)=>definitions[0].procedure(record,
-        { hwnd: record.hwnd, message, wParam, lParam });
+    const send = (message, wParam, lParam, className = 'RichEdit')=>definitions
+        .find(each=>each.name === className)?.procedure(record,
+            { hwnd: record.hwnd, message, wParam, lParam });
     return { definitions, record, send, memory, view, STREAM, allocated, released, toEdit, toolkit,
         sent };
 }
 
-test('EM_STREAMIN reads the program\'s stream through its callback, RTF as its text', async()=>{
+testAtWidths('EM_STREAMIN reads the stream through its callback, RTF as its text', async width=>{
     const rtf = latin1('{\\rtf1\\ansi{\\fonttbl{\\f0 Arial;}}Read me.\\par Then agree.}');
-    const { definitions, record, send, view, STREAM, allocated, released } = richEdit(rtf);
+    const { definitions, record, send, view, STREAM, allocated, released } = richEdit(rtf, 7,
+        width);
     assert.deepEqual(definitions.map(each=>each.name), RICHEDIT_CLASSES);
     assert.equal(await send(EM_STREAMIN, SF_RTF, STREAM), 'Read me.\r\nThen agree.'.length);
     assert.equal(record.title, 'Read me.\r\nThen agree.');
-    assert.equal(view.getUint32(STREAM + 4, true), 0, 'no error');
+    assert.equal(view.getUint32(STREAM + EDITSTREAM[width].error, true), 0, 'no error');
     assert.deepEqual([...released].sort(), [...allocated].sort(),
         'every block it lent the callback is given back');
 
@@ -149,9 +151,12 @@ test('EM_STREAMIN reads the program\'s stream through its callback, RTF as its t
     const TEXT = 0x300;
     view.setUint32(RANGE, 2, true);
     view.setUint32(RANGE + 4, 7, true);
-    view.setUint32(RANGE + 8, TEXT, true);
+    view.setUint32(RANGE + TEXTRANGE_TEXT, TEXT, true);
     assert.equal(send(EM_GETTEXTRANGE, 0, RANGE), 5);
     assert.equal(new TextDecoder().decode(new Uint8Array(view.buffer, TEXT, 6)), 'ad me\0');
+    assert.equal(send(EM_GETTEXTRANGE, 0, RANGE, 'RichEdit20W'), 5);
+    assert.equal(new TextDecoder('utf-16le').decode(new Uint8Array(view.buffer, TEXT, 12)),
+        'ad me\0', 'a Unicode class answers in UTF-16');
 });
 
 test('EM_STREAMIN with SFF_SELECTION puts plain text where the selection is', async()=>{
