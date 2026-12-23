@@ -634,7 +634,7 @@ From `translator-bench.mjs --rows '^vm-x87|^math-sse' of one tree against itself
 
 ### Is a recorded stretch of a game's run whole, and what does the game's own code take a frame with no engine and no graphics around it?
 
-[`translator/stretch-play.mjs`](translator/stretch-play.mjs): `node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] (FILE from game.mjs --stretch)`
+[`translator/stretch-play.mjs`](translator/stretch-play.mjs): `node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] (FILE from game.mjs --stretch or stretch-trim.mjs)`
 
 ```
 frames9.stretch: 400 M instructions, 40 frames, 120 of the guest's 64 KB frames backed at its start
@@ -645,6 +645,16 @@ not in it: the engine's work at the crossings and between turns, 5456 of the rec
 ```
 
 From `stretch-play.mjs frames9.stretch, a Direct3D 9 program of our own (tools/fixtures/d3d9-frames-program.mjs) recorded in headless Chrome over the fake GPU with --stretch-millions 400 --stretch-proof 300, node 24.24.0, 4 cores, 2026-12-23`. The first line is what the record holds. `met as recorded` is the check: every crossing came in its order, at its address and, recorded with --stretch-proof, with the guest's memory as it was; anything else ends in `not measured` and where. Then the program's code alone, from an empty translator, by this machine's clock: noise is in it, so two trees are compared by pe-count.mjs --stretch. A frame is from one present to the next; the times are taken at the first crossing after each. The last line is what is missing: the engine's JavaScript, by the share it had in the recorded run (which ran on the virtual clock with its translator on the same thread, so not the share of a run as played), and the graphics.
+
+### How is a recorded stretch of a game's run made small enough to keep?
+
+[`translator/stretch-trim.mjs`](translator/stretch-trim.mjs): `node tools/translator/stretch-trim.mjs FILE OUT.zst (FILE from game.mjs --stretch)`
+
+```
+7250 pages of the image met (29.7 MB), 5459 crossings met as recorded; cod4.zst: 9.9 MB
+```
+
+From `stretch-trim.mjs of 2004 M instructions of the Call of Duty 4 demo's bog_a, 78 frames, recorded in headless Chrome over the fake GPU, node 24.24.0, 4 cores, 2026-12-23`. The record was 417 MB: all the guest held at the stretch's start. What is kept are the pages its program reads or writes in it; the journal is whole. The crossings are those of the last of three plays, the kept file's own, held to its record: a page missed would end it in `not measured`. The sums of the memory are of the kept pages from here on, so a trimmed record is checked against itself, not against the run. The translator also reads code the program never runs, and a page of it is zeros here: compare trimmed with trimmed. The tools that play a stretch read the .zst as it is. It holds a game's own code and data: never into the repository, only its hash.
 
 ### How much resident memory does a translated module cost past its bytes, compiled lazily, by the baseline compiler or by the optimising one?
 
