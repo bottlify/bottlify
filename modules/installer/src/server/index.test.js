@@ -16,13 +16,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
+import { createHash } from 'node:crypto';
 import { mkdtemp, open, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // The engine's own reader, which is not published.
 import { openBundle } from '../../../core/src/layers/filesystem/internal/bundle/format.js';
-import { Codec } from '@bottlify/core/bundle';
+import { Codec, HEADER_SIZE } from '@bottlify/core/bundle';
 import { collectFrom, publish } from '../index.js';
+import { toBase64 } from '../upload.js';
 import { createBottleServer, manifestChanges } from './index.js';
 import { encodeJpeg } from './preview.js';
 import { decodeJpeg } from '@bottlify/core/jpeg';
@@ -166,6 +168,40 @@ test('a part that does not follow the last one is refused rather than leaving a 
         // A hole would be zeroes the digest never saw, so the bundle's recorded
         // digest would describe something that is not in the file.
         assert.equal((await post(999)).status, 409);
+    }
+    finally
+    {
+        await host.stop();
+    }
+});
+
+test('an upload begun again at 0 takes the place of the one that stopped, none of it left', async()=>{
+    const host = await serving();
+    try
+    {
+        const url = `${host.endpoint.url}/bottles/again`;
+        const headers = { Authorization: `Bearer ${TOKEN}` };
+        const post = async(/** @type {number} */ at, /** @type {Uint8Array} */ body)=>{
+            const response = await fetch(`${url}/blocks?at=${at}`,
+                { method: 'POST', headers, body: /** @type {any} */ (body) });
+            return [response.status, response.ok ? (await response.json()).at : null];
+        };
+        // The page was closed after two parts; the person publishes again.
+        assert.deepEqual(await post(0, new Uint8Array(64).fill(1)), [200, 64]);
+        assert.deepEqual(await post(64, new Uint8Array(64).fill(2)), [200, 128]);
+        const blocks = new Uint8Array(40).fill(3);
+        assert.deepEqual(await post(0, blocks), [200, 40]);
+        assert.deepEqual(await post(128, blocks), [409, null], 'the stopped one goes no further');
+
+        const [header, index] = [new Uint8Array(HEADER_SIZE).fill(4), new Uint8Array(8).fill(5)];
+        const finished = await fetch(`${url}/finish`, { method: 'POST', headers,
+            body: JSON.stringify({ header: toBase64(header), index: toBase64(index),
+                blockBytes: blocks.length, manifest: { title: 'Again' } }) });
+        assert.equal(finished.status, 200);
+        const { manifest } = await finished.json();
+        assert.deepEqual(new Uint8Array(await readFile(join(host.root, 'again', 'bundle.btl'))),
+            Uint8Array.of(...header, ...blocks, ...index), 'no byte of the first past its end');
+        assert.equal(manifest.bundle.sha256, createHash('sha256').update(blocks).digest('hex'));
     }
     finally
     {

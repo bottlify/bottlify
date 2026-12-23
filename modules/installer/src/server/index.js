@@ -195,13 +195,20 @@ export function createBottleServer({ root, token, port = 8788, host = '127.0.0.1
     /** @param {string} id */
     const directoryFor = id=>join(base, id);
 
-    /** @param {string} id */
-    const beginOrContinue = async id=>{
+    /**
+     * The upload a part at `at` belongs to. One at 0 where bytes have come is a new one: the
+     * page that sent them is gone, and its digest and its file end there.
+     *
+     * @param {string} id @param {number} at
+     */
+    const beginOrContinue = async(id, at)=>{
         const held = uploads.get(id);
-        if (held)
+        if (held && (at !== 0 || held.written === 0))
         {
             return held;
         }
+        uploads.delete(id);
+        await held?.handle.close();
         const directory = directoryFor(id);
         await mkdir(directory, { recursive: true });
         const partial = join(directory, 'bundle.btl.part');
@@ -294,8 +301,9 @@ export function createBottleServer({ root, token, port = 8788, host = '127.0.0.1
 
         if (route[2] === 'blocks')
         {
-            const upload = await beginOrContinue(id);
             const at = Number(url.searchParams.get('at') ?? 0);
+            const body = await readBody(request, MAX_PART);
+            const upload = await beginOrContinue(id, at);
             // Sequential, and said so rather than silently leaving a hole: the
             // digest is taken as the bytes pass, so a part out of order would
             // produce a bundle whose recorded digest is of something else.
@@ -304,10 +312,11 @@ export function createBottleServer({ root, token, port = 8788, host = '127.0.0.1
                 answer(409, `expected the part at ${upload.written}, not ${at}`);
                 return;
             }
-            const body = await readBody(request, MAX_PART);
-            await upload.handle.write(body, 0, body.length, HEADER_SIZE + upload.written);
-            upload.digest.update(body);
+            // Counted before it is written: a second part at this place, or an upload begun
+            // again meanwhile, finds the place taken.
             upload.written += body.length;
+            upload.digest.update(body);
+            await upload.handle.write(body, 0, body.length, HEADER_SIZE + at);
             answer(200, { received: body.length, at: upload.written });
             return;
         }

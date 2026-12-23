@@ -5,7 +5,8 @@ The server is private: an upload belongs to whoever owns the bottle, publishing 
 act, and a server with no token refuses to start. Every route is authenticated with the token:
 
 - `/bottles/<id>/blocks?at=<offset>`: packed block bytes, in order. A part out of order is refused
-  rather than leave a hole the digest never saw.
+  (409) rather than leave a hole the digest never saw. A part at 0 begins the upload, again where
+  one had stopped: what had arrived of it is dropped.
 - `/bottles/<id>/finish`: the header and the index, which do not exist until the last block has
   been packed and so cannot travel in the stream. The server writes them where they belong,
   computes the block region's digest, and writes `manifest.json` beside `bundle.btl`.
