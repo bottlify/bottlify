@@ -223,7 +223,7 @@
  *     versions name its DirectX -- 7.0, 8.1, or 9.0c for 9 and 10. Absent,
  *     every library and DirectX 9.0c; any other name is refused.
  * @property {{ network?: any, trustedRoots?: (Uint8Array | string)[],
- *     handleWords?: boolean,
+ *     handleWords?: boolean, userWords?: boolean,
  *     steam?: import('./layers/win32/steamclient/client.js').SteamAccount }} [win32]
  *     `network` is the transport under Winsock, in the shape the win32 layer's
  *     `wsock32/transport.js` names: what a relay client hands back, or an
@@ -235,7 +235,8 @@
  *     nothing. `handleWords: false` leaves out the table of handle words that
  *     WaitForSingleObject, ReleaseMutex, ReleaseSemaphore, SetEvent and ResetEvent
  *     answer from in the guest, so every such call is the host's: the second path
- *     of their gates.
+ *     of their gates. `userWords: false` does the same for the words user32's
+ *     GetCursorPos and ShowCursor answer from.
  *     `steam` is a signed-in Steam account (its Steam ID, name and the app ids
  *     its licences grant, as the embedder established with the person's own
  *     sign-in): the run then has a Steam client running, which a game's

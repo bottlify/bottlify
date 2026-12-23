@@ -6073,6 +6073,12 @@ export function createWin32Module(){
                     // are handed down as thunks; a build without one answers what
                     // it answered before, which is that nothing is pressed.
                     cursor: config?.cursor,
+                    whenCursorMoves: config?.whenCursorMoves,
+                    // What user32's guest code reads lies in the program's memory.
+                    userWords: config?.userWords,
+                    allocateCode: bytes=>heap.allocateCode(bytes),
+                    compareExchangeU32: (address, expected, value)=>
+                        memory.compareExchangeU32(address, expected, value),
                     keyState: config?.keyState,
                     // The same state in the other two forms a program reads it:
                     // the async low bit, which the read itself clears, and the

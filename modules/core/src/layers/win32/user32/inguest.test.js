@@ -1,0 +1,71 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * user32's guest code (`inguest.js`) answers and writes as its JavaScript,
+ * input by input, through its i386 and its x86-64: positions in and out of
+ * what the cursor's word holds, a null pointer, counts on either side of zero
+ * and at a LONG's ends. Against the host's own handlers it is held by
+ * `user-words.itest.js`.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { compiledAt } from '../../../system/guest-code.js';
+import { COMPILED } from './inguest.calls.js';
+import * as sources from './inguest.js';
+import { CURSOR_UNKNOWN, USER_WORD, cursorWord } from './user-words.js';
+import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
+
+const POINT = DATA + 0x20;
+
+/** The code as `user-words.js` places it, USER_WORDS holding the block's address. */
+const placedOf = (/** @type {32 | 64} */ bits)=>Object.fromEntries(
+    Object.entries(COMPILED).map(([name, fn])=>{
+        const record = /** @type {any} */ (fn.at(bits));
+        return [name, { ...record, code: compiledAt(record, 0, 0, { USER_WORDS: DATA }) }];
+    }));
+sources.USER_WORDS[0] = DATA;
+const { same } = equivalence(/** @type {any} */ (placedOf(32)), sources, undefined,
+    /** @type {any} */ (placedOf(64)));
+const HANDED = { host: ()=>0x0badf00d };
+
+test('the places the guest code reads are the block\'s', async()=>{
+    const text = await readFile(new URL('./inguest.js', import.meta.url), 'utf8');
+    const literal = (/** @type {string} */ name)=>Number(
+        new RegExp(`^const ${name} = (0x[0-9a-f]+|\\d+);`, 'm').exec(text)?.[1]);
+    assert.equal(literal('CURSOR'), USER_WORD.CURSOR);
+    assert.equal(literal('SHOW_COUNT'), USER_WORD.SHOW_COUNT);
+    assert.equal(literal('UNKNOWN'), CURSOR_UNKNOWN);
+});
+
+test('a position past 16 bits, or one the word\'s own mark would be, is the host\'s to say', ()=>{
+    for (const [x, y] of [[0x8000, 0], [0, -0x8001], [-0x8000, -0x8000], [-0x8000, 5]])
+    {
+        assert.equal(cursorWord(x, y), CURSOR_UNKNOWN, `${x},${y}`);
+    }
+    for (const [x, y] of [[0, 0], [-1, -1], [0x7fff, -0x7fff], [-0x7fff, 0x7fff]])
+    {
+        assert.notEqual(cursorWord(x, y), CURSOR_UNKNOWN, `${x},${y}`);
+    }
+});
+
+test('GetCursorPos and ShowCursor in the guest answer and write as their JavaScript', ()=>{
+    const next = random(5);
+    const words = [CURSOR_UNKNOWN, 0, 0xffffffff, cursorWord(-0x7fff, 0x7fff)];
+    const counts = [0, -1, 1, -2, 0x7fffffff, -0x80000000];
+    for (let round = 0; round < 150; round++)
+    {
+        const bytes = new Uint8Array(0x30).fill(0x5a);
+        const view = new DataView(bytes.buffer);
+        view.setUint32(USER_WORD.CURSOR, words[next() % 8] ?? next(), true);
+        view.setInt32(USER_WORD.SHOW_COUNT, counts[next() % 8] ?? next() | 0, true);
+        const memory = /** @type {[number, Uint8Array][]} */ ([[DATA, bytes]]);
+        same('GetCursorPos', { stack: [next() % 8 === 0 ? 0 : POINT], memory }, HANDED);
+        same('ShowCursor', { stack: [[0, 1, 0xffffffff, next()][next() % 4]], memory }, HANDED);
+    }
+});

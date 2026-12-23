@@ -18,7 +18,7 @@ import { struct } from '../../../system/layout.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { EVENT_SLOTS, EVENT_WORD_SLOTS, MUTEX_SLOTS, SEMAPHORE_SLOTS, eventStateCode,
     releaseMutexCode, waitOneCode } from './wait-one.js';
-import { compiledAt } from '../../../system/guest-code.js';
+import { compiledAt, placeCompiled } from '../../../system/guest-code.js';
 import { COMPILED as SEMAPHORE_CODE } from './semaphore-guest.calls.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
 import { argBytesOf, signed } from '../../../system/signature.js';
@@ -968,19 +968,6 @@ export function createThreadingFunctions(host){
         return words;
     };
 
-    /**
-     * A compiled routine (`semaphore-guest.js`) as it runs at `at`: its
-     * hand-over jumping to the trap, its HANDLE_WORDS the table.
-     *
-     * @param {CompiledGuestCode} compiled
-     * @param {number} at @param {number} trap @param {number} words
-     */
-    const boundRoutine = (compiled, at, trap, words)=>{
-        const bytes = compiledAt(compiled, at, trap);
-        const { HANDLE_WORDS } = /** @type {Record<string, number>} */ (compiled.tables);
-        new DataView(bytes.buffer).setUint32(HANDLE_WORDS, words >>> 0, true);
-        return bytes;
-    };
     /** A semaphore's routine at the process's width. @param {keyof typeof SEMAPHORE_CODE} name */
     const semaphoreCode = name=>/** @type {CompiledGuestCode} */ (
         SEMAPHORE_CODE[name].at(host.pointerSize === 8 ? 64 : 32));
@@ -995,15 +982,13 @@ export function createThreadingFunctions(host){
     const placedSemaphoreWait = (trap, words)=>{
         if (semaphoreWait === undefined)
         {
-            const allocate = host.allocateCode ?? host.allocate;
-            if (!allocate)
+            const allocateCode = host.allocateCode ?? host.allocate;
+            if (!allocateCode)
             {
                 return trap;
             }
-            const compiled = semaphoreCode('waitSemaphore');
-            const at = allocate(compiled.code.length);
-            guest.setBytes(at, boundRoutine(compiled, at, trap, words));
-            semaphoreWait = at;
+            semaphoreWait = placeCompiled(semaphoreCode('waitSemaphore'), trap,
+                { allocateCode, guest }, { HANDLE_WORDS: words });
         }
         return semaphoreWait;
     };
@@ -1511,8 +1496,8 @@ export function createThreadingFunctions(host){
             sig: 'BOOL ReleaseSemaphore(HANDLE, LONG lReleaseCount, LPLONG lpPreviousCount)',
             /** @param {PollBuilder} builder */
             guest: builder=>placedRoutine(builder, 'ReleaseSemaphore',
-                (at, trap, words)=>boundRoutine(semaphoreCode('ReleaseSemaphore'), at, trap,
-                    words)),
+                (at, trap, words)=>compiledAt(semaphoreCode('ReleaseSemaphore'), at, trap,
+                    { HANDLE_WORDS: words })),
             // Its x86-64 in a 64-bit process (`semaphore-guest.js` compiled for
             // it), placed the same way: the hand-over and the table where the
             // build left their places.

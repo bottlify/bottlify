@@ -279,6 +279,17 @@ export function createInputRouter(
     /** @type {Set<string>} */
     const pressed = new Set();
     const cursor = { x: 0, y: 0 };
+    /** Who is told where the cursor is at every move. @type {((x: number, y: number) => void)[]} */
+    const cursorListeners = [];
+    /** Every move of the cursor goes through here. @param {number} x @param {number} y */
+    const putCursor = (x, y)=>{
+        cursor.x = x;
+        cursor.y = y;
+        for (const listener of cursorListeners)
+        {
+            listener(x, y);
+        }
+    };
     /**
      * The space the program reckons the cursor in, when it has declared one
      * with ClipCursor, or null. A menu built for 640x480 shown in a larger
@@ -615,8 +626,7 @@ export function createInputRouter(
             nx = confineRange(nx, from.x, from.x + box.width);
             ny = confineRange(ny, from.y, from.y + box.height);
         }
-        cursor.x = nx;
-        cursor.y = ny;
+        putCursor(nx, ny);
 
         if (cursor.x !== px || cursor.y !== py)
         {
@@ -807,10 +817,10 @@ export function createInputRouter(
             const box = confinedTo?.() ?? null;
             const px = cursor.x;
             const py = cursor.y;
-            cursor.x = clip ? confineRange(x | 0, clip.left, clip.right)
-                : box ? confine(x | 0, box.width) : x | 0;
-            cursor.y = clip ? confineRange(y | 0, clip.top, clip.bottom)
-                : box ? confine(y | 0, box.height) : y | 0;
+            putCursor(clip ? confineRange(x | 0, clip.left, clip.right)
+                : box ? confine(x | 0, box.width) : x | 0,
+            clip ? confineRange(y | 0, clip.top, clip.bottom)
+                : box ? confine(y | 0, box.height) : y | 0);
             placed = true;
             residualX = 0;
             residualY = 0;
@@ -929,6 +939,15 @@ export function createInputRouter(
 
         /** Where the cursor is, in client coordinates. */
         cursor: ()=>({ x: cursor.x, y: cursor.y }),
+        /**
+         * Tells `listener` where the cursor is, now and at every move.
+         *
+         * @param {(x: number, y: number) => void} listener
+         */
+        whenCursorMoves(listener){
+            cursorListeners.push(listener);
+            listener(cursor.x, cursor.y);
+        },
 
         /**
          * The pad, as the last poll left it. There is no DirectInput joystick

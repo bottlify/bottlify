@@ -897,7 +897,7 @@
   },
   "src/layers/win32/d3dx9/constants.js": {
    "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 5
+   "host -> guest (writeMemory)": 4
   },
   "src/layers/win32/d3dx9/effect-binary.js": {
    "block copied (.slice)": 3,
@@ -909,7 +909,7 @@
    "guest -> host (readMemory)": 1,
    "guest -> host, string": 2,
    "guest read use": 1,
-   "host -> guest (writeMemory)": 14
+   "host -> guest (writeMemory)": 13
   },
   "src/layers/win32/d3dx9/font.js": {
    "host -> guest (writeMemory)": 2
@@ -1281,7 +1281,7 @@
   },
   "src/layers/win32/kernel32/threading.js": {
    "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/kernel32/timezones.js": {
    "block copied (.slice)": 2
@@ -2172,7 +2172,8 @@
    "block into block (.set)": 1
   },
   "src/system/guest-code.js": {
-   "block copied (new TypedArray)": 1
+   "block copied (new TypedArray)": 1,
+   "host -> guest (writeMemory)": 1
   },
   "src/system/guid.js": {
    "host -> guest (writeMemory)": 1
