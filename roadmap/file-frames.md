@@ -1,6 +1,6 @@
 # One set of frames for a file
 
-Status: plan, no code. 2026-12-22. Nothing here was measured.
+Status: plan, its gate written, no other code. 2026-12-23. Nothing here was measured.
 
 Windows keeps one copy of a file's pages. Every view of it, in any process, maps those pages, and
 a cached read or write through a handle goes to them too. So a store in one view is in every other
@@ -36,7 +36,9 @@ A view starts on 64 KiB of its file, which is a frame, so any two views meet fra
 ## Order
 
 The gate first: seeded stores and reads by two processes through views and handles, on one thread
-and in workers, each against one model of the file. Then 2 in Cellar, 1 and 3 for one process, 4,
+and in workers, each against one model of the file. It is there (`randomPair` in
+`tools/fixtures/random-views.mjs`, run by `file-views.itest.js`); in workers it unmaps before each
+hand-over, all that is promised now (`apart`), and the frames make that go. Then 2 in Cellar, 1 and 3 for one process, 4,
 and the processes in workers last. `shared-views.js` (sections of the page file) can stand on the
 same frames afterwards.
 
