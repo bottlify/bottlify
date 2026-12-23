@@ -16,7 +16,7 @@
 
 import { GL } from './constants.js';
 import { transform } from './matrix.js';
-import { readPixel, writeFragment } from './raster.js';
+import { writeFragment } from './raster.js';
 import { fogFactor } from './pipeline.js';
 import { imageBytes } from './texture.js';
 import { packFromStorage } from './texture-transfer.js';
@@ -76,7 +76,8 @@ export function packImage(texels, width, height, format, type, pack){
             { ...pack, swapBytes: false },
             /** @type {import('./formats.js').SizedFormat} */ (SIZED_FORMATS.get(GL.RGBA8)));
     }
-    const pixelBytes = components.length * componentBytes;
+    const count = components.length;
+    const pixelBytes = count * componentBytes;
     const groups = pack.rowLength > 0 ? pack.rowLength : width;
     const alignment = Math.max(1, pack.alignment);
     const stride = componentBytes >= alignment
@@ -87,34 +88,70 @@ export function packImage(texels, width, height, format, type, pack){
     const view = new DataView(out.buffer);
     for (let y = 0; y < height; y++)
     {
-        let at = (pack.skipRows + y) * stride + pack.skipPixels * pixelBytes;
-        for (let x = 0; x < width; x++)
+        const first = (pack.skipRows + y) * stride + pack.skipPixels * pixelBytes;
+        // A component at a time, its place and its type settled once a row.
+        for (let which = 0; which < count; which++)
         {
-            const from = (y * width + x) * 4;
-            for (const component of components)
+            let from = y * width * 4 + components[which];
+            let at = first + which * componentBytes;
+            const end = from + width * 4;
+            switch (type)
             {
-                const byte = texels[from + component];
-                if (componentBytes === 1)
-                {
-                    out[at] = byte;
-                }
-                else if (componentBytes === 2)
-                {
-                    view.setUint16(at, byte * 257, true);
-                }
-                else if (type === GL.FLOAT)
-                {
-                    view.setFloat32(at, byte / 255, true);
-                }
-                else
-                {
-                    view.setUint32(at, byte * 16843009, true);
-                }
-                at += componentBytes;
+                case GL.UNSIGNED_BYTE:
+                    for (; from < end; from += 4, at += pixelBytes)
+                    {
+                        out[at] = texels[from];
+                    }
+                    break;
+                case GL.UNSIGNED_SHORT:
+                    for (; from < end; from += 4, at += pixelBytes)
+                    {
+                        view.setUint16(at, texels[from] * 257, true);
+                    }
+                    break;
+                case GL.FLOAT:
+                    for (; from < end; from += 4, at += pixelBytes)
+                    {
+                        view.setFloat32(at, texels[from] / 255, true);
+                    }
+                    break;
+                default:
+                    for (; from < end; from += 4, at += pixelBytes)
+                    {
+                        view.setUint32(at, texels[from] * 16843009, true);
+                    }
             }
         }
     }
     return out;
+}
+
+/**
+ * A block of a processor's framebuffer as RGBA, bottom row first: what lies outside it zero.
+ *
+ * @param {import('./raster.js').Framebuffer} frame
+ * @param {number} x @param {number} y  its lower left corner
+ * @param {number} width @param {number} height
+ */
+export function readRows(frame, x, y, width, height){
+    const { bytes } = frame;
+    const texels = new Uint8Array(width * height * 4);
+    const left = Math.max(0, -x);
+    const right = Math.min(width, frame.width - x);
+    for (let row = Math.max(0, -y); row < Math.min(height, frame.height - y); row++)
+    {
+        let from = ((frame.height - 1 - y - row) * frame.width + x + left) * 4;
+        let to = (row * width + left) * 4;
+        for (let column = left; column < right; column++, from += 4, to += 4)
+        {
+            // The framebuffer is B, G, R, A.
+            texels[to] = bytes[from + 2];
+            texels[to + 1] = bytes[from + 1];
+            texels[to + 2] = bytes[from];
+            texels[to + 3] = bytes[from + 3];
+        }
+    }
+    return texels;
 }
 
 /**
@@ -391,20 +428,7 @@ export function installPixelCalls(context, kernel){
                 kernel.diverge('glReadPixels was accepted and read black: the read buffer'
                     + ' lives on the device and is not one it reads back');
             }
-            const texels = new Uint8Array(width * height * 4);
-            for (let row = 0; row < height; row++)
-            {
-                for (let column = 0; column < width; column++)
-                {
-                    const fx = x + column;
-                    const fy = frame.height - 1 - (y + row);
-                    if (fx < 0 || fx >= frame.width || fy < 0 || fy >= frame.height)
-                    {
-                        continue;
-                    }
-                    texels.set(readPixel(frame, fx, fy), (row * width + column) * 4);
-                }
-            }
+            const texels = readRows(frame, x, y, width, height);
             kernel.side.pixelTransfer?.()?.(texels);
             return packImage(texels, width, height, format, type, packState());
         },
@@ -472,20 +496,7 @@ export function installPixelCalls(context, kernel){
                     + ' on the device');
                 return;
             }
-            const frame = kernel.framebuffer();
-            const texels = new Uint8Array(width * height * 4);
-            for (let row = 0; row < height; row++)
-            {
-                for (let column = 0; column < width; column++)
-                {
-                    const fx = x + column;
-                    const fy = frame.height - 1 - (y + row);
-                    if (fx >= 0 && fx < frame.width && fy >= 0 && fy < frame.height)
-                    {
-                        texels.set(readPixel(frame, fx, fy), (row * width + column) * 4);
-                    }
-                }
-            }
+            const texels = readRows(kernel.framebuffer(), x, y, width, height);
             // The copy passes through the transfer as a read and a draw would.
             kernel.side.pixelTransfer?.()?.(texels);
             drawTexels(texels, width, height);

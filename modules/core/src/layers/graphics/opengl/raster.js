@@ -479,16 +479,3 @@ export function writeFragment(target, x, y, z, colour, operations){
         target.bytes[at + 3] = result[3];
     }
 }
-
-/**
- * A pixel's colour as r, g, b, a.
- *
- * @param {Framebuffer} target
- * @param {number} x
- * @param {number} y
- * @returns {number[]}
- */
-export function readPixel(target, x, y){
-    const at = (y * target.width + x) * BPP;
-    return [target.bytes[at + 2], target.bytes[at + 1], target.bytes[at], target.bytes[at + 3]];
-}
