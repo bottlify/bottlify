@@ -236,7 +236,9 @@ function connection(send, loan = null){
                 options.progress = (/** @type {number} */ index)=>began(index < asked.jobs.length
                     ? index : asked.jobs.length + formed.from[index - asked.jobs.length]);
             }
-            const batch = relinkBatch(request, layout, features, options, stored);
+            // One with jobs of its own reads them anew.
+            const batch = relinkBatch(request, layout, features, options, stored,
+                asked.jobs.length === 0 ? formed?.over : undefined);
             // The executor only has to instantiate the compiled handle.
             const compileAt = performance.now();
             const { compiled, compileError } = compileHere(batch.module);
