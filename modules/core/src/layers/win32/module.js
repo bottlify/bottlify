@@ -2860,6 +2860,8 @@ export function createWin32Module(){
             const raiseRpc = code=>libraries['KERNEL32.dll'].RaiseException.handler(
                 [code >>> 0, EXCEPTION_NONCONTINUABLE, 0, 0]);
             let rpcRaiseTrap = 0;
+            /** The status each thread sent to the trap is to raise. @type {WeakMap<object, number>} */
+            const raisedLater = new WeakMap();
             /**
              * The same from a handler that has awaited something, and is no
              * longer where its thread's registers are: the thread is sent from
@@ -2876,15 +2878,16 @@ export function createWin32Module(){
                     return Promise.resolve(raiseRpc(code));
                 }
                 rpcRaiseTrap ||= bridge.register('<RpcRaiseException>', {
-                    argBytes: 4,
-                    /** @param {number[]} args */
-                    handler: ([status])=>raiseRpc(status),
+                    argBytes: 0,
+                    handler: ()=>raiseRpc(raisedLater.get(
+                        /** @type {object} */ (bridge.callerThread())) ?? 0),
                 });
-                const esp = call.restingStack - 8;
-                memory.writeU32(esp, call.hostReturn >>> 0);
-                memory.writeU32(esp + 4, code >>> 0);
-                return Promise.resolve(bridge.continueAt({ eip: rpcRaiseTrap, esp },
-                    { below: call.restingStack }));
+                raisedLater.set(thread, code >>> 0);
+                // The routine's return address, where the call's own was.
+                const stack = wholeAddress(call.restingStack) - guest.pointerSize;
+                guest.setPtr(stack, wholeAddress(call.hostReturn));
+                return Promise.resolve(bridge.continueAt({ eip: rpcRaiseTrap, esp: stack },
+                    { below: wholeAddress(call.restingStack) }));
             };
 
             /**
