@@ -12,7 +12,10 @@ import { createFileFunctions, withSystemLibraries, WIN32_FIND_DATAA } from './fi
 import { createHandleTable } from '../../kernel/internal/handles.js';
 import { HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
 import { systemProgramAt, systemProgramImage } from '../programs/table.js';
-import { readIntoBy } from './vfs.js';
+import { createVolume, readIntoBy } from './vfs.js';
+import { filesystemModule } from '../../filesystem/module.js';
+import { testPageFile } from '../../../process/page-file.fixture.js';
+import { logHost } from '../../log/testing.fixture.js';
 import { IN_PLACE, externalGrowth } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -3357,7 +3360,58 @@ test('CreateHardLink links through the volume and answers its refusals as Window
     assert.equal(argBytesOf(fns.CreateSymbolicLinkW), 12);
     assert.equal(fns.CreateSymbolicLinkA.handler([NAME2, NAME, 0]), 0);
     assert.equal(error.code, 1314, 'ERROR_PRIVILEGE_NOT_HELD');
-    assert.equal(said.at(-1), 'CreateSymbolicLink');
+});
+
+test('CreateSymbolicLink makes a link that stands for its target, the privilege held', async()=>{
+    // Wine's kernel32 test_symbolic_link, over the volume itself.
+    let privilege = 'missing';
+    const real = /** @type {any} */ (createVolume(await filesystemModule.create(
+        { pageFile: await testPageFile() }, await logHost()), null));
+    const { memory, error, fns, at } = setup({ files: real, windows: 6,
+        linkPrivilege: ()=>privilege });
+    /** @param {string} name @param {string} target @param {number} flags */
+    const make = (name, target, flags)=>{
+        error.code = 0xdeadbeef;
+        return fns.CreateSymbolicLinkA.handler([at(NAME, name), at(NAME2, target), flags]);
+    };
+    const attributes = (/** @type {string} */ name)=>
+        fns.GetFileAttributesA.handler([at(NAME, name)]) >>> 0;
+    real.mkdir('C:\\T');
+    real.mkdir('C:\\T\\target');
+    const node = real.open('C:\\T\\target\\A.TXT', { write: true, create: true });
+    real.write(node, 0, new TextEncoder().encode('abc'));
+    real.close(node);
+    assert.equal(make('C:\\T\\link', 'C:\\T\\target', 1), 0);
+    assert.equal(error.code, 1314, 'ERROR_PRIVILEGE_NOT_HELD');
+    assert.equal(real.stat('C:\\T\\link'), null, 'and nothing made');
+
+    privilege = 'held';
+    assert.equal(make('C:\\T\\link', 'C:\\T\\target', 1), 1);
+    assert.equal(error.code, 0);
+    assert.equal(attributes('C:\\T\\link') & 0x410, 0x410, 'a directory and a reparse point');
+    assert.equal(real.stat('C:\\T\\link\\A.TXT')?.size, 3, 'reached through it');
+    assert.equal(make('C:\\T\\link', 'target', 1), 0);
+    assert.equal(error.code, 183, 'ERROR_ALREADY_EXISTS');
+
+    assert.equal(make('C:\\T\\file', '.\\target\\A.TXT', 2), 1, 'a file, unprivileged asked');
+    assert.equal(attributes('C:\\T\\file') & 0x410, 0x400);
+    const read = fns.CreateFileA.handler([at(NAME, 'C:\\T\\file'), GENERIC_READ, 0, 0,
+        OPEN_EXISTING, 0, 0]);
+    assert.notEqual(read, INVALID_HANDLE_VALUE);
+    assert.equal(fns.ReadFile.handler([read, 0x600, 3, 0x700, 0]), 1);
+    assert.equal(memory.readCString(0x600, 3), 'abc');
+
+    assert.equal(make('C:\\T\\later', 'nothing', 0), 1, 'the target need not be there');
+    assert.equal(make('C:\\T\\later', 'nothing', 0), 0);
+    assert.equal(error.code, 183);
+    for (const [name, target, flags, code] of /** @type {[string, string, number, number][]} */ ([
+        ['C:\\T\\slash\\', 'target', 0, 123], ['C:\\none\\link', 'target', 0, 3],
+        ['C:\\none\\link', 'target', 1, 3], ['C:\\T\\x', 'target', 4, 87],
+        ['C:\\T\\x', '', 0, 87]]))
+    {
+        assert.equal(make(name, target, flags), 0, name);
+        assert.equal(error.code, code, name);
+    }
 });
 
 test('a directory handle sets, reads and deletes a mount point through DeviceIoControl', ()=>{

@@ -72,6 +72,15 @@ const TRUSTEE_ACE_TYPES = new Set([0, 1, 2, 3, 0x11]);
  */
 
 /**
+ * A registry key's security by its handle, null or false where that is no
+ * key's; `record` keeps what a key, by its number, was created with.
+ *
+ * @typedef {{ describe: (handle: number, wanted: number) => Uint8Array | null,
+ *     keep: (handle: number, given: number, parts: DescriptorParts) => boolean,
+ *     record: (key: number, descriptor: number) => void }} KeySecurity
+ */
+
+/**
  * @param {import('../common/guest.js').Guest} guest
  */
 export function createDescriptorCodec(guest){

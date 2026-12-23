@@ -1236,7 +1236,7 @@
    "guest -> host, string": 1
   },
   "src/layers/win32/kernel32/seh64.js": {
-   "block copied (.slice)": 2,
+   "block copied (.slice)": 1,
    "block into block (.set)": 2,
    "guest -> host (readMemory)": 1,
    "guest -> unverified destination": 1,
