@@ -122,10 +122,14 @@ const CHARACTERS = new Map([
  * which are skipped.
  *
  * @param {import('../kernel32/byte-input.js').ByteInput} bytes
+ * @param {boolean} [whole]  Whether it becomes the whole of a control's text: the \par that
+ *     ends it is then the last paragraph's own end, which the text does not say.
  * @returns {string}
  */
-export function rtfToText(bytes){
+export function rtfToText(bytes, whole = false){
     let text = '';
+    /** Where the text stood after its last \par. */
+    let ended = -1;
     /** What a group knows: whether its text is read past, and \uc's count. */
     let state = { skip: false, uc: 1 };
     /** @type {{ skip: boolean, uc: number }[]} */
@@ -274,9 +278,10 @@ export function rtfToText(bytes){
         if (character !== undefined)
         {
             put(character);
+            ended = word === 'par' ? text.length : ended;
         }
     }
-    return text;
+    return whole && ended === text.length && text.endsWith('\r\n') ? text.slice(0, -2) : text;
 }
 
 /** A character of the text as RTF spells it. @param {string} unit */
@@ -365,7 +370,7 @@ export function createRichEditControls(host, toolkit){
 
     /**
      * Puts text in the control: in place of the selection, the caret after
-     * it, or as the whole text, from the top. Answers how many characters.
+     * it, or as the whole text, from the top.
      *
      * @param {any} record @param {string} text @param {boolean} selection
      */
@@ -386,7 +391,6 @@ export function createRichEditControls(host, toolkit){
         }
         state.modified = false;
         host.invalidate(record);
-        return text.length;
     };
 
     /**
@@ -394,8 +398,9 @@ export function createRichEditControls(host, toolkit){
      * 1200 is UTF-16, anything else the ANSI page. RTF is read as its text.
      *
      * @param {number} address @param {number} codePage
+     * @param {boolean} whole  Whether it is to be the control's whole text.
      */
-    const textAt = (address, codePage)=>{
+    const textAt = (address, codePage, whole)=>{
         const wide = codePage === CP_UNICODE;
         const length = guest.stringByteLength(address, wide, MAX_SET_TEXT);
         const prefix = wide ? 10 : 5;
@@ -405,15 +410,17 @@ export function createRichEditControls(host, toolkit){
         }
         if (!wide)
         {
-            return rtfToText(guestInput(guest, address, length));
+            return rtfToText(guestInput(guest, address, length), whole);
         }
         const units = guestFields(guest, address, length);
-        return rtfToText({ length: length / 2, read: i=>ansiByteOf(units.getUint16(i * 2, true)) });
+        return rtfToText({ length: length / 2, read: i=>ansiByteOf(units.getUint16(i * 2, true)) },
+            whole);
     };
 
     /**
      * EM_STREAMIN: the stream's text in place of the control's, or of its
-     * selection with SFF_SELECTION; the answer is how many characters came in.
+     * selection with SFF_SELECTION; the answer is how many characters of RTF came in, the end
+     * of a line one, and of plain text how many bytes (Wine's editor tests, test_EM_STREAMIN).
      *
      * @param {any} record @param {number} format @param {number} stream @param {unknown} thread
      */
@@ -422,17 +429,20 @@ export function createRichEditControls(host, toolkit){
         {
             return 0;
         }
+        const chosen = (format & SFF_SELECTION) !== 0;
+        const rtf = (format & SF_RTF) !== 0;
         let text;
         try
         {
-            text = (format & SF_RTF) !== 0 ? rtfToText(guestInput(guest, block.at, block.length))
+            text = rtf ? rtfToText(guestInput(guest, block.at, block.length), !chosen)
                 : guest.text(block.at, (format & SF_UNICODE) !== 0, block.length, true);
         }
         finally
         {
             /** @type {NonNullable<typeof host.release>} */ (host.release)(block.at);
         }
-        return place(record, text, (format & SFF_SELECTION) !== 0);
+        place(record, text, chosen);
+        return rtf ? text.replaceAll('\r\n', '\n').length : block.length;
     });
 
     /**
@@ -540,8 +550,9 @@ export function createRichEditControls(host, toolkit){
                 // box stayed empty.
                 const flags = guest.u32(wParam);
                 const codePage = guest.u32(wParam + 4);
-                const text = (lParam >>> 0) === 0 ? '' : textAt(lParam >>> 0, codePage);
-                place(record, text, (flags & ST_SELECTION) !== 0);
+                const chosen = (flags & ST_SELECTION) !== 0;
+                place(record, (lParam >>> 0) === 0 ? ''
+                    : textAt(lParam >>> 0, codePage, !chosen), chosen);
                 return 1;
             }
             case EM_STREAMOUT:
