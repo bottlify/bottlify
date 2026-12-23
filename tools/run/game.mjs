@@ -956,10 +956,13 @@ function describeCork(cork, say){
             + ' for another executor\'s' : ''));
     if (cork.hotWaits?.waited)
     {
-        const { waited, waiting, medianMs, tenthMs, longestMs } = cork.hotWaits;
+        const { waited, waiting, by, slowest, medianMs, tenthMs, longestMs } = cork.hotWaits;
         say(`    hot code waited for its translation: median ${medianMs.toFixed(1)} ms, a tenth`
             + ` ${tenthMs.toFixed(1)} and more, ${longestMs.toFixed(0)} at most, over ${waited}`
-            + ` addresses; ${waiting} asked for and not translated`);
+            + ` addresses; the longest asked for ${slowest.asks} times, at`
+            + ` 0x${slowest.address.toString(16)}; ${waiting} asked for and not translated:`
+            + ` ${Object.entries(by).sort((a, b)=>b[1] - a[1]).map(([why, n])=>
+                `${n} ${why}`).join(', ')}`);
     }
     // Where a relink's functions came from: the run's cache, or emitted again and why.
     say(`    ${describeRelinked(cork)}`);

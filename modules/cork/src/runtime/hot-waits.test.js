@@ -11,7 +11,8 @@ import { createHotWaits } from './hot-waits.js';
 test('the wait of hot code runs from its first asking to its first entry', ()=>{
     let time = 0;
     const waits = createHotWaits(()=>time);
-    assert.deepEqual(waits.figures(), { waited: 0, waiting: 0 });
+    const standing = (/** @type {number} */ address)=>(address > 1000 ? 'in the queue' : 'gone');
+    assert.deepEqual(waits.figures(standing), { waited: 0, waiting: 0, by: {} });
     // Address k is ready after k + 1 milliseconds, asked for twice and ready twice.
     for (let k = 0; k < 100; k++)
     {
@@ -25,8 +26,11 @@ test('the wait of hot code runs from its first asking to its first entry', ()=>{
     }
     waits.ready(1000);
     waits.asked(1001);
-    const { waited, waiting, medianMs = 0, tenthMs = 0, longestMs } = waits.figures();
-    assert.deepEqual({ waited, waiting, longestMs }, { waited: 100, waiting: 1, longestMs: 100 });
+    waits.asked(1002);
+    waits.asked(5);
+    const { medianMs = 0, tenthMs = 0, ...rest } = waits.figures(standing);
+    assert.deepEqual(rest, { waited: 100, waiting: 3, by: { 'in the queue': 2, gone: 1 },
+        longestMs: 100, slowest: { address: 99, asks: 2 } });
     // Told to a twelfth, never shorter than they were.
     assert.ok(medianMs >= 50 && medianMs <= 55, `${medianMs}`);
     assert.ok(tenthMs >= 90 && tenthMs <= 99, `${tenthMs}`);

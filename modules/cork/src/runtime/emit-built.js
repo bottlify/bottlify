@@ -395,6 +395,14 @@ export function relinkJob(region, one, precision){
         ...formationOf(region, one.targets), formable: [...region.formable ?? region.pages ?? []] };
 }
 
+/**
+ * What a translator read and found forming a batch's regions, for forming them once more as it
+ * emits them: their bytes as first observed, their callees that are leaves, and the entries
+ * formed with no part in those (`alone`).
+ * @typedef {{ live: ReturnType<typeof createLiveBytes>, shared: ReturnType<typeof formShared>,
+ *     alone: Set<number> }} FormedOver
+ */
+
 /** A nested relink must leave the outer job's instructions intact.
  * @type {{workspace: DecodeWorkspace, chunks: Int16Array[]}[]} */
 const idleDecoders = [];
@@ -418,10 +426,11 @@ const idleDecoders = [];
  * @param {Parameters<typeof emitBatch>[3]} [options]
  * @param {ReturnType<typeof import('./stored-functions.js').storedFunctions>} [stored]
  *     the functions of the regions `from` names, taken rather than emitted
+ * @param {FormedOver} [over]  what the jobs were formed over just now on this thread
  * @returns {BuiltBatch}
  */
 export function relinkBatch({ jobs, pages, ram, form, formable, from }, layout, features,
-    options = {}, stored = undefined)
+    options = {}, stored = undefined, over = undefined)
 {
     // The pages formed over: copies of them by page, or their numbers, read
     // where they lie in the guest's memory (`RelinkPages`).
@@ -431,7 +440,7 @@ export function relinkBatch({ jobs, pages, ram, form, formable, from }, layout, 
     const batchFormable = formable === undefined ? given : new Set(formable);
     const decoder = idleDecoders.pop() ?? { workspace: new DecodeWorkspace(), chunks: [] };
     const { workspace, chunks } = decoder;
-    const live = ram === undefined ? null : createLiveBytes(ram, given, chunks);
+    const live = ram === undefined ? null : over?.live ?? createLiveBytes(ram, given, chunks);
     // A writer could change a byte between its decoding and its hash. On shared memory both
     // are given the first value observed.
     const stable = live !== null && typeof SharedArrayBuffer !== 'undefined'
@@ -474,9 +483,14 @@ export function relinkBatch({ jobs, pages, ram, form, formable, from }, layout, 
         const job = jobs[index];
         // A shared leaf must describe the very same reads. A new snapshot
         // for each job can see another thread's writes between jobs.
-        live?.forget();
-        if (stable !== null)
+        if (over !== undefined)
         {
+            // Of the bytes read then: what was found of their callees stands.
+            lastShared = over.alone.has(job.entry) ? undefined : over.shared;
+        }
+        else if (stable !== null)
+        {
+            /** @type {NonNullable<typeof live>} */ (live).forget();
             lastShared = undefined;
         }
         else if (lastShared === undefined || !sameNumbers(own, job.formable))

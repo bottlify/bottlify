@@ -92,7 +92,7 @@ export function eachKey({ summary, entryTop, x87 }, each){
  *     form: Parameters<typeof formRegion>[2], around: Around }} request
  * @param {(index: number) => void} [progress]
  * @returns {Formed & { jobs: import('./emit-built.js').RelinkJob[], from: number[],
- *     pages: number[] }}
+ *     pages: number[], over: import('./emit-built.js').FormedOver }}
  */
 export function formBatch(request, progress = undefined){
     const { claimed } = request.around;
@@ -113,7 +113,10 @@ export function formBatch(request, progress = undefined){
  * @param {((index: number) => void) | undefined} progress
  * @returns {ReturnType<typeof formBatch>} */
 function formAll({ jobs, ram, form, around }, claims, progress){
-    const { stable } = createLiveBytes(ram, null);
+    const live = createLiveBytes(ram, null);
+    const { stable } = live;
+    /** @type {Set<number>} */
+    const alone = new Set();
     const bytes = new Uint8Array(ram.buffer);
     const flags = pageFlagsAt(ram) + ram.codeBase / GUEST_PAGE;
     const { held, seen, stacks, fresh, most } = around;
@@ -162,6 +165,7 @@ function formAll({ jobs, ram, form, around }, claims, progress){
         }
         const home = entry >>> 12;
         const onStubs = stubs.has(home);
+        onStubs && alone.add(entry);
         const translatable = onStubs
             ? (/** @type {number} */ address)=>address >>> 12 === home && open(address)
             : (/** @type {number} */ address)=>!stubs.has(address >>> 12) && open(address)
@@ -235,5 +239,5 @@ function formAll({ jobs, ram, form, around }, claims, progress){
             from.splice(i, 1);
         }
     }
-    return { firsts, jobs: made, from, pages: [...pages], stops };
+    return { firsts, jobs: made, from, pages: [...pages], stops, over: { live, shared, alone } };
 }

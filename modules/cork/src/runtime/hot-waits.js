@@ -17,12 +17,15 @@ const LONGEST = 24;
 
 /** @param {() => number} now  milliseconds */
 export function createHotWaits(now){
-    /** @type {Map<number, number>} */
+    /** @type {Map<number, { at: number, asks: number }>} */
     const since = new Map();
     /** By `STEPS` a power of two, how many waited so many microseconds. */
     const counts = new Uint32Array(LONGEST * STEPS);
     let waited = 0;
     let longest = 0;
+    /** The longest one's address, and how often it was asked for: once and then waited its turn,
+     * or each time turned away. */
+    let slowest = { address: 0, asks: 0 };
     /** The wait below which `share` of them lie, in milliseconds. @param {number} share */
     const below = share=>{
         let left = waited * share;
@@ -32,32 +35,51 @@ export function createHotWaits(now){
     return {
         /** @param {number} address */
         asked(address){
-            if (since.has(address))
+            const waiting = since.get(address);
+            if (waiting !== undefined)
             {
+                waiting.asks++;
                 return;
             }
             if (since.size >= WAITING_MOST)
             {
                 since.delete(/** @type {number} */ (since.keys().next().value));
             }
-            since.set(address, now());
+            since.set(address, { at: now(), asks: 1 });
         },
         /** @param {number} address */
         ready(address){
-            const at = since.get(address);
-            if (at === undefined)
+            const waiting = since.get(address);
+            if (waiting === undefined)
             {
                 return;
             }
             since.delete(address);
-            const wait = now() - at;
+            const wait = now() - waiting.at;
             counts[Math.min(counts.length - 1,
                 Math.floor(Math.log2(Math.max(1, wait * 1000)) * STEPS))]++;
             waited++;
-            longest = Math.max(longest, wait);
+            if (wait > longest)
+            {
+                longest = wait;
+                slowest = { address, asks: waiting.asks };
+            }
         },
-        /** `waiting`: asked for and not translated yet, or never to be. */
-        figures: ()=>({ waited, waiting: since.size, ...waited === 0 ? {}
-            : { medianMs: below(0.5), tenthMs: below(0.9), longestMs: longest } }),
+        /**
+         * `waiting`: asked for and not translated yet, or never to be, by what `standing` says
+         * of each.
+         * @param {(address: number) => string} standing
+         */
+        figures(standing){
+            /** @type {Record<string, number>} */
+            const by = {};
+            for (const address of since.keys())
+            {
+                const why = standing(address);
+                by[why] = (by[why] ?? 0) + 1;
+            }
+            return { waited, waiting: since.size, by, ...waited === 0 ? {}
+                : { medianMs: below(0.5), tenthMs: below(0.9), longestMs: longest, slowest } };
+        },
     };
 }

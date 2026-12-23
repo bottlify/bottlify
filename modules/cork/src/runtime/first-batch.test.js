@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
 import { machine, observe, piece, random, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
+import { moduleDigest } from './cache.js';
 import { createClaims, ticketOf } from './claims.js';
 import { formBatch } from './first-batch.js';
 import { relinkBatch, relinkPages } from './emit-built.js';
@@ -146,7 +147,7 @@ test('what is written as a translator reads it costs a region, not an answer', (
     const seen = new Uint8Array(new SharedArrayBuffer(1 << 17));
     const words = new Int32Array(seen.buffer, 1 << 16, 1 << 14);
     const flags = pageFlagsAt(layout);
-    let formed = 0, changed = 0;
+    let formed = 0, changed = 0, unchanged = 0;
     for (let round = 0; round < 40; round++)
     {
         const scribble = ()=>{
@@ -155,8 +156,8 @@ test('what is written as a translator reads it costs a region, not an answer', (
                 seen[next(1 << 16)] = next(256);
                 words[next(words.length)] = next(2 ** 32) | 0;
             }
-            // Now and then, in the code itself.
-            if (next(4) === 0)
+            // Now and then, in the code itself; of each fourth batch never.
+            if (round % 4 !== 0 && next(4) === 0)
             {
                 bytes[layout.ramBase + 0x2000 + next(24 * 0x40)] = next(256);
             }
@@ -164,7 +165,7 @@ test('what is written as a translator reads it costs a region, not an answer', (
         };
         words.fill(0);
         const ram = relinkPages(memory.buffer, layout, []);
-        const { firsts, jobs, pages: read } = formBatch({
+        const { firsts, jobs, pages: read, over } = formBatch({
             jobs: starts.map(entry=>({ entry, entryTop: 0 })),
             ram,
             form: { maxBlocks: 128 },
@@ -175,9 +176,19 @@ test('what is written as a translator reads it costs a region, not an answer', (
         }, scribble);
         assert.ok(firsts.length >= starts.length && firsts.length <= 64);
         formed += jobs.length;
+        // Emitted over what they were formed over, all are, whatever was written since, and as
+        // when read anew where nothing was.
+        const again = relinkBatch({ jobs, ram: { ...ram, pages: read }, form: { maxBlocks: 128 } },
+            layout, { simd: true, tailCalls: true }, {}, undefined, over);
+        assert.ok(again.results.every(one=>one.ok || one.message !== 'changed'));
         // What a later writing changed is not emitted, and all the rest is.
-        const { results } = relinkBatch({ jobs, ram: { ...ram, pages: read },
+        const { results, module } = relinkBatch({ jobs, ram: { ...ram, pages: read },
             form: { maxBlocks: 128 } }, layout, { simd: true, tailCalls: true });
+        if (results.every(one=>one.ok))
+        {
+            assert.equal(moduleDigest(again.module), moduleDigest(module));
+            unchanged++;
+        }
         jobs.forEach((job, i)=>{
             const now = formRegion(createLiveBytes(ram, null).read, job.entry, { maxBlocks: 128,
                 stops: job.stops, translatable: address=>
@@ -190,4 +201,5 @@ test('what is written as a translator reads it costs a region, not an answer', (
     }
     assert.ok(formed > 400 && changed > 20 && changed < formed / 2 + formed / 3,
         `${formed} regions formed, ${changed} written since`);
+    assert.ok(unchanged >= 10, `${unchanged} batches with nothing written since`);
 });
