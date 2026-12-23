@@ -24,13 +24,6 @@ import { KEPT_BYTES, localKeep } from './kept-ranges.js';
 import { bytesMadeIn } from './allocation-by-file.fixture.js';
 
 /**
- * A context on a renderer on a backend on a recording device: what the
- * assembled layer builds when it has a GPU, with every call to the device
- * on record.
- *
- * @param {object} [services]  extra renderer services (the dump options)
- */
-/**
  * The uniform blocks the draws were given, in the order they were bound: each
  * as the ring holds it once the frame is submitted, since the blocks reach the
  * ring in one write per frame rather than a write each.
@@ -47,6 +40,20 @@ function uniformBlocks(r){
         }));
 }
 
+/** @param {{ gpu: any }} r */
+function lastFixedBlock(r){
+    const block = uniformBlocks(r).findLast(one=>one.size === UNIFORM.floats * 4);
+    assert.ok(block);
+    return new Float32Array(block.bytes.buffer, block.bytes.byteOffset, UNIFORM.floats);
+}
+
+/**
+ * A context on a renderer on a backend on a recording device: what the
+ * assembled layer builds when it has a GPU, with every call to the device
+ * on record.
+ *
+ * @param {object} [services]  extra renderer services (the dump options)
+ */
 function rig(services = {}, kept = false){
     const gpu = createFakeDevice();
     /** @type {any[]} */
@@ -157,6 +164,16 @@ test('a value written in place after a draw does not change what the cached unif
         context.glDrawArrays(GL.TRIANGLES, 0, 3);
         assert.equal(built(), 2, `${name}: written in place`);
     }
+});
+
+test('showing the back buffer binds only its view and sampler', async()=>{
+    const r = rig();
+    await r.swap();
+    assert.equal(r.presented.length, 1);
+    const entries = r.gpu.of('createBindGroup').at(-1).descriptor.entries;
+    assert.deepEqual(entries.map((/** @type {any} */ entry)=>entry.binding), [1, 2]);
+    assert.equal(entries[1].resource.descriptor.label, 'gl-show');
+    assert.equal(uniformBlocks(r).length, 0);
 });
 
 test('a settled frame needs no lists for dumps or texture uploads', async()=>{
@@ -750,10 +767,7 @@ test('the uniform block carries the matrices, the current colour and the unit co
     context.glEnd();
     await r.swap();
 
-    const uniforms = uniformBlocks(r).filter(w=>/uniforms/.test(w.buffer.descriptor.label));
-    // The show copy's block is the last write; the draw's is the one before.
-    const block = new Float32Array(uniforms[uniforms.length - 2].bytes.buffer,
-        uniforms[uniforms.length - 2].bytes.byteOffset, UNIFORM.floats);
+    const block = lastFixedBlock(r);
     // An orthographic projection of 0..64 by 0..32: x scales by 2/64.
     assert.equal(block[UNIFORM.modelViewProjection], 2 / 64);
     assert.deepEqual([...block.subarray(UNIFORM.color, UNIFORM.color + 4)], [0.25, 0.5, 0.75, 1]);
@@ -861,10 +875,7 @@ test('a texture environment colour set again unchanged keeps the block; a new on
         await r.swap();
         diag = r.renderer.diagnostics();
         assert.equal(diag.uniformsBuilt, 2, 'a new colour rebuilds the block');
-        const uniforms = uniformBlocks(r)
-            .filter(w=>/uniforms/.test(w.buffer.descriptor.label));
-        const last = new Float32Array(uniforms[uniforms.length - 2].bytes.buffer,
-            uniforms[uniforms.length - 2].bytes.byteOffset, UNIFORM.floats);
+        const last = lastFixedBlock(r);
         assert.deepEqual([...last.subarray(UNIFORM.envColor, UNIFORM.envColor + 4)],
             [0.5, 0.5, 0.5, 0.5]);
     });
@@ -905,12 +916,7 @@ test('two draws with unchanged state share the fixed uniform block; a changed on
         assert.equal(diag.uniformsBuilt, 2, 'the same matrix reloaded rebuilds nothing');
         assert.equal(diag.uniformsReused, 2, 'and the block is reused');
 
-        const uniforms = uniformBlocks(r)
-            .filter(w=>/uniforms/.test(w.buffer.descriptor.label));
-        // The show copy's block is the last write of each swap; the draw's is
-        // the one before it.
-        const last = new Float32Array(uniforms[uniforms.length - 2].bytes.buffer,
-            uniforms[uniforms.length - 2].bytes.byteOffset, UNIFORM.floats);
+        const last = lastFixedBlock(r);
         assert.deepEqual([...last.subarray(UNIFORM.color, UNIFORM.color + 4)], [0, 1, 0, 1],
             'the rendered draw record carries the new colour, not a stale reused one');
     });
@@ -1627,9 +1633,7 @@ test('a depth range run backwards is the viewport\'s range with the depth turned
         const viewport = r.gpu.of('setViewport').map(c=>c.rect)
             .find(rect=>rect[4] !== 0 || rect[5] !== 1);
         assert.deepEqual(viewport?.slice(4), [0.1, 0.9]);
-        const uniforms = uniformBlocks(r).filter(w=>/uniforms/.test(w.buffer.descriptor.label));
-        const block = new Float32Array(uniforms[uniforms.length - 2].bytes.buffer,
-            uniforms[uniforms.length - 2].bytes.byteOffset, UNIFORM.floats);
+        const block = lastFixedBlock(r);
         assert.deepEqual([...block.subarray(UNIFORM.clipControl, UNIFORM.clipControl + 3)],
             [1, -0.5, 0.5], 'the vertex stage turns the depth round');
 
@@ -1640,9 +1644,7 @@ test('a depth range run backwards is the viewport\'s range with the depth turned
         context.glVertex2f(8, 8);
         context.glEnd();
         await r.swap();
-        const again = uniformBlocks(r).filter(w=>/uniforms/.test(w.buffer.descriptor.label));
-        const forward = new Float32Array(again[again.length - 2].bytes.buffer,
-            again[again.length - 2].bytes.byteOffset, UNIFORM.floats);
+        const forward = lastFixedBlock(r);
         assert.deepEqual([...forward.subarray(UNIFORM.clipControl, UNIFORM.clipControl + 3)],
             [1, 0.5, 0.5], 'and leaves a forward range alone');
     });
@@ -1658,10 +1660,7 @@ test('glClipControl: the origin turns y round, GL_ZERO_TO_ONE takes z as it is',
         context.glVertex2f(8, 8);
         context.glEnd();
         await r.swap();
-        const blocks = uniformBlocks(r).filter(w=>/uniforms/.test(w.buffer.descriptor.label));
-        const last = blocks[blocks.length - 2];
-        return [...new Float32Array(last.bytes.buffer, last.bytes.byteOffset, UNIFORM.floats)
-            .subarray(UNIFORM.clipControl, UNIFORM.clipControl + 3)];
+        return [...lastFixedBlock(r).subarray(UNIFORM.clipControl, UNIFORM.clipControl + 3)];
     };
     assert.deepEqual(context.glGetIntegerv(GL.CLIP_ORIGIN), [GL.LOWER_LEFT]);
     assert.deepEqual(context.glGetIntegerv(GL.CLIP_DEPTH_MODE), [GL.NEGATIVE_ONE_TO_ONE]);
@@ -2229,7 +2228,7 @@ test('changing matrices and ARB parameters need no temporary blocks or staging c
             Float.prototype.set = set;
         }
         t.diagnostic(JSON.stringify({ sizes, made, copied }));
-        assert.equal(uniformBlocks(r).length, 3001);
+        assert.equal(uniformBlocks(r).length, 3000);
         assert.deepEqual({ made, copied }, { made: [0, 0, 0], copied: [0, 0, 0] });
     });
 
@@ -2274,10 +2273,10 @@ test('seeded draws preserve every bound byte across queued swaps', async()=>{
     assert.equal(r.renderer.diagnostics().unflushed, 2);
     await r.swap();
     assert.equal(r.renderer.diagnostics().unflushed, 0);
-    assert.equal(count, 6002);
-    // Captured from the per-draw arrays before staging in place.
+    assert.equal(count, 6000);
+    // Three blocks per draw. Showing the completed frame has none.
     assert.equal(hash.digest('hex'),
-        '39981f882593b87824446ab8902c6e608d2647bdb0a46a5a944aa4c391aee5fb');
+        'aabcf251bcf8e2187c657097cdbb476b2cefc22c191b3304c3c4b755e41c3534');
 });
 
 test('a draw under both programs runs the emitted stages and fills their blocks', async()=>{
@@ -3203,9 +3202,7 @@ test('a user clip plane reaches the uniform block, and the shader cuts by it', a
     context.glEnd();
     await r.swap();
 
-    const uniforms = uniformBlocks(r).filter(w=>/uniforms/.test(w.buffer.descriptor.label));
-    const block = new Float32Array(uniforms[uniforms.length - 2].bytes.buffer,
-        uniforms[uniforms.length - 2].bytes.byteOffset, UNIFORM.floats);
+    const block = lastFixedBlock(r);
     assert.deepEqual([...block.subarray(UNIFORM.clipPlanes, UNIFORM.clipPlanes + 4)],
         [1, 0, 0, -4], 'the plane in eye space, the modelview being the identity');
     const modules = r.gpu.of('createShaderModule').map((/** @type {any} */ call)=>
