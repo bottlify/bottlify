@@ -6,6 +6,7 @@
 
 import { FilesUnread } from '../../system/files-unread.js';
 import { ErrorCode, fsError } from './internal/errors.js';
+import { fetchToSave } from './internal/fetch-to-save.js';
 import { Disposition, SeekFrom, createFileTable, createSharing } from './internal/handles.js';
 import { BLOCK_MISS } from './internal/bundle/source.js';
 import { PIECE_SIZE, bytesOf, piecesOf } from './internal/memory-store.js';
@@ -55,35 +56,6 @@ async function fetched(read, fetch){
             await fetch(miss.blocks);
         }
     }
-}
-
-/** How long after a fetch failed the next is not made: a save of many files is one wait. */
-const REFUSED_MS = 5000;
-
-/**
- * `fetch`, which for `ms` after it failed fails at once with the same reason: each failure
- * has taken all of a bundle's retries, some 8 s with no connection.
- *
- * @param {number} ms @param {(blocks: any[]) => Promise<void>} fetch
- */
-function refusedFor(ms, fetch){
-    /** @type {{ until: number, reason: any } | null} */
-    let refused = null;
-    return async(/** @type {any[]} */ blocks)=>{
-        if (refused && performance.now() < refused.until)
-        {
-            throw refused.reason;
-        }
-        try
-        {
-            await fetch(blocks);
-            refused = null;
-        }
-        catch (e){
-            refused = { until: performance.now() + ms, reason: e };
-            throw e;
-        }
-    };
 }
 
 /**
@@ -230,9 +202,7 @@ export function createFilesystemModule(){
          */
         async create(config, host){
             const log = host.requireApi('log');
-            /** @type {(blocks: any[]) => Promise<void>} */
-            const fetchBlocks = refusedFor(REFUSED_MS,
-                config?.fetchBlocks ?? (()=>Promise.resolve()));
+            const toSave = fetchToSave(config?.fetchBlocks ?? (()=>Promise.resolve()));
             /** Names `export` could not read, each said once. @type {Set<string>} */
             const unreadable = new Set();
             /**
@@ -244,7 +214,7 @@ export function createFilesystemModule(){
             const exported = (tree, components, path)=>{
                 try
                 {
-                    return handedOut(tree, components, path, fetchBlocks);
+                    return handedOut(tree, components, path, toSave.fetch);
                 }
                 catch (e){
                     if (/** @type {any} */ (e)?.code !== ErrorCode.NOT_FOUND)
@@ -338,6 +308,7 @@ export function createFilesystemModule(){
              *
              * @type {{ drives: Map<string, any>, writables: Map<string, any>,
              *     volumes: Map<string, any>, directories: any, files: any, disposed: boolean,
+             *     toSave: ReturnType<typeof fetchToSave>,
              *     reads: ReturnType<typeof watchReads> | null,
              *     unwatch: () => void,
              *     view: ((drive: string, components: string[]) => string[] | null) | null,
@@ -358,6 +329,7 @@ export function createFilesystemModule(){
                 files: createFileTable({ sharing: shared?.sharing }),
                 reads: null,
                 disposed: false,
+                toSave,
                 unwatch: ()=>{},
                 /**
                  * The process's view of the volume where it is not the volume's
@@ -743,7 +715,7 @@ export function createFilesystemModule(){
                         const found = tree?.stat(components);
                         out.push(!tree || !found || found.directory
                             ? { path, delete: true }
-                            : handedOut(tree, components, path, fetchBlocks));
+                            : handedOut(tree, components, path, toSave.fetch));
                     }
                     return out;
                 },
@@ -1631,6 +1603,7 @@ export function createFilesystemModule(){
                 // The drives outlive this process when they are the run's;
                 // what it held open does not.
                 current.files.closeAll();
+                current.toSave.end();
                 current.unwatch();
             }
             current = null;
