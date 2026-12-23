@@ -815,7 +815,13 @@ null frame with CHECK up, and the read faults; the read folding the wrap allowed
 elsewhere), translated code addresses the RAM flat and a read past it wraps into it again, as
 before the table; a frame with a closed page - the null range's among them - then has every
 read tested from the start, so a read through NULL still faults where the interpreter faults.
-*2026-12-13.*
+*2026-12-13.* Flat over one run (`flatSpace`), each read is compared with the null range and
+the run's end, so those fault warm or cold, and a page the program closes itself (PAGE_NOACCESS,
+PAGE_GUARD) has every read tested from that call on. The gap left is memory never reserved, not
+committed or given back: the first read of the run to reach some, if already translated, finds
+zeros or the old bytes, and once an interpreted one has faulted there every read is tested. Reads
+off `esp` are compared with nothing, as pushes are not (A285): one past the run's end stops the
+process. `closed-reads.itest.js` holds each case by the table, flat and interpreted. *2026-12-23.*
 
 **A80. Temporary: D3D11CreateDevice refuses D3D11_CREATE_DEVICE_VIDEO_SUPPORT with
 DXGI_ERROR_UNSUPPORTED.** A game that plays its videos through Media Foundation or D3D11 video
