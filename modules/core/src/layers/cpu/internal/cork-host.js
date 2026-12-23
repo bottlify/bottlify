@@ -3763,7 +3763,8 @@ export function createCorkHost(config){
         const sliceAt = clock();
         const wallAt = now();
         // Infinite, a slice is cut by its instructions alone, whatever its caller has.
-        const limitMs = sliceMs === Infinity ? Infinity : Math.min(sliceMs, withinMs);
+        const limitMs = virtualClock || sliceMs === Infinity ? sliceMs
+            : Math.min(sliceMs, withinMs);
         if (sharedAt >= 0)
         {
             // What the process's other executors wrote over code meanwhile.
@@ -3820,7 +3821,9 @@ export function createCorkHost(config){
             cold.modules = modules;
             cold.until = wallAt + COLD_MS;
         }
-        const firstPart = limitMs === Infinity || wallAt >= cold.until ? maxInstructions
+        // On the guest's own clock a slice is counted: a record of one is played to the unit.
+        const firstPart = virtualClock || limitMs === Infinity || wallAt >= cold.until
+            ? maxInstructions
             : limitMs < sliceMs ? NEAR_PART : FIRST_PART;
         let part = firstPart;
         let partFrom = 0;
