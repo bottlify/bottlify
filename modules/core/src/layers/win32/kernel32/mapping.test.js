@@ -526,18 +526,23 @@ test('OpenFileMapping finds a named mapping, and says why when it cannot', ()=>{
     assert.equal(argBytesOf(fns.OpenFileMappingW), 12);
 });
 
-test('a section in the global namespace is not the program\'s to make, not being elevated', ()=>{
-    // SeCreateGlobalPrivilege, which a program started the usual way does not
-    // hold (Wine's dinput hid.c skips its driver tests on this answer).
+test('a section in the global namespace is made with SeCreateGlobalPrivilege enabled', ()=>{
+    // Microsoft's CreateFileMapping: creating one asks for the privilege, opening does not.
     const GLOBAL = 0x900;
     const LOCAL = 0x940;
-    const { fns, errors } = setup({ [GLOBAL]: 'Global\\winetest_section', [LOCAL]: 'Local\\Foo' });
+    let privilege = 'held';
+    const { fns, errors } = setup({ [GLOBAL]: 'Global\\winetest_section', [LOCAL]: 'Local\\Foo' },
+        { globalPrivilege: ()=>privilege });
+    const make = (/** @type {number} */ name)=>fns.CreateFileMappingW.handler(
+        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 0x1000, name]);
     errors.length = 0;
-    assert.equal(fns.CreateFileMappingW.handler(
-        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 0x1000, GLOBAL]), 0);
+    assert.equal(make(GLOBAL), 0);
     assert.deepEqual(errors, [5], 'ERROR_ACCESS_DENIED');
-    assert.notEqual(fns.CreateFileMappingW.handler(
-        [INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, 0x1000, LOCAL]), 0);
+    assert.notEqual(make(LOCAL), 0);
+    privilege = 'enabled';
+    assert.notEqual(make(GLOBAL), 0);
+    privilege = 'held';
+    assert.notEqual(make(GLOBAL), 0, 'one that is there is opened');
 });
 
 const SEC_FILE = 0x800000;

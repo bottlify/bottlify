@@ -30,6 +30,11 @@ test('a file no entry covers, or one at the top of tools/, fails', ()=>{
             'tools/c.mjs: at the top of tools/, which holds the catalog alone']);
 });
 
+test('two entries for one path, as a merge can leave, fail', ()=>{
+    assert.deepEqual(check([entry(), entry({ question: 'What else?' })]),
+        ['tools/run/a.mjs: two entries of the catalog are its']);
+});
+
 test('an entry outside its folder, or whose file is gone, fails', ()=>{
     assert.deepEqual(check([entry({ category: 'live' })]).slice(0, 1),
         ['tools/run/a.mjs: tools/run/a.mjs is outside tools/live/']);

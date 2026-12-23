@@ -411,6 +411,18 @@
     "reason": "registry file decoded once at the bundle's mount"
    }
   },
+  "core/src/process/figures.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "diagnostics read by name when a person or a tool asks (app.debug.figures)"
+   },
+   "JSON.parse": {
+    "count": 2,
+    "repeating": 0,
+    "reason": "diagnostics read by name when a person or a tool asks (app.debug.figures)"
+   }
+  },
   "core/src/process/image-resources.js": {
    "new TextDecoder": {
     "count": 1,

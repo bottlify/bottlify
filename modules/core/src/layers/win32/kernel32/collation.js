@@ -62,15 +62,17 @@ const PLAIN = 0x04;
 
 /** The letters a base letter stands for where Unicode gives it no decomposition. */
 const EXPANSIONS = new Map([
-    ['æ', 'ae'], ['Æ', 'AE'], ['œ', 'oe'], ['Œ', 'OE'], ['ß', 'ss'], ['ĳ', 'ij'], ['Ĳ', 'IJ'],
+    ['æ', 'ae'], ['Æ', 'AE'], ['\u0153', 'oe'], ['\u0152', 'OE'], ['ß', 'ss'],
+    ['\u0133', 'ij'], ['\u0132', 'IJ'],
 ]);
 
 /** Letters that are a base letter with a mark Unicode does not decompose. */
 /** @type {ReadonlyMap<string, [string, number]>} */
 const STROKED = new Map([
-    ['ø', ['o', 0x0338]], ['Ø', ['O', 0x0338]], ['đ', ['d', 0x0335]], ['Đ', ['D', 0x0335]],
-    ['ł', ['l', 0x0337]], ['Ł', ['L', 0x0337]], ['ħ', ['h', 0x0335]], ['Ħ', ['H', 0x0335]],
-    ['ŧ', ['t', 0x0335]], ['Ŧ', ['T', 0x0335]], ['ı', ['i', 0x02ff]],
+    ['ø', ['o', 0x0338]], ['Ø', ['O', 0x0338]], ['\u0111', ['d', 0x0335]],
+    ['\u0110', ['D', 0x0335]], ['\u0142', ['l', 0x0337]], ['\u0141', ['L', 0x0337]],
+    ['\u0127', ['h', 0x0335]], ['\u0126', ['H', 0x0335]], ['\u0167', ['t', 0x0335]],
+    ['\u0166', ['T', 0x0335]], ['\u0131', ['i', 0x02ff]],
 ]);
 
 /**

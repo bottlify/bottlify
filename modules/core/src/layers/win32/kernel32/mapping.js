@@ -466,6 +466,8 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
 
 /**
  * @typedef {Object} MappingHost
+ * @property {() => 'missing' | 'held' | 'enabled'} [globalPrivilege]
+ *           How the calling thread's token has SeCreateGlobalPrivilege.
  * @property {import('../../../system/byte-range.js').ByteRun} [run]
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
@@ -853,12 +855,11 @@ export function createMappingFunctions(host){
             {
                 return fail(ERROR_INVALID_HANDLE);
             }
-            if (!found && name !== null && /^global\\/i.test(name))
+            if (!found && name !== null && /^global\\/i.test(name)
+                && host.globalPrivilege?.() !== 'enabled')
             {
                 // Making a section in the global namespace takes
-                // SeCreateGlobalPrivilege, which a program started the usual
-                // way -- not elevated -- does not hold; opening one that a
-                // service made is allowed.
+                // SeCreateGlobalPrivilege enabled; opening one is allowed without.
                 return fail(ERROR_ACCESS_DENIED);
             }
             if (found)

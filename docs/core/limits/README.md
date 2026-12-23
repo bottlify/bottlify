@@ -13,16 +13,16 @@ event, an error. Neither stops the program.
   windows, messages, hooks and painting, and Direct3D 9, OpenGL and DirectSound included, every
   call into them a trap: dialogs, MDI, DirectDraw and the other Direct3D versions are not there yet at
   64 bits (`roadmap/x64.md`), nor rpcrt4's runtime for a MIDL proxy/stub DLL and RPC stubs (its
-  `Ndr` entry points are not exported, so such a DLL fails to load). A message's WPARAM and LPARAM keep 32 bits there. A run whose
-  first program is 64-bit is on a 64-bit Windows, where a 32-bit child runs under WOW64 without
-  the file system's and the registry's redirection.
+  `Ndr` entry points are not exported, so such a DLL fails to load). A message
+  sent to another process keeps 32 bits of its WPARAM and LPARAM there. A run whose
+  first program is 64-bit is on a 64-bit Windows, where a 32-bit child runs under WOW64.
   A 64-bit process's space (its RAM 16 GiB at most, past 4 GiB a memory64) has 16 GiB of
   addresses, the space past 4 GiB handed out by reservation; an image linked past 4 GiB with no
   relocations lies at its own base there. A bottle past 16 GiB, the most a memory64 holds on the
   engines measured (Cellar's `createMemory`), is refused before anything is built.
-  A structured exception there passes no `_set_se_translator` translator. The exports that are
-  i386 code alone (`_chkesp`, the __fastcall `Rtl*` calls) are not in a 64-bit process's modules,
-  `RtlActivateActivationContextUnsafeFast` among them. A 16-bit (NE) image is
+  The exports that are
+  i386 code alone (`_chkesp`, `_EH_prolog`, `RtlInterlockedPushListSList`) are not in a 64-bit
+  process's modules. A 16-bit (NE) image is
   refused when it is loaded.
 - Only user mode. There is no kernel underneath; the engine's layers answer every system call.
 - Below `0x10000` a write or running code faults, as an access violation, as on Windows; a read
