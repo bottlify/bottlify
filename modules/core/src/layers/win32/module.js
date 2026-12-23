@@ -95,8 +95,8 @@ import { createMessageQueue } from './user32/messages.js';
 import { KEY_OF_HANDLE, createRegistryFunctions } from './advapi32/functions.js';
 import { KEY_SECURITY, RECORD_SECURITY } from './advapi32/named-security.js';
 import {
-    ADMINISTRATORS_SID, DESCRIPTOR_RIGHTS, PRIVILEGE_STATE, USER_SID_TEXT, RECORD_OBJECT_SECURITY,
-    accountNamed, createTokenFunctions, isTokenMember,
+    ADMINISTRATORS_SID, DESCRIPTOR_RIGHTS, PRIVILEGE_STATE, RECORD_OBJECT_SECURITY, accountNamed,
+    createTokenFunctions, isTokenMember,
 } from './advapi32/tokens.js';
 import { SERVICE_BY_NAME, SERVICE_SECURITY, createServiceFunctions } from './advapi32/services.js';
 import { userLayouts, writeWindowClass } from './user32/structs.js';
@@ -130,6 +130,7 @@ import { registerMsxmlClasses } from './msxml/dom.js';
 import { browserClasses } from './ieframe/classes.js';
 import { formatToString } from './msvcrt/format.js';
 import { createProgramFunctions } from './programs/functions.js';
+import { engineMachine } from './msi/machine.js';
 import { SERVE_CUSTOM_ACTIONS } from './msi/serve.js';
 import { PROGRAMS_LIBRARY, systemProgramAt, systemProgramImage } from './programs/table.js';
 import { createEventLogFunctions } from './advapi32/eventlog.js';
@@ -5700,17 +5701,11 @@ export function createWin32Module(){
                         close: thread=>libraries['KERNEL32.dll'].CloseHandle.handler([thread]),
                     },
                     machine: ()=>({
-                        windows,
-                        amd64: machine64,
-                        computerName: COMPUTER_NAME,
-                        userName: USER_NAME,
-                        userSid: USER_SID_TEXT,
-                        language: 0x0409,
-                        screenWidth: config?.screen?.width ?? 1024,
-                        screenHeight: config?.screen?.height ?? 768,
-                        colorBits: config?.screen?.bitsPerPixel ?? 32,
+                        ...engineMachine(windows, machine64),
+                        ...config?.screen ? { screenWidth: config.screen.width,
+                            screenHeight: config.screen.height,
+                            colorBits: config.screen.bitsPerPixel ?? 32 } : {},
                         memoryMegabytes: Math.floor(lowArena.size / (1024 * 1024)),
-                        tempFolder: 'C:\\WINDOWS\\TEMP\\',
                         environment: (/** @type {string} */ name)=>{
                             const variables = startingEnvironment();
                             const key = Object.keys(variables)

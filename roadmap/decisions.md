@@ -709,6 +709,9 @@ question the person cannot usefully answer. Packages are applied oldest product 
 the newest runtime's files and detection values are the bottle's. Revisit if a title's own
 package installs into the Windows folder something that must not be there before it asks.
 *2026-10-31.*
+On a 64-bit machine the keys go where that Windows keeps them: a package's in its component's
+view, and a Steam script's under Wow6432Node, which is where Steam writes them there (Steamworks'
+InstallScripts page). *2026-12-23.*
 
 **A68. A GLSL program's generic attribute 0 is the vertex position, and generic attributes alias
 the conventional arrays.** OpenGL 2.0 lets an implementation alias them or not (section 2.7);
