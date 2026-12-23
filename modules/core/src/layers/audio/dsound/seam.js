@@ -567,6 +567,7 @@ const CALL_TEXT = {
  * The DirectSound library and everything behind it.
  *
  * @param {Object} deps
+ * @param {import('./buffers.js').SoundRun} [deps.run]
  * @param {import('../../../system/port.js').Port} deps.guest  Guest memory
  *     at the process's pointer width (the memory layer's port).
  * @param {(at: number) => void} [deps.free] Release guest samples or an effects workspace.
@@ -605,7 +606,7 @@ const CALL_TEXT = {
  *        seam tested alone has one.
  */
 export function createDirectSound({
-    guest, allocate, free, now, publishInterface, signal, callGuest, callerThread, divergence,
+    run, guest, allocate, free, now, publishInterface, signal, callGuest, callerThread, divergence,
     mtaUsage,
     pointerSize = 4, createInstance, played, soundDevice = ()=>true,
 })
@@ -1169,15 +1170,48 @@ export function createDirectSound({
         await runEffects(buffer, [{ from: 0, length: buffer.bytes }], thread);
     };
 
+    /**
+     * The second range is written even when empty. A caller that reads an
+     * old address there splices sound from a previous lock into its stream.
+     * @param {number[]} args @param {number} first @param {number} length
+     * @param {number} wrap @param {number} rest
+     */
+    const answerLock = (args, first, length, wrap, rest)=>{
+        answerPtr(args[2], first);
+        answer32(args[3], length);
+        answerPtr(args[4], wrap);
+        answer32(args[5], rest);
+    };
+
+    // An effect may finish after the guest's argument words belong to another call.
+    /** @param {any} buffer @param {number[]} args */
+    const applyEffects = (buffer, args)=>{
+        /** @type {{ from: number, length: number }[]} */
+        const spans = [];
+        for (let i = 0; i < 4; i += 2)
+        {
+            const at = args[i];
+            const length = args[i + 1] >>> 0;
+            if (at && length)
+            {
+                const from = at - buffer.address;
+                spans.push({ from, length: Math.min(length, buffer.bytes - from) });
+            }
+        }
+        return andThen(withEffects(buffer, ()=>runEffects(buffer, spans, callerThread?.())),
+            ()=>DS_OK);
+    };
+
     /** @type {Record<string, (target: any, args: number[]) => number | Promise<number>>} */
     const bufferMethods = {
         /** HRESULT GetCurrentPosition(LPDWORD play, LPDWORD write) */
-        GetCurrentPosition(buffer, [play, write]){
+        GetCurrentPosition(buffer, args){
             calls.GetCurrentPosition = (calls.GetCurrentPosition || 0) + 1;
             deliver(buffer);
-            const { play: at, write: ahead } = buffer.cursors();
-            answer32(play, at);
-            answer32(write, ahead);
+            const at = buffer.playCursor();
+            const ahead = buffer.writeCursor(at);
+            answer32(args[0], at);
+            answer32(args[1], ahead);
             record('GetPos', '', buffers.indexOf(buffer), at, ahead, buffer.status());
             return DS_OK;
         },
@@ -1232,7 +1266,7 @@ export function createDirectSound({
             // After the stop, so the call itself sets DSBPN_OFFSETSTOP: a
             // program stops a buffer and at once waits to be told it has.
             deliver(buffer);
-            record(`b${buffers.indexOf(buffer)} Stop cursor=${buffer.cursors().play}`);
+            record(`b${buffers.indexOf(buffer)} Stop cursor=${buffer.playCursor()}`);
             return DS_OK;
         },
 
@@ -1251,7 +1285,11 @@ export function createDirectSound({
          * HRESULT Lock(DWORD offset, DWORD bytes, LPVOID* p1, LPDWORD n1,
          *              LPVOID* p2, LPDWORD n2, DWORD flags)
          */
-        Lock(buffer, [offset, bytes, p1, n1, p2, n2, flags]){
+        Lock(buffer, args){
+            const offset = args[0];
+            const bytes = args[1];
+            const p1 = args[2];
+            const n1 = args[3];
             calls.Lock = (calls.Lock || 0) + 1;
             record('Lock', '', buffers.indexOf(buffer), offset >>> 0, bytes >>> 0);
             if (p1 === 0)
@@ -1264,26 +1302,20 @@ export function createDirectSound({
                 return DSERR_INVALIDPARAM;
             }
             deliver(buffer);
-            const ranges = buffer.lockRange(offset, bytes, flags >>> 0);
-            const none = { address: 0, bytes: 0 };
-            const { first, second } = ranges ?? { first: none, second: none };
-            answerPtr(p1, first.address);
-            answer32(n1, first.bytes);
-            // The second range is written wherever the caller offered somewhere
-            // to put it, zero included: a caller that passed pointers and reads
-            // a stale value there splices audio from a previous lock. Either of
-            // the two may be missing, even when the lock wraps.
-            answerPtr(p2, second.address);
-            answer32(n2, second.bytes);
-            return ranges ? DS_OK : DSERR_INVALIDPARAM;
+            if (buffer.lockRange(offset, bytes, args[6] >>> 0, args, answerLock))
+            {
+                return DS_OK;
+            }
+            answerLock(args, 0, 0, 0, 0);
+            return DSERR_INVALIDPARAM;
         },
 
         /** HRESULT Unlock(LPVOID p1, DWORD n1, LPVOID p2, DWORD n2) */
-        Unlock(buffer, [p1, n1, p2, n2]){
+        Unlock(buffer, args){
             record('Unlock', '', buffers.indexOf(buffer));
             // A range is named by its pointer; the sizes are not looked at,
             // save by the effects, which run over what was written.
-            if (!buffer.unlock([p1, p2].filter(at=>at !== 0)))
+            if (!buffer.unlock(args[0], args[2]))
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -1291,12 +1323,7 @@ export function createDirectSound({
             {
                 return DS_OK;
             }
-            const spans = [[p1, n1 >>> 0], [p2, n2 >>> 0]]
-                .filter(([at, length])=>at !== 0 && length > 0)
-                .map(([at, length])=>({ from: at - buffer.address,
-                    length: Math.min(length, buffer.bytes - (at - buffer.address)) }));
-            return andThen(withEffects(buffer, ()=>runEffects(buffer, spans, callerThread?.())),
-                ()=>DS_OK);
+            return applyEffects(buffer, args);
         },
 
         /** HRESULT GetCaps(LPDSBCAPS caps) */
@@ -1617,7 +1644,7 @@ export function createDirectSound({
             guest.fill(address, resolved.bitsPerSample === 8 ? 0x80 : 0, bytes);
 
             const buffer = createSoundBuffer({
-                bytes, address, format: resolved, now, primary, capabilities: flags,
+                run, bytes, address, format: resolved, now, primary, capabilities: flags,
                 // The device's own, which the program can ask for again after
                 // releasing every reference it had.
                 kept: primary ? ()=>root.references > 0 : undefined,
@@ -1660,7 +1687,7 @@ export function createDirectSound({
             // program duplicates a sound to play it twice at once without
             // paying for the audio twice.
             const copy = createSoundBuffer({
-                bytes: source.bytes,
+                run, bytes: source.bytes,
                 address: source.address,
                 format: source.format,
                 now,
@@ -2297,12 +2324,37 @@ export function createDirectSound({
         ]);
     };
 
+    /** Only a call that wakes the buffer can release its last reference. @param {any} buffer */
+    const prune = buffer=>{
+        if (!buffer.reachable() && !activeEffects.has(buffer))
+        {
+            dropScratch(buffer);
+            buffer.dispose();
+            awake.delete(buffer);
+            const index = buffers.indexOf(buffer);
+            if (index >= 0)
+            {
+                buffers.splice(index, 1);
+                if (!buffer.sharedSamples || --buffer.sharedSamples.owners === 0)
+                {
+                    free?.(buffer.address);
+                }
+            }
+        }
+    };
+
     return {
         publisher,
         /** How many times a program asked what sound devices there are. */
         enumerations: ()=>enumerations,
         /** For tests and for whoever wants to look at a buffer without a guest. */
         buffers: ()=>buffers,
+        dispose(){
+            for (const buffer of buffers)
+            {
+                buffer.dispose();
+            }
+        },
 
         /**
          * The buffers a look has something to do with (`awake` above). Each is
@@ -2327,24 +2379,7 @@ export function createDirectSound({
          * `buffers()` once a turn was walking a list that only ever grew.
          */
         pruneReleased(){
-            // A buffer's references move only by a call that wakes it.
-            for (const buffer of awake)
-            {
-                if (!buffer.reachable() && !activeEffects.has(buffer))
-                {
-                    dropScratch(buffer);
-                    awake.delete(buffer);
-                    const index = buffers.indexOf(buffer);
-                    if (index >= 0)
-                    {
-                        buffers.splice(index, 1);
-                        if (!buffer.sharedSamples || --buffer.sharedSamples.owners === 0)
-                        {
-                            free?.(buffer.address);
-                        }
-                    }
-                }
-            }
+            awake.forEach(prune);
         },
 
         /** What a program last asked for: DSSCL_WRITEPRIMARY makes the primary buffer heard. */
