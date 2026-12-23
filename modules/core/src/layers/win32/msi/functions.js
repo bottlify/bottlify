@@ -541,8 +541,10 @@ export function createMsiFunctions(host){
      *     loads, frees and calls is that thread's, read once at the call --
      *     past an await, the thread on the processor is any other, which may
      *     be in the middle of its own code.
+     * @param {import('./engine.js').EngineHost} [within]  The installation this one is
+     *     part of, whose undoing undoes this one's changes too.
      */
-    const engineFor = (session, thread)=>{
+    const engineFor = (session, thread, within)=>{
         let engine = engines.get(session);
         if (!engine)
         {
@@ -555,10 +557,10 @@ export function createMsiFunctions(host){
                 commit: [],
                 async: [],
                 host: {
-                    files: host.files,
+                    files: within?.files ?? host.files,
                     memory,
-                    hive: host.hive,
-                    registration,
+                    hive: within?.hive ?? host.hive,
+                    registration: within?.registration ?? registration,
                     message: (type, record)=>deliver(type, record, session, made.thread),
                     openHandle: (owner, deferred)=>open('session', { session: owner, deferred },
                         owner.db),
@@ -573,9 +575,9 @@ export function createMsiFunctions(host){
                     unregisterTypeLib: (libId, major, minor, language)=>
                         unregisterTypeLib(libId, major, minor, language, made.thread),
                     removeProduct: (product, features)=>maintain(product,
-                        `REMOVE=${quoted(features)}`, made.thread),
+                        `REMOVE=${quoted(features)}`, made.thread, made.host),
                     installNested: (kind, source, commandLine)=>installNested(session, kind,
-                        source, commandLine, made.thread),
+                        source, commandLine, made),
                     cachePackage,
                     runScript: script=>runScript(made, script),
                     applyDelta: (old, delta, output)=>{
@@ -587,7 +589,11 @@ export function createMsiFunctions(host){
                         {
                             const kept = entry.fresh
                                 ? await keepCopy(entry.path, folder, '.msp') : entry.path;
-                            registration.registerPatch(productCode, entry.patch.code,
+                            if (entry.fresh && kept)
+                            {
+                                made.rollback?.created(kept);
+                            }
+                            made.host.registration.registerPatch(productCode, entry.patch.code,
                                 kept ?? entry.path, entry.transforms);
                         }
                         const removed = session.getProperty('MSIPATCHREMOVE').split(';')
@@ -596,11 +602,11 @@ export function createMsiFunctions(host){
                         {
                             const local = registration.patches(productCode)
                                 .find(item=>item.code.toUpperCase() === code.toUpperCase());
-                            registration.unregisterPatch(productCode, code);
+                            made.host.registration.unregisterPatch(productCode, code);
                             if (local && local.localPackage.toLowerCase()
                                 .startsWith(folder.toLowerCase()))
                             {
-                                host.files.remove(local.localPackage);
+                                made.host.files.remove(local.localPackage);
                             }
                         }
                     },
@@ -1479,8 +1485,11 @@ export function createMsiFunctions(host){
      * @param {unknown} [thread]  Whose call the installation answers.
      * @param {{ db: import('./database.js').Database, packagePath: string }} [given]
      *     The package already open, for one nested in another's storage.
+     * @param {import('./engine.js').EngineHost} [within]  As `engineFor` takes it.
      */
-    const installPackage = async(path, commandLine, thread = host.callerThread(), given)=>{
+    const installPackage = async(path, commandLine, thread = host.callerThread(), given,
+        within)=>
+    {
         const session = await openSession(path, commandLine, given);
         if (typeof session === 'number')
         {
@@ -1489,7 +1498,7 @@ export function createMsiFunctions(host){
         heldFiles.keep(session.db);
         try
         {
-            return await installSession(session, path, thread);
+            return await installSession(session, path, engineFor(session, thread, within));
         }
         finally
         {
@@ -1500,9 +1509,11 @@ export function createMsiFunctions(host){
     /**
      * The installation of an opened package.
      *
-     * @param {import('./session.js').Session} session @param {string} path @param {unknown} thread
+     * @param {import('./session.js').Session} session @param {string} path
+     * @param {import('./engine.js').Engine} engine
      */
-    const installSession = async(session, path, thread)=>{
+    const installSession = async(session, path, engine)=>{
+        const { thread } = engine;
         session.setProperty('ACTION', session.getProperty('ACTION') || 'INSTALL');
         const advertising = session.getProperty('ACTION') === 'ADVERTISE';
         if (advertising && session.getProperty('ADVERTISE') === '')
@@ -1510,7 +1521,6 @@ export function createMsiFunctions(host){
             session.setProperty('ADVERTISE', 'ALL');
         }
         session.setProperty('EXECUTEACTION', advertising ? 'ADVERTISE' : 'INSTALL');
-        const engine = engineFor(session, thread);
         await deliver(INSTALLMESSAGE.INITIALIZE, createRecord(0), session, thread);
         const level = uiLevel & 0x0f;
         const ui = level === INSTALLUILEVEL.FULL || level === INSTALLUILEVEL.REDUCED;
@@ -1581,10 +1591,12 @@ export function createMsiFunctions(host){
      *
      * @param {string | null} productCode @param {string} request
      * @param {unknown} [thread]  Whose call the installation answers.
+     * @param {import('./engine.js').EngineHost} [within]  As `engineFor` takes it.
      */
-    const maintain = async(productCode, request, thread = host.callerThread())=>{
+    const maintain = async(productCode, request, thread = host.callerThread(), within)=>{
         const local = localPackage(productCode);
-        return typeof local === 'number' ? local : installPackage(local, request, thread);
+        return typeof local === 'number' ? local
+            : installPackage(local, request, thread, undefined, within);
     };
 
     /**
@@ -1595,18 +1607,19 @@ export function createMsiFunctions(host){
      *
      * @param {import('./session.js').Session} parent
      * @param {'storage' | 'path' | 'product'} kind @param {string} source
-     * @param {string} commandLine @param {unknown} thread
+     * @param {string} commandLine @param {import('./engine.js').Engine} engine  The parent's.
      */
-    const installNested = async(parent, kind, source, commandLine, thread)=>{
+    const installNested = async(parent, kind, source, commandLine, engine)=>{
+        const { thread, host: within } = engine;
         if (kind === 'product')
         {
-            return maintain(source, commandLine, thread);
+            return maintain(source, commandLine, thread, within);
         }
         if (kind === 'path')
         {
             const path = /^[A-Za-z]:\\|^\\\\/.test(source) ? source
                 : `${parent.sourceDir}${source}`;
-            return installPackage(path, commandLine, thread);
+            return installPackage(path, commandLine, thread, undefined, within);
         }
         const compound = parent.db.compound;
         const storage = compound ? [...compound.root.children.values()]
@@ -1618,7 +1631,7 @@ export function createMsiFunctions(host){
         const db = await openDatabase({ ...compound, root: storage }).catch(()=>null);
         return db ? installPackage(source, commandLine, thread,
             { db, packagePath: `${parent.packagePath.slice(0,
-                parent.packagePath.lastIndexOf('\\') + 1)}${source}.msi` })
+                parent.packagePath.lastIndexOf('\\') + 1)}${source}.msi` }, within)
             : ERROR_INSTALL_PACKAGE_INVALID;
     };
 

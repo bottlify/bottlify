@@ -179,7 +179,9 @@ export function prefixOptions(media, under = {}){
 
 /**
  * The entry point a bundle will be started from: the largest executable that
- * does not name itself a setup program, outside the Windows directory.
+ * does not name itself a setup program, outside the Windows directory and
+ * Common Files, whose programs are components others share: a setup that failed
+ * leaves those and none of its own.
  *
  * A guess, corrected in the manifest by hand, which is why the manifest is a
  * separate file. The words matched are what such programs are called, not what
@@ -191,6 +193,7 @@ export function prefixOptions(media, under = {}){
 export function guessEntry(files){
     const executables = files
         .filter(file=>fold(file.path).endsWith('.exe') && !fold(file.path).startsWith('windows\\'))
+        .filter(file=>!/^program files( \(x86\))?\\common files\\/i.test(file.path))
         .filter(file=>!/(unins|setup|install|patch|repair|launcher)/i.test(file.path))
         .sort((a, b)=>sizeOf(b) - sizeOf(a));
     return executables[0]?.path ?? null;
