@@ -145,6 +145,45 @@ calculated). Such a stretch leaves out any frame with CHECK, so a closed, absent
 the table's. The locals would have to be dropped after every host call, as deltas are; my prototype
 did not do that.
 
+## Step 2 before its code: a region goes to the table, not the process
+
+Read from the code on 2026-12-23, nothing of it built. Both widths, one mechanism.
+
+**A miss** is a flat region's access that finds no memory where the constant says: a read whose
+address is past the run's reach, or a page with `AWAY` (a frame off its home, or none given). It
+leaves before the instruction with a vector of its own; today it leaves as a fault, and the host
+finds out which. The interpreter makes the access, or faults it if the page is closed.
+
+1. **How often one is left for the other.** A region counts its misses. At the eighth (guessed; to be
+   measured) its key joins `tabledKeys`, beside `ownKeys` and `frameFallbacks` in `variants.js`, the
+   region is unpublished as `frameMissed` does it, and it is formed again reading the table. A loop
+   that misses every turn is interpreted for eight turns and until the new code is there, then never
+   leaves for this again. It does not go back to flat by itself: one that did could change sides for
+   ever. A relink may, when no frame is off its home any more.
+2. **What tells the two apart.** `flat` is a field of a region's record and `-f` a part of its store
+   key already, but every place that forms asks the process (`!rt.mapped`, seven of them); they would
+   ask the key. A module is flat or not as a whole, so a batch and a relink's chunk take regions of
+   one kind. The entry hash holds one function an entry, whichever is published. A flat function is
+   true for any process of the layout and at any time, because what the constant misses is said by the
+   page's flag, set before the frame moves: that is so today. Executors keep marks of their own; one
+   that lags runs flat code that is still right, and misses its own eight times.
+3. **The process switch goes.** `run-strays.js`, `runLeft` by strays and `HOMES_WAIT_MS` with it: a
+   miss is the region's. What stays: a process that got no run is made with every key on the table;
+   and `runHoled` / `runWhole`, which choose tested or untested reads and not the table. The case to
+   prove is a run given up by Cellar (`WINDOW_LEFT`): its frames may then go anywhere, all of it must
+   read the table, and this is the one place a process-wide drop may have to stay.
+4. **The wasm.** Two variants of one region are never published together, so what is held twice is the
+   old module until its last region goes. The rows of the bench miss nothing. Counted as `tabled`
+   regions and their bytes in the diagnostics, on the rows, `pieces.c` and Doom's record.
+5. **The gate.** `corpus-flat.itest.js` and `flat-space.itest.js` run flat beside the interpreter. New:
+   seeded programs at both widths with pointers into the run, past it and past 4 GiB, and between
+   turns a frame put out, brought back, laid off its home, unmapped, given again or closed; flat with
+   the marks, all on the table and interpreted compared in registers, memory and faults. It has to
+   fail with the `AWAY` test taken out.
+
+At 64 bits besides: Cellar's window asked for by a long process, `inRun` and `flatAddressing` taking a
+space past 4 GiB, a read's compare on the whole address, and a store's test of the high half.
+
 ## What it costs and brings
 
 - **Wasm** (measured, eight rows): one run 0.74 of now's bytes; locals with the table behind them
