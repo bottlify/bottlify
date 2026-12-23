@@ -32,10 +32,13 @@ const WORKER_AT = 0x100;
  * Exits with what `body` leaves in eax, run with its thread's StackBase in ebx: by the first
  * thread, or by a `second` one it makes and waits beside.
  *
- * @param {32 | 64} bits @param {any[]} body @param {boolean} [second]
+ * @param {32 | 64} bits
+ * @param {any[] | ((call: (at: number, name: string) => number[]) => any[])} body  or what makes
+ *     it, given how a call `at` bytes into it is made
+ * @param {boolean} [second]
  */
 const programOf = (bits, body, second = false)=>buildExe({ bits, codeSize: 0x200,
-    imports: { 'KERNEL32.dll': ['ExitProcess', 'CreateThread', 'Sleep'] },
+    imports: { 'KERNEL32.dll': ['ExitProcess', 'CreateThread', 'Sleep', 'VirtualQuery'] },
     code: ({ iat, code })=>{
         /** @param {number[]} bytes @param {number} from @param {string} name */
         const call = (bytes, from, name)=>{
@@ -43,8 +46,14 @@ const programOf = (bits, body, second = false)=>buildExe({ bits, codeSize: 0x200
                 : iat(name) - (code(from + bytes.length) + 6)));
         };
         const from = second ? WORKER_AT : 0;
-        const bytes = assemble([...STACK_BASE[bits], ...body,
-            ...bits === 32 ? [0x50] : [0x48, 0x83, 0xec, 0x28, 0x89, 0xc1]]);
+        const bytes = assemble([...STACK_BASE[bits], ...typeof body === 'function'
+            ? body((at, name)=>{
+                /** @type {number[]} */
+                const made = [];
+                call(made, from + STACK_BASE[bits].length + at, name);
+                return made;
+            }) : body,
+        ...bits === 32 ? [0x50] : [0x48, 0x83, 0xec, 0x28, 0x89, 0xc1]]);
         call(bytes, from, 'ExitProcess');
         if (!second)
         {
@@ -168,6 +177,38 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 0x0b, 0x06, ...wide, 0x83, 0xc6, 0x04, ...wide, 0x39, 0xde,
                 { jump: 'jnz', to: 'next' }];
             assert.equal(await exitOf(t, programOf(bits, scan), {}), 0);
+        });
+
+    test(`${bits} bits: VirtualQuery and the thread block agree on where the stack lies`,
+        { timeout: 120_000 }, async t=>{
+            // VirtualQuery(StackBase - 1): committed, its end StackBase and its allocation's
+            // start StackLimit; whatever differs is left in eax.
+            const before = bits === 32
+                // sub esp, 64; mov esi, esp; push 28; push esi; lea eax, [ebx-1]; push eax
+                ? [0x83, 0xec, 0x40, 0x89, 0xe6, 0x6a, 0x1c, 0x56, 0x8d, 0x43, 0xff, 0x50]
+                // sub rsp, 120; lea rsi, [rsp+48]; lea rcx, [rbx-1]; mov rdx, rsi; mov r8d, 48
+                : [0x48, 0x83, 0xec, 0x78, 0x48, 0x8d, 0x74, 0x24, 0x30, 0x48, 0x8d, 0x4b, 0xff,
+                    0x48, 0x89, 0xf2, 0x41, 0xb8, 48, 0, 0, 0];
+            const after = bits === 32
+                // eax = State ^ MEM_COMMIT; ecx = BaseAddress + RegionSize - StackBase;
+                // ecx = AllocationBase - StackLimit
+                ? [0x8b, 0x46, 0x10, 0x35, ...u32(0x1000), 0x8b, 0x0e, 0x03, 0x4e, 0x0c,
+                    0x29, 0xd9, 0x09, 0xc8, 0x8b, 0x4e, 0x04, 0x64, 0x2b, 0x0d, ...u32(8),
+                    0x09, 0xc8]
+                : [0x8b, 0x46, 0x20, 0x35, ...u32(0x1000), 0x48, 0x8b, 0x0e, 0x48, 0x03, 0x4e,
+                    0x18, 0x48, 0x29, 0xd9, 0x09, 0xc8, 0x48, 0x8b, 0x4e, 0x08, 0x65, 0x48,
+                    0x2b, 0x0c, 0x25, ...u32(16), 0x09, 0xc8];
+            assert.equal(await exitOf(t, programOf(bits,
+                call=>[...before, ...call(before.length, 'VirtualQuery'), ...after]), {}), 0);
+        });
+
+    test(`${bits} bits: the stack's lowest bytes are the program's, StackLimit's first`,
+        { timeout: 120_000 }, async t=>{
+            // mov ecx, StackLimit; mov dword [ecx], 7; mov eax, [ecx]
+            const limit = bits === 32 ? [0x64, 0x8b, 0x0d, ...u32(8)]
+                : [0x65, 0x48, 0x8b, 0x0c, 0x25, ...u32(16)];
+            assert.equal(await exitOf(t, programOf(bits,
+                [...limit, 0xc7, 0x01, ...u32(7), 0x8b, 0x01]), {}), 7);
         });
 
     for (const reserve of [0x10000, 0x20000, 0x100000, 0x180000, 0x800000])
