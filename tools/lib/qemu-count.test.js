@@ -92,7 +92,8 @@ test('code V8\'s second compiler made in place is listed once the modules are ma
             // f(n): a loop of n turns, adding them up
             const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 6, 1, 0x60, 1,
                 0x7f, 1, 0x7f, 3, 2, 1, 0, 7, 5, 1, 1, 0x66, 0, 0, 0x0a, 0x1b, 1, 0x19, 1, 1,
-                0x7f, 3, 0x40, 0x20, 1, 0x20, 0, 0x6a, 0x21, 1, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b,
+                0x7f, 3, 0x40,
+                0x20, 1, 0x20, 0, 0x6a, 0x21, 1, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b,
                 0x20, 1, 0x0b]);
             const { f } = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
             for (let k = 0; k < 200; k++)
