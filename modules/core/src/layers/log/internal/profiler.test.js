@@ -589,6 +589,33 @@ test('a frame records the CPU and graphics notes where its reader will find them
     assert.ok(made < 24, `${made} bytes a noted frame`);
 });
 
+test('fractional waits stay exact across history wrap without a dictionary a frame', async()=>{
+    const counted = countingTables();
+    const journal = createJournal({ run: testRun, now: ()=>0 });
+    const { profiler } = harness({ tables: counted.tables, frames: 3,
+        run: testRun, intern: journal.intern, word: journal.word });
+    let sequence = 0;
+    const frame = ()=>{
+        profiler.beginFrame();
+        profiler.note('idle-wait', ++sequence);
+        profiler.note('idle-wait', 1 / 3);
+        profiler.note('instructions', 12);
+        profiler.endFrame(false);
+    };
+    const made = await bytesPerCall(frame);
+    const before = profiler.frames(3);
+    const last = sequence;
+    for (let at = 0; at < 4; at++)
+    {
+        frame();
+    }
+    assert.deepEqual(before.map((/** @type {any} */ one)=>one.notes['idle-wait']),
+        [last - 2 + 1 / 3, last - 1 + 1 / 3, last + 1 / 3]);
+    assert.deepEqual(profiler.frames(1)[0].notes,
+        { 'idle-wait': sequence + 1 / 3, instructions: 12 });
+    assert.ok(made < 24, `${made} bytes a noted frame`);
+});
+
 test('local notes survive a full dictionary, a full shared row and precision past millionths', ()=>{
     const counted = countingTables();
     const journal = createJournal({ run: testRun, now: ()=>0 });
