@@ -26,7 +26,7 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
-import { handlersOf, sourceOf } from '../lib/handler-parameters.mjs';
+import { handlersOf, sourceOf } from './handler-parameters.mjs';
 import { parametersOf, partsOf, resultKindOf } from '../../modules/core/src/system/signature.js';
 import { layerAt } from './check-wide-addresses.mjs';
 

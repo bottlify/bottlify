@@ -1440,11 +1440,11 @@
    "command": "node tools/checks/check-signatures.mjs [--write] [--list [library]]",
    "tests": [
     "tools/checks/check-signatures.test.js",
-    "tools/lib/handler-parameters.test.js"
+    "tools/checks/handler-parameters.test.js"
    ],
    "parts": [
     "tools/checks/signatures-baseline.json",
-    "tools/lib/handler-parameters.mjs"
+    "tools/checks/handler-parameters.mjs"
    ]
   },
   {
