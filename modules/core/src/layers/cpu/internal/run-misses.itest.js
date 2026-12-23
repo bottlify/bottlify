@@ -1,0 +1,201 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The gate of the two ways translated code finds memory in one process: a region over the
+ * space's one run (`inRun`), and one that kept missing it and reads the frame table, calling
+ * each other. Seeded programs at both widths, whose pointers lie in the run and out of it and
+ * whose host lays frames elsewhere, gives them again and puts them out between two pushes, run
+ * so, with every region at the table, and interpreted: registers, memory and faults the same.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createMemory } from '@bottlify/cellar';
+import * as engine from '../../../../../cork/src/index.js';
+import { le, random } from '../../../../../cork/src/testing/frame-programs.js';
+import { testAccount, testPageFile } from '../testing.fixture.js';
+import { createCorkHost } from './cork-host.js';
+
+const FRAME = 0x10000;
+const PORT = 0x1234;
+const CODE = 0x20000;
+/** Called from the loop, with accesses of its own off the turn's pointers. */
+const ROUTINE = CODE + 0x800;
+/** The program's stack, memory of its own as a fiber's is: a thread's is pinned at its home
+ * (decisions.md B13). A push from `START` goes into the frame below. */
+const STACK = [0x100000, 0x120000];
+const THREAD_STACK = [0x700000, 0x720000];
+const START = 0x110010;
+const NEAR = 0x200000;
+const NEAR_FRAMES = 4;
+/** Lies where `NEAR`'s first frame does: a page at two addresses. */
+const TWIN = 0x500000;
+/** Past the run at 64 bits. */
+const FAR = 0x140050000;
+const TABLE = 0x600000;
+const TURNS = 600;
+/** The turn's second pointers lie this far past the first. */
+const SECOND = 0x4000;
+/** A trap each so many turns. */
+const EVERY = 32;
+const REGISTERS = /** @type {const} */ (['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi']);
+
+/**
+ * The program and what its host does at each trap.
+ *
+ * @param {number} seed @param {32 | 64} bits
+ */
+function programOf(seed, bits){
+    const pick = random(seed);
+    const wide = bits === 64 ? [0x48] : [];
+    /** @param {number} rm  6 esi, 7 edi @param {number} reg */
+    const at = (rm, reg)=>[0x80 | reg << 3 | rm, ...le(pick(0x80) - 0x40 | 0)];
+    const forms = [
+        ()=>[0x8b, ...at(6, 0)], //                      mov eax, [esi+d]
+        ()=>[0x33, ...at(7, 3)], //                      xor ebx, [edi+d]
+        ()=>[0x89, ...at(6, 3)], //                      mov [esi+d], ebx
+        ()=>[0x01, ...at(7, 0)], //                      add [edi+d], eax
+        ()=>[0x0f, 0xb7, ...at(7, 0)], //                movzx eax, word [edi+d]
+        ()=>[0x88, ...at(7, 3)], //                      mov [edi+d], bl
+        ()=>[0x66, 0x89, ...at(6, 0)], //                mov [esi+d], ax
+        ()=>[0xf3, 0x0f, 0x6f, ...at(6, 1), 0xf3, 0x0f, 0x7f, ...at(7, 1)], // movdqu, twice
+        ()=>[0x50, 0x53, 0x58, 0x5b], //                 push eax; push ebx; pop eax; pop ebx
+        ()=>[0xc1, 0xc3, 1 + pick(30)], //               rol ebx, n
+    ];
+    const some = (/** @type {number} */ n)=>Array.from({ length: n },
+        ()=>forms[pick(forms.length)]()).flat();
+    // mov esi, [ebp+ecx*8]; mov edi, [ebp+ecx*8+SECOND]
+    const load = [...wide, 0x8b, 0x74, 0xcd, 0x00, ...wide, 0x8b, 0xbc, 0xcd, ...le(SECOND)];
+    const body = [...load, ...some(3 + pick(4))];
+    body.push(0xe8, ...le(ROUTINE - (CODE + body.length + 5)), ...some(2 + pick(3)));
+    // test cl, EVERY - 1; jnz past; push eax; push ebx; out dx, al; pop eax; pop ebx
+    body.push(0xf6, 0xc1, EVERY - 1, 0x75, 0x05, 0x50, 0x53, 0xee, 0x58, 0x5b);
+    // dec ecx; jnz loop; hlt
+    body.push(0xff, 0xc9, 0x0f, 0x85);
+    body.push(...le(-(body.length + 4)), 0xf4);
+    const routine = [...some(2 + pick(4)), 0xc3];
+    // Which pointers a program has, so some regions never leave the run and some always do.
+    const kinds = [[0], [0, 0, 0, 1], [1], [0, 1]][seed % 4];
+    const pointer = ()=>{
+        const near = NEAR + pick(NEAR_FRAMES * 4) * (FRAME / 4) + 0x100 + pick(0x40);
+        const away = bits === 64 && pick(2) === 0 ? FAR + pick(8) * (FRAME / 4) + 0x100
+            : TWIN + pick(4) * (FRAME / 4) + 0x100 + pick(0x40);
+        // About the end of a frame too, short of the last.
+        return kinds[pick(kinds.length)] === 1 ? away
+            : pick(4) === 0 ? NEAR + (1 + pick(NEAR_FRAMES - 1)) * FRAME - pick(0x20) : near;
+    };
+    const table = Array.from({ length: 2 }, ()=>Array.from({ length: TURNS + 1 }, pointer));
+    /** @type {((h: any) => void)[]} */
+    const deeds = [
+        ()=>{},
+        h=>{
+            const frame = NEAR + (1 + pick(NEAR_FRAMES - 1)) * FRAME;
+            h.unback(frame, frame + FRAME);
+            assert.ok(h.back(frame, frame + FRAME));
+        },
+        h=>{
+            const frame = NEAR + pick(NEAR_FRAMES) * FRAME;
+            h.frames().evictNow(frame, FRAME);
+        },
+        // The frame the two pushes went into, laid where another lies.
+        h=>{
+            const own = h.shareFrames(TWIN + 2 * FRAME, FRAME);
+            assert.ok(own !== null && h.shareFrames(STACK[0], FRAME, own) !== null);
+        },
+        // Closed for good: the program may end in its fault.
+        h=>h.pageAccess(NEAR + 3 * FRAME + 0x4000, 0x1000, false),
+    ];
+    const plan = Array.from({ length: TURNS / EVERY + 1 },
+        (_, k)=>(k === 3 + seed % 5 ? 3 : k === 15 && seed % 3 === 0 ? 4 : pick(3)));
+    return { body, routine, table, act: (/** @type {any} */ h, /** @type {number} */ k)=>
+        deeds[plan[k]](h) };
+}
+
+/**
+ * @param {number} seed @param {32 | 64} bits @param {object} cork
+ */
+async function run(seed, bits, cork){
+    const { body, routine, table, act } = programOf(seed, bits);
+    const memory = await createMemory({ memory: { hot: 2 ** 30, window: 2 ** 31 } });
+    const h = createCorkHost({ memoryBudget: testAccount(), engine, run: memory,
+        memorySize: 2 ** 30, ...bits === 64 ? { bits, space: 2 ** 33 } : { space: 2 ** 31 },
+        trapPort: PORT, entryVector: 0x7000, initialStack: START, stack: /** @type {any} */ (THREAD_STACK),
+        closedBelow: FRAME, pageFile: testPageFile(),
+        cork: { sliceMs: Infinity, hashSlots: 1 << 16, hotThreshold: 1, worker: false,
+            clock: 'virtual', ...cork } });
+    const data = [[NEAR, NEAR + NEAR_FRAMES * FRAME], [TWIN, TWIN + FRAME],
+        ...bits === 64 ? [[FAR, FAR + 3 * FRAME]] : []];
+    for (const [from, to] of [[CODE, CODE + FRAME], STACK, THREAD_STACK, [TABLE, TABLE + FRAME],
+        [TWIN + 2 * FRAME, TWIN + 3 * FRAME], ...data])
+    {
+        assert.ok(h.back(from, to));
+    }
+    const own = h.shareFrames(NEAR, FRAME);
+    assert.ok(own !== null && h.shareFrames(TWIN, FRAME, own) !== null);
+    h.writePhysical(CODE, Uint8Array.from(body));
+    h.writePhysical(ROUTINE, Uint8Array.from(routine));
+    table.forEach((column, k)=>h.writePhysical(TABLE + k * SECOND,
+        new Uint8Array(BigUint64Array.from(column, BigInt).buffer)));
+    for (const [from, to] of data)
+    {
+        h.writePhysical(from, Uint8Array.from({ length: to - from }, (_, i)=>i * 7 + (i >> 8)));
+    }
+    /** @type {{ eip: number, address: number, errorCode: number } | null} */
+    let fault = null;
+    h.onFault((/** @type {any} */ { eip, address, errorCode })=>{
+        fault = { eip, address, errorCode };
+        return true;
+    });
+    let traps = 0;
+    h.onTrap(()=>act(h, traps++));
+    for (const [name, value] of Object.entries({ eax: seed, ebx: ~seed, ecx: TURNS, edx: PORT,
+        esp: START, ebp: TABLE, eip: CODE }))
+    {
+        h.writeReg32(/** @type {'eax'} */ (name), value);
+    }
+    for (let slices = 0; slices < 4000 && !h.halted(); slices++)
+    {
+        h.runSlice(500);
+        for (const at of [CODE, ROUTINE])
+        {
+            h.cork().noteHot(at, 0);
+        }
+        await h.cork().translatePending();
+    }
+    assert.ok(h.halted(), 'ended');
+    const { tabled, runMisses, framesMapped, regions } = h.corkDiagnostics();
+    const left = { fault, traps, registers: REGISTERS.map(name=>h.readReg32(name) >>> 0),
+        memory: data.map(([from, to])=>Buffer.from(h.readPhysical(from, to - from))
+            .toString('base64')) };
+    memory.close();
+    return { left, tabled, runMisses, framesMapped, regions };
+}
+
+const SEEDS = 24;
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`${bits} bits: a program cannot tell which of its regions read the frame table`,
+        { timeout: 600_000 }, async()=>{
+            const met = { tabled: 0, mixed: 0, faults: 0 };
+            for (let seed = 1; seed <= SEEDS; seed++)
+            {
+                const interpreted = await run(seed, bits, { translate: false, flatSpace: false });
+                const table = await run(seed, bits, { flatSpace: false });
+                const flat = await run(seed, bits, {});
+                assert.deepEqual(table.left, interpreted.left, `seed ${seed}: at the table`);
+                assert.deepEqual(flat.left, interpreted.left, `seed ${seed}: over the run`);
+                assert.deepEqual([flat.framesMapped, table.framesMapped, table.tabled],
+                    [false, true, 0], `seed ${seed}`);
+                met.tabled += flat.tabled;
+                met.mixed += Number(flat.tabled > 0 && flat.regions > flat.tabled);
+                met.faults += Number(flat.left.fault !== null);
+            }
+            assert.ok(met.tabled >= SEEDS / 2 && met.mixed > 2 && met.faults > 2,
+                JSON.stringify(met));
+        });
+}
