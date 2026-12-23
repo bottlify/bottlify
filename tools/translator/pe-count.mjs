@@ -144,12 +144,28 @@ const inner = async(root, workload, { variant, windows, cork, app, exe, args, fi
     const at = [];
     /** Times the code left for the host by then, a spent budget apart. @type {number[]} */
     const left = [];
+    // The program's own count is read off its whole report, whose walks of the translator's
+    // tables a window counts too: inside one it is read as few times as finds its end.
+    let ticks = 0;
+    let due = 0;
+    let before = 0;
+    let read = 0;
+    let most = 1;
     const watch = setInterval(()=>{
-        const retired = Number(cpu().instructions);
-        if (retired < bounds[at.length])
+        if (++ticks < due)
         {
             return;
         }
+        const retired = Number(cpu().instructions);
+        if (retired < bounds[at.length])
+        {
+            most = Math.max(most, (retired - before) / (ticks - read));
+            [before, read] = [retired, ticks];
+            due = at.length % 2 === 0 ? 0
+                : ticks + Math.max(1, Math.floor((bounds[at.length] - retired) / most / 2));
+            return;
+        }
+        [before, read, due] = [retired, ticks, 0];
         mark();
         at.push(retired);
         const { exits } = cpu().cork ?? {};
