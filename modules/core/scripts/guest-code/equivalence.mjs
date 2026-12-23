@@ -80,7 +80,6 @@ const SAVED = { ebx: 0x11111111, esi: 0x22222222, edi: 0x33333333, ebp: 0x444444
  * @property {number} [mxcsr]         MXCSR as the call finds it; 0x1f80, its reset, by default.
  * @property {number} [teb]           The calling thread's block in the data area, whose own
  *                                    address is laid in it at each width's place.
- * @property {number} [tsc]           What the time-stamp counter reads, 0 by default.
  */
 
 /**
@@ -251,8 +250,6 @@ const spanOf = fn=>(fn.uses.some(use=>use !== 'host') ? DATA_END - DATA : 0);
  *     x86-64 code, empty for none; a declared function has its own.
  */
 export function equivalence(compiled, sources, model, long){
-    /** The count every machine's `rdtsc` answers: the case's. */
-    let counter = 0;
     /** One machine per function: its translations kept from one input to the next. */
     /** @type {Map<string, ReturnType<typeof createTestMachine>>} */
     const machines = new Map();
@@ -304,7 +301,7 @@ export function equivalence(compiled, sources, model, long){
         let m = longMachines.get(name);
         if (!m)
         {
-            m = longMachine({ rdtsc: ()=>counter });
+            m = longMachine();
             const code = fn.code.slice();
             if (fn.host !== undefined)
             {
@@ -336,7 +333,6 @@ export function equivalence(compiled, sources, model, long){
             : type === 'ptr' ? BigInt((words[next++] ?? 0) >>> 0)
                 : argumentOf(words[next++] ?? 0, i)));
         const floats = fn.params.map(type=>type === 'f64' || type === 'f32' || type === 'f32bits');
-        counter = input.tsc ?? 0;
         new DataView(m.bytes().buffer).setBigUint64(m.layout.gsBase, BigInt(input.teb ?? 0), true);
         const before = m.read(DATA, span);
         const { entry, xmm, slots, halted } = callLong(m, CODE_64, { args, floats,
@@ -493,7 +489,7 @@ export function equivalence(compiled, sources, model, long){
         const fn = compiledOf(name);
         if (!m)
         {
-            m = createTestMachine({ rdtsc: ()=>counter });
+            m = createTestMachine();
             const code = fn.code.slice();
             if (fn.host !== undefined)
             {
@@ -532,7 +528,6 @@ export function equivalence(compiled, sources, model, long){
         }
         m.setEflags(2);
         m.setFsBase(input.teb ?? 0);
-        counter = input.tsc ?? 0;
         view.setUint16(m.layout.x87Control, input.control ?? 0x37f, true);
         view.setUint16(m.layout.x87Status, (input.status ?? 0) & 0xc7ff, true);
         view.setUint32(m.layout.mxcsr, input.mxcsr ?? 0x1f80, true);
@@ -691,7 +686,6 @@ export function equivalence(compiled, sources, model, long){
         };
         const entry = guestEntry(source, functionOf(name), {
             pointerSize,
-            tscLow: ()=>(input.tsc ?? 0) % 2 ** 32,
             ...input.teb === undefined ? {} : { teb: ()=>/** @type {number} */ (input.teb) },
             readMemory: (address, length)=>{
                 reach(address, length, 'read');
