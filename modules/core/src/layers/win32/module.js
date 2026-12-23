@@ -947,10 +947,11 @@ export function createWin32Module(){
             const endTasks = [leaveBytes];
             const processEnded = ()=>{
                 endTasks.splice(0).forEach(task=>task());
-                // Closing can change the table. Keep the numbers as they
-                // were on entry, without retaining every object through exit.
+                // Closing changes the table. Keep the numbers as they were on
+                // entry, in Windows' order, without retaining every object.
                 const closing = /** @type {number[]} */ ([]);
                 kernel.handles.visit((/** @type {number} */ handle)=>closing.push(handle));
+                closing.sort((a, b)=>a - b);
                 for (const handle of closing)
                 {
                     closeHandle(handle, true);
@@ -1643,7 +1644,7 @@ export function createWin32Module(){
                     }
                 };
                 kernel.handles.visit(take);
-                return result;
+                return result.sort((a, b)=>a.handle - b.handle);
             };
             /**
              * An open file a child inherits: Windows duplicates the handle into

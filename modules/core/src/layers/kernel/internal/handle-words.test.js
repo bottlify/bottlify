@@ -135,7 +135,7 @@ test('a handle granted fewer than all rights has no word: its calls are the host
         const narrow = handles.open('event', event, 0x20002);
         assert.equal(signalled(all), true);
         assert.equal(wordOf(narrow), HANDLE_WORD.NONE);
-        assert.deepEqual(handles.list().map(entry=>entry.access), [null, 0x20002]);
+        assert.deepEqual([handles.access(all), handles.access(narrow)], [null, 0x20002]);
     });
 
 test('a table placed again clears the old one and writes only the new', ()=>{

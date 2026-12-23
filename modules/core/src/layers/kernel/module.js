@@ -1479,7 +1479,6 @@ export function createKernelModule(){
                             state.handles.visit(each);
                         }
                     },
-                    list: ()=>(live() ? state.handles.list() : []),
                 },
 
                 /**

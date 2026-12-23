@@ -1177,7 +1177,6 @@ test('a closed handle\'s flags go with it: its number reused is neither inherite
         const filesystem = await filesystemModule.create({ pageFile: await testPageFile() },
             await logHost());
         const handles = createHandleTable({ limit: FIRST_HANDLE + 8 });
-        handles.list = ()=>assert.fail('snapshot of the complete handle table');
         const { view, libraries, lastError } = await build({
             filesystem,
             kernel: { handles,
