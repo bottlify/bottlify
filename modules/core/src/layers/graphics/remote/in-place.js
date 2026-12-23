@@ -703,6 +703,6 @@ const NOT_BEGUN = -100;
  */
 const notLent = (lend, address, length, why, figures)=>new Error(`remote: a lend of ${length}`
     + ` bytes at 0x${address.toString(16)} ${why} (lend ${lend}; the lending's`
-    + ` ${Object.entries(figures).map(([name, count])=>`${name} ${
-        JSON.stringify(count)}`).join(', ')})`);
+    + ` ${Object.entries(figures).filter(([, count])=>typeof count === 'number')
+        .map(([name, count])=>`${name} ${count}`).join(', ')})`);
 

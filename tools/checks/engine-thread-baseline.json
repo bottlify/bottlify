@@ -68,6 +68,7 @@
  "layers/graphics/ddraw/caps.js",
  "layers/graphics/ddraw/constants.js",
  "layers/graphics/ddraw/structs.js",
+ "layers/graphics/internal/buffer-words.js",
  "layers/graphics/internal/guest-records.js",
  "layers/graphics/internal/guest-span.js",
  "layers/graphics/internal/held-bytes.js",
