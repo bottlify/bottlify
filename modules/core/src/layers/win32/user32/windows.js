@@ -6712,6 +6712,12 @@ export function createWindowFunctions(host){
                     }
                     if (command === SC_KEYMENU)
                     {
+                        if (message.lParam === 0x20)
+                        {
+                            host.divergence?.('DefWindowProc',
+                                'SC_KEYMENU with a space: the window\'s own menu is not opened');
+                            return 0;
+                        }
                         // The bar is the top-level window's, whichever control has the keys.
                         let top = record;
                         while (isChild(top) && live(top.parent))
