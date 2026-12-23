@@ -453,14 +453,16 @@ export function stretchRecorder(host, engine, config){
     host.useGuestClock = (/** @type {() => number} */ read)=>own.useGuestClock(read, null);
     host.mirrorTicks = ()=>{};
     // Read by the program's own code, between crossings: by the order they were asked in.
-    host.answerTsc((/** @type {() => number} */ read)=>{
-        const count = read();
+    /** @param {(budget?: number) => number} read @param {number} [budget] */
+    const ticked = (read, budget)=>{
+        const count = read(budget);
         if (armed)
         {
             ticks.words(count % 2 ** 32, count / 2 ** 32);
         }
         return count;
-    });
+    };
+    host.answerTsc(ticked);
     /** A frame was shown: a mark among the deeds of the crossing that showed it. */
     host.presented = ()=>{
         if (armed)

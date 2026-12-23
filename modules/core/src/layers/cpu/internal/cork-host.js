@@ -2698,11 +2698,11 @@ export function createCorkHost(config){
             moved[TSC_SAMPLE] = Math.floor((at - tscBase) * TICKS_PER_MS);
         }
     };
-    /** @type {((read: () => number) => number) | null} */
+    /** @type {((read: (budget?: number) => number, budget?: number) => number) | null} */
     let tscAnswered = null;
     /** @param {number} [budget] */
     const readTsc = budget=>(tscAnswered === null ? countTsc(budget)
-        : tscAnswered(()=>countTsc(budget)));
+        : tscAnswered(countTsc, budget));
     /** @param {number} [budget]  From the interpreter every read takes a fresh sample. */
     const countTsc = budget=>{
         const ran = budget === undefined ? TSC_LOOK_WORK : tscBudget - budget;
@@ -5332,10 +5332,10 @@ export function createCorkHost(config){
         host.publishGuestClock();
     };
     /**
-     * What an `rdtsc` answers from now on, `read` being the counter's own answer: a run
-     * recorded keeps each, and one played gives them again.
+     * What an `rdtsc` answers from now on, `read` of its `budget` being the counter's own
+     * answer: a run recorded keeps each, and one played gives them again.
      *
-     * @param {(read: () => number) => number} answer
+     * @param {(read: (budget?: number) => number, budget?: number) => number} answer
      */
     host.answerTsc = answer=>{
         tscAnswered = answer;
