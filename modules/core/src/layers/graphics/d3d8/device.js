@@ -1674,7 +1674,6 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         unbindIndices();
         boundVertexShader = 0;
         boundPixelShader = 0;
-        textureBindingVersion++;
     };
 
     /** @type {(() => void) | undefined} */
@@ -2787,7 +2786,6 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             }
             applyBlock(block, stateView);
             drawStateVersion++;
-            textureBindingVersion++;
             lightsVersion++;
             return D3D_OK;
         },

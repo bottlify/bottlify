@@ -17,7 +17,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import {
-    D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DPT, D3DSWAPEFFECT, D3DTOP, D3DTSS, D3D_OK,
+    D3DCULL, D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DPT, D3DRS, D3DSWAPEFFECT, D3DTOP,
+    D3DTSS, D3D_OK,
 } from './constants.js';
 import { createDirect3D8 } from './device.js';
 import { createBackend } from '../webgpu/backend.js';
@@ -377,3 +378,38 @@ test('under a vertex shader a stage samples the set of its own number, whatever 
         assert.equal(h.device.DeleteVertexShader(made.handle), D3D_OK);
         h.release();
     });
+
+test('a state changed by a state block or lost by a Reset is the next shader draw\'s', async()=>{
+    // Neither goes by the setters, and each binds textures too: the state's version has to move
+    // apart from the bindings', or the draw keeps the pipeline of the state before.
+    const h = harness();
+    const { device } = h;
+    /** @type {{ handle?: number }} */
+    const shader = {};
+    assert.equal(device.CreateVertexShader(DECLARATION, SHADER, shader), D3D_OK);
+    /** @type {{ handle?: number }} */
+    const block = {};
+    assert.equal(device.BeginStateBlock(), D3D_OK);
+    assert.equal(device.SetRenderState(D3DRS.CULLMODE, D3DCULL.CW), D3D_OK);
+    assert.equal(device.EndStateBlock(block), D3D_OK);
+    const culled = async()=>{
+        // A Reset binds nothing: what a draw needs is bound for each.
+        assert.equal(device.SetVertexShader(shader.handle), D3D_OK);
+        assert.equal(device.SetStreamSource(0, h.first, 12), D3D_OK);
+        assert.equal(device.SetStreamSource(1, h.second, 4), D3D_OK);
+        const before = h.gpu.of('setPipeline').length;
+        await h.draw();
+        return h.gpu.of('setPipeline').slice(before)
+            .map(call=>call.pipeline.descriptor.primitive.cullMode);
+    };
+    const first = await culled();
+    assert.equal(device.ApplyStateBlock(block.handle), D3D_OK);
+    const applied = await culled();
+    assert.equal(device.Reset(), D3D_OK);
+    const reset = await culled();
+    assert.equal(first.length, 1);
+    assert.notDeepEqual(applied, first, 'the block\'s culling');
+    assert.deepEqual(reset, first, 'the default again');
+    assert.equal(device.DeleteVertexShader(shader.handle), D3D_OK);
+    h.release();
+});
