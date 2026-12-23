@@ -6,7 +6,8 @@
 
 import { ErrorCode, fsError } from './internal/errors.js';
 import { Disposition, SeekFrom, createFileTable, createSharing } from './internal/handles.js';
-import { bytesOf, piecesOf } from './internal/memory-store.js';
+import { BLOCK_MISS } from './internal/bundle/source.js';
+import { PIECE_SIZE, bytesOf, piecesOf } from './internal/memory-store.js';
 import { createPageFileStore } from './internal/page-file.js';
 import { watchReads } from './internal/read-watch.js';
 import { createOverlay } from './internal/tree.js';
@@ -28,6 +29,33 @@ const MOVE_CHUNK = 1 << 20;
  */
 const splitComponents = path=>path.split(/[\\/]/).filter(Boolean);
 
+/** How often a read asks again for blocks it had fetched, before it fails. */
+const MISS_FETCHES = 5;
+
+/**
+ * `read`'s answer, the blocks of each miss it throws fetched and it asked again.
+ *
+ * @template T @param {() => T} read @param {(blocks: any[]) => Promise<void>} fetch
+ * @returns {Promise<T>}
+ */
+async function fetched(read, fetch){
+    for (let fetches = 0; ; fetches++)
+    {
+        try
+        {
+            return read();
+        }
+        catch (e){
+            const miss = /** @type {any} */ (e);
+            if (miss?.code !== BLOCK_MISS || fetches === MISS_FETCHES)
+            {
+                throw e;
+            }
+            await fetch(miss.blocks);
+        }
+    }
+}
+
 /**
  * A file of the writable layer as `export` and `changesSince` hand it on: its
  * contents as the store keeps them, which a volume of the same kind takes in
@@ -35,11 +63,17 @@ const splitComponents = path=>path.split(/[\\/]/).filter(Boolean);
  * its bytes whole, made only when something reads them: a session written
  * out, a bottle packed.
  *
+ * One part of which is its source's still has `size` and `read` as well, which
+ * fetches what is missing as a session's own unread file does (`LazySessionFile`):
+ * `bytes` throws the source's miss where it is not all here.
+ *
  * @param {any} tree @param {string[]} components @param {string} path
- * @returns {{ path: string, bytes: Uint8Array,
+ * @param {(blocks: any[]) => Promise<void>} fetch  a source's miss
+ * @returns {{ path: string, bytes: Uint8Array, size?: number,
+ *     read?: (offset?: number, length?: number) => Promise<Uint8Array>,
  *     contents?: import('./internal/memory-store.js').FileContents }}
  */
-const handedOut = (tree, components, path)=>{
+const handedOut = (tree, components, path, fetch)=>{
     const contents = tree.contentsOf(components);
     if (!contents)
     {
@@ -59,7 +93,24 @@ const handedOut = (tree, components, path)=>{
     // The bytes as the store keeps them, for a writer that takes them in parts.
     // Named apart from an installation's `pieces` (`@bottlify/installer`), an
     // array a reader takes this entry's for when it has one.
-    Object.defineProperty(entry, 'parts', { value: ()=>(whole ? [whole] : piecesOf(contents)) });
+    Object.defineProperty(entry, 'parts', { configurable: true,
+        value: ()=>(whole ? [whole] : piecesOf(contents)) });
+    const { size, paged } = contents;
+    if (paged?.sourced)
+    {
+        const read = (offset = 0, length = size - offset)=>
+            fetched(()=>paged.read(offset, length), fetch);
+        Object.defineProperties(entry, {
+            size: { value: size, enumerable: true },
+            read: { value: read, enumerable: true },
+            parts: { value: async function* (){
+                for (let at = 0; at < size; at += PIECE_SIZE)
+                {
+                    yield await read(at, Math.min(PIECE_SIZE, size - at));
+                }
+            } },
+        });
+    }
     return entry;
 };
 
@@ -147,6 +198,8 @@ export function createFilesystemModule(){
          */
         async create(config, host){
             const log = host.requireApi('log');
+            /** @type {(blocks: any[]) => Promise<void>} */
+            const fetchBlocks = config?.fetchBlocks ?? (()=>Promise.resolve());
             /** Names `export` could not read, each said once. @type {Set<string>} */
             const unreadable = new Set();
             /**
@@ -158,7 +211,7 @@ export function createFilesystemModule(){
             const exported = (tree, components, path)=>{
                 try
                 {
-                    return handedOut(tree, components, path);
+                    return handedOut(tree, components, path, fetchBlocks);
                 }
                 catch (e){
                     if (/** @type {any} */ (e)?.code !== ErrorCode.NOT_FOUND)
@@ -657,7 +710,7 @@ export function createFilesystemModule(){
                         const found = tree?.stat(components);
                         out.push(!tree || !found || found.directory
                             ? { path, delete: true }
-                            : handedOut(tree, components, path));
+                            : handedOut(tree, components, path, fetchBlocks));
                     }
                     return out;
                 },

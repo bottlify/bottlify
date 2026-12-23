@@ -379,7 +379,63 @@ test('a disposed volume answers not found rather than throwing', async()=>{
     assert.doesNotThrow(()=>fs.onChanged(()=>{}));
 });
 
-test('a rename moves a file the program wrote, and copies one the source holds', async()=>{
+test('a bundle\'s file renamed, linked, written and cut by one process is the same file to'
+    + ' another that has it open, its pieces the bundle\'s still', async()=>{
+    const whole = new Uint8Array(3 * PIECE_SIZE + 9).map((_, at)=>(at * 7) & 0xff);
+    const held = createMemoryStore({ 'big.pak': whole });
+    let read = 0;
+    const shared = { drives: new Map(), volumes: new Map(), writables: new Map(),
+        watchers: new Set(), pageFile: await testPageFile() };
+    const layers = [createFilesystemModule(), createFilesystemModule()];
+    const [first, second] = /** @type {any[]} */ (await Promise.all(layers.map(async layer=>
+        layer.create({ volume: shared }, await logHost()))));
+    first.mount('C', { source: { ...held,
+        /** @param {string} path @param {number} at @param {number} length @param {any} put */
+        readInto(path, at, length, put){
+            read += length;
+            return held.readInto?.(path, at, length, put);
+        } } });
+    const everyone = { read: true, write: true, shareRead: true, shareWrite: true,
+        shareDelete: true };
+    const open = second.open('C:\\big.pak', everyone);
+    /** @param {any} fs @param {any} file @param {number} at @param {number} length */
+    const readAt = (fs, file, at, length)=>{
+        fs.seek(file, at);
+        return [...fs.read(file, length)];
+    };
+
+    first.rename('C:\\big.pak', 'C:\\moved.pak');
+    first.link('C:\\second.pak', 'C:\\moved.pak');
+    assert.equal(read, 0, 'neither reads the file');
+    assert.deepEqual(readAt(second, open, 2 * PIECE_SIZE, 3), [...whole.subarray(2 * PIECE_SIZE,
+        2 * PIECE_SIZE + 3)], 'open by its old name');
+    // Written through the handle opened before, read by the new name, and the other way.
+    second.seek(open, PIECE_SIZE + 1);
+    second.write(open, Uint8Array.of(255, 254));
+    const linked = first.open('C:\\second.pak', everyone);
+    assert.deepEqual(readAt(first, linked, PIECE_SIZE, 4),
+        [whole[PIECE_SIZE], 255, 254, whole[PIECE_SIZE + 3]]);
+    first.seek(linked, 2 * PIECE_SIZE + 5);
+    first.setEndOfFile(linked);
+    assert.equal(second.stat('C:\\moved.pak').size, 2 * PIECE_SIZE + 5, 'cut for both');
+    first.seek(linked, 2 * PIECE_SIZE + 8);
+    first.write(linked, Uint8Array.of(9));
+    assert.deepEqual(readAt(second, open, 2 * PIECE_SIZE + 3, 9),
+        [...whole.subarray(2 * PIECE_SIZE + 3, 2 * PIECE_SIZE + 5), 0, 0, 0, 9],
+        'grown again by the other: zeroes past the cut');
+    // The name that owns the bytes goes; the other keeps them.
+    first.close(linked);
+    second.close(open);
+    first.deleteFile('C:\\moved.pak');
+    const left = second.open('C:\\second.pak', everyone);
+    assert.deepEqual(readAt(second, left, 7, 3), [...whole.subarray(7, 10)]);
+    second.close(left);
+    assert.equal(first.stat('C:\\big.pak'), null);
+    assert.ok(read < PIECE_SIZE + 64, 'one piece brought in, for the write');
+    await Promise.all(layers.map(layer=>layer.dispose()));
+});
+
+test('a rename moves a file, whichever layer holds it', async()=>{
     // An installer unpacks every file under a temporary name and renames it,
     // a gigabyte at a time; a copy was seconds of the install for each.
     const writable = createMemoryStore();
@@ -390,11 +446,6 @@ test('a rename moves a file the program wrote, and copies one the source holds',
         write: (path, offset, data)=>{
             written += data.length;
             writable.write(path, offset, data);
-        },
-        /** @type {typeof writable.append} */
-        append: (path, length, read)=>{
-            written += length;
-            writable.append(path, length, read);
         },
     };
     const fs = await filesystemModule.create({ pageFile: await testPageFile(), drives: { C: {
@@ -423,7 +474,7 @@ test('a rename moves a file the program wrote, and copies one the source holds',
     assert.deepEqual(fs.list('C:\\Temp'), []);
 
     fs.rename('C:\\Game\\Setup.EXE', 'C:\\Game\\Setup.old');
-    assert.equal(written, 6, 'what the source holds is copied');
+    assert.equal(written, 0, 'what the source holds is laid over it');
     assert.equal(fs.stat('C:\\Game\\Setup.EXE'), null, 'and its name does not come back');
     assert.throws(()=>fs.rename('C:\\Steam\\Content.gcf', 'C:\\Game\\Setup.old'),
         /already exists/);

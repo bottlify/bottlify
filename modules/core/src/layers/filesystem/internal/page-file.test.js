@@ -55,6 +55,74 @@ const answer = action=>{
     }
 };
 
+/** A block of the source's: a miss names those a read lacks. */
+const BLOCK = 256 << 10;
+
+/**
+ * A source of three files whose blocks are here only once fetched, as a bundle's are.
+ *
+ * @param {() => number} next
+ */
+function missingSource(next){
+    const shipped = [90001, PIECE_SIZE, 3 * PIECE_SIZE + 4567].map((size, file)=>({
+        path: `Shipped\\${file}`,
+        bytes: new Uint8Array(size).map((_, at)=>(at * 7 + (at >>> 8) + file) & 0xff),
+    }));
+    /** @type {Set<string>} */
+    const here = new Set();
+    let misses = 0;
+    /** @type {any} */
+    const source = {
+        list: ()=>shipped.map(({ path, bytes })=>({ path, directory: false, size: bytes.length })),
+        /** @param {string} path */
+        stat: path=>({ directory: false,
+            size: shipped.find(one=>one.path === path)?.bytes.length ?? 0 }),
+        /** @param {string} path @param {number} offset @param {number} length */
+        read(path, offset, length){
+            const blocks = [];
+            for (let at = Math.floor(offset / BLOCK); at * BLOCK < offset + length; at++)
+            {
+                if (!here.has(`${path}:${at}`))
+                {
+                    blocks.push(`${path}:${at}`);
+                }
+            }
+            if (blocks.length > 0)
+            {
+                misses++;
+                throw Object.assign(new Error('absent'), { code: 'BLOCK_MISS', blocks });
+            }
+            return /** @type {any} */ (shipped.find(one=>one.path === path)).bytes
+                .slice(offset, offset + length);
+        },
+    };
+    /** @template T @param {() => T} action @returns {T} */
+    const fetchedAgain = action=>{
+        for (;;)
+        {
+            try
+            {
+                return action();
+            }
+            catch (e){
+                if (/** @type {any} */ (e).code !== 'BLOCK_MISS')
+                {
+                    throw e;
+                }
+                /** @type {any} */ (e).blocks.forEach((/** @type {string} */ block)=>here.add(block));
+            }
+        }
+    };
+    for (let file = 0; file < shipped.length; file++)
+    {
+        if (next() < 0.5)
+        {
+            here.add(`${shipped[file].path}:0`);
+        }
+    }
+    return { source, shipped, here, fetchedAgain, misses: ()=>misses };
+}
+
 /**
  * Runs one seeded program of creates, writes, reads, truncations, deletions,
  * renames and contents handed between two stores against both arms, and
@@ -73,6 +141,7 @@ async function differential(seed, workingBytes, steps, cache){
     const paged = [createPageFileStore(pageFile), createPageFileStore(pageFile)];
     const names = ['a', 'b', 'c', 'd\\x', 'd\\y', 'e\\f\\g'];
     const directories = ['d', 'e', 'e\\f'];
+    const { source, shipped, here, fetchedAgain } = missingSource(next);
     /** @type {{ memory: any, paged: any, bytes: string }[]} */
     const handed = [];
     /** A length: mostly a guest's small writes, now and then a piece or more. */
@@ -155,7 +224,7 @@ async function differential(seed, workingBytes, steps, cache){
             action = (store, arm)=>{
                 const contents = store.contents(name);
                 taken[arm === 0 ? 'memory' : 'paged'] = contents;
-                taken.bytes = digest(bytesOf(contents));
+                taken.bytes = digest(fetchedAgain(()=>bytesOf(contents)));
                 return contents.size;
             };
             const before = handed.length;
@@ -169,25 +238,18 @@ async function differential(seed, workingBytes, steps, cache){
         }
         else if (operation === 13)
         {
-            // What a source hands: parts with a gap between them, and one time
-            // in four a miss after the first, which leaves the file as it was.
-            const wanted = lengthOf();
-            const fill = 1 + pick(255);
-            const misses = pick(4) === 0;
-            label = `append ${name} ${wanted}${misses ? ', missed' : ''}`;
+            // Laid over a file of a source, which hands a miss for what is not here: the
+            // reference copies it whole.
+            const { path, bytes } = shipped[pick(shipped.length)];
+            const size = pick(3) === 0 ? pick(bytes.length) : bytes.length;
+            const whole = pick(4) === 0;
+            label = `over ${name} ${path} ${size}${whole ? ', brought in' : ''}`;
             action = store=>{
-                const size = store.stat(name)?.size ?? 0;
-                const length = Math.min(wanted, PIECE_SIZE - size % PIECE_SIZE);
-                const third = Math.floor(length / 3);
-                store.append(name, length, (/** @type {any} */ put)=>{
-                    put(new Uint8Array(third).fill(fill), 0);
-                    if (misses)
-                    {
-                        throw new Error('missed');
-                    }
-                    put.into(2 * third, third).fill(fill);
-                    put.adopted(2 * third, third);
-                });
+                store.over(name, source, path, size);
+                if (whole)
+                {
+                    store.bringIn(name);
+                }
             };
         }
         else
@@ -214,8 +276,13 @@ async function differential(seed, workingBytes, steps, cache){
                 });
             }
         }
-        const expected = answer(()=>action(memory[side], 0));
-        const actual = answer(()=>action(paged[side], 1));
+        const expected = answer(()=>fetchedAgain(()=>action(memory[side], 0)));
+        // What the reference fetched is no help to the other, and some of it goes.
+        for (const block of [...here].filter(()=>pick(2) === 0))
+        {
+            here.delete(block);
+        }
+        const actual = answer(()=>fetchedAgain(()=>action(paged[side], 1)));
         runChecks();
         assert.deepEqual(actual, expected, `seed ${seed} step ${step}: ${label}`);
         for (const arm of [0, 1])
@@ -230,6 +297,7 @@ async function differential(seed, workingBytes, steps, cache){
     {
         for (const entry of memory[arm].list().filter(listed=>!listed.directory))
         {
+            fetchedAgain(()=>paged[arm].read(entry.path, 0, entry.size));
             assert.equal(digest(paged[arm].read(entry.path, 0, entry.size)),
                 digest(memory[arm].read(entry.path, 0, entry.size)), `seed ${seed}: ${entry.path}`);
             for (const store of [paged[arm], memory[arm]])
@@ -500,24 +568,46 @@ test('a put the cache has no room for is said once; every write lands whole or i
         unread > 0 ? 1 : 0, 'a piece not brought back said once');
 });
 
-test('an appended piece is put as it is filled, and one a miss stopped is as it was', async()=>{
-    const { space } = await pieceSpace(cacheSpace);
-    const pageFile = createPageFile(space);
+test('a file laid over a source\'s holds the pieces written and no more; one a miss or a full disk'
+    + ' stopped is as it was', async()=>{
+    const { space } = await pieceSpace(cacheSpace, { budget: 4 * PIECE_SIZE,
+        segmentBytes: 2 * PIECE_SIZE, disk: false });
+    const pageFile = createPageFile(space, { workingBytes: PIECE_SIZE });
     const store = createPageFileStore(pageFile);
-    const part = new Uint8Array(PIECE_SIZE).fill(7);
-    for (let piece = 0; piece < 3; piece++)
+    const { source, shipped, fetchedAgain, misses } = missingSource(()=>1);
+    const { path, bytes } = shipped[2];
+    store.over('big.pak', source, path, bytes.length);
+    assert.equal(misses(), 0, 'nothing read');
+    assert.equal(pageFile.workingBytes(), 0, 'nothing held');
+    assert.throws(()=>store.write('big.pak', PIECE_SIZE + 5, Uint8Array.of(1)),
+        { code: 'BLOCK_MISS' });
+    assert.equal(pageFile.workingBytes(), 0, 'nor by a write a miss stopped');
+    fetchedAgain(()=>store.write('big.pak', PIECE_SIZE + 5, Uint8Array.of(1)));
+    assert.equal(pageFile.workingBytes(), PIECE_SIZE, 'the piece written alone');
+    const expected = bytes.slice();
+    expected[PIECE_SIZE + 5] = 1;
+    // A disk with no room left: a write is refused, and the file reads as it did.
+    let full = false;
+    for (let at = 0; at < 16 && !full; at++)
     {
-        store.append('a', PIECE_SIZE, put=>put(part, 0));
-        assert.equal(pageFile.workingBytes(), 0, 'nothing of a whole piece held');
+        full = answer(()=>store.write('other', at * PIECE_SIZE + 9, new Uint8Array(9))).error
+            === 'DISK_FULL';
     }
-    assert.throws(()=>store.append('a', 9, put=>{
-        put(part.subarray(0, 9), 0);
-        throw new Error('missed');
-    }), /missed/);
-    assert.equal(store.stat('a')?.size, 3 * PIECE_SIZE);
-    store.truncate('a', 3 * PIECE_SIZE + 9);
-    assert.deepEqual(store.read('a', 3 * PIECE_SIZE - 1, 10),
-        Uint8Array.of(7, 0, 0, 0, 0, 0, 0, 0, 0, 0), 'what it handed is not in the file');
+    assert.ok(full, 'the disk fills');
+    assert.equal(answer(()=>fetchedAgain(()=>store.write('big.pak', 5, Uint8Array.of(1)))).error,
+        'DISK_FULL');
+    assert.equal(digest(fetchedAgain(()=>store.read('big.pak', 0, bytes.length))),
+        digest(expected));
+    // Cut inside a source's piece and grown again: zeroes past the cut, nothing read for it.
+    const asked = misses();
+    store.truncate('big.pak', 9);
+    store.truncate('big.pak', 20);
+    assert.equal(misses(), asked, 'a cut reads nothing');
+    assert.deepEqual([...fetchedAgain(()=>store.read('big.pak', 7, 13))],
+        [...bytes.subarray(7, 9), ...new Uint8Array(11)]);
+    store.remove('big.pak');
+    store.remove('other');
+    assert.equal(pageFile.workingBytes(), 0);
 });
 
 test('growing a shared piece allocates only its final size and preserves the snapshot', async()=>{

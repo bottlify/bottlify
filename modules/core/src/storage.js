@@ -200,7 +200,13 @@ function placeInto(into, chunk, at){
 export async function packSession(session){
     const normal = normaliseSession(session);
     const { files, registry } = normal;
-    const parts = files.map(file=>({ name: utf8.encode(file.path), bytes: file.bytes }));
+    /** @type {{ name: Uint8Array, bytes: Uint8Array }[]} */
+    const parts = [];
+    for (const file of files)
+    {
+        const lazy = /** @type {Partial<LazySessionFile>} */ (file);
+        parts.push({ name: utf8.encode(file.path), bytes: await lazy.read?.() ?? file.bytes });
+    }
     if (registry)
     {
         parts.push({ name: utf8.encode(REGISTRY_ENTRY),
@@ -460,13 +466,14 @@ export function opfsSession(key, directory){
      * two copies of all of it each time.
      *
      * @param {any} folder @param {string} path
-     * @param {Uint8Array | { bytes: Uint8Array, parts?: () => Iterable<Uint8Array> }} file
+     * @param {Uint8Array | { bytes: Uint8Array,
+     *     parts?: () => Iterable<Uint8Array> | AsyncIterable<Uint8Array> }} file
      */
     const put = async(folder, path, file)=>{
         const parts = file instanceof Uint8Array ? [file] : file.parts?.() ?? [file.bytes];
         // Atomic: a save cut short (the disk full, the tab gone) leaves the
         // entry the last save wrote, never half of a saved game.
-        await replaceWhole(folder, await entryName(path), (function* (){
+        await replaceWhole(folder, await entryName(path), (async function* (){
             yield entryHeader(path);
             yield* parts;
         })(), { atomic: true });

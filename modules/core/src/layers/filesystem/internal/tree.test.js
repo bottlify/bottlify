@@ -8,7 +8,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PIECE_SIZE } from './memory-store.js';
 import { createMemoryStore } from './memory-store.fixture.js';
+import { createPageFile, createPageFileStore } from './page-file.js';
+import { pieceSpace } from './page-space.fixture.js';
 import { createOverlay } from './tree.js';
+import { cacheSpace } from '../../cache/module.js';
 
 /** @param {string} text */
 const bytes = text=>Uint8Array.from([...text].map(character=>character.charCodeAt(0)));
@@ -551,55 +554,87 @@ test('verify names every place the tree and its stores disagree', ()=>{
     assert.equal(tree.diagnostics().disagreements, 2);
 });
 
-test('a source file is copied up a piece at a time, never read whole', ()=>{
-    const whole = new Uint8Array(2 * PIECE_SIZE + 77).map((_, at)=>at % 253);
-    const source = createMemoryStore({ 'Data': null, 'Data\\Archive.pak': whole });
-    /** @type {number[]} */
-    const asked = [];
-    const readInto = /** @type {NonNullable<typeof source.readInto>} */ (source.readInto);
-    source.read = ()=>assert.fail('a piece taken out to an array of its own');
-    source.readInto = (path, offset, length, put)=>{
-        asked.push(length);
-        return readInto(path, offset, length, put);
+/**
+ * A drive whose writable layer is a page file, over one file of `bytes` that is not here: a
+ * read throws a miss until `here`. `own`: the source keeps it as its own, as a session does.
+ *
+ * @param {Uint8Array} whole @param {boolean} [own]
+ */
+async function overAbsent(whole, own = false){
+    const held = createMemoryStore({ 'Archive.pak': whole });
+    const { space } = await pieceSpace(cacheSpace);
+    const pageFile = createPageFile(space);
+    const state = { here: false, read: 0 };
+    /** @type {any} */
+    const source = {
+        ...held,
+        /** @param {string} path @param {number} at @param {number} length @param {any} put */
+        readInto(path, at, length, put){
+            if (!state.here && at >= PIECE_SIZE)
+            {
+                throw Object.assign(new Error('absent'), { code: 'BLOCK_MISS' });
+            }
+            state.read += length;
+            return held.readInto?.(path, at, length, put);
+        },
+        ...own ? { kept: ()=>({}) } : {},
     };
-    const writable = createMemoryStore();
+    const writable = createPageFileStore(pageFile);
     const tree = createOverlay({ source, writable });
+    return { state, writable, tree, pageFile, at: ['Archive.pak'] };
+}
 
-    tree.write(['Data', 'Archive.pak'], PIECE_SIZE + 5, Uint8Array.of(255));
+test('a write into a source\'s file reads the piece it changes; one a miss stops leaves it the'
+    + ' source\'s', async()=>{
+    const whole = new Uint8Array(3 * PIECE_SIZE + 77).map((_, at)=>at % 253);
+    const { state, writable, tree, at } = await overAbsent(whole);
 
-    assert.ok(asked.every(length=>length <= PIECE_SIZE), `asked for ${asked.join(', ')}`);
+    assert.throws(()=>tree.write(at, PIECE_SIZE + 5, Uint8Array.of(255)), { code: 'BLOCK_MISS' });
+    assert.deepEqual(tree.writableFiles(), [], 'no part of the session');
+    assert.equal(writable.stat('Archive.pak'), null);
+    state.here = true;
+    tree.write(at, PIECE_SIZE + 5, Uint8Array.of(255));
+    assert.equal(state.read, PIECE_SIZE, 'one piece read, of four');
     const expected = whole.slice();
     expected[PIECE_SIZE + 5] = 255;
-    assert.deepEqual(writable.read('Data\\Archive.pak', 0, whole.length), expected);
+    assert.ok(Buffer.from(tree.read(at, 0, whole.length + 1)).equals(expected));
+    assert.deepEqual(tree.verify(), []);
 });
 
-test('a copy up a miss stopped inside a piece leaves nothing of it, and goes on from there', ()=>{
+test('a rename, a second name and a cut of a source\'s file read none of it', async()=>{
+    const whole = new Uint8Array(2 * PIECE_SIZE + 77).fill(7);
+    const { state, tree, at } = await overAbsent(whole);
+
+    assert.equal(tree.moveFile(at, ['Other.pak']), true);
+    tree.link(['Other.pak'], ['Second.pak']);
+    tree.truncate(['Second.pak'], PIECE_SIZE + 9);
+    assert.equal(state.read, 0);
+    assert.equal(tree.stat(at), null, 'the old name is gone');
+    state.here = true;
+    assert.ok(Buffer.from(tree.read(['Other.pak'], 0, whole.length))
+        .equals(whole.subarray(0, PIECE_SIZE + 9)));
+    assert.deepEqual(tree.verify(), []);
+});
+
+test('a session\'s file is brought in whole before a write, going on from the piece a miss'
+    + ' stopped at', async()=>{
     const whole = new Uint8Array(PIECE_SIZE + 77).fill(7);
-    const source = createMemoryStore({ 'Archive.pak': whole });
-    const readInto = /** @type {NonNullable<typeof source.readInto>} */ (source.readInto);
-    /** @type {number[]} */
-    const asked = [];
-    let here = false;
-    source.readInto = (path, offset, length, put)=>{
-        asked.push(offset);
-        if (offset === 0 || here)
-        {
-            return readInto(path, offset, length, put);
-        }
-        put(whole.subarray(0, 9), 0);
-        throw Object.assign(new Error('absent'), { code: 'BLOCK_MISS' });
-    };
-    const writable = createMemoryStore();
-    const tree = createOverlay({ source, writable });
-    const at = ['Archive.pak'];
+    const { state, writable, tree, at } = await overAbsent(whole, true);
 
     assert.throws(()=>tree.write(at, 3, Uint8Array.of(1)), { code: 'BLOCK_MISS' });
-    assert.equal(writable.stat('Archive.pak')?.size, PIECE_SIZE);
-    here = true;
+    assert.equal(state.read, PIECE_SIZE);
+    state.here = true;
     tree.write(at, 3, Uint8Array.of(1));
-    assert.deepEqual(asked, [0, PIECE_SIZE, PIECE_SIZE], 'the first piece asked for once');
+    assert.equal(state.read, whole.length, 'the first piece read once');
+    assert.equal(writable.contents?.('Archive.pak').paged?.sourced, false);
     whole[3] = 1;
-    assert.deepEqual(tree.read(at, 0, whole.length + 1), whole);
+    assert.ok(Buffer.from(tree.read(at, 0, whole.length + 1)).equals(whole));
+    // One left half brought in and deleted leaves nothing behind.
+    const left = await overAbsent(whole, true);
+    assert.throws(()=>left.tree.write(at, 3, Uint8Array.of(1)), { code: 'BLOCK_MISS' });
+    left.tree.removeFile(at);
+    assert.deepEqual(left.tree.verify(), []);
+    assert.equal(left.pageFile.diagnostics().keptPieces, 0);
 });
 
 test('a file\'s number is its own: kept across renames, shared by its names, never reused', ()=>{

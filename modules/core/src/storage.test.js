@@ -7,7 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { testPageFile } from './process/page-file.fixture.js';
+import { exitVolume, receivedVolume } from './host/exit-volume.js';
 import { PIECE_SIZE, piecesOf } from './layers/filesystem/internal/memory-store.js';
+import { createMemoryStore } from './layers/filesystem/internal/memory-store.fixture.js';
+import { createFilesystemModule } from './layers/filesystem/module.js';
 import {
     coalescedSaver, inflateRaw,
     normaliseSession, opfsSession, packSession, resolveStorage, unpackSession,
@@ -178,6 +181,52 @@ test('a file the volume keeps in pieces is saved a piece at a time and read back
     assert.equal(back.bytes.length, PIECE_SIZE * 2 + 2);
     assert.deepEqual([back.bytes[0], back.bytes[PIECE_SIZE - 1], back.bytes[PIECE_SIZE],
         back.bytes[PIECE_SIZE * 2 - 1], back.bytes[PIECE_SIZE * 2 + 1]], [1, 1, 0, 0, 3]);
+});
+
+test('a bundle\'s file a program wrote into is saved, packed and handed over whole, what is'
+    + ' missing of the bundle fetched', async()=>{
+    const whole = new Uint8Array(3 * PIECE_SIZE + 9).map((_, at)=>(at * 11) & 0xff);
+    const held = createMemoryStore({ 'big.pak': whole });
+    let here = false;
+    let fetches = 0;
+    const module = createFilesystemModule();
+    const volume = /** @type {any} */ (await module.create({ pageFile: await testPageFile(),
+        fetchBlocks: async()=>{
+            fetches++;
+            here = true;
+        },
+        drives: { C: { source: { ...held,
+            /** @param {string} path @param {number} at @param {number} length @param {any} put */
+            readInto(path, at, length, put){
+                if (!here)
+                {
+                    throw Object.assign(new Error('absent'),
+                        { code: 'BLOCK_MISS', blocks: [{ index: 0 }] });
+                }
+                return held.readInto?.(path, at, length, put);
+            } } } } }, await logHost()));
+    const handle = volume.open('C:\\big.pak', { write: true });
+    volume.write(handle, new Uint8Array(PIECE_SIZE).fill(3));
+    volume.close(handle);
+    whole.fill(3, 0, PIECE_SIZE);
+    /** @param {Uint8Array} found */
+    const same = found=>assert.ok(Buffer.from(found).equals(whole));
+
+    const [file] = volume.export();
+    assert.throws(()=>file.bytes, { code: 'BLOCK_MISS' }, 'not all here');
+    const disk = fakeDirectory();
+    const store = opfsSession('bundle', async()=>disk.root);
+    await store.save({ files: [file], registry: null });
+    assert.equal(fetches, 1);
+    same((await store.load()).files[0].bytes);
+    here = false;
+    same((await unpackSession(await packSession([file]))).files[0].bytes);
+    here = false;
+    const { files, buffers } = await exitVolume(volume.export());
+    same(Buffer.concat(receivedVolume(files, buffers)[0].pieces.map(piece=>
+        /** @type {Uint8Array} */ (piece))));
+    assert.equal(fetches, 3);
+    await module.dispose();
 });
 
 test('a session in the origin file system is kept a file to each file and read back', async()=>{

@@ -8,11 +8,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PIECE_SIZE } from './memory-store.js';
 import { createMemoryStore } from './memory-store.fixture.js';
+import { createPageFileStore } from './page-file.js';
 import { createOverlay } from './tree.js';
 import { createUnionSource } from './union-source.js';
 import { SESSION_LAYER, createSessionSource } from './session-source.js';
 import { NoRoom, createReader, openKeeper, reserveFlags } from '@bottlify/cellar';
 import { freshSpace, testCache } from '../../cache/testing.fixture.js';
+import { testPageFile } from '../../../process/page-file.fixture.js';
 
 const NEVER = reserveFlags({ disk: 'never' });
 
@@ -256,7 +258,7 @@ test('a fetched piece is room a read waits on: asked as room that must be had, a
     await assert.rejects(spaced.fetch(miss.blocks.slice(0, 1)), /has no room \(large\)/);
 });
 
-test('under a writable layer: a write copies the file up a piece at a time, a delete leaves'
+test('under a writable layer: a write brings the file in a piece at a time, a delete leaves'
     + ' a tombstone, and what was not touched is the session\'s own', async t=>{
     const big = pattern(5 * PIECE_SIZE + 7, 4);
     const { files } = lazySession({
@@ -270,7 +272,7 @@ test('under a writable layer: a write copies the file up a piece at a time, a de
     const session = await sessionWithRoom(t, files, 2 * PIECE_SIZE);
     const bundle = createMemoryStore({ 'config.ini': 'bundle', 'game.exe': 'MZ' });
     const drive = createOverlay({ source: createUnionSource([session, bundle]),
-        writable: createMemoryStore() });
+        writable: createPageFileStore(await testPageFile()) });
 
     assert.deepEqual(drive.list(['Saves']).map(entry=>entry.name).sort(),
         ['big.sav', 'gone.sav', 'small.sav']);

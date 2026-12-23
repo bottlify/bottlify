@@ -23,6 +23,7 @@
 import { writeRange } from '../../../system/port.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
 import { foldName } from '../../../system/text.js';
+import { putAt } from '../../../system/put.js';
 
 /**
  * The volume as it is here: a block not here yet is thrown (`whenHere`).
@@ -656,7 +657,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
         const fetched = new Set();
         // Counted only when the operation asks again for nothing but blocks
         // it had fetched: one that misses blocks it never asked for has gone
-        // further - a copy up stops at each piece it lacks (`tree.js`) and
+        // further - a session's file brought in stops at each piece it lacks (`tree.js`) and
         // goes on from there - and would otherwise fail at its fifth piece.
         for (let fetches = 1; ;)
         {
@@ -716,14 +717,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
             const wanted = Math.min(FETCHED_PIECE_BYTES, length - from);
             const piece = ()=>{
                 fs.seek(node, offset + from, SeekFrom.BEGIN);
-                /** @type {typeof put} */
-                const part = (bytes, at)=>put(bytes, from + at);
-                if (put.into && put.adopted)
-                {
-                    part.into = (at, size)=>put.into?.(from + at, size) ?? null;
-                    part.adopted = (at, size)=>put.adopted?.(from + at, size);
-                }
-                return fs.readInto(node, wanted, part);
+                return fs.readInto(node, wanted, putAt(put, from));
             };
             let count;
             try
@@ -1412,7 +1406,7 @@ export function createVolume(fs, fetchBlocks, outside = work=>work(), runs = ()=
 
         /**
          * truncate for a caller that can park: a file the bundle holds is
-         * copied up first, as for a write, and absent blocks under it are
+         * laid over it first, as for a write, and absent blocks under it are
          * fetched; the answer is then a promise.
          *
          * @param {any} node @param {number} size

@@ -29,8 +29,9 @@
  */
 
 import { NoRoom, zero } from '@bottlify/cellar';
+import { putAt } from '../../../system/put.js';
 import { ErrorCode, fsError } from './errors.js';
-import { PIECE_SIZE, SMALLEST_PIECE, zeroes } from './memory-store.js';
+import { PIECE_SIZE, SMALLEST_PIECE, readFromInto, zeroes } from './memory-store.js';
 import { URGENT } from './urgent.js';
 
 /**
@@ -53,12 +54,19 @@ import { URGENT } from './urgent.js';
 
 /**
  * A piece of a file: its bytes while it is being written (`bytes`, memory the
- * cache holds, let go of by `release`), else the cache's body of it (`kept`).
+ * cache holds, let go of by `release`), else the cache's body of it (`kept`),
+ * else a read-only source's still (`from`), read there until it is changed.
  * Shared by reference between a file and what a `contents` handed out
  * (`refs`), and copied before it is changed while more than one holds it.
  *
  * @typedef {{ key: string, length: number, bytes: Uint8Array | null,
- *     release: (() => void) | null, kept: boolean, refs: number }} Piece
+ *     release: (() => void) | null, kept: boolean, refs: number, from: Sourced | null }} Piece
+ */
+
+/**
+ * Where a piece's bytes lie in a file of a source (`over`).
+ *
+ * @typedef {{ source: import('./memory-store.js').SourceStore, path: string, at: number }} Sourced
  */
 
 /**
@@ -90,23 +98,6 @@ const putTo = target=>Object.assign(
             target.subarray(at, at + length),
         adopted: ()=>{},
     });
-
-/**
- * Has `read` fill `target`, a store's memory past the end of a file: zeroes
- * again where it throws, as what lies past an end is.
- *
- * @param {Uint8Array} target @param {(put: import('./memory-store.js').Put) => void} read
- */
-export function fillFrom(target, read){
-    try
-    {
-        read(putTo(target));
-    }
-    catch (e){
-        target.fill(0);
-        throw e;
-    }
-}
 
 /**
  * A page file over `space`, holding at most `workingBytes` of pieces being
@@ -334,20 +325,31 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
     };
 
     /**
-     * Hands `length` bytes of `piece` from `within` to `put`, a view of where
+     * Hands `length` bytes of `piece` from `within` to `put`, views of where
      * they lie, valid inside the call.
      *
      * @param {Piece} piece @param {number} within @param {number} length
-     * @param {(bytes: Uint8Array) => void} put
+     * @param {import('./memory-store.js').Put} put
      */
     const read = (piece, within, length, put)=>{
         if (piece.bytes)
         {
-            put(piece.bytes.subarray(within, within + length));
+            put(piece.bytes.subarray(within, within + length), 0);
+            return;
+        }
+        if (piece.from)
+        {
+            const { source, path, at } = piece.from;
+            const got = readFromInto(source, path, at + within, length, put);
+            if (got !== length)
+            {
+                throw new Error(`page file: "${path}" answered ${got} of the ${length} bytes at`
+                    + ` ${at + within} its source listed`);
+            }
             return;
         }
         const part = (/** @type {Uint8Array} */ body)=>{
-            put(body.subarray(within, within + length));
+            put(body.subarray(within, within + length), 0);
             return true;
         };
         // A cold body is brought back for room the pieces being written make
@@ -377,14 +379,14 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
      * @param {Piece} piece @param {number} length
      */
     const copyHeld = (piece, length)=>{
-        if (!piece.bytes && space.look(piece.key) === 'cold')
+        if (piece.kept && !piece.bytes && space.look(piece.key) === 'cold')
         {
             read(piece, 0, 0, ()=>{});
         }
         const held = holdBytes(length);
         try
         {
-            read(piece, 0, piece.length, part=>held.bytes.set(part));
+            read(piece, 0, piece.length, putTo(held.bytes));
             return held;
         }
         catch (e){
@@ -464,13 +466,21 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             const held = source ? copyHeld(source, length) : holdBytes(length);
             /** @type {Piece} */
             const piece = { key: String(next++), length, bytes: held.bytes, release: held.release,
-                kept: false, refs: 1 };
+                kept: false, refs: 1, from: null };
             working.add(piece);
             workingTotal += length;
             return piece;
         },
 
         read,
+
+        /**
+         * A piece whose bytes are a source's still: nothing of it is held here.
+         *
+         * @param {Sourced} from @param {number} length @returns {Piece}
+         */
+        over: (from, length)=>({ key: String(next++), length, bytes: null, release: null,
+            kept: false, refs: 1, from }),
 
         /**
          * A piece one write fills whole, put in the cache from where its
@@ -487,7 +497,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             }
             /** @type {Piece} */
             const piece = { key: String(next++), length: bytes.length, bytes: null, release: null,
-                kept: true, refs: 1 };
+                kept: true, refs: 1, from: null };
             if (!space.put(piece.key, bytes))
             {
                 refuse();
@@ -560,6 +570,7 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
             }
             piece.bytes = held.bytes;
             piece.release = held.release;
+            piece.from = null;
             piece.length = length;
             working.add(piece);
             workingTotal += length;
@@ -606,8 +617,8 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         trim,
 
         /**
-         * Puts a piece filled to its end now, not once the bound is passed:
-         * what appends a file whole does not come back to it.
+         * Puts a piece now, not once the bound is passed: what brings a file in
+         * whole does not come back to it.
          *
          * @param {Piece} piece
          */
@@ -798,7 +809,7 @@ export function createPageFileStore(pageFile){
             if (held > 0)
             {
                 const to = into + done;
-                pageFile.read(/** @type {Piece} */ (piece), within, held, bytes=>put(bytes, to));
+                pageFile.read(/** @type {Piece} */ (piece), within, held, putAt(put, to));
             }
             if (held < span && !zeroed)
             {
@@ -873,6 +884,7 @@ export function createPageFileStore(pageFile){
         const paged = {
             owner: pageFile,
             pieceCount: pieces.length,
+            sourced: pieces.some(piece=>piece?.from),
             [snapshotPieces]: pieces,
             get released(){
                 return token.released;
@@ -1028,26 +1040,31 @@ export function createPageFileStore(pageFile){
         write,
 
         /**
-         * @param {string} path @param {number} length
-         * @param {(put: import('./memory-store.js').Put) => void} read
+         * @param {string} path @param {import('./memory-store.js').SourceStore} source
+         * @param {string} from  its path there @param {number} size
          */
-        append(path, length, read){
+        over(path, source, from, size){
             const entry = file(path);
-            const index = Math.floor(entry.size / PIECE_SIZE);
-            const within = entry.size % PIECE_SIZE;
-            const held = pieceFor(entry, index, within + length);
-            try
+            dropPieces(entry);
+            for (let at = 0; at < size; at += PIECE_SIZE)
             {
-                fillFrom(held.subarray(within, within + length), read);
-                entry.size += length;
-                if (within + length === PIECE_SIZE)
-                {
-                    pageFile.finish(/** @type {Piece} */ (entry.pieces[index]));
-                }
+                entry.pieces.push(pageFile.over({ source, path: from, at },
+                    Math.min(PIECE_SIZE, size - at)));
             }
-            finally
+            entry.size = size;
+        },
+
+        /** @param {string} path */
+        bringIn(path){
+            const entry = existing(path);
+            for (const [index, piece] of entry.pieces.entries())
             {
-                pageFile.trim();
+                if (piece?.from)
+                {
+                    pieceFor(entry, index, piece.length);
+                    pageFile.finish(/** @type {Piece} */ (entry.pieces[index]));
+                    pageFile.trim();
+                }
             }
         },
 
@@ -1073,7 +1090,13 @@ export function createPageFileStore(pageFile){
                     }
                 }
                 const piece = entry.pieces[last];
-                if (within !== 0 && piece)
+                if (within !== 0 && piece?.from)
+                {
+                    // A shorter piece of the source: what lies past a piece is zeroes.
+                    entry.pieces[last] = pageFile.over(piece.from, Math.min(within, piece.length));
+                    pageFile.release(piece);
+                }
+                else if (within !== 0 && piece)
                 {
                     pieceFor(entry, last, piece.length).fill(0, within);
                     pageFile.trim();
