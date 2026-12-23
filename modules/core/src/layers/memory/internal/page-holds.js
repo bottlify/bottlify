@@ -106,6 +106,8 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
     /** The ranges closed and not looked at since, from `head`. @type {Hold[]} */
     let closed = [];
     let head = 0;
+    /** The last hold made: its lend is made next, or its pages wait for nothing. @type {Hold | null} */
+    let making = null;
     /**
      * Bytes held so far; stores that waited on a held page, the milliseconds they
      * waited in all and at most; waits past their limit; holds refused (a page that
@@ -301,16 +303,17 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
 
     /**
      * The ranges at the head whose reads have ended opened, before the program's next store
-     * pays a fault to find that out. It stops at the hold whose lend is being made, and after
-     * a few still read: lends are read in the order made.
+     * pays a fault to find that out. It stops after a few still read, as lends are read in the
+     * order made, and does nothing while a hold waits for its lend: an older range over the
+     * same pages, read by now, would open them under it.
      */
     const lookEnded = ()=>{
+        if (making !== null && making.lend < 0)
+        {
+            return;
+        }
         for (let reads = 0; reads < LOOKED_AT && head < closed.length;)
         {
-            if (closed[head].lend < 0 && !closed[head].walked)
-            {
-                return;
-            }
             const waiting = closed.length - head;
             lookAt(1);
             reads += closed.length - head >= waiting ? 1 : 0;
@@ -388,6 +391,7 @@ export function createPageHolds({ close, open: release, lost, held = ()=>true,
             }
             const hold = { address, length, reader, lend: -1, walked: false };
             closed.push(hold);
+            making = hold;
             figures.held += length;
             return hold;
         },
