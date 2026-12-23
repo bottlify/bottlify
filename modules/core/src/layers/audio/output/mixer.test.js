@@ -45,6 +45,10 @@ const slotView = (/** @type {any} */ mixer, /** @type {number} */ slot)=>{
     };
 };
 
+/** What makes a voice's bytes, all `value`. @param {number} value */
+const filled = value=>(/** @type {number} */ _from, /** @type {number} */ bytes,
+    /** @type {Uint8Array} */ into, /** @type {number} */ at)=>into.fill(value, at, at + bytes);
+
 test('with a shared table, write puts the guest\'s own bytes into the slot', ()=>{
     // There is no `convert` in this backend's own module for a spy to catch --
     // its absence is the point -- so the assertion is on the observable
@@ -460,7 +464,7 @@ for (const [way, end] of /** @type {[string, (mixer: any, voice: any) => void][]
         const played = playedTable(old.table);
         const before = arena.spans.figures().usedBytes;
         const playing = /** @type {any} */ (old.openVoice(voice));
-        playing.write(0, new Uint8Array(voice.bytes).fill(0x10));
+        playing.writeMade(0, voice.bytes, filled(0x10));
         playing.play(true);
         assert.equal(playAlone(played, playing.slot).heard, true, 'it plays');
         const at = arena.at(old, playing);
@@ -482,7 +486,7 @@ for (const [way, end] of /** @type {[string, (mixer: any, voice: any) => void][]
 
         const next = /** @type {any} */ (other.openVoice(voice));
         assert.equal(arena.at(other, next), at, 'the next voice placed in its bytes');
-        next.write(0, new Uint8Array(voice.bytes).fill(0x70));
+        next.writeMade(0, voice.bytes, filled(0x70));
         next.play(true);
         if (next.slot !== playing.slot)
         {

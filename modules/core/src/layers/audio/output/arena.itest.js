@@ -76,7 +76,9 @@ test('a worker ended holding voices leaves them to the table\'s maker, which giv
         'a voice placed in the bytes of one of the worker\'s');
     for (const voice of next)
     {
-        voice.write(0, new Uint8Array(VOICE.bytes).fill(0x70));
+        voice.writeMade(0, VOICE.bytes, (/** @type {number} */ _from,
+            /** @type {number} */ bytes, /** @type {Uint8Array} */ into,
+            /** @type {number} */ at)=>into.fill(0x70, at, at + bytes));
         voice.play(true);
     }
     const oldSlots = placed.map((/** @type {{ slot: number }} */ one)=>one.slot)
