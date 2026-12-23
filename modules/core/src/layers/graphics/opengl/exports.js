@@ -1249,6 +1249,8 @@ export function createOpengl(services){
      * @returns {number}
      */
     const answer = result=>(typeof result === 'number' ? result : 0);
+    /** No answer, once what the call waits for has come. @param {any} result @returns {any} */
+    const onceDone = result=>(result instanceof Promise ? result.then(()=>0) : 0);
 
     /** @type {Record<string, (args: number[]) => number>} */
     const implemented = {};
@@ -2352,17 +2354,16 @@ export function createOpengl(services){
                     return 0;
                 };
                 // With a query buffer bound (4.4) the pointer is an offset
-                // into it, and the answer is written there without a wait.
+                // into it, and the answer is written there.
                 if (context.glGetIntegerv(GL.QUERY_BUFFER_BINDING)?.[0])
                 {
-                    context.queryIntoBuffer(name >>> 0, pname >>> 0, wholeAddress(out), wide,
-                        !suffix.startsWith('u'), null);
-                    return 0;
+                    return onceDone(context.queryIntoBuffer(name >>> 0, pname >>> 0,
+                        wholeAddress(out), wide, !suffix.startsWith('u'), null));
                 }
                 const answered = context.glGetQueryObject(name >>> 0, pname >>> 0);
                 return answered instanceof Promise ? answered.then(write) : write(answered);
             };
-            forms[`glGetQueryBufferObject${suffix}`] = ([name, buffer, pname, offset])=>answer(
+            forms[`glGetQueryBufferObject${suffix}`] = ([name, buffer, pname, offset])=>onceDone(
                 current()?.queryIntoBuffer(name >>> 0, pname >>> 0, offset | 0, wide,
                     !suffix.startsWith('u'), buffer >>> 0));
         }

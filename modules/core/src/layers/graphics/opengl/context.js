@@ -893,7 +893,7 @@ export function createGlContext(options = {}){
             ? {
                 begin: query=>gpu.beginQuery(context, query),
                 end: query=>gpu.endQuery(context, query),
-                flush: ()=>gpu.flushContext(context),
+                replay: query=>gpu.replayQuery(context, query),
                 condition: (query, inverted)=>gpu.condition(context, query, inverted),
             }
             : null,

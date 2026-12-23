@@ -71,16 +71,17 @@ async function across(factory, recordedBy, playedBy, drawing, services,
 }
 
 /** What a device draws with, each occlusion slot counting `slot + 5`. */
-function drawn(){
-    const gpu = createFakeDevice({ occlusionSamples: (/** @type {number} */ slot)=>slot + 5 });
+function drawn(gpu = createFakeDevice({
+    occlusionSamples: (/** @type {number} */ slot)=>slot + 5 }))
+{
     return createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
         presentTo: ()=>{} });
 }
 const createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
 
-/** @param {boolean} remote */
-async function glRoot(remote){
-    const backend = drawn();
+/** @param {boolean} remote @param {any} [gpu] */
+async function glRoot(remote, gpu){
+    const backend = drawn(gpu);
     const services = { run: glRun, holds: roomy.api.hold };
     const drawing = { backend: ()=>backend, createSampler };
     const made = remote
@@ -216,6 +217,217 @@ test('a poll of an OpenGL query crosses once while its count is out, and one who
     {
         close();
     }
+});
+
+/** What a query buffer holds at `offset`. @param {any} gl @param {number} offset */
+const inBuffer = (gl, offset)=>{
+    const bytes = gl.glGetBufferSubDataARB(GL.QUERY_BUFFER, offset, 4);
+    return new DataView(bytes.buffer, bytes.byteOffset).getUint32(0, true);
+};
+
+/** A query buffer bound, `words` long, filled with 0xee. @param {any} gl @param {number} words */
+function queryBuffer(gl, words){
+    const [buffer] = gl.glGenBuffersARB(1);
+    gl.glBindBufferARB(GL.QUERY_BUFFER, buffer);
+    gl.glBufferDataARB(GL.QUERY_BUFFER, words * 4, new Uint8Array(words * 4).fill(0xee),
+        GL.DYNAMIC_READ);
+    return buffer;
+}
+
+for (const remote of [false, true])
+{
+    const where = remote ? 'recorded' : 'drawn here';
+    test(`polls of a query a swap sent cut no frame, ${where}`, { timeout: 30_000 }, async t=>{
+        // The GPU counts nothing until it is let: every poll before is in vain.
+        const gpu = createFakeDevice({ occlusionSamples: ()=>7 });
+        /** @type {(() => void)[]} */
+        const held = [];
+        let holding = true;
+        const buffers = gpu.device.createBuffer;
+        gpu.device.createBuffer = (/** @type {any} */ descriptor)=>{
+            const buffer = buffers(descriptor);
+            const { mapAsync } = buffer;
+            buffer.mapAsync = async(/** @type {any[]} */ ...args)=>{
+                if (holding)
+                {
+                    await new Promise(resolve=>held.push(()=>resolve(undefined)));
+                }
+                return mapAsync.apply(buffer, args);
+            };
+            return buffer;
+        };
+        const { root, gl, close } = await glRoot(remote, gpu);
+        t.after(close);
+        const settle = async()=>{
+            for (let n = 0; n < 40; n++)
+            {
+                await turn();
+            }
+        };
+        const [q] = gl.glGenQueries(1);
+        counted(gl, q, 1);
+        root.Swap(gl);
+        await settle();
+        const before = gpu.of('submit').length;
+        triangles(gl, 1);
+        for (let polls = 0; polls < 5; polls++)
+        {
+            assert.deepEqual(gl.glGetQueryObject(q, QUERY.QUERY_RESULT_AVAILABLE), [GL.FALSE]);
+            await turn();
+        }
+        const waited = gl.glGetQueryObject(q, QUERY.QUERY_RESULT);
+        triangles(gl, 1);
+        root.Swap(gl);
+        await settle();
+        // A frame is sent once the one before it is counted.
+        holding = false;
+        held.splice(0).forEach(go=>go());
+        assert.deepEqual(await waited, [7]);
+        await settle();
+        assert.equal(gpu.of('submit').length - before, 1, 'the frame went in one piece');
+    });
+
+    test(`a program that asks a query buffer until a count is there ends, ${where}, and a result`
+        + ' put there is there once the call is over', { timeout: 30_000 }, async t=>{
+        const { gl, close } = await glRoot(remote);
+        t.after(close);
+        queryBuffer(gl, 4);
+        const [q, r] = gl.glGenQueries(2);
+        for (const form of [QUERY.QUERY_RESULT_AVAILABLE, QUERY.QUERY_RESULT_NO_WAIT])
+        {
+            counted(gl, q, 2);
+            const [offset, still] = form === QUERY.QUERY_RESULT_AVAILABLE ? [0, 0]
+                : [4, 0xeeeeeeee];
+            let asked = 0;
+            for (let held = still; held === still && asked < 500; asked++)
+            {
+                gl.queryIntoBuffer(q, form, offset, false, false, null);
+                await turn();
+                held = inBuffer(gl, offset);
+            }
+            assert.ok(asked < 500, 'the count comes with no swap');
+        }
+        assert.equal(inBuffer(gl, 0), 1);
+        assert.equal(inBuffer(gl, 4), 5 + 6);
+        counted(gl, r, 3);
+        await gl.queryIntoBuffer(r, QUERY.QUERY_RESULT, 8, false, false, null);
+        assert.equal(inBuffer(gl, 8), 5 + 6 + 7);
+    });
+}
+
+test('seeded programs of OpenGL queries are answered the same recorded as drawn here: every target,'
+    + ' begun again before they are asked for, polled over and over, and into a query buffer',
+{ timeout: 120_000 }, async()=>{
+    const OCCLUDED = [QUERY.SAMPLES_PASSED, QUERY.ANY_SAMPLES_PASSED,
+        QUERY.ANY_SAMPLES_PASSED_CONSERVATIVE];
+    const TARGETS = [...OCCLUDED, QUERY.PRIMITIVES_GENERATED,
+        QUERY.TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN, QUERY.TIME_ELAPSED];
+    const asked = { polls: 0, waits: 0, buffer: 0, again: 0, came: 0 };
+    /** @param {number} seed @param {boolean} remote */
+    const run = async(seed, remote)=>{
+        let state = seed;
+        const random = (/** @type {number} */ below)=>{
+            state = Math.imul(state ^ state >>> 15, 0x2c1b3c6d) + 0x6d2b79f5 | 0;
+            return ((state ^ state >>> 14) >>> 0) % below;
+        };
+        const gpu = createFakeDevice({ occlusionSamples: ()=>7 });
+        const { root, gl, close } = await glRoot(remote, gpu);
+        /** What does not hang on when it is asked: results waited for, and errors. */
+        const answers = /** @type {any[]} */ ([]);
+        try
+        {
+            queryBuffer(gl, TARGETS.length * 4);
+            const names = gl.glGenQueries(TARGETS.length);
+            /** Which are between their begin and end, and which were ended. */
+            const open = TARGETS.map(()=>false);
+            const ended = TARGETS.map(()=>false);
+            /** A clock's answer is told by its sign alone. @param {number} k @param {number} value */
+            const said = (k, value)=>(TARGETS[k] === QUERY.TIME_ELAPSED ? value >= 0 : value);
+            for (let step = 0; step < 60; step++)
+            {
+                const k = random(TARGETS.length);
+                const [target, name, at] = [TARGETS[k], names[k], k * 16];
+                const roll = random(12);
+                if (roll < 2)
+                {
+                    triangles(gl, 1 + random(3));
+                }
+                else if (roll < 6)
+                {
+                    // Only one of the samples' targets counts at a time here, as on the device.
+                    if (open[k])
+                    {
+                        gl.glEndQuery(target);
+                        open[k] = false;
+                        ended[k] = true;
+                    }
+                    else if (k >= OCCLUDED.length || !open.slice(0, OCCLUDED.length).includes(true))
+                    {
+                        asked.again += ended[k] ? 1 : 0;
+                        gl.glBeginQuery(target, name);
+                        open[k] = true;
+                    }
+                }
+                else if (roll === 6)
+                {
+                    root.Swap(gl);
+                }
+                else if (!ended[k] || open[k])
+                {
+                    // Never begun, or counting now: an error either way.
+                    gl.glGetQueryObject(name, QUERY.QUERY_RESULT_AVAILABLE);
+                }
+                else if (roll < 9)
+                {
+                    for (let polls = 1 + random(4); polls > 0; polls--)
+                    {
+                        const [there] = gl.glGetQueryObject(name, QUERY.QUERY_RESULT_AVAILABLE);
+                        gl.queryIntoBuffer(name, QUERY.QUERY_RESULT_AVAILABLE, at, false, false,
+                            null);
+                        const now = gl.glGetQueryObject(name, QUERY.QUERY_RESULT_NO_WAIT);
+                        const held = inBuffer(gl, at);
+                        // Once there it stays there, whichever way it is asked.
+                        assert.ok(held === 0 || held === 1);
+                        assert.ok((there === GL.FALSE || held === 1) && (held === 0 || now));
+                        asked.polls++;
+                        asked.came += there;
+                        if (random(2))
+                        {
+                            await turn();
+                        }
+                    }
+                }
+                else if (roll < 11)
+                {
+                    asked.waits++;
+                    const [value] = await gl.glGetQueryObject(name, QUERY.QUERY_RESULT);
+                    answers.push([step, k, said(k, value)]);
+                    gl.queryIntoBuffer(name, QUERY.QUERY_RESULT_NO_WAIT, at + 4, false, false,
+                        null);
+                    answers.push(said(k, inBuffer(gl, at + 4)));
+                }
+                else
+                {
+                    asked.buffer++;
+                    await gl.queryIntoBuffer(name, QUERY.QUERY_RESULT, at + 8, false, false, null);
+                    answers.push([step, k, said(k, inBuffer(gl, at + 8))]);
+                }
+                answers.push(gl.glGetError());
+            }
+        }
+        finally
+        {
+            close();
+        }
+        return answers;
+    };
+    for (let seed = 1; seed <= 80; seed++)
+    {
+        assert.deepEqual(await run(seed, true), await run(seed, false), `seed ${seed}`);
+    }
+    // Not vacuous: each way of asking was met, and polls both in vain and not.
+    assert.ok(asked.waits > 200 && asked.buffer > 100 && asked.again > 200
+        && asked.came > 100 && asked.polls - asked.came > 100, JSON.stringify(asked));
 });
 
 test('Direct3D 10\'s occlusion queries are answered at once recorded, with the size and the'

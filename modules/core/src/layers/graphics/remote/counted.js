@@ -34,6 +34,7 @@ const GL_QUERY_RESULT = 0x8866;
 /**
  * @typedef {Object} CountedObjects
  * @property {string} poll  the method a program asks for a count by
+ * @property {ReadonlySet<string>} [hears]  others that tell of one, played on both sides
  * @property {ReadonlySet<string>} renews  the methods that begin or close a measurement
  * @property {(target: any) => boolean} counts  whether the object's counts are the GPU's
  * @property {(name: string, args: any[], answer: any) => boolean} ends  whether it closed one
@@ -143,6 +144,7 @@ export const D3D10_COUNTS = {
 /** OpenGL: a context, its queries by name, each a measurement of its own. @type {Counting} */
 export const GL_COUNTS = {
     poll: 'glGetQueryObject',
+    hears: new Set(['queryIntoBuffer']),
     renews: new Set(['glEndQuery', 'glEndQueryIndexed', 'glQueryCounter', 'glDeleteQueries']),
     counts: target=>typeof target?.countsKnown === 'function',
     ends: ()=>true,

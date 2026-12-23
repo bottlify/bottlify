@@ -126,7 +126,8 @@
  *           Transform feedback captured on the device (`context-transform-feedback.js`,
  *           `gpu.js`): a capture begun, and the queries counting its primitives;
  *           null where nothing draws later
- * @property {{ begin: (query: any) => void, end: (query: any) => void, flush: () => void,
+ * @property {{ begin: (query: any) => void, end: (query: any) => void,
+ *     replay: (query: any) => void,
  *     condition: (query: any, inverted: boolean) => void } | null} [queries]
  *           Occlusion counted on the device and rendering conditional on it
  *           (`context-queries.js`, `gpu.js`); null where nothing draws later

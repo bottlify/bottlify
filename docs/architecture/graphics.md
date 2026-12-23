@@ -440,8 +440,9 @@ flowchart TB
   belongs to, and the renderer sends each count unasked once it has it. Direct3D 10 and 11's
   occlusion queries and OpenGL's queries go the same way (`graphics/remote/counted.js`): "is it
   there" is answered on the program's side, and only `GL_QUERY_RESULT` waits. A query polled a
-  second time in vain has what was recorded before it drawn, so a program that polls with no
-  swap is answered.
+  second time in vain has the recording it ended in drawn, if a swap did not send that already,
+  so a program that polls with no swap is answered. An answer into OpenGL's query buffer is such
+  a poll too, and a result asked for there is in the buffer once the call is over.
 - **Shaders.** Direct3D 8/9 shader bytecode is parsed and translated to WGSL
   (`graphics/d3d9/shader.js`, `wgsl.js`), as is Direct3D 10 and 11's shader model 4 and 5
   (`graphics/d3d10/wgsl.js`), whose doubles WGSL lacks: they are IEEE binary64 worked out in

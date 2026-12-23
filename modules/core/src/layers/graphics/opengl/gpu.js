@@ -229,7 +229,7 @@ const tessellatedTopology = layout=>(layout.pointMode ? 'point-list'
     : layout.mode === 'isolines' ? 'line-list' : 'triangle-list');
 
 /**
- * GL filter → the sampler's filters.
+ * GL filter -> the sampler's filters.
  *
  * @type {Readonly<Record<number, { filter: string, mip: string | null }>>}
  */
@@ -243,7 +243,7 @@ const FILTERS = Object.freeze({
 });
 
 /**
- * GL wrap → the sampler's address mode. A border clamp has no counterpart
+ * GL wrap -> the sampler's address mode. A border clamp has no counterpart
  * and clamps to the edge (A186): outside the texture the edge's texels are
  * read where the border colour would be, said when it is sampled.
  *
@@ -283,7 +283,7 @@ const HAS_ALPHA = new Set([GL.RGBA, GL.ALPHA, GL.LUMINANCE_ALPHA, GL.INTENSITY])
  */
 
 /**
- * The S3TC format a program uploaded → the block-compressed format a device
+ * The S3TC format a program uploaded -> the block-compressed format a device
  * that has `texture-compression-bc` samples it as. Both DXT1 variants are the
  * same block layout; WebGPU has one BC1 format for either.
  *
@@ -8017,6 +8017,20 @@ export function createGpuRenderer(services){
         }
     };
 
+    /**
+     * Replays what the context recorded so far where `query` ended in it: a recording gone
+     * already is only to be counted, and the one open since is no part of it.
+     *
+     * @param {object} context @param {OcclusionCount} query
+     */
+    const replayQuery = (context, query)=>{
+        const surfaces = drawables.get(context);
+        if (surfaces && openOf(context)?.ending?.includes(query))
+        {
+            void flush(context, surfaces, null);
+        }
+    };
+
     /** The cut a recording still open is sent if it was begun before, for `sendLongOpen`. */
     let openSince = 0;
     /** Sends each recording begun before `openSince`, the first begun first. */
@@ -8580,12 +8594,13 @@ export function createGpuRenderer(services){
                 return;
             }
             conditions.set(context, { query, inverted });
-            const surfaces = drawables.get(context);
-            if (!query.available && surfaces && openOf(context)?.ending?.includes(query))
+            if (!query.available)
             {
-                void flush(context, surfaces, null);
+                replayQuery(context, query);
             }
         },
+
+        replayQuery,
 
         /**
          * Replays what the context recorded so far now: a result waited for.

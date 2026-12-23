@@ -212,16 +212,17 @@ export function installQueryCalls(context, kernel){
     };
 
     /**
-     * A query asked for without waiting: the second time in vain its recording is replayed,
-     * as a program that asks until it is counted would ask for ever (4.1.7 of 3.3: it is
-     * available in the end). Not the first, which would cut a frame that only looks.
+     * A query asked for without waiting, whatever is told: the second time in vain its
+     * recording is replayed if it is still open, as a program that asks until it is counted
+     * would ask for ever (4.1.7 of 3.3: it is available in the end). Not the first, which
+     * would cut a frame that only looks.
      *
      * @param {QueryObject} query
      */
     const polled = query=>{
         if (!query.available && ++query.polls === 2)
         {
-            kernel.queries?.flush();
+            kernel.queries?.replay(query);
         }
     };
 
@@ -378,13 +379,13 @@ export function installQueryCalls(context, kernel){
 
         /**
          * A query's answer written into a buffer (4.4's query buffer, 4.5's
-         * glGetQueryBufferObject): at once when it is known or only its
-         * availability is asked, when it is counted otherwise; a result
-         * asked without waiting and not yet known leaves the bytes alone.
+         * glGetQueryBufferObject): a result waited for is there once the call is
+         * over; one not known and not waited for leaves the bytes alone.
          *
          * @param {number} name @param {number} pname @param {number} offset
          * @param {boolean} wide @param {boolean} signed
          * @param {number | null} bufferName  null: the bound GL_QUERY_BUFFER
+         * @returns {Promise<void> | void}
          */
         queryIntoBuffer(name, pname, offset, wide, signed, bufferName){
             if (!enter('queryIntoBuffer', name, pname, offset, wide, signed, bufferName))
@@ -428,6 +429,10 @@ export function installQueryCalls(context, kernel){
                 widenWritten(buffer, offset, offset + size);
                 buffer.version++;
             };
+            if (pname !== QUERY.QUERY_RESULT)
+            {
+                polled(query);
+            }
             if (pname === QUERY.QUERY_RESULT_AVAILABLE)
             {
                 put(query.available ? 1 : 0);
@@ -438,8 +443,8 @@ export function installQueryCalls(context, kernel){
             }
             else if (pname === QUERY.QUERY_RESULT)
             {
-                kernel.queries?.flush();
-                query.done.then(()=>put(query.result));
+                kernel.queries?.replay(query);
+                return query.done.then(()=>put(query.result));
             }
         },
 
@@ -689,7 +694,7 @@ export function installQueryCalls(context, kernel){
                     {
                         return [query.result];
                     }
-                    kernel.queries?.flush();
+                    kernel.queries?.replay(query);
                     return query.done.then(()=>[query.result]);
                 default:
                     setError(GL.INVALID_ENUM);

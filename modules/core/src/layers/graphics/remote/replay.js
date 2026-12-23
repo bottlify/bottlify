@@ -1886,6 +1886,7 @@ export function createRecording(options){
         const referring = name === 'addRef' || name === 'release';
         const renews = counting.renews.has(name);
         const polls = name === counting.poll;
+        const hears = counting.hears?.has(name) ?? false;
         const resetting = name === 'Reset' || name === 'ResetEx';
         const running = name === RUN;
         /** What it reads the program's memory for, asked by its name once. */
@@ -1935,6 +1936,11 @@ export function createRecording(options){
             // recorded nowhere: the played side has nothing to do with it, and
             // a program polls hundreds of thousands of times a minute.
             const polling = polls && depth === 0 && counting.counts(target);
+            if (hears)
+            {
+                // Told by the count as it is known here: what was said of it is taken first.
+                transport.heard?.();
+            }
             if (polling && counting.waits)
             {
                 let waited = counting.waits(target, args);
