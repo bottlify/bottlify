@@ -221,7 +221,7 @@ export function createHelperFunctions(host){
                             [hwnd, message, wParam, lParam]);
                         // HINST_COMMCTRL is -1, all ones at either width; a module is an address.
                         put(block + name, bitmap, 'hInst',
-                            instance === -1 ? -1 : wholeAddress(instance));
+                            instance === 0xffffffff ? -1 : instance);
                         put(block + name, bitmap, 'nID', bitmapId);
                         const steps = [send(TB_BUTTONSTRUCTSIZE, structSize >>> 0, 0)];
                         // Each pair is used when neither side is zero, -1 a

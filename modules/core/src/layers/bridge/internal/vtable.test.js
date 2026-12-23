@@ -14,6 +14,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { LONG_RSP, longMachine } from './long-machine.fixture.js';
+import { argumentPlan, typedArguments } from './arguments.js';
 import { createVtables } from './vtable.js';
 import { driven } from './drive.js';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
@@ -892,7 +893,9 @@ function callOf(sig, given, bits, answer){
     const fn = registered[3];
     if (bits === 32)
     {
-        const rax = fn.handler(slots.map(Number));
+        const args = slots.map(Number);
+        typedArguments(argumentPlan(args.length, fn), args);
+        const rax = fn.handler(args);
         return { args: seen[0], rax: BigInt(rax) };
     }
     const [rcx, r11, r8, r9, ...stack] = slots.map(BigInt);
@@ -920,12 +923,12 @@ test('a method is handed each address of its signature whole, past 4 GiB as belo
     // A dword's high half is the caller's leftover, and an address with a low dword of zero is
     // no null pointer; a size past a dword is the largest one, as a function's is.
     assert.deepEqual(handed(SIG, pointer=>[pointer, 0x700000000n + 5n, FAR, HALF, FAR + 16,
-        2 ** 34, FAR + 0x100]), [5, FAR, HALF, FAR + 16, -1, FAR + 0x100]);
+        2 ** 34, FAR + 0x100]), [5, FAR, HALF, FAR + 16, 0xffffffff, FAR + 0x100]);
     // Below 4 GiB, and above 2, which a 32-bit program's stack holds as a negative dword.
     assert.deepEqual(handed(SIG, pointer=>[pointer, 5, 0x1000, 0, 0x90000000, 16, 0x2000]),
         [5, 0x1000, 0, 0x90000000, 16, 0x2000]);
     assert.deepEqual(handed(SIG, pointer=>[pointer, -1, 0x1000, 0, 0x90000000 | 0, 16, 0x2000], 32),
-        [-1, 0x1000, 0, 0x90000000, 16, 0x2000]);
+        [0xffffffff, 0x1000, 0, 0x90000000, 16, 0x2000]);
 });
 
 test('a method\'s answer is an address whole where its signature says so, and a dword else', ()=>{

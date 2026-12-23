@@ -1013,6 +1013,17 @@ declarations: 0 exports missing, 0 added, 1682 fields differ
 
 From `diff-declarations.mjs diff old.json new.json --limit 3 (the tree before and after W2 moved the signatures into the specs; every difference is a field the old table did not declare)`. The first line is the proof: no export missing or added. Each line after it is one field of one export that differs, before -> after; "undefined -> [..]" is a declaration the new tree has and the old did not. A field that is lost (a value -> undefined) is a regression.
 
+### Do two checkouts' win32 handlers do the same for the same calls, each through its own decode of the arguments?
+
+[`checks/diff-handlers.mjs`](checks/diff-handlers.mjs): `node tools/checks/diff-handlers.mjs <old checkout> [--bits 32|64] [--only REGEXP] [--calls N] [--seed N]`
+
+```
+KERNEL32.dll!DeleteAtom: ffffffff was, ffff is: ffffffff:ffffffff ffff
+diff-handlers: 9414 handlers at 32 bits, 8 calls each: 1 differ, 1 not steady (msvcrt.dll!rand_s), 1 did not come back (msvcrt.dll!_memicmp_l)
+```
+
+From `diff-handlers.mjs <97b349e> --bits 32 --calls 8, the bridge's decode by kind at both widths against the tree before it, 2026-12-23`. A line for each function that differs: what it answered in the old tree and in the new, whether the memory it wrote differs, and the slots it was given (high:low). Here DeleteAtom, handed an ATOM with ones above it, answers the sixteen bits. Not steady: two calls of the old tree differ by themselves. Did not come back: stopped after eight seconds, and not compared.
+
 ### What code does nothing reach: files no entry point runs, files only types or only tests reach, exports nobody takes?
 
 [`checks/unused-code.mjs`](checks/unused-code.mjs): `node tools/checks/unused-code.mjs [--exports] [--unresolved] [--json]`

@@ -2082,8 +2082,8 @@ test('a call that waits says whether its answer is an address, for the resume to
 test('an argument declared an address is handed whole where its high half names one', ()=>{
     // CreateThread's start routine and parameter in an image a 64-bit program
     // keeps past 4 GiB: whole to a handler that declares them. Any other high
-    // half - none, a sign's ones, what a caller left above an int - leaves the
-    // dword every handler has always had, and so does an undeclared argument.
+    // half - none, a sign's ones, what a caller left above an int - leaves its
+    // dword, unsigned; an undeclared argument is its dword by its sign.
     const { dispatcher } = longMachine({ rcx: 0x140001740n, r11: 0xffffffff_fffffffen,
         r8: 0xdeadbeef_00000007n, r9: 0x140003010n });
     /** @type {number[][]} */
@@ -2092,7 +2092,7 @@ test('an argument declared an address is handed whole where its high half names 
         /** @param {number[]} args */
         handler: args=>(seen.push(args.slice()), 0) });
     dispatcher.dispatch(1);
-    assert.deepEqual(seen, [[0x140001740, -2, 7, 0x40003010]]);
+    assert.deepEqual(seen, [[0x140001740, 0xfffffffe, 7, 0x40003010]]);
     assert.throws(()=>dispatcher.register(2, { name: 'X!Wide', ...STDCALL, argBytes: 12,
         quadwords: [1], addresses: [2], handler: ()=>0 }), /addresses/,
     'half of a quadword is no address');

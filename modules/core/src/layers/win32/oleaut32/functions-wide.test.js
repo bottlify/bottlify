@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { createAutomationFunctions } from './functions.js';
 import { guestWindow } from '../msvcrt/guest-window.fixture.js';
 import { shapeOf } from '../../../system/signature.js';
-import { wholeAddresses } from '../../bridge/internal/arguments.js';
+import { callArguments } from '../common/long-call.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const BASE = 0x140000000;
@@ -57,10 +57,7 @@ function setup(){
      */
     const call = (name, words)=>{
         const spec = specs[name];
-        const args = words.map(word=>word % 2 ** 32);
-        const high = words.map(word=>Math.floor(word / 2 ** 32));
-        wholeAddresses(shapeOf(spec).addresses ?? null, args, high);
-        return /** @type {number} */ (spec.handler(Object.assign(args, { high }))) >>> 0;
+        return /** @type {number} */ (spec.handler(callArguments(spec, words))) >>> 0;
     };
     /** @param {number} at */
     const quad = at=>Number(view.getBigUint64(at, true));

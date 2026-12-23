@@ -6,7 +6,8 @@
 
 import { calleeCleanup, registerArgumentCount } from './conventions.js';
 import {
-    ADDRESS_HIGH, ArgumentKind, argumentPlan, longAnswer, readLongArguments, zeroExtendsOf,
+    ADDRESS_HIGH, ArgumentKind, argumentPlan, longAnswer, readLongArguments, typedArguments,
+    zeroExtendsOf,
 } from './arguments.js';
 import { isParkedCall } from './parking.js';
 import { isDriven } from './drive.js';
@@ -61,6 +62,9 @@ import { isDriven } from './drive.js';
  * @property {Record<number, 'iptr' | 'uptr'>} [numbers]  The dwords that carry any other
  *     pointer-sized integer (a LONG_PTR, a WPARAM), by its sign: a 64-bit caller's comes
  *     whole, a bigint where a number would drop its low bits.
+ * @property {import('../../../system/signature.js').Shape['dwords']} [dwords]  Each dword that is
+ *     no signed integer, by the kind it is taken as: a DWORD or a handle unsigned, a WORD its
+ *     sixteen bits, whatever the caller left above them.
  * @property {string} [returns]  'pointer': the answer is an address or an
  *     unsigned size (a pointer, an HMODULE, a SIZE_T), and a 64-bit caller
  *     finds it in RAX zero-extended. 'u32': the function has guest code that
@@ -1413,6 +1417,10 @@ class Dispatcher {
             : entry.site
                 ? this.readSite(entry, pushed, esp)
                 : this.readCall(entry, regs, pushed, esp);
+        if (!long)
+        {
+            typedArguments(entry.plan, args);
+        }
 
         this.callCount++;
         const at = this.ringSkip.has(id) ? CALL_RING : this.ringCount++ & CALL_RING - 1;
@@ -1804,7 +1812,7 @@ class Dispatcher {
         }
         this.pending[id] = undefined;
         const { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
-            addresses, sizes, numbers, words } = this.shape(fn);
+            addresses, sizes, numbers, dwords, words } = this.shape(fn);
         /** @type {Entry} */
         const made = this.functions[id] = {
             fn,
@@ -1832,7 +1840,7 @@ class Dispatcher {
             sizes,
             zeroExtends: zeroExtendsOf(fn),
             plan: argumentPlan(words, { quadwords, floats, structs, addresses, sizes,
-                numbers }),
+                numbers, dwords }),
             args: argumentArray(site ? 8 : stackWords + registerArgs),
             kept: Math.min(site ? 8 : stackWords + registerArgs, KEPT_ARGS),
             chainCount: 0,
@@ -1940,7 +1948,7 @@ class Dispatcher {
             }
         }
         return { site, registerArgs, cleanup, stackWords, hook, quadwords, floats, structs,
-            addresses, sizes, numbers, words };
+            addresses, sizes, numbers, dwords: fn.dwords ?? null, words };
     }
 
     /** @param {number} id */

@@ -79,22 +79,21 @@ import { standIn } from './check-guest-pointers.mjs';
 import { checkReturns, cutsIn } from './check-wide-arguments.mjs';
 import { argBytesOf, partsOf, pointersOf, resultOf, shapeOf } from '../../modules/core/src/system/signature.js';
 import {
-    longAnswer, wholeAddresses, wholeNumbers, zeroExtendsOf,
+    argumentPlan, longAnswer, typedArguments, zeroExtendsOf,
 } from '../../modules/core/src/layers/bridge/internal/arguments.js';
 import { logHost, testLog } from '../../modules/core/src/layers/log/testing.fixture.js';
 import { cpuForMemory } from '../../modules/core/src/layers/memory/cpu.fixture.js';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const LAYERS = join(ROOT, 'modules', 'core', 'src', 'layers');
 const KNOWN_FILE = new URL('./wide-addresses-known.json', import.meta.url);
 
 /** Where the two windows start: the low one where a 32-bit-safe program's memory is. */
 export const LOW = 0x00100000;
 export const HIGH = 0x90100000;
 /** Each window's bytes: the arguments' data first, then the layer's arena. */
-const WINDOW = 0x200000;
-const DATA = 0x10000;
-const ARENA = { offset: 0x40000, size: WINDOW - 0x40000 };
+export const WINDOW = 0x200000;
+export const DATA = 0x10000;
+export const ARENA = { offset: 0x40000, size: WINDOW - 0x40000 };
 
 /** What a stand-in throws for a member it does not have (`check-guest-pointers.mjs`). */
 const STAND_IN = 'STAND_IN';
@@ -105,7 +104,7 @@ const SMALL = 0x10;
 const PROBES = [16, 0x8000];
 
 /** Calls whose answer is the end of the process or thread, not a return. */
-const ENDS = /^(ExitProcess|ExitThread|FatalAppExit[AW]|FatalExit|FreeLibraryAndExitThread|RtlExitUserThread|RtlExitUserProcess|(Nt|Zw)Terminate(Process|Thread)|Terminate(Process|Thread|JobObject)|_?_?c?exit|_Exit|_amsg_exit|quick_exit|abort)$/;
+export const ENDS = /^(ExitProcess|ExitThread|FatalAppExit[AW]|FatalExit|FreeLibraryAndExitThread|RtlExitUserThread|RtlExitUserProcess|(Nt|Zw)Terminate(Process|Thread)|Terminate(Process|Thread|JobObject)|_?_?c?exit|_Exit|_amsg_exit|quick_exit|abort)$/;
 
 /**
  * What differs today, by `library!function`: the list only shrinks.
@@ -140,16 +139,18 @@ function argumentBytes(){
  * modules loaded for that base: made again once the two have parted.
  *
  * @param {number} base
+ * @param {{ bits?: 32 | 64, root?: string }} [of]  a 32-bit process's, or another checkout's layer
  */
-export async function layerAt(base){
+export async function layerAt(base, { bits = 64, root = ROOT } = {}){
     const query = `?at=${base}`;
     /** @param {string} path */
-    const load = path=>import(`${pathToFileURL(join(LAYERS, path)).href}${query}`);
+    const load = path=>import(`${pathToFileURL(join(root, 'modules/core/src/layers', path)).href}${
+        query}`);
     const { createMemoryModule } = await load('memory/module.js');
     const { createFilesystemModule } = await load('filesystem/module.js');
     const { win32Module } = await load('win32/module.js');
     // A handler that places its routine reads the code of the process's width.
-    await import('../../modules/core/scripts/guest-code/loaded.mjs');
+    await import(pathToFileURL(join(root, 'modules/core/scripts/guest-code/loaded.mjs')).href);
     const { createBrought } = await load('win32/brought.fixture.js');
     const window = new Uint8Array(WINDOW);
     /** @param {number} at @param {number} length */
@@ -237,7 +238,7 @@ export async function layerAt(base){
         provide: ()=>{},
     };
     const api = await createBrought(/** @type {any} */ ({
-        bits: 64,
+        bits,
         arena: { base: base + ARENA.offset, size: ARENA.size },
         idle: ()=>new Promise(()=>{}),
         fpu: standIn('fpu'),
@@ -671,7 +672,7 @@ export function writeDifferences(lowBefore, low, highBefore, high, lowBase, high
  * @param {Function} handler @param {number[]} args
  * @returns {Promise<{ answer?: unknown, threw?: string }>}
  */
-async function outcome(handler, args){
+export async function outcome(handler, args){
     try
     {
         const answer = handler(args);
@@ -878,8 +879,7 @@ export async function compare(low, high, only = null, rebuild = null){
                     const handed = owned ? shapeOf(owned,
                         { thiscall: owned.convention === 'thiscall', name }) : null;
                     const bridged = (/** @type {any[]} */ args)=>{
-                        wholeAddresses(handed?.addresses ?? null, args, args.high);
-                        wholeNumbers(handed?.numbers, args, args.high);
+                        typedArguments(argumentPlan(args.length, handed ?? {}), args, args.high);
                         return args;
                     };
                     const a = await outcome((mine?.[ORIGINAL_EXPORT] ?? mine).handler,

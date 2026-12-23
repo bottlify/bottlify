@@ -107,7 +107,7 @@ const IID_IDISPATCH = '{00020400-0000-0000-C000-000000000046}';
  * twin. Not an offset into any table, and never mistaken for one: the low bits
  * that would mark an import are set, and no import record lives this far in.
  */
-const DUAL_TWIN_HREFTYPE = -2;
+const DUAL_TWIN_HREFTYPE = 0xfffffffe;
 
 /**
  * @typedef {import('./typelib.js').TypeLibrary} TypeLibrary
