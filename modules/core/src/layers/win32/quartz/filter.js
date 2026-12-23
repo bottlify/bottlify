@@ -164,9 +164,9 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  * @property {(address: number, length: number) => number | Promise<number>} [write]
  *           Fill the allocator's sample directly. Only S_OK delivers it.
  * @property {number} [length]  Required capacity for a direct write.
- * @property {(type: MediaType) => number} [retype]  Told the type the allocator gave the
- *           sample, where the peer changes the connection's on the way; the sample is written
- *           in it, `length` read after, and a failure is the delivery's.
+ * @property {(type: MediaType) => number | Promise<number>} [retype]  Told the type the
+ *           allocator gave the sample, where the peer changes the connection's on the way: it
+ *           is the pin's from then on, `length` read after, and a failure is the delivery's.
  * @property {Uint8Array} [data]  bytes the filter made
  * @property {{ at: number, length: number }} [held]  or bytes in guest memory, a block
  *           the filter holds until the delivery is done, copied from there guest to guest
@@ -436,12 +436,14 @@ export function createFilterBase(host){
                 const type = given === S_OK ? guest.ptr(scratch) : 0;
                 if (type)
                 {
-                    const taken = sample.retype(readMediaType(type));
+                    const changed = readMediaType(type);
                     deleteMediaType(type);
+                    const taken = await sample.retype(changed);
                     if (failed(taken))
                     {
                         return taken;
                     }
+                    pin.type = changed;
                 }
             }
             guest.setPtr(scratch + 4, 0);
