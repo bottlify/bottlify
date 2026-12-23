@@ -65,7 +65,7 @@ import { refreshOf } from '../../win32/user32/display.js';
 import { createOpenglRoot } from './root.js';
 import { debugEntryPoints } from './exports-debug.js';
 import { compressedDigest, compressedDigests, imageDigests, imageTimes, keptImages,
-    pixelDigests } from './context-textures.js';
+    pixelDigests } from './texel-digests.js';
 import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
@@ -557,6 +557,8 @@ const LIST_TYPES = new Map([
  * @property {string | null} [probeTexture]
  *           A texture id whose draws are read around: the colour target
  *           before and after each one, on that draw's dump line.
+ * @property {boolean} [digestTexels]
+ *           Every upload digested for the diagnostics (`texel-digests.js`).
  * @property {number[]} [keepImages]
  *           Indices of uncompressed uploads whose texels the diagnostics carry.
  * @property {boolean} [compressedTextures]
@@ -680,6 +682,8 @@ export function createOpengl(services){
         maxDraws: services.maxDraws,
         skipTexture: services.skipTexture,
         probeTexture: services.probeTexture,
+        // An image is kept by its index among those digested.
+        digestTexels: services.digestTexels || (services.keepImages ?? []).length > 0,
     };
     // A context draws on a device -- here or in the graphics worker -- when
     // there is one, and on the processor otherwise.

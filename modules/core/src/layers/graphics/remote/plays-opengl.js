@@ -10,7 +10,7 @@ import { createOpenglRoot } from '../opengl/root.js';
 import { playedOpengl } from './opengl.js';
 
 export { compressedDigest, compressedDigests, imageDigests, pixelDigests }
-    from '../opengl/context-textures.js';
+    from '../opengl/texel-digests.js';
 
 /** The played device of a root, by its API. @type {Record<string, (services: any) => any>} */
 export const PLAY = { opengl: services=>playedOpengl(createOpenglRoot, services) };

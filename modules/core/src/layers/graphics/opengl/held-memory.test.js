@@ -190,6 +190,30 @@ test('a model context reads a level\'s rows, which says what the played side is 
     assert.equal(gl.shareGroup.textures.objects.get(texture).levels.get(0).texels, null);
 });
 
+test('a model context reads a compressed level\'s blocks for its recording and keeps none', ()=>{
+    const memory = new Uint8Array(0x10000);
+    /** @type {[number, number][]} */
+    const reads = [];
+    const gl = /** @type {any} */ (createGlContext({
+        run: glRun,
+        keepTexels: false,
+        memory: { guest: portOver(memory, {
+            window: (at, length)=>{
+                reads.push([at, length]);
+                return memory.subarray(at, at + length);
+            },
+        }) },
+        holds: ()=>assert.fail('a model holds no texels'),
+    }));
+    gl.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });
+    const [texture] = gl.glGenTextures(1);
+    gl.glBindTexture(GL.TEXTURE_2D, texture);
+    const DXT1 = 0x83f0;
+    gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, DXT1, 8, 8, 0, 32, 0x2000);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+    assert.deepEqual(reads, [[0x2000, 32]], 'the blocks once');
+});
+
 test('a compressed level\'s blocks are copied from the program into their hold a page at a '
     + 'time', ()=>{
     const memory = new Uint8Array(0x10000);

@@ -1953,6 +1953,7 @@ export function createHarness(canvas, how = {}){
                 // with it was fog, and one that stays was not.
                 probeTexture: request.probeTexture ?? null,
                 keepImages: request.keepImages ?? [],
+                digestTexels: request.digestTexels === true,
                 fog: request.fog !== false,
                 mips: request.mips !== false,
                 /** @param {any} frame */

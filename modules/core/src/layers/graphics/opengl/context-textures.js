@@ -22,10 +22,10 @@
  */
 
 import { GL } from './constants.js';
-import { GuestSpan, putBytes } from '../internal/guest-span.js';
+import { GuestSpan, noteRead, putBytes } from '../internal/guest-span.js';
 import { letGoOf, ownedBytes } from '../internal/held-bytes.js';
 import { verifyGuestRange } from '../../../system/port.js';
-import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
+import { digestBlocks, digestImage, digestRows } from './texel-digests.js';
 import {
     BUFFER_ROW, Level, LevelBytes, TextureParameters, createTextureObject,
     dropRgba, forgetRgba, isTextureComplete, keepRgba, levelKey, ownRgba,
@@ -81,116 +81,7 @@ export const TEXTURE_CALLS_NOT_COMPILED = Object.freeze([
     'glTexImageMultisample', 'glTexStorageMultisample', 'glGetMultisamplefv',
 ]);
 
-/**
- * A digest of every compressed block a program has handed over, in order. A
- * program that loads the same images the same way hands over the same bytes,
- * so two runs whose digests differ were given different data -- which puts a
- * corrupt texture on the side that produced it, not on the side that drew it.
- */
-export const compressedDigest = { count: 0, bytes: 0, hash: FNV_OFFSET };
-
-/**
- * Each of those uploads in order, up to `DIGESTS_KEPT`: `level:widthxheight@address:hash`,
- * so the first that differs between two sides names its level and where it was read.
- * @type {string[]}
- */
-export const compressedDigests = [];
-
-/**
- * The same for the program's bytes of every uncompressed image it hands over - an
- * upload, a sub-image, pixels drawn - in order: `widthxheight@address:hash` of the rows
- * read, as each side reads them.
- * @type {string[]}
- */
-export const pixelDigests = [];
-
-/** How many uploads the lists of digests keep. */
-const DIGESTS_KEPT = 20000;
-
-/** @param {number} hash @param {number} offset @param {Uint8Array} bytes */
-const digestPart = (hash, offset, bytes)=>fnv1a(bytes, hash);
-
-/**
- * The program's rows of an image as read, digested into `pixelDigests`.
- *
- * @param {{ rowOf: (y: number) => import('../internal/guest-span.js').ByteSource }} rows
- * @param {number} count  rows read
- * @param {number} width @param {number} height @param {number | Uint8Array} pixels
- */
-function digestRows(rows, count, width, height, pixels){
-    if (pixelDigests.length >= DIGESTS_KEPT)
-    {
-        return;
-    }
-    let hash = FNV_OFFSET;
-    for (let y = 0; y < count; y++)
-    {
-        const row = rows.rowOf(y);
-        hash = hashBytes(row, hash);
-    }
-    pixelDigests.push(`${width}x${height}@${typeof pixels === 'number'
-        ? (pixels >>> 0).toString(16) : '-'}:${hash.toString(16)}`);
-}
-
-/**
- * The same for the uncompressed images, one entry an upload in order --
- * `target:level:widthxheight:hash` -- up to a few thousand: the images a
- * program computes for itself (a normalisation cube, a lookup table) are
- * among them, and one that differs between two engines names itself.
- * @type {string[]}
- */
-export const imageDigests = [];
-
-/** When each of `imageDigests` was uploaded, in epoch ms, as the harness times presents. @type {number[]} */
-export const imageTimes = [];
-
-/**
- * The texels of chosen uploads, by their index in `imageDigests`: which ones
- * a run asked for, and those it got. A digest says two images differ; this
- * is what shows how.
- * @type {{ at: Set<number>,
- *     images: { index: number, width: number, height: number, texels: Uint8Array }[] }}
- */
-export const keptImages = { at: new Set(), images: [] };
-
 /** @typedef {import('../internal/guest-span.js').ByteSource} ByteSource */
-/** @param {ByteSource} bytes @param {number} [seed] */
-const hashBytes = (bytes, seed = FNV_OFFSET)=>bytes instanceof GuestSpan
-    ? bytes.guest.foldBytes(bytes.address, bytes.length, digestPart, seed) : fnv1a(bytes, seed);
-
-/** @param {ByteSource} bytes */
-const hashOf = bytes=>hashBytes(bytes).toString(16);
-
-/**
- * @param {ByteSource} bytes
- * @param {string} what  the upload's level, size and the address it was read from
- */
-function digestBlocks(bytes, what){
-    const describe = compressedDigests.length < DIGESTS_KEPT;
-    let individual = FNV_OFFSET;
-    if (describe && bytes instanceof GuestSpan)
-    {
-        compressedDigest.hash = bytes.guest.foldBytes(bytes.address, bytes.length,
-            (hash, offset, part)=>{
-                individual = fnv1a(part, individual);
-                return fnv1a(part, hash);
-            }, compressedDigest.hash);
-    }
-    else
-    {
-        compressedDigest.hash = hashBytes(bytes, compressedDigest.hash);
-        if (describe)
-        {
-            individual = hashBytes(bytes);
-        }
-    }
-    compressedDigest.count++;
-    compressedDigest.bytes += bytes.length;
-    if (describe)
-    {
-        compressedDigests.push(`${what}:${individual.toString(16)}`);
-    }
-}
 
 /**
  * The targets a unit enables, lowest priority first (2.1 section 3.8.16,
@@ -1260,8 +1151,6 @@ export function installTextureCalls(context, kernel){
         {
             return null;
         }
-        // Reading the rows is what tells a model's recording which bytes the played side
-        // is handed; each side digests what it read.
         const rows = imageRows(source, width, height, format, type, unpack);
         if (!rows)
         {
@@ -1270,7 +1159,12 @@ export function installTextureCalls(context, kernel){
         digestRows(rows, rows.count, width, height, pixels);
         if (!kernel.keepTexels)
         {
-            // A model keeps no texels: nothing is made.
+            // A model keeps no texels: nothing is made, and its recording is told of the
+            // rows the played side is to be handed.
+            for (let y = 0; y < rows.count; y++)
+            {
+                noteRead(rows.rowOf(y));
+            }
             return null;
         }
         // Kept by the level: made where it is kept, in the run's cache.
@@ -1597,16 +1491,9 @@ export function installTextureCalls(context, kernel){
         {
             return;
         }
-        if (texels instanceof Uint8Array && imageDigests.length < 20000)
+        if (texels instanceof Uint8Array)
         {
-            if (keptImages.at.has(imageDigests.length))
-            {
-                keptImages.images.push({ index: imageDigests.length, width, height,
-                    texels: texels.slice() });
-            }
-            imageDigests.push(
-                `${target.toString(16)}:${level}:${width}x${height}:${hashOf(texels)}`);
-            imageTimes.push(Math.round(performance.timeOrigin + performance.now()));
+            digestImage(texels, target, level, width, height);
         }
         if (texels === 'refused')
         {
@@ -1714,11 +1601,9 @@ export function installTextureCalls(context, kernel){
         {
             lose(`${name} of ${kept.name} read no pixels: the client image was out of reach`);
         }
-        if (stored && imageDigests.length < 20000)
+        if (stored)
         {
-            imageDigests.push(`${target.toString(16)}:${level}:${width}x${height}x${depth}:`
-                + `${hashOf(stored)}`);
-            imageTimes.push(Math.round(performance.timeOrigin + performance.now()));
+            digestImage(stored, target, level, width, height, depth);
         }
         if (!enterList(name, [target, level, internal, width, height, ...(three ? [depth] : []),
             border, format, type, stored && { stored }]))
@@ -2868,8 +2753,11 @@ export function installTextureCalls(context, kernel){
         }
         const retain = store && kernel.keepTexels;
         const kept = retain ? keptBlocks(name, bytes.length, bytes) : null;
-        digestBlocks(kept ?? bytes, `${level}:${width}x${height}@${typeof data === 'number'
-            ? (data >>> 0).toString(16) : '-'}`);
+        if (!kernel.keepTexels)
+        {
+            noteRead(bytes);
+        }
+        digestBlocks(kept ?? bytes, level, width, height, data);
         return !store || (retain && !kept) ? false : kept;
     }
 

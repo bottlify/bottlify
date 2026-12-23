@@ -14,6 +14,7 @@
  * the processor draws.
  */
 
+import { askDigests } from './texel-digests.js';
 import { AliveTextures } from './alive-textures.js';
 import { createGlContext } from './context.js';
 import { createGpuRenderer } from './gpu.js';
@@ -44,6 +45,8 @@ const swapped = ()=>1;
  * @property {boolean} [raster]
  * @property {boolean} [keepPrimitives]
  * @property {boolean} [compressedTextures]
+ * @property {boolean} [digestTexels]  every upload digested for the run's report
+ *     (`texel-digests.js`), on whichever side reads it
  * @property {boolean} [astcTextures]
  * @property {import('./gpu.js').GpuServices['texelCache']} [texelCache]
  * @property {import('./kept-ranges.js').Keep} [keep]  the client ranges a remote
@@ -64,6 +67,10 @@ const swapped = ()=>1;
  * @param {OpenglRootServices} services
  */
 export function createOpenglRoot(services){
+    if (services.digestTexels)
+    {
+        askDigests();
+    }
     /** @type {import('./kernel.js').ContextMemory | undefined} */
     const memory = services.guest
         ? { guest: services.guest, allocate: services.allocate, free: services.free,
