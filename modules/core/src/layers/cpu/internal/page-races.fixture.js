@@ -12,14 +12,14 @@
 import { parentPort } from 'node:worker_threads';
 import { joined } from '@bottlify/cellar';
 import { testAccount } from '../testing.fixture.js';
-import { createCorkHost } from './cork-host.js';
+import { createCorkHost, loadHostEngine } from './cork-host.js';
 import { keptIn } from './kept-frame.fixture.js';
 
 const port = /** @type {import('node:worker_threads').MessagePort} */ (parentPort);
 const run = await joined();
 const { engineUrl, config, code, stop, kept, tier } = run.extra;
 const engine = await import(engineUrl);
-await engine.loadInterpreter();
+await loadHostEngine({ ...config, engine, run });
 const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run,
     pageFile: keptIn(kept) });
 if (tier === 'translated')
@@ -49,5 +49,13 @@ while (Atomics.load(word, 0) === 0 && host.fault() === null && host.readReg32('e
 {
     host.runSlice(2000);
     slices++;
+    if (tier === 'translated')
+    {
+        // A region that went, as the way it reads memory changed, is made again.
+        host.cork().noteHot(code, 0);
+        await host.cork().translatePending();
+    }
 }
-port.postMessage({ slices, held, fault: host.fault(), differs: host.readReg32('esi') === 1 });
+const { framesMapped, readSwitches } = host.corkDiagnostics();
+port.postMessage({ slices, held, fault: host.fault(), differs: host.readReg32('esi') === 1,
+    framesMapped, readSwitches });
