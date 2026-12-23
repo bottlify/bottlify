@@ -19,7 +19,7 @@ const TURNS = 64;
 /** A claim's low bits are its batch's ticket, from 1, the rest its key's. */
 const TICKETS = 0x3ff;
 /** A batch is waited for no longer: its translator may be gone. */
-const PATIENCE_MS = 50;
+export const PATIENCE_MS = 50;
 
 /** @param {number} key */
 const folded = key=>(key | 0) ^ Math.floor(key / 2 ** 32);
