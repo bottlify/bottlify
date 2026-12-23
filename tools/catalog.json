@@ -2151,6 +2151,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/spin-program.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A program one of whose threads waits in its own loop with no call and stores at every turn, for a recorded run that cannot end a turn at a call",
+   "command": "node tools/fixtures/spin-program.mjs OUT.exe [ROUNDS] [still]",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/threads-program.mjs",
    "category": "fixtures",
    "kind": "fixture",
