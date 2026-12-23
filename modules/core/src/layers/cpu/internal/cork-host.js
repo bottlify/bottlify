@@ -140,11 +140,14 @@ const SLICE_MS = 8;
  * later, a million instructions in 40 ms. It is given its budget in parts, the clock read
  * between them: the first this many instructions - a scheduler's quantum is one part, as each
  * more is an exit and an entry - or `NEAR_PART` where a deadline comes before the slice's own
- * end, each next twice the last while a part takes less than `PART_MS`.
+ * end, each next twice the last while a part takes less than `PART_MS`. Each part's end
+ * unwinds the program's calls, up to a quarter of a million instructions' time where they lie
+ * deep: a slice has parts only within `COLD_MS` of new code's coming or of a slice past its time.
  */
 const FIRST_PART = 131072;
 const NEAR_PART = 32768;
 const PART_MS = 0.5;
+const COLD_MS = 250;
 const STALL_MS = 20;
 /**
  * The rate the guest's own clock runs at (`clock: 'virtual'`): a millisecond a
@@ -3753,6 +3756,8 @@ export function createCorkHost(config){
             section?.leave();
         }
     };
+    /** Until when a slice is given in parts (`FIRST_PART`), and the modules made as of the last. */
+    const cold = { until: 0, modules: 0 };
     /** @param {number} maxInstructions @param {number} withinMs */
     const runSliceInside = (maxInstructions, withinMs)=>{
         const sliceAt = clock();
@@ -3809,7 +3814,13 @@ export function createCorkHost(config){
         // counts as one, so the slice ends, and no longer than a slice may take.
         let retried = false;
         // The part under way: its length, what had run and the time as it began.
-        const firstPart = limitMs === Infinity ? maxInstructions
+        const { modules } = runtime.counters();
+        if (modules !== cold.modules)
+        {
+            cold.modules = modules;
+            cold.until = wallAt + COLD_MS;
+        }
+        const firstPart = limitMs === Infinity || wallAt >= cold.until ? maxInstructions
             : limitMs < sliceMs ? NEAR_PART : FIRST_PART;
         let part = firstPart;
         let partFrom = 0;
@@ -4014,6 +4025,11 @@ export function createCorkHost(config){
             }
         }
         fold();
+        if (limitMs !== Infinity)
+        {
+            const endedAt = now();
+            cold.until = endedAt - wallAt >= limitMs ? endedAt + COLD_MS : cold.until;
+        }
         const slice = recent[slices++ % RECENT];
         slice.at = startedAt;
         slice.end = eip();

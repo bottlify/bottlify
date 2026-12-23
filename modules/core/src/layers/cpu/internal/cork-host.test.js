@@ -340,6 +340,7 @@ test('a slice of translated code that runs slowly ends once it has taken its tim
     performance.now = ()=>h.instructionCount() * msEach;
     /** @type {number[]} */
     const slices = [];
+    let runs = 0;
     try
     {
         for (let i = 0; i < 40 && h.cork().entryOf(0x12005, 0) < 0; i++)
@@ -351,9 +352,18 @@ test('a slice of translated code that runs slowly ends once it has taken its tim
         // As code at its first run takes, 60 ns an instruction: 180 ms the whole of it.
         msEach = 0.00006;
         slices.push(h.runSlice(total), h.runSlice(total, 2));
-        // And a nanosecond: the whole budget.
+        // And a nanosecond, no new code for half a second: the whole budget, in one run.
         msEach = 0.000001;
+        const now = performance.now();
+        performance.now = ()=>now + 500 + h.instructionCount() * msEach;
+        const runtime = h.cork();
+        const { run } = runtime;
+        runtime.run = (/** @type {number} */ entry, /** @type {number} */ budget)=>{
+            runs++;
+            return run.call(runtime, entry, budget);
+        };
         slices.push(h.runSlice(1_000_000));
+        runtime.run = run;
         while (!h.halted())
         {
             h.runSlice(total);
@@ -368,6 +378,7 @@ test('a slice of translated code that runs slowly ends once it has taken its tim
     assert.ok(slices[1] * 0.00006 >= 2 && slices[1] * 0.00006 < 4,
         `2 ms and a part: ${slices[1]}`);
     assert.ok(slices[2] >= 1_000_000, `code that runs fast has its budget: ${slices[2]}`);
+    assert.equal(runs, 1, 'and is not left between: an exit unwinds the calls under it');
     assert.equal(h.instructionCount(), total, 'every instruction once, across the slices');
 });
 
