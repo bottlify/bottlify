@@ -28,18 +28,12 @@ test('engine allocation per event loop turn beyond the doorbell itself', async t
             turn = next;
             throw stop;
         } }), stop);
-    // The difference of two sides of some 630 bytes, and a full suite read one promise too many
-    // now and then. What a turn really makes is in every measurement, each against a new bell.
-    /** @type {number[]} */
-    const read = [];
-    for (let i = 0; i < 3 && !read.some(heap=>heap < 64); i++)
-    {
-        const { heap } = await allocationPerAwait(turn,
-            { empty: openDoorbell(createDoorbell()).turn });
-        read.push(heap);
-    }
-    t.diagnostic(read.join(' '));
-    assert.ok(read.some(heap=>heap < 64), `${read.join(', ')} bytes a turn`);
+    // The sampler drops the optimised code at each reading, and what is made compiling it again
+    // is read as the turn's: over 2,000 calls it came to 65 bytes a turn now and then.
+    const { heap } = await allocationPerAwait(turn, { calls: 10000,
+        empty: openDoorbell(createDoorbell()).turn });
+    t.diagnostic(String(heap));
+    assert.ok(heap < 64, `${heap} bytes a turn`);
 });
 
 test('engine allocation per publication of the shared guest clock', async t=>{
