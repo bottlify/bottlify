@@ -105,7 +105,7 @@ const CONTINUED = /^\\\s*(?:;.*)?$/;
  *
  * @param {string} text  The first line's, past the colon.
  * @param {() => string | undefined} nextLine
- * @returns {Uint8Array | null}
+ * @returns {number[] | null}
  */
 function hexData(text, nextLine){
     /** @type {number[]} */
@@ -121,7 +121,7 @@ function hexData(text, nextLine){
         bytes.push(...pairs.map(pair=>parseInt(pair, 16)));
         if (REST.test(rest))
         {
-            return Uint8Array.from(bytes);
+            return bytes;
         }
         if (last !== '' || !CONTINUED.test(rest))
         {
@@ -134,7 +134,7 @@ function hexData(text, nextLine){
         }
         if (next === undefined)
         {
-            return Uint8Array.from(bytes);
+            return bytes;
         }
         line = next;
     }
@@ -177,21 +177,15 @@ function valueOf(text, ansi, nextLine){
     const type = hex[1] === undefined ? REG_BINARY : parseInt(hex[1], 16);
     // A REGEDIT4 file spells a string type's bytes in the ANSI code page;
     // the registry keeps them as UTF-16, as regedit stores them.
-    const stored = ansi && (type === REG_SZ || type === REG_EXPAND_SZ || type === REG_MULTI_SZ)
-        ? utf16(decodeAnsi(data)) : data;
-    return { type, data: type === REG_EXPAND_SZ || type === REG_MULTI_SZ
-        ? terminated(stored) : stored };
-}
-
-/** UTF-16 bytes with a null at their end, which none at all have not. @param {Uint8Array} data */
-function terminated(data){
-    if (data.length < 2 || (data.at(-1) === 0 && data.at(-2) === 0))
+    const narrow = ansi && (type === REG_SZ || type === REG_EXPAND_SZ || type === REG_MULTI_SZ);
+    const terminator = narrow ? [0] : [0, 0];
+    if ((type === REG_EXPAND_SZ || type === REG_MULTI_SZ) && data.length > 0
+        && data.slice(-terminator.length).some(byte=>byte !== 0))
     {
-        return data;
+        data.push(...terminator);
     }
-    const whole = new Uint8Array(data.length + 2);
-    whole.set(data);
-    return whole;
+    const bytes = Uint8Array.from(data);
+    return { type, data: narrow ? utf16(decodeAnsi(bytes)) : bytes };
 }
 
 /**
