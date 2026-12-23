@@ -15,6 +15,8 @@ import { wholeAddress } from '../../../system/address.js';
  */
 export function createWriteStamps(run){
     const stamps = createStamps(run);
+    /** The pages a take found, filled again by the next. @type {number[]} */
+    const pages = [];
     return {
         /** @param {number} address @param {number} length */
         mark(address, length){
@@ -27,8 +29,16 @@ export function createWriteStamps(run){
         watch(address, length){
             const watch = stamps.watch(wholeAddress(address), Math.max(length, 1));
             return {
-                /** @param {number} from @param {number} bytes */
-                take: (from, bytes)=>watch.take(wholeAddress(from), Math.max(bytes, 1)),
+                /**
+                 * The pages written since they were last taken: one list for every watch, read
+                 * before the next take, as the engine's clock hands them. A list a take was a
+                 * draw's garbage.
+                 * @param {number} from @param {number} bytes
+                 */
+                take(from, bytes){
+                    pages.length = watch.take(wholeAddress(from), Math.max(bytes, 1), pages);
+                    return pages;
+                },
                 /**
                  * What `take` does, answering how many pages it found and making no list: for a
                  * caller that asks only whether the bytes were written.
