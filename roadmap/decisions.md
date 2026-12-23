@@ -1836,6 +1836,15 @@ a region's prologue uses the delta only where the stack's window of accesses lie
 a larger stack, a fiber's or a program's own runs a variant of the region without it. Revisit if a
 title's threads make the pinned reserves a measurable share of the bottle. *2026-12-01.*
 
+**B14. The first thread begins a frame, 64 KiB, below its stack's top.** Windows leaves it a few
+hundred bytes. The stack's last frame is followed by none of its own, so its frame table entry has
+SEAM, and each access to it by a pointer takes the slow branch: a decompressor whose window lay there
+ran 15.0 machine instructions a guest instruction of its translated code, 8.1 a frame lower. The
+thread block names the same base, the stack is reserved a frame larger, and an access past its top
+faults as before (`stack-edge.itest.js`). The price is 64 KiB of RAM a process. A program sees it only
+by its stack pointer's distance from the base. The threads it makes later begin at their top still.
+*2026-12-23.*
+
 ## C. Process model and porting
 
 **Process replacement, not two processes in one address space or two machines.** `CreateProcess`
