@@ -54,7 +54,6 @@ import { createMeshObjects } from './mesh-object.js';
 import { createShapes } from './shapes.js';
 import { createDeclarationFunctions } from './fvf.js';
 import { preprocess, preprocessTracked } from './preprocess.js';
-import { compileShader } from './hlsl-compile.js';
 import { assembleShader, disassembleShader } from './shader-asm.js';
 import { MOST_TOKENS, functionLength } from '../common/shader-tokens.js';
 import * as inGuest from './inguest.js';
@@ -66,7 +65,7 @@ import { COMPILED as MATRIX } from './inguest-matrix.calls.js';
 import { COMPILED as VECTOR } from './inguest-vector.calls.js';
 import { COMPILED as QUATERNION } from './inguest-quaternion.calls.js';
 import { wholeAddress } from '../common/pointers.js';
-import { createCompileCache } from './compile-cache.js';
+import { createCompile } from './compile-cache.js';
 import { signedAll } from '../../../system/signature.js';
 import { NO_ROOM } from '../kernel32/vfs.js';
 
@@ -410,18 +409,11 @@ export function createD3dxFunctions(host, options = {}){
 
     const meshes = createMeshObjects(host, { giveBuffer });
     const constantTables = createConstantTableObjects(host);
-    const effects = createEffects(host, { giveBuffer, macrosAt,
+    const compile = createCompile(host.compiles);
+    const effects = createEffects(host, { giveBuffer, macrosAt, compile,
         includer: include=>includer(include),
         publishConstantTable: (block, version, out)=>constantTables.publish(block, version, out) },
     { version: options.version });
-
-    /**
-     * Compiles already done, by source, entry, profile, flags and macros, each with the files
-     * it included, in the run's cache (`compile-cache.js`): a program that asks for the same
-     * compile again -- every frame, as some do after a refusal -- is given the same answer
-     * once its includes are found the same.
-     */
-    const compiles = createCompileCache(host.compiles);
 
     /** @typedef {NonNullable<import('./preprocess.js').PreprocessOptions['include']>} Include */
 
@@ -613,50 +605,12 @@ export function createD3dxFunctions(host, options = {}){
             return text === NO_ROOM ? E_OUTOFMEMORY : D3DXERR_INVALIDDATA;
         }
         const { entry: entryName, profile, flags } = target;
-        /** What the includes handed over, by name, for the record. */
-        /** @type {Record<string, string>} */
-        const included = {};
-        /** @type {{ name: string, system: boolean, parent: string, text: string }[]} */
-        const opened = [];
-        const opener = source.include;
-        /** @param {string} name @param {boolean} system @param {string} parent */
-        const recorded = async(name, system, parent)=>{
-            const file = await /** @type {Include} */ (opener)(name, system, parent);
-            if (file !== null)
-            {
-                included[name] = file;
-                opened.push({ name, system, parent, text: file });
-            }
-            return file;
-        };
-        const key = JSON.stringify([text, entryName, profile, flags, macros, opener !== undefined]);
-        /** The answer of an earlier compile, if its includes are still the same. */
-        const earlier = async()=>{
-            const known = compiles.find(key);
-            if (!known)
-            {
-                return null;
-            }
-            for (const file of known.included)
-            {
-                if (await recorded(file.name, file.system, file.parent) !== file.text)
-                {
-                    return null;
-                }
-            }
-            return known.result;
-        };
-        let result = await earlier();
-        if (!result)
-        {
-            Object.keys(included).forEach(name=>delete included[name]);
-            opened.length = 0;
-            result = await compileShader(text, { entry: entryName, profile, flags,
-                defines: macros, include: opener && recorded });
-            compiles.keep(key, opened, result);
-        }
+        const result = await compile(text, { entry: entryName, profile, flags, defines: macros,
+            include: source.include });
         host.shaderCompiled?.({ api, profile, entry: entryName, defines: macros, flags,
-            source: text, included, messages: result.messages, tokens: result.tokens });
+            source: text, included: Object.fromEntries(result.included.flatMap(file=>
+                (file.text === null ? [] : [[file.name, file.text]]))),
+            messages: result.messages, tokens: result.tokens });
         if ((errorsOut >>> 0) !== 0 && result.messages !== '')
         {
             giveBuffer(errorsOut, encode(result.messages));

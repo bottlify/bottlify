@@ -10,6 +10,7 @@ import { copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { binaryGuestCode, buildGuestCode, compileGuestCode } from './build-guest-code.mjs';
+import { buildCompilerVersion } from './build-compiler-version.mjs';
 import { buildLibrarySizes } from './build-library-sizes.mjs';
 import { importsAhead, writeChunksBehind } from './import-ahead.mjs';
 
@@ -163,6 +164,11 @@ const rewritten = await buildGuestCode({ modules: compiled });
 if (rewritten.length > 0)
 {
     console.log(`guest code: wrote ${rewritten.join(', ')}`);
+}
+// Shader compiles kept on the disk are the compiler's that made them.
+if (await buildCompilerVersion())
+{
+    console.log('shader compiler version: written');
 }
 // The room each of the engine's libraries takes is measured again too: a
 // library that outgrew its place is refused where a program loads it.

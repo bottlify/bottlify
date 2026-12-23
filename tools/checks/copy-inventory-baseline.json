@@ -68,9 +68,6 @@
   "src/layers/audio/module.js": {
    "host -> guest (writeMemory)": 2
   },
-  "src/layers/audio/output/mixer.js": {
-   "block into block (.set)": 1
-  },
   "src/layers/bridge/internal/dispatch.js": {
    "block into block (.set)": 1
   },

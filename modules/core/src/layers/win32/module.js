@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { compileSpace } from './d3dx9/compile-cache.js';
 import { createConsoleFunctions } from './kernel32/console.js';
 import { processInformationLayout, startupInfoLayout } from './kernel32/startup-info.js';
 import { createThreadingFunctions, listProcesses } from './kernel32/threading.js';
@@ -3811,8 +3812,8 @@ export function createWin32Module(){
             const d3dxHost = { guest,
                 divergence: config?.divergence, vtables: comVtables, heap,
                 shaderCompiled: config?.shaderCompiled,
-                // Compiles done, for every process of the run to answer again.
-                compiles: host.requireApi('cache').space('d3dx-compiles'),
+                // Compiles done, for every process of this run and the next to answer again.
+                compiles: compileSpace(/** @type {any} */ (host.requireApi('cache'))),
                 // Images decoded, read in place at the next create of the same file.
                 images: host.requireApi('cache').space('d3dx-images'),
                 // The font engine GDI draws with, for D3DX's font.
