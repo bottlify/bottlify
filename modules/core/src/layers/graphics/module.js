@@ -394,10 +394,11 @@ function lossOf(gpu){
  *
  * @param {any} cache
  * @returns {{ scratch: (name: string) => import('../cache/scratch.js').Scratch,
- *     hold: (name: string, length: number) => import('../cache/scratch.js').Held }}
+ *     hold: (name: string, length: number, whole?: boolean) =>
+ *         import('../cache/scratch.js').Held }}
  */
 const roomsOf = cache=>({ scratch: name=>cache.scratch(name),
-    hold: (name, length)=>cache.hold(name, length) });
+    hold: (name, length, whole)=>cache.hold(name, length, whole) });
 
 /** The graphics layer's module for one graph; see `bringLayers`. */
 export function createGraphicsModule(){

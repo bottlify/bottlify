@@ -149,7 +149,8 @@ export function joinedScratches(joined){
     const rooms = createScratches(owned.space.hold);
     return {
         scratch: (/** @type {string} */ name)=>rooms.scratch(name),
-        hold: (/** @type {string} */ name, /** @type {number} */ length)=>rooms.hold(name, length),
+        hold: (/** @type {string} */ name, /** @type {number} */ length,
+            /** @type {boolean} */ whole = false)=>rooms.hold(name, length, whole),
         /** Lets go of every room still held, then the names. */
         close(){
             rooms.releaseAll();
@@ -369,6 +370,8 @@ export async function openRunCache(opened = {}){
      * @type {Set<ReturnType<typeof serveChannel>>}
      */
     const served = new Set();
+    /** What serving them costs this thread, for the figures. */
+    const asked = createAsked();
     /** Whatever the channels have asked, answered now, none waited for. */
     const answerAsked = ()=>{
         for (const one of served)
@@ -461,7 +464,7 @@ export async function openRunCache(opened = {}){
             // One channel is one owner's, given no names past its own.
             own: ()=>null,
             release: (owned, held)=>(owned === prefix ? release(held) : null),
-        } }));
+        } }), asked);
         served.add(one);
         // A channel whose owner closed it is not held to the run's end.
         one.ended.finally(()=>{
@@ -532,8 +535,8 @@ export async function openRunCache(opened = {}){
         return { ...figures, budget: figures.account.kinds.cache.ceiling,
             placedBytesPeak: most.placedBytes, roundingBytesPeak: most.roundingBytes,
             spacesPeak: most.spaces, spacesPeakAt: most.weighedAt, owners, ownerTails: { ...tails },
-            // Owners' channels open.
-            served: served.size, diskLost, storeLost,
+            // Owners' channels open, and what serving them took.
+            served: served.size, asked: structuredClone(asked), diskLost, storeLost,
             persistent, saves: { ...saves } };
     };
     /** Whether what the run keeps (`disk: 'kept'`) is the next run's: the store is the disk. */
@@ -790,6 +793,36 @@ export async function openRunCache(opened = {}){
 /** @typedef {Awaited<ReturnType<typeof openRunCache>>} RunCache */
 
 /**
+ * Requests this close together are a burst, as a level loads: looked for one after another. A
+ * worker's in play come alone, 243 a second of Doom 3's, and a look after each, asleep for some
+ * of it, held the program 4 ms a second and 5.6 at once.
+ */
+const BURST_MS = 2;
+
+/** What a worker asks the keeper, by the first word of its request (Cellar's `remote.js`). */
+const ASKS = ['', 'reserve', 'raise', 'drop', 'own', 'release', 'room', 'evict', 'restore', 'cool',
+    'dropUnder', 'claim'];
+
+/** @typedef {{ count: number, ms: number, msPeak: number }} Timed */
+/** @returns {Timed} */
+const timed = ()=>({ count: 0, ms: 0, msPeak: 0 });
+/** @param {Timed} one @param {number} since */
+const took = (one, since)=>{
+    const ms = performance.now() - since;
+    one.count++;
+    one.ms += ms;
+    one.msPeak = Math.max(one.msPeak, ms);
+};
+
+/**
+ * What serving the workers costs this thread: each kind of request, its answers' number, sum
+ * and longest; and the looks for a next request after an answer: those that found none
+ * (`lingered`), and how many found one (`paid`).
+ */
+const createAsked = ()=>({ byKind: /** @type {Record<string, Timed>} */ ({}),
+    lingered: { ...timed(), paid: 0 } });
+
+/**
  * Serves a worker's channel to the keeper on this thread: on its event loop,
  * as Cellar's `serveKeeperChannel` does, and in place, every request waiting
  * answered at once (`now`), inside a wait of this thread's that the event
@@ -798,9 +831,10 @@ export async function openRunCache(opened = {}){
  *
  * @param {ReturnType<typeof openServer>} server
  * @param {Parameters<typeof keeperWords>[0]} answer
+ * @param {ReturnType<typeof createAsked>} asked  counted into
  * @returns {{ close: () => void, ended: Promise<void>, now: () => void }}
  */
-function serveChannel(server, answer){
+function serveChannel(server, answer, asked){
     const canBlock = mayWait();
     const words = keeperWords(answer);
     /** Where the answer is written: room as Cellar's own serving has. */
@@ -829,23 +863,48 @@ function serveChannel(server, answer){
                 new Uint8Array(lying.buffer).set(request);
             }
         }
+        const since = performance.now();
+        burst = since - answeredAt < BURST_MS;
+        answeredAt = since;
+        const kind = ASKS[lying[0]] ?? 'unknown';
         const length = /** @type {number} */ (words(lying, out, request.byteLength));
+        took(asked.byKind[kind] ??= timed(), since);
         return answers[length] ??= new Uint8Array(out.buffer, 0, length);
+    };
+    /** When the last request came, and whether it came within `BURST_MS` of the one before. */
+    let answeredAt = -Infinity;
+    let burst = false;
+    /** Whether a next request of a burst came within `SPIN_MS`: looked for, never slept for. */
+    const nextAsked = ()=>{
+        if (!canBlock || !burst)
+        {
+            return false;
+        }
+        const since = performance.now();
+        for (let looks = 1; server.waiting() === 0; looks++)
+        {
+            // The clock seldom: each reading of it is a number made.
+            if (looks % 256 === 0 && (performance.now() - since >= SPIN_MS || server.closed()))
+            {
+                took(asked.lingered, since);
+                return false;
+            }
+        }
+        asked.lingered.paid++;
+        return true;
     };
     const ended = (async()=>{
         while (!server.closed())
         {
             try
             {
-                // A reader that asked one thing asks the next straight after:
-                // looked for briefly where this thread may block, then waited
-                // for on the event loop.
-                if (await server.serveAsync(handle) > 0 && canBlock)
+                await server.serveAsync(handle);
+                // One that asks again and again, as a level loads, is looked for: a turn of
+                // this thread's for each of them is a hundred times the look. Not after one
+                // that came alone: this is the program's thread, and it never sleeps here.
+                while (nextAsked())
                 {
-                    while (server.serve(handle, { timeoutMs: SPIN_MS }) > 0)
-                    {
-                        // Answering.
-                    }
+                    server.serve(handle);
                 }
             }
             catch (e){

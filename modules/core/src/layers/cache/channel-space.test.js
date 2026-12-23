@@ -423,6 +423,36 @@ test('memory an owner on the keeper\'s own thread holds goes through its reader,
     }
 });
 
+test('a request that comes alone is answered and no next one looked for on the keeper\'s'
+    + ' thread; one after another, as a level loads, they are', { timeout: 60_000 }, async()=>{
+    const { run, memories, joined } = await servedKeeper(2);
+    try
+    {
+        const asked = ()=>run.figures().asked;
+        const holds = (/** @type {number} */ count, /** @type {number} */ gapMs)=>inWorker(`
+            const { space } = channelSpace(joined, channels[0]);
+            const got = [];
+            for (let n = 0; n < ${count}; n++)
+            {
+                const held = space.hold('one', 5000 + n);
+                got.push(held.bytes.length);
+                held.release();
+                ${gapMs > 0 ? `await new Promise(done=>setTimeout(done, ${gapMs}));` : ''}
+            }
+            post(got);`, { joined, channels: [memories.pop()] });
+        assert.equal((await holds(8, 20)).length, 8);
+        const alone = asked();
+        assert.ok(alone.byKind.reserve.count >= 8);
+        assert.deepEqual([alone.lingered.count, alone.lingered.paid], [0, 0]);
+        assert.equal((await holds(500, 0)).length, 500);
+        assert.ok(asked().lingered.paid > 100, `${asked().lingered.paid} of 500 found by a look`);
+    }
+    finally
+    {
+        await run.close();
+    }
+});
+
 test('a worker owner\'s scratches and holds are held under its names, one past a segment too, '
     + 'and nothing is left when it goes', { timeout: 60_000 }, async()=>{
     /** @type {import('./module.js').OwnerTail[]} */
@@ -459,7 +489,9 @@ test('a worker owner\'s scratches and holds are held under its names, one past a
         assert.deepEqual(said.during.figures, { scratches: 1, holds: 2, held: 3, heldBytes,
             grows: 2, refused: 0, byName: { blit: { held: 1, bytes: grainsOf(300_000) },
                 resource: { held: 1, bytes: grainsOf(50_000) },
-                large: { held: 1, bytes: grainsOf(20 << 20) } } });
+                large: { held: 1, bytes: grainsOf(20 << 20) } },
+            spare: { rooms: 0, bytes: 0, asked: { resource: 1, large: 1 },
+                taken: { blit: 2, resource: 1, large: 1 } } });
         assert.deepEqual(said.during.holding, { holds: 3, bytes: heldBytes },
             'the owner counts what its scratches hold');
         assert.deepEqual(said.after, { holds: 0, bytes: 0 });

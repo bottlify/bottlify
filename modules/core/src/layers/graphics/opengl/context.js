@@ -319,7 +319,7 @@ const EMPTY_BYTES = new Uint8Array(0);
  * @property {import('./matrix.js').MatrixRun} [run]
  *           The run's memory, where the context's matrices are placed once one is
  *           needed (else it throws) and given back when it is deleted.
- * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
+ * @property {(name: string, length: number, whole?: boolean) => import('../../cache/scratch.js').Held} [holds]
  *           Memory held in the run's cache for as long as what keeps it lives: the
  *           RGBA a level's data or blocks make for the processor's rasteriser, which
  *           it samples in place every draw. Required once a level is made (else it throws).
@@ -767,14 +767,15 @@ export function createGlContext(options = {}){
      * under `name`; asked only when such an object is made, so a context that
      * makes none needs no holds.
      *
-     * @param {string} name @returns {(length: number) => import('../../cache/scratch.js').Held}
+     * @param {string} name
+     * @returns {(length: number, whole?: boolean) => import('../../cache/scratch.js').Held}
      */
-    const holding = name=>length=>{
+    const holding = name=>(length, whole)=>{
         if (!options.holds)
         {
             throw new TypeError('a GL context is handed its holds in the run cache');
         }
-        return options.holds(name, length);
+        return options.holds(name, length, whole);
     };
 
     const holdList = holding('gl/lists');
