@@ -1728,14 +1728,14 @@ export function createProcessFunctions(host){
         Sleep: {
             sig: 'VOID Sleep(DWORD dwMilliseconds)',
             /** @param {number[]} args */
-            handler: ([milliseconds])=>{
+            handler: args=>{
                 // Zero gives the rest of the turn to another thread ready to
                 // run, and returns at once when there is none. Answered at once
                 // always, a thread polling for another's work -- WaitForSingle-
                 // Object(h, 0) then Sleep(0), round and round -- spun out its
                 // whole turn while the thread it waited for stood in the queue:
                 // millions of calls a second, and a world loading at a crawl.
-                const wait = wholeAddress(milliseconds);
+                const wait = wholeAddress(args[0]);
                 if (wait === 0)
                 {
                     return host.yieldTurn?.() ? host.park() : 0;

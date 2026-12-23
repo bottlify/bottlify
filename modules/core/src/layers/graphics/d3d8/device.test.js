@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { ringStateOf } from '../seam/ring-state.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
@@ -1643,7 +1644,7 @@ test('recording for a device that draws elsewhere, a copy between two targets mo
                 D3D_OK);
             assert.equal(out.moves?.length, elsewhere ? 0 : 1,
                 elsewhere ? 'nothing moved' : 'drawing itself without a GPU, the bytes move');
-            assert.equal(device.ringState().elsewhere, elsewhere ? 1 : 0,
+            assert.equal(ringStateOf(device).elsewhere, elsewhere ? 1 : 0,
                 'and the guest\'s routines know which');
             source.surface.release();
             destination.surface.release();

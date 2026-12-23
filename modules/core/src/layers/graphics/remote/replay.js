@@ -23,6 +23,7 @@
  * its frames are done -- is asked of the second device (`answered`).
  */
 
+import { HostWait } from '../../../system/host-wait.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { OP, SECTION, SERVICE_REF, WAIT, allocationAt, createReader, createSite, eachLend }
     from './wire.js';
@@ -58,10 +59,6 @@ const PURE_GETTERS = new Set([
     'GetDesc', 'GetLevelDesc', 'GetLevelCount', 'GetLOD', 'GetPriority', 'GetType',
     'GetAvailableTextureMem', 'GetCreationParameters', 'GetNumberOfSwapChains',
     'GetPresentParameters', 'GetGammaRamp',
-    // Not Direct3D's: what the shadow block's routines check a call against,
-    // read back after every entry of the host's -- 222 thousand sends in four
-    // minutes of one title, each played for nothing.
-    'ringState',
     // Direct3D 10's: which interfaces an object has, asked whenever the seam
     // hands one out, and whether a map waits for a copy into the resource --
     // never, on a device with no renderer, whose map is the played one's.
@@ -409,7 +406,7 @@ function visit(value, bind){
  * @property {(wait: number, name: string, result?: any) => any} called
  *     the call just written is whole but for how it is waited for, which this
  *     writes: what it gives back is a waited call's `PlayedAnswer` (or a
- *     promise of one), and for a paced call a promise when the caller is held
+ *     promise of one), and for a paced call the guest wait or a promise
  * @property {() => void} recorded  a record that is not a call was written
  * @property {(detail: string) => void} [lost]  a range read outside any call that could not
  *     be lent even after a fence: not copied, a loss said
@@ -591,7 +588,7 @@ export function createRecording(options){
      * be lent.
      *
      * @param {number} wait @param {string} name
-     * @param {any} [result]  what a paced call's promise settles with
+     * @param {any} [result]  what a paced call answers when let through
      */
     const called = (wait, name, result = undefined)=>{
         const answer = transport.called(wait, name, result);
@@ -943,8 +940,6 @@ export function createRecording(options){
 
     /** @type {Locked[]} */
     const unlocked = [];
-    /** What an unlock with locks still held sends. @type {Locked[]} */
-    const NO_RANGES = [];
     /** @param {Locked} range */
     const noteWritable = range=>{
         if (!range.readOnly)
@@ -1366,6 +1361,26 @@ export function createRecording(options){
     };
 
     /**
+     * DISCARD and plain buffer locks let the program write anywhere in the
+     * buffer afterwards, under NOOVERWRITE locks taken in the guest. Only
+     * NOOVERWRITE alone claims just this lock's span.
+     *
+     * @param {string} name @param {any[]} args
+     * @param {number} bits @param {number | null} length
+     */
+    const claimLock = (name, args, bits, length)=>{
+        if (name === 'Lock' && ((args[3] ?? 0)
+            & (D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD)) !== D3DLOCK_NOOVERWRITE)
+        {
+            claim(bits - (args[0] ?? 0), null);
+        }
+        else
+        {
+            claim(bits, length);
+        }
+    };
+
+    /**
      * What a call let be written that is not a lock's: a surface's bytes a
      * context draws on until it is released, and the copies the caller makes
      * in guest memory after a call that described them.
@@ -1446,14 +1461,13 @@ export function createRecording(options){
      * process's executor spent posting it. Only with the engine's watch: a
      * buffer's copy to compare against is not kept for this.
      *
-     * @param {any} target @param {Locked[]} ranges
+     * @param {any} target @param {number} address @param {number} extent
      */
-    const sentWhole = (target, ranges)=>{
+    const sentWhole = (target, address, extent)=>{
         const base = target.base;
         const length = target.length;
         if (watchWrites && typeof base === 'number' && typeof length === 'number' && length > 0
-            && ranges.some(range=>range.address === base
-                && extentOf(base, range.length) >= length))
+            && address === base && extent >= length)
         {
             const watch = watchWrites(base, length);
             if (watch)
@@ -1468,9 +1482,9 @@ export function createRecording(options){
      * A buffer's unlocked ranges as the one its device reads: from the first to the last of
      * them, in the whole words the GPU's queue takes.
      *
-     * @param {Locked[]} ranges  one at least, made one in place
+     * @param {any} target @param {Locked[]} ranges
      */
-    const spanning = ranges=>{
+    const sendRanges = (target, ranges)=>{
         let from = Infinity;
         let to = 0;
         for (const { address, length } of ranges)
@@ -1478,39 +1492,37 @@ export function createRecording(options){
             from = Math.min(from, address);
             to = Math.max(to, address + extentOf(address, length));
         }
-        from -= from % 4;
-        ranges.length = 1;
-        ranges[0] = { address: from, length: Math.ceil((to - from) / 4) * 4 };
-        return ranges;
+        if (to > from)
+        {
+            handOver(target, from, to);
+        }
     };
 
-    /** @param {any} target @param {Locked[]} ranges */
-    const handOver = (target, ranges)=>{
+    /** @param {any} target @param {number} start @param {number} end */
+    const handOver = (target, start, end)=>{
+        const address = start - start % 4;
+        const extent = extentOf(address, Math.ceil((end - address) / 4) * 4);
+        if (extent <= 0)
+        {
+            return;
+        }
         const sent = sentTo(target);
         if (!sent)
         {
-            sentWhole(target, ranges);
+            sentWhole(target, address, extent);
         }
-        for (const range of ranges)
+        else
         {
-            const extent = extentOf(range.address, range.length);
-            if (extent <= 0)
+            const from = address - sent.base;
+            const to = Math.min(from + extent, sent.length);
+            if (from >= 0 && to > from)
             {
-                continue;
+                changedIn(sent, from, to, handed);
+                return;
             }
-            if (sent)
-            {
-                const from = range.address - sent.base;
-                const to = Math.min(from + extent, sent.length);
-                if (from >= 0 && to > from)
-                {
-                    changedIn(sent, from, to, handed);
-                    continue;
-                }
-            }
-            handed.push(range.address);
-            handed.push(extent);
         }
+        handed.push(address);
+        handed.push(extent);
     };
 
     /**
@@ -1519,15 +1531,14 @@ export function createRecording(options){
      * the device's own is left as it is, since it may be its state.
      *
      * @param {any} result
-     * @param {boolean} [structure]  a known record, even if it has a local visitor
      */
-    const answerOf = (result, structure = false)=>{
+    const answerOf = result=>{
         if (result === null || typeof result !== 'object' || byteArgument(result)
             || result instanceof Promise || Array.isArray(result))
         {
             return result;
         }
-        if (!structure && isDeviceObject(result))
+        if (isDeviceObject(result))
         {
             return proxyOf(result);
         }
@@ -1536,7 +1547,6 @@ export function createRecording(options){
         for (const key in result)
         {
             const member = result[key];
-            // A list of objects too, as `ringState`'s targets are.
             const listed = Array.isArray(member) && member.some(isDeviceObject);
             if (listed || isDeviceObject(member))
             {
@@ -1848,12 +1858,22 @@ export function createRecording(options){
      * @returns {(...args: any[]) => any}
      */
     const methodOf = (target, name, method)=>{
+        // The guest already has this device's command block. Only the surfaces
+        // it names need their proxies, whose pointers the guest's getters hand out.
+        if (name === 'ringState')
+        {
+            return write=>method.call(target, write, depth === 0 ? proxyOf : undefined);
+        }
         const unlocking = UNLOCKS.has(name);
         // A buffer's bytes go with its unlock; a texture's or a surface's
         // wait (`readsNothing`).
         const deferring = unlocking && name !== 'Unlock';
         const quiet = readsNothing(name);
         const locking = name.startsWith('Lock');
+        // A D3D8 or D3D9 buffer already holds the union of its writes.
+        // Part names cannot say which nested locks the renderer will read.
+        const bufferLocks = name === 'Lock' || name === 'Unlock'
+            ? /** @type {any} */ (target).locks : null;
         const paced = PACED.has(name);
         const mayAnswer = answers.has(name);
         const making = handsOut(name);
@@ -1902,14 +1922,7 @@ export function createRecording(options){
                     applied = unwrapInto(applied, args, index);
                 }
                 const result = method.apply(target, applied);
-                // A pure getter's answer leaves for the caller as any answer
-                // does: `ringState` names the targets, which the caller knows
-                // by their proxies. Given the device's own, the seam finds no
-                // pointer for them, and the guest's GetRenderTarget and
-                // GetDepthStencilSurface go to the host on every call.
-                // The record may expose a local state-block visitor. Only
-                // objects it names have identities on the played side.
-                return depth > 0 ? result : answerOf(result, name === 'ringState');
+                return depth > 0 ? result : answerOf(result);
             }
             // A poll of an occlusion count already asked is answered here and
             // recorded nowhere: the played side has nothing to do with it, and
@@ -2000,16 +2013,21 @@ export function createRecording(options){
                 applied = unwrapInto(applied, args, index);
             }
             handed.clear();
-            if (unlocking)
+            if (unlocking && bufferLocks)
+            {
+                if (bufferLocks.writtenTo > 0)
+                {
+                    const base = /** @type {any} */ (target).base;
+                    handOver(target, base + bufferLocks.writtenFrom, base + bufferLocks.writtenTo);
+                }
+            }
+            else if (unlocking)
             {
                 // What a lock taken to read let the program see is the device's
                 // own, and goes nowhere: a program that reads its back buffer
                 // every frame would otherwise send the whole frame back.
                 const part = name === 'ReleaseDC' ? '' : partOf(args);
-                // A buffer's locks nest, and its device reads what they wrote at the last
-                // unlock: the ones before it send nothing.
-                const nested = !deferring && /** @type {any} */ (target).locks?.count > 1;
-                const ranges = nested ? NO_RANGES : lockedRanges(target, part);
+                const ranges = lockedRanges(target, part);
                 if (deferring)
                 {
                     const on = namedKey(keyOf(target));
@@ -2030,10 +2048,7 @@ export function createRecording(options){
                     // side, so its unlock sends only what differs: a program
                     // that unlocks all of a large one every frame sends what
                     // it wrote, not the buffer.
-                    if (ranges.length > 0)
-                    {
-                        handOver(target, spanning(ranges));
-                    }
+                    sendRanges(target, ranges);
                 }
                 unlocked.length = 0;
             }
@@ -2152,7 +2167,7 @@ export function createRecording(options){
             const readOnly = locking && readOnlyLock(args)
                 && (name === 'Lock' || sentParts.get(target)?.has(partOf(args)) === true
                     || typeof (/** @type {any} */ (result))?.then === 'function');
-            if (readOnly)
+            if (readOnly && !bufferLocks)
             {
                 const locks = lockedAt.get(target) ?? new Map();
                 // Inside a lock to write of the same part, that one's bytes are still owed.
@@ -2162,7 +2177,17 @@ export function createRecording(options){
                 }
                 lockedAt.set(target, locks);
             }
-            if (making || (locking && !readOnly))
+            // A replay of the guest's own lock has no out argument to read.
+            // A refused lock can leave an old pointer there.
+            if (bufferLocks && locking)
+            {
+                if (!readOnly && result === 0)
+                {
+                    const base = /** @type {any} */ (target).base;
+                    claimLock(name, args, base + args[0], args[1] > 0 ? args[1] : null);
+                }
+            }
+            else if (making || (locking && !readOnly))
             {
                 for (let index = 0; index < count; index++)
                 {
@@ -2182,20 +2207,7 @@ export function createRecording(options){
                         const locks = lockedAt.get(target) ?? new Map();
                         locks.set(partOf(args), { address: bits, length });
                         lockedAt.set(target, locks);
-                        if (name === 'Lock' && ((args[3] ?? 0)
-                            & (D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD)) !== D3DLOCK_NOOVERWRITE)
-                        {
-                            // A buffer's lock but NOOVERWRITE alone lets the program write
-                            // anywhere in it afterwards -- DISCARD's fresh storage, or a
-                            // plain lock's wait for the GPU -- under NOOVERWRITE locks
-                            // the guest takes itself (`seam/shadow.js`): all of it is
-                            // claimed now.
-                            claim(bits - (args[0] ?? 0), null);
-                        }
-                        else
-                        {
-                            claim(bits, length);
-                        }
+                        claimLock(name, args, bits, length);
                     }
                 }
             }
@@ -2207,7 +2219,7 @@ export function createRecording(options){
             if (paced)
             {
                 const held = called(WAIT.PACED, name, result);
-                return held instanceof Promise ? held : result;
+                return held instanceof Promise || held instanceof HostWait ? held : result;
             }
             if (name === 'Issue')
             {
@@ -2903,7 +2915,7 @@ export function createPlayer({ root, lend }){
     const standIn = new Proxy({}, {
         get: (_, key)=>(typeof key === 'string' ? ()=>active?.replies?.[replied++] : undefined),
     });
-    const reader = createReader({ ref: objectAt, service: ()=>standIn });
+    const reader = createReader({ ref: objectAt, service: ()=>standIn, run: RUN });
 
     /** @param {object} object */
     const bind = object=>{

@@ -372,6 +372,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
      * @type {ReturnType<typeof openEngineEnd> | null}
      */
     let pageLink = null;
+    /** A machine asleep while the link serves the page. @type {(() => void) | undefined} */
+    let wake;
     /** @param {number} base */
     const publishJournal = async base=>{
         if (!pageLink)
@@ -417,6 +419,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         placed.link.whenReleased()?.then(()=>{
             if (pageLink === placed)
             {
+                wake = undefined;
                 pageLink = null;
             }
         });
@@ -587,22 +590,23 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             }
             const soundOptions = rest.audio ?? {};
             /**
-             * What rests on the run's memory, made as it is: the page's link, the
-             * frame clock the presenter ticks, and the pacing over the link - with
-             * concurrency a ring pacing that waits on the link's bell, which the
-             * translation worker rings too after each batch it posts; otherwise the
-             * page's, which yields as the bell moves.
+             * With concurrency the translation worker rings the page link's bell
+             * after each batch. Otherwise the link serves the page while the
+             * machine sleeps on its own bell.
              *
              * @param {import('../system/run-link.js').PlacingRun} run
              * @param {() => Promise<void>} turn
+             * @param {import('../app-options.js').Nap} nap
              */
-            const onRunMemory = (run, turn)=>{
+            const onRunMemory = (run, turn, nap)=>{
                 const { link } = linkPage(run);
                 frameClock = createFrameClock(run);
                 const clocked = deviceOptions ? { device: { ...deviceOptions, frameClock } } : {};
                 if ((concurrency ?? 1) <= 1)
                 {
-                    return { ...clocked, pacing: pagePacing({ macrotask: turn, hidden: ()=>hidden,
+                    wake = nap.wake;
+                    return { ...clocked, pacing: pagePacing({ macrotask: turn, nap,
+                        hidden: ()=>hidden,
                         now: clock, signalled, yieldMs: threaded ? WORKER_YIELD_MS : undefined,
                         inbound: link }) };
                 }
@@ -983,6 +987,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     const linkHandlers = { engine: {
         /** @param {string} name @param {unknown[]} args */
         request: async(name, args)=>{
+            wake?.();
             try
             {
                 return linkable(await handle(name, args));
@@ -994,10 +999,12 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         },
         /** @param {import('../layers/input/router.js').HostInputEvent} event */
         input: event=>{
+            wake?.();
             app?.input.send(event);
         },
         /** @param {boolean} pageHidden */
         visibility: pageHidden=>{
+            wake?.();
             hidden = pageHidden;
         },
     } };

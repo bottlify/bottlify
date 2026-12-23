@@ -23,7 +23,8 @@ import { FRAME, LAST_FRAME_COLUMNS } from './remote/ring.js';
 /**
  * What a device that draws offers a live view, cumulative since it was made:
  * its draws, the frames whose GPU time it measured and that time, and its
- * last frame (null before one).
+ * last frame (null before one). Read these in place. A renderer may
+ * keep counting into them while the next frame is made.
  *
  * @typedef {Object} FrameFigures
  * @property {number} draws
