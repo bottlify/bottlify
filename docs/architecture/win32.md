@@ -413,8 +413,10 @@ flowchart TD
   the run's registry through its width's view. A 32-bit one's HKLM\SOFTWARE is under
   `Wow6432Node`, but for the keys both widths share (Windows 7's list), and in the classes only
   CLSID, DirectShow, Interface, Media Type and MediaFoundation have a 32-bit view, under
-  `Classes\Wow6432Node`. KEY_WOW64_32KEY and KEY_WOW64_64KEY name a view per call, and a key keeps
-  the view it was reached through for the keys opened under it. Every layer of the process gets
+  `Classes\Wow6432Node`. KEY_WOW64_32KEY and KEY_WOW64_64KEY name a view per call; what a path
+  reaches is a key of the hive, so one of the 32-bit side stays there whatever view the next
+  call names, HKLM\SOFTWARE itself is the node in the 32-bit view, and a path that says
+  `Wow6432Node` goes there from either. Every layer of the process gets
   the view, so COM's lookups and the rest read what the process's own calls would. A 64-bit
   machine's own keys are in both views, as its setup writes them (`bothViews`). The Windows
   Installer writes each component's keys where its width's view has them (`registryPath`), as

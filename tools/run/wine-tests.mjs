@@ -55,6 +55,8 @@
  *     --windows <name>    the Windows the machine is for every test (win2000,
  *                         winxp, win7, win10), over WINDOWS_OF: by default each
  *                         library runs on the Windows its tests are written for
+ *     --arch <name>       the machine (x86, amd64): on amd64 the i386 tests run under
+ *                         WOW64, and what they ask of its redirection is asked
  *     --browser           run each test in a headless browser on WebGPU, through
  *                         tools/run/game.mjs: what a test draws is drawn and
  *                         read back, where in node every read-back is zero, so the
@@ -472,7 +474,8 @@ async function filesUnder(host, guest){
  * run ended from outside still reports how far it got.
  *
  * @param {string} exePath @param {string} test
- * @param {{ timeout: number, corkConfig: object, volume?: string, windows?: string }} settings
+ * @param {{ timeout: number, corkConfig: object, volume?: string, windows?: string,
+ *     arch?: string }} settings
  */
 async function runChild(exePath, test, settings){
     const send = (/** @type {any} */ message)=>new Promise(resolve=>{
@@ -515,6 +518,7 @@ async function runChild(exePath, test, settings){
                 ...settings.corkConfig } },
             storage: null,
             ...settings.windows ? { windows: settings.windows } : {},
+            ...settings.arch ? { machine: settings.arch } : {},
         });
         app.attachLog((/** @type {number} */ stream, /** @type {string} */ text)=>
             send({ type: 'output', stream, text }));
@@ -722,7 +726,7 @@ function parseArgs(argv){
     };
     const flags = new Set(['--winetest', '--preset', '--timeout', '--jobs', '--failures', '--out',
         '--baseline', '--cork-config', '--winetest-url', '--gpu-adapter', '--graphics-config',
-        '--volume', '--windows']);
+        '--volume', '--windows', '--arch']);
     /** @type {string[]} */
     const specs = [];
     for (let i = 0; i < argv.length; i++)
@@ -753,6 +757,7 @@ function parseArgs(argv){
         corkConfig: JSON.parse(value('--cork-config', '{}') ?? '{}'),
         volume: value('--volume'),
         windows: value('--windows'),
+        arch: value('--arch'),
         graphicsConfig: value('--graphics-config')
             ? JSON.parse(/** @type {string} */ (value('--graphics-config'))) : undefined,
         specs,
@@ -1111,7 +1116,7 @@ async function main(){
     const extracted = new URL('extracted/', LOCAL);
     await mkdir(extracted, { recursive: true });
     const settings = { timeout: options.timeout, corkConfig: options.corkConfig,
-        volume: options.volume, windows: options.windows,
+        volume: options.volume, windows: options.windows, arch: options.arch,
         adapter: options.adapter, graphicsConfig: options.graphicsConfig };
     /** @type {Map<string, string>} module -> its bundle, for --browser */
     const bundles = new Map();

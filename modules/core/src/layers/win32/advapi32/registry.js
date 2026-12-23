@@ -58,6 +58,7 @@ const ROOT_NAMES = new Map([
 
 /** Where each side of the classes root lives. */
 const MACHINE_CLASSES = 'SOFTWARE\\Classes';
+const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
 const USER_CLASSES = 'Software\\Classes';
 
 /** The machine's environment variables, which a session's programs start with. */
@@ -633,6 +634,11 @@ const machineKeys = (windows, directx, processors, machine64 = false)=>{
         // finds it missing takes the registry for broken and gives up.
         ...['CLSID', 'Interface', 'TypeLib', 'AppID'].map(name=>
             ({ root: HKEY_LOCAL_MACHINE, path: `${MACHINE_CLASSES}\\${name}` })),
+        // Interface is never empty, which is what keeps RegDeleteKey off it: every other
+        // interface is based on this one.
+        ...[['', 'IUnknown'], ['\\BaseInterface', ''], ['\\NumMethods', '3']].map(([name, value])=>
+            ({ root: HKEY_LOCAL_MACHINE, values: { '': value },
+                path: `${MACHINE_CLASSES}\\Interface\\${IID_IUNKNOWN}${name}` })),
         // The classes a system library serves in process, as their setup
         // registers them: CoCreateInstance finds the library here and asks its
         // DllGetClassObject for the class, which is how a program that never

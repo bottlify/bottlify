@@ -17,6 +17,13 @@
  * documentation). A call names a view with KEY_WOW64_32KEY or
  * KEY_WOW64_64KEY; without either a process has its own width's, and a key
  * reached through one view keeps it for the keys opened under it.
+ *
+ * What a view changes is where a path goes as it passes HKLM\SOFTWARE or a
+ * classes key: the key it reaches is one of the hive's. So HKLM\SOFTWARE
+ * itself is the Wow6432Node key in the 32-bit view, a name under a key of the
+ * 32-bit side is that key's own whatever view the call names, and a path that
+ * says Wow6432Node goes there from either view (Wine's advapi32 registry test,
+ * test_redirection, run by `tools/run/wine-tests.mjs --arch amd64`).
  */
 
 import { HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE } from './hkeys.js';
@@ -100,17 +107,24 @@ const CLASSES_OWN = new Set(['clsid', 'directshow', 'interface', 'media type', '
 const startsWith = (parts, prefix)=>prefix.length <= parts.length
     && prefix.every((part, at)=>parts[at].toLowerCase() === part);
 
+/** @param {string | undefined} part */
+const isNode = part=>part?.toLowerCase() === NODE.toLowerCase();
+
 /**
- * A path in a classes tree with its view's node taken out, and then put where
- * the view has one.
+ * A path in a classes tree as a view reaches it: a 32-bit one has the keys of
+ * its own under the node and every other beside it, whether the path names the
+ * node or not; to a 64-bit one the node is a key as any.
  *
  * @param {string[]} parts  below the classes root
  * @param {32 | 64} view
  */
 const classesIn = (parts, view)=>{
-    const plain = parts[0]?.toLowerCase() === NODE.toLowerCase() ? parts.slice(1) : parts;
-    return view === 32 && plain.length > 0 && CLASSES_OWN.has(plain[0].toLowerCase())
-        ? [NODE, ...plain] : plain;
+    const plain = isNode(parts[0]) ? parts.slice(1) : parts;
+    if (view === 64 || plain.length === 0)
+    {
+        return parts;
+    }
+    return CLASSES_OWN.has(plain[0].toLowerCase()) ? [NODE, ...plain] : plain;
 };
 
 /**
@@ -137,15 +151,25 @@ export function inView(root, parts, view){
     {
         return parts;
     }
-    const plain = lower[1] === NODE.toLowerCase() ? [parts[0], ...parts.slice(2)] : parts;
-    const rest = plain.slice(1);
+    const named = isNode(lower[1]);
+    const rest = parts.slice(named ? 2 : 1);
     if (rest[0]?.toLowerCase() === 'classes')
     {
-        return [plain[0], plain[1], ...classesIn(rest.slice(1), view)];
+        // The node's Classes is the 32-bit view's own classes, the whole tree from inside it.
+        return [parts[0], rest[0], ...named && view === 64 ? [NODE, ...rest.slice(1)]
+            : classesIn(rest.slice(1), view)];
     }
     const shared = SHARED.some(prefix=>startsWith(rest, prefix));
-    return view === 32 && !shared ? [plain[0], NODE, ...rest] : plain;
+    return (named || view === 32) && !shared ? [parts[0], NODE, ...rest] : [parts[0], ...rest];
 }
+
+/**
+ * Whether a key is one of the 32-bit side: what is opened under it is its own.
+ *
+ * @param {number} root @param {string[]} parts  where the key is
+ */
+const narrowSide = (root, parts)=>(root === HKEY_CLASSES_ROOT ? isNode(parts[0])
+    : isNode(parts[1]) || (startsWith(parts, ['software', 'classes']) && isNode(parts[2])));
 
 /**
  * A key's path as a writer of one width names it, where a 64-bit Windows keeps
@@ -195,8 +219,9 @@ export function wow64Hive(hive, width){
         {
             return null;
         }
-        const view = (sam & KEY_WOW64_64KEY) !== 0 ? 64 : (sam & KEY_WOW64_32KEY) !== 0 ? 32
-            : place.view;
+        const view = narrowSide(place.root, place.parts) ? 32
+            : (sam & KEY_WOW64_64KEY) !== 0 ? 64 : (sam & KEY_WOW64_32KEY) !== 0 ? 32
+                : place.view;
         return { root: place.root, parts: inView(place.root, [...place.parts, ...split(path)],
             view), view: /** @type {32 | 64} */ (view) };
     };
