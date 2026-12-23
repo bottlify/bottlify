@@ -15,10 +15,10 @@
 
 import { setTimeout as sleep } from 'node:timers/promises';
 import '../../modules/cork/src/testing/workspace.preload.js';
-import { createApp, pagePacing } from '../../modules/core/src/app.js';
+import { createApp } from '../../modules/core/src/app.js';
+import { enginePacing } from '../../modules/core/src/host/engine-pacing.js';
 import { graphicsThread } from '../../modules/core/src/host/graphics-thread.fixture.js';
 import { openEngineEnd, placePageLink } from '../../modules/core/src/host/page-link.js';
-import { WORKER_YIELD_MS } from '../../modules/core/src/host/serve.js';
 import { createFakeDevice }
     from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.js';
 import { INPUT_CALLS } from '../fixtures/input-program.mjs';
@@ -84,11 +84,10 @@ setInterval(()=>{
 Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
     createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
 const app = await createApp({ executable: scenario.program(), imagePath: 'C:\\step.exe',
-    // The same link and sleep bell as the engine worker (`serve.js`).
     onRunMemory: (/** @type {any} */ run, /** @type {() => Promise<void>} */ turn,
-        /** @type {import('../../modules/core/src/app-options.js').Nap} */ nap)=>({
-        pacing: pagePacing({ macrotask: turn, nap, hidden: ()=>false, yieldMs: WORKER_YIELD_MS,
-            inbound: openEngineEnd(placePageLink(run).a, {}, undefined, run).link }) }),
+        /** @type {import('../../modules/core/src/app-options.js').Nap} */ nap)=>enginePacing({
+        run, turn, nap, threaded: true, hidden: ()=>false,
+        link: openEngineEnd(placePageLink(run).a, {}, undefined, run).link }).options,
     ...(scenario.windows ? { windows: scenario.windows } : {}),
     ...(scenario.heard ? { audio: { drained: true, sampleRate: RATE } } : {}),
     ...(scenario.cores ? { cpu: { cores: scenario.cores }, cork: { config: { workerUrl:

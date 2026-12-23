@@ -492,13 +492,14 @@ for (const concurrency of [1, 2])
             {
                 setTimeout(()=>input.send(event), 5);
             }
-            const from = performance.now();
+            let sleeps = 0;
             while (heard.length === 0)
             {
-                await pacing.wait({ timer: true, sleep: true, deadlineMs: 4_000, wakes: [] });
+                sleeps++;
+                await pacing.wait({ timer: true, sleep: true, deadlineMs: null, wakes: [] });
             }
             assert.deepEqual(heard, [event]);
-            assert.ok(performance.now() - from < 1_000, 'not at the end of its sleep');
+            assert.ok(sleeps < 100, `${sleeps} waits until it was heard`);
             assert.ok(turns < 8, `${turns} trips to the event loop while it slept`);
         });
 }
