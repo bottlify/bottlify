@@ -674,7 +674,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          * @param {number} [call.stackAtRest]
          * @param {string} [call.by]
          * @param {Record<string, number>} [call.registers]  as `call` takes them
-         * @param {(value: number) => void} call.onReturn
+         * @param {(value: number, high?: number) => void} call.onReturn
          */
         callNow({ thread, entry: given, args = [], stackAtRest, by = 'somewhere', registers,
             onReturn })
