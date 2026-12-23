@@ -229,7 +229,8 @@ export function readPngPixels(bytes, allocate){
     }
     try
     {
-        createInflater().inflateInto(data, rows());
+        // A PNG's data may go on past its last row, which Windows reads all the same.
+        createInflater().inflateInto(data, rows(), { surplus: true });
     }
     catch (e){
         if (e instanceof InflateError)

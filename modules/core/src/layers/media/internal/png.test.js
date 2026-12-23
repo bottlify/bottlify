@@ -110,7 +110,27 @@ test('IDAT boundaries may split the header or data without changing filtered out
         assert.equal(area[17], 0xa5);
     }
     assert.throws(()=>readPng(png(h, [0, 1, 2, 0, 3])), /not filled/);
-    assert.throws(()=>readPng(png(h, [0, 1, 2, 0, 3, 4, 5])), /more data/);
+});
+
+test('image data past the last row is left, as Windows leaves it, and short data refused', ()=>{
+    // Wine's windowscodecs pngformat.c loads images whose data goes on after their rows.
+    const plain = { width: 2, height: 2, depth: 8, colour: 0 };
+    // Adam7's passes of 2x2: (0,0), then (1,0), then the row below.
+    for (const [header, rows] of /** @type {[typeof plain & { interlace?: number }, number[]][]} */ (
+        [[plain, [0, 1, 2, 0, 3, 4]], [{ ...plain, interlace: 1 }, [0, 1, 0, 2, 0, 3, 4]]]))
+    {
+        const whole = readPng(png(header, rows));
+        assert.deepEqual(pixels(whole.bgra).map(p=>p[0]), [1, 2, 3, 4]);
+        for (const surplus of [[5], [0, 5, 6], new Array(70000).fill(9)])
+        {
+            for (const split of [0, 3])
+            {
+                assert.deepEqual(readPng(png(header, [...rows, ...surplus], split)), whole,
+                    `${surplus.length} bytes more`);
+            }
+        }
+        assert.throws(()=>readPng(png(header, rows.slice(0, -1))), /not filled/);
+    }
 });
 
 test('sub-byte Adam7 rows start clean on each pass over reused storage', ()=>{

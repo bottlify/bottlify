@@ -158,6 +158,8 @@ test('deflate checks both ends of a destination and closes an interrupted consum
     engine.inflateInto([deflateRawSync(empty)], []);
     assert.throws(()=>engine.inflateInto(packed, [out, out]), /not filled/);
     assert.throws(()=>engine.inflateInto(packed, [out.subarray(0, 1)]), /more data/);
+    engine.inflateInto(packed, [out.subarray(0, 1)], { surplus: true });
+    assert.throws(()=>engine.inflateInto(packed, [out, out], { surplus: true }), /not filled/);
     let closed = false;
     function* waiting(){
         try
