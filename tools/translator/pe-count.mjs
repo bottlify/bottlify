@@ -27,7 +27,7 @@
  * leaves each time it runs is a program several times slower, and shows here at once.
  *
  *     node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64]
- *         [--windows FROM-TO[,FROM-TO...]] [--cork JSON] [--app JSON] [--jobs N]
+ *         [--windows FROM-TO[,FROM-TO...]] [--cork JSON] [--app JSON] [--jobs N] [--json]
  *         workload... | --exe FILE [--args TEXT] [--file FILE]
  *         [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags 'FLAG...']]
  *
@@ -35,6 +35,10 @@
  * `spread`, `api`); DIR as emit-count's. `--windows` are millions of guest instructions, in
  * order, 1200-1300 by default. `--exe` runs one program of either width with the arguments
  * `--args`, the file `--file` beside it; it must still be running at the last window's end.
+ * `--windows whole` counts a program that ends, from its start to its end, and nothing is asked
+ * of it on the way (a window's end is found by reading the whole report, which is counted too):
+ * a workload is named with its iterations then (`'vm 28'`), and its exit code is told.
+ * `translator-bench.mjs` puts such runs of two trees in one table.
  * `--cork` is merged into cork's settings, `--app`
  * into createApp's options (`{"cpu":{"far":true}}`: far reservations).
  * `--arm64` and what follows it count an arm64 host, as run-count's.
@@ -49,20 +53,23 @@ import { between, mark, runCounted, takeTarget, work } from '../lib/qemu-count.m
 /** The options that take a text. */
 const TEXTS = ['--qemu', '--variant', '--cork', '--app', '--windows', '--exe', '--args', '--file'];
 
+/** The window that is a program from its start to its end. */
+const WHOLE = 'whole';
+
 /** @param {string[]} argv */
 const optionsOf = argv=>{
     const options = { roots: /** @type {string[]} */ ([]), variant: 'x87',
         windows: '1200-1300', exe: '', args: '', file: '',
         cork: '{}', app: '{}', jobs: Math.max(1, availableParallelism() - 1),
-        qemu: process.env.QEMU_PLUGIN_DIR ?? '', inner: false,
+        qemu: process.env.QEMU_PLUGIN_DIR ?? '', inner: false, json: false,
         names: /** @type {string[]} */ ([]),
         target: /** @type {import('../lib/qemu-count.mjs').Target} */ ({}) };
     for (let i = 0; i < argv.length; i++)
     {
         const name = argv[i];
-        if (name === '--inner')
+        if (name === '--inner' || name === '--json')
         {
-            options.inner = true;
+            options[/** @type {'inner' | 'json'} */ (name.slice(2))] = true;
         }
         else if (name === '--root')
         {
@@ -108,6 +115,10 @@ const optionsOf = argv=>{
  * @param {string} text  `300-400,650-750`, in millions
  */
 const boundsOf = text=>{
+    if (text === WHOLE)
+    {
+        return [0, Infinity];
+    }
     const bounds = text.split(/[-,]/).map(one=>Number(one) * 1e6);
     // A window may start where the one before it ends.
     if (bounds.length % 2 !== 0 || bounds.some((one, i)=>!(i % 2 === 0
@@ -132,13 +143,35 @@ const inner = async(root, workload, { variant, windows, cork, app, exe, args, fi
     // More iterations than any window reaches: the run is cut at the last mark.
     const program = exe === ''
         ? { executable: readFileSync(`${root}/modules/cork/bench/bin/bench-${variant}.exe`),
-            commandLine: `bench.exe ${workload} 100000000` }
+            commandLine: `bench.exe ${workload}${windows === WHOLE ? '' : ' 100000000'}` }
         : { executable: readFileSync(exe), commandLine: `${basename(exe)} ${args}`, ...beside };
     const running = await createApp({ ...JSON.parse(app), ...program, exitNotice: false,
         cork: { config: { clock: 'virtual', worker: false, wasmInterpreterAfter: 0,
             ...JSON.parse(cork) } } });
     const cpu = ()=>running.diagnostics().find((/** @type {{ name: string }} */ layer)=>
         layer.name === 'cpu').metrics;
+    /** What the translator has to show, the exits by then summed but for a spent budget. */
+    const told = ()=>{
+        const { exits, regions, moduleBytes, prediction } = cpu().cork ?? {};
+        if (exits === undefined)
+        {
+            throw new Error('pe-count: cork counts no exits');
+        }
+        return { left: Object.entries(exits).reduce((sum, [kind, n])=>sum
+            + (kind === 'budget' ? 0 : n), 0), regions, wasm: moduleBytes,
+        reforms: prediction?.reforms ?? null, callees: prediction?.callees ?? null };
+    };
+    const limits = { timeoutMs: 36_000_000, maxTurns: Number.MAX_SAFE_INTEGER };
+    if (windows === WHOLE)
+    {
+        mark();
+        const ended = await running.run(limits);
+        mark();
+        const { left, ...rest } = told();
+        console.log(JSON.stringify({ at: [0, Number(cpu().instructions)], left: [0, left],
+            ...rest, exit: ended >>> 0 }));
+        process.exit(0);
+    }
     const bounds = boundsOf(windows);
     /** @type {number[]} */
     const at = [];
@@ -168,23 +201,16 @@ const inner = async(root, workload, { variant, windows, cork, app, exe, args, fi
         [before, read, due] = [retired, ticks, 0];
         mark();
         at.push(retired);
-        const { exits } = cpu().cork ?? {};
-        if (exits === undefined)
-        {
-            throw new Error('pe-count: cork counts no exits');
-        }
-        left.push(Object.entries(exits).reduce((sum, [kind, n])=>sum
-            + (kind === 'budget' ? 0 : n), 0));
+        const { left: gone, ...rest } = told();
+        left.push(gone);
         if (at.length === bounds.length)
         {
             clearInterval(watch);
-            const { regions, prediction } = cpu().cork ?? {};
-            console.log(JSON.stringify({ at, left, regions, reforms: prediction?.reforms ?? null,
-                callees: prediction?.callees ?? null }));
+            console.log(JSON.stringify({ at, left, ...rest }));
             process.exit(0);
         }
     }, 5);
-    const code = await running.run({ timeoutMs: 36_000_000, maxTurns: Number.MAX_SAFE_INTEGER });
+    const code = await running.run(limits);
     throw new Error(`pe-count: ${workload} ended (${code >>> 0}) at ${Number(cpu().instructions)}`
         + ` instructions, before ${bounds[at.length]}`);
 };
@@ -203,7 +229,8 @@ else
     }
     const windows = boundsOf(options.windows).length / 2;
     const jobs = options.names.flatMap(name=>options.roots.map(root=>({ root, name })));
-    /** @type {Map<string, { each: { code: number, all: number, left: number }[], told: any }>} */
+    /** @type {Map<string, { each: { code: number, all: number, compile: number,
+     *     left: number }[], told: any }>} */
     const rows = new Map();
     let next = 0;
     const one = async()=>{
@@ -224,12 +251,18 @@ else
                 const guest = told.at[2 * w + 1] - told.at[2 * w];
                 const counted = between(marks, 2 * w, 2 * w + 1);
                 return { code: counted.js / guest, all: work(counted) / guest,
+                    compile: counted.compile / guest,
                     left: (told.left[2 * w + 1] - told.left[2 * w]) / guest * 1e6 };
             });
             rows.set(`${root}|${name}`, { each, told });
         }
     };
     await Promise.all(Array.from({ length: Math.min(options.jobs, jobs.length) }, one));
+    if (options.json)
+    {
+        console.log(JSON.stringify(Object.fromEntries(rows)));
+        process.exit(0);
+    }
     console.log(`machine instructions a guest instruction in ${options.windows} million of the `
         + 'guest\'s (in V8\'s code, then the whole process but V8\'s optimising compiles), exits '
         + 'to the host a million of them, arms: '

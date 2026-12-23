@@ -441,12 +441,38 @@
    "category": "translator",
    "browser": false,
    "question": "What does one of a program's own instructions cost once its code has settled, with the whole app around it and the machine's time taken out, arm against arm?",
-   "command": "node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64] [--windows FROM-TO[,FROM-TO...]] [--cork JSON] [--app JSON] [--jobs N] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] workload... | --exe FILE [--args TEXT] [--file FILE]",
+   "command": "node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64] [--windows FROM-TO[,FROM-TO...]|whole] [--cork JSON] [--app JSON] [--jobs N] [--json] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] workload... | --exe FILE [--args TEXT] [--file FILE]",
    "tests": [],
    "sample": "machine instructions a guest instruction in 100-200,200-300,300-400,400-500,500-650,650-1100 million of the guest's (in V8's code, then the whole process but V8's optimising compiles), exits to the host a million of them, arms: <02baf440>, <665ffb01>\n  sqlite64         arm 1  25.7979 27.8828 10.9 exits  17.8480 18.6724 4.1 exits  14.4487 14.7498 1.8 exits  13.9100 14.1102 0.8 exits  14.0583 14.4616 1.9 exits  17.1032 17.5770 3.6 exits  [308 regions, 16 formed again, 1 callees]\n  sqlite64         arm 2  25.0049 26.7551 (0.9596) 11.0 exits  17.6071 18.3895 (0.9849) 4.3 exits  14.0926 14.4316 (0.9784) 2.0 exits  13.4342 13.5956 (0.9635) 1.0 exits  13.4639 13.8786 (0.9597) 2.0 exits  17.2614 17.7553 (1.0101) 3.7 exits  [314 regions, 16 formed again, 1 callees]",
    "source": "pe-count.mjs --windows 100-200,200-300,300-400,400-500,500-650,650-1100 --exe sqlite64.exe --args \"--verify --size 50 t.db\" under qemu 8.2.2 with tools/lib/qemu-count.c, node 24.24.0, cork 02baf440 and a change of its loops, 2026-12-22",
    "read": "Of each window an arm's first figure is machine instructions in V8's code (the translated code, cork's runtime, the app) over the guest instructions of the window, the second the whole process but V8's optimising compiles, the round bracket that against the first arm; a processor running the program takes 1. The square bracket says where the translator was at the last mark: its regions, how many it formed again with callees, the most callees one call has formed in - a window with regions still being formed again is not settled. All marks are in one run and the run is on a closed clock (tools/lib/closed-clock.mjs), so one tree gives the same figures every time; the counts taken before this tool as the difference of two runs on the machine's clock differed by a tenth on one tree. Before the exits: how often translated code left for the host in a million guest instructions, a spent budget apart - a handful is a settled program, thousands an access or a jump that leaves each time it runs. One window of a whole program can part by some 5 % between two trees that differ by little, up in one and down in the next: a change is judged by the whole span, each window weighed by its length (here 0.987).",
    "kind": "instrument"
+  },
+  {
+   "path": "tools/translator/translator-bench.mjs",
+   "category": "translator",
+   "browser": false,
+   "kind": "instrument",
+   "question": "Is this tree's translator better than that one's: a table of whole programs at both widths, and a verdict?",
+   "command": "node tools/translator/translator-bench.mjs --stand DIR --base TREE [--new TREE] [--cork-base JSON] [--cork-new JSON] [--rows PATTERN] [--jobs N] [--time [LAUNCHES]] [--json FILE]",
+   "tests": [
+    "tools/translator/translator-bench.test.js"
+   ],
+   "parts": [
+    "tools/translator/programs/frame.lua"
+   ],
+   "sample": "program                     code new/base        process new/base     compiles new/base       exits    regions      wasm KB\nvm-sse               6.689 6.689    1.000    7.233 7.233    1.000    1.24 1.24    1.000     0.9 0.9      10 10      156 156  level\nentities-sse         9.845 9.845    1.000  10.859 10.859    1.000    5.00 5.00    1.000     2.0 2.0    122 122    1464 1464  level\nspread-sse         10.493 10.493    1.000  12.248 12.248    1.000    7.98 7.98    1.000     0.6 0.6    636 636    3225 3225  level\nlz-x64             16.749 16.749    1.000  17.570 17.570    1.000    2.12 2.12    1.000     1.0 1.0      17 17      218 218  level\nsqlite32           37.944 37.944    1.000  44.378 44.378    1.000  23.90 23.90    1.000   51.6 51.6  1426 1426  13689 13689  level\nlua-frame64        32.865 32.865    1.000  36.316 36.316    1.000  17.54 17.54    1.000   12.8 12.8    333 333    3885 3885  level\n32-bit, geomean                                           1.000\n64-bit, geomean                                           1.000\n28 level",
+   "source": "translator-bench.mjs of one tree against itself (cork 241, the merge of 4e6ad52b6 into cloud/cork-flat-run), node 24.24.0 under qemu 8.2.2, 4 cores, 2026-12-23; six of its 28 rows",
+   "read": "A row is a program from its start to its end, about a thousand million of its own instructions. `code` is what V8's code (the translated code, cork's runtime, the app) took over them, `process` the whole process but V8's optimising compiles, `compiles` those; a processor running the program itself takes 1. Each pair is base and new, then new over base. The verdict is by `process`: under 0.0005 a row is level. This sample is how that was found: one tree in both columns, run apart, parted by 0.000026 at most, whatever else the machine did. The start is in each row, so a row with much code (sqlite, spread, lua-frame) is also the way to good code, and a small loop (lz, path) the code itself. With --time two more columns: new over base by turns, and base over itself, which says how far the first is to be believed; a count and a time on two sides of 1 read `count and time part`. A program that ended otherwise, or ran other instructions, in the two trees stops the run with an error."
+  },
+  {
+   "path": "tools/translator/translator-bench-setup.mjs",
+   "category": "translator",
+   "browser": false,
+   "question": "Where do translator-bench's QEMU and programs come from?",
+   "command": "node tools/translator/translator-bench-setup.mjs DIR [--qemu | --programs]",
+   "tests": [],
+   "kind": "generator"
   },
   {
    "path": "tools/translator/module-memory.mjs",
@@ -1465,8 +1491,8 @@
    "sample": "starts src/layers/filesystem/internal/page-file.old.test.js\nnone src/layers/filesystem/internal/page-file.old.test.js\nstarts src/layers/filesystem/internal/page-file.test.js\nruns src/layers/filesystem/internal/page-file.test.js",
    "source": "page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840, Node 24.22.3, 2026-12-22",
    "read": "Two lines a file, as it starts and as it ends. `none`: a registry with a dead target was dropped in it, and any finalizer's test after that tests nothing or fails; end what holds the registry instead of dropping it. A file with only `starts` exited by itself and was not measured."
-   },
-   {
+  },
+  {
    "path": "tools/checks/check-garbage.mjs",
    "category": "checks",
    "kind": "check",
@@ -1722,6 +1748,20 @@
    "question": "a V8 CPU profile of the Node thread a tool runs the engine on, over a window of the run (install-watch and launch-probe --cpu-profile FILE:FROM:FOR)",
    "command": "",
    "tests": []
+  },
+  {
+   "path": "tools/lib/by-turns.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "The time of one program under two trees that run by turns, a process each.",
+   "command": "",
+   "tests": [
+    "tools/lib/by-turns.test.js"
+   ],
+   "parts": [
+    "tools/lib/by-turns-arm.mjs"
+   ]
   },
   {
    "path": "tools/lib/qemu-count.mjs",

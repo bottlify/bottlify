@@ -1,0 +1,263 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * Is this tree's translator better than that one's: one command, a table and a verdict.
+ *
+ *     node tools/translator/translator-bench.mjs --stand DIR --base TREE [--new TREE]
+ *         [--cork-base JSON] [--cork-new JSON] [--rows PATTERN] [--jobs N] [--time [LAUNCHES]]
+ *         [--json FILE]
+ *
+ * DIR is what `translator-bench-setup.mjs` makes. The rows are whole programs at both widths,
+ * from their start to their end, on the guest's own clock: the PE workloads of
+ * `modules/cork/bench`, SQLite's speedtest1 and a game's script frame in Lua. A program whose
+ * exit code or number of instructions differs between the trees is an error, not a figure.
+ * Every count is `pe-count.mjs --windows whole`'s: machine instructions of an x86-64 host a
+ * guest instruction, which one tree repeats to `FLOOR`, whatever else the machine does.
+ *
+ * `--time` adds a column of time, for what a count cannot see (branches, caches): the two trees
+ * by turns (`by-turns.mjs`), 5 launches unless said, the arms changing places, and the base
+ * against itself beside it. It wants a machine with a processor or two to spare, and runs after
+ * the counts, one program at a time.
+ *
+ * The same tree as both, twice over, is how the floor was found.
+ */
+
+import { execFile } from 'node:child_process';
+import { existsSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { launch, median } from '../lib/by-turns.mjs';
+import { isMain } from '../lib/common.mjs';
+
+/** What one tree's counts part by between runs, as a share: under it a row is level. */
+export const FLOOR = 0.0005;
+/** What a time parts by between launches where the base says no more itself. */
+const TIME_FLOOR = 0.01;
+const APP = { memorySize: 2 ** 30 };
+const PE_COUNT = fileURLToPath(new URL('./pe-count.mjs', import.meta.url));
+
+/** Each workload's iterations, a thousand million instructions or so of the guest's. */
+const PE = { vm: 12, entities: 1000, math: 550, path: 1500, lz: 10, containers: 20, spread: 1200,
+    api: 400 };
+
+/**
+ * @typedef {object} Row
+ * @property {string} name
+ * @property {string} [variant]  a PE benchmark's build
+ * @property {string} [work]     and its workload
+ * @property {string} [exe]      a program of the stand's
+ * @property {string} [file]     beside it
+ * @property {(size: number) => string} args
+ * @property {number} size       its iterations for a count
+ */
+
+/** @type {Row[]} */
+export const ROWS = [
+    ...['x87', 'sse', 'x64'].flatMap(variant=>Object.entries(PE).map(([work, size])=>(
+        { name: `${work}-${variant}`, variant, work, size,
+            args: (/** @type {number} */ n)=>`${work} ${n}` }))),
+    ...[32, 64].flatMap(bits=>[
+        { name: `sqlite${bits}`, exe: `sqlite${bits}.exe`, size: 5,
+            args: (/** @type {number} */ n)=>`--verify --size ${n} t.db` },
+        { name: `lua-frame${bits}`, exe: `lua${bits}.exe`, file: 'frame.lua', size: 400,
+            args: (/** @type {number} */ n)=>`frame.lua ${n}` }]),
+];
+
+/** @typedef {{ code: number, all: number, compile: number, left: number, regions: number,
+ *     wasm: number, guest: number, exit: number }} Count */
+
+/**
+ * What a row's figures say of the new tree, by its count, its time if there is one, and both.
+ *
+ * @param {{ all: number, time?: number, itself?: number }} ratios  new over base
+ * @returns {'level' | 'better' | 'worse' | 'count and time part'}
+ */
+export function verdictOf({ all, time, itself = 1 }){
+    const side = (/** @type {number} */ ratio, /** @type {number} */ floor)=>(
+        Math.abs(ratio - 1) <= floor ? 0 : Math.sign(ratio - 1));
+    const count = side(all, FLOOR);
+    const clock = time === undefined ? 0
+        : side(time, Math.max(TIME_FLOOR, Math.abs(itself - 1)));
+    if (count * clock < 0)
+    {
+        return 'count and time part';
+    }
+    const says = count || clock;
+    return says === 0 ? 'level' : says < 0 ? 'better' : 'worse';
+}
+
+/** @param {number[]} ratios */
+export const geomean = ratios=>Math.exp(ratios.reduce((sum, one)=>sum + Math.log(one), 0)
+    / ratios.length);
+
+/** @param {string[]} argv */
+const optionsOf = argv=>{
+    /** @param {string} name @param {string} [other] */
+    const text = (name, other)=>{
+        const at = argv.indexOf(name);
+        return at < 0 || (argv[at + 1] ?? '--').startsWith('--') ? other : argv[at + 1];
+    };
+    const base = text('--base');
+    const stand = text('--stand');
+    if (base === undefined || stand === undefined)
+    {
+        console.error('usage: node tools/translator/translator-bench.mjs --stand DIR --base TREE'
+            + ' [--new TREE] [--cork-base JSON] [--cork-new JSON] [--rows PATTERN] [--jobs N]'
+            + ' [--time [LAUNCHES]] [--json FILE]');
+        process.exit(2);
+    }
+    const here = fileURLToPath(new URL('../../', import.meta.url));
+    return { stand: resolve(stand), json: text('--json'),
+        arms: [{ root: resolve(base), cork: JSON.parse(text('--cork-base', '{}') ?? '') },
+            { root: resolve(text('--new', here) ?? ''),
+                cork: JSON.parse(text('--cork-new', '{}') ?? '') }],
+        rows: new RegExp(text('--rows', '') ?? ''),
+        jobs: Number(text('--jobs', String(availableParallelism()))),
+        launches: argv.includes('--time') ? Number(text('--time', '5')) : 0 };
+};
+
+/** @typedef {ReturnType<typeof optionsOf>} Options */
+/** @param {Row} row @param {string} stand */
+const exeOf = ({ exe, variant }, stand)=>(/** @type {string} */ root)=>(exe === undefined
+    ? join(root, 'modules/cork/bench/bin', `bench-${variant}.exe`) : join(stand, 'programs', exe));
+
+/** @param {Row} row @param {Options['arms'][0]} arm @param {string} stand @returns {Promise<Count>} */
+async function countOf(row, { root, cork }, stand){
+    const file = row.file === undefined ? [] : ['--file', join(stand, 'programs', row.file)];
+    const { stdout } = await promisify(execFile)(process.execPath, [PE_COUNT, '--json',
+        '--windows', 'whole', '--qemu', join(stand, 'qemu'), '--root', root, '--jobs', '1',
+        '--cork', JSON.stringify(cork), '--app', JSON.stringify(APP),
+        '--exe', exeOf(row, stand)(root), '--args', row.args(row.size), ...file],
+    { maxBuffer: 1 << 26 });
+    const [{ each: [counted], told }] = /** @type {any[]} */ (Object.values(
+        JSON.parse(/** @type {string} */ (stdout.trim().split('\n').pop()))));
+    return { ...counted, regions: told.regions, wasm: told.wasm, guest: told.at[1],
+        exit: told.exit };
+}
+
+/** @param {Row[]} rows @param {Options} options */
+async function countAll(rows, { arms, stand, jobs }){
+    /** @type {Map<string, [Count, Count]>} */
+    const table = new Map(rows.map(row=>[row.name, /** @type {any} */ ([])]));
+    // The last rows are the longest: begun first, they do not end alone.
+    const work = rows.toReversed().flatMap(row=>arms.map((arm, at)=>({ row, arm, at })));
+    const one = async()=>{
+        for (let next = work.shift(); next !== undefined; next = work.shift())
+        {
+            const { row, arm, at } = next;
+            /** @type {[Count, Count]} */ (table.get(row.name))[at] = await countOf(row, arm, stand);
+            process.stderr.write(`\r${work.length} counts to begin   `);
+        }
+    };
+    await Promise.all(Array.from({ length: jobs }, one));
+    process.stderr.write('\r');
+    return table;
+}
+
+/** Stretches before a launch's pairs are taken, and the pairs. */
+const STRETCHES = { settle: 10, pairs: 40 };
+
+/**
+ * New over base by turns, the median of the launches, and the base over itself.
+ *
+ * @param {Row} row @param {Options} options
+ */
+async function timed(row, { arms: [base, changed], stand, launches }){
+    const program = { exe: exeOf(row, stand), args: row.args(row.size * 40), app: APP,
+        ...row.file === undefined ? {} : { file: join(stand, 'programs', row.file) } };
+    /** @type {number[]} */
+    const times = [];
+    /** @type {number[]} */
+    const itself = [];
+    for (let k = 0; k < launches; k++)
+    {
+        const swapped = k % 2 === 1;
+        const ratio = await launch(swapped ? changed : base, swapped ? base : changed, program,
+            STRETCHES);
+        times.push(swapped ? 1 / ratio : ratio);
+        const same = await launch(base, base, program, STRETCHES);
+        itself.push(swapped ? 1 / same : same);
+    }
+    return { time: median(times), times, itself: median(itself), selves: itself };
+}
+
+/** @param {number} value */
+const three = value=>value.toFixed(3);
+
+if (isMain(import.meta.url))
+{
+    const options = optionsOf(process.argv.slice(2));
+    const missing = [join('qemu', 'qemu-x86_64'), join('programs', 'frame.lua')]
+        .filter(name=>!existsSync(join(options.stand, name)));
+    if (missing.length > 0)
+    {
+        throw new Error(`not measured: ${options.stand} has no ${missing.join(' and no ')}`
+            + ' (translator-bench-setup.mjs makes them)');
+    }
+    const rows = ROWS.filter(({ name })=>options.rows.test(name));
+    const counts = await countAll(rows, options);
+    const [base, changed] = options.arms;
+    console.log(`base ${base.root} ${JSON.stringify(base.cork)}\nnew  ${changed.root} ${
+        JSON.stringify(changed.cork)}\nnode ${process.version}, whole programs, machine`
+        + ' instructions a guest instruction: V8\'s code; the process but V8\'s compiles; V8\'s'
+        + ' compiles; then exits a million, regions, KB of wasm made\n');
+    console.log(`${'program'.padEnd(17)}${'code'.padStart(15)}${'new/base'.padStart(9)}${
+        'process'.padStart(15)}${'new/base'.padStart(9)}${'compiles'.padStart(13)}${
+        'new/base'.padStart(9)}${'exits'.padStart(12)}${'regions'.padStart(11)}${
+        'wasm KB'.padStart(13)}${options.launches > 0 ? '    time  itself' : ''}`);
+    /** @type {Record<string, object>} */
+    const told = {};
+    /** @type {Map<string, number>} */
+    const verdicts = new Map();
+    /** @type {{ bits: number, all: number, time?: number }[]} */
+    const ratios = [];
+    for (const row of rows)
+    {
+        const [was, is] = /** @type {[Count, Count]} */ (counts.get(row.name));
+        if (was.exit !== is.exit || Math.abs(is.guest / was.guest - 1) > 0.001)
+        {
+            throw new Error(`${row.name}: the trees did other work: exit ${was.exit} and ${
+                is.exit}, ${was.guest} and ${is.guest} instructions`);
+        }
+        const clock = options.launches > 0 ? await timed(row, options) : {};
+        const all = is.all / was.all;
+        const verdict = verdictOf({ all, ...clock });
+        verdicts.set(verdict, (verdicts.get(verdict) ?? 0) + 1);
+        ratios.push({ bits: /64$/.test(row.name) ? 64 : 32, all,
+            ...'time' in clock ? { time: clock.time } : {} });
+        told[row.name] = { base: was, new: is, ...clock, verdict };
+        const pair = (/** @type {number} */ a, /** @type {number} */ b,
+            /** @type {number} */ digits, /** @type {number} */ width)=>
+            `${a.toFixed(digits)} ${b.toFixed(digits)}`.padStart(width);
+        console.log(`${row.name.padEnd(17)}${pair(was.code, is.code, 3, 15)}${
+            three(is.code / was.code).padStart(9)}${pair(was.all, is.all, 3, 15)}${
+            three(all).padStart(9)}${pair(was.compile, is.compile, 2, 13)}${
+            three(is.compile / was.compile).padStart(9)}${pair(was.left, is.left, 1, 12)}${
+            pair(was.regions, is.regions, 0, 11)}${pair(was.wasm / 1024, is.wasm / 1024, 0, 13)}${
+            'time' in clock ? three(clock.time).padStart(8) + three(clock.itself).padStart(8) : ''
+        }  ${verdict}`);
+    }
+    for (const bits of [32, 64])
+    {
+        const those = ratios.filter(one=>one.bits === bits);
+        if (those.length > 0)
+        {
+            const clocks = those.flatMap(({ time })=>(time === undefined ? [] : [time]));
+            console.log(`${`${bits}-bit, geomean`.padEnd(56)}${
+                three(geomean(those.map(({ all })=>all))).padStart(7)}${clocks.length > 0
+                ? `   time ${three(geomean(clocks))}` : ''}`);
+        }
+    }
+    console.log([...verdicts].map(([verdict, n])=>`${n} ${verdict}`).join(', '));
+    if (options.json !== undefined)
+    {
+        writeFileSync(options.json, `${JSON.stringify({ arms: options.arms, node: process.version,
+            rows: told }, null, 1)}\n`);
+    }
+}

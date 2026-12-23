@@ -603,7 +603,7 @@ From `run-count.mjs --bits 32 str switch vcall under qemu 8.2.2 with tools/lib/q
 
 ### What does one of a program's own instructions cost once its code has settled, with the whole app around it and the machine's time taken out, arm against arm?
 
-[`translator/pe-count.mjs`](translator/pe-count.mjs): `node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64] [--windows FROM-TO[,FROM-TO...]] [--cork JSON] [--app JSON] [--jobs N] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] workload... | --exe FILE [--args TEXT] [--file FILE]`
+[`translator/pe-count.mjs`](translator/pe-count.mjs): `node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64] [--windows FROM-TO[,FROM-TO...]|whole] [--cork JSON] [--app JSON] [--jobs N] [--json] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] workload... | --exe FILE [--args TEXT] [--file FILE]`
 
 ```
 machine instructions a guest instruction in 100-200,200-300,300-400,400-500,500-650,650-1100 million of the guest's (in V8's code, then the whole process but V8's optimising compiles), exits to the host a million of them, arms: <02baf440>, <665ffb01>
@@ -612,6 +612,25 @@ machine instructions a guest instruction in 100-200,200-300,300-400,400-500,500-
 ```
 
 From `pe-count.mjs --windows 100-200,200-300,300-400,400-500,500-650,650-1100 --exe sqlite64.exe --args "--verify --size 50 t.db" under qemu 8.2.2 with tools/lib/qemu-count.c, node 24.24.0, cork 02baf440 and a change of its loops, 2026-12-22`. Of each window an arm's first figure is machine instructions in V8's code (the translated code, cork's runtime, the app) over the guest instructions of the window, the second the whole process but V8's optimising compiles, the round bracket that against the first arm; a processor running the program takes 1. The square bracket says where the translator was at the last mark: its regions, how many it formed again with callees, the most callees one call has formed in - a window with regions still being formed again is not settled. All marks are in one run and the run is on a closed clock (tools/lib/closed-clock.mjs), so one tree gives the same figures every time; the counts taken before this tool as the difference of two runs on the machine's clock differed by a tenth on one tree. Before the exits: how often translated code left for the host in a million guest instructions, a spent budget apart - a handful is a settled program, thousands an access or a jump that leaves each time it runs. One window of a whole program can part by some 5 % between two trees that differ by little, up in one and down in the next: a change is judged by the whole span, each window weighed by its length (here 0.987).
+
+### Is this tree's translator better than that one's: a table of whole programs at both widths, and a verdict?
+
+[`translator/translator-bench.mjs`](translator/translator-bench.mjs): `node tools/translator/translator-bench.mjs --stand DIR --base TREE [--new TREE] [--cork-base JSON] [--cork-new JSON] [--rows PATTERN] [--jobs N] [--time [LAUNCHES]] [--json FILE]`
+
+```
+program                     code new/base        process new/base     compiles new/base       exits    regions      wasm KB
+vm-sse               6.689 6.689    1.000    7.233 7.233    1.000    1.24 1.24    1.000     0.9 0.9      10 10      156 156  level
+entities-sse         9.845 9.845    1.000  10.859 10.859    1.000    5.00 5.00    1.000     2.0 2.0    122 122    1464 1464  level
+spread-sse         10.493 10.493    1.000  12.248 12.248    1.000    7.98 7.98    1.000     0.6 0.6    636 636    3225 3225  level
+lz-x64             16.749 16.749    1.000  17.570 17.570    1.000    2.12 2.12    1.000     1.0 1.0      17 17      218 218  level
+sqlite32           37.944 37.944    1.000  44.378 44.378    1.000  23.90 23.90    1.000   51.6 51.6  1426 1426  13689 13689  level
+lua-frame64        32.865 32.865    1.000  36.316 36.316    1.000  17.54 17.54    1.000   12.8 12.8    333 333    3885 3885  level
+32-bit, geomean                                           1.000
+64-bit, geomean                                           1.000
+28 level
+```
+
+From `translator-bench.mjs of one tree against itself (cork 241, the merge of 4e6ad52b6 into cloud/cork-flat-run), node 24.24.0 under qemu 8.2.2, 4 cores, 2026-12-23; six of its 28 rows`. A row is a program from its start to its end, about a thousand million of its own instructions. `code` is what V8's code (the translated code, cork's runtime, the app) took over them, `process` the whole process but V8's optimising compiles, `compiles` those; a processor running the program itself takes 1. Each pair is base and new, then new over base. The verdict is by `process`: under 0.0005 a row is level. This sample is how that was found: one tree in both columns, run apart, parted by 0.000026 at most, whatever else the machine did. The start is in each row, so a row with much code (sqlite, spread, lua-frame) is also the way to good code, and a small loop (lz, path) the code itself. With --time two more columns: new over base by turns, and base over itself, which says how far the first is to be believed; a count and a time on two sides of 1 read `count and time part`. A program that ended otherwise, or ran other instructions, in the two trees stops the run with an error.
 
 ### How much resident memory does a translated module cost past its bytes, compiled lazily, by the baseline compiler or by the optimising one?
 
@@ -1054,6 +1073,10 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`run/test-stages.mjs`](run/test-stages.mjs) - How far is the run of the checks before main - lint, unit, integration - and which test file is running now, and for how long? A test past 30 s is ended and said as failed. (`node tools/run/test-stages.mjs [lint] [unit] [integration] [--limit 30]  (state: tools/run/reports/test-progress.txt)`)
 - [`run/copy-guard.mjs`](run/copy-guard.mjs) - Where, while core's tests run, does core copy the program's bytes out of guest memory or pour bytes it made into it - by the function that does it, with count and bytes? A view run by hand, not a check: nothing runs it by default. (`node tools/run/copy-guard.mjs [--out FILE] [test files or globs ...]  (list: tools/run/reports/copy-guard.txt)`)
 
+### `translator/`
+
+- [`translator/translator-bench-setup.mjs`](translator/translator-bench-setup.mjs) - Where do translator-bench's QEMU and programs come from? (`node tools/translator/translator-bench-setup.mjs DIR [--qemu | --programs]`)
+
 ### `bench/`
 
 - [`bench/serve.mjs`](bench/serve.mjs) - Does the stand's page run in Chromium and do the work recorded there, as in Node? (`npm run cdp:bench  (node tools/bench/serve.mjs [--dir DIR] --check [--timed] [--runs N] [--bits 32|64] [--only NAME,NAME] [--agent STRING])`)
@@ -1156,6 +1179,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/side-allocations.mjs`](lib/side-allocations.mjs) - which side of a command path allocated a sampled byte, the engine's or the graphics worker's, when both run in one thread: marks in the samples' order, the fake GPU's left out
 - [`lib/closed-clock.mjs`](lib/closed-clock.mjs) - the machine's time taken out of a counted run: the clock and the timers moved by what the program does
 - [`lib/thread-profile.mjs`](lib/thread-profile.mjs) - a V8 CPU profile of the Node thread a tool runs the engine on, over a window of the run (install-watch and launch-probe --cpu-profile FILE:FROM:FOR)
+- [`lib/by-turns.mjs`](lib/by-turns.mjs) - The time of one program under two trees that run by turns, a process each.
 - [`lib/qemu-count.mjs`](lib/qemu-count.mjs) - node under qemu-x86_64 with the counting plugin: marks, totals by kind of code, the plugin built
 - [`lib/btl.mjs`](lib/btl.mjs) - The tools' path to core's bundle reader and writer
 - [`lib/relay-option.mjs`](lib/relay-option.mjs) - --network and --roots for the runners
