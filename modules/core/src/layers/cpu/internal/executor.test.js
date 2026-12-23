@@ -1472,10 +1472,12 @@ async function touchedMeanwhile(numbers){
     {
         const frame = 0x40000000;
         assert.equal(process.back(CODE, CODE + 0x10000), true);
-        // mov ecx, 2^31 - 1; L: dec ecx; jnz L; hlt - a slice that lasts its budget.
-        process.writePhysical(CODE, Uint8Array.of(0xb9, ...u32(0x7fffffff), 0x49, 0x75, 0xfd,
-            0xf4));
-        assert.equal(process.back(frame, frame + 0x10000), true);
+        // mov byte [inside], 1; mov ecx, 2^31 - 1; L: dec ecx; jnz L; hlt - a slice that says
+        // it runs, then lasts its budget.
+        const inside = frame + 0x10000;
+        process.writePhysical(CODE, Uint8Array.of(0xc6, 0x05, ...u32(inside), 1,
+            0xb9, ...u32(0x7fffffff), 0x49, 0x75, 0xfd, 0xf4));
+        assert.equal(process.back(frame, frame + 0x20000), true);
         process.writePhysical(frame + 8, Uint8Array.of(0x5a));
         remote.onBlock(()=>{
             process.writeReg32('esp', 0x300000);
@@ -1495,7 +1497,9 @@ async function touchedMeanwhile(numbers){
         // executor writes it out as its next slice begins, and waits for the process to
         // answer its page file.
         remote.start(50_000_000);
-        while ((remote.epoch() & 1) === 0)
+        // Not by its epoch: that turns odd before the executor enters its section of the frames,
+        // and a frame evicted between the two is quiet, so written out here.
+        while (process.readPhysical(inside, 1)[0] === 0)
         {
             await settle();
         }
