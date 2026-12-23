@@ -14,6 +14,8 @@ export const memoryLayerAnswers = Object.freeze({
     back: ()=>true,
     mapFile: ()=>false,
     own: ()=>{},
+    outsideFrames: (/** @type {() => any} */ work)=>work(),
+    makeRuns: ()=>false,
     unback: ()=>{},
     growing: ()=>false,
     charge: ()=>true,

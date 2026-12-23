@@ -215,6 +215,11 @@ const IMAGES_BYTES = 64 + IMAGE_SLOTS * IMAGE_SLOT_BYTES;
 const GIVEN_WORD = 2;
 /** In a slot, its last word: how many of its frames are the file's still, charged to none. */
 const CLEAN_WORD = IMAGE_SLOT_BYTES / 4 - 1;
+/** How a frame about to be written is made its program's: the write is made whatever is
+ * answered, so past the commit limit where it must be. */
+const WRITTEN = Object.freeze({ past: true });
+/** How one that may be written later is: refused, and said so, where there is no commit for it. */
+const REFUSABLE = Object.freeze({ refusal: true });
 /** A range's clean frames once it is unmapped: far below 0, whoever subtracts from it late. */
 const UNMAPPED = -(2 ** 30);
 
@@ -1388,27 +1393,34 @@ export function createCorkHost(config){
     const sourceAt = frame=>rangeAt(frame)?.source ?? null;
     /**
      * Makes the clean frames of a source's range in [from, to) their program's own
-     * (Cellar's `own`): kept from then on, never filled again from the source.
+     * (Cellar's `own`): kept from then on, never filled again from the source. False where
+     * `how` may be refused and one was, for want of commit.
      *
-     * @param {number} from @param {number} to
+     * @param {number} from @param {number} to @param {typeof WRITTEN | typeof REFUSABLE} [how]
      */
-    const owning = (from, to)=>{
+    const owning = (from, to, how = WRITTEN)=>{
         // Cellar checks just the affected frames and rechecks under its
         // lock before taking ownership. Every executor sees the same bits.
         if (to <= from || frames === null)
         {
-            return;
+            return true;
         }
         // Frame by frame, so each made its program's is counted in its own range.
         const end = frameOf(to - 1);
         for (let frame = frameOf(from); frame <= end; frame++)
         {
-            if (frames.own(frame * 0x10000, 1) > 0)
+            const owned = frames.own(frame * 0x10000, 1, how);
+            if (owned < 0)
+            {
+                return false;
+            }
+            if (owned > 0)
             {
                 syncImages();
                 owns(rangeAt(frame));
             }
         }
+        return true;
     };
     /**
      * `owned` clean frames of a source's range just made their program's: charged from now,
@@ -4639,11 +4651,14 @@ export function createCorkHost(config){
         /**
          * Makes a source's frames touching [from, to) their program's own (`owning`): a
          * page of an image made writable (VirtualProtect) is the program's private copy.
+         * False where there is no commit for them, unless `written`: a write under way,
+         * which cannot be refused. Those before the first refused stay the program's:
+         * only a charge, given back as they are unmapped.
          *
-         * @param {number} from @param {number} to
+         * @param {number} from @param {number} to @param {boolean} [written]
          */
-        own: (from, to)=>{
-            owning(from, to);
+        own(from, to, written = false){
+            return owning(from, to, written ? WRITTEN : REFUSABLE);
         },
         /**
          * Gives back the RAM's frames under the whole frames of [from, to), which
@@ -4709,6 +4724,43 @@ export function createCorkHost(config){
          * @returns {T}
          */
         outsideFrames: wait=>(section === null ? wait() : section.outside(wait)),
+        /**
+         * Leaves free `count` runs of pages, or as many as can be, each for a hold of
+         * `length` bytes in the run's cache, made of the space's frames: for another
+         * thread, which cannot have them put out while this one waits for it. Whether
+         * there is any.
+         *
+         * @param {number} length @param {number} count
+         */
+        makeRuns(length, count){
+            const account = spacePages;
+            if (frames === null || account === null)
+            {
+                return false;
+            }
+            // A hold is its bytes and a page for the cache's own words beside them.
+            const each = Math.ceil(length / 0x10000) + 1;
+            const runs = [];
+            while (runs.length < count)
+            {
+                /** @type {{ page: number } | null} */
+                let run = null;
+                roomFor(each, ()=>((run = account.takeRun(each)) === null ? 'later' : 'ok'));
+                if (run === null)
+                {
+                    break;
+                }
+                runs.push(/** @type {{ page: number }} */ (run).page);
+            }
+            for (const page of runs)
+            {
+                for (let at = page; at < page + each; at++)
+                {
+                    account.give(at);
+                }
+            }
+            return runs.length > 0;
+        },
         /**
          * Pins a stack or engine block [low, high) until its frames are unbacked
          * (`rangePins`); nothing where the memory is no space. False where the frames

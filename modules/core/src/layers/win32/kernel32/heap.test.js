@@ -1700,6 +1700,30 @@ test('VirtualQuery on a mapped image answers MEM_IMAGE from the image base', ()=
     assert.equal(view.getUint32(buffer + MBI.Type, true), 0x1000000);
 });
 
+test('an image\'s page is not made writable where there is no commit for the program\'s copy of it:'
+    + ' ERROR_COMMITMENT_LIMIT, its protection as it was', ()=>{
+    const base = 0x400000;
+    let commit = false;
+    /** @type {number[]} */
+    const errors = [];
+    const host = { ...regionHost([{ base, size: 0x3000, kind: 'image' }]), own: ()=>commit,
+        setLastError: (/** @type {number} */ code)=>errors.push(code) };
+    host.bytes.set(imageHeaders(0x3000, [[0x1000, 0x1000, 0x60000020]]).subarray(0, 0x1000), base);
+    const fns = createHeapFunctions(host);
+    const buffer = host.arena.base;
+    const view = new DataView(host.bytes.buffer);
+    const protect = (/** @type {number} */ given)=>{
+        view.setUint32(buffer, 0xdead, true);
+        return [fns.VirtualProtect.handler([base + 0x1000, 0x1000, given, buffer]),
+            view.getUint32(buffer, true)];
+    };
+    assert.deepEqual(protect(0x40), [0, 0xdead], 'refused before anything is written');
+    assert.deepEqual(errors, [1455]);
+    assert.deepEqual(protect(0x02), [1, 0x20], 'read-only takes no commit; it was as it had been');
+    commit = true;
+    assert.deepEqual(protect(0x40), [1, 0x02]);
+});
+
 test('a loaded image answers each section\'s protection, and keeps what VirtualProtect gives it',
     ()=>{
         // Wine's kernel32:loader: headers read-only, code PAGE_EXECUTE_READ,
@@ -1713,7 +1737,7 @@ test('a loaded image answers each section\'s protection, and keeps what VirtualP
         /** @type {number[][]} */
         const owned = [];
         const host = { ...regionHost([{ base, size: 0x5000, kind: 'image' }]),
-            own: (/** @type {number} */ from, /** @type {number} */ to)=>owned.push([from, to]) };
+            own: (/** @type {number} */ from, /** @type {number} */ to)=>void owned.push([from, to]) };
         host.bytes.set(headers.subarray(0, 0x1000), base);
         const fns = createHeapFunctions(host);
         const buffer = host.arena.base;
