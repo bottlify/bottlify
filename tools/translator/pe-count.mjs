@@ -28,7 +28,7 @@
  *
  *     node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64]
  *         [--windows FROM-TO[,FROM-TO...]] [--cork JSON] [--app JSON] [--jobs N] [--json]
- *         workload... | --exe FILE [--args TEXT] [--file FILE]
+ *         workload... | --exe FILE [--args TEXT] [--file FILE] | --stretch FILE
  *         [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags 'FLAG...']]
  *
  * Workloads are the benchmark's (`vm`, `entities`, `math`, `path`, `lz`, `containers`,
@@ -37,8 +37,13 @@
  * `--args`, the file `--file` beside it; it must still be running at the last window's end.
  * `--windows whole` counts a program that ends, from its start to its end, and nothing is asked
  * of it on the way (a window's end is found by reading the whole report, which is counted too):
- * a workload is named with its iterations then (`'vm 28'`), and its exit code is told.
+ * a workload is named with its iterations then (`'vm 28'`), and its exit code is told. Its first
+ * 300 million instructions, or so, are a window of their own: the way to good code.
  * `translator-bench.mjs` puts such runs of two trees in one table.
+ * `--stretch FILE` counts a stretch of a run recorded elsewhere (`tools/run/game.mjs
+ * --stretch`), a game's in its level: the program's own code alone, over the tree's bare host,
+ * from an empty translator, with nothing of the engine around it. Its start is told apart as a
+ * whole program's is. A crossing met elsewhere than it was recorded ends the count in an error.
  * `--cork` is merged into cork's settings, `--app`
  * into createApp's options (`{"cpu":{"far":true}}`: far reservations).
  * `--arm64` and what follows it count an arm64 host, as run-count's.
@@ -51,15 +56,20 @@ import { fileURLToPath } from 'node:url';
 import { between, mark, runCounted, takeTarget, work } from '../lib/qemu-count.mjs';
 
 /** The options that take a text. */
-const TEXTS = ['--qemu', '--variant', '--cork', '--app', '--windows', '--exe', '--args', '--file'];
+const TEXTS = ['--qemu', '--variant', '--cork', '--app', '--windows', '--exe', '--args', '--file',
+    '--stretch'];
 
 /** The window that is a program from its start to its end. */
 const WHOLE = 'whole';
+/** Trips to the event loop in a program's start, counted apart: 2 million instructions each. */
+const START_TRIPS = 150;
+/** The same of a stretch, which makes no trips. */
+const START = START_TRIPS * 2e6;
 
 /** @param {string[]} argv */
 const optionsOf = argv=>{
     const options = { roots: /** @type {string[]} */ ([]), variant: 'x87',
-        windows: '1200-1300', exe: '', args: '', file: '',
+        windows: '1200-1300', exe: '', args: '', file: '', stretch: '',
         cork: '{}', app: '{}', jobs: Math.max(1, availableParallelism() - 1),
         qemu: process.env.QEMU_PLUGIN_DIR ?? '', inner: false, json: false,
         names: /** @type {string[]} */ ([]),
@@ -106,6 +116,11 @@ const optionsOf = argv=>{
         options.exe = resolve(options.exe);
         options.names = [basename(options.exe, '.exe')];
     }
+    if (options.stretch !== '' && !options.inner)
+    {
+        [options.stretch, options.windows] = [resolve(options.stretch), WHOLE];
+        options.names = [basename(options.stretch, '.stretch')];
+    }
     return options;
 };
 
@@ -130,6 +145,55 @@ const boundsOf = text=>{
 };
 
 /**
+ * What a translator has to show, the exits by then summed but for a spent budget.
+ *
+ * @param {any} cork  its diagnostics
+ */
+const toldBy = ({ exits, regions, moduleBytes, prediction })=>{
+    if (exits === undefined)
+    {
+        throw new Error('pe-count: cork counts no exits');
+    }
+    return { left: Object.entries(exits).reduce((sum, [kind, n])=>sum
+        + (kind === 'budget' ? 0 : n), 0), regions, wasm: moduleBytes,
+    reforms: prediction?.reforms ?? null, callees: prediction?.callees ?? null };
+};
+
+/** Cork's settings for a count: the guest's clock, all of it on one thread. */
+const COUNTED = { clock: 'virtual', worker: false, wasmInterpreterAfter: 0 };
+
+/**
+ * A recorded stretch played over the tree's bare host, inside QEMU.
+ *
+ * @param {string} root @param {ReturnType<typeof optionsOf>} options
+ */
+const innerStretch = async(root, { stretch, cork })=>{
+    await import('../lib/closed-clock.mjs');
+    await import('../lib/chromium-v8.mjs');
+    const { stretchHost } = await import('../lib/stretch-host.mjs');
+    const { host, play } = await stretchHost(root, stretch, { ...COUNTED, ...JSON.parse(cork) });
+    const at = [0];
+    const left = [0];
+    mark();
+    const { instructions } = play({ proof: false, crossed: done=>{
+        if (at.length === 1 && done >= START)
+        {
+            // The report is read between two marks: no part of either half.
+            mark();
+            at.push(done, done);
+            const gone = toldBy(host.corkDiagnostics()).left;
+            left.push(gone, gone);
+            mark();
+        }
+    } });
+    mark();
+    const { left: gone, ...rest } = toldBy(host.corkDiagnostics());
+    console.log(JSON.stringify({ at: [...at, instructions], left: [...left, gone], ...rest,
+        exit: 0 }));
+    process.exit(0);
+};
+
+/**
  * One workload's run, inside QEMU: it ends at its last window's end.
  *
  * @param {string} root @param {string} workload @param {ReturnType<typeof optionsOf>} options
@@ -145,31 +209,42 @@ const inner = async(root, workload, { variant, windows, cork, app, exe, args, fi
         ? { executable: readFileSync(`${root}/modules/cork/bench/bin/bench-${variant}.exe`),
             commandLine: `bench.exe ${workload}${windows === WHOLE ? '' : ' 100000000'}` }
         : { executable: readFileSync(exe), commandLine: `${basename(exe)} ${args}`, ...beside };
+    /** Trips to the event loop so far, and what is done at the next. */
+    let trips = 0;
+    /** @type {(trip: number) => void} */
+    let atTrip = ()=>{};
+    const turn = async()=>{
+        await new Promise(rested=>setImmediate(rested));
+        atTrip(++trips);
+    };
     const running = await createApp({ ...JSON.parse(app), ...program, exitNotice: false,
-        cork: { config: { clock: 'virtual', worker: false, wasmInterpreterAfter: 0,
-            ...JSON.parse(cork) } } });
+        ...windows === WHOLE ? { onRunMemory: ()=>({ turn }) } : {},
+        cork: { config: { ...COUNTED, ...JSON.parse(cork) } } });
     const cpu = ()=>running.diagnostics().find((/** @type {{ name: string }} */ layer)=>
         layer.name === 'cpu').metrics;
-    /** What the translator has to show, the exits by then summed but for a spent budget. */
-    const told = ()=>{
-        const { exits, regions, moduleBytes, prediction } = cpu().cork ?? {};
-        if (exits === undefined)
-        {
-            throw new Error('pe-count: cork counts no exits');
-        }
-        return { left: Object.entries(exits).reduce((sum, [kind, n])=>sum
-            + (kind === 'budget' ? 0 : n), 0), regions, wasm: moduleBytes,
-        reforms: prediction?.reforms ?? null, callees: prediction?.callees ?? null };
-    };
+    const told = ()=>toldBy(cpu().cork ?? {});
     const limits = { timeoutMs: 36_000_000, maxTurns: Number.MAX_SAFE_INTEGER };
     if (windows === WHOLE)
     {
+        /** The guest's instructions and the exits where its start is over. */
+        const start = { at: 0, left: 0 };
+        atTrip = trip=>{
+            if (trip === START_TRIPS)
+            {
+                // The report is read between two marks: no part of either half.
+                mark();
+                [start.at, start.left] = [Number(cpu().instructions), told().left];
+                mark();
+            }
+        };
         mark();
         const ended = await running.run(limits);
         mark();
         const { left, ...rest } = told();
-        console.log(JSON.stringify({ at: [0, Number(cpu().instructions)], left: [0, left],
-            ...rest, exit: ended >>> 0 }));
+        const all = Number(cpu().instructions);
+        console.log(JSON.stringify({ at: trips < START_TRIPS ? [0, all]
+            : [0, start.at, start.at, all], left: trips < START_TRIPS ? [0, left]
+            : [0, start.left, start.left, left], ...rest, exit: ended >>> 0 }));
         process.exit(0);
     }
     const bounds = boundsOf(windows);
@@ -219,7 +294,8 @@ const options = optionsOf(process.argv.slice(2));
 if (options.inner)
 {
     const [root, workload] = options.names;
-    await inner(root, workload, options);
+    await (options.stretch === '' ? inner(root, workload, options)
+        : innerStretch(root, options));
 }
 else
 {
@@ -241,13 +317,14 @@ else
                 '--inner', ...TEXTS.filter(text=>text !== '--qemu').flatMap(text=>[text,
                     /** @type {any} */ (options)[text.slice(2)]]),
                 root, name], {}, options.target);
-            if (marks.length !== 2 * windows)
+            const told = JSON.parse(/** @type {string} */ (out.trim().split('\n').pop()));
+            if (marks.length !== told.at.length || options.windows !== WHOLE
+                && marks.length !== 2 * windows)
             {
                 throw new Error(`pe-count: ${name} on ${root} gave ${marks.length} marks of ${
-                    2 * windows}`);
+                    told.at.length}`);
             }
-            const told = JSON.parse(/** @type {string} */ (out.trim().split('\n').pop()));
-            const each = Array.from({ length: windows }, (_, w)=>{
+            const each = Array.from({ length: marks.length / 2 }, (_, w)=>{
                 const guest = told.at[2 * w + 1] - told.at[2 * w];
                 const counted = between(marks, 2 * w, 2 * w + 1);
                 return { code: counted.js / guest, all: work(counted) / guest,
@@ -269,7 +346,8 @@ else
         + options.roots.join(', '));
     for (const name of options.names)
     {
-        const label = options.exe === '' ? `${name}-${options.variant}` : name;
+        const label = options.exe === '' && options.stretch === ''
+            ? `${name}-${options.variant}` : name;
         const rowOf = (/** @type {string} */ root)=>
             /** @type {NonNullable<ReturnType<typeof rows.get>>} */ (rows.get(`${root}|${name}`));
         for (const [i, root] of options.roots.entries())

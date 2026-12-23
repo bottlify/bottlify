@@ -9,14 +9,20 @@
  *
  *     node tools/translator/translator-bench.mjs --stand DIR --base TREE [--new TREE]
  *         [--cork-base JSON] [--cork-new JSON] [--rows PATTERN] [--jobs N] [--time [LAUNCHES]]
- *         [--json FILE]
+ *         [--json FILE] [--stretch FILE]...
  *
  * DIR is what `translator-bench-setup.mjs` makes. The rows are whole programs at both widths,
  * from their start to their end, on the guest's own clock: the PE workloads of
  * `modules/cork/bench`, SQLite's speedtest1 and a game's script frame in Lua. A program whose
  * exit code or number of instructions differs between the trees is an error, not a figure.
  * Every count is `pe-count.mjs --windows whole`'s: machine instructions of an x86-64 host a
- * guest instruction, which one tree repeats to `FLOOR`, whatever else the machine does.
+ * guest instruction, which one tree repeats to `FLOOR`, whatever else the machine does. A
+ * program's first 300 million instructions stand apart from the rest: the way to good code, and
+ * the code.
+ *
+ * `--stretch FILE` puts a recorded stretch of a run first in the table: a game's own code in its
+ * level (`tools/run/game.mjs --stretch`), which no program here stands for. It has no time by
+ * turns.
  *
  * `--time` adds a column of time, for what a count cannot see (branches, caches): the two trees
  * by turns (`by-turns.mjs`), 5 launches unless said, the arms changing places, and the base
@@ -29,7 +35,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { launch, median } from '../lib/by-turns.mjs';
@@ -53,6 +59,7 @@ const PE = { vm: 12, entities: 1000, math: 550, path: 1500, lz: 10, containers: 
  * @property {string} [work]     and its workload
  * @property {string} [exe]      a program of the stand's
  * @property {string} [file]     beside it
+ * @property {string} [stretch]  or a recorded stretch of a run, by its file
  * @property {(size: number) => string} args
  * @property {number} size       its iterations for a count
  */
@@ -69,8 +76,16 @@ export const ROWS = [
             args: (/** @type {number} */ n)=>`frame.lua ${n}` }]),
 ];
 
-/** @typedef {{ code: number, all: number, compile: number, left: number, regions: number,
- *     wasm: number, guest: number, exit: number }} Count */
+/**
+ * A stretch of a run as a row (`tools/run/game.mjs --stretch`).
+ * @param {string} file @returns {Row}
+ */
+export const stretchRow = file=>({ name: basename(file, '.stretch'), stretch: resolve(file),
+    size: 1, args: ()=>'' });
+
+/** @typedef {{ code: number, all: number, compile: number, left: number }} Part */
+/** @typedef {Part & { start: Part, rest: Part, regions: number, wasm: number, guest: number,
+ *     exit: number }} Count  the whole, then its start and the rest */
 
 /**
  * What a row's figures say of the new tree, by its count, its time if there is one, and both.
@@ -109,7 +124,7 @@ const optionsOf = argv=>{
     {
         console.error('usage: node tools/translator/translator-bench.mjs --stand DIR --base TREE'
             + ' [--new TREE] [--cork-base JSON] [--cork-new JSON] [--rows PATTERN] [--jobs N]'
-            + ' [--time [LAUNCHES]] [--json FILE]');
+            + ' [--time [LAUNCHES]] [--json FILE] [--stretch FILE]...');
         process.exit(2);
     }
     const here = fileURLToPath(new URL('../../', import.meta.url));
@@ -117,6 +132,7 @@ const optionsOf = argv=>{
         arms: [{ root: resolve(base), cork: JSON.parse(text('--cork-base', '{}') ?? '') },
             { root: resolve(text('--new', here) ?? ''),
                 cork: JSON.parse(text('--cork-new', '{}') ?? '') }],
+        stretches: argv.flatMap((arg, at)=>(arg === '--stretch' ? [argv[at + 1]] : [])),
         rows: new RegExp(text('--rows', '') ?? ''),
         jobs: Number(text('--jobs', String(availableParallelism()))),
         launches: argv.includes('--time') ? Number(text('--time', '5')) : 0 };
@@ -127,31 +143,48 @@ const optionsOf = argv=>{
 const exeOf = ({ exe, variant }, stand)=>(/** @type {string} */ root)=>(exe === undefined
     ? join(root, 'modules/cork/bench/bin', `bench-${variant}.exe`) : join(stand, 'programs', exe));
 
-/** @param {Row} row @param {Options['arms'][0]} arm @param {string} stand @returns {Promise<Count>} */
+/** @typedef {{ root: string, cork: object }} Arm */
+/** @param {Row} row @param {Arm} arm @param {string} stand @returns {Promise<Count>} */
 async function countOf(row, { root, cork }, stand){
     const file = row.file === undefined ? [] : ['--file', join(stand, 'programs', row.file)];
     const { stdout } = await promisify(execFile)(process.execPath, [PE_COUNT, '--json',
         '--windows', 'whole', '--qemu', join(stand, 'qemu'), '--root', root, '--jobs', '1',
         '--cork', JSON.stringify(cork), '--app', JSON.stringify(APP),
-        '--exe', exeOf(row, stand)(root), '--args', row.args(row.size), ...file],
+        ...row.stretch !== undefined ? ['--stretch', row.stretch]
+            : ['--exe', exeOf(row, stand)(root), '--args', row.args(row.size), ...file]],
     { maxBuffer: 1 << 26 });
-    const [{ each: [counted], told }] = /** @type {any[]} */ (Object.values(
+    const [{ each, told }] = /** @type {any[]} */ (Object.values(
         JSON.parse(/** @type {string} */ (stdout.trim().split('\n').pop()))));
-    return { ...counted, regions: told.regions, wasm: told.wasm, guest: told.at[1],
+    const [start, rest] = each;
+    if (rest === undefined)
+    {
+        throw new Error(`${row.name} on ${root} has no start apart: too short, or a tree`
+            + ' without onRunMemory');
+    }
+    const [, begun] = told.at;
+    const guest = told.at.at(-1);
+    const whole = (/** @type {keyof Part} */ field)=>(start[field] * begun
+        + rest[field] * (guest - begun)) / guest;
+    return { code: whole('code'), all: whole('all'), compile: whole('compile'),
+        left: whole('left'), start, rest, regions: told.regions, wasm: told.wasm, guest,
         exit: told.exit };
 }
 
-/** @param {Row[]} rows @param {Options} options */
-async function countAll(rows, { arms, stand, jobs }){
-    /** @type {Map<string, [Count, Count]>} */
-    const table = new Map(rows.map(row=>[row.name, /** @type {any} */ ([])]));
+/**
+ * Every row's counts, one an arm.
+ *
+ * @param {Row[]} rows @param {{ arms: Arm[], stand: string, jobs: number }} options
+ */
+export async function countAll(rows, { arms, stand, jobs }){
+    /** @type {Map<string, Count[]>} */
+    const table = new Map(rows.map(row=>[row.name, []]));
     // The last rows are the longest: begun first, they do not end alone.
     const work = rows.toReversed().flatMap(row=>arms.map((arm, at)=>({ row, arm, at })));
     const one = async()=>{
         for (let next = work.shift(); next !== undefined; next = work.shift())
         {
             const { row, arm, at } = next;
-            /** @type {[Count, Count]} */ (table.get(row.name))[at] = await countOf(row, arm, stand);
+            /** @type {Count[]} */ (table.get(row.name))[at] = await countOf(row, arm, stand);
             process.stderr.write(`\r${work.length} counts to begin   `);
         }
     };
@@ -200,17 +233,20 @@ if (isMain(import.meta.url))
         throw new Error(`not measured: ${options.stand} has no ${missing.join(' and no ')}`
             + ' (translator-bench-setup.mjs makes them)');
     }
-    const rows = ROWS.filter(({ name })=>options.rows.test(name));
+    const rows = [...options.stretches.map(stretchRow), ...ROWS]
+        .filter(({ name })=>options.rows.test(name));
     const counts = await countAll(rows, options);
     const [base, changed] = options.arms;
     console.log(`base ${base.root} ${JSON.stringify(base.cork)}\nnew  ${changed.root} ${
         JSON.stringify(changed.cork)}\nnode ${process.version}, whole programs, machine`
-        + ' instructions a guest instruction: V8\'s code; the process but V8\'s compiles; V8\'s'
-        + ' compiles; then exits a million, regions, KB of wasm made\n');
-    console.log(`${'program'.padEnd(17)}${'code'.padStart(15)}${'new/base'.padStart(9)}${
-        'process'.padStart(15)}${'new/base'.padStart(9)}${'compiles'.padStart(13)}${
-        'new/base'.padStart(9)}${'exits'.padStart(12)}${'regions'.padStart(11)}${
-        'wasm KB'.padStart(13)}${options.launches > 0 ? '    time  itself' : ''}`);
+        + ' instructions a guest instruction: the process but V8\'s compiles, all of a program,'
+        + ' its first 300 million instructions, and the rest; new over base in V8\'s code; V8\'s'
+        + ' compiles; exits a million, regions, KB of wasm made\n');
+    const ratio = 'n/b'.padStart(6);
+    console.log(`${'program'.padEnd(15)}${['all', 'start', 'rest'].map(part=>part.padStart(14)
+        + ratio).join('')}  code${'compiles'.padStart(13)}${ratio}${'exits'.padStart(12)}${
+        'regions'.padStart(11)}${'wasm KB'.padStart(13)}${
+        options.launches > 0 ? '    time  itself' : ''}`);
     /** @type {Record<string, object>} */
     const told = {};
     /** @type {Map<string, number>} */
@@ -219,13 +255,14 @@ if (isMain(import.meta.url))
     const ratios = [];
     for (const row of rows)
     {
-        const [was, is] = /** @type {[Count, Count]} */ (counts.get(row.name));
+        const [was, is] = /** @type {Count[]} */ (counts.get(row.name));
         if (was.exit !== is.exit || Math.abs(is.guest / was.guest - 1) > 0.001)
         {
             throw new Error(`${row.name}: the trees did other work: exit ${was.exit} and ${
                 is.exit}, ${was.guest} and ${is.guest} instructions`);
         }
-        const clock = options.launches > 0 ? await timed(row, options) : {};
+        const clock = options.launches > 0 && row.stretch === undefined
+            ? await timed(row, options) : {};
         const all = is.all / was.all;
         const verdict = verdictOf({ all, ...clock });
         verdicts.set(verdict, (verdicts.get(verdict) ?? 0) + 1);
@@ -235,10 +272,11 @@ if (isMain(import.meta.url))
         const pair = (/** @type {number} */ a, /** @type {number} */ b,
             /** @type {number} */ digits, /** @type {number} */ width)=>
             `${a.toFixed(digits)} ${b.toFixed(digits)}`.padStart(width);
-        console.log(`${row.name.padEnd(17)}${pair(was.code, is.code, 3, 15)}${
-            three(is.code / was.code).padStart(9)}${pair(was.all, is.all, 3, 15)}${
-            three(all).padStart(9)}${pair(was.compile, is.compile, 2, 13)}${
-            three(is.compile / was.compile).padStart(9)}${pair(was.left, is.left, 1, 12)}${
+        const parts = [[was, is], [was.start, is.start], [was.rest, is.rest]].map(([a, b])=>
+            pair(a.all, b.all, 2, 14) + three(b.all / a.all).padStart(6)).join('');
+        console.log(`${row.name.padEnd(15)}${parts} ${three(is.code / was.code)}${
+            pair(was.compile, is.compile, 2, 13)} ${three(is.compile / was.compile)}${
+            pair(was.left, is.left, 1, 12)}${
             pair(was.regions, is.regions, 0, 11)}${pair(was.wasm / 1024, is.wasm / 1024, 0, 13)}${
             'time' in clock ? three(clock.time).padStart(8) + three(clock.itself).padStart(8) : ''
         }  ${verdict}`);
@@ -249,8 +287,8 @@ if (isMain(import.meta.url))
         if (those.length > 0)
         {
             const clocks = those.flatMap(({ time })=>(time === undefined ? [] : [time]));
-            console.log(`${`${bits}-bit, geomean`.padEnd(56)}${
-                three(geomean(those.map(({ all })=>all))).padStart(7)}${clocks.length > 0
+            console.log(`${`${bits}-bit, geomean`.padEnd(29)}${
+                three(geomean(those.map(({ all })=>all))).padStart(6)}${clocks.length > 0
                 ? `   time ${three(geomean(clocks))}` : ''}`);
         }
     }
