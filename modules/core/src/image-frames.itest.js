@@ -666,3 +666,24 @@ for (const bits of [32, 64])
         assert.equal(first.own(base + 0x10000, base + 0x11000), false, 'and now there is none');
     });
 }
+
+// In a space's one run a short range is filled as it is mapped: what its program may write is
+// its own by then, and that is no refusal.
+test('a range the program may write is mapped where its bytes are here at once', async()=>{
+    const size = 0x40000;
+    const base = 0x1000000;
+    const run = await createMemory({ memory: { hot: 2 ** 28, window: 2 ** 31 } });
+    const file = new Uint8Array(size).map((_, at)=>at >>> 8);
+    const { cacheSpace } = blocksOf(file);
+    const first = host({ run, cacheSpace, executors: 1, memorySize: 2 ** 28 });
+    assert.ok(base + size < (first.frames().window?.bytes ?? 0), 'inside the run');
+    assert.equal(first.mapFile(base, base + size, { place: { space: 'blocks', prefix: 'f/',
+        firstBlock: 0, blockSize: BLOCK, size }, layout: { base, size, runs: [[0, 0, size]],
+        delta: 0, relocations: null, imageBaseAt: -1, width: 4,
+        writable: [[0x10000, 0x30000]] } }), true);
+    assert.equal(first.ramGiven().given, 0x20000, 'charged for what it may write');
+    first.writePhysical(base + 0x10005, Uint8Array.of(9));
+    assert.deepEqual([...first.readPhysical(base + 0x10004, 2)], [0, 9]);
+    first.unback(base, base + size);
+    assert.equal(first.ramGiven().given, 0);
+});
