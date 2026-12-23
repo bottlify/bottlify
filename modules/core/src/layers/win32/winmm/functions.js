@@ -39,9 +39,10 @@ import { MAX_PERIOD } from './timers.js';
 import { SOUND_ADAPTER_NAME, SOUND_DEVICE_INTERFACE } from '../devices.js';
 import { createMciVideo } from './mci-video.js';
 import { forwarded, lowDword, pointerArg, wholeAddress } from '../common/pointers.js';
-import { bufferPort, guestFields, verifyGuestRange, writeMade } from '../../../system/port.js';
+import { bufferPort, guestFields, verifyGuestRange } from '../../../system/port.js';
 import { signed } from '../../../system/signature.js';
-import { withGuestBytes } from '../common/guest.js';
+import { struct } from '../../../system/layout.js';
+import { createPlayer } from './player.js';
 
 /** Success, and the errors a caller distinguishes. */
 const MMSYSERR_NOERROR = 0;
@@ -339,17 +340,9 @@ const JOYERR_NOERROR = 0;
  * `dwFlags` is the whole conversation: the caller sets nothing in it, and reads
  * WHDR_DONE to learn a buffer is spent.
  */
-const WAVEHDR = Object.freeze({
-    lpData: 0,
-    dwBufferLength: 4,
-    dwBytesRecorded: 8,
-    dwUser: 12,
-    dwFlags: 16,
-    dwLoops: 20,
-    lpNext: 24,
-    reserved: 28,
-    size: 32,
-});
+const waveHeader = struct([['lpData', 'ptr'], ['dwBufferLength', 'u32'],
+    ['dwBytesRecorded', 'u32'], ['dwUser', 'ptr'], ['dwFlags', 'u32'], ['dwLoops', 'u32'],
+    ['lpNext', 'ptr'], ['reserved', 'ptr']]);
 
 const WHDR_DONE = 0x00000001;
 const WHDR_PREPARED = 0x00000002;
@@ -546,29 +539,6 @@ export function judgeWaveFormat(header, direct){
     return answer(WAVERR_BADFORMAT);
 }
 
-/**
- * One G.711 byte as the 16-bit sample it stands for: A-law's or mu-law's
- * eight-bit logarithmic code expanded (ITU-T G.711), which the mapper does
- * for a stream of either before the device sees it.
- *
- * @param {number} byte @param {boolean} alaw
- */
-export function expandG711(byte, alaw){
-    if (alaw)
-    {
-        const code = byte ^ 0x55;
-        const exponent = (code >> 4) & 7;
-        const mantissa = code & 0x0f;
-        const magnitude = exponent === 0 ? (mantissa << 4) + 8
-            : ((mantissa << 4) + 0x108) << (exponent - 1);
-        return (code & 0x80) !== 0 ? magnitude : -magnitude;
-    }
-    const code = ~byte & 0xff;
-    const exponent = (code >> 4) & 7;
-    const magnitude = ((((code & 0x0f) << 3) + 0x84) << exponent) - 0x84;
-    return (code & 0x80) !== 0 ? -magnitude : magnitude;
-}
-
 /** PlaySound's flags: where the sound is, and whether the call waits for it. */
 const SND_ASYNC = 0x0001;
 const SND_MEMORY = 0x0004;
@@ -649,56 +619,8 @@ export const WINMM_ORDINALS = Object.freeze({
  */
 export function createWinmmFunctions(host){
     const { guest } = host;
+    const WAVEHDR = waveHeader.at(guest.pointerSize);
 
-    /**
-     * The mixer takes only what fits in its ring. Check the caller's full
-     * request before reserving. Expansion may straddle an odd ring offset.
-     * @param {any} track @param {number} at @param {number} length
-     * @param {number} [companded]
-     */
-    const playBytes = (track, at, length, companded = 0)=>{
-        if (!companded)
-        {
-            if (!track.writeMade)
-            {
-                return withGuestBytes(guest, at, length, bytes=>track.write(bytes));
-            }
-            verifyGuestRange(guest, at, length);
-            return track.writeMade(length, guest.snapshot, at);
-        }
-        const samples = guestFields(guest, at, length);
-        const alaw = companded === WAVE_FORMAT_ALAW;
-        /**
-         * @param {number} offset @param {number} bytes @param {Uint8Array} out @param {number} into
-         */
-        const expand = (offset, bytes, out, into)=>{
-            let i = into;
-            const end = into + bytes;
-            let source = Math.floor(offset / 2);
-            if (offset % 2)
-            {
-                out[i++] = expandG711(samples.getUint8(source++), alaw) >> 8;
-            }
-            while (i < end)
-            {
-                const value = expandG711(samples.getUint8(source++), alaw);
-                out[i++] = value;
-                if (i < end)
-                {
-                    out[i++] = value >> 8;
-                }
-            }
-        };
-        if (track.writeMade)
-        {
-            return track.writeMade(length * 2, expand);
-        }
-        // External sinks may expose only the original synchronous push API.
-        let frames = 0;
-        writeMade((_, part)=>{ frames += track.write(part); }, 0, length * 2,
-            (part, offset)=>expand(offset, part.length, part, 0), 2);
-        return frames;
-    };
     /**
      * @typedef {Object} WaveOut
      * @property {number} handle
@@ -706,7 +628,7 @@ export function createWinmmFunctions(host){
      * @property {number} callbackKind
      * @property {number} callbackTarget
      * @property {number | bigint} callbackInstance
-     * @property {{ header: number, length: number }[]} queue
+     * @property {(import('./player.js').Piece & { header: number })[]} queue
      * @property {number} playedBytes  Into the buffer at the head of the queue.
      * @property {number} position     Bytes played to the end since the open or the last reset.
      * @property {number} blockAlign   Bytes a sample frame takes, for TIME_SAMPLES.
@@ -739,6 +661,27 @@ export function createWinmmFunctions(host){
 
     /** The gain a track plays at for the volume's one level, the low word. */
     const gain = ()=>(volume & 0xffff) / 0xffff;
+
+    const player = createPlayer({ guest, now: host.now, output: host.output, gain });
+
+    /**
+     * Gives the device's track what it has room for of the queued blocks, in order.
+     *
+     * @param {WaveOut} device
+     */
+    const feedQueue = ({ track, queue, blockAlign, companded })=>{
+        if (!track)
+        {
+            return;
+        }
+        for (const block of queue)
+        {
+            if (block.fed < block.length && !player.feed(track, block, blockAlign, companded))
+            {
+                return;
+            }
+        }
+    };
 
     /**
      * Which of MMSYSERR_NOERROR, MMSYSERR_BADDEVICEID and MMSYSERR_INVALHANDLE
@@ -1037,6 +980,7 @@ export function createWinmmFunctions(host){
      */
     const settle = device=>{
         const now = host.now();
+        feedQueue(device);
         if (device.paused)
         {
             device.sinceMs = now;
@@ -1070,8 +1014,7 @@ export function createWinmmFunctions(host){
 
         while (device.queue.length > 0 && device.playedBytes >= device.queue[0].length)
         {
-            const done = /** @type {{ header: number, length: number }} */
-                (device.queue.shift());
+            const done = /** @type {WaveOut['queue'][number]} */ (device.queue.shift());
             device.playedBytes -= done.length;
             device.position += done.length;
             // The flag is set before the notice is queued, and so before any
@@ -1127,7 +1070,7 @@ export function createWinmmFunctions(host){
             {
                 return MMSYSERR_INVALHANDLE;
             }
-            if ((size >>> 0) < WAVEHDR.size)
+            if ((size >>> 0) < WAVEHDR.SIZE)
             {
                 return MMSYSERR_INVALPARAM;
             }
@@ -1207,7 +1150,7 @@ export function createWinmmFunctions(host){
     /**
      * The one sound PlaySound plays at a time: starting another stops it.
      *
-     * @type {{ track: any, at: number, length: number, frames: number, loop: boolean } | null}
+     * @type {{ clip: import('./player.js').Clip, at: number } | null}
      */
     let playing = null;
 
@@ -1216,7 +1159,7 @@ export function createWinmmFunctions(host){
         playing = null;
         try
         {
-            sound?.track?.close();
+            sound?.clip.track?.close();
         }
         finally
         {
@@ -1261,8 +1204,6 @@ export function createWinmmFunctions(host){
         {
             return 0;
         }
-        const { at, length } = wave;
-        let track = null;
         let kept = false;
         try
         {
@@ -1275,18 +1216,8 @@ export function createWinmmFunctions(host){
             {
                 host.divergence?.('PlaySound', 'a synchronous call does not wait for the sound');
             }
-            track = host.output?.()?.open({ ...wave.format, whole: true }) ?? null;
-            if (track)
-            {
-                track.gain = gain();
-            }
-            playing = {
-                track,
-                at,
-                length,
-                frames: track ? playBytes(track, at, length) : 0,
-                loop: (flags & SND_LOOP) !== 0,
-            };
+            playing = { at: wave.at,
+                clip: player.start(wave, 0, wave.length, (flags & SND_LOOP) !== 0) };
             kept = true;
             return 1;
         }
@@ -1294,8 +1225,7 @@ export function createWinmmFunctions(host){
         {
             if (!kept)
             {
-                host.free(at);
-                track?.close();
+                host.free(wave.at);
             }
         }
     };
@@ -1439,9 +1369,9 @@ export function createWinmmFunctions(host){
                         device.track.gain = gain();
                     }
                 }
-                if (playing?.track)
+                if (playing?.clip.track)
                 {
-                    playing.track.gain = gain();
+                    playing.clip.track.gain = gain();
                 }
                 return MMSYSERR_NOERROR;
             },
@@ -1680,7 +1610,7 @@ export function createWinmmFunctions(host){
         waveOutWrite: signed(
             'MMRESULT waveOutWrite(HWAVEOUT hwo, LPWAVEHDR pwh, UINT cbwh)',
             onDevice(12, (device, [, header, size])=>{
-                if ((size >>> 0) < WAVEHDR.size)
+                if ((size >>> 0) < WAVEHDR.SIZE)
                 {
                     return MMSYSERR_INVALPARAM;
                 }
@@ -1697,6 +1627,11 @@ export function createWinmmFunctions(host){
                 }
 
                 const length = guest.u32(at + WAVEHDR.dwBufferLength);
+                const data = guest.ptr(at + WAVEHDR.lpData);
+                if (device.track)
+                {
+                    verifyGuestRange(guest, data, length);
+                }
                 setFlags(at, flags & ~WHDR_DONE | WHDR_INQUEUE);
                 if (device.queue.length === 0)
                 {
@@ -1704,17 +1639,12 @@ export function createWinmmFunctions(host){
                     device.sinceMs = host.now();
                     device.playedBytes = 0;
                 }
-                device.queue.push({ header: at, length });
+                device.queue.push({ header: at, at: data, length, fed: 0 });
                 device.written++;
                 device.bytesWritten += length;
-                // The bytes go into the track's ring now, read where they lie: the
-                // buffer stays the caller's and it is entitled to refill it the moment
-                // the header comes back, long before the sound in it is heard.
-                if (device.track && length > 0)
-                {
-                    playBytes(device.track, guest.ptr(at + WAVEHDR.lpData), length,
-                        device.companded);
-                }
+                // Read where it lies: what the track has no room for yet is read as it
+                // drains, the block the driver's until its header comes back.
+                feedQueue(device);
                 return MMSYSERR_NOERROR;
             })),
 
@@ -2032,11 +1962,9 @@ export function createWinmmFunctions(host){
                 settle(device);
                 flush(device, MMSYSERR_NOERROR, false);
             }
-            // A looped sound is fed a copy ahead of the one being heard, so
-            // the seam between two falls where the file's own end is.
-            if (playing?.loop && playing.track && playing.track.pending() < playing.frames)
+            if (playing)
             {
-                playBytes(playing.track, playing.at, playing.length);
+                player.tick(playing.clip);
             }
         },
 
