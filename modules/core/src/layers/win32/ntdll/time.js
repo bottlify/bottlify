@@ -31,10 +31,11 @@ const EPOCH_1970 = 116_444_736_000_000_000n;
 const EPOCH_1980 = 119_600_064_000_000_000n;
 /**
  * The timer's resolutions in 100-nanosecond units: the coarsest the system
- * ticks at (15.625 ms) and the finest a program may ask for (0.5 ms), as
- * NtQueryTimerResolution reports them on a PC.
+ * ticks at (15.625 ms, a 64th of a second), which SystemBasicInformation says
+ * too, and the finest a program may ask for (0.5 ms), as NtQueryTimerResolution
+ * reports them on a PC (Wine's ntdll time.c).
  */
-const COARSEST = 156_250;
+export const COARSEST = 156_250;
 const FINEST = 5_000;
 
 /** @param {number} year */

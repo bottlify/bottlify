@@ -17,9 +17,7 @@
  * the run's, not a process's (a setup writes one and a service reads it in
  * another process of the one run), so they live in a store beside the hive
  * for the run's lifetime; nothing is written to the volume, so a later run
- * starts fresh. This replaces decision A34, whose FAT32 null DACL a setup
- * that read a folder's DACL, merged an entry and wrote it back could not see
- * take; see roadmap/decisions.md.
+ * starts fresh (decisions.md A34).
  *
  * A registry key is answered in the shape Windows gives its own keys, which
  * its own tests check: owned by BUILTIN\Administrators, its group the local
@@ -541,8 +539,8 @@ export function createNamedSecurityFunctions(host){
      *   PACL pDacl, PACL pSacl)
      *
      * The object has to be there, and the parts given have to be a SID or an
-     * ACL; then the call succeeds and nothing is kept, so a read afterwards
-     * answers what it answered before.
+     * ACL; then a file or a service keeps them, and a read afterwards answers
+     * them. A key's are taken and kept nowhere (decisions.md A34).
      *
      * @param {boolean} wide
      */
