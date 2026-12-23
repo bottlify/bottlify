@@ -17,6 +17,7 @@ export const cpuForMemory = raw=>({
     chargeGuest: ()=>true,
     giveGuest: ()=>{},
     pageAccess: ()=>false,
+    readsDenied: ()=>{},
     back: ()=>true,
     // The fixture's physical bytes stay at the same address for its lifetime.
     pin: ()=>true,
