@@ -95,21 +95,15 @@ export function createInterpreter(host){
     const STUB_BYTES = layouts.STUB_MESSAGE.sizeOf(width) + layouts.STUB_MESSAGE_ROOM;
     const FORMAT_TYPES = layouts.STUB_DESC.offsetOf('FORMAT_TYPES', width);
 
-    /** What each format string says, read once: the DLL's data does not change.
-     * @type {Map<number, Procedure>} */
-    const procedures = new Map();
-
     /**
+     * What a format string says, read at each call: a proxy DLL unloads
+     * (NdrDllCanUnloadNow), and another's strings may lie where its own did.
+     *
      * @param {number} format  The procedure's format string.
      * @param {number} descriptor  Its MIDL_STUB_DESC.
      * @returns {Procedure}
      */
     const procedureAt = (format, descriptor)=>{
-        const known = procedures.get(format);
-        if (known)
-        {
-            return known;
-        }
         const handle = guest.u8(format);
         const flags = guest.u8(format + 1);
         let at = format + 2 + ((flags & OI_HAS_RPCFLAGS) !== 0 ? 4 : 0);
@@ -171,10 +165,8 @@ export function createInterpreter(host){
                 throw ndr.unsupported('a procedure that returns more than a dword');
             }
         }
-        const procedure = { number, stackBytes: result?.offset ?? stackSize, correlation,
-            parameters, result };
-        procedures.set(format, procedure);
-        return procedure;
+        return { number, stackBytes: result?.offset ?? stackSize, correlation, parameters,
+            result };
     };
 
     /** Whether the stack slot is the value: a number, or a structure passed whole.
@@ -253,7 +245,8 @@ export function createInterpreter(host){
 
     /**
      * A client's call: the arguments at `frame` sent, the [out] ones and the
-     * result read back. A failure clears the [out] arguments and is thrown.
+     * result read back. A failure is thrown, the [out] arguments cleared and the
+     * [in, out] ones left the caller's, as COM's memory management rules have both.
      *
      * @param {{ descriptor: number, format: number, frame: number, thread: unknown,
      *     carrier: (message: number, rpc: number) => Carrier }} request
@@ -269,18 +262,19 @@ export function createInterpreter(host){
             messages.setStub(message, { STACK_TOP: frame });
             ndr.begin(message, procedure.correlation);
             const carried = carrier(message, rpc);
-            /** @param {Parameter[]} outs */
-            const clear = async outs=>{
-                for (const parameter of outs)
+            const outs = parameters.filter(parameter=>parameter.out);
+            /** @param {Parameter[]} cleared */
+            const clear = async cleared=>{
+                for (const parameter of cleared)
                 {
                     await ndr.clearOut(call, parameter.format, guest.ptr(frame + parameter.offset));
                 }
             };
-            const outs = parameters.filter(parameter=>parameter.out);
+            const outOnly = outs.filter(parameter=>!parameter.in);
             try
             {
                 // What the caller's variables held is no value of the call's.
-                await clear(outs.filter(parameter=>!parameter.in && !parameter.base));
+                await clear(outOnly.filter(parameter=>!parameter.base));
                 await send(call, parameters.filter(parameter=>parameter.in)
                     .map(parameter=>({ parameter, memory: valueOf(parameter, frame) })),
                 ()=>carried.getBuffer(message));
@@ -306,7 +300,7 @@ export function createInterpreter(host){
             catch (e){
                 if (e instanceof RpcException)
                 {
-                    await clear(outs);
+                    await clear(outOnly);
                 }
                 throw e;
             }
@@ -349,8 +343,9 @@ export function createInterpreter(host){
      * @param {{ descriptor: number, format: number, rpc: number, channel: number,
      *     target: number, method: number, thunk: number, thread: unknown,
      *     getBuffer: (message: number) => Promise<void> }} request
+     * @returns {Promise<number>}
      */
-    const serverCall = ({ descriptor, format, rpc, channel, target, method, thunk, thread,
+    const serverCall = async({ descriptor, format, rpc, channel, target, method, thunk, thread,
         getBuffer })=>{
         const procedure = procedureAt(format, descriptor);
         const { parameters, result, stackBytes } = procedure;

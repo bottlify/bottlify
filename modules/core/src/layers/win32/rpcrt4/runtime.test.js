@@ -376,6 +376,33 @@ test('a stub holds the server object and dispatches by method number', async()=>
     assert.equal(argBytesOf(g.runtime.NdrCStdStubBuffer2_Release), 8);
 });
 
+test('an interpreted stub\'s Invoke of a procedure that is refused answers its HRESULT', async()=>{
+    const g = guest();
+    const dll = proxyDll(g);
+    // Interpreted: no dispatch table, and a MIDL_SERVER_INFO whose every procedure is
+    // of the first interpreter.
+    const info = g.place('', new Uint8Array(20));
+    const format = g.place('', Uint8Array.of(0x33, 0x04, 0, 0, 0, 0, 0, 0));
+    g.w32(info, g.place('', new Uint8Array(80)));
+    g.w32(info + 8, format);
+    g.w32(info + 12, g.place('', new Uint8Array(16)));
+    g.w32(dll.stubVtbl + 4, info);
+    g.w32(dll.stubVtbl + 12, 0);
+    const server = g.allocate(4);
+    g.w32(server, g.place('', new Uint8Array(8 * 4)));
+    const stub = g.place('', new Uint8Array(28));
+    g.w32(stub, dll.stubVtbl + 16);
+    g.w32(stub + 8, server);
+    const rpc = g.place('', new Uint8Array(RPC_MESSAGE.SIZE));
+    g.w32(rpc + RPC_MESSAGE.PROC_NUM, 5);
+    assert.equal(await callSlot(g, stub, 5, [rpc, g.allocate(4)]) >>> 0, 0x800706e4,
+        'RPC_S_CANNOT_SUPPORT');
+    assert.match(g.said.join('\n'), /first NDR interpreter/);
+    // NdrStubCall2 raises it instead, as its callers expect.
+    await g.runtime.NdrStubCall2.handler([stub, 0, rpc, 0]);
+    assert.deepEqual(g.raised.map(({ code })=>code), [1764]);
+});
+
 test('a delegating interface\'s stub vtable, zero but for Release, is filled in from rpcrt4\'s'
     + ' own as the factory is made, and its stub dispatches like any other', async()=>{
     // cpsf.c init_psfactory; MIDL's CStdStubBuffer_DELEGATING_METHODS.
