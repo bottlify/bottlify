@@ -1131,12 +1131,13 @@ export function createProcessPolicyFunctions(host){
                         break;
                     }
                     case JOB.BASIC_PROCESS_ID_LIST: {
-                        if (room < 8)
+                        // The structure is its two counts and one id.
+                        const width = guest.pointerSize;
+                        if (room < 8 + width)
                         {
                             return fail(ERROR_BAD_LENGTH);
                         }
                         const total = activeCount(job);
-                        const width = guest.pointerSize;
                         const fits = Math.min(total, Math.floor((room - 8) / width));
                         lengthOut = 8 + fits * width;
                         guest.assertRange?.(out, lengthOut, 'write');
