@@ -11111,8 +11111,7 @@ export function createRenderer(options){
                     const size = UNSENT_SPANS[index + 1] - start;
                     first = Math.min(first, start - held.offset);
                     last = Math.max(last, start - held.offset + size);
-                    guest.snapshot(buffer.base + start, size, size === held.length ? held.data
-                        : held.data.subarray(start - held.offset, start - held.offset + size));
+                    guest.snapshot(buffer.base + start, size, held.bytes, start);
                 }
                 entry.gpu.unlock(held, Math.min(first, last), last);
                 entry.held = null;
@@ -11122,11 +11121,11 @@ export function createRenderer(options){
             {
                 if (bytes)
                 {
-                    putBytes(held.data, 0, bytes, held.offset, held.length);
+                    putBytes(held.bytes, held.offset, bytes, held.offset, held.length);
                 }
                 else
                 {
-                    guest.snapshot(buffer.base + held.offset, held.length, held.data);
+                    guest.snapshot(buffer.base + held.offset, held.length, held.bytes, held.offset);
                 }
                 entry.gpu.unlock(held);
                 entry.held = null;

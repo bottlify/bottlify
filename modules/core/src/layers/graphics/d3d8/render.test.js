@@ -166,6 +166,7 @@ function harness(options = {}){
         samplers,
         windows,
         device,
+        guest,
         /** @param {number} address @param {Uint8Array} bytes */
         write(address, bytes){
             ram.set(bytes, address - RAM_BASE);
@@ -927,6 +928,15 @@ test('recorded: an unlocked buffer is read through a window, not a copy', async(
 
 test('a watched unlock fills GPU staging from individual guest pages at a lock offset', async()=>{
     const h = harness({ watchWrites: ()=>({ take: ()=>[] }) });
+    const read = h.guest.snapshot;
+    let offset = -1;
+    h.guest.snapshot = (address, length, into, at)=>{
+        if (length === 0x10000)
+        {
+            offset = at ?? 0;
+        }
+        return read(address, length, into, at);
+    };
     /** @type {{ buffer?: any }} */
     const out = {};
     assert.equal(h.device.CreateVertexBuffer(0x12000, 0, FVF_QUAD, D3DPOOL.DEFAULT, out),
@@ -936,6 +946,7 @@ test('a watched unlock fills GPU staging from individual guest pages at a lock o
     assert.equal(out.buffer.Lock(0x1000, 0x10000, locked, 0), D3D_OK);
     h.write(/** @type {number} */ (locked.pBits) + 0xffe, Uint8Array.of(1, 2, 3, 4));
     assert.equal(out.buffer.Unlock(), D3D_OK);
+    assert.equal(offset, 0x1000, 'read into the backing at the locked offset');
     assert.ok(h.windows.length && h.windows.every(length=>length <= 0x1000));
     await h.present();
     const upload = h.gpu.of('writeBuffer').find((/** @type {any} */ call)=>
