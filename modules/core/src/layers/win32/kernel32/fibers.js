@@ -91,7 +91,7 @@ export function createFiberFunctions(host){
      * The bounds the kernel keeps for each fiber's stack: a made one's from
      * its stack, a converted thread's as the kernel had them.
      *
-     * @type {Map<number, { stackTop: number, stackLimit: number }>}
+     * @type {Map<number, { stackBase: number, stackLimit: number }>}
      */
     const bounds = new Map();
 
@@ -145,9 +145,9 @@ export function createFiberFunctions(host){
             return 0;
         }
         converted.set(thread, fiber);
-        if (thread?.stackTop !== undefined && thread.stackLimit !== undefined)
+        if (thread?.stackBase !== undefined && thread.stackLimit !== undefined)
         {
-            bounds.set(fiber, { stackTop: thread.stackTop, stackLimit: thread.stackLimit });
+            bounds.set(fiber, { stackBase: thread.stackBase, stackLimit: thread.stackLimit });
         }
         const teb = host.teb() >>> 0;
         host.writeU32(teb + TEB.FIBER_DATA, fiber);
@@ -178,7 +178,7 @@ export function createFiberFunctions(host){
             return 0;
         }
         stacks.set(fiber, stack);
-        bounds.set(fiber, { stackTop: stack.top, stackLimit: stack.base });
+        bounds.set(fiber, { stackBase: stack.top, stackLimit: stack.base });
         // The start routine's frame, as a thread's: its return address, then
         // its parameter, with headroom above so neither is on the edge.
         const esp = stack.top - 16;
@@ -331,7 +331,7 @@ export function createFiberFunctions(host){
                 const kept = bounds.get(to);
                 if (thread && kept)
                 {
-                    thread.stackTop = kept.stackTop;
+                    thread.stackBase = kept.stackBase;
                     thread.stackLimit = kept.stackLimit;
                 }
                 host.setRegisters({

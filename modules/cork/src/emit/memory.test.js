@@ -189,8 +189,7 @@ test('a rep movs that runs into an inaccessible page faults with its progress ke
     assert.equal(m.reg('ecx'), 4, 'four bytes moved');
     assert.equal(m.reg('edi'), 0x5000);
     assert.equal(m.reg('esi'), 0x2004);
-    // The four went in bulk, a unit of the budget for up to sixteen bytes.
-    assert.equal(exit.retired, 3 + 1, 'the iterations that completed');
+    assert.equal(exit.retired, 3, 'the rep, to be begun again, is not counted');
 });
 
 test('the other precise faults: a divide by zero, ud2; int3 and int n are left before', ()=>{

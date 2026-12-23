@@ -617,6 +617,9 @@ export function sameAnswer(low, high, lowBase, highBase, kind){
     return inLow && high - low === BigInt(highBase - lowBase);
 }
 
+/** The bytes compared whole before a window's dwords are read: a call writes few of them. */
+const BLOCK = 4096;
+
 /**
  * The offsets of the dwords one call wrote that differ between the two
  * windows other than by a pointer moved by the bases' distance: a dword at a
@@ -638,8 +641,16 @@ export function writeDifferences(lowBefore, low, highBefore, high, lowBase, high
     const view = (/** @type {Uint8Array} */ b)=>new DataView(b.buffer, b.byteOffset, b.length);
     const [lb, la, hb, ha] = [lowBefore, low, highBefore, high].map(view);
     const distance = (highBase - lowBase) >>> 0;
+    /** @param {Uint8Array} before @param {Uint8Array} now @param {number} at */
+    const untouched = (before, now, at)=>Buffer.compare(before.subarray(at, at + BLOCK),
+        now.subarray(at, at + BLOCK)) === 0;
     for (let at = 0; at + 4 <= low.length && found.length < 4; at += 4)
     {
+        if (at % BLOCK === 0 && untouched(lowBefore, low, at) && untouched(highBefore, high, at))
+        {
+            at += BLOCK - 4;
+            continue;
+        }
         if (at % 8 === 0 && at + 8 <= low.length)
         {
             const a = la.getUint32(at, true) + la.getUint32(at + 4, true) * 2 ** 32;
@@ -798,6 +809,9 @@ export async function compare(low, high, only = null, rebuild = null){
     let handlers = 0;
     let calls = 0;
     let pristine = Uint8Array.from(low.window);
+    // Each window as a call finds it, in one buffer for all of them.
+    const lowBefore = new Uint8Array(WINDOW);
+    const highBefore = new Uint8Array(WINDOW);
     const { values, pointers } = signatures();
     for (const [library, table] of Object.entries(low.libraries))
     {
@@ -868,8 +882,8 @@ export async function compare(low, high, only = null, rebuild = null){
                     // Each window as it was: a handler writes through what it is handed.
                     lo.window.set(pristine.subarray(0, ARENA.offset));
                     hi.window.set(pristine.subarray(0, ARENA.offset));
-                    const lowBefore = Uint8Array.from(lo.window);
-                    const highBefore = Uint8Array.from(hi.window);
+                    lowBefore.set(lo.window);
+                    highBefore.set(hi.window);
                     const mine = lo.libraries[library]?.[name];
                     const theirs = hi.libraries[library]?.[name];
                     // The arguments as the bridge hands them: each the function

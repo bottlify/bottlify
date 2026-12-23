@@ -11,7 +11,9 @@
  * processor faults alike reaching their filter, a `__finally` that runs as
  * the stack unwinds past it and one around the `__except` that took the
  * exception which the unwind does not run, and a hundred faults in a row so the walk is the
- * same every time. Each check prints a line; the exit code counts the ones
+ * same every time. A filter in a frame above the fault is handed the fault's
+ * own registers, and what it, a frame passed on the way or the last-chance
+ * filter writes in them is what the thread goes on with. Each check prints a line; the exit code counts the ones
  * that failed.
  */
 
@@ -26,6 +28,15 @@ __declspec(dllimport) void __stdcall RaiseException(DWORD code, DWORD flags, DWO
     const unsigned long long *arguments);
 
 unsigned long __cdecl _exception_code(void);
+void *__cdecl _exception_info(void);
+
+/* The parts of the system's structures the filters here read and write. */
+typedef struct { DWORD code, flags; void *next; void *address; } RECORD;
+typedef struct { unsigned char head[0x80]; unsigned long long rcx, rdx, rbx, rsp, rbp, rsi, rdi,
+    r8, r9, r10, r11, r12, r13, r14, r15, rip; } CONTEXT64;
+typedef struct { RECORD *record; CONTEXT64 *context; } POINTERS;
+typedef int (__stdcall *FILTER)(POINTERS *pointers);
+__declspec(dllimport) FILTER __stdcall SetUnhandledExceptionFilter(FILTER filter);
 
 static void say(const char *text)
 {
@@ -159,6 +170,86 @@ __declspec(noinline) static int marked(int value, int a, int b, int c, int d, do
     return r * 1000 + reached * 100 + (a + b + c + d == 10) * 10 + (e == 2.5);
 }
 
+static const int good = 1234;
+
+/* Reads through RCX, which a filter mends: null, the read faults. */
+__declspec(noinline) static int load(const int *from)
+{
+    int value;
+    __asm__ volatile("movl (%%rcx), %0" : "=r"(value) : "c"(from));
+    return value + 1;
+}
+
+/* Between the fault and the filter, so the filter's frame is not the fault's. */
+__declspec(noinline) static int load_below(const int *from)
+{
+    return load(from) + 1;
+}
+
+static int own_context = 0;
+
+static int mend(POINTERS *fault, int answer)
+{
+    own_context += fault->context->rip == (unsigned long long)fault->record->address
+        && fault->context->rcx == 0;
+    fault->context->rcx = (unsigned long long)&good;
+    return answer;
+}
+
+__declspec(noinline) static int mended(void)
+{
+    __try
+    {
+        return load_below(0);
+    }
+    __except (mend(_exception_info(), -1))
+    {
+        return -1;
+    }
+}
+
+/* The language handler of this frame is the program's own. */
+__declspec(noinline) int mended_via_guest_handler(void)
+{
+    volatile int r = 0;
+    __try
+    {
+        r = load_below(0);
+    }
+    __except (mend(_exception_info(), -1))
+    {
+        r = -1;
+    }
+    return r;
+}
+
+/* The inner filter mends and passes the exception on; the outer goes on. */
+__declspec(noinline) static int mended_on_the_way(void)
+{
+    volatile int r = 0;
+    __try
+    {
+        __try
+        {
+            r = load_below(0);
+        }
+        __except (mend(_exception_info(), 0))
+        {
+            r = -1;
+        }
+    }
+    __except (-1)
+    {
+        r = -2;
+    }
+    return r;
+}
+
+static int __stdcall last_chance(POINTERS *fault)
+{
+    return mend(fault, -1);
+}
+
 int mainCRTStartup(void)
 {
     volatile int r = 0;
@@ -272,6 +363,16 @@ int mainCRTStartup(void)
     check("through the __finally between", jump_finally == 1);
     r = marked(0, 1, 2, 3, 4, 2.5);
     check("a longjmp of zero arrives as one", r == 1111 && jump_finally == 2);
+
+    check("a filter's change to the fault's registers is what goes on", mended() == 1236);
+    check("they were the fault's own", own_context == 1);
+    check("through a language handler of the program's too",
+        mended_via_guest_handler() == 1236 && own_context == 2);
+    check("a filter that passes the exception on leaves its change to the next",
+        mended_on_the_way() == 1236 && own_context == 3);
+    SetUnhandledExceptionFilter(last_chance);
+    check("and the last-chance filter's goes on the same",
+        load_below(0) == 1236 && own_context == 4);
 
     ExitProcess(failures);
     return 0;

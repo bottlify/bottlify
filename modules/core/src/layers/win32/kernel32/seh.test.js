@@ -858,6 +858,34 @@ test('a raised exception with no frame goes to the filter with the flags a handl
     assert.equal(result.registers?.eflags, 0x646, 'and continues with the context\'s');
 });
 
+test('a stack overflow reaches the last-chance filter where there is stack left for it', async()=>{
+    // What a crash handler counts on, and SetThreadStackGuarantee keeps room for.
+    const m = machine({ answer: ()=>0 });
+    m.registerFrames([]);
+    m.put(TEB + 4, 0x40000);
+    m.put(TEB + 0xe0c, 0x30000);
+    const at = { ...m.registers(), eip: 0x401500 };
+    const fault = { vector: 14, eip: 0x401500, errorCode: 2, address: 0x31010 };
+    /** @type {any[]} */
+    const ended = [];
+    const overflow = (/** @type {any} */ extra)=>{
+        const seh = createSeh({ ...m.host, guardPages: { touch: ()=>true, commitGuard: ()=>true },
+            terminate: what=>ended.push(what.code),
+            stackOverflowed: ()=>ended.push('overflowed'), ...extra });
+        seh.table.SetUnhandledExceptionFilter.handler([0x61000]);
+        void seh.onFault(fault, at);
+        return new Promise(resolve=>setTimeout(resolve, 0));
+    };
+    await overflow({});
+    assert.deepEqual(m.called.map(call=>call.entry), [0x61000]);
+    assert.equal(m.get(m.get(m.called[0].args[0]) + RECORD.CODE), STATUS.STACK_OVERFLOW);
+    assert.deepEqual(ended.splice(0), [STATUS.STACK_OVERFLOW], 'which declined it');
+
+    await overflow({ isMapped: ()=>false });
+    assert.equal(m.called.length, 1, 'with none left it is not called');
+    assert.deepEqual(ended, ['overflowed', STATUS.STACK_OVERFLOW], 'and the process ends');
+});
+
 test('without the exception\'s flags, a handler is told none and continues with none', async()=>{
     // A word nobody filled in is not the thread's flags.
     const m = machine({ answer: ()=>Disposition.CONTINUE_EXECUTION });
