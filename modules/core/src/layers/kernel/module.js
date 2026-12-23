@@ -351,8 +351,7 @@ export function createKernelModule(){
             // The time-stamp counter counts the same time QueryPerformanceCounter
             // reads, so a program calibrating one against the other measures the
             // frequency CPUID states, on whichever executor it reads it.
-            cpu.useGuestClock(()=>state.clock.virtualTime(),
-                (/** @type {() => void} */ listener)=>state.clock.whenMoved(listener),
+            cpu.useGuestClock(state.clock.virtualTime, state.clock.whenMoved,
                 ()=>state.refreshClock?.());
             state.scheduler = createScheduler({
                 run: config?.run,
@@ -1315,7 +1314,12 @@ export function createKernelModule(){
                 pollAny: (objects, thread)=>(live()
                     ? state.sync.pollAny(objects, thread)
                     : { index: -1, result: WaitResult.FAILED }),
-                setEvent: (/** @type {any} */ object)=>live() ? state.sync.setEvent(object) : [],
+                setEvent: (/** @type {any} */ object)=>{
+                    if (live())
+                    {
+                        state.sync.setEvent(object);
+                    }
+                },
                 resetEvent: (/** @type {any} */ object)=>{
                     if (live())
                     {

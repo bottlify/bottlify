@@ -1237,6 +1237,16 @@ test('each publish names the thread the machine was spent on and where its heavi
         assert.equal(column('frameThreadInstructions'), 200,
             'what it retired since the last publish, not since it started');
         assert.equal(column('frameAt'), 0x400000);
+
+        retire = 2 ** 30;
+        for (let turn = 0; turn < 10; turn++)
+        {
+            sched.runOnce();
+        }
+        sched.publish();
+        assert.equal(column('frameThreadInstructions'), 5 * retire);
+        sched.publish();
+        assert.equal(column('frameThreadInstructions'), 0, 'no turn since the last publication');
     });
 
 test('a thread sent on with registers of its own gets them at the switch, once', ()=>{
@@ -1409,13 +1419,17 @@ test('the report says how long a short-period thread went without the processor'
     const mixer = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'mixer' });
     mixer.priority = 15;
     sched.block(mixer, 'its period', { deadline: 5 });
-    clock = 6;
+    clock = 6.125;
     assert.equal(sched.runOnce().ran, mixer);
+    assert.equal(mixer.worstGap, undefined, 'the first slice has no previous end');
     sched.block(mixer, 'its period', { deadline: 11 });
-    clock = 60;
+    clock = 60.25;
     assert.equal(sched.runOnce().ran, mixer);
-    assert.equal(mixer.lateGaps, 1, 'the 54 ms since it last ran is a late gap');
-    assert.equal(mixer.worstGap, 54);
+    assert.equal(mixer.lateGaps, 1);
+    assert.equal(mixer.worstGap, 54.125);
+    clock += 0.125;
+    assert.equal(sched.runOnce().ran, mixer);
+    assert.equal(mixer.worstGap, 54.125, 'a shorter gap leaves the longest intact');
     assert.ok(sched.diagnostics().byThread.includes('p15 b0 g54/1'), 'and the report says so');
     assert.ok(sched.diagnostics().lateGaps.startsWith('mixer@60+54 '));
 });
@@ -1621,6 +1635,20 @@ function twoExecutors(){
         told,
     };
 }
+
+test('a shared turn is counted in the same interval it contributes to the total', ()=>{
+    const { cpu } = twoExecutors();
+    let time = 0;
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+        wall: ()=>++time, now: ()=>time });
+    const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'main' });
+    main.home = 0;
+    sched.runOnce();
+    const { hereMs, hereUnder } = JSON.parse(sched.diagnostics().sharedTime);
+    assert.ok(hereMs > 0);
+    const bound = [0.05, 0.2, 1, 5, 20].find(ms=>hereMs < ms) ?? 'more';
+    assert.equal(hereUnder[bound], 1, `${hereMs} ms belongs under ${bound}`);
+});
 
 test('a thread at home on the process\'s executor waits for a short visitor there, and goes to'
     + ' another executor for a long one', ()=>{
@@ -2439,12 +2467,12 @@ test('a turn on two executors chooses without making lists, records or iterators
     const { cpu } = twoExecutors();
     // A context captured into the thread's own record, as the engine's is.
     /** @type {any} */ (cpu).captureContext = (/** @type {any} */ context)=>context ?? { saved: true };
-    // The executors a list kept, and clocks whose readings are no numbers
-    // made on the heap: what is counted is the scheduler's own.
+    // A fractional slice exercises the scheduler's clocks as well as the choice.
     const remotes = cpu.executors();
     cpu.executors = ()=>remotes;
+    const ticks = new Float64Array(1);
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
-        now: ()=>0, wall: ()=>0 });
+        now: ()=>ticks[0], wall: ()=>(ticks[0] += 0.125) });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xc000, name: 'third' });
@@ -2574,6 +2602,7 @@ test('mutex ownership resolves only a live thread without taking a thread snapsh
     const b = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'b' });
     const snapshot = sched.all();
     snapshot.pop();
+    assert.equal(sched.walk(), sched.walk(), 'a synchronous reader walks the live list');
     assert.deepEqual([...sched.walk()], [a, b]);
     assert.equal(sched.liveThread(a.id), a);
     sched.terminate(a, 0);
@@ -2598,6 +2627,10 @@ test('thread identity, wait and exit state occupy a private Cellar row until tea
     const row = slots.slot(slots.owned(first.id)[0]);
     assert.equal(first.stackLimit, undefined);
     assert.equal(first.exitCode, null);
+    assert.equal(first.suspendCount, 0);
+    assert.equal(first.frozen, 0);
+    first.cpuMs = 0.125;
+    first.instructions = 2 ** 32 + 3;
     assert.equal(slots.get(row, 3), 0x100000300);
     assert.equal(slots.get(row, 4), 0x2000);
     assert.equal(slots.get(row, 5), first.stackTop);
@@ -2617,8 +2650,32 @@ test('thread identity, wait and exit state occupy a private Cellar row until tea
     }
     assert.equal(place.mock.callCount(), 2);
     assert.equal(first.exitCode, 0xffffffff, 'a handle can still read the exit code');
+    assert.equal(first.cpuMs, 0.125);
+    assert.equal(first.instructions, 2 ** 32 + 3);
     sched.dispose();
     sched.dispose();
     assert.equal(give.mock.callCount(), 2);
     assert.throws(()=>first.id, /released/);
+    assert.throws(()=>first.cpuMs, /released/);
+});
+
+test('a wake counts its wait against the first strictly larger time bound', async()=>{
+    const cpu = fakeCpu();
+    let now = 0;
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+        wall: ()=>now });
+    const thread = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'reader' });
+    for (const ms of [0, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 5, 20])
+    {
+        now = 0;
+        sched.block(thread, 'an event');
+        now = ms;
+        sched.wake(thread);
+    }
+    assert.deepEqual(thread.blockedFor, [1, 1, 1, 1, 1, 1, 1, 1, 1]);
+    const made = await bytesPerCall(()=>{
+        sched.block(thread, 'an event');
+        sched.wake(thread);
+    });
+    assert.ok(made < 8, `${made} bytes a wake`);
 });

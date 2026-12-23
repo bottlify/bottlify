@@ -211,7 +211,7 @@ export function installFramebufferCalls(context, kernel){
     /** @type {RenderbufferObject | null} */
     let boundRenderbuffer = null;
     /** The default framebuffer's draw buffers, which glDrawBuffers sets while it is bound. */
-    let defaultDrawBuffers = [GL.BACK, GL.NONE, GL.NONE, GL.NONE];
+    const defaultDrawBuffers = [GL.BACK, GL.NONE, GL.NONE, GL.NONE];
 
     const renderbuffers = ()=>kernel.shareGroup().renderbuffers;
 
@@ -477,27 +477,48 @@ export function installFramebufferCalls(context, kernel){
          * glDrawBuffer and glDrawBuffers, into the bound framebuffer's state:
          * true when they were taken.
          *
-         * @param {number[]} buffers
+         * @param {number | readonly number[]} buffers
          */
         setDrawBuffers(buffers){
-            const all = [...buffers, ...new Array(COLOR_ATTACHMENTS).fill(GL.NONE)]
-                .slice(0, COLOR_ATTACHMENTS);
             if (drawFbo)
             {
-                if (buffers.some((b, k)=>b !== GL.NONE && (!isColour(b)
-                    || buffers.indexOf(b) !== k)))
+                // Validate the entire list before changing a slot. An unknown
+                // enum takes precedence over a repeated or window buffer.
+                const count = typeof buffers === 'number' ? 1 : buffers.length;
+                let invalid = false;
+                for (let k = 0; k < count; k++)
                 {
-                    setError(buffers.some(b=>b !== GL.NONE && !isColour(b)
-                        && b !== GL.BACK && b !== GL.FRONT) ? GL.INVALID_ENUM
-                        : GL.INVALID_OPERATION);
+                    const value = typeof buffers === 'number' ? buffers : buffers[k];
+                    if (value === GL.NONE)
+                    {
+                        continue;
+                    }
+                    if (value === GL.FRONT || value === GL.BACK)
+                    {
+                        invalid = true;
+                    }
+                    else if (!isColour(value))
+                    {
+                        setError(GL.INVALID_ENUM);
+                        return false;
+                    }
+                    else if (typeof buffers !== 'number' && buffers.indexOf(value) !== k)
+                    {
+                        invalid = true;
+                    }
+                }
+                if (invalid)
+                {
+                    setError(GL.INVALID_OPERATION);
                     return false;
                 }
-                drawFbo.drawBuffers = all;
                 drawFbo.version++;
             }
-            else
+            const slots = drawFbo?.drawBuffers ?? defaultDrawBuffers;
+            for (let k = 0; k < COLOR_ATTACHMENTS; k++)
             {
-                defaultDrawBuffers = all;
+                slots[k] = typeof buffers === 'number'
+                    ? k === 0 ? buffers : GL.NONE : buffers[k] ?? GL.NONE;
             }
             publish();
             return true;

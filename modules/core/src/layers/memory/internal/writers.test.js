@@ -23,8 +23,10 @@ function account(rows = WRITER_ROWS){
         },
     });
     const reader = openTable(table.memory);
+    const counters = openTable(createTableMemory({ rows: 1, columns: ['writer', 'bytes'] }));
     return {
         ...made,
+        counters,
         words,
         /** @returns {Record<string, { bytes: number, writes: number }>} */
         rows(){
@@ -110,15 +112,33 @@ test('the frame reports its busiest writer and then starts again', ()=>{
     it.charging(large);
     it.charge(60);
     it.charge(60);
-    assert.deepEqual(it.publish(), { writer: it.words.indexOf('LockRect'), bytes: 120 });
+    it.publish(it.counters);
+    assert.deepEqual(it.counters.row(0), { writer: it.words.indexOf('LockRect'), bytes: 120 });
 
     // The frame's tally starts from nothing; the run's does not.
     it.charging(small);
     it.charge(5);
-    assert.deepEqual(it.publish(), { writer: it.words.indexOf('WriteFile'), bytes: 5 });
-    assert.deepEqual(it.publish(), { writer: -1, bytes: 0 },
+    it.publish(it.counters);
+    assert.deepEqual(it.counters.row(0), { writer: it.words.indexOf('WriteFile'), bytes: 5 });
+    it.publish(it.counters);
+    assert.deepEqual(it.counters.row(0), { writer: -1, bytes: 0 },
         'a frame with no write of its own names no writer');
     assert.equal(it.rows().LockRect.bytes, 120, 'the run keeps what the frames gave up');
+});
+
+test('a tie keeps the first writer past a DWORD, across repeated charges', ()=>{
+    const it = account();
+    const first = it.writer('WriteFile');
+    const second = it.writer('LockRect');
+    it.charging(first);
+    it.charge(0x80000000);
+    it.charge(0x80000000);
+    it.charging(second);
+    it.charge(0x80000000);
+    it.charge(0x80000000);
+    it.publish(it.counters);
+    assert.deepEqual(it.counters.row(0),
+        { writer: it.words.indexOf('WriteFile'), bytes: 0x100000000 });
 });
 
 test('charging an unknown slot leaves the charge where it was', ()=>{
@@ -141,7 +161,7 @@ test('the write path allocates nothing', ()=>{
             it.charge(64);
             if ((i & 0xffff) === 0)
             {
-                it.publish();
+                it.publish(it.counters);
             }
         }
     };

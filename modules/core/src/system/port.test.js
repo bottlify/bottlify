@@ -26,6 +26,25 @@ const windowsOnly = bytes=>createPort({
     fillBytes: ()=>{},
 });
 
+test('a write from a room checks the source and reports only the destination span', ()=>{
+    const bytes = new Uint8Array(8).fill(7);
+    /** @type {number[]} */
+    const changes = [];
+    const port = createPort(observed(windowsOnly(bytes), {
+        writing: (at, length)=>void changes.push(at, length),
+        wrote: (at, length)=>void changes.push(at, length),
+    }));
+    const data = Uint8Array.of(1, 2, 3, 4, 5);
+    port.setBytes(2, data, 1, 3);
+    assert.deepEqual([...bytes], [7, 7, 2, 3, 4, 7, 7, 7]);
+    assert.throws(()=>port.setBytes(2, data, 3, 3), RangeError);
+    assert.throws(()=>port.setBytes(2, data, -1, 1), RangeError);
+    assert.deepEqual(changes, [2, 3, 2, 3]);
+    port.setBytes(0, data, 3);
+    assert.deepEqual([...bytes], [4, 5, 2, 3, 4, 7, 7, 7]);
+    assert.deepEqual(changes.slice(-4), [0, 2, 0, 2]);
+});
+
 test('an owned range stays private even on an aliasing buffer subclass', ()=>{
     const shared = new Uint8Array(new SharedArrayBuffer(7));
     shared.set([1, 2, 3, 4], 2);

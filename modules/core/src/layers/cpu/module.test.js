@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { roomy } from '../cache/testing.fixture.js';
 import { CPU_COUNTERS, closedRow, cpuModule, executorRow } from './module.js';
 import { openAccount, openTable } from '@bottlify/cellar';
@@ -124,6 +125,34 @@ async function open(){
         provide: ()=>{},
     }));
 }
+
+test('a thread finds its executor by number without making a search predicate', async t=>{
+    const cpu = await open();
+    const remotes = cpu.executors();
+    let seen = 0;
+    let calls = 0;
+    const ran = ()=>calls++;
+    for (const index of [1, 3])
+    {
+        remotes.push({ index, onBlock: (/** @type {() => void} */ work)=>{
+            seen = index;
+            work();
+        } });
+    }
+    t.after(()=>{
+        remotes.length = 0;
+        return cpuModule.dispose();
+    });
+    let count = 0;
+    const made = await bytesPerCall(()=>{
+        count++;
+        cpu.onExecutor(3, ran);
+    });
+    assert.equal(calls, count);
+    assert.equal(seen, 3);
+    assert.throws(()=>cpu.onExecutor(2, ran), /no executor 2/);
+    assert.ok(made < 24, `${made} bytes an executor selection`);
+});
 
 test('a second instance in one realm does not take the first one\'s state', async()=>{
     // Booting a real machine is an integration concern (module.itest.js has

@@ -355,8 +355,8 @@ function readGammaRamp(guest, address){
  *           program sets it through this library and creates its context
  *           through OPENGL32, and the two must be reading one record. Absent
  *           in a build with no rendering surface.
- * @property {(hdc: number) => boolean | Promise<boolean>} [swapBuffers]
- *           Presents the frame an OpenGL context drew into a device context.
+ * @property {(hdc: number) => number | Promise<number>} [swapBuffers]
+ *           Presents the frame and answers the Win32 BOOL both GDI and WGL return.
  *           Absent in a build that cannot draw, where SwapBuffers fails rather
  *           than presenting nothing. A promise is a frame presented and the
  *           call held until the device has room for another.
@@ -4780,14 +4780,7 @@ export function createDrawingFunctions(
                 {
                     return refuse(ERROR_INVALID_HANDLE);
                 }
-                if (!services.swapBuffers)
-                {
-                    return 0;
-                }
-                const presented = services.swapBuffers(handle >>> 0);
-                return presented instanceof Promise
-                    ? presented.then(done=>(done ? 1 : 0))
-                    : (presented ? 1 : 0);
+                return services.swapBuffers?.(handle >>> 0) ?? 0;
             },
         },
     };

@@ -5,6 +5,7 @@
  */
 
 import { test } from 'node:test';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import assert from 'node:assert/strict';
 import {
     DEVMODEA,
@@ -22,8 +23,10 @@ import {
     readMessage,
     readWindowClass,
     userLayouts,
+    writeActivation,
     writeFields,
     writeMessage,
+    writeMouseHook,
     writeRect,
     writeWindowClass,
 } from './structs.js';
@@ -137,6 +140,19 @@ test('a 64-bit process\'s structures have their pointers eight bytes wide, as wi
         [4, 28, 20, 8]);
     });
 
+test('wide hook arguments extend handles and clear the padding in a used guest block', ()=>{
+    const memory = fakeMemory();
+    const layouts = userLayouts(8);
+    memory.bytes.fill(0xaa);
+    writeActivation(memory, 0x40, layouts, true, 0xfffffffe);
+    writeMouseHook(memory, 0x80, layouts, { x: -5, y: 7, hwnd: 0xffffffff }, 2);
+    const words = new Int32Array(memory.bytes.buffer);
+    assert.deepEqual([...words.subarray(16, 20)], [1, 0, -2, -1]);
+    assert.deepEqual([...words.subarray(32, 40)], [-5, 7, -1, -1, 2, 0, 0, 0]);
+    assert.equal(memory.bytes[0x50], 0xaa);
+    assert.equal(memory.bytes[0xa0], 0xaa);
+});
+
 test('a 64-bit field widens a dword as its type does: a handle and an LPARAM by sign', ()=>{
     const memory = fakeMemory();
     const L = userLayouts(8);
@@ -147,6 +163,7 @@ test('a 64-bit field widens a dword as its type does: a handle and an LPARAM by 
     assert.equal(view.getBigUint64(0x80, true), 0x40n);
     assert.equal(view.getBigUint64(0x80 + 16, true), 0x80000001n, 'a WPARAM as a UINT');
     assert.equal(view.getBigInt64(0x80 + 24, true), -3n, 'an LPARAM as a LONG');
+    assert.equal(view.getUint32(0x80 + L.MSG.message + 4, true), 0, 'alignment padding');
     assert.equal(memory.bytes[0x80 + 44], 0xaa, 'lPrivate is the system\'s and left alone');
     assert.deepEqual(readMessage(memory, 0x80, L),
         { hwnd: 0x40, message: 0x0100, wParam: 0x80000001, lParam: 0xfffffffd, time: 7 });
@@ -232,6 +249,10 @@ test('a 64-bit MSG carries a WPARAM and an LPARAM a dword does not say, both way
     const back = readMessage(memory, 0x20, layouts);
     assert.deepEqual(back.wide, { w: 0x123456789n, l: 0x90000000n });
     assert.equal(back.lParam, 0x90000000);
+    writeMessage(memory, 0x20, { ...back, x: 0, y: 1,
+        wide: { w: 0xfedcba9823456789n, l: 0x7654321090000000n } }, layouts);
+    assert.equal(view.getBigUint64(0x20 + L.wParam, true), 0xfedcba9823456789n);
+    assert.equal(view.getBigUint64(0x20 + L.lParam, true), 0x7654321090000000n);
     // Where the dwords say it all, nothing rides beside them.
     writeMessage(memory, 0x80, { hwnd: 0x1004, message: 0x401, wParam: 7, lParam: 0xffffffff,
         time: 5, x: 1, y: 2 }, layouts);
@@ -308,4 +329,12 @@ test('a structure past 4 GiB is written where it lies, not at its address cut to
     writeFields(memory, base, L.WINDOWPOS, { hwndInsertAfter: -1, flags: 4 });
     assert.deepEqual(writes, [[base + L.WINDOWPOS.hwndInsertAfter, [0xffffffff]],
         [base + L.WINDOWPOS.hwndInsertAfter + 4, [0xffffffff]], [base + L.WINDOWPOS.flags, [4]]]);
+});
+
+test('retrieving a message writes its fields in guest memory without a host copy', async()=>{
+    const message = { hwnd: 3, message: 0x401, wParam: 2, lParam: -5, time: 8, x: -1, y: 1 };
+    const memory = fakeMemory();
+    const made = await bytesPerCall(()=>writeMessage(memory, 0x80, message));
+    assert.ok(made < 8, `${made} bytes a message`);
+    assert.equal(memory.u32(0x80 + MSG.ptX), 0xffffffff);
 });

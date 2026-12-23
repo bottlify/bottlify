@@ -50,7 +50,7 @@ export async function layerConfig(deps){
         mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
         programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
-        translationStore, withoutThreadCalls, workerAtFrameStart, workerFrameTimes,
+        translationStore, withoutThreadCalls, markWorkerFrame,
         writtenAtFrameStart,
     } = deps;
     // Asked for: made or set after this configuration is read.
@@ -100,22 +100,10 @@ export async function layerConfig(deps){
             {
                 journal().note('heapDelta', heapUsed() - heapAtFrameStart.value);
             }
-            // What the graphics worker finished while this frame ran: why a
-            // present held on its GPU waited - a frame's pipelines and replay,
-            // the GPU's own drawing, or the worker busy.
-            const worker = workerFrameTimes();
-            if (worker !== null)
-            {
-                const from = workerAtFrameStart.value
-                    ?? { frames: 0, toQueueMs: 0, gpuMs: 0, replayMs: 0 };
-                journal().note('gfxFrames', worker.frames - from.frames);
-                journal().note('gfxToQueueMs', Math.round(worker.toQueueMs - from.toQueueMs));
-                journal().note('gfxGpuMs', Math.round(worker.gpuMs - from.gpuMs));
-                journal().note('gfxReplayMs', Math.round(worker.replayMs - from.replayMs));
-            }
+            markWorkerFrame(journal());
         }
         // Run in every build: the frame's samplers feed the translator.
-        journal().endFrame();
+        journal().endFrame(false);
     };
     const openFrame = ()=>{
         journal().beginFrame();
@@ -127,7 +115,7 @@ export async function layerConfig(deps){
             exitsAtFrameStart.value = cpu().translatedExits();
             writtenAtFrameStart.value = cpu().hostWrittenBytes();
             heapAtFrameStart.value = heapUsed();
-            workerAtFrameStart.value = workerFrameTimes();
+            markWorkerFrame();
         }
         framed.value = true;
     };

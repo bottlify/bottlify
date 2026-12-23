@@ -92,13 +92,8 @@ function plainOf(services){
  *     serve: import('../../cache/module.js').Serve } | null) => any} root
  *     a root the program is given, whose twin the worker plays; `cache`, the run's,
  *     which the worker side keeps what no draw needs in
- * @property {() => import('./channel.js').WorkerFrameTimes | null} frameTimes
- *     the worker's frames over every root, summed, as of each one's last present
- * @property {() => import('../figures.js').FrameFigures | null} figures
- *     the played device's figures (`figures.js`) as of its last present
- * @property {() => import('./channel.js').WorkerPhases | null} phases
- *     where the worker's thread spent its time on this process's batches, summed
- *     over the roots, as each said it with its last present
+ * @property {() => import('../figures.js').WorkerSamples} measurements
+ *     the live rows of the roots until this connection closes
  * @property {() => { roots: number, frames: number, dropped: number,
  *     waits: Record<string, { count: number, ms: number, maxMs: number }>, behind: number[],
  *     readBack: { sent: number, shared: number }, lent: Record<string, any>,
@@ -298,8 +293,8 @@ function framePresenter(device, presentTo, refused){
      * @param {{ bitmap?: any, pixels?: Uint8Array, bytesPerRow?: number, width?: number,
      *     height?: number, frameIndex: number, format: string, source?: number }} frame
      */
-    const present = ({ bitmap, pixels, bytesPerRow, frameIndex, format, source: drewFor,
-        ...size })=>{
+    const present = frame=>{
+        const { bitmap, pixels, bytesPerRow, frameIndex, format, source: drewFor } = frame;
         if (!device || !presentTo)
         {
             bitmap?.close?.();
@@ -313,8 +308,8 @@ function framePresenter(device, presentTo, refused){
                 : { surface: null, frameIndex, source: drewFor });
             return;
         }
-        const width = bitmap ? bitmap.width : /** @type {number} */ (size.width);
-        const height = bitmap ? bitmap.height : /** @type {number} */ (size.height);
+        const width = bitmap ? bitmap.width : /** @type {number} */ (frame.width);
+        const height = bitmap ? bitmap.height : /** @type {number} */ (frame.height);
         if (!surface || surface.width !== width || surface.height !== height
             || surface.format !== format)
         {
@@ -338,14 +333,12 @@ function framePresenter(device, presentTo, refused){
                 external.source = bitmap;
                 device.queue.copyExternalImageToTexture(external, surface.destination,
                     surface.extent);
-                external.source = null;
             }
             catch (e){
                 // Safari refuses a picture taken from the worker's WebGPU
                 // canvas as an external image (InvalidStateError). The worker
                 // sends the frames as bytes from the next on; this one is not
                 // shown.
-                bitmap.close?.();
                 if (/** @type {any} */ (e)?.name !== 'InvalidStateError')
                 {
                     throw e;
@@ -353,7 +346,11 @@ function framePresenter(device, presentTo, refused){
                 refused();
                 return;
             }
-            bitmap.close?.();
+            finally
+            {
+                external.source = null;
+                bitmap.close?.();
+            }
         }
         else
         {
@@ -448,11 +445,11 @@ export async function lendBackend(worker, cache){
 /**
  * @typedef {Object} Connection
  * @property {() => boolean} drew   whether a root of its plays on the worker
- * @property {(data: any) => void} frame
+ * @property {(data: any, timing?: ReturnType<import('./shown.js').Shown['timing']>)
+ *     => void} frame
  * @property {(reason?: string, message?: string, recent?: string[]) => void} lost
  *     the device gone, with the last things it was asked to make
- * @property {(message: string, seen: number) => void} refused  the worker's GPU
- *     refused a command buffer, and with it a frame
+ * @property {(message: string, seen: number) => void} refused  GPU rejected a frame
  * @property {(message: string) => void} unshown  a frame the worker made is not shown
  */
 
@@ -586,12 +583,17 @@ function join(worker, connection, run, link){
         const shown = shownFor(run, link);
         /** @param {any} data */
         const frame = data=>{
-            showing(connections)?.frame(data);
-            // The sender sends the next once this one is on this thread's queue,
-            // and lets go of the memory a frame sent as bytes was held in.
-            if (typeof data.serial === 'number')
+            // The timing and any pixels belong to this serial until show.
+            try
             {
-                shown.show(data.serial, sharedNow());
+                showing(connections)?.frame(data, data.bitmap ? shown.timing(data.serial) : data);
+            }
+            finally
+            {
+                if (typeof data.serial === 'number')
+                {
+                    shown.show(data.serial, sharedNow());
+                }
             }
         };
         link.handlers.display = {
@@ -775,8 +777,13 @@ export function connectGraphicsWorker(options){
      */
     const handoff = { frames: 0, waitedMs: 0, worstWaitedMs: 0, thereMs: 0, worstThereMs: 0,
         showMs: 0, worstShowMs: 0 };
-    /** The answers' way back, as the worker said with its last frame. @type {any} */
-    let back = null;
+    // A second process can receive the next frame on the same display.
+    // This connection's diagnostics end at the last frame it showed.
+    let backCount = -1;
+    let backMs = 0;
+    let backMax = 0;
+    /** @type {number | undefined} */
+    let early;
     /** @param {any} data @param {number} arrived @param {number} took */
     const handed = (data, arrived, took)=>{
         const waited = Math.max(0, Number(data.waitedMs) || 0);
@@ -788,7 +795,13 @@ export function connectGraphicsWorker(options){
         handoff.worstThereMs = Math.max(handoff.worstThereMs, there);
         handoff.showMs += took;
         handoff.worstShowMs = Math.max(handoff.worstShowMs, took);
-        back = data.back ?? back;
+        if (data.back)
+        {
+            backCount = data.back.count;
+            backMs = data.back.ms;
+            backMax = data.back.maxMs;
+            early = data.back.early;
+        }
     };
     /** @param {number} ms */
     const rounded = ms=>Math.round(ms * 100) / 100;
@@ -796,14 +809,13 @@ export function connectGraphicsWorker(options){
     /** @type {Connection} */
     const connection = {
         drew: ()=>roots > 0,
-        /** @param {any} data */
-        frame: data=>{
+        frame: (data, timing = data)=>{
             const arrived = sharedNow();
             dropped = data.dropped ?? dropped;
             presentation.present(data);
-            if (typeof data.sentAt === 'number')
+            if (typeof timing?.sentAt === 'number')
             {
-                handed(data, arrived, sharedNow() - arrived);
+                handed(timing, arrived, sharedNow() - arrived);
             }
         },
         // Said with WebGPU's reason and message: a device lost is every frame
@@ -927,30 +939,7 @@ export function connectGraphicsWorker(options){
         /** @param {number} [deadline] */
         answered: deadline=>Promise.all(senders.map(sender=>sender.answered(deadline)))
             .then(()=>{}),
-        /**
-         * The worker's frames over every root, as of each one's last present
-         * (`WorkerFrameTimes`), or null before any root has presented.
-         *
-         * @returns {import('./channel.js').WorkerFrameTimes | null}
-         */
-        frameTimes: ()=>senders.reduce((/** @type {any} */ sum, sender)=>{
-            const one = sender.frameTimes();
-            return one === null ? sum : { frames: (sum?.frames ?? 0) + one.frames,
-                toQueueMs: (sum?.toQueueMs ?? 0) + one.toQueueMs,
-                gpuMs: (sum?.gpuMs ?? 0) + one.gpuMs,
-                replayMs: (sum?.replayMs ?? 0) + one.replayMs };
-        }, null),
-        /**
-         * The played device's figures (`figures.js`) as of the last present of
-         * the first root that has presented, or null before any has. One
-         * device draws a program's frames; a root made only to ask what the
-         * hardware does never presents.
-         *
-         * @returns {import('../figures.js').FrameFigures | null}
-         */
-        figures: ()=>senders.map(sender=>sender.figures()).find(one=>one !== null) ?? null,
-        /** The worker's phase totals over every root, as each said them last; null before. */
-        phases: ()=>phasesOf(senders),
+        measurements: ()=>senders,
         diagnostics: ()=>{
             /** @type {Record<string, { count: number, ms: number, maxMs: number, queuedMs: number,
              *     heldMs: number, backMs: number }>} */
@@ -980,7 +969,8 @@ export function connectGraphicsWorker(options){
                     worstThereMs: rounded(handoff.worstThereMs),
                     showMs: rounded(handoff.showMs),
                     worstShowMs: rounded(handoff.worstShowMs),
-                    back,
+                    back: backCount < 0 ? null : { count: backCount, ms: backMs, maxMs: backMax,
+                        ...early === undefined ? {} : { early } },
                 },
                 behind: senders.map(sender=>sender.behind()), readBack: { ...readBack },
                 phases: phasesOf(senders),

@@ -521,10 +521,9 @@ const LIST_TYPES = new Map([
  * @property {{ allocate: (bytes: number) => number, free?: (address: number) => void }} [scratch]
  *           Guest memory, for what must live there: the strings glGetString
  *           answers with, the frame SwapBuffers presents, a mapped buffer.
- * @property {(surface: any, window?: number, exclusive?: boolean) => void} [present]
- *           Told when a frame has been swapped, with the colour buffer copied
- *           into guest memory for it to read, the window it was drawn for, and
- *           whether that window has the screen to itself.
+ * @property {(surface: import('../webgpu/internal/presenter.js').Picture,
+ *     window?: number, exclusive?: boolean) => void} [present]
+ *     A swap presents guest pixels or the context handle of an already queued frame.
  * @property {(name: string) => number} [exportAddress]
  *           The guest address of one of this library's own exports. It is
  *           what wglGetProcAddress answers with, and without it no extension
@@ -540,9 +539,6 @@ const LIST_TYPES = new Map([
  *           processor -- which is what a headless build does.
  * @property {(descriptor: any) => any} [createSampler]
  *           What the device samples textures with; needed alongside `backend`.
- * @property {() => { claim: (buffer: number, show: () => void) => void } | null} [presenter]
- *           Where a picture the device drew is claimed by its address, so a
- *           present of that address shows the texture and reads no memory.
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
  *           Told of every frame a swap queues on the device; what it answers
  *           is what the swap waits on before it answers the program. Absent,
@@ -759,27 +755,24 @@ export function createOpengl(services){
      * the process's own executor from the thread loading behind it. Zero shows
      * it at once. A swap the device already holds has waited.
      *
-     * @param {import('./wgl.js').DrawableInfo} drawable @param {any} answer
+     * @param {import('./wgl.js').DrawableInfo} drawable
      */
-    const paced = (drawable, answer)=>{
-        if (!services.waitUntil || answer instanceof Promise || !answer)
+    const paced = drawable=>{
+        if (!services.waitUntil)
         {
-            return answer;
+            return 1;
         }
         const interval = swapIntervals.get(drawable.key) ?? 1;
         const at = clock();
         const wait = presents.present(at, interval <= 0 ? PRESENT_INTERVAL_IMMEDIATE
             : SWAP_TO_PRESENT_INTERVAL[Math.min(interval, 4)]);
-        return wait > 0 ? services.waitUntil(at + wait, answer) : answer;
+        return wait > 0 ? services.waitUntil(at + wait, 1) : 1;
     };
     /** @returns {string | null} the current DC's drawable's key */
     const currentDrawableKey = ()=>{
         const hdc = wgl.wglGetCurrentDC();
         return current() && hdc !== 0 ? describeDrawable(hdc)?.key ?? null : null;
     };
-
-    /** @type {Set<number>} the handles whose pictures the presenter has been told are the device's */
-    const claimed = new Set();
 
     /** @param {any} context @returns {number} */
     const handleFor = context=>{
@@ -1125,18 +1118,11 @@ export function createOpengl(services){
     };
 
     /**
-     * A frame, copied into guest memory and shown.
+     * A device owns the picture it shows. A frame drawn on the processor
+     * goes to guest memory where the presenter reads it.
+     * ponytail: the processor copies the whole buffer on every swap.
      *
-     * The presenter reads what it shows out of guest memory -- that is what
-     * makes a DirectDraw surface a program wrote into showable -- so a colour
-     * buffer that lives on this side has to be put there. One copy per swap,
-     * which is the price of not having drawn on the GPU in the first place.
-     *
-     * ponytail: the whole buffer travels every time. A damage rectangle would
-     * cut it, and is worth doing once the rasteriser tracks one.
-     *
-     * @returns {Promise<void> | null} what a swap on the device waits on
-     *     before it answers, or null
+     * @returns {number | Promise<number> | null} the device's answer, if any
      */
     const presentCurrentFrame = (/** @type {import('./wgl.js').DrawableInfo} */ drawable)=>{
         const held = showFrame(drawable);
@@ -1152,7 +1138,7 @@ export function createOpengl(services){
         return held;
     };
 
-    /** @returns {Promise<void> | null} */
+    /** @returns {number | Promise<number> | null} */
     const showFrame = (/** @type {import('./wgl.js').DrawableInfo} */ drawable)=>{
         services.presented?.();
         const context = current();
@@ -1183,23 +1169,7 @@ export function createOpengl(services){
             {
                 return held;
             }
-            // The handle stands in for a surface address: the presenter is
-            // told the device owns the picture there, and a present of it
-            // shows the frame the renderer just replayed rather than reading
-            // guest memory that holds nothing.
-            if (!claimed.has(handle))
-            {
-                claimed.add(handle);
-                services.presenter?.()?.claim(handle, ()=>{});
-            }
-            services.present({
-                buffer: handle,
-                width: shown.width,
-                height: shown.height,
-                pitch: shown.width * 4,
-                bitCount: 32,
-                palette: null,
-            }, window, exclusive);
+            services.present(handle, window, exclusive);
             return held;
         }
         if (!services.scratch)
@@ -1233,24 +1203,21 @@ export function createOpengl(services){
     };
 
     /**
-     * The frame of a DC's drawable shown, the drawable looked at once: `shown` once it may go
-     * on, `refused` for a DC that names none.
+     * GDI and WGL return the same BOOL. Only a swap that has yet to wait
+     * for the device can need a wait for the display.
      *
-     * @template T
-     * @param {number} hdc @param {T} shown @param {T} refused
-     * @returns {T | Promise<T>}
+     * @param {number} hdc
+     * @returns {number | Promise<number>}
      */
-    const swap = (hdc, shown, refused)=>{
+    const swap = hdc=>{
         const drawable = wgl.SwapBuffers(hdc >>> 0);
         if (!drawable)
         {
-            return refused;
+            return 0;
         }
-        const held = presentCurrentFrame(drawable);
-        return held ? answerAfter(held, shown) : paced(drawable, shown);
+        const answer = presentCurrentFrame(drawable);
+        return answer instanceof Promise ? answer : paced(drawable);
     };
-    /** @template T @param {Promise<void>} held @param {T} answer */
-    const answerAfter = (held, answer)=>held.then(()=>answer);
 
     /**
      * A call that needs a current context. Without one it does nothing and
@@ -2506,10 +2473,10 @@ export function createOpengl(services){
             return packed instanceof Promise ? packed.then(write) : write(packed);
         },
 
-        wglSwapBuffers: ([hdc])=>swap(hdc, 1, 0),
+        wglSwapBuffers: ([hdc])=>swap(hdc),
 
         /** The layer form, where layer bit 0 is the main plane. */
-        wglSwapLayerBuffers: ([hdc, planes])=>((planes & 1) === 0 ? 0 : swap(hdc, 1, 0)),
+        wglSwapLayerBuffers: ([hdc, planes])=>((planes & 1) === 0 ? 0 : swap(hdc)),
     };
 
     Object.assign(swaps, debug.waiting);
@@ -2768,13 +2735,12 @@ export function createOpengl(services){
          * presents is not the frame the program drew.
          *
          * @param {number} hdc
-         * @returns {boolean | Promise<boolean>} whether it presented; a promise
-         *     when the swap waits for the device before it answers
+         * @returns {number | Promise<number>} the caller's BOOL, once it may go on
          */
         swapBuffers(hdc){
             drain();
             publishSources();
-            return swap(hdc, true, false);
+            return swap(hdc);
         },
 
         /**

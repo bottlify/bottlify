@@ -91,6 +91,37 @@ export function createRegionMap(){
     const overlapping = (base, size)=>regions.find(
         region=>base < region.base + region.size && region.base < base + size);
 
+    /**
+     * Check the whole span, returning whether any part is executable. A
+     * store needs both answers before its first byte changes.
+     * @param {Region | undefined} region @param {number} address @param {number} length
+     * @param {'read' | 'write' | 'execute'} mode @returns {boolean}
+     */
+    const check = (region, address, length, mode)=>{
+        const end = address + length;
+        let code = false;
+        for (let at = address; ; region = table.find(at))
+        {
+            if (!region)
+            {
+                throw guestFault(`Unmapped ${mode} at 0x${at.toString(16)} (${length} bytes`
+                    + ` from 0x${address.toString(16)})`, at, length, mode);
+            }
+            const permits = PERMITS[region.access];
+            if (!permits[mode])
+            {
+                throw guestFault(`Region "${region.name}" (${region.access}) does not permit`
+                    + ` ${mode} at 0x${at.toString(16)}`, at, length, mode);
+            }
+            code ||= permits.execute;
+            at = region.base + region.size;
+            if (at >= end)
+            {
+                return code && length > 0;
+            }
+        }
+    };
+
     // Plain fields rather than getters over closed-over counters: a getter in
     // this literal put the whole table in V8's dictionary mode, and `version`,
     // read twice on every host read of guest memory, was a tenth of what a
@@ -264,25 +295,8 @@ export function createRegionMap(){
          */
         assert(address, length, mode){
             const first = this.find(address);
-            const end = address + length;
-            for (let region = first, at = address; ; region = this.find(at))
-            {
-                if (!region)
-                {
-                    throw guestFault(`Unmapped ${mode} at 0x${at.toString(16)} (${length} bytes`
-                        + ` from 0x${address.toString(16)})`, at, length, mode);
-                }
-                if (!PERMITS[region.access][mode])
-                {
-                    throw guestFault(`Region "${region.name}" (${region.access}) does not permit`
-                        + ` ${mode} at 0x${at.toString(16)}`, at, length, mode);
-                }
-                at = region.base + region.size;
-                if (at >= end)
-                {
-                    return /** @type {Region} */ (first);
-                }
-            }
+            check(first, address, length, mode);
+            return /** @type {Region} */ (first);
         },
 
         /**
@@ -303,30 +317,12 @@ export function createRegionMap(){
         },
 
         /**
-         * Whether anything of a span could ever be executed.
-         *
-         * Asked by whoever writes on the host's behalf: a write into memory the
-         * guest can execute may be changing code the translator has compiled,
-         * and has to say so - one that runs on into code from data too. A
-         * write anywhere else cannot be, and paying the translator's
-         * invalidation for it is pure loss.
-         *
-         * @param {number} address
-         * @param {number} [length]
-         * @returns {boolean} true when nothing is known, which is the safe answer.
+         * Validate a store and say whether to notify the translator, even
+         * when only the last byte lies in executable memory.
+         * @param {number} address @param {number} length
          */
-        executable(address, length = 1){
-            const end = address + length;
-            for (let at = address; at < end;)
-            {
-                const region = this.find(at);
-                if (!region || PERMITS[region.access].execute)
-                {
-                    return true;
-                }
-                at = region.base + region.size;
-            }
-            return false;
+        assertWrite(address, length){
+            return check(this.find(address), address, length, 'write');
         },
 
         /** @returns {Region[]} every region, lowest address first. */

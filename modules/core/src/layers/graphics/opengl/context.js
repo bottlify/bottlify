@@ -1383,7 +1383,7 @@ export function createGlContext(options = {}){
 
         /** @param {number} func */
         glDepthFunc(func){
-            setEnum('glDepthFunc', GL.DEPTH_FUNC, func, COMPARE_FUNCTIONS);
+            setEnum('glDepthFunc', GL.DEPTH_FUNC, func, COMPARE_FUNCTIONS.has(func));
         },
 
         /** @param {number} flag */
@@ -1429,28 +1429,28 @@ export function createGlContext(options = {}){
 
         /** @param {number} mode */
         glCullFace(mode){
-            setEnum('glCullFace', GL.CULL_FACE_MODE, mode, FACES);
+            setEnum('glCullFace', GL.CULL_FACE_MODE, mode, FACES.has(mode));
         },
 
         /** @param {number} mode */
         glFrontFace(mode){
-            setEnum('glFrontFace', GL.FRONT_FACE, mode, new Set([GL.CW, GL.CCW]));
+            setEnum('glFrontFace', GL.FRONT_FACE, mode, mode === GL.CW || mode === GL.CCW);
         },
 
         /** @param {number} mode */
         glShadeModel(mode){
-            setEnum('glShadeModel', GL.SHADE_MODEL, mode, new Set([GL.FLAT, GL.SMOOTH]));
+            setEnum('glShadeModel', GL.SHADE_MODEL, mode, mode === GL.FLAT || mode === GL.SMOOTH);
         },
 
         /** @param {number} mode  glProvokingVertex (3.2, GL_ARB_provoking_vertex) */
         glProvokingVertex(mode){
             setEnum('glProvokingVertex', GL.PROVOKING_VERTEX, mode,
-                new Set([GL.FIRST_VERTEX_CONVENTION, GL.LAST_VERTEX_CONVENTION]));
+                mode === GL.FIRST_VERTEX_CONVENTION || mode === GL.LAST_VERTEX_CONVENTION);
         },
 
         /** @param {number} opcode */
         glLogicOp(opcode){
-            setEnum('glLogicOp', GL.LOGIC_OP_MODE, opcode, LOGIC_OPS);
+            setEnum('glLogicOp', GL.LOGIC_OP_MODE, opcode, LOGIC_OPS.has(opcode));
         },
 
         /** @param {number} func @param {ArrayLike<number>} v */
@@ -1549,11 +1549,15 @@ export function createGlContext(options = {}){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            const [front, back] = record(GL.POLYGON_MODE).values;
-            setState(GL.POLYGON_MODE, [
-                face === GL.BACK ? front : mode,
-                face === GL.FRONT ? back : mode,
-            ]);
+            const modes = numbersOf(GL.POLYGON_MODE, 2);
+            if (face !== GL.BACK)
+            {
+                modes[0] = mode;
+            }
+            if (face !== GL.FRONT)
+            {
+                modes[1] = mode;
+            }
         },
 
         /** @param {number} factor @param {number} units */
@@ -1708,13 +1712,13 @@ export function createGlContext(options = {}){
             {
                 if (enter('glDrawBuffer', mode))
                 {
-                    kernel.side.setDrawBuffers([mode]);
+                    kernel.side.setDrawBuffers(mode);
                 }
                 return;
             }
             if (setBuffer('glDrawBuffer', GL.DRAW_BUFFER, mode))
             {
-                kernel.side.setDrawBuffers([mode]);
+                kernel.side.setDrawBuffers(mode);
             }
         },
 
@@ -2493,14 +2497,14 @@ export function createGlContext(options = {}){
      * @param {string} name
      * @param {number} query
      * @param {number} value
-     * @param {Set<number>} allowed
+     * @param {boolean} allowed
      */
     function setEnum(name, query, value, allowed){
         if (!enter(name, value))
         {
             return;
         }
-        if (!allowed.has(value))
+        if (!allowed)
         {
             setError(GL.INVALID_ENUM);
             return;

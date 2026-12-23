@@ -5,11 +5,12 @@
  */
 
 import { test } from 'node:test';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
+import { markWorkerFrame, publishFigures } from '../figures.js';
 import assert from 'node:assert/strict';
 import { connectGraphicsWorker, lendBackend, lentOf } from './connect.js';
-import { SAID_STRINGS, createSender, sharedNow } from './channel.js';
-import { KIND, createRingMemory, openRingIn, openRingOut, ringsAt } from './ring.js';
-import { WAIT } from './wire.js';
+import { SAID_STRINGS, sharedNow } from './channel.js';
+import { FRAME, KIND, openRingIn, openRingOut, ringsAt } from './ring.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
 import { openGraphicsWorker } from '../../../host/graphics-worker.js';
 import { openRunCache } from '../../../process/run-cache.js';
@@ -75,9 +76,12 @@ function testConnection(options){
     };
     end.dispose = ()=>{
         const gone = dispose();
-        for (const { places } of made.splice(0))
+        for (const root of made.splice(0))
         {
-            playedAll(places, options.run);
+            if (!root.ended)
+            {
+                playedAll(root.places, options.run);
+            }
         }
         return gone;
     };
@@ -201,6 +205,58 @@ test('a frame the worker found no room for in the run\'s cache is a loss here', 
     await end.dispose();
 });
 
+test('a bitmap reads its own timing before acknowledgement, even if presentation fails',
+    async t=>{
+        const worker = fakeWorker();
+        /** @type {(event: { data: any }) => void} */
+        let receive = ()=>{};
+        worker.addEventListener = (type, listener)=>{ receive = listener; };
+        let refuse = false;
+        const end = connectIn({ worker, device: fakeDevice(), presentTo: ()=>{
+            if (refuse)
+            {
+                throw new Error('display stopped');
+            }
+        } });
+        t.after(()=>end.dispose());
+        const { buffer, at } = worker.posted.find(message=>message.type === 'showing');
+        const shown = openShown(buffer, at);
+        const bitmap = { width: 2, height: 2, close(){} };
+        const frame = { type: 'frame', bitmap, frameIndex: 4, format: 'bgra8unorm', serial: 1 };
+        const now = sharedNow();
+        shown.sent(1, now - 7, now - 10, { count: 1, ms: 7.126, maxMs: 6, early: 2 });
+        receive({ data: frame });
+        assert.equal(shown.serial(), 1);
+        shown.sent(2, now, now - 20, { count: 2, ms: 15, maxMs: 8, early: 3 });
+        const taken = end.diagnostics().handoff;
+        assert.equal(taken?.waitedMs, 3);
+        assert.ok((taken?.thereMs ?? 0) >= 7);
+        assert.deepEqual(taken?.back, { count: 1, ms: 7.13, maxMs: 6, early: 2 });
+        refuse = true;
+        assert.throws(()=>receive({ data: { ...frame, serial: 2 } }), /display stopped/);
+        assert.equal(shown.serial(), 2, 'the sender can still advance');
+    });
+
+test('a bitmap arrives without a copy of the message fields', async t=>{
+    const worker = fakeWorker();
+    /** @type {(event: { data: any }) => void} */
+    let receive = ()=>{};
+    worker.addEventListener = (type, listener)=>{ receive = listener; };
+    const device = fakeDevice();
+    let seen = 0;
+    device.queue.copyExternalImageToTexture = ()=>0;
+    const end = connectIn({ worker, device, presentTo: frame=>{ seen = frame.frameIndex; } });
+    t.after(()=>end.dispose());
+    const event = { data: { type: 'frame', source: 3, frameIndex: 0, format: 'bgra8unorm',
+        bitmap: { width: 2, height: 2, close: ()=>{} }, dropped: 0, waitedMs: 0 } };
+    const made = await bytesPerCall(()=>{
+        event.data.frameIndex++;
+        receive(event);
+    });
+    assert.equal(seen, event.data.frameIndex);
+    assert.ok(made < 24, `${made} bytes a bitmap`);
+});
+
 test('a frame the worker sends back is presented as one drawn here, its texture kept', async()=>{
     const worker = fakeWorker();
     const device = fakeDevice();
@@ -293,7 +349,9 @@ test('a picture this thread\'s device refuses has the worker send bytes from the
         const device = fakeDevice();
         const refusal = Object.assign(new Error('External image state is not valid'),
             { name: 'InvalidStateError' });
-        device.queue.copyExternalImageToTexture = ()=>{
+        let external = /** @type {any} */ (null);
+        device.queue.copyExternalImageToTexture = source=>{
+            external = source;
             throw refusal;
         };
         /** @type {any[]} */
@@ -306,6 +364,7 @@ test('a picture this thread\'s device refuses has the worker send bytes from the
         worker.answer({ type: 'frame', bitmap, frameIndex: 1, format: 'bgra8unorm' });
         assert.equal(shown.length, 0, 'the refused frame is not shown');
         assert.ok(closed, 'and its picture is given back');
+        assert.equal(external.source, null, 'the queue input releases the refused bitmap');
         const told = worker.posted.filter(message=>message.type !== 'showing');
         assert.deepEqual(told.map(message=>message.type), ['frames']);
         assert.equal(told[0].frames, 'pixels');
@@ -570,26 +629,6 @@ test('the worker\'s GPU going away is told, and a root is made over two rings of
         await end.dispose();
     });
 
-test('a present waits only once the played side owes more than its bound', async()=>{
-    const sender = createSender({ rings: {
-        calls: createRingMemory({ capacity: 1 << 16, align: 8 }),
-        replies: createRingMemory({ capacity: 1 << 16, align: 8 }) },
-    serve: false, framesAhead: 1 });
-    assert.equal(sender.called(WAIT.PACED, 'Present'), undefined);
-    const held = sender.called(WAIT.PACED, 'Present');
-    assert.ok(held instanceof Promise, 'the second present waits for the first');
-    let released = false;
-    held.then(()=>{
-        released = true;
-    });
-    await Promise.resolve();
-    assert.equal(released, false);
-    sender.receive({ type: 'presented', count: 1 });
-    await held;
-    assert.ok(released);
-    assert.equal(sender.sent().batches, 2, 'each present sends what was written before it');
-});
-
 test('a worker that cannot join never opens a device', async()=>{
     const worker = fakeWorker();
     const run = Object.create(testRun.run);
@@ -652,9 +691,10 @@ test('a frame the worker\'s GPU refused is said, with how often it was', async()
     await end.dispose();
 });
 
-test('the worker\'s phase totals are summed over the roots that said them', async()=>{
+test('the worker\'s phase totals are summed over the roots that said them', async t=>{
     const worker = fakeWorker();
     const end = connectIn({ worker });
+    t.after(()=>end.dispose());
     const services = { guest: portOver(new Uint8Array(0x10000)),
         gamma: { applies: ()=>true, set(){} } };
     const factory = (/** @type {any} */ given)=>({ given });
@@ -673,11 +713,27 @@ test('the worker\'s phase totals are summed over the roots that said them', asyn
     tell(roots[2], { type: 'diagnostics', diagnostics: {} });
     await delivered();
 
+    const cells = new Float64Array(9);
+    const sample = publishFigures({
+        metrics: /** @type {any} */ ({
+            counters: ()=>({
+                /** @param {number} _row @param {number} at @param {number} value */
+                set(_row, at, value){ cells[at] = value; },
+            }),
+            table: ()=>({ use(){} }),
+        }),
+        intern: ()=>0,
+        shown: ()=>null,
+        figures: ()=>assert.fail('a remote device never needs a local call'),
+        worker: ()=>end.measurements(),
+    });
+    const made = await bytesPerCall(sample);
+    assert.deepEqual([...cells], [0, 0, 0, 0, 0, 1, 4, 11000000, 5000000]);
+    assert.ok(made < 24, `${made} bytes a three-root frame sample`);
     assert.deepEqual(end.diagnostics().phases, {
         'batch-read': { count: 4, ms: 16, selfMs: 11 },
         'batch-sweep': { count: 2, ms: 5 },
     });
-    await end.dispose();
 });
 
 test('each root goes with the run\'s frame bound, and the roots\' holds are summed', async()=>{
@@ -841,6 +897,40 @@ test('a root\'s rings, their doorbell and where frames are said taken lie in the
     {
         await end.dispose();
     }
+});
+
+test('a live connection stops sampling a root whose rings the worker gave back', async t=>{
+    const worker = fakeWorker();
+    const { run, ram, frames } = await lendingOver(0x50000, 0x10000);
+    const end = testConnection({ worker, run, sharedMemory: ()=>ram, framesAt: ()=>frames,
+        ramInRun: ()=>true, holdPages: ()=>({ lend: -1 }) });
+    t.after(()=>run.close());
+    end.root('d3d9', ()=>({}), { guest: programMemory() });
+    const root = worker.posted.find(posted=>posted.type === 'root');
+    const row = end.measurements()[0].sample;
+    assert.ok(row);
+    row[FRAME.FRAMES] = 7;
+    markWorkerFrame(end.measurements());
+    assert.equal(row[FRAME.START_FRAMES], 7);
+    const rings = ringsAt(run.memory, root.places);
+    root.ended = true;
+    openRingIn(rings.calls, ()=>{}).close();
+    openRingOut(rings.replies).close();
+    await delivered();
+    for (const at of root.places)
+    {
+        run.give(at);
+    }
+    // A new owner need not leave the old frame count negative.
+    row.fill(42);
+    row[FRAME.FRAMES] = 11;
+    markWorkerFrame(end.measurements());
+    assert.equal(row[FRAME.START_FRAMES], 42);
+    assert.equal(end.diagnostics().phases, null);
+    await end.dispose();
+    assert.equal(end.measurements()[0].sample, null);
+    markWorkerFrame(end.measurements());
+    assert.equal(row[FRAME.START_FRAMES], 42);
 });
 
 test('a lost device is said as a loss with WebGPU\'s reason and message', async()=>{

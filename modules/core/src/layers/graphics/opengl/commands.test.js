@@ -182,6 +182,10 @@ test('every call the ring carries is made as its entry point makes it', ()=>{
     const floats = new Float32Array(160).map((unused, i)=>i * 0.5 + 0.25);
     library.bytes.set(new Uint8Array(floats.buffer), DATA);
     compared(library, ()=>true, word);
+    compared(library, name=>name === 'glTexEnvi',
+        i=>[GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, 0x7ffffff0][i]);
+    compared(library, name=>name === 'glTexParameteri',
+        i=>[GL.TEXTURE_2D, GL.TEXTURE_BORDER_COLOR, 0x80000003][i]);
 });
 
 test('calls of fractions, bytes and vectors with seeded words are made as their entry points make'
@@ -200,7 +204,7 @@ test('calls of fractions, bytes and vectors with seeded words are made as their 
     const numbers = new RegExp('^gl(Color|Vertex[234]|TexCoord[234]|MultiTexCoord|Normal|Rotate'
         + '|Translate|Scale|Ortho|Frustum|ClearColor|ClearDepth|DepthRange|PolygonOffset|LineWidth'
         + '|PointSize|BlendColor|AlphaFunc|Uniform[1234][fi]$|Light|Fog|TexEnv|TexGen|LoadMatrix'
-        + '|MultMatrix|Program(Env|Local))');
+        + '|TexParameter|MultMatrix|Program(Env|Local))');
     for (let round = 0; round < 60; round++)
     {
         for (let k = 0; k < 160; k++)
@@ -255,6 +259,14 @@ test('a scalar parameter reaches the context as one value; a list keeps its own'
     };
     const { context } = logged();
     const made = context();
+    assert.equal(GL_COMMANDS.runCommands({
+        glLightfv(/** @type {number} */ light, /** @type {number} */ name,
+            /** @type {Float32Array} */ values)
+        {
+            assert.ok(values instanceof Float32Array);
+            assert.deepEqual([light, name, ...values], [GL.LIGHT0, GL.SPOT_EXPONENT, 5.25]);
+        },
+    }, recordOf(5.25), [], ()=>assert.fail()), 1);
     made.glNewList(1, GL.COMPILE);
     GL_COMMANDS.runCommands(made, recordOf(5), [], ()=>{});
     made.glEndList();

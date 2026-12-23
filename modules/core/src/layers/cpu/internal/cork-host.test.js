@@ -12,6 +12,7 @@
  */
 
 import { FRAME_CHECK, createMemory, frameBits } from '@bottlify/cellar';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createHook } from 'node:async_hooks';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -257,6 +258,56 @@ test('the interpreter\'s retired instructions read back through instructionCount
     assert.equal(loop.instructionCount(), 4002);
 });
 
+for (const bits of [32, 64])
+{
+    test(`mapped interpreter slices keep their hooks and fault by whole address, ${bits}-bit`,
+        async t=>{
+            const run = await spaceRun();
+            t.after(()=>run.close());
+            /** @type {any} */
+            let last = null;
+            /** @type {any} */
+            let previous = null;
+            let changes = 0;
+            let slices = 0;
+            const interpret = bits === 64 ? engine.interpret64 : engine.interpret;
+            const h = spaceHost({ run, bits, space: bits === 64 ? SPACE_64 : 2 ** 31,
+                cork: { translate: false, wasmInterpreter: false }, engine: {
+                    ...engine,
+                    /** @param {any} state @param {number} budget @param {any} hooks */
+                    [bits === 64 ? 'interpret64' : 'interpret'](state, budget, hooks){
+                        if (state.frameAway !== last || hooks !== previous)
+                        {
+                            changes++;
+                            last = state.frameAway;
+                            previous = hooks;
+                        }
+                        slices++;
+                        return interpret(state, budget, hooks);
+                    },
+                } });
+            assert.ok(h.back(0x20000, 0x30000));
+            if (bits === 64)
+            {
+                h.writePhysical(0x20000, Uint8Array.of(0xeb, 0xfe));
+                h.writeReg64('rip', 0x20000n);
+            }
+            else
+            {
+                assert.ok(h.back(0, 0x10000));
+                load(h, 0x20000, [0xeb, 0xfe]);
+            }
+            for (let turn = 0; turn < 16; turn++)
+            {
+                assert.equal(h.runSlice(1), 1);
+            }
+            assert.ok(slices >= 16);
+            assert.equal(h.fault(), null);
+            assert.equal(typeof last === 'function', bits === 32);
+            assert.equal(changes, 1);
+        });
+}
+
 test('a slice that interprets ends once it has taken its time, and the next goes on from there',
     ()=>{
         // Nothing translated: mov ecx, 1500000; dec ecx; jnz -3; hlt -- three million
@@ -339,6 +390,24 @@ test('a fold borrows disjoint frames in order and leaves the section on failure'
     assert.equal(fold(at, 0, ()=>assert.fail('empty read'), 7), 7);
     assert.throws(()=>fold(at, 4, ()=>{ throw new Error('interrupted'); }, 0), /interrupted/);
     assert.equal(fold(at, 4, (n, offset, bytes)=>n + bytes.length, 0), 4);
+});
+
+test('a range from the run writes across disjoint frames', async()=>{
+    const run = await spaceRun();
+    const h = spaceHost({ run });
+    backDisjoint(h, 0x40010000);
+    const at = 0x4000f800;
+    const source = new Uint8Array(run.memory.buffer, run.place(8192), 8192);
+    for (let i = 0; i < source.length; i++)
+    {
+        source[i] = i * 7 + 3;
+    }
+    h.writePhysical(at - 1, new Uint8Array(4098).fill(71));
+    h.writePhysical(at, source, 9, 4096);
+    assert.deepEqual(h.readPhysical(at, 4096, true), source.slice(9, 4105));
+    assert.equal(h.readPhysical(at - 1, 1)[0], 71);
+    assert.equal(h.readPhysical(at + 4096, 1)[0], 71);
+    run.give(source.byteOffset);
 });
 
 test('bytes read into a buffer at an offset are the fold\'s, across disjoint frames, short'
@@ -2504,7 +2573,8 @@ test('a fresh thread\'s block starts at 0x27f and MXCSR 0x1f80, not its creator\
     assert.equal(h.readReg32('ebx'), 0x1234, 'the rest of the template stays');
 });
 
-test('rdtsc counts the guest\'s clock once one is given, at CORK_TSC_MHZ, never backward', ()=>{
+test('rdtsc counts the guest\'s clock once one is given, at CORK_TSC_MHZ, never backward', t=>{
+    t.mock.method(performance, 'now', ()=>1000);
     const h = host();
     const perMs = BigInt(CORK_TSC_MHZ) * 1000n;
     let ms = 5000;
@@ -2518,15 +2588,16 @@ test('rdtsc counts the guest\'s clock once one is given, at CORK_TSC_MHZ, never 
         return BigInt(h.readReg32('edx') >>> 0) << 32n | BigInt(h.readReg32('eax') >>> 0);
     };
     const first = read();
-    assert.ok(first >= 5000n * perMs && first < 5016n * perMs + 1n,
-        `the guest's 5 s in ticks, within a credit: ${first}`);
+    assert.equal(first, 5000n * perMs);
     ms = 5100;
     h.publishGuestClock();
     const second = read();
-    assert.ok(second - first >= 99n * perMs && second - first < 116n * perMs + 1n,
-        `a tenth of a second of guest time reads as a tenth of the rate: ${second - first}`);
+    assert.equal(second - first, 100n * perMs);
     const third = read();
     assert.ok(third > second, 'the guest clock standing still, the counter still moves on');
+    ms = 0;
+    h.publishGuestClock();
+    assert.equal(read(), third + 1n, 'an earlier sample cannot take back a tick past 32 bits');
 });
 
 test('rdtsc goes on with the host from the moment the guest\'s clock was moved, to a credit\'s cap',
@@ -2765,6 +2836,61 @@ const PAST_4_GIB = [0x48, 0xb8, ...new Uint8Array(new BigUint64Array([BigInt(DAT
     0x48, 0x8b, 0x08, 0x48, 0x83, 0xc1, 0x01, 0x48, 0x89, 0x48, 0x08, 0xba, 0x40, 0, 0, 0,
     0xff, 0xca, 0x75, 0xfc, 0xf4];
 
+test('a framed long mode layout needs a space wider than 4 GiB', async t=>{
+    const run = await spaceRun();
+    t.after(()=>run.close());
+    assert.throws(()=>spaceHost({ bits: 64, space: 2 ** 32, run }), /state page/);
+});
+
+test('long mode retries even a low address by its page fault when its frame is away',
+    async t=>{
+        const run = await spaceRun();
+        t.after(()=>run.close());
+        const pageFile = testPageFile();
+        const h = spaceHost({ bits: 64, space: SPACE_64, run, pageFile,
+            cork: { wasmInterpreter: false, translate: false } });
+        assert.ok(h.back(0x20000, 0x30000));
+        assert.ok(h.back(0x40000000, 0x40010000));
+        h.writePhysical(0x40000008, Uint8Array.of(0x5a));
+        h.frames().evictNow(0x40000000, 0x10000);
+        h.frames().settle();
+        assert.equal(pageFile.out.size, 1);
+        // mov eax, [rcx]; hlt
+        h.writePhysical(0x20000, Uint8Array.of(0x8b, 0x01, 0xf4));
+        h.writeReg64('rcx', 0x40000008n);
+        h.writeReg64('rip', 0x20000n);
+        let faults = 0;
+        const runtime = h.cork();
+        const reached = runtime.closedReached;
+        runtime.closedReached = ()=>{
+            faults++;
+            reached?.();
+        };
+        h.runSlice(10);
+        assert.ok(h.halted());
+        assert.equal(h.fault(), null);
+        assert.equal(h.readReg64('rax'), 0x5an);
+        assert.equal(faults, 1, 'the host reopened the faulting address before retrying');
+    });
+
+test('long mode reports a run start and its bytes at the whole address', async t=>{
+    const run = await spaceRun();
+    t.after(()=>run.close());
+    const h = spaceHost({ bits: 64, space: SPACE_64, run, codeBase: 2 ** 32,
+        cork: { wasmInterpreter: false, translate: false } });
+    // The low dword alone would put the code at the park loop.
+    const code = 0x100100000;
+    assert.ok(h.back(code, code + 0x10000));
+    assert.ok(h.back(0x20000, 0x30000));
+    // add [rax], al; hlt
+    h.writePhysical(code, Uint8Array.of(0, 0, 0xf4));
+    h.writeReg64('rax', 0x20001n);
+    h.writeReg64('rip', BigInt(code));
+    assert.equal(h.runSlice(10), 2);
+    assert.equal(h.fault(), null);
+    assert.match(h.recentStarts().at(-1) ?? '', /100100000:0000f4/);
+});
+
 // A 64-bit process's space past 4 GiB is Cellar's frames as a 32-bit one's is: a frame
 // there is backed, read and written by its whole address on every tier and by the host,
 // put out to the page file and brought back.
@@ -2782,6 +2908,7 @@ for (const tier of ['JavaScript', 'wasm', 'translated'])
             const frame = Math.floor(code / 0x10000) * 0x10000;
             assert.equal(h.back(frame, frame + 0x10000), true, 'the code frame');
             assert.equal(h.back(DATA_64, DATA_64 + 0x10000), true, 'a frame at 12 GiB');
+            assert.ok(h.back(0, 0x10000), 'the same frame number in the low block is resident');
             h.writePhysical(DATA_64, Uint8Array.of(0x41));
             const frames = h.frames();
             frames.evictNow(DATA_64, 0x10000);
@@ -3869,4 +3996,24 @@ test('the host zeroes exactly its range, edges off an eight, across frames and t
     assert.deepEqual(plain.block(), before, 'the engine\'s pages untouched');
     assert.deepEqual([...plain.readPhysical(0x800, 4)], [0, 0, 0, 0]);
     assert.deepEqual([...plain.readPhysical(0x6000 - 5, 4)], [0, 0xa5, 0xa5, 0xa5]);
+});
+
+test('aligned and block writes keep their byte count past four gigabytes', async()=>{
+    const cpu = host();
+    const block = Uint8Array.of(1, 2, 3, 4);
+    for (let k = 0; k < 4096; k++)
+    {
+        cpu.wrote(0x100000, 1 << 20);
+    }
+    const before = cpu.hostWrittenBytes();
+    const calls = cpu.hostWrites();
+    const bytes = await bytesPerCall(()=>{
+        cpu.writeU32Data(0x20004, 1234);
+        cpu.writeData(0x20008, block);
+    });
+    assert.ok(before >= 2 ** 32);
+    assert.equal(cpu.hostWrittenBytes() - before, (cpu.hostWrites() - calls) * 4);
+    assert.equal(cpu.readU32(0x20004), 1234);
+    assert.equal(cpu.readU32(0x20008), 0x04030201);
+    assert.ok(bytes < 16, `${bytes} bytes a pair of stores`);
 });

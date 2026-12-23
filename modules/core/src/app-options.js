@@ -512,8 +512,10 @@
  *     nothing -- so a host can yield only when there is something to deliver.
  *     `pending`, and `until` below, are records the loop fills again at every
  *     turn: read at once, not kept.
+ * @property {() => void} [resumed]  Called after the yield settles, before the next
+ *     turn, so the interval can start at the actual return.
  * @property {(until: { timer: boolean, sleep: boolean, deadlineMs: number | null,
- *     wakes: Promise<unknown>[] }) => Promise<void>} wait
+ *     wakes: Promise<unknown>[] }) => Promise<unknown>} wait
  *     The turn found something waiting on the host. `sleep` says nothing at
  *     all can run until the host or the clock says so, and a host with a
  *     thread of its own may then sleep: `deadlineMs` is how long, in wall

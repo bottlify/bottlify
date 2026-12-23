@@ -62,12 +62,12 @@ const URGENT = Object.freeze({ urgent: true });
 /**
  * Memory one object keeps for its life (`hold`): `bytes` until `release`,
  * after which it is not touched again, or until `until`'s object is collected.
- * `again` (a cache room only, still held) is the same room zeroed for a new
- * length it holds at most twice over, else null: memory remade at about its size
- * (a GL buffer's store, every frame) skips the cache, whose keeper may be busy.
+ * `again` returns the whole room with its first `length` bytes zeroed, or null
+ * if released, too small or over twice what both stores need. The caller
+ * gives the previous length when the store can alternate between sizes.
  * `release` may be handed on alone; `until` and `again` are called on the hold.
  * @typedef {{ bytes: Uint8Array, release: () => void, until: (owner: object) => void,
- *     again?: (length: number) => Uint8Array | null }} Held
+ *     again?: (length: number, previous?: number) => Uint8Array | null }} Held
  */
 
 /**
@@ -101,8 +101,6 @@ class HeldRoom {
         // zeroed eight bytes a store (Cellar's `zero`), not a byte at a time.
         zero(got.bytes, 0, length);
         this.bytes = got.bytes.subarray(0, length);
-        /** The view of the length it had before. @type {Uint8Array | null} */
-        this.before = null;
         // Its own: holders hand it on alone, as a brush's or a frame's `free`.
         this.release = ()=>rooms.letGo(this);
     }
@@ -112,22 +110,15 @@ class HeldRoom {
         this.rooms.owned.register(owner, this, this);
     }
 
-    /** @param {number} next */
-    again(next){
-        if (next > this.size || next * 2 < this.size || !this.rooms.holding.has(this))
+    /** @param {number} next @param {number} [previous] */
+    again(next, previous = 0){
+        if (next > this.size || roomFor(Math.max(previous, next)) * 2 < this.size
+            || !this.rooms.holding.has(this))
         {
             return null;
         }
         zero(this.got.bytes, 0, next);
-        // The view it has where the length is the same, as a buffer re-specified alike is.
-        if (this.bytes.length !== next)
-        {
-            // And the one before: two buffers handed out by turns each take two sizes.
-            const { before } = this;
-            this.before = this.bytes;
-            this.bytes = before?.length === next ? before : this.got.bytes.subarray(0, next);
-        }
-        return this.bytes;
+        return this.got.bytes;
     }
 }
 

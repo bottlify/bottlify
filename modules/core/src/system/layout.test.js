@@ -108,6 +108,21 @@ test('a 64-bit handle is sign-extended, an address zero-extended and kept whole'
     assert.equal(words.getUint32(8, true), 0xaaaaaaaa);
 });
 
+test('a handle dword widens by sign as a bigint too, but a wide value keeps both words', ()=>{
+    const table = struct([['h', 'handle'], ['p', 'ptr']]).at(8);
+    const port = bufferPort(new Uint8Array(table.SIZE), 8);
+    for (const value of [0x7fffffffn, 0x80000000n, 0xffffffffn])
+    {
+        write(port, 0, table, 'h', value);
+        write(port, 0, table, 'p', value);
+        assert.equal(port.i64(table.h), BigInt.asIntN(32, value));
+        assert.equal(port.u64(table.p), value);
+    }
+    const wide = 0xfedcba98ffffffffn;
+    write(port, 0, table, 'h', wide);
+    assert.equal(port.u64(table.h), wide);
+});
+
 test('a LONG_PTR the program owns goes back whole and signed at either width', ()=>{
     const item = struct([['mask', 'u32'], ['lParam', 'iptr']]);
     for (const [width, values] of /** @type {[4 | 8, number[]][]} */ ([

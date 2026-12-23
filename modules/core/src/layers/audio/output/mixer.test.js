@@ -547,6 +547,18 @@ test('the open tracks are counted without building the report', async()=>{
     assert.equal(open, 1);
 });
 
+test('a producer fills a slot without making a view for each write', async()=>{
+    const mixer = createMixer({ made: soundMemory() });
+    const track = mixer.open(DIRECT);
+    const { ring } = slotView(mixer, track.slot);
+    const fill = ()=>{};
+    const made = await bytesPerCall(()=>{
+        track.writeMade(64, fill);
+        ring.consume(64);
+    });
+    assert.ok(made < 4, `${made} bytes a write`);
+});
+
 test('direct slot production rounds once, even on wrap, and cancels a failed fill', ()=>{
     const mixer = createMixer({ made: soundMemory() });
     const track = mixer.open(DIRECT);
@@ -554,23 +566,25 @@ test('direct slot production rounds once, even on wrap, and cancels a failed fil
     const end = pcm.length - 1;
     track.write(new Uint8Array(end));
     ring.consume(end);
-    assert.throws(()=>track.writeMade(6, (dst, offset)=>{
+    assert.throws(()=>track.writeMade(6, (offset, bytes, dst, at)=>{
         if (offset > 0)
         {
             throw new Error('second part');
         }
-        dst.fill(42);
+        dst.fill(42, at, at + bytes);
     }), /second part/);
     assert.equal(ring.available(), 0);
-    const frames = track.writeMade(6, (dst, offset)=>{
-        for (let i = 0; i < dst.length; i++)
+    const frames = track.writeMade(6, (offset, bytes, dst, at)=>{
+        for (let i = 0; i < bytes; i++)
         {
-            dst[i] = offset + i;
+            dst[at + i] = offset + i;
         }
-    });
+    }, 17);
     assert.equal(frames, 2);
     assert.equal(ring.available(), 6);
-    assert.deepEqual([pcm[end], ...pcm.subarray(0, 5)], [0, 1, 2, 3, 4, 5]);
-    assert.equal(track.writeMade(pcm.length, dst=>dst.fill(8)), Math.round((pcm.length - 6) / 4));
+    assert.deepEqual([pcm[end], ...pcm.subarray(0, 5)], [17, 18, 19, 20, 21, 22]);
+    assert.equal(track.writeMade(pcm.length, (_, bytes, dst, at)=>dst.fill(8, at, at + bytes)),
+        Math.round((pcm.length - 6) / 4));
+    assert.equal(pcm[end], 17, 'the unread bytes survive a short write');
     assert.equal(ring.available(), pcm.length);
 });

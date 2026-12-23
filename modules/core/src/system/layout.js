@@ -285,7 +285,21 @@ export function write(port, address, table, name, value){
         case 'u16': case 'i16': port.set16(at, Number(value)); return;
         case 'u32': case 'i32': port.set32(at, Number(value)); return;
         case 'ptr': case 'handle': {
-            const number = Number(value);
+            // A carried parameter can have all 64 bits set independently.
+            if (typeof value === 'bigint')
+            {
+                if (size === 8)
+                {
+                    port.set64(at, kind === 'handle' && value >= 0x80000000n && value <= 0xffffffffn
+                        ? BigInt.asIntN(32, value) : value);
+                }
+                else
+                {
+                    port.set32(at, Number(BigInt.asUintN(32, value)));
+                }
+                return;
+            }
+            const number = value;
             port.set32(at, number < 0 ? number >>> 0 : number % 2 ** 32);
             if (size === 8)
             {

@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { IUNKNOWN_METHODS, IID_IUNKNOWN } from '../../win32/ole32/objects.js';
 import { writeGuid, readGuid, formatGuid } from '../../../system/guid.js';
@@ -64,18 +65,18 @@ const AT = Object.freeze({
 function guestMemory(){
     const bytes = new Uint8Array(0x100000);
     const view = new DataView(bytes.buffer);
+    /** @param {number} address */
+    const u32 = address=>view.getUint32(address, true);
+    /** @param {number} address @param {number} value */
+    const setU32 = (address, value)=>view.setUint32(address, value, true);
     return {
-        bytes,
+        bytes, u32, setU32, readU32: u32, writeU32: setU32,
         /** @param {number} address @param {number} length */
         readMemory: (address, length)=>bytes.subarray(address, address + length),
         /** @param {number} address @param {Uint8Array} data */
         writeMemory: (address, data)=>bytes.set(data, address),
         /** @param {number} address */
-        u32: address=>view.getUint32(address, true),
-        /** @param {number} address */
         i32: address=>view.getInt32(address, true),
-        /** @param {number} address @param {number} value */
-        setU32: (address, value)=>view.setUint32(address, value, true),
     };
 }
 
@@ -845,6 +846,22 @@ test('GetDeviceData with a null array takes the events out, which is how a buffe
     f.memory.setU32(AT.count, 10);
     f.bridge.call(f.device, 'GetDeviceData', [DIDEVICEOBJECTDATA.SIZE, AT.data, AT.count, 0]);
     assert.equal(f.memory.u32(AT.count), 0, 'nothing is left to read');
+});
+
+test('looking at a buffered key reads the argument words in place', async()=>{
+    const f = keyboard();
+    setBufferSize(f, f.device, 32);
+    f.dinput.post({ kind: 'key', code: DIK_A, down: true });
+    f.memory.setU32(AT.count, 1);
+    const args = [DIDEVICEOBJECTDATA.SIZE, AT.data, AT.count, 1];
+    const { object, methods } = f.bridge.recordAt(f.device);
+    const read = methods.find((/** @type {any} */ m)=>m.name === 'GetDeviceData').invoke;
+    const made = await bytesPerCall(()=>{ read(object, args); });
+    Object.defineProperty(args, Symbol.iterator, { get: ()=>assert.fail('iterated the call') });
+    assert.equal(read(object, args), DI_OK);
+    assert.equal(f.memory.u32(AT.count), 1);
+    assert.equal(f.memory.u32(AT.data + DIDEVICEOBJECTDATA.dwOfs), DIK_A);
+    assert.ok(made < 4, `${made} bytes a buffered read`);
 });
 
 test('DIGDD_PEEK leaves the events where they were', ()=>{

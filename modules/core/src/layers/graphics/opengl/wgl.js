@@ -98,7 +98,10 @@ const TEXTURE_TARGETS = new Set(/** @type {number[]} */ ([WGL.NO_TEXTURE_ARB, WG
 /**
  * @typedef {Object} WglGdi
  * @property {(hdc: number) => DrawableInfo | null} describeDrawable
- *           Null for a handle that is not a device context at all.
+ *           Read the live DC in this call only. Its size and memory flag
+ *           can be getters, lost in a spread or a message. Null for an invalid DC.
+ *           A CS_CLASSDC moved to another window uses that window's key and
+ *           pixel format. Even GetWindowDC gives GL the client area's size.
  * @property {(hdc: number) => import('./wgl-bitmap.js').BitmapSurface | null} [bitmapSurface]
  *           The bitmap a memory DC has selected, and its pixels.
  * @property {(width: number, height: number) => number} [createPbufferDc]

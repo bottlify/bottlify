@@ -917,9 +917,11 @@ function createSharedMixer(options){
              * or publish a prefix. The callback is synchronous and cannot
              * retain the slot or re-enter the mixer.
              * @param {number} length
-             * @param {(bytes: Uint8Array, offset: number) => void} produce
+             * @param {(from: number, bytes: number, into: Uint8Array, at: number) => void} produce
+             *     the guest port's snapshot or a decoder with the same destination range
+             * @param {number} [source]  first byte in the source or decoded stream
              */
-            writeMade(length, produce){
+            writeMade(length, produce, source = 0){
                 const take = Math.min(length, ring.free());
                 if (take > 0)
                 {
@@ -928,10 +930,10 @@ function createSharedMixer(options){
                     let publish = 0;
                     try
                     {
-                        produce(pcm.subarray(at, at + first), 0);
+                        produce(source, first, pcm, at);
                         if (take > first)
                         {
-                            produce(pcm.subarray(0, take - first), first);
+                            produce(source + first, take - first, pcm, 0);
                         }
                         publish = take;
                     }

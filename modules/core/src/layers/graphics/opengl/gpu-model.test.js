@@ -155,12 +155,13 @@ test('a context on the model renderer takes the draws gpu.js takes and reads wha
         'the client vertices a draw reaches were read');
 });
 
-test('the model renderer presents the drawable\'s size, and nothing before attach', ()=>{
+test('the model renderer counts a frame only after attach', ()=>{
     const model = createModelRenderer();
     const context = {};
-    assert.equal(model.present(context), null);
-    model.attach(context, { width: 0, height: 20 });
-    assert.deepEqual(model.present(context), { width: 1, height: 20 });
+    assert.equal(model.present(context), false);
+    model.attach(context);
+    assert.equal(model.present(context), true);
+    assert.equal(model.diagnostics().frames, 1);
 });
 
 test('a client-array draw on the model renderer makes no record of its slots, bounds or reads',

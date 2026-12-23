@@ -63,9 +63,9 @@ const RESERVED = 2;
  *     Who is being charged, one element: what `charging` swaps, for a caller
  *     that swaps it itself with numbers `writer` gave it.
  * @property {(length: number) => void} charge
- * @property {() => { writer: number, bytes: number }} publish
- *     The busiest writer of the frame just closed, as a dictionary id, and
- *     what it wrote. Resets the frame's tally.
+ * @property {(counters: import('@bottlify/cellar').Table) => void} publish
+ *     Write the busiest writer's dictionary id and byte count in the frame
+ *     counters and begin a new tally.
  */
 
 /**
@@ -113,10 +113,9 @@ export function createWriterAccount({ table, intern }){
     };
 
     const frameBytes = new Float64Array(table.rows);
-    const frameStamp = new Int32Array(table.rows);
+    const frameStamp = new Uint32Array(table.rows);
     let generation = 1;
-    let topSlot = NO_CALL;
-    let topBytes = 0;
+    let topSlot = -1;
     // Who is being charged, as a cell rather than a variable: the bridge sets
     // it around every host call, and a typed array's element is a store
     // where `charging` is a call into this instance.
@@ -165,20 +164,22 @@ export function createWriterAccount({ table, intern }){
                 frameBytes[row] = 0;
             }
             const bytes = frameBytes[row] += length;
-            if (bytes > topBytes)
+            if (bytes > (topSlot < 0 ? 0 : frameBytes[topSlot]))
             {
-                topBytes = bytes;
                 topSlot = row;
             }
         },
 
-        publish(){
-            const writer = topBytes > 0 ? ids[topSlot] : -1;
-            const bytes = topBytes;
-            generation++;
-            topSlot = NO_CALL;
-            topBytes = 0;
-            return { writer, bytes };
+        publish(counters){
+            counters.set(0, 0, topSlot < 0 ? -1 : ids[topSlot]);
+            counters.set(0, 1, topSlot < 0 ? 0 : frameBytes[topSlot]);
+            topSlot = -1;
+            generation = generation + 1 >>> 0;
+            if (generation === 0)
+            {
+                frameStamp.fill(0);
+                generation = 1;
+            }
         },
     };
 }

@@ -172,12 +172,8 @@ export function createBridgeModule(){
             /** @type {any[]} */
             const events = [];
             const recording = config?.record ?? 0;
-            /** @param {any} event */
-            const record = event=>{
-                if (recording === 0)
-                {
-                    return;
-                }
+            /** @type {((event: any) => void) | undefined} */
+            const record = recording === 0 ? undefined : event=>{
                 events.push(event);
                 if (events.length > recording)
                 {
@@ -187,10 +183,7 @@ export function createBridgeModule(){
 
             state.parking = createParking({
                 kernel,
-                // Wired only when recording: the event is built before it is
-                // kept or dropped, and building one per call for nobody was an
-                // allocation on every crossing.
-                onBegin: recording === 0
+                onBegin: record === undefined
                     ? undefined
                     : /** @param {any} frame */ frame=>record({
                         t: 'call', name: frame.name, thread: frame.thread?.name,
@@ -235,18 +228,16 @@ export function createBridgeModule(){
                     return;
                 }
                 const thread = kernel.currentThread();
-                // Everything wanted of the frame is taken now: it describes this
-                // call only until the dispatcher's next one.
-                const { name, restingStack, hostReturn, zeroExtends } = frame;
-                record({ t: 'park', name, thread: thread?.name });
+                const { name, zeroExtends } = frame;
+                record?.({ t: 'park', name, thread: thread?.name });
                 // Where it returns to was read before the handler ran: a handler
                 // that called the guest back has since written over that part of
                 // the stack, so reading it now would find an argument.
                 kernel.holdThread();
-                state.callbacks.suspended(thread, { name, restingStack, hostReturn });
+                state.callbacks.suspended(thread, frame);
                 answer.then(
                     value=>{
-                        record({ t: 'finish', name, thread: thread?.name });
+                        record?.({ t: 'finish', name, thread: thread?.name });
                         if (isContinuation(value))
                         {
                             state.callbacks.transfer(thread, value.registers, value.below);
@@ -282,13 +273,13 @@ export function createBridgeModule(){
              */
             const driveNow = (token, frame)=>{
                 const thread = kernel.currentThread();
-                const { name, restingStack, hostReturn, freeStack, zeroExtends } = frame;
-                record({ t: 'drive', name, thread: thread?.name });
+                const { name, freeStack, zeroExtends } = frame;
+                record?.({ t: 'drive', name, thread: thread?.name });
                 state.drive.call = name;
                 // From the call's first guest routine to its answer: the steps'
                 // own time (`ms`) and the guest's between them.
                 const driveBegan = performance.now();
-                state.callbacks.suspended(thread, { name, restingStack, hostReturn });
+                state.callbacks.suspended(thread, frame);
                 /**
                  * @param {import('./internal/drive.js').GuestCall} call
                  * @param {number} [stackAtRest]
@@ -342,7 +333,7 @@ export function createBridgeModule(){
                         drive.worstCallMs = callMs;
                         drive.worstCall = name;
                     }
-                    record({ t: 'finish', name, thread: thread?.name });
+                    record?.({ t: 'finish', name, thread: thread?.name });
                     token.onDone?.(isReturning(value) ? value.value : value);
                     if (isContinuation(value) || isReturning(value))
                     {
@@ -521,7 +512,7 @@ export function createBridgeModule(){
                     {
                         // A routine steps sent the thread into: the next step
                         // runs here, and the thread goes on in this slice.
-                        record({ t: 'returned', thread: thread?.name });
+                        record?.({ t: 'returned', thread: thread?.name });
                         // The handler's next step runs here, as host work in
                         // the guest's slice: its own phase, or a report reads
                         // it as the guest's.
@@ -550,7 +541,7 @@ export function createBridgeModule(){
                     // its answer: the sentinel stub is about to `ret` into whatever
                     // the callback left on the stack, which is not code.
                     kernel.holdThread();
-                    record({ t: 'returned', thread: kernel.currentThread()?.name });
+                    record?.({ t: 'returned', thread: kernel.currentThread()?.name });
                     state.callbacks.returned(kernel.currentThread());
                     return;
                 }
@@ -888,7 +879,7 @@ export function createBridgeModule(){
                         throw new Error('bridge: a guest callback made after an await must name'
                             + ' the thread whose call it answers');
                     }
-                    record({
+                    record?.({
                         t: 'guest', entry: entry >>> 0, thread: runOn?.name,
                         by: state.parking.chain().at(-1) ?? null, named: thread !== undefined,
                     });
@@ -1004,11 +995,11 @@ export function createBridgeModule(){
                         return;
                     }
                     cpu.writeReg32('eip', cpu.parkAddress());
-                    record({ t: 'park', name: where.name, thread: thread?.name });
+                    record?.({ t: 'park', name: where.name, thread: thread?.name });
                     state.callbacks.suspended(thread, where);
                     answer.then(
                         value=>{
-                            record({ t: 'finish', name: where.name, thread: thread?.name });
+                            record?.({ t: 'finish', name: where.name, thread: thread?.name });
                             if (isContinuation(value))
                             {
                                 state.callbacks.transfer(thread, value.registers, value.below);

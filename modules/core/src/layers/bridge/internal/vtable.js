@@ -5,6 +5,7 @@
  */
 
 import { signedAnswer, unsignedAddress } from './arguments.js';
+import { argumentArray } from './dispatch.js';
 import { isDriven } from './drive.js';
 import { Convention } from './conventions.js';
 import { formatGuid } from '../../../system/guid.js';
@@ -408,12 +409,9 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
             slots = table.map((method, index)=>{
                 // What the method's `sig` declares, a field it names beside it in its place.
                 const declared = declaredBy(method, { method: true });
-                // The arguments after the interface pointer, in an array the
-                // method keeps between calls: made once, not per call. An
-                // implementation that answers with a promise still holds it
-                // when the next call comes, so that call gets a new one.
-                /** @type {number[]} */
-                let rest = new Array(((declared.argBytes ?? 0) >>> 2) - 1);
+                // A method receives the words after the interface pointer.
+                // A promise or a guest callback can outlive the next call.
+                let rest = argumentArray(((declared.argBytes ?? 0) >>> 2) - 1);
                 // Made once here, so that no method has to at each use of one.
                 const addresses = (declared.addresses ?? []).filter(at=>at > 0);
                 const unsigned = Object.entries(declared.numbers ?? {})
@@ -472,9 +470,9 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                         }
                         const answer = dispatch(owner.object, owner.interfaceId, index,
                             owner.methods[index] ?? method, given, declared.returns !== undefined);
-                        if (typeof answer?.then === 'function')
+                        if (waiting(answer))
                         {
-                            rest = new Array(given.length);
+                            rest = argumentArray(given.length);
                         }
                         return answer;
                     },
@@ -724,11 +722,6 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                     unimplemented?.(`${interfaceId}::${method.name}`);
                     return 0x80004001;
                 }
-                // A method that has to call back into guest code answers with a
-                // promise, and the dispatcher parks the caller until it
-                // settles, or with steps the bridge runs. Coercing either here
-                // would hand the guest a zero -- which is S_OK -- while the
-                // work it was waiting for had not started.
                 return thenableOrAnswer(method.invoke(object, args), address);
         }
     }
@@ -750,14 +743,17 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         return typeof owed?.then === 'function' ? owed.then(()=>left) : left;
     }
 
+    /** @param {any} answer */
+    const waiting = answer=>typeof answer?.then === 'function' || isDriven(answer);
+
     /**
-     * A result on its way to the guest: a dword, an address or a LONG_PTR whole, or a
-     * promise the dispatcher will park the caller on until it settles.
+     * Leave a promise or a sequence of guest calls to the dispatcher.
+     * Coercing one here would return 0 (S_OK) before the work even began.
      *
      * @param {any} answer @param {boolean} [address]
      */
     const thenableOrAnswer = (answer, address)=>(
-        typeof answer?.then === 'function' || isDriven(answer) ? answer
+        waiting(answer) ? answer
             : typeof answer === 'bigint' ? answer
                 : address ? unsignedAddress(answer) : signedAnswer(answer));
 

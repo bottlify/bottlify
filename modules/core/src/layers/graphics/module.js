@@ -11,7 +11,7 @@ import { deviceLoss } from './webgpu/loss.js';
 import { blockTexturesOn } from './webgpu/features.js';
 import { createDirectDraw } from './ddraw/objects.js';
 import { createDirect3D8 } from './d3d8/device.js';
-import { publishFigures } from './figures.js';
+import { markWorkerFrame, publishFigures } from './figures.js';
 import { ringTrace } from './d3d8/commands.js';
 import { createDirect3D9 } from './d3d9/device.js';
 import { createDirect3D10 } from './d3d10/root.js';
@@ -400,39 +400,6 @@ const roomsOf = cache=>({ scratch: name=>cache.scratch(name),
     hold: (name, length)=>cache.hold(name, length) });
 
 /** The graphics layer's module for one graph; see `bringLayers`. */
-/**
- * The drawable OpenGL sees for a device context: a window's is its client
- * area, whichever of its DCs names it, as one from GetWindowDC spans the frame
- * too (Wine's opengl32 test_window_dc). Anything else is as gdi32 describes it. The size is
- * put into the description, made for this one asking.
- *
- * @template {{ window: number, width: number, height: number }} T
- * @param {T | null} drawable
- * @param {ReadonlyArray<{ hwnd: unknown, client?: { left: number, top: number,
- *     right: number, bottom: number } }>} windows
- * @returns {T | null}
- */
-export function clientDrawable(drawable, windows){
-    if (!drawable || drawable.window === 0)
-    {
-        return drawable;
-    }
-    for (let k = 0; k < windows.length; k++)
-    {
-        const { hwnd, client } = windows[k];
-        if (Number(hwnd) === drawable.window)
-        {
-            if (client)
-            {
-                drawable.width = client.right - client.left;
-                drawable.height = client.bottom - client.top;
-            }
-            break;
-        }
-    }
-    return drawable;
-}
-
 export function createGraphicsModule(){
     /**
      * The desktop's presents at a paint, those kept back (`presentDesktop`),
@@ -976,9 +943,8 @@ export function createGraphicsModule(){
                     // A context's command ring read where it lies.
                     sharedMemory: services.sharedMemory, placedRun: services.placedRun,
                     screen: ()=>services.screen,
-                    // With a device, contexts draw on it through the one backend
-                    // and claim their pictures with the presenter; without one
-                    // they draw on the processor, which is the headless build.
+                    // A device queues the frame itself. A headless build
+                    // draws on the processor and presents guest pixels.
                     backend: device ? ()=>api.backend() : undefined,
                     createSampler: device
                         ? (/** @type {any} */ descriptor)=>device.device.createSampler(descriptor)
@@ -995,8 +961,7 @@ export function createGraphicsModule(){
                     // every buffer object's store, which a recorded context keeps
                     // too: it answers the program's reads of it.
                     holds,
-                    watchWrites: services.watchWrites,
-                    presenter: ()=>state.shown,
+                    watchWrites: (address, length)=>memory.watchWrites(address, length, true),
                     frameQueued,
                     // The same per-draw account the Direct3D 8 device takes, on
                     // the device handle for the same reason: only the assembling
@@ -1012,8 +977,7 @@ export function createGraphicsModule(){
                     // would be a drawable of its own and a format set on one
                     // would be lost to the next.
                     /** @param {number} hdc */
-                    describeDrawable: hdc=>clientDrawable(win32.gdi().describeDrawable(hdc),
-                        win32.windows()),
+                    describeDrawable: hdc=>win32.gdi().describeDrawable(hdc),
                     /** @param {number} window */
                     windowLives: window=>win32.windows().some(
                         (/** @type {{ hwnd: string }} */ each)=>Number(each.hwnd) === window),
@@ -1147,6 +1111,7 @@ export function createGraphicsModule(){
                             device: device.device,
                             queue: device.queue,
                             presentTo: device.presentTo,
+                            run: config?.run,
                             scratches,
                         });
                     }
@@ -1167,12 +1132,13 @@ export function createGraphicsModule(){
                  */
                 answered: deadline=>state.remote?.answered(deadline) ?? Promise.resolve(),
 
-                /**
-                 * The graphics worker's frames, summed so far
-                 * (`remote/channel.js` WorkerFrameTimes); null without a
-                 * worker or before its first present.
-                 */
-                workerFrameTimes: ()=>state.remote?.frameTimes() ?? null,
+                /** @param {Parameters<typeof markWorkerFrame>[1]} [journal] */
+                markWorkerFrame(journal){
+                    if (state.remote)
+                    {
+                        markWorkerFrame(state.remote.measurements(), journal);
+                    }
+                },
 
                 /**
                  * The hardware behind the device, as the assembling caller knows
@@ -1284,10 +1250,10 @@ export function createGraphicsModule(){
                 windows: ()=>win32.windowSurfaces(),
             });
 
-            // The exclusive-mode picture and its window, while one holds the
-            // screen; null when the screen is the desktop's.
-            /** @type {{ surface: any, window: number } | null} */
+            /** @typedef {import('./webgpu/internal/presenter.js').Picture} Picture */
+            /** @type {Picture | null} The exclusive picture, kept across desktop paints. */
             let fullScreen = null;
+            let fullScreenWindow = 0;
 
             /**
              * Copies the rectangles of a primary surface into a surface of the
@@ -1352,40 +1318,42 @@ export function createGraphicsModule(){
             };
 
             /**
-             * Shows a DirectDraw primary surface.
-             *
-             * A primary belongs to a window -- the one the program named when it
-             * set its cooperative level, else its topmost. Windowed, its pixels
-             * are that window's client area: they go into the window's surface,
-             * and the screen is composed with them where the window is. In
-             * exclusive mode the picture is the screen, with every window above
-             * the program's and every control inside it over the picture. A
-             * picture with nothing over it is shown as it is, which is the common
-             * case and costs no copy; that is decided from the window list rather
-             * than from any flag.
-             *
-             * @param {import('./webgpu/internal/presenter.js').PresentableSurface} surface
-             * @param {number} [window]    The cooperative window, or zero.
+             * A primary belongs to the cooperative window or, without one,
+             * the program's top window. Only guest pixels the size of the
+             * screen need composition here. A GPU picture needs no copy.
+             * @param {Picture} surface
+             * @param {number} [window]  The cooperative window, or zero.
              * @param {boolean} [exclusive]
              */
-
             const presentPrimary = (surface, window = 0, exclusive = false)=>{
-                fullScreen = exclusive ? { surface, window } : null;
+                fullScreen = exclusive ? surface : null;
+                fullScreenWindow = window;
                 if (!exclusive)
                 {
-                    state.shown.overlay(null, []);
+                    state.shown.overlay(null);
                 }
                 const screen = services.screen;
-                // A picture the GPU owns has nothing worth reading in guest
-                // memory, and a primary of another size than the screen has no
-                // place on it. Such a primary is shown as it is: the windows
-                // over a GPU's full-screen picture are laid over it at a paint
-                // (`veilOver`); over a primary of another size they are not seen.
+                if (typeof surface === 'number' || state.shown.isClaimed(surface.buffer)
+                    || surface.width !== screen.width || surface.height !== screen.height)
+                {
+                    state.shown.present(surface);
+                    return;
+                }
+                composePrimary(surface, window, exclusive);
+            };
+
+            /**
+             * A windowed primary fills its owner's client area. In exclusive
+             * mode the primary fills the screen beneath the owner's controls
+             * and the windows above it. With nothing above, show it directly.
+             * @param {import('./webgpu/internal/presenter.js').PresentableSurface} surface
+             * @param {number} window @param {boolean} exclusive
+             */
+            const composePrimary = (surface, window, exclusive)=>{
+                const screen = services.screen;
                 const wholeScreen = { left: 0, top: 0, right: screen.width, bottom: screen.height };
-                const usable = !state.shown.isClaimed(surface.buffer)
-                    && surface.width === screen.width && surface.height === screen.height;
-                const windows = usable ? win32.windows() : [];
-                if (usable && !exclusive)
+                const windows = win32.windows();
+                if (!exclusive)
                 {
                     const owning = primaryOwner(windows, window);
                     const top = owning
@@ -1405,7 +1373,7 @@ export function createGraphicsModule(){
                         }
                     }
                 }
-                const region = usable && exclusive
+                const region = exclusive
                     ? uncoveredRegion(windows, window, exclusive, wholeScreen) : null;
                 const target = region ? screens.screen() : null;
                 if (!region || !target || (region.length === 1 && sameRect(region[0], wholeScreen)))
@@ -1609,8 +1577,9 @@ export function createGraphicsModule(){
                 callGuest: call=>bridge.callGuest(call),
                 currentThread: ()=>bridge.callerThread(),
                 scratch: {
-                    /** @param {number} bytes */
-                    allocate: bytes=>win32.heap().allocate(bytes, { owner: SCRATCH }),
+                    /** The process heap holds each small block's size in guest memory.
+                     * @param {number} bytes */
+                    allocate: bytes=>win32.processHeapAllocate(bytes),
                     /** @param {number} address */
                     free: address=>win32.heap().free(address),
                 },
@@ -1740,16 +1709,17 @@ export function createGraphicsModule(){
                     // flip on the screen, and showing the desktop instead kept
                     // the dialog's controls drawn over the picture.
                     const held = fullScreen;
-                    const owner = held && `0x${(held.window >>> 0).toString(16)}`;
+                    const window = fullScreenWindow;
+                    const owner = held && `0x${(window >>> 0).toString(16)}`;
                     if (held && !win32.applicationDeactivated()
                         && win32.windows().some(
                             (/** @type {ListedWindow} */ listed)=>listed.hwnd === owner))
                     {
-                        if (state.shown.isClaimed(held.surface.buffer))
+                        if (typeof held === 'number' || state.shown.isClaimed(held.buffer))
                         {
-                            veilOver(held.window);
+                            veilOver(window);
                         }
-                        presentPrimary(held.surface, held.window, true);
+                        presentPrimary(held, window, true);
                         return;
                     }
                     // A full-screen Direct3D device's picture is the screen too,
@@ -1834,9 +1804,8 @@ export function createGraphicsModule(){
                 metrics: log.metrics,
                 intern: text=>log.intern(text),
                 shown: ()=>state.presenter?.shown?.() ?? null,
-                figures: ()=>(state.remote ? state.remote.figures()
-                    : state.seam?.figures?.() ?? null),
-                worker: ()=>state.remote?.phases() ?? null,
+                figures: ()=>state.seam?.figures?.() ?? null,
+                worker: ()=>state.remote?.measurements() ?? null,
             }));
 
             current = state;

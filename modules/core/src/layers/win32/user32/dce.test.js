@@ -157,6 +157,27 @@ test('a CS_OWNDC context taken before its window was resized describes the windo
 /** @param {{ width: number, height: number } | null} drawable */
 const size = drawable=>[drawable?.width, drawable?.height];
 
+test('GetWindowDC spans the frame but OpenGL draws in the client area', async()=>{
+    const { context, name } = await screen();
+    const { fns, gdi } = context;
+    const caption = 0xc00000;
+    const hwnd = await fns.CreateWindowExA.handler([0, name, name,
+        WS_VISIBLE | caption, 0, 0, 200, 150, 0, 0, HINSTANCE, 0]);
+    const whole = fns.GetWindowDC.handler([hwnd]);
+    const client = fns.GetDC.handler([hwnd]);
+    const check = ()=>{
+        const { width, height } = context.clientSize(hwnd);
+        const outer = context.windowRect(hwnd);
+        assert.ok(height < outer.bottom - outer.top);
+        assert.deepEqual(size(gdi.describeDrawable(whole)), [width, height]);
+        assert.deepEqual(size(gdi.describeDrawable(client)), [width, height]);
+    };
+    check();
+    await fns.SetWindowPos.handler([hwnd, 0, 0, 0, 240, 180,
+        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW]);
+    check();
+});
+
 test('a CS_CLASSDC class hands its one context to whichever window asks', async()=>{
     const { context, make } = await classed(CS_CLASSDC);
     const { fns, gdi32 } = context;
@@ -164,9 +185,11 @@ test('a CS_CLASSDC class hands its one context to whichever window asks', async(
     const second = await make(120, 10);
     const hdc = fns.GetDC.handler([first]);
     gdi32.SetROP2.handler([hdc, R2_BLACK]);
+    assert.equal(context.gdi.describeDrawable(hdc)?.key, `window:${first}`);
     assert.equal(fns.GetDC.handler([second]), hdc, 'the class\'s one context');
     assert.equal(gdi32.GetROP2.handler([hdc]), R2_BLACK, 'with what was set in it');
     assert.equal(fns.WindowFromDC.handler([hdc]), second, 'on the window that asked');
+    assert.equal(context.gdi.describeDrawable(hdc)?.key, `window:${second}`);
     fns.ReleaseDC.handler([first, hdc]);
     assert.equal(fns.WindowFromDC.handler([hdc]), second);
 });

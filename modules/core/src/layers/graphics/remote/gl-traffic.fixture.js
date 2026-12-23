@@ -85,7 +85,7 @@ export async function glTraffic(options = {}){
     const ends = [];
     /** @type {ReturnType<typeof createSender> | null} */
     let sender = null;
-    /** @type {PromiseLike<unknown>[]} */
+    /** @type {(PromiseLike<unknown> | null)[]} */
     const queued = [];
     /** @type {any} */
     let playedSide = null;
@@ -107,14 +107,11 @@ export async function glTraffic(options = {}){
         } },
         screen: ()=>({ width: 64, height: 64 }),
         present: ()=>{},
-        presenter: ()=>({ claim: ()=>{} }),
         backend: ()=>backend,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: (/** @type {PromiseLike<unknown> | null | undefined} */ settled)=>{
-            if (settled)
-            {
-                queued.push(settled);
-            }
+            // An immediate replay is on the queue already.
+            queued.push(settled ?? null);
             return null;
         },
         remote: remote ? (/** @type {any} */ factory, /** @type {any} */ services)=>{

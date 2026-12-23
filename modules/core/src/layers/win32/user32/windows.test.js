@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createMessageQueue } from './messages.js';
 import {
     DEVMODEA, DM_PELSHEIGHT, DM_PELSWIDTH, MSG, RECT, WNDCLASSA, WNDCLASSEXA,
@@ -323,7 +324,6 @@ function setup({
     /** Every event SendInput and its spellings handed the input layer. @type {any[]} */
     const inputs = [];
 
-    /** @type {import('./windows.js').WindowService | null} */
     /** @type {import('./windows.js').WindowService | null} */
     let service = null;
     const fns = createWindowFunctions({
@@ -1380,6 +1380,56 @@ test('SetWindowLong of a style asks WM_STYLECHANGING, which may change it, then 
     assert.equal(seen.at(-1)?.asked, (after | WS_MINIMIZE) >>> 0);
 });
 
+test('style notifications release the block for every synchronous answer', ()=>{
+    for (const answer of [undefined, false, 1n])
+    {
+        let address = 0;
+        const { fns, hwnd, released } = withWindow({ heap: true, reply: message=>{
+            if (message.message === 0x7c || message.message === 0x7d)
+            {
+                address = message.lParam;
+                return answer;
+            }
+            return 1;
+        } });
+        released.length = 0;
+        const old = fns.GetWindowLongA.handler([hwnd, GWL_STYLE]);
+        assert.equal(fns.SetWindowLongA.handler([hwnd, GWL_STYLE, 4]), old);
+        assert.ok(address);
+        assert.deepEqual(released, [address]);
+    }
+});
+
+test('a failed style notification gives its guest block back exactly once', async()=>{
+    const [changing, changed] = [0x7c, 0x7d];
+    const error = new Error('failed window procedure');
+    let fail = changing;
+    let address = 0;
+    const { fns, hwnd, released } = withWindow({ heap: true, reply: message=>{
+        if (message.message !== fail)
+        {
+            return 1;
+        }
+        address = message.lParam;
+        if (fail === changing)
+        {
+            throw error;
+        }
+        return Promise.reject(error);
+    } });
+    released.length = 0;
+    const change = ()=>fns.SetWindowLongA.handler([hwnd, GWL_STYLE, 4]);
+    assert.throws(change, error);
+    assert.ok(address);
+    assert.deepEqual(released, [address]);
+    released.length = 0;
+    fail = changed;
+    const pending = change();
+    assert.deepEqual(released, []);
+    await assert.rejects(pending, error);
+    assert.deepEqual(released, [address]);
+});
+
 test('SetLayeredWindowAttributes records what GetLayeredWindowAttributes reads back', async()=>{
     const { fns, memory, hwnd, errors } = withWindow();
     const GWL_EXSTYLE = -20;
@@ -1719,6 +1769,37 @@ test('a window whose procedure says the pointer passes through passes it beneath
     assert.deepEqual(press(), [under, WM_NCLBUTTONDOWN, HTCAPTION, (y << 16 | x) >>> 0]);
 });
 
+test('a PeekMessage inside a hit test keeps its own range and removal flag', async()=>{
+    const WM_NCHITTEST = 0x0084;
+    const HTCLIENT = 1;
+    const other = 0x0401;
+    let hits = 0;
+    /** @type {any} */
+    let peek;
+    const { fns, memory, queue } = setup({ reply: message=>{
+        if (message.message !== WM_NCHITTEST)
+        {
+            return 0;
+        }
+        hits++;
+        assert.equal(peek([TEXT_BUFFER, 0, other, other, PM_NOREMOVE]), 0);
+        return Promise.resolve(HTCLIENT);
+    } });
+    peek = fns.PeekMessageA.handler;
+    putClass(memory);
+    fns.RegisterClassA.handler([CLASS_STRUCT]);
+    const hwnd = createWindow(fns, memory, { style: WS_VISIBLE });
+    memory.putU32s(TEXT_BUFFER, [5, 5]);
+    fns.ClientToScreen.handler([hwnd, TEXT_BUFFER]);
+    queue.post({ hwnd: 0, message: WM_LBUTTONDOWN, wParam: 1, lParam: 0,
+        x: memory.u32(TEXT_BUFFER), y: memory.u32(TEXT_BUFFER + 4) });
+    const args = [MSG_BUFFER, hwnd, WM_LBUTTONDOWN, WM_LBUTTONDOWN, PM_REMOVE];
+    assert.equal(await peek(args), 1);
+    assert.equal(hits, 1);
+    assert.equal(memory.u32(MSG_BUFFER + MSG.message), WM_LBUTTONDOWN);
+    assert.equal(await peek(args), 0, 'the outer call removed it');
+});
+
 test('a range of messages asked for takes a click in the form the program\'s procedure '
     + 'gives it, not the one it arrived in', ()=>{
     // PeekMessage and GetMessage retrieve only the messages in the range
@@ -1994,7 +2075,9 @@ test('PeekMessageA writes MSG at the documented offsets', ()=>{
     const { fns, memory, queue, hwnd } = withWindow();
     queue.post({ hwnd, message: WM_USER, wParam: 0x1111, lParam: 0x2222, time: 7, x: 3, y: 4 });
 
-    assert.equal(fns.PeekMessageA.handler([MSG_BUFFER, 0, 0, 0, PM_REMOVE]), 1);
+    const args = [MSG_BUFFER, 0, 0, 0, PM_REMOVE];
+    Object.defineProperty(args, Symbol.iterator, { get: ()=>assert.fail('iterated the call') });
+    assert.equal(fns.PeekMessageA.handler(args), 1);
     assert.equal(memory.u32(MSG_BUFFER + MSG.hwnd), hwnd);
     assert.equal(memory.u32(MSG_BUFFER + MSG.message), WM_USER);
     assert.equal(memory.u32(MSG_BUFFER + MSG.wParam), 0x1111);
@@ -2002,6 +2085,21 @@ test('PeekMessageA writes MSG at the documented offsets', ()=>{
     assert.equal(memory.u32(MSG_BUFFER + MSG.time), 7);
     assert.equal(memory.u32(MSG_BUFFER + MSG.ptX), 3);
     assert.equal(memory.u32(MSG_BUFFER + MSG.ptY), 4);
+});
+
+test('looking at a posted message walks only the hooks on its thread in place', async()=>{
+    const caller = { current: { id: 1, name: 'main' } };
+    const { fns, memory, queue, called } = setup({ caller });
+    assert.ok(fns.SetWindowsHookExA.handler([WH_GETMESSAGE, HOOK_PROC, 0, 2]));
+    queue.post({ hwnd: 0, message: WM_USER, wParam: 7, lParam: 8, time: 0, x: 0, y: 0 });
+    const args = [MSG_BUFFER, 0, WM_USER, WM_USER, PM_NOREMOVE];
+    const peek = fns.PeekMessageA.handler;
+    const made = await bytesPerCall(()=>{ peek(args); }, { calls: 60000 });
+    assert.equal(peek(args), 1);
+    assert.equal(memory.u32(MSG_BUFFER + MSG.wParam), 7);
+    assert.equal(queue.depth(), 1);
+    assert.equal(called.length, 0);
+    assert.ok(made < 4, `${made} bytes a look`);
 });
 
 test('PM_NOREMOVE leaves the message for whoever asks next', ()=>{
@@ -4960,6 +5058,38 @@ test('a GetMessage hook is shown every message retrieved, through the MSG it may
         assert.equal(memory.u32(MSG_BUFFER + MSG.wParam), 0x42,
             'the caller sees what the hook left');
     });
+
+test('the hook arguments go back when a mouse or activation hook fails', async()=>{
+    const error = new Error('failed hook');
+    let later = false;
+    const { memory, fns, queue, released, called } = setup({ heap: true, hookReply: ()=>{
+        if (later)
+        {
+            return Promise.reject(error);
+        }
+        throw error;
+    } });
+    putClass(memory);
+    fns.RegisterClassA.handler([CLASS_STRUCT]);
+    const hwnd = createWindow(fns, memory);
+    released.length = 0;
+    fns.SetWindowsHookExA.handler([WH_MOUSE, HOOK_PROC, 0, 1]);
+    queue.post({ hwnd, message: WM_LBUTTONDOWN, wParam: 1, lParam: 0 });
+    const look = ()=>fns.PeekMessageA.handler([MSG_BUFFER, 0, WM_LBUTTONDOWN, WM_LBUTTONDOWN,
+        PM_NOREMOVE]);
+    assert.throws(look, error);
+    later = true;
+    await assert.rejects(look(), error);
+    later = false;
+    const WH_MOUSE_LL = 14;
+    fns.SetWindowsHookExA.handler([WH_MOUSE_LL, HOOK_PROC, HINSTANCE, 0]);
+    assert.throws(()=>fns.mouse_event.handler([1, 1, 1, 0, 0]), error);
+    fns.SetWindowsHookExA.handler([WH_CBT, HOOK_PROC, HINSTANCE, 0]);
+    assert.throws(()=>fns.SetActiveWindow.handler([hwnd]), error);
+    assert.equal(called.length, 4);
+    assert.equal(called[3].args[0], HCBT_ACTIVATE);
+    assert.deepEqual(released, called.map(one=>one.args[2]));
+});
 
 test('a mouse hook is shown every mouse message taken, with where it is, and can discard it',
     ()=>{

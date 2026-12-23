@@ -15,6 +15,7 @@
  */
 
 import { test } from 'node:test';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import assert from 'node:assert/strict';
 import { createTestMachine } from '../../../../../cork/src/testing/machine.js';
 import { ALIGNMENT_64, createHeapAllocator } from './heap.js';
@@ -622,6 +623,9 @@ test('at 64 bits a pointer or a size with an upper half is the host\'s, its argu
         const block = w.call('HeapAlloc', [w.heap, 0, 24]);
         assert.equal(block.handed, false);
         const high = BigInt(block.eax) | 1n << 32n;
+        assert.equal(w.allocator.block(Number(high)), null);
+        assert.equal(w.allocator.resize(Number(high), 8), false);
+        assert.equal(w.allocator.free(Number(high)), false);
         const huge = 1n << 32n | 8n;
         assert.equal(w.call('HeapAlloc', [w.heap, 0, huge]).handed, true, 'a size past 32 bits');
         assert.equal(w.call('malloc', [huge]).handed, true);
@@ -648,9 +652,21 @@ test('at 64 bits a pointer or a size with an upper half is the host\'s, its argu
         assert.deepEqual(w.call('HeapFree', [w.heap, 0, block.eax]), { eax: 1, handed: false });
     });
 
+test('a host allocation and release use the small block words directly', async()=>{
+    const bytes = new Uint8Array(4 << 20);
+    const view = new DataView(bytes.buffer);
+    const { allocator, heap } = heapsOver(heapMemory(()=>bytes, ()=>view));
+    let freed = false;
+    const made = await bytesPerCall(()=>{
+        freed = allocator.free(allocator.allocate(80, heap));
+    });
+    assert.ok(freed);
+    assert.ok(made < 8, `${made} bytes a block`);
+});
+
 both('owned byte totals follow guest size words and the larger arena blocks', w=>{
     const small = w.allocator.allocate(37, { owner: w.heap });
-    const large = w.allocator.allocate(SMALL_LIMIT + 1, { owner: w.heap });
+    const large = w.allocator.allocate(SMALL_LIMIT + 1, w.heap);
     const extra = w.allocator.allocate(12, { owner: w.other });
     assert.ok(small && large && extra);
     assert.equal(w.allocator.freeTotal(), w.backend.diagnostics().free);

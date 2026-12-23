@@ -20,7 +20,7 @@
  */
 
 import { GL } from './constants.js';
-import { clampDivergence, samplingRefusal } from './context-textures.js';
+import { clampDivergence, samplingRefusal, setSampling } from './context-textures.js';
 import { TEX } from './formats.js';
 
 /** The calls of this file a display list does not record: all of them. */
@@ -71,11 +71,11 @@ export function installSamplerCalls(context, kernel){
 
     Object.assign(kernel.side, {
         /**
-         * Each unit's sampler, for the scene; null when no unit has one.
+         * The draw reads these units immediately. Its command holds the GPU handles.
          *
          * @returns {(SamplerObject | null)[] | null}
          */
-        boundSamplers: ()=>(bound.some(Boolean) ? [...bound] : null),
+        boundSamplers: ()=>(bound.some(Boolean) ? bound : null),
     });
 
     /** @param {number} name @returns {SamplerObject | undefined} */
@@ -184,8 +184,7 @@ export function installSamplerCalls(context, kernel){
                     setError(GL.INVALID_ENUM);
                     return;
                 }
-                sampler.borderColour = values.slice(0, 4);
-                sampler.parametersVersion++;
+                setSampling(sampler, parameter, values);
                 return;
             }
             const refusal = sampler.parameters.has(parameter)
@@ -200,8 +199,7 @@ export function installSamplerCalls(context, kernel){
             {
                 kernel.diverge(clamped);
             }
-            sampler.parameters.set(parameter, values[0]);
-            sampler.parametersVersion++;
+            setSampling(sampler, parameter, values);
         },
 
         /**

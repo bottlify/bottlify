@@ -14,8 +14,8 @@ import { createRunRegistry, directxOf } from './run-registry.js';
 import { createDebugFunctions } from './kernel32/debug.js';
 import { DEBUG_EVENT, attachEvents, createDebuggerFunctions } from './kernel32/debug-events.js';
 import {
-    ALIGNMENT_64, GLOBAL_MEMORY, GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, STACKS, TABLES,
-    createHeapAllocator, createHeapFunctions,
+    ALIGNMENT_64, GLOBAL_MEMORY, GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PROCESS_ALLOCATE, STACKS,
+    TABLES, createHeapAllocator, createHeapFunctions,
 } from './kernel32/heap.js';
 import { createProcessFunctions, createThreadState, PERFORMANCE_FREQUENCY }
     from './kernel32/process.js';
@@ -3310,6 +3310,10 @@ export function createWin32Module(){
                 currentDirectory: ()=>filesystem.currentDirectory(),
             });
 
+            /** @param {number} bytes @param {number} [flags] */
+            const processHeapAllocate = (bytes, flags = 0)=>
+                /** @type {any} */ (libraries['KERNEL32.dll'])[PROCESS_ALLOCATE](bytes, flags);
+
             // The thread pool: timer queues, registered waits, work items and
             // the thread pool API, on threads of its own; ntdll's pool calls
             // are its, answered as statuses (`native`).
@@ -3328,12 +3332,7 @@ export function createWin32Module(){
                 // The objects a program is handed, where Windows makes them.
                 processHeap: {
                     /** @param {number} bytes */
-                    allocate: bytes=>{
-                        const kernel32 = libraries['KERNEL32.dll'];
-                        // Whole past 4 GiB: a pool's object is its address there.
-                        return wholeAddress(kernel32.HeapAlloc.handler([
-                            kernel32.GetProcessHeap.handler([]), HEAP_ZERO_MEMORY, bytes >>> 0]));
-                    },
+                    allocate: bytes=>processHeapAllocate(bytes, HEAP_ZERO_MEMORY),
                     /** @param {number} address */
                     free: address=>{
                         const kernel32 = libraries['KERNEL32.dll'];
@@ -6103,25 +6102,7 @@ export function createWin32Module(){
                     // GDI's under the window's name: a program that takes a DC on
                     // its window to ask the display about itself must get one, or
                     // it reads a null context's answers as facts about the screen.
-                    dc: ()=>({
-                        /**
-                         * @param {number} hwnd
-                         * @param {{ left: number, top: number, right: number,
-                         *     bottom: number } | null} [bounds]
-                         *     Where on the screen the window's client area is.
-                         */
-                        get: (hwnd, bounds = null)=>gdi.windowContext(hwnd, bounds),
-                        /** A context on the desktop's own background, under every window. */
-                        background: ()=>gdi.windowContext(0, null, true),
-                        /**
-                         * @param {number} hdc
-                         * @param {{ left: number, top: number, right: number,
-                         *     bottom: number }} bounds
-                         */
-                        rebind: (hdc, bounds)=>gdi.rebindWindowContext(hdc, bounds),
-                        /** @param {number} hwnd @param {number} hdc */
-                        release: (hwnd, hdc)=>gdi.table.ReleaseDC.handler([hwnd, hdc]),
-                    }),
+                    dc: ()=>gdi.windowDcs,
                     // The window manager's own painting -- frames, captions and
                     // the controls of the system classes -- through GDI's engine.
                     draw: gdi.draw,
@@ -7435,23 +7416,12 @@ export function createWin32Module(){
                 waveTick: ()=>winmm.tick(),
 
                 /**
-                 * Moves every playing filter graph to `nowMs` and hands back the
-                 * frame to show, with whatever sound came with it.
-                 *
-                 * Out here rather than inside, for the same reason the wave cursor
-                 * is: nothing in the guest advances a film, and what a frame is
-                 * shown on belongs to the graphics layer, which this one may not
-                 * reach.
-                 *
-                 * @param {number} nowMs
-                 * @param {number | null} [soundOwedMs]
-                 *        Milliseconds of the running film's sound handed over and
-                 *        not played yet, which is what holds the picture back to
-                 *        it. Only whoever plays it knows.
-                 * @param {import('./quartz/clip.js').FilmAudio} [play]
+                 * Only a loaded filter graph needs the loop to read the film
+                 * clock and the sound still queued at every turn.
                  */
-                videoTick: (nowMs, soundOwedMs, play)=>
-                    quartz?.tick(nowMs, soundOwedMs ?? null, play),
+                get videoTick(){
+                    return quartz?.tick;
+                },
 
                 /** The registry, whose contents outlive the process (§9). */
                 registry: ()=>runHive,
@@ -7545,11 +7515,7 @@ export function createWin32Module(){
                  *
                  * @param {number} bytes
                  */
-                processHeapAllocate: bytes=>{
-                    const kernel32 = libraries['KERNEL32.dll'];
-                    return kernel32.HeapAlloc.handler(
-                        [kernel32.GetProcessHeap.handler([]), 0, bytes >>> 0]) >>> 0;
-                },
+                processHeapAllocate: bytes=>processHeapAllocate(bytes),
                 /**
                  * Sets the calling thread's last error, as SetLastError does:
                  * for a layer outside win32 whose calls a program checks with

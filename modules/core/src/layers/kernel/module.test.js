@@ -481,7 +481,9 @@ test('a disposed kernel answers harmlessly rather than throwing', async()=>{
     assert.equal(kernel.waitAll([event], thread), kernel.WaitResult.FAILED);
     assert.deepEqual(kernel.waitAny([event], thread),
         { index: -1, result: kernel.WaitResult.FAILED });
-    assert.deepEqual(kernel.setEvent(event), []);
+    const before = event.signalled;
+    kernel.setEvent(event);
+    assert.equal(event.signalled, before);
     kernel.resetEvent(event);
     assert.equal(kernel.releaseMutex(event, thread), false);
     assert.equal(kernel.releaseSemaphore(event, 1), 0);

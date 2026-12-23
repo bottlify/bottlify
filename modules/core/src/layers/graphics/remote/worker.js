@@ -77,17 +77,11 @@
  *                                    the texels it holds past a call in
  *   client(id, at)                   join the process's own link for roots and memory growth
  *   forget(id)                       close its roots before the process leaves the run
- * Messages from it -- what a root's played side says goes back on its ring:
- *   { type: 'frame', bitmap, frameIndex, format, dropped, source, serial, sentAt, waitedMs,
- *     back }                         a frame as a picture, one at a time, the newest
- *                                    presented of a process, the processes in turn;
- *                                    `serial` counts the frames sent, `dropped` those a
- *                                    newer one replaced unsent, `sentAt` when it went,
- *                                    `waitedMs` how long since it was presented, and
- *                                    `back` the `shown` answers so far, the milliseconds
- *                                    they took to come and the frames the shared word
- *                                    let go before them (`early`). A frame read back
- *                                    goes on the link with the same numbers
+ * A message from the worker carries the bitmap once the display joins.
+ *   { type: 'frame', bitmap, frameIndex, format, dropped, source, serial }
+ *                                    One picture at a time. Its serial names the timing
+ *                                    beside the display bell (`shown.js`) until taken.
+ *                                    Readbacks carry those numbers on the run's link.
  *
  * A picture stays a message: it is an ImageBitmap, which only a message can carry,
  * and it moves between the two GPU devices without its bytes being read back.
@@ -336,7 +330,7 @@ export function serveGraphics(scope, deps){
      * process's picture, gets each one's: one slot for all of them let a
      * process presenting often keep another's frames from ever being sent.
      *
-     * @typedef {{ texture: any, width: number, height: number, format: string,
+     * @typedef {{ device: any, texture: any, width: number, height: number, format: string,
      *     frameIndex: number, fresh: boolean, waiting: number, presentedAt: number,
      *     source: number | undefined }} Slot
      * @type {Map<number | undefined, Slot>}
@@ -419,13 +413,6 @@ export function serveGraphics(scope, deps){
      * many are drawn. `early` counts the frames a present let go first.
      */
     const back = { count: 0, ms: 0, maxMs: 0, early: 0 };
-    /** @param {Slot} surface @param {number} serial */
-    const sentWith = (surface, serial)=>{
-        const sentAt = sharedNow();
-        return { serial, sentAt, waitedMs: Math.max(0, sentAt - surface.presentedAt),
-            back: { count: back.count, ms: Math.round(back.ms * 100) / 100,
-                maxMs: Math.round(back.maxMs * 100) / 100, early: back.early } };
-    };
     /**
      * Tells the showing thread `method` on the link: nothing where no run joined this thread,
      * and nothing past the run's end, which closed the link.
@@ -489,35 +476,29 @@ export function serveGraphics(scope, deps){
      * Waits on the showing thread's bell while a frame is in flight, and sends
      * the newest presented meanwhile once it was shown.
      */
-    const watchShown = async()=>{
-        if (watching)
+    const watchShown = ()=>{
+        if (watching || !sending || !shownBy)
         {
             return;
         }
-        watching = true;
-        try
+        const seen = shownBy.bell.seen();
+        if (!shownAlready())
         {
-            for (let by = shownBy; sending && by !== null; by = shownBy)
-            {
-                const seen = by.bell.seen();
-                if (shownAlready())
-                {
-                    const took = Math.max(0, sharedNow() - by.time());
-                    back.count++;
-                    back.ms += took;
-                    back.maxMs = Math.max(back.maxMs, took);
-                    letGoHeld();
-                    sending = false;
-                    opened?.then(({ device })=>send(device), ()=>{});
-                    break;
-                }
-                await by.bell.waitAsync(seen);
-            }
+            watching = true;
+            shownBy.bell.waitAsync(seen).then(woken);
+            return;
         }
-        finally
-        {
-            watching = false;
-        }
+        const took = Math.max(0, sharedNow() - shownBy.time());
+        back.count++;
+        back.ms += took;
+        back.maxMs = Math.max(back.maxMs, took);
+        letGoHeld();
+        sending = false;
+        send();
+    };
+    const woken = ()=>{
+        watching = false;
+        watchShown();
     };
 
     /**
@@ -552,6 +533,7 @@ export function serveGraphics(scope, deps){
         {
             slot?.texture.destroy();
             slot = {
+                device,
                 texture: device.createTexture({ label: 'graphics-worker-newest',
                     size: [surface.width, surface.height], format: surface.format,
                     usage: COPY_SRC | COPY_DST }),
@@ -583,25 +565,34 @@ export function serveGraphics(scope, deps){
         }
         if (!sending)
         {
-            send(device);
+            send();
         }
     };
 
-    /** @param {any} device */
-    const send = device=>{
-        /** @type {Slot | null} */
-        let surface = null;
-        for (const slot of newest.values())
+    /** @type {Slot | null} */
+    let next = null;
+    /** @param {Slot} slot */
+    const consider = slot=>{
+        if (slot.fresh && (!next || slot.waiting < next.waiting))
         {
-            if (slot.fresh && (!surface || slot.waiting < surface.waiting))
-            {
-                surface = slot;
-            }
+            next = slot;
         }
+    };
+    const send = ()=>{
+        // The first present can overtake the link that names the bell.
+        // Leave the newest picture pending until it can be acknowledged.
+        if (frames === 'bitmap' && !shownBy)
+        {
+            return;
+        }
+        newest.forEach(consider);
+        const surface = next;
+        next = null;
         if (!surface)
         {
             return;
         }
+        const { device } = surface;
         surface.fresh = false;
         sending = true;
         sent = (sent + 1) | 0;
@@ -609,7 +600,7 @@ export function serveGraphics(scope, deps){
         watchShown();
         if (frames === 'pixels')
         {
-            readPixels(device, { surface, frameIndex: surface.frameIndex, serial });
+            readPixels(surface, surface.frameIndex, serial);
             return;
         }
         if (!screen || screen.canvas.width !== surface.width
@@ -629,9 +620,9 @@ export function serveGraphics(scope, deps){
             { texture: screen.getCurrentTexture() }, [surface.width, surface.height]);
         device.queue.submit([encoder.finish()]);
         const bitmap = screen.canvas.transferToImageBitmap();
+        shownBy?.sent(serial, sharedNow(), surface.presentedAt, back);
         scope.postMessage({ type: 'frame', bitmap, frameIndex: surface.frameIndex,
-            format: surface.format, dropped, source: surface.source, ...sentWith(surface, serial) },
-        [bitmap]);
+            format: surface.format, dropped, source: surface.source, serial }, [bitmap]);
     };
 
     /**
@@ -641,11 +632,10 @@ export function serveGraphics(scope, deps){
      * SwiftShader does -- and a frame sent this way keeps that from
      * happening.
      *
-     * @param {any} device
-     * @param {{ surface: Slot, frameIndex: number, serial: number }} frame
+     * @param {Slot} surface @param {number} frameIndex @param {number} serial
      */
-    const readPixels = (device, { surface, frameIndex, serial })=>{
-        const { width, height } = surface;
+    const readPixels = (surface, frameIndex, serial)=>{
+        const { device, width, height } = surface;
         const bytesPerRow = Math.ceil(width * 4 / 256) * 256;
         const buffer = readBackFor(device, bytesPerRow * height);
         const encoder = device.createCommandEncoder();
@@ -720,6 +710,7 @@ export function serveGraphics(scope, deps){
         {
             throw new Error('no GPU adapter answered requestAdapter in the graphics worker');
         }
+        const memory = await run;
         const device = await adapter.requestDevice({ requiredFeatures: gpuFeaturesOf(adapter),
             requiredLimits: gpuLimitsOf(adapter) });
         ledger = trackDevice(device);
@@ -738,6 +729,9 @@ export function serveGraphics(scope, deps){
                     [lostWith.reason, lostWith.message, lostWith.recent]);
             }
         });
+        const backend = createBackend({ device, queue: device.queue, run: memory,
+            presentTo: (/** @type {any} */ frame)=>present(device, frame),
+            scratches: name=>backendRooms.scratch(name) });
         // A validation error drops the whole frame it was in and says so
         // only here, where a page's console does not reach: it goes to the
         // threads that show this worker's frames, the first time a message is
@@ -745,25 +739,22 @@ export function serveGraphics(scope, deps){
         /** @type {Map<string, number>} */
         const refusals = new Map();
         device.addEventListener?.('uncapturederror', (/** @type {any} */ event)=>{
-            const message = String(event.error?.message ?? event.error).replace(/\s+/g, ' ');
-            // Counted by what it says, not by which frame it names: the
-            // encoder's label carries the frame's number.
-            const kind = message.replace(/\d+/g, '#');
+            const reason = String(event.error?.message ?? event.error).replace(/\s+/g, ' ');
+            // Count refusals together across the encoder's frame slots.
+            const kind = reason.replace(/\d+/g, '#');
             const seen = (refusals.get(kind) ?? 0) + 1;
             refusals.set(kind, seen);
             if (seen > 1 && seen % 256 !== 0)
             {
                 return;
             }
+            const message = backend.describeRefusal(reason);
             tellDisplay('refused', [message, seen]);
             for (const { link } of clients.values())
             {
                 tellOpen(link, 'display', 'refused', [message, seen]);
             }
         });
-        const backend = createBackend({ device, queue: device.queue,
-            presentTo: (/** @type {any} */ frame)=>present(device, frame),
-            scratches: name=>backendRooms.scratch(name) });
         heldBy = ()=>backend.dynamicHeld();
         groupsBy = ()=>backend.bindGroups();
         cachedBy = ()=>backend.cached();
@@ -1013,7 +1004,7 @@ export function serveGraphics(scope, deps){
                 dynamic: heldBy?.() ?? null, bindGroups: groupsBy?.() ?? null,
                 cached: cachedBy?.() ?? null, uploads: uploadsBy?.() ?? null,
                 copies: copyFigures(), scratch: backendRooms.figures() } : null),
-            times: ()=>latency.times(),
+            times: latency.times,
             // A batch sent after the guest's memory grew may use what it gained:
             // it waits for the longer view, which comes by message.
             marked: number=>{
@@ -1249,11 +1240,11 @@ export function serveGraphics(scope, deps){
         },
         /** @param {Parameters<typeof cacheAt>[0]} cache */
         backend(cache){
-            const next = cacheAt(cache);
+            const space = cacheAt(cache);
             backendRooms.releaseAll();
             letGoHeld();
             backendCache?.close();
-            backendCache = channelSpace(next, next);
+            backendCache = channelSpace(space, space);
         },
         ...controls(own),
         /** @param {number} id @param {number} at */
@@ -1408,7 +1399,14 @@ export function serveGraphics(scope, deps){
             shownBy = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
                 /** @type {WebAssembly.Memory} */ (runMemory).buffer)), at);
             before?.bell.ring();
-            watchShown();
+            if (sending)
+            {
+                watchShown();
+            }
+            else
+            {
+                send();
+            }
         },
         /**
          * The showing thread could not take a picture: from here on the frames go as bytes.

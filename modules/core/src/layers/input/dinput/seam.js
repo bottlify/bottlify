@@ -1500,7 +1500,10 @@ export function createDirectInput(
          * how a program flushes the buffer. DIGDD_PEEK leaves them where they
          * were.
          */
-        GetDeviceData(device, [size, array, count, flags]){
+        GetDeviceData(device, args){
+            const entrySize = args[0] >>> 0;
+            const array = args[1];
+            const count = args[2];
             if (count === 0)
             {
                 return DIERR_INVALIDPARAM;
@@ -1512,7 +1515,6 @@ export function createDirectInput(
             {
                 return notHeld(device);
             }
-            const entrySize = size >>> 0;
             const withAppData = pointerSize === 8 ? DIDEVICEOBJECTDATA.SIZE_DX8_LONG
                 : DIDEVICEOBJECTDATA.SIZE_DX8;
             if (entrySize !== DIDEVICEOBJECTDATA.SIZE && entrySize !== withAppData)
@@ -1529,7 +1531,7 @@ export function createDirectInput(
             const asked = guest.u32(count);
             // A null array is still a read: what it would have received is
             // taken out of the buffer, which is how a program flushes it.
-            const peek = (flags & DIGDD_PEEK) !== 0;
+            const peek = (args[3] & DIGDD_PEEK) !== 0;
             const overflow = device.takeOverflow();
             const taken = Math.min(asked, device.events.length());
             // An event carries its object's offset in the program's format,

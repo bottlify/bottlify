@@ -202,7 +202,8 @@ const TARGETS = [GL.TEXTURE_1D, GL.TEXTURE_2D, GL.TEXTURE_3D, GL.TEXTURE_RECTANG
 const TARGETS_HIGHEST_FIRST = [...TARGETS].reverse();
 /**
  * Every target a unit binds a texture to: the enabled ones, and those only a
- * program samples -- the arrays of OpenGL 3.0 and later.
+ * program samples - the arrays of OpenGL 3.0 and later.
+ * @type {readonly number[]}
  */
 const BIND_TARGETS = [...TARGETS, TEX.TEXTURE_1D_ARRAY, TEX.TEXTURE_2D_ARRAY,
     TEX.TEXTURE_CUBE_MAP_ARRAY, GL.TEXTURE_BUFFER, GL.TEXTURE_2D_MULTISAMPLE,
@@ -347,6 +348,53 @@ const SWIZZLE_PARAMETERS = [GL.TEXTURE_SWIZZLE_R, GL.TEXTURE_SWIZZLE_G, GL.TEXTU
     GL.TEXTURE_SWIZZLE_A];
 /** @type {ReadonlySet<number>} */
 const SWIZZLE_SOURCES = new Set([GL.RED, GL.GREEN, GL.BLUE, GL.ALPHA, GL.ZERO, GL.ONE]);
+
+/**
+ * A texture and a sampler name the same WebGPU state. Repeating a
+ * setting keeps that state valid, including colours equal after clamping.
+ * @param {import('./objects.js').SamplerObject} target
+ * @param {number} parameter @param {readonly number[]} values @param {boolean} [clamp]
+ */
+export function setSampling(target, parameter, values, clamp = false){
+    let changed = false;
+    if (parameter === GL.TEXTURE_BORDER_COLOR)
+    {
+        changed = setColour(target.borderColour, values, clamp);
+    }
+    else
+    {
+        const swizzle = parameter === GL.TEXTURE_SWIZZLE_RGBA;
+        const count = swizzle ? SWIZZLE_PARAMETERS.length : 1;
+        for (let k = 0; k < count; k++)
+        {
+            const key = swizzle ? SWIZZLE_PARAMETERS[k] : parameter;
+            if (!Object.is(target.parameters.get(key), values[k]))
+            {
+                target.parameters.set(key, values[k]);
+                changed = true;
+            }
+        }
+    }
+    if (changed)
+    {
+        target.parametersVersion++;
+    }
+}
+
+/** @param {number[]} into @param {readonly number[]} values @param {boolean} clamp */
+function setColour(into, values, clamp){
+    let changed = false;
+    for (let k = 0; k < 4; k++)
+    {
+        const value = clamp ? Math.min(1, Math.max(0, values[k])) : values[k];
+        if (!Object.is(into[k], value))
+        {
+            into[k] = value;
+            changed = true;
+        }
+    }
+    return changed;
+}
 
 /**
  * Whether a value is one a sampling parameter takes: the filters, the wraps
@@ -1258,7 +1306,8 @@ export function installTextureCalls(context, kernel){
         if (unpack !== 0)
         {
             const buffer = kernel.shareGroup().buffers.objects.get(unpack);
-            return buffer ? buffer.data.subarray(data, data + length) : null;
+            return buffer
+                ? buffer.data.subarray(data, Math.min(data + length, buffer.size)) : null;
         }
         const memory = kernel.memory();
         return data && memory ? new GuestSpan(memory.guest, data, length) : null;
@@ -2338,7 +2387,7 @@ export function installTextureCalls(context, kernel){
         {
             return;
         }
-        const texture = BIND_TARGETS.some(t=>t === target) ? textureBound(active, target) : null;
+        const texture = BIND_TARGETS.includes(target) ? textureBound(active, target) : null;
         if (!texture)
         {
             setError(GL.INVALID_ENUM);
@@ -2359,20 +2408,21 @@ export function installTextureCalls(context, kernel){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            texture.borderColour = [0, 1, 2, 3].map(k=>Math.min(1, Math.max(0, values[k])));
+            setSampling(texture, parameter, values, true);
             return;
         }
         if (parameter === GL.TEXTURE_SWIZZLE_RGBA)
         {
             // Four at once: a scalar form gives one, and is refused.
-            if (values.length < 4
-                || values.slice(0, 4).some(v=>!SWIZZLE_SOURCES.has(v)))
+            for (let k = 0; k < SWIZZLE_PARAMETERS.length; k++)
             {
-                setError(GL.INVALID_ENUM);
-                return;
+                if (!SWIZZLE_SOURCES.has(values[k]))
+                {
+                    setError(GL.INVALID_ENUM);
+                    return;
+                }
             }
-            SWIZZLE_PARAMETERS.forEach((query, k)=>texture.parameters.set(query, values[k]));
-            texture.parametersVersion++;
+            setSampling(texture, parameter, values);
             return;
         }
         if (!texture.parameters.has(parameter))
@@ -2429,8 +2479,7 @@ export function installTextureCalls(context, kernel){
         {
             diverge(clamped);
         }
-        texture.parameters.set(parameter, value);
-        texture.parametersVersion++;
+        setSampling(texture, parameter, values);
     }
 
     /**
@@ -2444,7 +2493,7 @@ export function installTextureCalls(context, kernel){
         {
             return null;
         }
-        const texture = BIND_TARGETS.some(t=>t === target) ? textureBound(active, target) : null;
+        const texture = BIND_TARGETS.includes(target) ? textureBound(active, target) : null;
         if (!texture)
         {
             setError(GL.INVALID_ENUM);
@@ -2494,9 +2543,6 @@ export function installTextureCalls(context, kernel){
         const value = /** @type {number} */ (texture.parameters.get(parameter));
         return [value];
     }
-
-    /** @param {number} value @returns {number} */
-    const unitInterval = value=>Math.min(1, Math.max(0, value));
 
     /**
      * @param {string} name
@@ -2562,14 +2608,8 @@ export function installTextureCalls(context, kernel){
                     setError(GL.INVALID_ENUM);
                     return;
                 }
-                {
-                    const { colour } = env;
-                    for (let k = 0; k < 4; k++)
-                    {
-                        colour[k] = unitInterval(values[k]);
-                    }
-                    return;
-                }
+                setColour(env.colour, values, true);
+                return;
             case GL.COMBINE_RGB:
             case GL.COMBINE_ALPHA:
                 if (!(parameter === GL.COMBINE_RGB ? COMBINE_RGB : COMBINE_ALPHA).has(value))
@@ -4182,15 +4222,14 @@ export function installTextureCalls(context, kernel){
         {
             return;
         }
-        const texture = BIND_TARGETS.some(t=>t === target) ? textureBound(active, target)
+        const texture = BIND_TARGETS.includes(target) ? textureBound(active, target)
             : null;
         if (!texture || values.length < 4)
         {
             setError(GL.INVALID_ENUM);
             return;
         }
-        texture.borderColour = values.slice(0, 4);
-        texture.parametersVersion++;
+        setSampling(texture, parameter, values);
     }
 
     Object.assign(kernel.side, {

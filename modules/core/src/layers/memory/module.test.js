@@ -7,6 +7,7 @@
 import { createPort, observed } from '../../system/port.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { MEMORY_COUNTERS, REGION_COLUMNS, memoryModule } from './module.js';
 import { openTable } from '@bottlify/cellar';
 import { cpuForMemory } from './cpu.fixture.js';
@@ -155,6 +156,46 @@ test('a write is charged to whoever is in flight, and the frame names the busies
     assert.equal(log.words[closed.frameWriter], 'LockRect');
     assert.equal(closed.frameWriterBytes, 304);
     await memoryModule.dispose();
+});
+
+test('a DWORD write and a frame sample publish the writer directly', async t=>{
+    const log = await fakeLog();
+    let stored = 0;
+    const memory = await open(log, {
+        /** @param {number} address @param {number} value */
+        writeU32Data: (address, value)=>{ stored = value; },
+    });
+    t.after(()=>memoryModule.dispose());
+    memory.register({ name: 'data', base: 0x1000, size: 0x1000, kind: 'thunk-data',
+        access: 'rw' });
+    memory.charging(memory.writer('LockRect'));
+    const made = await bytesPerCall(()=>{
+        memory.writeU32(0x1100, 7);
+        log.metrics.sample();
+    });
+    const row = openTable(log.metrics.describe().memory.counters).row(0);
+    assert.equal(stored, 7);
+    assert.equal(log.words[row.frameWriter], 'LockRect');
+    assert.equal(row.frameWriterBytes, 4);
+    assert.ok(made < 24, `${made} bytes a sampled write`);
+});
+
+test('publishing a command block writes its five words in place', async t=>{
+    const log = await fakeLog();
+    const words = new Uint32Array(5);
+    const memory = await open(log, {
+        /** @param {number} address @param {number} value */
+        writeU32Data: (address, value)=>{ words[(address - 0x1100) >>> 2] = value; },
+    });
+    t.after(()=>memoryModule.dispose());
+    memory.register({ name: 'data', base: 0x1000, size: 0x1000, kind: 'thunk-data',
+        access: 'rw' });
+    memory.charging(memory.writer('glDrawArrays'));
+    const guest = createPort(memory);
+    const sources = Uint32Array.of(7, 8, 2, 0x30000007, 0xfffffff8);
+    const made = await bytesPerCall(()=>{ guest.set32s(0x1100, sources); });
+    assert.deepEqual(words, sources);
+    assert.ok(made < 12, `${made} bytes a block`);
 });
 
 test('a write no writer is charged for still writes', async()=>{

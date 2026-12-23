@@ -7,16 +7,19 @@
 /**
  * A program that reads its input as a DirectInput game does each frame, without a frame:
  * a buffered keyboard and mouse made and acquired once, then for ever GetDeviceState and
- * GetDeviceData of each, QueryPerformanceCounter and GetTickCount. What a round costs is
- * the calls' own. Dev tooling, like `make-pe.mjs`: never imported by a package.
+ * GetDeviceData of each, PeekMessage on a posted message and both clocks.
+ * Each round reads the same message without removing it. Dev tooling,
+ * like `make-pe.mjs`, never imported by a package.
  */
 
 import { buildExe } from './make-pe.mjs';
 import { call, push, pushArgs, u32 } from './gl-program.mjs';
 import { guid } from './tone-program.mjs';
 
-/** The host calls of a round: four of the devices' and two of the clocks'. */
-export const INPUT_CALLS = 6;
+/** Four device calls, a message and two clocks. */
+export const INPUT_CALLS = 7;
+
+const WM_USER = 0x0400;
 
 /** DIDFT_BUTTON and DIDFT_AXIS of any instance. */
 const ANY_BUTTON = 0x00ffff0c;
@@ -41,6 +44,7 @@ export function inputProgram({ reserve = 0 } = {}){
         reserve,
         imports: {
             'DINPUT8.dll': ['DirectInput8Create'],
+            'USER32.dll': ['PostMessageA', 'PeekMessageA'],
             'KERNEL32.dll': ['ExitProcess', 'QueryPerformanceCounter', 'GetTickCount'],
         },
         codeSize: 0x600,
@@ -60,6 +64,7 @@ export function inputProgram({ reserve = 0 } = {}){
             mouseFormat: [24, 16, 2, 16, 7, 0].flatMap(u32),
             // DIPROPDWORD: 32 events of the whole device.
             buffered: [20, 16, 0, 0, 32].flatMap(u32),
+            message: new Array(28).fill(0),
             count: u32(0), counter: [...u32(0), ...u32(0)],
             state: new Array(256).fill(0), events: new Array(32 * 20).fill(0),
         },
@@ -92,8 +97,15 @@ export function inputProgram({ reserve = 0 } = {}){
                 com(name, SET_FORMAT, [at(`${name}Format`)]);
                 com(name, SET_PROPERTY, [DIPROP_BUFFERSIZE, at('buffered')]);
                 com(name, ACQUIRE, []);
+                // One high pointer must not turn later argument lists into
+                // doubles. A count of zero asks for no bytes at that address.
+                com(name, GET_DATA, [20, 0xffff0000, at('count'), 0]);
             }
+            bytes.push(...call(iat, 'PostMessageA', [0, WM_USER, 7, 8]));
             const round = bytes.length;
+            // PM_NOREMOVE. A missing message would measure an empty queue.
+            bytes.push(...call(iat, 'PeekMessageA', [at('message'), 0, WM_USER, WM_USER, 0]),
+                0x85, 0xc0, 0x75, 11, ...call(iat, 'ExitProcess', [++step]));
             for (const [name, size] of /** @type {const} */ ([['keyboard', 256], ['mouse', 16]]))
             {
                 com(name, GET_STATE, [size, at('state')]);

@@ -275,6 +275,7 @@ export function createJournal(options){
          * @returns {number} -1 when there is no room left
          */
         intern: text=>writer.intern(text),
+        word: cursor.word,
 
         /** @param {string} category @param {number} level */
         setLevel(category, level){

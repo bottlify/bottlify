@@ -8,6 +8,7 @@ import { createSeqlockMemory, openSeqlock } from '@bottlify/cellar';
 import { TEB, TEB64, blockLayouts } from './teb.js';
 import { lowDword, pointerWidth, wholeAddress } from '../common/pointers.js';
 import { setCondition, verifyVersion, windowsVersion } from './versions.js';
+import { UPTIME_MS } from '../../../system/guest-time.js';
 import { imm32 } from '../../../system/x86.js';
 import { argBytesOf, signed } from '../../../system/signature.js';
 
@@ -214,7 +215,8 @@ const ERROR_NOACCESS = 998;
  * @property {(bytes: number) => number} [allocateCode]  pages of their own for the fast
  *           paths' code (`code-arena.js`), where a store beside it cannot invalidate it
  *           Guest memory the processor executes, for the fast paths.
- * @property {(refresh: () => void) => void} [publishClock]
+ * @property {(refresh: (times?: import('../../../system/guest-time.js').ClockReading) => void)
+ *     => void} [publishClock]
  *           Handed a function that copies the guest's clock into a block in
  *           guest memory, to be called whenever that clock moves and before
  *           the guest runs again. Without it the clocks stay traps: a block
@@ -1088,12 +1090,13 @@ export function createProcessFunctions(host){
      * @type {ReturnType<typeof openSeqlock> | null}
      */
     let clockLock = null;
-    const refreshClock = ()=>{
+    /** @param {import('../../../system/guest-time.js').ClockReading} [times] */
+    const refreshClock = times=>{
         if (clockAt === 0)
         {
             return;
         }
-        const milliseconds = host.now();
+        const milliseconds = times ? times[UPTIME_MS] : host.now();
         // In plain numbers, exact to 2^53 ticks: a BigInt here was four
         // allocations wherever guest time moved, thousands of times a second.
         const counter = Math.round(milliseconds * performanceFrequency / 1000);

@@ -101,15 +101,25 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
      * below its stack it stands.
      */
     let epoch = 0;
-    /**
-     * Whoever is waiting for the next host call to answer, and the promise
-     * they hold. Made when first asked for and settled by the next `finish`,
-     * so a run loop with nothing to do sleeps until something has changed
-     * rather than waking to look.
-     *
-     * @type {{ promise: Promise<void>, settle: () => void } | null}
-     */
-    let answered = null;
+    /** One sleep until the next host answer, shared by every waiter.
+     * @type {Promise<void> | null} */
+    let sleeping = null;
+    /** @type {(() => void) | null} */
+    let wake = null;
+    /** @param {() => void} resolve */
+    const listen = resolve=>{
+        wake = resolve;
+    };
+    /** @param {any} thread */
+    const answered = thread=>{
+        thread.awaitingHost = false;
+        if (wake)
+        {
+            const open = wake;
+            wake = sleeping = null;
+            open();
+        }
+    };
     /**
      * The last few routines the guest was sent to, and who sent it.
      *
@@ -132,27 +142,16 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
      */
     const hostCalls = thread=>(thread.hostCalls ??= []);
 
-    /**
-     * The threads whose innermost host call waits on the host, not on guest
-     * code it called back: what a run loop has to hand the thread over for.
-     * A call running a callback -- a window procedure under DispatchMessage, a
-     * COM method under a server's message window -- is its thread at work,
-     * and counted as waiting it sent the loop to the event loop every turn.
-     *
-     * @type {Set<any>}
-     */
-    const onHost = new Set();
-    /** @param {any} thread @param {boolean} waits */
-    const awaitHost = (thread, waits)=>{
-        thread.awaitingHost = waits;
-        if (waits)
+    /** @param {any} thread */
+    const finishCall = thread=>{
+        const call = hostCalls(thread).pop();
+        if (!call)
         {
-            onHost.add(thread);
+            throw new Error('bridge: a host call finished that was never suspended');
         }
-        else
-        {
-            onHost.delete(thread);
-        }
+        pending--;
+        answered(thread);
+        return call;
     };
 
     /**
@@ -160,7 +159,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
      * waited for - a frame the graphics worker holds, a file read - and not by running guest
      * code: their answer cannot come in microtasks, and looked for there it cost 64 a frame.
      * One that runs guest code is taken off as it does, and one that answers in the short look
-     * it is still given (`answerSoon`): a file read served at once after one that was not.
+     * it is still given (`lookingForAnswer`): a file read served at once after one that was not.
      *
      * @type {Set<string>}
      */
@@ -202,6 +201,10 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         return Math.min(frame, call);
     }
 
+    /** @param {any} thread @param {number} address */
+    const onStack = (thread, address)=>thread.stackLimit === undefined
+        || (address >= thread.stackLimit >>> 0 && address <= thread.stackTop >>> 0);
+
     /**
      * Forgets every callback and host call a thread's own code has left by a
      * jump of its own, seen when the thread next stands above them.
@@ -222,9 +225,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
      * @param {any} thread @param {number} stack  Where the thread's stack is now.
      */
     function abandonBelow(thread, stack){
-        const own = (/** @type {number} */ address)=>thread.stackLimit === undefined
-            || (address >= thread.stackLimit >>> 0 && address <= thread.stackTop >>> 0);
-        if (!own(stack))
+        if (!onStack(thread, stack))
         {
             return;
         }
@@ -236,7 +237,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         }
         let cut = top;
         while (cut > 0 && frames[cut - 1].extent >>> 0 <= stack
-            && own(frames[cut - 1].frameBase >>> 0))
+            && onStack(thread, frames[cut - 1].frameBase >>> 0))
         {
             cut--;
         }
@@ -246,7 +247,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         }
         const suspended = hostCalls(thread);
         while (suspended.length > 0 && suspended[suspended.length - 1].restingStack >>> 0 < stack
-            && own(suspended[suspended.length - 1].restingStack >>> 0))
+            && onStack(thread, suspended[suspended.length - 1].restingStack >>> 0))
         {
             suspended.pop();
             pending--;
@@ -452,7 +453,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             since: Date.now() });
         // Off to run guest code, whatever it was doing before.
         outside.delete(innermost(thread));
-        awaitHost(thread, false);
+        thread.awaitingHost = false;
         return start;
     }
 
@@ -518,14 +519,13 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         },
 
         /**
-         * Records that a host call has suspended, and where the thread it
-         * suspended will pick up its own code again.
-         *
+         * The suspended call owns its return frame until the thread resumes.
          * @param {any} thread
          * @param {Object} call
          * @param {string} call.name
          * @param {number} call.restingStack
          * @param {number} call.hostReturn
+         * @param {number} [call.at]
          */
         suspended(thread, call){
             abandonBelow(thread, call.restingStack >>> 0);
@@ -553,13 +553,11 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             // window procedure, a script's message loop inside a COM call --
             // is a wait like any other, and counted runnable it spun the park
             // loop for as long as the wait lasted.
-            awaitHost(thread, !callingBack);
-            // Stamped so a report can say how long it has been waiting. A call
-            // that suspends and never answers stops the whole machine -- every
-            // thread of it -- and from outside that is indistinguishable from a
-            // machine that is merely slow.
-            hostCalls(thread).push({ ...call,
-                at: import.meta.BOTTLIFY_DIAGNOSTICS !== false ? Date.now() : 0 });
+            thread.awaitingHost = !callingBack;
+            // The dispatcher gives up this frame at suspension. Diagnostics time
+            // the wait on the frame itself so a nested call has its own stamp.
+            call.at = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? Date.now() : 0;
+            hostCalls(thread).push(call);
         },
 
         /**
@@ -729,7 +727,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             }
             // Back inside whatever host call was waiting for it, which has not
             // answered yet: nothing for this thread to run until it does.
-            awaitHost(thread, hostCalls(thread).length > 0);
+            thread.awaitingHost = suspended.length > 0;
             // A 64-bit routine's answer is RAX whole, which the sentinel's stub
             // kept in RCX: its high half goes beside the dword, for a caller
             // that hands the answer on (an LRESULT).
@@ -750,19 +748,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          *     registers on the processor are certainly its own.
          */
         finish(thread, returnValue, registers){
-            const call = hostCalls(thread).pop();
-            if (!call)
-            {
-                throw new Error('bridge: a host call finished that was never suspended');
-            }
-            pending--;
-            awaitHost(thread, false);
-            if (answered)
-            {
-                const open = answered.settle;
-                answered = null;
-                open();
-            }
+            const call = finishCall(thread);
             // The call returns where it was always going to, with the value it
             // gives: neither is the answer's to move.
             /** @type {{ eip: number, esp: number, returnValue: number | bigint,
@@ -789,19 +775,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          *     bigint), or a dword, which RAX takes by its sign
          */
         finishNow(thread, returnValue){
-            const call = hostCalls(thread).pop();
-            if (!call)
-            {
-                throw new Error('bridge: a host call finished that was never suspended');
-            }
-            pending--;
-            awaitHost(thread, false);
-            if (answered)
-            {
-                const open = answered.settle;
-                answered = null;
-                open();
-            }
+            const call = finishCall(thread);
             if (cpu.bits() === 64)
             {
                 cpu.writeReg64('rax', BigInt.asUintN(64, typeof returnValue === 'bigint'
@@ -875,13 +849,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
                 suspended.pop();
                 pending--;
             }
-            awaitHost(thread, false);
-            if (answered)
-            {
-                const open = answered.settle;
-                answered = null;
-                open();
-            }
+            answered(thread);
             const { eip, esp, ...rest } = registers;
             kernel.scheduleResume(thread, {
                 eip, esp, ...Object.keys(rest).length > 0 ? { registers: rest } : {},
@@ -904,14 +872,22 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          * waiting waits on nothing.
          */
         waitingOnHost: ()=>{
-            for (const thread of onHost)
+            if (pending === 0)
             {
-                if (thread.state === 'terminated')
+                return 0;
+            }
+            // The scheduler already holds each wait in the thread's row.
+            const threads = kernel.threads('walk');
+            let waiting = 0;
+            for (let at = 0; at < threads.length && waiting < pending; at++)
+            {
+                const thread = threads[at];
+                if (thread.awaitingHost && thread.state !== 'terminated')
                 {
-                    onHost.delete(thread);
+                    waiting++;
                 }
             }
-            return onHost.size;
+            return waiting;
         },
 
         /** The host call that suspended last, or '' when none has. */
@@ -941,19 +917,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          * that can change a machine whose every thread is parked on the host,
          * so it is what the run loop waits on instead of a timer.
          */
-        answered: ()=>{
-            if (!answered)
-            {
-                /** @type {() => void} */
-                let settle = ()=>{};
-                /** @type {Promise<void>} */
-                const promise = new Promise(resolve=>{
-                    settle = ()=>resolve();
-                });
-                answered = { promise, settle };
-            }
-            return answered.promise;
-        },
+        answered: ()=>sleeping ??= new Promise(listen),
 
         diagnostics: ()=>({
             callbacks: calls,

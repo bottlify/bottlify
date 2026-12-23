@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCallbacks } from './callback.js';
-import { answerSoon } from '../../../process/run-waits.js';
+import { lookingForAnswer } from '../../../process/run-waits.js';
 
 /**
  * Enough of the machine for the bookkeeping a suspended call does. Nothing
@@ -104,6 +104,22 @@ test('a driver waiting for an answer is woken by the next call that finishes', a
     });
     await Promise.resolve();
     assert.equal(again, false, 'an answer already given does not wake a later waiter');
+});
+
+test('a continuation ends one sleep and the next answer ends the next', async()=>{
+    const worker = thread('thread-2');
+    const { made } = callbacks([worker]);
+    made.suspended(worker, { name: 'fault', restingStack: 0x40, hostReturn: 0x50 });
+    const first = made.answered();
+    made.transfer(worker, { eip: 0x80, esp: 0x60 });
+    const next = made.answered();
+    assert.notEqual(first, next);
+    await first;
+    assert.equal(made.answered(), next);
+    made.suspended(worker, { name: 'read', restingStack: 0x60, hostReturn: 0x80 });
+    made.finish(worker, 7);
+    await next;
+    assert.equal(made.waitingOnHost(), 0);
 });
 
 test('a callback made from inside a callback goes below the stack in use', async()=>{
@@ -443,17 +459,27 @@ function oneThread(){
     const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackTop: 0x300000 });
     const { made } = callbacks([main]);
     made.reserve();
-    return { main, made, suspend: (/** @type {string} */ name)=>made.suspended(main,
+    const looking = lookingForAnswer(made);
+    const answerSoon = async()=>{
+        let ticks = 0;
+        while (looking(main, ticks))
+        {
+            await Promise.resolve();
+            ticks++;
+        }
+        return ticks;
+    };
+    return { main, made, answerSoon, suspend: (/** @type {string} */ name)=>made.suspended(main,
         { name, restingStack: 0x2ff800, hostReturn: 0x401000 }) };
 }
 
 test('a call answered from outside is looked for in microtasks shortly, until it answers there'
     + ' or runs guest code', async()=>{
-    const { main, made, suspend } = oneThread();
+    const { main, made, answerSoon, suspend } = oneThread();
     /** The microtasks a call that stays out is looked for. @param {string} name */
     const look = async name=>{
         suspend(name);
-        const ticks = await answerSoon(main, made);
+        const ticks = await answerSoon();
         made.finish(main, 0);
         return ticks;
     };
@@ -463,13 +489,13 @@ test('a call answered from outside is looked for in microtasks shortly, until it
     // Served at once this time: the next is looked for as at first.
     suspend('ReadFile');
     void Promise.resolve().then(()=>made.finish(main, 0));
-    assert.equal(await answerSoon(main, made), 1);
+    assert.equal(await answerSoon(), 1);
     assert.equal(main.awaitingHost, false);
     assert.equal(await look('ReadFile'), 64);
 
     // A Present that sends a window message runs the window's procedure, however late.
     suspend('Present');
-    await answerSoon(main, made);
+    await answerSoon();
     made.call({ thread: main, entry: 0x403000, args: [1], stackAtRest: 0x2ff100 });
     made.returned(main);
     made.finish(main, 0);
@@ -490,7 +516,7 @@ test('a call is answered in its turn as by a loop that waits for every one, but 
     steps: 1 + random(40) }));
     /** @param {boolean} remembers */
     const run = async remembers=>{
-        const { main, made, suspend } = oneThread();
+        const { main, made, answerSoon, suspend } = oneThread();
         const inTurn = [];
         for (const { name, kind, steps } of calls)
         {
@@ -515,7 +541,7 @@ test('a call is answered in its turn as by a loop that waits for every one, but 
             {
                 made.noteAnswer(name, false);
             }
-            await answerSoon(main, made);
+            await answerSoon();
             inTurn.push(!main.awaitingHost);
             while (!answer.made)
             {

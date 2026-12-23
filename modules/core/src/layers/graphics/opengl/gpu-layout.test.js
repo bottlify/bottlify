@@ -10,7 +10,8 @@ import { GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { GL } from './constants.js';
 import {
-    ATTRIBUTE_NAMES, CANONICAL_LAYOUT, CANONICAL_STRIDE, clientReads, createLayoutPlanner,
+    ATTRIBUTE_NAMES, CANONICAL_LAYOUT, CANONICAL_STRIDE, clientAddress, clientLength,
+    createLayoutPlanner, firstClientVertex,
     expandIndices, expandMode,
     indexBounds, instanceElements, packVertices, planLayout, scanIndices, topologyOf,
     vertexFormatOf, vertexRange,
@@ -141,11 +142,16 @@ test('a draw reads client slots from its first vertex, or from zero beside a buf
         const client = { buffer: 0, base: 0x1000, stride: 16, divisor: 0 };
         const instanced = { buffer: 0, base: 0x5000, stride: 8, divisor: 1 };
         const buffered = { buffer: 3, base: 0, stride: 12, divisor: 0 };
-        assert.deepEqual(clientReads([client, instanced], 4, 9), { from: 4,
-            reads: [{ at: 0x1000 + 4 * 16, length: 6 * 16 }, null] });
-        assert.deepEqual(clientReads([client, buffered], 4, 9), { from: 0,
-            reads: [{ at: 0x1000, length: 10 * 16 }, null] });
-        assert.deepEqual(clientReads([], 4, 9), { from: 4, reads: [] });
+        const slots = [client, instanced, buffered];
+        const from = firstClientVertex(slots, 4, 2);
+        assert.equal(from, 4);
+        assert.equal(clientAddress(client, from), 0x1000 + 4 * 16);
+        assert.equal(clientLength(client, from, 9), 6 * 16);
+        const zero = firstClientVertex(slots, 4);
+        assert.equal(zero, 0);
+        assert.equal(clientAddress(client, zero), 0x1000);
+        assert.equal(clientLength(client, zero, 9), 10 * 16);
+        assert.equal(firstClientVertex([], 4), 4);
     });
 
 test('a generic attribute array a program reads is laid out like a named one', ()=>{
@@ -422,7 +428,8 @@ test('the model and kept draws scan guest indices without materializing a list',
         const count = 4139;
         const source = new GuestSpan(guest, at, count * width);
         const { min, max, format } = scanIndices(memory.subarray(at), type, count);
-        assert.deepEqual(indexBounds(source, type, count), { min, max, format });
+        assert.deepEqual(indexBounds(source, type, count, 0,
+            { min: 0, max: 0, format: 'uint16' }), { min, max, format });
     }
 });
 
@@ -507,5 +514,6 @@ test('the bounds of indices in guest memory are scanned into the caller\'s recor
     // As the same bytes read where they lie in one piece.
     const whole = bytes.subarray(0xfff, 0xfff + 2400);
     assert.equal(indexBounds(span, GL.UNSIGNED_SHORT, 1100, 2, into), into);
-    assert.deepEqual({ ...into }, indexBounds(whole, GL.UNSIGNED_SHORT, 1100, 2));
+    assert.deepEqual({ ...into }, indexBounds(whole, GL.UNSIGNED_SHORT, 1100, 2,
+        { min: 0, max: 0, format: 'uint32' }));
 });

@@ -25,8 +25,7 @@ import {
 } from './internal/context.js';
 import { floatImages, restoreFloatImages } from './internal/fpu-image.js';
 import {
-    BUCKET_CAP, SAMPLE_COLUMNS, SAMPLE_COUNTING, createSampleTable, creditSample, takeDue,
-    topSamples,
+    SAMPLE_TABLE, createSampleTable, creditSample, takeDue, topSamples,
 } from './internal/samples.js';
 import { fileNameOf } from './internal/translation-store.js';
 
@@ -167,23 +166,35 @@ const FEED_INSTRUCTIONS = 2 ** 24;
  * talks about running, stopping, registers, physical memory and traps.
  */
 
-/**
- * Instructions a process has retired on every executor: its own executor's
- * count and what the others' slices retired, so a total is every thread's
- * together however many executors ran them.
- *
- * @param {{ host: any, remotes: any[], lostRemotes?: any[], retiredClosed?: number }} instance
- */
-const retiredEverywhere = instance=>{
-    let total = instance.host.instructionCount();
-    // A lost executor's block stays readable: what it retired stays counted, or the
-    // total would fall when its worker goes.
-    for (const remote of [...instance.remotes, ...instance.lostRemotes ?? []])
+/** @param {any[]} remotes @param {number} index */
+const executorAt = (remotes, index)=>{
+    for (let at = 0; at < remotes.length; at++)
     {
-        total += remote.retired?.() ?? 0;
+        if (remotes[at].index === index)
+        {
+            return remotes[at];
+        }
     }
-    return total + (instance.retiredClosed ?? 0);
+    return null;
 };
+
+/** @param {any[]} remotes */
+const retiredBy = remotes=>{
+    let total = 0;
+    for (let i = 0; i < remotes.length; i++)
+    {
+        total += remotes[i].retired?.() ?? 0;
+    }
+    return total;
+};
+
+/**
+ * A lost executor's block stays readable. Count it until it closes,
+ * or the total would fall when its worker goes.
+ * @param {{ host: any, remotes: any[], lostRemotes: any[], retiredClosed: number }} instance
+ */
+const retiredEverywhere = instance=>instance.host.instructionCount()
+    + retiredBy(instance.remotes) + retiredBy(instance.lostRemotes) + instance.retiredClosed;
 
 /** What a zone's pool says when nothing here can measure it. */
 const NOT_MEASURED = 'not measured';
@@ -525,7 +536,8 @@ export function createCpuModule(){
                 // The translations' store the run gave, for its figures.
                 store: null,
                 worstInterpreted: 0, worstInterpretedAt: 0, interpretedBefore: 0,
-                lastFault: null, disposed: false, samples: createSampleTable(),
+                lastFault: null, disposed: false,
+                samples: createSampleTable(log.metrics.table('cpu', 'samples', SAMPLE_TABLE)),
                 cork: null,
                 remotes: [],
                 // How an executor past the process's own is opened, those being
@@ -626,7 +638,7 @@ export function createCpuModule(){
                 // stub it calls), and the first of them said nothing about
                 // the others. The runtime keeps what it has an entry for,
                 // has queued, or found empty.
-                for (const eip of takeDue(state.samples))
+                for (let eip = takeDue(state.samples); eip >= 0; eip = takeDue(state.samples))
                 {
                     cork.noteHot(eip, state.host.x87Top());
                 }
@@ -648,10 +660,6 @@ export function createCpuModule(){
             const executorsHeld = ()=>heaps.set('executors',
                 state.remotes.length === 0 ? 0 : NOT_MEASURED);
             executorsHeld();
-            // Where the guest ran, by bucket, as the sampler credits it:
-            // the keeper ranks them, so a live view costs this thread nothing.
-            state.samples = createSampleTable(log.metrics.table('cpu', 'samples',
-                { rows: BUCKET_CAP, columns: SAMPLE_COLUMNS, counting: SAMPLE_COUNTING }));
             log.metrics.onFrame(()=>{
                 if (!state.host)
                 {
@@ -844,8 +852,7 @@ export function createCpuModule(){
                 {
                     return false;
                 }
-                if (state.opening.has(index)
-                    || state.remotes.some((/** @type {any} */ one)=>one.index === index))
+                if (state.opening.has(index) || executorAt(state.remotes, index))
                 {
                     return true;
                 }
@@ -902,7 +909,7 @@ export function createCpuModule(){
                 for (let index = 1; index < settings.executors && have < count; index++)
                 {
                     if (!state.opening.has(index) && !state.unopened.has(index)
-                        && !state.remotes.some((/** @type {any} */ one)=>one.index === index)
+                        && !executorAt(state.remotes, index)
                         && wantExecutor(index))
                     {
                         have++;
@@ -1511,6 +1518,9 @@ export function createCpuModule(){
                     started().readInto(address, length, into, at),
                 /** @param {number} address @param {Uint8Array} bytes */
                 writePhysical: (address, bytes)=>started().writePhysical(address, bytes),
+                /** @type {import('../../system/port.js').WriteFrom} */
+                writePhysicalFrom: (address, bytes, from, length)=>
+                    started().writePhysical(address, bytes, from, length),
                 /** @type {import('../../system/port.js').WriteInto} */
                 writePhysicalInto: (address, length, make, preserve)=>
                     started().writePhysicalInto(address, length, make, preserve),
@@ -1893,8 +1903,8 @@ export function createCpuModule(){
                  */
                 onExecutor(index, work){
                     // A lost one too: the thread it ran last is read off its block.
-                    const remote = state.remotes.find((/** @type {any} */ one)=>one.index === index)
-                        ?? state.lostRemotes.find((/** @type {any} */ one)=>one.index === index);
+                    const remote = executorAt(state.remotes, index)
+                        ?? executorAt(state.lostRemotes, index);
                     if (!remote)
                     {
                         throw new Error(`cpu: no executor ${index}`);
@@ -2035,8 +2045,8 @@ export function createCpuModule(){
                  * published for the process's other executors: their counter is the same.
                  *
                  * @param {() => number} readMs  milliseconds of guest time
-                 * @param {(listener: () => void) => void} [whenMoved]  tells the
-                 *     listener after every move of the clock
+                 * @param {(listener: (times?: import('../../system/guest-time.js').ClockReading)
+                 *     => void) => void} [whenMoved]  called on each clock move
                  * @param {() => void} [credit]  moves the clock up to the host's
                  */
                 useGuestClock(readMs, whenMoved, credit){
@@ -2046,7 +2056,7 @@ export function createCpuModule(){
                     {
                         state.host.useGuestClock(readMs, state.creditGuest);
                     }
-                    whenMoved?.(()=>state.host?.publishGuestClock?.());
+                    whenMoved?.(times=>state.host?.publishGuestClock?.(times));
                 },
 
                 /**
@@ -2265,16 +2275,14 @@ export function createCpuModule(){
                     state.host?.noteStack?.(at, size);
                 },
                 /**
-                 * Watches the range for writes, the program's on any executor and
-                 * the host's (`write-clock.js`): the caller reads the bytes after
-                 * this, and the watch's `take` answers the pages that may differ
-                 * since. Null where the engine cannot say which, and every byte
-                 * is to be looked at.
-                 *
+                 * Watch before reading so `take` includes later writes by the
+                 * host and every executor. With no watch, read the whole range.
                  * @param {number} address @param {number} length
-                 * @returns {import('./internal/write-clock.js').WriteWatch | null}
+                 * @param {boolean} [whole]  Give the latest write tick for readers that
+                 *     always take the full range.
+                 * @returns {import('./internal/write-clock.js').WriteWatch | number | null}
                  */
-                watchWrites(address, length){
+                watchWrites(address, length, whole = false){
                     const host = state.host;
                     if (typeof host?.takeWrites !== 'function')
                     {
@@ -2311,7 +2319,8 @@ export function createCpuModule(){
                             },
                         }) };
                     }
-                    return writes.clock.watch(address, length);
+                    return whole ? writes.clock.lastWrite(address, length)
+                        : writes.clock.watch(address, length);
                 },
                 /**
                  * Bytes another thread wrote into guest memory in place: a watch
@@ -2605,7 +2614,8 @@ export function createCpuModule(){
                 current.worstInterpretedAt = 0;
                 current.interpretedBefore = 0;
                 current.lastFault = null;
-                current.samples = createSampleTable();
+                current.samples.buckets.clear();
+                current.samples.first = current.samples.last = null;
                 current.disposed = true;
             }
             current = null;

@@ -46,6 +46,23 @@ const target = (backend, size = 256)=>backend.createSurface({
     label: `target-${size}`,
 });
 
+test('a refused frame names its slot and the latest frame to use it', ()=>{
+    const { gpu, backend } = harness();
+    backend.beginFrame().end();
+    const first = gpu.of('createCommandEncoder')[0].descriptor;
+    assert.equal(first.label, 'frame#0');
+    assert.equal(backend.describeRefusal('invalid frame#0'), 'invalid frame#0');
+    for (let index = 1; index <= 600; index++)
+    {
+        backend.beginFrame().end();
+    }
+    const made = gpu.of('createCommandEncoder');
+    assert.equal(made[599].descriptor.label, 'frame#599');
+    assert.equal(made[600].descriptor, first);
+    assert.equal(backend.describeRefusal('invalid frame#0'), 'invalid frame#0 (last frame 600)');
+    assert.equal(backend.describeRefusal('invalid frame#1'), 'invalid frame#1');
+});
+
 test('a frame is one encoder and one submit, however many passes it has', ()=>{
     const { gpu, backend } = harness();
     const a = target(backend, 256);
@@ -117,7 +134,10 @@ test('the two halves of the viewport travel together', ()=>{
 
     const frame = backend.beginFrame();
     const pass = frame.beginPass({ target: target(backend, 256) });
-    pass.setViewport({ x: 32, y: 16, width: 64, height: 32 });
+    const rect = { x: 32, y: 16, width: 64, height: 32 };
+    pass.setViewport(rect);
+    rect.width = 8;
+    assert.throws(()=>pass.setViewport({ ...rect, height: 0 }), /positive/);
     frame.end();
 
     const last = gpu.of('setViewport').pop();

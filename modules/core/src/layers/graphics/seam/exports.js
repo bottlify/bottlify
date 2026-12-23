@@ -68,7 +68,7 @@ const NO_OPENGL = Object.freeze({
     pixelFormat: Object.freeze({
         size: ()=>0, count: ()=>0, choose: ()=>0, describe: ()=>null, set: ()=>false, get: ()=>0,
     }),
-    swapBuffers: ()=>false,
+    swapBuffers: ()=>0,
     entry: ()=>null,
 });
 /** The shader versions Direct3D 8 validates: vs_1_0-1_1 and ps_1_0-1_4. */
@@ -238,7 +238,7 @@ const DXGI_LIBRARIES = ['D3D10.dll', 'D3D10_1.dll', 'D3D11.dll', 'DXGI.dll',
  *                                          Uint8Array | null,
  *                                      set: (hdc: number, index: number) => boolean,
  *                                      get: (hdc: number) => number },
- *                       swapBuffers: (hdc: number) => boolean | Promise<boolean>,
+ *                       swapBuffers: (hdc: number) => number | Promise<number>,
  *                       entry: (name: string) => ((args: number[]) => number) | null },
  *             diagnostics: () => any,
  *             figures: () => import('../figures.js').FrameFigures | null,

@@ -17,6 +17,7 @@
 
 import { IN_PLACE } from '@bottlify/cellar';
 import { wholeAddress } from '../../../system/address.js';
+import { putBytes } from '../../../system/byte-source.js';
 import { writeMade } from '../../../system/port.js';
 
 /**
@@ -127,57 +128,6 @@ export function createInPlace({ borrower, forward, takesIn = false }){
     };
 
     /**
-     * Guest bytes `[address, address + length)` of a lend the call was given, where they
-     * lie as one run; null where it is read in place over frames apart.
-     *
-     * @param {{ lend: number, address: number, length: number, where: number }} one
-     * @param {number} address @param {number} length
-     */
-    const takenView = (one, address, length)=>{
-        const where = whereOf(one);
-        if (where >= 0)
-        {
-            const at = where + address - one.address;
-            return borrower.memory().subarray(at, at + length);
-        }
-        // Read in place, its pages held and its frames pinned: it lies where it was lent.
-        const place = placed(address, length);
-        return place < 0 ? null : borrower.memory().subarray(place, place + length);
-    };
-
-    /**
-     * The bytes of the lends the call was given over `[address, address + length)` laid
-     * over `out`, the newest last: each run where it lies, a lend in place over frames
-     * apart a frame at a time; `address` at `out[from]`.
-     *
-     * @param {number} address @param {number} length @param {Uint8Array} out
-     * @param {number} from
-     */
-    const overTaken = (address, length, out, from)=>{
-        for (let t = 0; t < takenCount; t++)
-        {
-            const one = taken[t];
-            const to = Math.min(address + length, one.address + one.length);
-            for (let at = Math.max(address, one.address); at < to;)
-            {
-                let take = to - at;
-                let view = takenView(one, at, take);
-                if (!view)
-                {
-                    take = Math.min(FRAME - at % FRAME, take);
-                    const place = placed(at, take);
-                    view = place < 0 ? null : borrower.memory().subarray(place, place + take);
-                }
-                if (view)
-                {
-                    out.set(view, from + at - address);
-                }
-                at += take;
-            }
-        }
-    };
-
-    /**
      * What the call being played brought of `[base, base + length)` and `brought` has not
      * answered yet, a start and an end each from `base`: read while its lends hold, these are
      * the program's bytes at the call, where the memory beside them may be what it wrote since.
@@ -278,7 +228,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
             taken[kept++] = one;
         }
         takenCount = kept;
-        eachRun(from, length, letGoRun);
+        eachRun(from, length, letGoRun, undefined);
     };
 
     /** Whether a lend the call was given reaches `[address, address + length)`. @param {number} address @param {number} length */
@@ -317,22 +267,83 @@ export function createInPlace({ borrower, forward, takesIn = false }){
      * Each run of `[address, address + length)` that lies together in the memory, by
      * the 64 KiB frames it spans: its place, or -1 where no RAM is.
      *
+     * @template T
      * @param {number} address @param {number} length
-     * @param {(place: number, offset: number, length: number) => void} each
+     * @param {(place: number, offset: number, length: number, base: number,
+     *     into: T, from: number) => void} each
+     * @param {T} into @param {number} [from]
      */
-    const eachRun = (address, length, each)=>{
+    const eachRun = (address, length, each, into, from = 0)=>{
         const whole = placed(address, length);
         if (whole >= 0)
         {
-            each(whole, 0, length);
+            each(whole, 0, length, address, into, from);
             return;
         }
         for (let done = 0; done < length;)
         {
             const at = address + done;
             const take = Math.min(FRAME - at % FRAME, length - done);
-            each(placed(at, take), done, take);
+            each(placed(at, take), done, take, address, into, from);
             done += take;
+        }
+    };
+
+    /**
+     * @param {number} place @param {number} offset @param {number} take
+     * @param {number} address @param {Uint8Array} out @param {number} from
+     */
+    const copyRun = (place, offset, take, address, out, from)=>{
+        // The index must begin every earlier lend this read reaches, even
+        // under a newer one. Otherwise finish leaves it out for the next call.
+        const indexed = place >= 0 && takenCount > 0 && lends.over(place, take, over) > 0;
+        if (indexed)
+        {
+            lends.readInto(place, take, out, from + offset);
+        }
+        const start = address + offset;
+        const past = start + take;
+        for (let at = start; at < past;)
+        {
+            // The newest lend covering this byte owns the run until it ends
+            // or a newer one starts. Read only the gaps from the frame.
+            let end = past;
+            let source = -1;
+            for (let t = takenCount - 1; t >= 0; t--)
+            {
+                const one = taken[t];
+                if (one.address > at)
+                {
+                    end = Math.min(end, one.address);
+                }
+                else if (at < one.address + one.length)
+                {
+                    end = Math.min(end, one.address + one.length);
+                    const where = whereOf(one);
+                    source = where >= 0 ? where + at - one.address : placed(at, end - at);
+                    break;
+                }
+            }
+            const into = from + at - address;
+            if (source >= 0)
+            {
+                putBytes(out, into, borrower.memory(), source, end - at);
+            }
+            else if (place < 0)
+            {
+                out.fill(0, into, into + (end - at));
+                if (!saidMissing)
+                {
+                    saidMissing = true;
+                    borrower.lost(`${end - at} bytes at 0x${at.toString(16)} a call`
+                        + ' reads lie in no memory of the program: read as zeros');
+                }
+            }
+            else if (!indexed)
+            {
+                lends.readInto(place + (at - start), end - at, out, into);
+            }
+            at = end;
         }
     };
 
@@ -346,26 +357,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
      * @param {Uint8Array} [out] @param {number} [from]
      */
     const copyOf = (address, length, out = new Uint8Array(length), from = 0)=>{
-        eachRun(address, length, (place, offset, take)=>{
-            if (place >= 0)
-            {
-                lends.readInto(place, take, out, from + offset);
-            }
-            else
-            {
-                out.fill(0, from + offset, from + offset + take);
-                if (!saidMissing && !(takenCount > 0 && reachesTaken(address + offset, take)))
-                {
-                    saidMissing = true;
-                    borrower.lost(`${take} bytes at 0x${(address + offset).toString(16)} a call`
-                        + ' reads lie in no memory of the program: read as zeros');
-                }
-            }
-        });
-        if (takenCount > 0)
-        {
-            overTaken(address, length, out, from);
-        }
+        eachRun(address, length, copyRun, out, from);
         return out;
     };
 
@@ -491,13 +483,14 @@ export function createInPlace({ borrower, forward, takesIn = false }){
      * for the program that waits on them (pixels read back).
      *
      * @param {number} signed @param {Uint8Array} bytes
+     * @param {number} [from] @param {number} [length]
      */
-    const ownWrite = (signed, bytes)=>{
+    const ownWrite = (signed, bytes, from = 0, length = bytes.length)=>{
         const address = wholeAddress(signed);
-        stamps.mark(address, bytes.length);
+        stamps.mark(address, length);
         if (!playing)
         {
-            forward(address, bytes);
+            forward(address, length === bytes.length ? bytes : bytes.subarray(from, from + length));
         }
     };
     const scalar = new Uint8Array(4);
@@ -593,7 +586,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
                 }
             }
             reachFrom = address;
-            eachRun(address, length, reachRun);
+            eachRun(address, length, reachRun, undefined);
             for (let t = 0; t < takenCount; t++)
             {
                 const one = taken[t];
@@ -669,6 +662,7 @@ export function createInPlace({ borrower, forward, takesIn = false }){
         // and a write goes on. A check that read its pieces made a view of each.
         assert: ()=>{},
         writeBytes: ownWrite,
+        writeFrom: ownWrite,
         /** @param {number} address @param {number} value */
         writeU8: (address, value)=>writeScalar(address, value, 1),
         /** @param {number} address @param {number} value */
