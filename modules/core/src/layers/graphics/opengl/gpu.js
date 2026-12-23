@@ -1362,13 +1362,16 @@ export function createGpuRenderer(services){
      * @param {{ code: string, label: string }} source
      * @param {any} descriptor
      * @param {BindPlan} plan
+     * @returns {Promise<any>}
      */
-    const pipelineFor = (key, source, descriptor, plan)=>{
-        const existing = pipelines.get(key);
-        if (existing)
-        {
-            return existing;
-        }
+    const pipelineFor = (key, source, descriptor, plan)=>pipelines.get(key)
+        ?? buildPipeline(key, source, descriptor, plan);
+
+    /**
+     * Apart from the look: what the building holds of its call was made at every look.
+     * @type {typeof pipelineFor}
+     */
+    const buildPipeline = (key, source, descriptor, plan)=>{
         stats.pipelines++;
         const layout = layoutFor(plan);
         const building = (async()=>{
