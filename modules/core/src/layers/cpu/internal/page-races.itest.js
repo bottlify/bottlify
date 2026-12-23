@@ -114,6 +114,8 @@ for (const { name, change, tier, code, executors } of [
     });
 }
 
+/** What the fixture adds to its count of slices as it ends. */
+const ENDED = 1 << 20;
 /** The frames a reader goes over, and what lies in a home once its frame has gone from it. */
 const FRAMES = 200;
 const GONE = 0xeeeeeeee;
@@ -145,10 +147,11 @@ for (const bits of [32, 64])
             const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run });
             const stop = new SharedArrayBuffer(8);
             const word = new Int32Array(stop);
-            /** The other executor has run ten slices more. */
+            /** The other executor has run ten slices more, or its last. */
             const ran = async()=>{
                 const until = Date.now() + 60_000;
-                for (const from = Atomics.load(word, 1); Atomics.load(word, 1) - from < 10;)
+                for (let from = Atomics.load(word, 1), now = from; now - from < 10 && now < ENDED;
+                    now = Atomics.load(word, 1))
                 {
                     assert.ok(Date.now() < until, 'the other executor stands');
                     await new Promise(resolve=>setTimeout(resolve, 1));
