@@ -2357,8 +2357,9 @@ export function createCorkHost(config){
     };
     /**
      * The translator reads only RAM already present. Leave the rest zero. Held to `held` as
-     * `holds` is, not to the view's length: V8's middle compiler (13.6) takes a length of
-     * 2 GiB for a negative one, and hot code's bytes were kept as zeros.
+     * `holds` is, not to the view's length: in a record of a game on a machine of 2 GiB V8's
+     * Maglev (13.6) found a place in it past that length, and hot code's bytes were kept as
+     * zeros. No small program shows it yet.
      * @param {Uint8Array} out @param {number} offset @param {number} size @param {number} at
      */
     const codePiece = (out, offset, size, at)=>{
