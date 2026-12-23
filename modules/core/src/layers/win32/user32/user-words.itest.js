@@ -160,6 +160,10 @@ for (const bits of /** @type {const} */ ([32, 64]))
                 assert.equal(JSON.stringify({ ...inGuest, calls: 0 }),
                     JSON.stringify({ ...inHost, calls: 0 }));
                 assert.equal(/** @type {any} */ (inGuest).calls ?? 1, stack ? 0 : 1);
+                if (name === 'null')
+                {
+                    assert.equal(/** @type {any} */ (inHost).code, 998, 'zero, ERROR_NOACCESS');
+                }
             });
     }
 }

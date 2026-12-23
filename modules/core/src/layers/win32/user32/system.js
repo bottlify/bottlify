@@ -5837,6 +5837,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
             handler: ([point])=>{
                 if (wholeAddress(point) === 0)
                 {
+                    host.setLastError?.(ERROR_NOACCESS);
                     return 0;
                 }
                 const at = host.cursor?.() ?? { x: 0, y: 0 };

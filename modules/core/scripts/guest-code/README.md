@@ -76,7 +76,9 @@ export function D3DXVec2Normalize({ f32, setF32 }, out, v){ ... }
 - **The host as a fallback**: `return host()` hands the call, arguments untouched, to the
   host's handler of the same function. Use it for the rare case the guest code does not take,
   such as errno to set or a handle it does not know. Nothing written before the hand-over is
-  undone, so the code goes to the host before it writes.
+  undone, so the code goes to the host before it writes. A structure is written in the guest
+  only where no byte of it can fault - `GetCursorPos`: the calling thread's own stack, by the
+  bounds in its block - and any other pointer is the host's to judge.
 - **The x87 environment**: `controlWord()`, `statusWord()`, `setControlWord()` and
   `clearExceptions()`.
 
