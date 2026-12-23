@@ -20,7 +20,7 @@
  * same folder, and nothing of them goes into the repository, a bundle or dist.
  * The official i386 build is the `build-daily-winetest` job artifact of Wine's
  * own CI (`winetest.exe`), or a mingw i686 cross build of Wine's tree.
- * `--fetch` downloads the latest such artifact into that folder (WINETEST_URL);
+ * `--fetch` downloads the latest such artifact into that folder (WINETEST);
  * it is a daily build, so the tests it carries move with Wine's tree, and the
  * build a report names is the one to compare against.
  *
@@ -37,7 +37,11 @@
  *
  *     --winetest <path>   the winetest.exe to take tests from
  *     --fetch             download winetest.exe first (again, if one is there)
- *     --winetest-url <u>  where --fetch takes it from (WINETEST_URL by default)
+ *     --winetest-url <u>  where --fetch takes it from (WINETEST by default)
+ *     --x64               the x86-64 tests: winetest64.exe of the same build, its programs
+ *                         kept apart from the i386 ones of the same names
+ *     --raw <dir>         everything each test printed, in <dir>/<dll>-<test>.txt: the report
+ *                         keeps the failed checks and the last lines
  *     --preset games      the libraries games lean on (PRESETS below)
  *     --preset installers the libraries installers lean on
  *     --timeout <s>       wall seconds per test (default 120)
@@ -80,9 +84,20 @@ import { isMain } from '../lib/common.mjs';
 const ROOT = new URL('../../', import.meta.url);
 const LOCAL = new URL('to_install/wine-tests/', ROOT);
 
-/** The i386 winetest.exe of Wine's daily CI build, the newest one. */
-export const WINETEST_URL = 'https://gitlab.winehq.org/wine/wine/-/jobs/artifacts/master/raw/'
-    + 'winetest.exe?job=build-daily-winetest';
+/**
+ * The two winetests of Wine's daily CI build, the newest one: the file and where it is, and
+ * where its programs go. Both hold a `version_test.exe`, so each width has a folder.
+ */
+export const WINETEST = Object.freeze({
+    i386: winetestBuild('winetest.exe', 'extracted/'),
+    x64: winetestBuild('winetest64.exe', 'extracted-x64/'),
+});
+
+/** @param {string} file @param {string} extracted */
+function winetestBuild(file, extracted){
+    return { file, extracted, url: 'https://gitlab.winehq.org/wine/wine/-/jobs/artifacts/master/raw/'
+        + `${file}?job=build-daily-winetest` };
+}
 
 /**
  * The libraries games call into, and the tests of each that exercise what they
@@ -410,12 +425,12 @@ const EXPECTED_MISSING = new Set(['ntdll.dll!wine_server_call']);
  * @param {Uint8Array} winetest @param {string} module
  * @returns {Promise<Uint8Array | null>}
  */
-async function extractTest(winetest, module){
+export async function extractTest(winetest, module){
     const { parsePe, rvaToFileOffset } = await import(
         '../../modules/core/src/layers/loader/internal/pe.js');
     const { listResources } = await import(
         '../../modules/core/src/layers/loader/internal/resources.js');
-    const image = parsePe(winetest);
+    const image = parsePe(winetest, { wide: true });
     const wanted = `${module}_test.exe`.toUpperCase();
     const found = listResources(winetest, image)
         .find(entry=>entry.typeName === 'TESTRES' && String(entry.name).toUpperCase() === wanted);
@@ -436,7 +451,7 @@ async function extractTest(winetest, module){
 async function buildId(winetest){
     const { parsePe } = await import('../../modules/core/src/layers/loader/internal/pe.js');
     const { loadString } = await import('../../modules/core/src/layers/loader/internal/resources.js');
-    return loadString(winetest, parsePe(winetest), 1);
+    return loadString(winetest, parsePe(winetest, { wide: true }), 1);
 }
 
 /**
@@ -622,11 +637,11 @@ function runInChild(exePath, test, settings){
  * Packs a test program alone as the bundle `wine-<module>`, which game.mjs
  * starts. Bundles are local, as winetest is.
  *
- * @param {string} module @param {string} exePath
+ * @param {string} module @param {string} exePath @param {boolean} x64
  * @returns {string} the bundle's id
  */
-function packTest(module, exePath){
-    const id = `wine-${module}`;
+function packTest(module, exePath, x64){
+    const id = `wine-${module}${x64 ? '-x64' : ''}`;
     const directory = mkdtempSync(join(tmpdir(), `${id}-`));
     try
     {
@@ -714,7 +729,7 @@ function runInBrowser(bundle, module, test, settings){
 }
 
 /** @param {string[]} argv */
-function parseArgs(argv){
+export function parseArgs(argv){
     /** @param {string} flag @param {string | undefined} [fallback] */
     const value = (flag, fallback)=>{
         const at = argv.indexOf(flag);
@@ -722,7 +737,7 @@ function parseArgs(argv){
     };
     const flags = new Set(['--winetest', '--preset', '--timeout', '--jobs', '--failures', '--out',
         '--baseline', '--cork-config', '--winetest-url', '--gpu-adapter', '--graphics-config',
-        '--volume', '--windows']);
+        '--volume', '--windows', '--raw']);
     /** @type {string[]} */
     const specs = [];
     for (let i = 0; i < argv.length; i++)
@@ -736,10 +751,12 @@ function parseArgs(argv){
             specs.push(argv[i]);
         }
     }
+    const build = argv.includes('--x64') ? WINETEST.x64 : WINETEST.i386;
     return {
-        winetest: value('--winetest', fileURLToPath(new URL('winetest.exe', LOCAL))),
+        build,
+        winetest: value('--winetest', fileURLToPath(new URL(build.file, LOCAL))),
         fetch: argv.includes('--fetch'),
-        winetestUrl: value('--winetest-url', WINETEST_URL),
+        winetestUrl: value('--winetest-url', build.url),
         preset: value('--preset'),
         timeout: Number(value('--timeout', '120')),
         browser: argv.includes('--browser'),
@@ -748,6 +765,7 @@ function parseArgs(argv){
             : String(Math.max(1, Math.floor(availableParallelism() / 2))))),
         failures: Number(value('--failures', '20')),
         out: value('--out'),
+        raw: value('--raw'),
         baseline: value('--baseline'),
         gate: argv.includes('--gate'),
         corkConfig: JSON.parse(value('--cork-config', '{}') ?? '{}'),
@@ -1108,7 +1126,7 @@ async function main(){
 
     const winetest = new Uint8Array(await readFile(options.winetest));
     const build = await buildId(winetest);
-    const extracted = new URL('extracted/', LOCAL);
+    const extracted = new URL(options.build.extracted, LOCAL);
     await mkdir(extracted, { recursive: true });
     const settings = { timeout: options.timeout, corkConfig: options.corkConfig,
         volume: options.volume, windows: options.windows,
@@ -1135,7 +1153,8 @@ async function main(){
         await writeFile(exePath, exe);
         if (options.browser)
         {
-            bundles.set(module, packTest(module, exePath));
+            bundles.set(module, packTest(module, exePath,
+                options.build === WINETEST.x64));
         }
         const machine = { ...settings, windows: options.windows ?? windowsOf(module) };
         let names = tests;
@@ -1158,12 +1177,20 @@ async function main(){
         }
     }
 
+    if (options.raw)
+    {
+        await mkdir(options.raw, { recursive: true });
+    }
     const started = new Date();
     const results = await pool(plan.map(({ module, test, exePath, machine })=>async()=>{
         const result = options.browser
             ? await runInBrowser(/** @type {string} */ (bundles.get(module)), module, test,
                 machine)
             : await runInChild(exePath, test, machine);
+        if (options.raw)
+        {
+            await writeFile(join(options.raw, `${module}-${test}.txt`), result.output);
+        }
         const report = { ...summarise(module, test, result,
             options.browser ? null : MAIN_PROCESS), windows: machine.windows };
         console.log(`  ${`${module}:${test}`.padEnd(28)} ${report.status.padEnd(15)}`
