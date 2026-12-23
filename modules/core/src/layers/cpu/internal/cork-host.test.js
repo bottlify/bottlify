@@ -1104,6 +1104,15 @@ for (const bits of [32, 64])
                 [0x5a, ...new Array(0x20).fill(0x05), 0x5a]);
         });
 
+    test(`and where the target could not be held meanwhile: ${bits}-bit`, async t=>{
+        const { h, base, kept, others } = await crossing(0, 0x50000);
+        t.mock.method(h.frames(), 'pin', ()=>'later');
+        h.moveData(kept + 0x10, base + 0x50010, 0x20);
+        assert.equal(others(), 0, 'nothing written into the frame its page went to');
+        assert.deepEqual([...h.readPhysical(kept + 0xf, 0x22)],
+            [0x5a, ...new Array(0x20).fill(0x05), 0x5a]);
+    });
+
     for (const window of [0, bits === 64 ? 2 ** 34 : 2 ** 31])
     {
         test('a value across two frames is read whole where each comes back late and puts the'

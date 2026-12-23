@@ -2055,15 +2055,19 @@ export function createCorkHost(config){
      * @param {number} address @param {number} next
      */
     const placedWith = (address, next)=>{
-        const at = placed(address);
-        while (isAway(frameOf(next)))
+        for (;;)
         {
+            // Placed again after each frame brought back: it may not have been held meanwhile.
+            const at = placed(address);
+            if (!isAway(frameOf(next)))
+            {
+                return at;
+            }
             if (!bringBeside(frameOf(next), frameOf(address)))
             {
                 throw noPage(next);
             }
         }
-        return at;
     };
     /**
      * The code byte at `address` for a report, 0 where none is backed: no frame is brought
