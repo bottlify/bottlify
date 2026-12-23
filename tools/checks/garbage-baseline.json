@@ -1,7 +1,7 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "6f80d55ac",
+  "commit": "b1662c49b",
   "node": "v24.22.3"
  },
  "scenarios": {
@@ -218,7 +218,6 @@
      "setVertexBuffer modules/core/src/layers/graphics/webgpu/backend.js": 4.39,
      "sleepOver cellar/src/bell.js": 3.29,
      "sleptAsync cellar/src/bell.js": 3.24,
-     "take cellar/src/stamps.js": 2080,
      "turn cellar/src/bell.js": 537,
      "typed modules/core/src/layers/graphics/remote/wire.js": 128
     },
