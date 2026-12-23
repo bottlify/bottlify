@@ -484,6 +484,9 @@
    "question": "Where do translator-bench's QEMU and programs come from?",
    "command": "node tools/translator/translator-bench-setup.mjs DIR [--qemu | --programs]",
    "tests": [],
+   "parts": [
+    "tools/translator/programs/pieces.c"
+   ],
    "kind": "generator"
   },
   {
