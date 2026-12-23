@@ -37,6 +37,8 @@
  * - Being unwound, it runs the destructors of every object alive at its state
  *   back to the empty one -- or, as the target of the unwind, back to the try
  *   block being entered.
+ * - A structured exception goes first to the thread's translator, which may
+ *   throw a C++ one in its place.
  * - Otherwise it looks among the try blocks around its state for a catch
  *   whose type the thrown object can be caught as. On a match the frames
  *   below are unwound with their destructors, the try block's own objects
@@ -463,6 +465,8 @@ export function readFuncInfo4(read, imageBase, info, begin){
  *     unwinding: { at: boolean, ip: number, state?: number } | null } | null}
  *     dispatcherContextAt  The walk a dispatcher context belongs to.
  * @property {() => any} currentThread
+ * @property {(thread: any) => number} translatorOf  The translator the thread's
+ *     `_set_se_translator` installed (`eh.js`), zero for none.
  * @property {(entry: number, args: number[], thread: any) => Promise<number>} callGuest
  *     Calls a routine from a host call outside any exception -- the program's
  *     terminate handler.
@@ -504,7 +508,6 @@ export function createCxxExceptions64(host){
 
     let terminateHandler = 0;
     let unexpectedHandler = 0;
-    let translator = 0;
 
     /** @param {number} descriptor */
     const typeName = descriptor=>(descriptor === 0
@@ -809,6 +812,23 @@ export function createCxxExceptions64(host){
     };
 
     /**
+     * Hands a structured exception to the thread's translator, which turns it
+     * into a C++ one by throwing it: that throw is offered to the frames from
+     * the fault up, as if made there. A translator that returns has declined.
+     *
+     * @param {import('../kernel32/seh64.js').Pass} pass
+     */
+    const translate = async pass=>{
+        const translator = host.translatorOf(pass.thread);
+        if (translator === 0)
+        {
+            return;
+        }
+        await pass.callNested(translator, { rcx: pass.record.code, rdx: pass.pointers },
+            pass.faultContext);
+    };
+
+    /**
      * The exception pass over one frame.
      *
      * @param {3 | 4} format
@@ -824,10 +844,9 @@ export function createCxxExceptions64(host){
         }
         const { frame, state, inCatch } = locate(visit, fn);
         const thrown = thrownBy(pass.record);
-        if (!thrown && translator !== 0)
+        if (!thrown && fn.tries.length > 0)
         {
-            host.divergence?.('_set_se_translator', 'a structured exception reached a C++'
-                + ' frame of a 64-bit process with a translator installed; it is not called');
+            await translate(pass);
         }
         const catchables = thrown
             ? imageAddress(thrown.throwBase,
@@ -1022,18 +1041,6 @@ export function createCxxExceptions64(host){
                 handler: ([handler])=>{
                     const previous = unexpectedHandler;
                     unexpectedHandler = wholeAddress(handler);
-                    return BigInt(previous);
-                },
-            },
-
-            /** Kept and answered; a 64-bit frame does not call it (see `search`). */
-            '?_set_se_translator@@YAP6AXIPEAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z': {
-                sig: '_se_translator_function _set_se_translator(_se_translator_function)',
-                convention: 'cdecl',
-                /** @param {number[]} args */
-                handler: ([handler])=>{
-                    const previous = translator;
-                    translator = wholeAddress(handler);
                     return BigInt(previous);
                 },
             },

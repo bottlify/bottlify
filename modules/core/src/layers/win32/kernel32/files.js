@@ -49,6 +49,7 @@ import { STATUS, toDosError } from '../ntdll/status.js';
 import {
     FSCTL_DELETE_REPARSE_POINT, FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT,
     IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK, namesDirectory, reparseRequest,
+    symbolicLinkBuffer,
 } from './reparse.js';
 import { pointerArg, wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
@@ -67,6 +68,11 @@ const ERROR_SUCCESS = 0;
 const ERROR_INVALID_FUNCTION = 1;
 const ERROR_MORE_DATA = 234;
 const ERROR_FILE_NOT_FOUND = 2;
+/** CreateSymbolicLink's flags: a link to a directory, and one an ordinary user may ask for. */
+const SYMBOLIC_LINK_FLAG_DIRECTORY = 0x1;
+const SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE = 0x2;
+/** The major version from which a symbolic link exists and asks for a privilege. */
+const VISTA = 6;
 /** What CreateSymbolicLink answers a user who may not make links. */
 const ERROR_PRIVILEGE_NOT_HELD = 1314;
 const ERROR_PATH_NOT_FOUND = 3;
@@ -684,6 +690,10 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {(path: string, sd: number) => void} [recordFileSecurity]
  *           Keeps the SECURITY_ATTRIBUTES' descriptor CreateFile or CreateDirectory
  *           was given as the new object's security. A no-op when absent.
+ * @property {number} [windows]  The Windows' major version. Default: 5.
+ * @property {() => 'missing' | 'held' | 'enabled'} [linkPrivilege]
+ *           How the calling thread's token has SeCreateSymbolicLinkPrivilege.
+ *           Absent, it does not.
  * @property {(code: number) => void} setLastError
  * @property {(name: string) => string | undefined} [environmentVariable]
  *           The process's variable of that name, any case, as it stands now.
@@ -2189,7 +2199,9 @@ export function createFileFunctions(host){
         const given = input === 0 || inLength === 0 ? null
             : guest.snapshot(input, inLength);
         const answer = reparseRequest(/** @type {any} */ (files), path, code, given,
-            output !== 0, outLength, host);
+            output !== 0, outLength, { divergence: host.divergence,
+                linkRefused: (host.windows ?? 5) >= VISTA
+                    && host.linkPrivilege?.() !== 'enabled' });
         if (answer.output)
         {
             guest.setBytes(output, answer.output);
@@ -2225,12 +2237,53 @@ export function createFileFunctions(host){
     });
 
     /**
-     * The volume has no reparse points to make a link of; the caller is
-     * answered as a user without the privilege to create one is.
+     * BOOLEAN CreateSymbolicLink(LPCTSTR lpSymlinkFileName,
+     *     LPCTSTR lpTargetFileName, DWORD dwFlags)
+     *
+     * An empty file or directory made and given the link's reparse point; its
+     * target need not be there. A token that holds the privilege is enough,
+     * enabled or not: the call enables it for itself.
      */
-    const createSymbolicLink = bothForms(12, ([name], text)=>{
-        host.divergence?.('CreateSymbolicLink', `no symbolic links; ${text.path(name)} not made`);
-        return fail(ERROR_PRIVILEGE_NOT_HELD);
+    const createSymbolicLink = bothForms(12, ([name, target, flags], text)=>{
+        const directory = (flags & SYMBOLIC_LINK_FLAG_DIRECTORY) !== 0;
+        const written = text.raw(target);
+        if (written === '' || (flags & ~(SYMBOLIC_LINK_FLAG_DIRECTORY
+            | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) !== 0)
+        {
+            return fail(ERROR_INVALID_PARAMETER);
+        }
+        if ((host.linkPrivilege?.() ?? 'missing') === 'missing')
+        {
+            return fail(ERROR_PRIVILEGE_NOT_HELD);
+        }
+        const path = text.path(name);
+        if (wildcardName(path) || (!directory && /[\\/]$/.test(text.raw(name))))
+        {
+            return fail(ERROR_INVALID_NAME);
+        }
+        if (files.stat(path)?.exists || files.reparseOf?.(path))
+        {
+            return fail(ERROR_ALREADY_EXISTS);
+        }
+        const node = directory ? null
+            : files.open(path, { read: true, write: true, create: true, failIfExists: true });
+        if (directory ? !files.mkdir(path) : !node)
+        {
+            return fail(onReadOnlyMedia(path) ? ERROR_WRITE_PROTECT : ERROR_PATH_NOT_FOUND);
+        }
+        if (node)
+        {
+            files.close(node);
+        }
+        const { status } = reparseRequest(/** @type {any} */ (files), path,
+            FSCTL_SET_REPARSE_POINT, symbolicLinkBuffer(written, fullPath), false, 0, host);
+        if (status !== STATUS.SUCCESS)
+        {
+            files.remove(path);
+            return fail(toDosError(status));
+        }
+        host.setLastError(ERROR_SUCCESS);
+        return 1;
     });
 
     /**
@@ -6563,8 +6616,14 @@ export function createFileFunctions(host){
                 + 'LPCSTR lpPrefixString, UINT uUnique, LPSTR lpTempFileName)',
             getTempFileName.wide),
 
-        CreateSymbolicLinkA: createSymbolicLink.ansi,
-        CreateSymbolicLinkW: createSymbolicLink.wide,
+        CreateSymbolicLinkA: signed(
+            'BOOLEAN CreateSymbolicLinkA(LPCSTR lpSymlinkFileName, LPCSTR lpTargetFileName, '
+                + 'DWORD dwFlags)',
+            createSymbolicLink.ansi),
+        CreateSymbolicLinkW: signed(
+            'BOOLEAN CreateSymbolicLinkW(LPCWSTR lpSymlinkFileName, LPCWSTR lpTargetFileName, '
+                + 'DWORD dwFlags)',
+            createSymbolicLink.wide),
         CreateHardLinkA: signed(
             'BOOL CreateHardLinkA(LPCTSTR lpFileName, '
                 + 'LPCTSTR lpExistingFileName, LPSECURITY_ATTRIBUTES)',
