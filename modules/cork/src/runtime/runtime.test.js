@@ -2581,6 +2581,47 @@ test('a second x87 top at an entry is a miss of its own, not done for every top'
             'the exit count stopped growing');
     });
 
+test('a second x87 top is translated once met as often as any code',
+    async()=>{
+        const m = machine();
+        // fld1; fstp st0; ret, met first with a value on the stack.
+        const f = CODE + 0x100;
+        m.write(f, [0xd9, 0xe8, 0xdd, 0xd8, 0xc3]);
+        m.runtime.noteHot(f, 7);
+        await m.runtime.translatePending();
+        const regions = ()=>/** @type {any} */ (m.runtime.diagnostics()).regions;
+        assert.equal(regions(), 1);
+        for (let met = 1; met < 64; met++)
+        {
+            assert.equal(m.runtime.entryOf(f, 0), -1);
+        }
+        assert.equal(await m.runtime.translatePending(), 0, 'met 63 times');
+        m.runtime.entryOf(f, 0);
+        assert.equal(await m.runtime.translatePending(), 1);
+        assert.ok(m.runtime.entryOf(f, 0) >= 0);
+        assert.ok(m.runtime.entryOf(f, 7) >= 0, 'the first keeps its own');
+    });
+
+test('a callee held for one x87 top is not batched for the top of a call to it', async()=>{
+    for (const held of [false, true])
+    {
+        const m = machine({ leafCalls: false });
+        // F: fld1; fstp st0; ret. CODE: fld1; call F; fstp st0; hlt - it calls F at top 7.
+        const f = CODE + 0x100;
+        m.write(f, [0xd9, 0xe8, 0xdd, 0xd8, 0xc3]);
+        m.write(CODE, [0xd9, 0xe8, 0xe8, 0xf9, 0, 0, 0, 0xdd, 0xd8, 0xf4]);
+        if (held)
+        {
+            m.runtime.noteHot(f, 0);
+            await m.runtime.translatePending();
+        }
+        m.runtime.noteHot(CODE, 0);
+        await m.runtime.translatePending();
+        assert.ok(m.runtime.entryOf(CODE, 0) >= 0);
+        assert.equal(m.runtime.entryOf(f, 7) >= 0, !held, `held: ${held}`);
+    }
+});
+
 test('the miss count is per top, so a flood at a served top cannot withhold another',
     async()=>{
         const m = machine({ missThreshold: 64 });

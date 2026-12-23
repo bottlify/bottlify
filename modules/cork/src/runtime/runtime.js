@@ -256,9 +256,10 @@ export function createCorkRuntime(env){
             {
                 // A region exists here for another top, or holds a block here
                 // it cannot enter itself (an x87 block with no known state, or
-                // one cut for a second top): one for this top is a candidate,
-                // translated with the next batch -- as hot as the machine
-                // keeps standing here.
+                // one cut for a second top): one for this top is a candidate, as hot
+                // as the machine keeps standing here. Where it runs at another top it
+                // is one once met as often as any code: a program calls a function at
+                // every depth of its stack now and then.
                 const key = keyOf(eip, top & 7);
                 const heat = (variantHeat.get(key) ?? 0) + 1;
                 if (variantHeat.size >= MISSES_CAP)
@@ -266,7 +267,10 @@ export function createCorkRuntime(env){
                     variantHeat.clear();
                 }
                 variantHeat.set(key, heat);
-                this.noteHot(eip, top, heat);
+                if (heat >= settings.missThreshold || !entries.heldAtSomeTop(eip))
+                {
+                    this.noteHot(eip, top, heat);
+                }
             }
             return entry;
         },
