@@ -57,6 +57,11 @@ import { lowDword } from './address.js';
  */
 
 /**
+ * A bounded write from a room that can be larger than its contents.
+ * @typedef {(address: number, bytes: Uint8Array, from: number, length: number) => void} WriteFrom
+ */
+
+/**
  * What the port is made over: the memory layer's api, or its accessors.
  *
  * @typedef {Object} PortMemory
@@ -74,6 +79,7 @@ import { lowDword } from './address.js';
  * @property {(address: number, length: number) => Uint8Array | null} [contiguous]
  * @property {(address: number, length: number, mode: 'read' | 'write') => void} [assert]
  * @property {WriteInto} [writeInto]
+ * @property {WriteFrom} [writeFrom]
  * @property {(address: number, bytes: Uint8Array) => void} writeBytes
  * @property {(address: number, value: number, length: number) => void} fillBytes
  * @property {(to: number, from: number, length: number, checked?: boolean) => void} [copyBytes]
@@ -150,7 +156,8 @@ import { lowDword } from './address.js';
  *     range is unavailable. Use foldBytes to consume separate pieces.
  * @property {PortMemory['assert']} [assertRange]
  * @property {WriteInto} writeInto
- * @property {(address: number, bytes: Uint8Array) => void} setBytes
+ * @property {(address: number, bytes: Uint8Array, from?: number, length?: number) => void} setBytes
+ *     Write the whole view or a range of it. Check the source before reporting a write.
  * @property {(address: number, value: number, length: number) => void} fill
  * @property {(address: number, length: number,
  *     make: (chunk: Uint8Array, offset: number) => void, unit?: number) => void} setMade
@@ -290,6 +297,24 @@ export function createPort(memory, pointerSize = 4){
         }
         return seed;
     });
+    /** @type {Port['setBytes']} */
+    const store = (address, bytes, from = 0, length = bytes.length - from)=>{
+        if (from !== 0 || length !== bytes.length)
+        {
+            if (!Number.isSafeInteger(from) || !Number.isSafeInteger(length)
+                || from < 0 || length < 0 || from + length > bytes.length)
+            {
+                throw new RangeError('write source too small');
+            }
+            if (memory.writeFrom)
+            {
+                memory.writeFrom(address, bytes, from, length);
+                return;
+            }
+            bytes = bytes.subarray(from, from + length);
+        }
+        writeBytes(address, bytes);
+    };
     /**
      * A quadword stored in one write, as the processor's one store: one that
      * faults on its second half writes nothing of its first.
@@ -299,7 +324,7 @@ export function createPort(memory, pointerSize = 4){
     const set64 = (address, low, high)=>{
         word.setUint32(0, low, true);
         word.setUint32(4, high, true);
-        writeBytes(address, wordBytes);
+        store(address, wordBytes);
     };
     /** @type {Port} */
     const port = {
@@ -390,7 +415,9 @@ export function createPort(memory, pointerSize = 4){
         set32s: (address, values)=>{
             for (let at = 0; at < values.length; at++)
             {
-                writeU32(address + at * 4, values[at]);
+                // Carry a mask such as all ones as -1 across the call.
+                // The store takes the low dword either way.
+                writeU32(address + at * 4, values[at] | 0);
             }
             return address + values.length * 4;
         },
@@ -424,7 +451,7 @@ export function createPort(memory, pointerSize = 4){
             !memory.foldBytes && length <= 0x1000 - (address >>> 0) % 0x1000
                 ? memory.window(address, length) : null),
         view: memory.window,
-        setBytes: writeBytes,
+        setBytes: store,
         writeInto: memory.writeInto ?? ((address, length, make, preserve)=>
             writeByParts(foldBytes, writeBytes, address, length, make, preserve)),
         fill: memory.fillBytes,
@@ -472,6 +499,12 @@ const unseen = ()=>{};
  */
 export function observed(port, { read = unseen, writing = unseen, wrote = unseen }){
     const { readInto } = port;
+    /** @type {Port['setBytes']} */
+    const store = (address, bytes, from = 0, length = bytes.length - from)=>{
+        writing(address, length);
+        port.setBytes(address, bytes, from, length);
+        wrote(address, length);
+    };
     return {
         readU8: address=>{
             read(address, 1);
@@ -524,11 +557,8 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
             read(address, length);
             return port.view(address, length);
         },
-        writeBytes: (address, bytes)=>{
-            writing(address, bytes.length);
-            port.setBytes(address, bytes);
-            wrote(address, bytes.length);
-        },
+        writeBytes: store,
+        writeFrom: store,
         writeInto: (address, length, make, preserve)=>{
             if (preserve)
             {

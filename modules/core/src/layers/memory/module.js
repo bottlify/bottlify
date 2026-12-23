@@ -139,11 +139,7 @@ export function createMemoryModule(){
             intern: log.intern });
             state.writers = account;
             const counters = log.metrics.counters('memory', MEMORY_COUNTERS);
-            log.metrics.onFrame(()=>{
-                const busiest = account.publish();
-                counters.set(0, 0, busiest.writer);
-                counters.set(0, 1, busiest.bytes);
-            });
+            log.metrics.onFrame(()=>account.publish(counters));
             state.reader = new DwordReader(state.regions,
                 /** @type {import('./internal/reader.js').ReaderMachine} */ (cpu));
             // Pages another thread reads where they lie, held from the program's
@@ -638,6 +634,13 @@ export function createMemoryModule(){
                 /** @type {import('../../system/port.js').FoldBytes} */
                 foldBytes: (address, length, take, seed)=>
                     live() ? state.accessors.foldBytes(address, length, take, seed) : seed,
+                /** @type {import('../../system/port.js').WriteFrom} */
+                writeFrom: (address, bytes, from, length)=>{
+                    if (live())
+                    {
+                        state.accessors.writeFrom(address, bytes, from, length);
+                    }
+                },
                 /** @type {import('../../system/port.js').WriteInto} */
                 writeInto: (address, length, make, preserve)=>{
                     if (live())
@@ -682,10 +685,12 @@ export function createMemoryModule(){
                  * cannot say, and every byte is to be looked at.
                  *
                  * @param {number} address @param {number} length
-                 * @returns {{ take: (address: number, length: number) => number[] } | null}
+                 * @param {boolean} [whole]  Ask for one write tick for the entire range.
                  */
-                watchWrites: (/** @type {number} */ address, /** @type {number} */ length)=>
-                    (live() ? /** @type {any} */ (cpu).watchWrites(address, length) : null),
+                watchWrites(address, length, whole = false){
+                    return live() ? /** @type {any} */ (cpu).watchWrites(address, length, whole)
+                        : null;
+                },
                 /**
                  * The RAM as a view over a SharedArrayBuffer, byte 0 at address
                  * 0, for a worker to read and write in place; null where the
@@ -797,8 +802,7 @@ export function createMemoryModule(){
                     {
                         return null;
                     }
-                    state.regions.assert(address, length, 'write');
-                    if (state.regions.executable(address, length))
+                    if (state.regions.assertWrite(address, length))
                     {
                         return null;
                     }

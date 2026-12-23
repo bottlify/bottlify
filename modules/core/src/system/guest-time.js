@@ -13,6 +13,17 @@
 export const CLOCK_CREDIT_CAP_MS = 250;
 
 /**
+ * The kernel clock's live milliseconds at a move. Its mirrors read uptime
+ * since boot and time since 1970 in place, before the next move. MACHINE_MS
+ * is the performance clock reading since 1970 that moved the clock, or
+ * NaN for an explicit advance or a clock with its own time base.
+ * @typedef {Readonly<ArrayLike<number>>} ClockReading
+ */
+export const UPTIME_MS = 0;
+export const SYSTEM_MS = 1;
+export const MACHINE_MS = 2;
+
+/**
  * Moves a count of milliseconds in shared memory forward, never back: threads on several
  * executors and the process each bring it up to the time they know.
  *

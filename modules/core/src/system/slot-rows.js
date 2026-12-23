@@ -11,14 +11,41 @@ import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
 /** @typedef {Pick<import('@bottlify/cellar').MemoryHandle, 'memory' | 'place' | 'give'>} Run */
 
 /**
+ * Local columns in the run's memory. The owner returns the placement at
+ * `table.memory.at` when the last row is gone. Standalone callers have no run.
+ * @param {Run | undefined} run
+ * @param {{ columns: string[], rows: number, slots?: boolean }} shape
+ * @param {number} [extra]  Space for fractional columns.
+ */
+export function localTable(run, shape, extra = 0){
+    const at = run?.place(tableBytes(shape) + extra);
+    try
+    {
+        return openTable(createTableMemory({ ...shape, local: true, memory: run?.memory, at }));
+    }
+    catch (e){
+        if (at !== undefined)
+        {
+            run?.give(at);
+        }
+        throw e;
+    }
+}
+
+/**
  * Private rows for records owned by one machine thread. An opening of
  * another machine, even in the same run, is never handed these tables.
  * Growing adds a page without relocating a record. Cellar claims and
  * releases individual rows and verifies the generation at release.
  */
 export class SlotRows {
-    /** @param {Run | undefined} run @param {string[]} columns @param {number} rows */
-    constructor(run, columns, rows){
+    /**
+     * @param {Run | undefined} run @param {string[]} columns @param {number} rows
+     * @param {number} [fractions]  Host times keep their fractional milliseconds
+     *     beside the integer table, in the same placement and under the same lease.
+     */
+    constructor(run, columns, rows, fractions = 0){
+        this.fractions = fractions;
         this.run = run;
         this.shape = { slots: true, local: true, columns, rows };
         /** @type {Page[]} */
@@ -41,22 +68,11 @@ export class SlotRows {
                 return page;
             }
         }
-        const at = this.run?.place(tableBytes(this.shape));
-        try
-        {
-            const memory = createTableMemory({ ...this.shape, memory: this.run?.memory, at });
-            const page = { rows: this, table: openTable(memory) };
-            this.pages.push(page);
-            this.available = page;
-            return page;
-        }
-        catch (e){
-            if (at !== undefined)
-            {
-                this.run?.give(at);
-            }
-            throw e;
-        }
+        const table = localTable(this.run, this.shape, 8 * this.fractions * this.shape.rows);
+        const page = { rows: this, table };
+        this.pages.push(page);
+        this.available = page;
+        return page;
     }
 
     /** @param {Page} page */
@@ -101,6 +117,8 @@ export class SlotRecord {
     /** @type {Page | null} */
     #page;
     #lease;
+    /** @type {Float64Array | null} */
+    #fractions = null;
 
     /** @param {SlotRows} rows @param {number} type @param {number} owner */
     constructor(rows, type, owner){
@@ -110,6 +128,23 @@ export class SlotRecord {
         {
             throw new Error('Private slot page filled during claim');
         }
+        if (rows.fractions)
+        {
+            const { table } = this.#page;
+            const row = table.slot(this.#lease);
+            const at = (table.memory.at ?? 0) + tableBytes(rows.shape) + 8 * rows.fractions * row;
+            this.#fractions = rows.run
+                ? new Float64Array(table.memory.buffer, at, rows.fractions)
+                : new Float64Array(rows.fractions);
+        }
+    }
+
+    get fractions(){
+        if (!this.#page)
+        {
+            throw new Error('Record already released');
+        }
+        return this.#fractions;
     }
 
     /** @param {number} column */
@@ -142,6 +177,7 @@ export class SlotRecord {
         {
             throw new Error('Lost slot generation');
         }
+        this.#fractions = null;
         this.#page = null;
         page.rows.freed(page);
     }
@@ -200,8 +236,9 @@ const field = (column, encoding)=>({
  * Record layouts for integer fields and flags. The Cellar owner is the
  * record's id. Optional and nullable DWORD fields reserve -2^53 for absence.
  * @param {Record<string, Encoding>} fields
+ * @param {string[]} [fractions]  Local double columns in slot order.
  */
-export function slotLayout(fields){
+export function slotLayout(fields, fractions = []){
     const columns = Object.keys(fields);
     /** @type {PropertyDescriptorMap} */
     const properties = { id: field(1, 'number') };
@@ -209,8 +246,24 @@ export function slotLayout(fields){
     {
         properties[columns[i]] = field(i + 2, fields[columns[i]]);
     }
+    /** @type {Record<string, number>} */
+    const index = {};
+    for (let i = 0; i < fractions.length; i++)
+    {
+        index[fractions[i]] = i;
+        properties[fractions[i]] = {
+            enumerable: true,
+            /** @this {any} */
+            get(){ return this[LEASE].fractions[i]; },
+            /** @this {any} @param {number} value */
+            set(value){ this[LEASE].fractions[i] = value; },
+        };
+    }
     return {
         columns,
+        index, fractions: fractions.length,
+        /** @param {any} record @returns {Float64Array} */
+        numbers: record=>record[LEASE].fractions,
         /** @param {SlotRows} rows @param {any} record */
         bind(rows, record){
             if (record[LEASE])
@@ -224,6 +277,13 @@ export function slotLayout(fields){
                 {
                     const key = columns[i];
                     row.write(i + 2, encoded(fields[key], record[key]));
+                }
+                if (row.fractions)
+                {
+                    for (let i = 0; i < fractions.length; i++)
+                    {
+                        row.fractions[i] = record[fractions[i]];
+                    }
                 }
                 Object.defineProperty(record, LEASE, { value: row });
                 Object.defineProperties(record, properties);
