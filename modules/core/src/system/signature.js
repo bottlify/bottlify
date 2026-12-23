@@ -843,7 +843,7 @@ export const signatureIn = (spec, form)=>spec.sig ?? (form?.name?.startsWith('?'
  * Whether a spec says what its arguments are, by a signature or field by field, and not only
  * how many bytes they fill.
  *
- * @param {{ sig?: string }} spec @param {{ thiscall?: boolean, name?: string }} [form]
+ * @param {{ sig?: string, argBytes?: number }} spec @param {{ thiscall?: boolean, name?: string }} [form]
  */
 export const isDeclared = (spec, form)=>signatureIn(spec, form) !== undefined
     || SHAPE_FIELDS.some(field=>field !== 'argBytes' && field in spec);
