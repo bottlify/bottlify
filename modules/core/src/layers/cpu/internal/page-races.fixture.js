@@ -49,6 +49,8 @@ while (Atomics.load(word, 0) === 0 && host.fault() === null && host.readReg32('e
 {
     host.runSlice(2000);
     slices++;
+    // Told where the process waits for it to run (`stop`'s second word).
+    word.length > 1 && Atomics.add(word, 1, 1);
     if (tier === 'translated')
     {
         // A region that went, as the way it reads memory changed, is made again.

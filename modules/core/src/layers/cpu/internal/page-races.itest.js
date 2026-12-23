@@ -143,7 +143,17 @@ for (const bits of [32, 64])
                     sliceMs: Infinity, clock: 'virtual', worker: false } };
             await loadHostEngine({ ...config, engine, run });
             const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run });
-            const stop = new SharedArrayBuffer(4);
+            const stop = new SharedArrayBuffer(8);
+            const word = new Int32Array(stop);
+            /** The other executor has run ten slices more. */
+            const ran = async()=>{
+                const until = Date.now() + 60_000;
+                for (const from = Atomics.load(word, 1); Atomics.load(word, 1) - from < 10;)
+                {
+                    assert.ok(Date.now() < until, 'the other executor stands');
+                    await new Promise(resolve=>setTimeout(resolve, 1));
+                }
+            };
             const worker = new Worker(new URL('./page-races.fixture.js', import.meta.url));
             const heard = ()=>new Promise((resolve, reject)=>{
                 worker.once('message', resolve);
@@ -164,7 +174,8 @@ for (const bits of [32, 64])
                     config: { ...config, executor: 1, slotAt: host.slotAt() } } });
                 assert.equal(await ready, 'ready');
                 const end = heard();
-                await new Promise(resolve=>setTimeout(resolve, 50));
+                // Its loop made and running, with no page tested.
+                await ran();
                 const { pages } = /** @type {any} */ (run);
                 /** The homes left whose pages others have not been given yet. @type {number[]} */
                 let leaving = [];
@@ -193,13 +204,14 @@ for (const bits of [32, 64])
                 {
                     await over();
                 }
-                Atomics.store(new Int32Array(stop), 0, 1);
+                await ran();
+                Atomics.store(word, 0, 1);
                 const said = /** @type {any} */ (await end);
                 assert.equal(said.fault, null);
                 assert.equal(said.differs, false, 'it read a home a frame had left');
-                assert.ok(said.slices > 10, `${said.slices} slices`);
                 marked += FRAMES - leaving.length;
-                assert.deepEqual([said.framesMapped, said.readSwitches > 0], [false, true]);
+                assert.deepEqual([said.framesMapped, said.readSwitches > 0], [false, true],
+                    `round ${round}: ${JSON.stringify(said)}`);
             }
             finally
             {
