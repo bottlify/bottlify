@@ -10,9 +10,9 @@
  *
  *     node tools/translator/stretch-trim.mjs FILE OUT.zst
  *
- * It plays the record once with every page closed until the program meets it, keeps those met,
- * plays what is left to sum the memory anew, and plays the result held to its record. The tools
- * that play a stretch read either file.
+ * It plays the record held to its own sums, then with every page closed until the program meets
+ * it, keeps those met, plays what is left to sum the memory anew, and plays the result held to
+ * its record. The tools that play a stretch read either file.
  */
 
 import { writeFileSync } from 'node:fs';
@@ -29,6 +29,8 @@ if (out === undefined)
 }
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const whole = readStretch(file);
+// The new sums are of the memory as played: a play that went wrong would agree with itself.
+(await stretchHost(root, whole)).play({});
 /** @type {Set<number>} */
 const touched = new Set();
 (await stretchHost(root, whole)).play({ proof: false, touched });
