@@ -2285,7 +2285,7 @@ export function createTokenFunctions(host){
             storeParts(object, parts, wanted);
         },
 
-        /** @type {import('../authz/functions.js').DescriptorRights} */
+        /** @type {import('./descriptors.js').DescriptorRights} */
         [DESCRIPTOR_RIGHTS]: {
             sidAt,
             isToken,

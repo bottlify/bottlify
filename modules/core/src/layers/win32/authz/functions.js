@@ -38,21 +38,10 @@ const REPLY = struct([['ResultListLength', 'u32'], ['GrantedAccessMask', 'ptr'],
     ['SaclEvaluationResults', 'ptr'], ['Error', 'ptr']]);
 
 /**
- * What advapi32 reads for these calls.
- *
- * @typedef {Object} DescriptorRights
- * @property {(sid: number) => Uint8Array | null} sidAt
- * @property {(handle: number) => boolean} isToken
- * @property {(descriptor: number, member: (sid: any) => boolean) => number | null} granted
- *           Every right the descriptor grants, all ones with no DACL; null
- *           for what is no descriptor.
- */
-
-/**
  * @typedef {Object} AuthzHost
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
- * @property {() => DescriptorRights} rights
+ * @property {() => import('../advapi32/descriptors.js').DescriptorRights} rights
  * @property {(api: string, detail: string) => void} [divergence]
  */
 
@@ -141,11 +130,12 @@ export function createAuthzFunctions(host){
                 {
                     return fail(ERROR_INVALID_SID);
                 }
-                const own = [...sid];
-                const known = (flags & AUTHZ_SKIP_TOKEN_GROUPS) !== 0 ? [own]
-                    : [own, EVERYONE, AUTHENTICATED];
+                /** @type {ArrayLike<number>[]} */
+                const known = (flags & AUTHZ_SKIP_TOKEN_GROUPS) !== 0 ? [sid]
+                    : [sid, EVERYONE, AUTHENTICATED];
                 return context(manager, out, wanted=>known.some(one=>
-                    one.length === wanted.length && one.every((byte, i)=>byte === wanted[i])));
+                    one.length === wanted.length
+                    && Array.prototype.every.call(one, (byte, i)=>byte === wanted[i])));
             },
         },
         AuthzFreeContext: {
