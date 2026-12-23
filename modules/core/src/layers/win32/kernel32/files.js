@@ -71,8 +71,9 @@ const ERROR_FILE_NOT_FOUND = 2;
 /** CreateSymbolicLink's flags: a link to a directory, and one an ordinary user may ask for. */
 const SYMBOLIC_LINK_FLAG_DIRECTORY = 0x1;
 const SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE = 0x2;
-/** The major version from which a symbolic link exists and asks for a privilege. */
+/** The major versions from which a symbolic link asks for a privilege, and the second flag is. */
 const VISTA = 6;
+const WINDOWS_10 = 10;
 /** What CreateSymbolicLink answers a user who may not make links. */
 const ERROR_PRIVILEGE_NOT_HELD = 1314;
 const ERROR_PATH_NOT_FOUND = 3;
@@ -2247,8 +2248,10 @@ export function createFileFunctions(host){
     const createSymbolicLink = bothForms(12, ([name, target, flags], text)=>{
         const directory = (flags & SYMBOLIC_LINK_FLAG_DIRECTORY) !== 0;
         const written = text.raw(target);
-        if (written === '' || (flags & ~(SYMBOLIC_LINK_FLAG_DIRECTORY
-            | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) !== 0)
+        // Before Windows 10 the second flag is none, and a program tries again without it.
+        const known = SYMBOLIC_LINK_FLAG_DIRECTORY | ((host.windows ?? 5) >= WINDOWS_10
+            ? SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE : 0);
+        if (written === '' || (flags & ~known) !== 0)
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
@@ -3439,69 +3442,88 @@ export function createFileFunctions(host){
     /**
      * An object name as the native calls take it -- `\??\C:\dir\file`, or
      * `\??\UNC\server\share\file` -- as the path the volume takes, or the
-     * status that says why it is not one. A name relative to a directory
-     * handle joins that directory's path; the only directory handles are the
-     * native open's own.
+     * status that says why it is not one (`making`: it may name what is not there
+     * yet). A name relative to a directory handle joins that directory's path.
      *
      * @param {number} attributes  OBJECT_ATTRIBUTES
+     * @param {boolean} [making]
      * @returns {{ path: string, status?: undefined } | { status: number, path?: undefined }}
      */
-    const nativeName = attributes=>{
+    const nativeName = (attributes, making = false)=>{
         const given = readObjectAttributes(guest, attributes);
         return given === null ? { status: STATUS_INVALID_PARAMETER }
             : given.invalid !== 0 ? { status: given.invalid }
                 : given.name === null ? { status: STATUS_OBJECT_NAME_INVALID }
-                    : resolveNative(given.root, given.name);
+                    : resolveNative(given.root, given.name, making);
+    };
+
+    /**
+     * The status that refuses a native name below a volume or a directory, null
+     * for a good one. NTFS reads the name as it is, where Win32 has tidied it:
+     * an empty, "." or ".." part and a slash are no names, one separator may
+     * end it, and a dot or space that ends a part is the part's own - which no
+     * file here has, the volume keeping Win32's names.
+     *
+     * @param {string} name @param {boolean} making
+     */
+    const nativeRefusal = (name, making)=>{
+        const parts = name.replace(/\\$/, '').split(SEPARATOR);
+        if (name !== '' && parts.some(part=>part === '' || part === '.' || part === '..'
+            || [...part].some(character=>character < ' ' || '"*/:<>?|'.includes(character))))
+        {
+            return STATUS_OBJECT_NAME_INVALID;
+        }
+        const untidy = parts.findIndex(part=>/[. ]$/.test(part));
+        return making || untidy < 0 ? null : untidy === parts.length - 1
+            ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_OBJECT_PATH_NOT_FOUND;
     };
 
     /**
      * A native name, relative to a directory handle or in the object
-     * namespace's DOS devices, as the path on a volume it names.
+     * namespace's DOS devices, as the path on a volume it names. A separator
+     * may be doubled after the devices' directory and after the drive.
      *
      * @param {number} root  a directory handle, or 0
-     * @param {string} name
+     * @param {string} name @param {boolean} [making]
      * @returns {{ path: string, status?: undefined } | { status: number, path?: undefined }}
      */
-    const resolveNative = (root, name)=>{
-        // A name holding a character no file name may is refused as a name
-        // before any part of it is looked for; so is a namespace prefix
-        // with nothing after it.
-        const prefix = /^\\(\?\?|DosDevices|GLOBAL\?\?)\\/i.exec(name);
-        const names = prefix ? name.slice(prefix[0].length).replace(/^[A-Za-z]:/, '') : name;
-        const rooted = root !== 0 || name.startsWith(SEPARATOR);
-        const unnamable = [...names].some(character=>character < ' '
-            || '"*/:<>?|'.includes(character));
-        if ((rooted && unnamable) || (prefix && names === ''))
-        {
-            return { status: STATUS_OBJECT_NAME_INVALID };
-        }
+    const resolveNative = (root, name, making = false)=>{
         if (root !== 0)
         {
+            if (name.startsWith(SEPARATOR))
+            {
+                return { status: STATUS_INVALID_PARAMETER };
+            }
+            const status = nativeRefusal(name, making);
+            if (status !== null)
+            {
+                return { status };
+            }
             // A folder CreateFile opened is a file object of a folder.
             const opened = object(root, 'file');
             const directory = object(root, 'directory') ?? (opened?.directory ? opened : null);
-            if (!directory)
-            {
-                return { status: STATUS_INVALID_HANDLE };
-            }
-            return name.startsWith(SEPARATOR)
-                ? { status: STATUS_INVALID_PARAMETER }
-                : { path: fullPath(name === '' ? directory.path
-                    : `${directory.path.replace(/\\$/, '')}${SEPARATOR}${name}`) };
+            return directory ? { path: fullPath(name === '' ? directory.path
+                : `${directory.path.replace(/\\$/, '')}${SEPARATOR}${name}`) }
+                : { status: STATUS_INVALID_HANDLE };
         }
-        if (!prefix)
+        if (!name.startsWith(SEPARATOR))
         {
-            return { status: name.startsWith(SEPARATOR)
-                ? STATUS_OBJECT_PATH_NOT_FOUND : STATUS_OBJECT_PATH_SYNTAX_BAD };
+            return { status: STATUS_OBJECT_PATH_SYNTAX_BAD };
         }
-        const rest = name.slice(prefix[0].length);
-        if (/^UNC\\/i.test(rest))
+        const prefix = /^\\(\?\?|DosDevices|GLOBAL\?\?)\\{1,2}/i.exec(name);
+        const rest = name.slice(prefix ? prefix[0].length : 1);
+        const [, device, , below] = (prefix && /^([A-Za-z]:|UNC(?=\\))(\\{1,2}|$)(.*)$/is.exec(rest))
+            ?? [];
+        if (device === undefined)
         {
-            return { path: fullPath(`\\\\${rest.slice(4)}`) };
+            // No device of that name, or an object's directory that is not there.
+            return { status: rest === '' || rest.startsWith(SEPARATOR) ? STATUS_OBJECT_NAME_INVALID
+                : rest.includes(SEPARATOR) ? STATUS_OBJECT_PATH_NOT_FOUND
+                    : STATUS_OBJECT_NAME_NOT_FOUND };
         }
-        return /^[A-Za-z]:(\\|$)/.test(rest)
-            ? { path: fullPath(rest.length === 2 ? `${rest}\\` : rest) }
-            : { status: STATUS_OBJECT_PATH_NOT_FOUND };
+        const status = nativeRefusal(below, making);
+        return status !== null ? { status } : { path: fullPath(device.length === 2
+            ? `${device}${SEPARATOR}${below}` : `\\\\${below}`) };
     };
 
     /**
@@ -3643,7 +3665,8 @@ export function createFileFunctions(host){
             return STATUS_SUCCESS;
         }
         const named = ((options >>> 0) & FILE_OPEN_BY_FILE_ID) !== 0 && given
-            ? byFileId(given) : nativeName(attributes);
+            ? byFileId(given)
+            : nativeName(attributes, (disposition >>> 0) !== FILE_OPEN);
         if ('status' in named)
         {
             return named.status;
@@ -3737,7 +3760,8 @@ export function createFileFunctions(host){
         // A name ending in a separator names a directory, and a file is none.
         if (given && given.name.endsWith(SEPARATOR))
         {
-            return STATUS_OBJECT_NAME_INVALID;
+            return creation === OPEN_EXISTING && !existing?.exists
+                ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_OBJECT_NAME_INVALID;
         }
         // The reparse points on the way are behind it: the file is opened as it is.
         const result = openPath(landed.path, {
@@ -5126,8 +5150,8 @@ export function createFileFunctions(host){
                     asked=>{
                         const root = view.getUint32(renameLayout.root, true);
                         return root === 0 && !asked.includes(SEPARATOR)
-                            ? renameTarget(file.path, asked)
-                            : resolveNative(root, asked).path ?? null;
+                            ? { path: renameTarget(file.path, asked) }
+                            : resolveNative(root, asked, true);
                     },
                     handle >>> 0);
                 /** @param {InformationError} code */
@@ -5446,8 +5470,8 @@ export function createFileFunctions(host){
      * @param {any} file @param {string} kind  'file' or 'directory'
      * @param {number} type  a FILE_INFO class
      * @param {import('../../../system/port.js').GuestFields} view
-     * @param {(name: string) => string | null} target  where a rename's name
-     *     leads, null for one that leads nowhere
+     * @param {(name: string) => { path?: string | null, status?: number }} target  where a
+     *     rename's name leads, or the status that says why nowhere
      * @param {number} handle  the handle the class is set through: its rights
      * @returns {InformationError | Promise<InformationError>}  a Win32 error, or
      *     one the native call names otherwise (`status`)
@@ -5561,10 +5585,11 @@ export function createFileFunctions(host){
                 {
                     asked += String.fromCharCode(view.getUint16(at, true));
                 }
-                const destination = target(asked);
-                if (destination === null)
+                const { path: destination, status } = target(asked);
+                if (!destination)
                 {
-                    return ERROR_PATH_NOT_FOUND;
+                    return status === undefined ? ERROR_PATH_NOT_FOUND
+                        : { error: toDosError(status), status };
                 }
                 // A rename is the file's deletion from its name: the handle
                 // must hold it for deletion, and then holds it against every
@@ -5629,7 +5654,7 @@ export function createFileFunctions(host){
             return STATUS_FILE_IS_A_DIRECTORY;
         }
         const resolved = root === 0 && !asked.includes(SEPARATOR)
-            ? { path: renameTarget(file.path, asked) } : resolveNative(root, asked);
+            ? { path: renameTarget(file.path, asked) } : resolveNative(root, asked, true);
         if (!resolved.path)
         {
             return resolved.status ?? STATUS_OBJECT_PATH_NOT_FOUND;
@@ -5706,7 +5731,7 @@ export function createFileFunctions(host){
         // Read before a rename's promise: informationError reads all of it first.
         const view = guestFields(guest, from, Math.max(length, size));
         const error = informationError(open.file, open.kind, type, view,
-            asked=>renameTarget(open.file.path, asked), handle >>> 0);
+            asked=>({ path: renameTarget(open.file.path, asked) }), handle >>> 0);
         /** @param {InformationError} code */
         const answer = code=>(typeof code !== 'number' ? fail(code.error)
             : code === 0 ? 1 : fail(code));
