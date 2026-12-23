@@ -34,6 +34,7 @@ import { formatMessageText, messageArguments } from './format-message.js';
 import { systemMessage } from './system-messages.js';
 import { compareStrings, encodeAnsi } from './locale.js';
 import { THREAD_ERROR_MODES, fromRtlMode, toRtlMode } from './error-mode.js';
+import { probed } from '../ntdll/probe.js';
 import { STATUS } from '../ntdll/status.js';
 import { countOf, highestUserAddress, wholeAddress } from '../common/pointers.js';
 
@@ -306,7 +307,7 @@ const EXECUTION_STATES = ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_USER_PRES
  * @property {boolean} [machine64]  The machine is a 64-bit Windows (`roadmap/x64.md`,
  *           WOW64): a 32-bit process on it runs under WOW64, and the WOW64
  *           directory is there. Absent, a 32-bit Windows.
- * @property {{ disabled: () => boolean, set: (disabled: boolean) => void }} [fsRedirection]
+ * @property {{ disabled: () => number, set: (disabled: number) => void }} [fsRedirection]
  *           The calling thread's file system redirection under WOW64
  *           (`wow64-files.js`): whether it turned it off, and turning it.
  * @property {(process: any) => number | null | Promise<number | null>} [imageBitsOf]
@@ -983,12 +984,13 @@ export function createSystemFunctions(host){
     });
 
     /**
-     * The calling thread's redirection under WOW64: whether it turned it off.
-     * The value Wow64DisableWow64FsRedirection hands back, and Revert and
-     * RtlWow64EnableFsRedirectionEx take, is that flag, as Wine's are.
+     * The calling thread's redirection under WOW64: the word it was turned
+     * off by, zero where it is on. The value Wow64DisableWow64FsRedirection
+     * hands back, and Revert and RtlWow64EnableFsRedirectionEx take, is that
+     * word, kept as it was given (Wine's ntdll directory test).
      */
-    const redirectionOff = ()=>(host.fsRedirection?.disabled() ? 1 : 0);
-    /** @param {boolean} off */
+    const redirectionOff = ()=>host.fsRedirection?.disabled() ?? 0;
+    /** @param {number} off */
     const turnRedirection = off=>host.fsRedirection?.set(off);
 
     /**
@@ -1016,15 +1018,15 @@ export function createSystemFunctions(host){
                 {
                     guest.setPtr(wholeAddress(argument), redirectionOff());
                 }
-                turnRedirection(true);
+                turnRedirection(1);
             }
             else if (kind === 'revert')
             {
-                turnRedirection((argument >>> 0) !== 0);
+                turnRedirection((argument >>> 0) !== 0 ? 1 : 0);
             }
             else
             {
-                turnRedirection((argument & 0xff) === 0);
+                turnRedirection((argument & 0xff) === 0 ? 1 : 0);
             }
             return 1;
         },
@@ -1272,14 +1274,14 @@ export function createSystemFunctions(host){
                         {
                             return STATUS_NOT_IMPLEMENTED;
                         }
-                        turnRedirection((enable & 0xff) === 0);
+                        turnRedirection((enable & 0xff) === 0 ? 1 : 0);
                         return STATUS_SUCCESS;
                     },
                 },
                 RtlWow64EnableFsRedirectionEx: {
                     sig: 'NTSTATUS RtlWow64EnableFsRedirectionEx(ULONG Disable, PULONG OldValue)',
-                    /** @param {number[]} args */
-                    handler: ([disable, old])=>{
+                    // A place it cannot write is the answer, not a fault.
+                    handler: probed((/** @type {number[]} */ [disable, old])=>{
                         if (!wow64)
                         {
                             return STATUS_NOT_IMPLEMENTED;
@@ -1289,9 +1291,9 @@ export function createSystemFunctions(host){
                             return STATUS_ACCESS_VIOLATION;
                         }
                         guest.set32(wholeAddress(old), redirectionOff());
-                        turnRedirection((disable >>> 0) !== 0);
+                        turnRedirection(disable >>> 0);
                         return STATUS_SUCCESS;
-                    },
+                    }),
                 },
             },
         },
