@@ -336,8 +336,6 @@ export function createSyncWords(memory, threadById, run){
         const initial = kind.initial(object);
         store(object, kind.host | initial);
         Object.defineProperties(object, fields[object.kind]);
-        // An event made before placement may have a legacy mirror.
-        delete object.held;
         giveBack(object);
     };
 

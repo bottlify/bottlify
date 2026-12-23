@@ -543,31 +543,6 @@ test('the host is told when an event is set or a thread ends, taking nothing', a
         'another process\'s object is not watched here');
 });
 
-test('events without a mirror keep a plain value, mirrored events share accessors', ()=>{
-    const plain = setup().sync.createEvent({ signalled: true });
-    assert.equal(Object.getOwnPropertyDescriptor(plain, 'signalled')?.value, true);
-    /** @type {any[]} */
-    const changes = [];
-    const sync = createSyncObjects({ scheduler: fakeScheduler(),
-        eventChanged: event=>changes.push(event) });
-    const first = sync.createEvent();
-    const second = sync.createEvent({ signalled: true });
-    const a = Object.getOwnPropertyDescriptor(first, 'signalled');
-    const b = Object.getOwnPropertyDescriptor(second, 'signalled');
-    assert.ok(a?.get && a.set);
-    assert.equal(a.get, b?.get);
-    assert.equal(a.set, b?.set);
-    first.signalled = true;
-    second.signalled = false;
-    assert.deepEqual(changes, [first, second]);
-    assert.deepEqual([first.signalled, second.signalled], [true, false]);
-    sync.settleAll(()=>false, []);
-    assert.deepEqual(Object.keys(first).sort(), Object.keys(plain).sort());
-    second.signalled = true;
-    assert.equal(changes.length, 2);
-    assert.equal(second.signalled, true);
-});
-
 test('wait diagnostics count each kind once without mapping the caller list', ()=>{
     const { sync } = setup();
     const event = sync.createEvent({ name: 'one', manualReset: true, signalled: true });

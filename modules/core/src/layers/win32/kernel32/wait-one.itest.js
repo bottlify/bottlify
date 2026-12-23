@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
-import { EVENT_TAG, MIRROR, MUTEX_TAG } from '../../kernel/internal/event-mirror.js';
+import { EVENT_TAG, HANDLE_WORD, MUTEX_TAG } from '../../kernel/internal/handle-words.js';
 import { EVENT_WORD, MUTEX_WORD } from '../../kernel/internal/sync-words.js';
 import { EVENT_SLOTS, eventStateCode, releaseMutexCode, waitOneCode } from './wait-one.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
@@ -27,8 +27,10 @@ const TRAP = 0x8400;
 const TABLE = 0x100000;
 const STACK = 0x300000;
 /** What the kernel's words say, as the routines are handed it. */
-const VALUES = { clear: MIRROR.CLEAR, set: MIRROR.SET, invalid: MIRROR.INVALID,
-    mutexTag: MUTEX_TAG, eventTag: EVENT_TAG };
+const VALUES = { invalid: HANDLE_WORD.INVALID, mutexTag: MUTEX_TAG, eventTag: EVENT_TAG };
+/** The words of an event the host keeps, clear and signalled. */
+const CLEAR = 0x110010;
+const SET_EVENT = 0x110014;
 
 /** @param {number} value @returns {number[]} */
 const u32 = value=>[
@@ -50,9 +52,12 @@ test('the guest poll times out an unsignalled event and leaves every other wait 
         /** @param {number} handle @param {number} value */
         const word = (handle, value)=>host.writePhysical(TABLE + (handle >>> 2) * 4,
             new Uint8Array(u32(value)));
-        word(0x154, MIRROR.CLEAR);
-        word(0x158, MIRROR.SET);
-        word(0x15c, MIRROR.NONE);
+        host.writePhysical(CLEAR, new Uint8Array(u32(EVENT_WORD.HOST)));
+        host.writePhysical(SET_EVENT,
+            new Uint8Array(u32(EVENT_WORD.HOST | EVENT_WORD.SIGNALLED)));
+        word(0x154, CLEAR | EVENT_TAG);
+        word(0x158, SET_EVENT | EVENT_TAG);
+        word(0x15c, HANDLE_WORD.NONE);
         host.writePhysical(PROGRAM, new Uint8Array([0xf4]));
         host.writePhysical(0x7000, new Uint8Array(u32(PROGRAM)));
         runToHalt(host, 1000);
@@ -98,7 +103,7 @@ test('the guest poll times out an unsignalled event and leaves every other wait 
 
         // NULL's word: WAIT_FAILED here, ERROR_INVALID_HANDLE in the TEB (FS's
         // base is zero here: FS:[0x34] is linear 0x34), whatever the timeout.
-        word(0, MIRROR.INVALID);
+        word(0, HANDLE_WORD.INVALID);
         for (const [handle, timeout] of [[0, 0xffffffff], [0, 0], [0, 5]])
         {
             host.writePhysical(0x34, new Uint8Array(u32(0)));
@@ -107,7 +112,7 @@ test('the guest poll times out an unsignalled event and leaves every other wait 
         }
         assert.equal(poll(1, 0), 'host', 'a console stream goes to the host');
         assert.equal(poll(3, 0xffffffff), 'host');
-        word(0, MIRROR.NONE);
+        word(0, HANDLE_WORD.NONE);
         assert.equal(poll(0, 0xffffffff), 'host', 'NULL with no word goes to the host');
 
         host.stop();
@@ -221,9 +226,9 @@ test('the guest takes a free mutex or its own again, gives back its own, and lea
     assert.equal(call(POLL, [HANDLE, 0]), 'semaphore');
     assert.equal(call(RELEASE, [HANDLE]), 'host', 'a semaphore\'s handle released as a mutex');
     assert.equal(word(), 0, 'untouched');
-    host.writePhysical(TABLE + (HANDLE >>> 2) * 4, new Uint8Array(u32(MIRROR.CLEAR)));
+    host.writePhysical(TABLE + (HANDLE >>> 2) * 4, new Uint8Array(u32(CLEAR | EVENT_TAG)));
     assert.equal(call(RELEASE, [HANDLE]), 'host', 'an event\'s handle is the host\'s to refuse');
-    host.writePhysical(TABLE + (HANDLE >>> 2) * 4, new Uint8Array(u32(MIRROR.NONE)));
+    host.writePhysical(TABLE + (HANDLE >>> 2) * 4, new Uint8Array(u32(HANDLE_WORD.NONE)));
     assert.equal(call(RELEASE, [HANDLE]), 'host');
     assert.equal(call(RELEASE, [EVENT_SLOTS * 4]), 'host', 'past the table');
     host.stop();
@@ -275,9 +280,11 @@ test('the guest answers SetEvent of a signalled event and ResetEvent of a clear 
         return host.readReg32('eax');
     };
 
-    word(0x154, MIRROR.SET);
-    word(0x158, MIRROR.CLEAR);
-    word(0x15c, MIRROR.NONE);
+    host.writePhysical(CLEAR, new Uint8Array(u32(EVENT_WORD.HOST)));
+    host.writePhysical(SET_EVENT, new Uint8Array(u32(EVENT_WORD.HOST | EVENT_WORD.SIGNALLED)));
+    word(0x154, SET_EVENT | EVENT_TAG);
+    word(0x158, CLEAR | EVENT_TAG);
+    word(0x15c, HANDLE_WORD.NONE);
     word(0x160, (0x110000 | MUTEX_TAG) >>> 0);
     assert.equal(call(SET, 0x154), 1, 'a signalled event set again: TRUE, nothing to change');
     assert.equal(call(SET, 0x157), 1, 'whatever the program keeps in the low two bits');

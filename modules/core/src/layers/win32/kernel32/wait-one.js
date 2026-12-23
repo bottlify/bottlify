@@ -19,12 +19,8 @@ import { imm32 } from '../../../system/x86.js';
  * and SetEvent and ResetEvent change it there; while the host keeps the word
  * (HOST: a thread waits on the event) it still says whether the event is
  * signalled, and what changes nothing -- a poll of an event that is not, a set
- * of one that is, a reset of one that is not -- is still answered there. An
- * event with no word of its own has its state in the table instead
- * (`kernel/internal/event-mirror.js`):
- * a poll of one that is not signalled times out here, and SetEvent of a
- * signalled one or ResetEvent of one that is not changes nothing and answers
- * here. A mutex's word is the address of the mutex's own word with MUTEX_TAG
+ * of one that is, a reset of one that is not -- is still answered there. A
+ * mutex's word is the address of the mutex's own word with MUTEX_TAG
  * set (`kernel/internal/sync-words.js`): a free mutex, or one the caller owns
  * already, is taken there with `lock cmpxchg`, and one the caller owns given
  * back the same way. Everything else goes to the host as the call was made: a
@@ -44,10 +40,15 @@ import { imm32 } from '../../../system/x86.js';
  *     mov eax, [table+eax*4]
  *     cmp eax, 4                  ; an object's own word is an address
  *     jae word
- *     cmp eax, CLEAR              ; an event not signalled...
- *     jne other
- *   poll:
- *     cmp dword [esp+8], 0        ; ...polled
+ *     cmp eax, INVALID            ; handles 0 to 3: NULL, and the console's
+ *     jne slow
+ *     cmp dword [esp+4], 0        ; NULL itself
+ *     jne slow
+ *     mov dword fs:[0x34], ERROR_INVALID_HANDLE
+ *     or eax, -1                  ; WAIT_FAILED, whatever the timeout
+ *     ret 8
+ *   poll:                         ; an event not signalled
+ *     cmp dword [esp+8], 0
  *     jne slow
  *     mov eax, WAIT_TIMEOUT
  *     ret 8
@@ -95,14 +96,6 @@ import { imm32 } from '../../../system/x86.js';
  *     ret 8
  *   slow:
  *     jmp trap
- *   other:
- *     cmp eax, INVALID            ; handles 0 to 3: NULL, and the console's
- *     jne slow
- *     cmp dword [esp+4], 0        ; NULL itself
- *     jne slow
- *     mov dword fs:[0x34], ERROR_INVALID_HANDLE
- *     or eax, -1                  ; WAIT_FAILED, whatever the timeout
- *     ret 8
  */
 
 /**
@@ -126,12 +119,10 @@ export const EVENT_WORD_SLOTS = 0x4000;
 export const SEMAPHORE_SLOTS = 0x800;
 
 /**
- * What the kernel's words say, from the kernel (`kernel.EventMirror`,
+ * What the kernel's words say, from the kernel (`kernel.HANDLE_WORD`,
  * `kernel.MUTEX_TAG`, `kernel.EVENT_TAG`); a semaphore's word has both tags.
  *
  * @typedef {Object} HandleWordValues
- * @property {number} clear     the word of an event with none of its own, not signalled
- * @property {number} set       the same, signalled
  * @property {number} invalid   the word of NULL, a handle nothing can be
  * @property {number} mutexTag  the low bits of a mutex's word
  * @property {number} eventTag  the low bits of an event's word
@@ -166,14 +157,13 @@ const JA = 0x87;
  * @param {number} semaphore  The wait on a semaphore (`semaphore-guest.js`), placed.
  * @returns {Uint8Array}
  */
-export function waitOneCode(at, trap, table, { clear, invalid, mutexTag, eventTag }, semaphore){
-    const poll = 43;
-    const word = 62;
-    const taken = 96;
-    const mutex = 111;
-    const held = 156;
-    const slow = 187;
-    const other = 192;
+export function waitOneCode(at, trap, table, { invalid, mutexTag, eventTag }, semaphore){
+    const poll = 71;
+    const word = 90;
+    const taken = 124;
+    const mutex = 139;
+    const held = 184;
+    const slow = 215;
     const bytes = [
         0x8b, 0x44, 0x24, 0x04,                                      // 0: mov eax, [esp+4]
         0xc1, 0xe8, 0x02,                                            // 4: shr eax, 2
@@ -182,66 +172,63 @@ export function waitOneCode(at, trap, table, { clear, invalid, mutexTag, eventTa
         0x8b, 0x04, 0x85, ...imm32(table),                           // 18: mov eax, [table+eax*4]
         0x83, 0xf8, 0x04,                                            // 25: cmp eax, 4
         ...jcc(JAE, 28, word),                                       // 28: jae word
-        0x83, 0xf8, clear,                                           // 34: cmp eax, CLEAR
-        ...jcc(JNE, 37, other),                                      // 37: jne other
-        // poll: (43)
-        0x83, 0x7c, 0x24, 0x08, 0x00,                                // 43: cmp dword [esp+8], 0
+        0x83, 0xf8, invalid,                                         // 34: cmp eax, INVALID
+        ...jcc(JNE, 37, slow),                                       // 37: jne slow
+        0x83, 0x7c, 0x24, 0x04, 0x00,                                // 43: cmp dword [esp+4], 0
         ...jcc(JNE, 48, slow),                                       // 48: jne slow
-        0xb8, ...imm32(WAIT_TIMEOUT),                                // 54: mov eax, WAIT_TIMEOUT
-        0xc2, 0x08, 0x00,                                            // 59: ret 8
-        // word: (62)
-        0xa8, mutexTag,                                              // 62: test al, MUTEX_TAG
-        ...jcc(JNE, 64, mutex),                                      // 64: jnz mutex
-        0x8d, 0x48, (-eventTag) & 0xff,                              // 70: lea ecx, [eax-EVENT_TAG]
-        0x8b, 0x01,                                                  // 73: mov eax, [ecx]
-        0xa8, SIGNALLED,                                             // 75: test al, SIGNALLED
-        0x74, (poll - 79) & 0xff,                                    // 77: jz poll
-        0x83, 0xf8, GUEST_STATES,                                    // 79: cmp eax, 3
-        ...jcc(JA, 82, slow),                                        // 82: ja slow
-        0x89, 0xc2,                                                  // 88: mov edx, eax
-        0xa8, MANUAL,                                                // 90: test al, MANUAL
-        0x75, taken - 94,                                            // 92: jnz taken
-        0x31, 0xd2,                                                  // 94: xor edx, edx
-        // taken: (96)
-        0xf0, 0x0f, 0xb1, 0x11,                                      // 96: lock cmpxchg [ecx], edx
-        ...jcc(JNE, 100, slow),                                      // 100: jne slow
-        0x31, 0xc0,                                                  // 106: xor eax, eax
-        0xc2, 0x08, 0x00,                                            // 108: ret 8
-        // mutex: (111)
-        0xa8, eventTag,                                              // 111: test al, EVENT_TAG
-        ...jcc(JNE, 113, semaphore - at),                            // 113: jnz semaphore
-        0x8d, 0x48, (-mutexTag) & 0xff,                              // 119: lea ecx, [eax-tag]
-        0x64, 0x8b, 0x15, ...imm32(TEB_THREAD_ID),                   // 122: mov edx, fs:[0x24]
-        0xc1, 0xe2, 0x08,                                            // 129: shl edx, 8
-        0x8b, 0x01,                                                  // 132: mov eax, [ecx]
-        0x85, 0xc0,                                                  // 134: test eax, eax
-        0x75, held - 138,                                            // 136: jnz held
-        0x83, 0xca, 0x01,                                            // 138: or edx, 1
-        0xf0, 0x0f, 0xb1, 0x11,                                      // 141: lock cmpxchg [ecx], edx
-        ...jcc(JNE, 145, slow),                                      // 145: jne slow
-        0x31, 0xc0,                                                  // 151: xor eax, eax
-        0xc2, 0x08, 0x00,                                            // 153: ret 8
-        // held: (156)
-        0x31, 0xd0,                                                  // 156: xor eax, edx
-        0x83, 0xf8, 0x7f,                                            // 158: cmp eax, 0x7f
-        ...jcc(JAE, 161, slow),                                      // 161: jae slow
-        0x31, 0xd0,                                                  // 167: xor eax, edx
-        0x8d, 0x50, 0x01,                                            // 169: lea edx, [eax+1]
-        0xf0, 0x0f, 0xb1, 0x11,                                      // 172: lock cmpxchg [ecx], edx
-        ...jcc(JNE, 176, slow),                                      // 176: jne slow
-        0x31, 0xc0,                                                  // 182: xor eax, eax
-        0xc2, 0x08, 0x00,                                            // 184: ret 8
-        // slow: (187)
-        0xe9, ...imm32(trap - (at + slow + 5)),                      // 187: jmp trap
-        // other: (192)
-        0x83, 0xf8, invalid,                                         // 192: cmp eax, INVALID
-        0x75, (slow - 197) & 0xff,                                   // 195: jne slow
-        0x83, 0x7c, 0x24, 0x04, 0x00,                                // 197: cmp dword [esp+4], 0
-        0x75, (slow - 204) & 0xff,                                   // 202: jne slow
-        0x64, 0xc7, 0x05, ...imm32(TEB_LAST_ERROR),                  // 204: mov dword fs:[0x34],
+        0x64, 0xc7, 0x05, ...imm32(TEB_LAST_ERROR),                  // 54: mov dword fs:[0x34],
         ...imm32(ERROR_INVALID_HANDLE),                              //      ERROR_INVALID_HANDLE
-        0x83, 0xc8, 0xff,                                            // 215: or eax, -1
-        0xc2, 0x08, 0x00,                                            // 218: ret 8
+        0x83, 0xc8, 0xff,                                            // 65: or eax, -1
+        0xc2, 0x08, 0x00,                                            // 68: ret 8
+        // poll: (71)
+        0x83, 0x7c, 0x24, 0x08, 0x00,                                // 71: cmp dword [esp+8], 0
+        ...jcc(JNE, 76, slow),                                       // 76: jne slow
+        0xb8, ...imm32(WAIT_TIMEOUT),                                // 82: mov eax, WAIT_TIMEOUT
+        0xc2, 0x08, 0x00,                                            // 87: ret 8
+        // word: (90)
+        0xa8, mutexTag,                                              // 90: test al, MUTEX_TAG
+        ...jcc(JNE, 92, mutex),                                      // 92: jnz mutex
+        0x8d, 0x48, (-eventTag) & 0xff,                              // 98: lea ecx, [eax-EVENT_TAG]
+        0x8b, 0x01,                                                  // 101: mov eax, [ecx]
+        0xa8, SIGNALLED,                                             // 103: test al, SIGNALLED
+        0x74, (poll - 107) & 0xff,                                   // 105: jz poll
+        0x83, 0xf8, GUEST_STATES,                                    // 107: cmp eax, 3
+        ...jcc(JA, 110, slow),                                       // 110: ja slow
+        0x89, 0xc2,                                                  // 116: mov edx, eax
+        0xa8, MANUAL,                                                // 118: test al, MANUAL
+        0x75, taken - 122,                                           // 120: jnz taken
+        0x31, 0xd2,                                                  // 122: xor edx, edx
+        // taken: (124)
+        0xf0, 0x0f, 0xb1, 0x11,                                      // 124: lock cmpxchg [ecx], edx
+        ...jcc(JNE, 128, slow),                                      // 128: jne slow
+        0x31, 0xc0,                                                  // 134: xor eax, eax
+        0xc2, 0x08, 0x00,                                            // 136: ret 8
+        // mutex: (139)
+        0xa8, eventTag,                                              // 139: test al, EVENT_TAG
+        ...jcc(JNE, 141, semaphore - at),                            // 141: jnz semaphore
+        0x8d, 0x48, (-mutexTag) & 0xff,                              // 147: lea ecx, [eax-tag]
+        0x64, 0x8b, 0x15, ...imm32(TEB_THREAD_ID),                   // 150: mov edx, fs:[0x24]
+        0xc1, 0xe2, 0x08,                                            // 157: shl edx, 8
+        0x8b, 0x01,                                                  // 160: mov eax, [ecx]
+        0x85, 0xc0,                                                  // 162: test eax, eax
+        0x75, held - 166,                                            // 164: jnz held
+        0x83, 0xca, 0x01,                                            // 166: or edx, 1
+        0xf0, 0x0f, 0xb1, 0x11,                                      // 169: lock cmpxchg [ecx], edx
+        ...jcc(JNE, 173, slow),                                      // 173: jne slow
+        0x31, 0xc0,                                                  // 179: xor eax, eax
+        0xc2, 0x08, 0x00,                                            // 181: ret 8
+        // held: (184)
+        0x31, 0xd0,                                                  // 184: xor eax, edx
+        0x83, 0xf8, 0x7f,                                            // 186: cmp eax, 0x7f
+        ...jcc(JAE, 189, slow),                                      // 189: jae slow
+        0x31, 0xd0,                                                  // 195: xor eax, edx
+        0x8d, 0x50, 0x01,                                            // 197: lea edx, [eax+1]
+        0xf0, 0x0f, 0xb1, 0x11,                                      // 200: lock cmpxchg [ecx], edx
+        ...jcc(JNE, 204, slow),                                      // 204: jne slow
+        0x31, 0xc0,                                                  // 210: xor eax, eax
+        0xc2, 0x08, 0x00,                                            // 212: ret 8
+        // slow: (215)
+        0xe9, ...imm32(trap - (at + slow + 5)),                      // 215: jmp trap
     ];
     return new Uint8Array(bytes);
 }
@@ -259,7 +246,7 @@ export function waitOneCode(at, trap, table, { clear, invalid, mutexTag, eventTa
  *     jae slow
  *     mov eax, [table+eax*4]
  *     cmp eax, 4
- *     jb slow                     ; an event's state, or nothing
+ *     jb slow                     ; no address
  *     test al, MUTEX_TAG
  *     jz slow                     ; an event's own word
  *     test al, EVENT_TAG
@@ -348,8 +335,7 @@ export function releaseMutexCode(at, trap, table, { mutexTag, eventTag }){
  * is an event with no waiter to release. An event already in the state the
  * call asks for changes nothing and answers TRUE here, whoever keeps its word
  * (a signalled event has no waiter either), the word exchanged with itself to
- * order the caller's memory as a change would; an event with no word of its
- * own the same, by the state its handle's word says. Call of Duty 4 set events
+ * order the caller's memory as a change would. Call of Duty 4 set events
  * already set 16.9 million times in a nine-minute session, 95% of its SetEvent
  * calls and two thirds of all its crossings, each from another executor a wait
  * for the process's executor to answer. Every other call is the host's: an
@@ -361,8 +347,6 @@ export function releaseMutexCode(at, trap, table, { mutexTag, eventTag }){
  *     cmp eax, EVENT_SLOTS
  *     jae slow
  *     mov ecx, [table+eax*4]
- *     cmp ecx, state              ; no word of its own, in the state the call asks for
- *     je done
  *     cmp ecx, 4
  *     jb slow
  *     test cl, MUTEX_TAG
@@ -377,7 +361,6 @@ export function releaseMutexCode(at, trap, table, { mutexTag, eventTag }){
  *   same:
  *     lock cmpxchg [ecx-EVENT_TAG], edx
  *     jne slow
- *   done:
  *     mov eax, 1
  *     ret 4
  *   slow:
@@ -390,37 +373,33 @@ export function releaseMutexCode(at, trap, table, { mutexTag, eventTag }){
  * @param {boolean} signal  SetEvent; ResetEvent where false
  * @returns {Uint8Array}
  */
-export function eventStateCode(at, trap, table, { clear, set, mutexTag, eventTag }, signal){
-    const same = 73;
-    const done = 84;
-    const slow = 92;
+export function eventStateCode(at, trap, table, { mutexTag, eventTag }, signal){
+    const same = 64;
+    const slow = 83;
     return new Uint8Array([
         0x8b, 0x44, 0x24, 0x04,                                      // 0: mov eax, [esp+4]
         0xc1, 0xe8, 0x02,                                            // 4: shr eax, 2
         0x3d, ...imm32(EVENT_SLOTS),                                 // 7: cmp eax, EVENT_SLOTS
         ...jcc(JAE, 12, slow),                                       // 12: jae slow
         0x8b, 0x0c, 0x85, ...imm32(table),                           // 18: mov ecx, [table+eax*4]
-        0x83, 0xf9, signal ? set : clear,                            // 25: cmp ecx, state
-        ...jcc(JE, 28, done),                                        // 28: je done
-        0x83, 0xf9, 0x04,                                            // 34: cmp ecx, 4
-        ...jcc(JB, 37, slow),                                        // 37: jb slow
-        0xf6, 0xc1, mutexTag,                                        // 43: test cl, MUTEX_TAG
-        ...jcc(JNE, 46, slow),                                       // 46: jnz slow
-        0x8b, 0x41, (-eventTag) & 0xff,                              // 52: mov eax, [ecx-EVENT_TAG]
-        0x89, 0xc2,                                                  // 55: mov edx, eax
-        0xa8, SIGNALLED,                                             // 57: test al, SIGNALLED
-        signal ? 0x75 : 0x74, same - 61,                             // 59: jnz same / jz same
-        0x83, 0xf8, GUEST_STATES,                                    // 61: cmp eax, 3
-        ...jcc(JA, 64, slow),                                        // 64: ja slow
-        ...signal ? [0x83, 0xca, SIGNALLED]                          // 70: or edx, SIGNALLED
-            : [0x83, 0xe2, ~SIGNALLED & 0xff],                       // 70: and edx, ~SIGNALLED
-        // same: (73)
-        0xf0, 0x0f, 0xb1, 0x51, (-eventTag) & 0xff,                  // 73: lock cmpxchg [ecx-1],edx
-        ...jcc(JNE, 78, slow),                                       // 78: jne slow
-        // done: (84)
-        0xb8, ...imm32(1),                                           // 84: mov eax, 1
-        0xc2, 0x04, 0x00,                                            // 89: ret 4
-        // slow: (92)
-        0xe9, ...imm32(trap - (at + slow + 5)),                      // 92: jmp trap
+        0x83, 0xf9, 0x04,                                            // 25: cmp ecx, 4
+        ...jcc(JB, 28, slow),                                        // 28: jb slow
+        0xf6, 0xc1, mutexTag,                                        // 34: test cl, MUTEX_TAG
+        ...jcc(JNE, 37, slow),                                       // 37: jnz slow
+        0x8b, 0x41, (-eventTag) & 0xff,                              // 43: mov eax, [ecx-EVENT_TAG]
+        0x89, 0xc2,                                                  // 46: mov edx, eax
+        0xa8, SIGNALLED,                                             // 48: test al, SIGNALLED
+        signal ? 0x75 : 0x74, same - 52,                             // 50: jnz same / jz same
+        0x83, 0xf8, GUEST_STATES,                                    // 52: cmp eax, 3
+        ...jcc(JA, 55, slow),                                        // 55: ja slow
+        ...signal ? [0x83, 0xca, SIGNALLED]                          // 61: or edx, SIGNALLED
+            : [0x83, 0xe2, ~SIGNALLED & 0xff],                       // 61: and edx, ~SIGNALLED
+        // same: (64)
+        0xf0, 0x0f, 0xb1, 0x51, (-eventTag) & 0xff,                  // 64: lock cmpxchg [ecx-1],edx
+        ...jcc(JNE, 69, slow),                                       // 69: jne slow
+        0xb8, ...imm32(1),                                           // 75: mov eax, 1
+        0xc2, 0x04, 0x00,                                            // 80: ret 4
+        // slow: (83)
+        0xe9, ...imm32(trap - (at + slow + 5)),                      // 83: jmp trap
     ]);
 }

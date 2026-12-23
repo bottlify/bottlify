@@ -933,8 +933,7 @@ export function createThreadingFunctions(host){
      */
     let handleWords;
     /** What the kernel's words say, for the routines that read them. */
-    const wordValues = ()=>({ clear: kernel.EventMirror.CLEAR, set: kernel.EventMirror.SET,
-        invalid: kernel.EventMirror.INVALID, mutexTag: kernel.MUTEX_TAG,
+    const wordValues = ()=>({ invalid: kernel.HANDLE_WORD.INVALID, mutexTag: kernel.MUTEX_TAG,
         eventTag: kernel.EVENT_TAG });
     const placedTable = ()=>{
         if (handleWords !== undefined)
@@ -942,7 +941,7 @@ export function createThreadingFunctions(host){
             return handleWords;
         }
         if (host.handleWords === false || !host.allocate
-            || typeof kernel.mirrorEvents !== 'function')
+            || typeof kernel.placeWords !== 'function')
         {
             handleWords = null;
             return null;
@@ -962,7 +961,7 @@ export function createThreadingFunctions(host){
         guest.fill(events, 0, EVENT_WORD_SLOTS * 4);
         // The semaphores' two words each at the table's end (`wait-one.js`).
         const eventWords = EVENT_WORD_SLOTS - SEMAPHORE_SLOTS * 2;
-        kernel.mirrorEvents(words, EVENT_SLOTS, mutexes, MUTEX_SLOTS, events, eventWords,
+        kernel.placeWords(words, EVENT_SLOTS, mutexes, MUTEX_SLOTS, events, eventWords,
             events + eventWords * 4, SEMAPHORE_SLOTS);
         handleWords = words;
         return words;

@@ -119,9 +119,6 @@ export function signalledNow(object){
  *     The run's named objects, where this process reaches them across a link
  *     (`system-objects.js`): an object of this table that names one of those
  *     by `remote` is a stand-in, and every change and wait on it is asked there.
- * @param {(event: any) => void} [options.eventChanged]  told each time an
- *     event's signalled state is written, for the words the guest reads it by
- *     (`event-mirror.js`)
  * @param {{ made: (object: any) => void, settle: () => void,
  *     forget?: (object: any) => void,
  *     dispose?: () => void, detach?: () => void } | null} [options.words]
@@ -130,25 +127,12 @@ export function signalledNow(object){
  *     here and every wait run out to hand back to the guest the words of
  *     objects nobody is queued on
  */
-export function createSyncObjects({ scheduler, remote = null, eventChanged, words = null }){
+export function createSyncObjects({ scheduler, remote = null, words = null }){
     // Objects owned by the run are plain. Only this process's own objects
     // need a local word and an entry to settle at process exit.
     /** @type {Set<any>} */
     const objects = new Set();
 
-    // A mirror without a guest word must hear direct writes too. Share
-    // these accessors until the word takes over the object's held state.
-    const mirrored = {
-        /** @this {any} */
-        get(){
-            return this.held;
-        },
-        /** @this {any} @param {boolean} value */
-        set(value){
-            this.held = value;
-            eventChanged?.(this);
-        },
-    };
     /** How many of each kind were ever made; the cheap answer about the table. */
     const created = {
         [SyncKind.EVENT]: 0, [SyncKind.MUTEX]: 0, [SyncKind.SEMAPHORE]: 0, [SyncKind.TIMER]: 0,
@@ -376,9 +360,9 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
     };
 
     /**
-     * The object's state as plain values, read once out of whatever kept it
-     * (a word in this process's memory, the mirror of its handles), and
-     * nothing of this process left on it: no word, no clock entry.
+     * The object's state as plain values, read once out of its word in this
+     * process's memory, and nothing of this process left on it: no word, no
+     * clock entry.
      *
      * @param {any} object
      */
@@ -413,7 +397,6 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
         delete object[HANDLE_CHANGE];
         delete object.handleRefs;
         delete object.word;
-        delete object.held;
         delete object.hostOwner;
         delete object.hostDepth;
         delete object.hostKeeps;
@@ -852,12 +835,6 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
             keepObject(object, handleOwned);
             created[SyncKind.EVENT]++;
             words?.made(object);
-            if (eventChanged && !('word' in object))
-            {
-                Object.defineProperty(object, 'held', { value: signalled, writable: true,
-                    configurable: true });
-                Object.defineProperty(object, 'signalled', mirrored);
-            }
             return object;
         },
 

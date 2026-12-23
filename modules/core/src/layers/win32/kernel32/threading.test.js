@@ -1885,7 +1885,7 @@ test('ReleaseSemaphore places the code of the process\'s width: x86-64 in a 64-b
         const memory = new Uint8Array(1 << 20);
         let free = 0x1000;
         const fns = /** @type {any} */ (createThreadingFunctions(/** @type {any} */ ({
-            pointerSize, kernel: { mirrorEvents: ()=>{} }, namedObjects: createNamedObjects(),
+            pointerSize, kernel: { placeWords: ()=>{} }, namedObjects: createNamedObjects(),
             allocate: (/** @type {number} */ bytes)=>{
                 const at = free;
                 free += (bytes + 15) & -16;

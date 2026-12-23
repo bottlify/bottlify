@@ -22,7 +22,8 @@ import { COMPILED } from './semaphore-guest.calls.js';
 import * as sources from './semaphore-guest.js';
 import { EVENT_SLOTS } from './wait-one.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
-import { EVENT_TAG, MIRROR, MUTEX_TAG, SEMAPHORE_TAG } from '../../kernel/internal/event-mirror.js';
+import { EVENT_TAG, HANDLE_WORD, MUTEX_TAG, SEMAPHORE_TAG }
+    from '../../kernel/internal/handle-words.js';
 import { SEMAPHORE_WORD } from '../../kernel/internal/sync-words.js';
 
 /** The handle table, a few handles' worth, then the semaphores' words, then a previous count. */
@@ -66,13 +67,13 @@ test('a semaphore\'s wait and release in the guest answer and write as their Jav
     {
         const bytes = new Uint8Array(0x204);
         const view = new DataView(bytes.buffer);
-        // Each handle's word: a semaphore's, an event's or a mutex's own, a
-        // mirrored state, or nothing.
+        // Each handle's word: a semaphore's, an event's or a mutex's own,
+        // or no address.
         for (let slot = 0; slot < HANDLES; slot++)
         {
             const own = WORDS + (slot % 8) * SEMAPHORE_WORD.SIZE;
             const kinds = [own | SEMAPHORE_TAG, own | SEMAPHORE_TAG, own | SEMAPHORE_TAG,
-                own | EVENT_TAG, own | MUTEX_TAG, MIRROR.NONE, MIRROR.CLEAR, MIRROR.SET];
+                own | EVENT_TAG, own | MUTEX_TAG, HANDLE_WORD.NONE, HANDLE_WORD.INVALID];
             view.setUint32(slot * 4, kinds[next() % kinds.length] >>> 0, true);
         }
         for (let one = 0; one < 8; one++)
