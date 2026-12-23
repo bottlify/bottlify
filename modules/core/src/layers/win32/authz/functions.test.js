@@ -41,7 +41,9 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
                 }
                 return {};
             } } }));
-        const fns = createAuthzFunctions({ guest, setLastError,
+        /** @type {string[]} */
+        const said = [];
+        const fns = createAuthzFunctions({ guest, setLastError, divergence: api=>said.push(api),
             rights: ()=>tokens[DESCRIPTOR_RIGHTS] });
         /** A self-relative descriptor with these ACEs: type, mask, SID. */
         const descriptor = (/** @type {[number, number, ArrayLike<number>][]} */ aces)=>{
@@ -78,6 +80,15 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
         assert.deepEqual(check(own, 0x103), [0x103, 0]);
         assert.deepEqual(check(other, 0x5), [0x5, 0]);
         assert.deepEqual(check(other, 0x3), [0, 5], 'denied before it is allowed');
+        // What it does not look at it says: the principal's own SID, the object types.
+        assert.deepEqual(said, []);
+        for (const field of [width, width * 2])
+        {
+            guest.setPtr(REQUEST + field, SID);
+            check(other, 0x5);
+            guest.setPtr(REQUEST + field, 0);
+        }
+        assert.deepEqual(said, ['AuthzAccessCheck', 'AuthzAccessCheck']);
         assert.deepEqual(check(own, 0x02000000), [0x107, 0], 'MAXIMUM_ALLOWED');
         assert.deepEqual(check(from(STRANGER, 2), 0x1), [0, 5], 'without its groups');
         check(own, 0x1, 2);
