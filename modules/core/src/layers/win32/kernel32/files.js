@@ -815,6 +815,9 @@ const SYSTEM_LIBRARY_SIZE = 0x10000;
  *           folder -- the Steam client's, in Steam's -- or null.
  * @property {(name: string) => LibraryReader | null} [borrow]  Valid only in the current turn.
  * @property {(name: string) => number | null} [sizeOf]
+ * @property {(name: string) => Promise<void> | null} [bring]
+ *           Has the code of a library nothing loaded brought, which its image is
+ *           made of; null where it is here.
  * @property {(name: string, previous?: LibraryPages) => LibraryBytes | null} [imageOf]
  *           The library's image as the engine made it, which its file holds.
  * @property {SystemPrograms} [programs]  The programs that stand as files beside them.
@@ -919,15 +922,55 @@ export function withSystemLibraries(real, libraries, where = {}){
     /**
      * The open stand-ins, each its library's image and the holds beyond its
      * open: a mapping of the file, and each view of it, keeps the image as a
-     * file's node is kept, until the last of them closes.
+     * file's node is kept, until the last of them closes. One opened before the
+     * library's code is here has no image yet: its reads wait for it, as a read
+     * of a bundle's absent block does.
      *
-     * @typedef {{name: string, image: LibraryBytes, holds: number,
-     *     reference?: WeakRef<OpenImage>}} OpenImage
+     * @typedef {{name: string, image: LibraryBytes | null, holds: number,
+     *     coming?: Promise<void>, closed?: boolean, reference?: WeakRef<OpenImage>}} OpenImage
      */
     /** @type {WeakMap<object, OpenImage>} */
     const opened = new WeakMap();
     /** @type {Set<WeakRef<OpenImage>>} Borrow only from open files and views. */
     const live = new Set();
+    /**
+     * Makes an open stand-in's image, sharing what another open of it holds.
+     *
+     * @param {OpenImage} held @param {string} path @returns {boolean} false for none
+     */
+    const fill = (held, path)=>{
+        let previous;
+        for (const ref of live)
+        {
+            const other = ref.deref();
+            if (!other)
+            {
+                live.delete(ref);
+            }
+            else if (other.name === held.name && other.image
+                && !(other.image instanceof Uint8Array))
+            {
+                previous = other.image;
+            }
+        }
+        held.image = imageAt(held.name, path, previous);
+        if (held.image && !(held.image instanceof Uint8Array))
+        {
+            held.reference = new WeakRef(held);
+            live.add(held.reference);
+        }
+        return held.image !== null;
+    };
+    /**
+     * What a read of an open stand-in does with its image, now or once it is there.
+     *
+     * @template T @param {OpenImage} held @param {(image: LibraryBytes) => T} use
+     * @returns {T | Promise<T>}
+     */
+    const whenMade = (held, use)=>{
+        const made = ()=>use(/** @type {LibraryBytes} */ (held.image ?? new Uint8Array(0)));
+        return held.image || !held.coming ? made() : held.coming.then(made);
+    };
     return Object.assign(Object.create(real), {
         ...where.borrow ? { borrowLibrary: where.borrow } : {},
         /** @param {string} path */
@@ -948,33 +991,24 @@ export function withSystemLibraries(real, libraries, where = {}){
             {
                 return real.open(path, { ...options, create: true });
             }
-            let previous;
-            for (const ref of live)
+            const standIn = {};
+            /** @type {OpenImage} */
+            const held = { name, image: null, holds: 0 };
+            const coming = programAt(path) === null ? where.bring?.(name) ?? null : null;
+            if (coming)
             {
-                const other = ref.deref();
-                if (!other)
-                {
-                    live.delete(ref);
-                }
-                else if (other.name === name && !(other.image instanceof Uint8Array))
-                {
-                    previous = other.image;
-                }
+                held.coming = coming.then(()=>{
+                    if (!held.closed)
+                    {
+                        fill(held, path);
+                    }
+                });
             }
-            const image = imageAt(name, path, previous);
-            if (!image)
+            else if (!fill(held, path))
             {
                 return null;
             }
-            const standIn = {};
-            /** @type {OpenImage} */
-            const held = { name, image, holds: 0 };
             opened.set(standIn, held);
-            if (!(image instanceof Uint8Array))
-            {
-                held.reference = new WeakRef(held);
-                live.add(held.reference);
-            }
             return standIn;
         },
         /**
@@ -983,11 +1017,15 @@ export function withSystemLibraries(real, libraries, where = {}){
          *
          * @param {any} node
          */
-        standInSize: node=>opened.get(node)?.image.length ?? null,
+        standInSize: node=>{
+            const held = opened.get(node);
+            return held ? held.image?.length ?? where.sizeOf?.(held.name) ?? SYSTEM_LIBRARY_SIZE
+                : null;
+        },
         /** @param {any} node @param {number} offset @param {number} length */
         read: (node, offset, length)=>{
-            const image = opened.get(node)?.image;
-            return image ? image.slice(offset, offset + length)
+            const held = opened.get(node);
+            return held ? whenMade(held, image=>image.slice(offset, offset + length))
                 : real.read(node, offset, length);
         },
         /**
@@ -995,18 +1033,16 @@ export function withSystemLibraries(real, libraries, where = {}){
          * @param {(bytes: Uint8Array, at: number) => void} put
          */
         readInto: (node, offset, length, put)=>{
-            const image = opened.get(node)?.image;
-            if (!image)
-            {
-                return real.readInto(node, offset, length, put);
-            }
-            if (!(image instanceof Uint8Array))
-            {
-                return image.readInto(offset, length, put);
-            }
-            const bytes = image.subarray(offset, offset + length);
-            put(bytes, 0);
-            return bytes.length;
+            const held = opened.get(node);
+            return held ? whenMade(held, image=>{
+                if (!(image instanceof Uint8Array))
+                {
+                    return image.readInto(offset, length, put);
+                }
+                const bytes = image.subarray(offset, offset + length);
+                put(bytes, 0);
+                return bytes.length;
+            }) : real.readInto(node, offset, length, put);
         },
         /** @param {any} node */
         retain: node=>{
@@ -1053,7 +1089,8 @@ export function withSystemLibraries(real, libraries, where = {}){
                     live.delete(standIn.reference);
                 }
                 opened.delete(node);
-                if (!(standIn.image instanceof Uint8Array))
+                standIn.closed = true;
+                if (standIn.image && !(standIn.image instanceof Uint8Array))
                 {
                     standIn.image.dispose?.();
                 }

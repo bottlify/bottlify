@@ -1117,6 +1117,13 @@ export async function layerConfig(deps){
                     return borrowImage(/** @type {any} */ (memory()), module);
                 },
                 /**
+                 * Has the code a library's image is made of brought, where the image is not
+                 * made yet; null where nothing is to wait for.
+                 *
+                 * @param {string} name
+                 */
+                bringSystemImage: name=>modules.bring(modules.named(moduleKeyOf(name))),
+                /**
                  * A synthesised library's image, which its file holds where it
                  * stands in its folder (`withSystemLibraries`): read out of
                  * the guest's memory where it lies whole, rather than a copy

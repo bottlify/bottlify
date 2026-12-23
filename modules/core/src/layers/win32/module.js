@@ -1255,7 +1255,8 @@ export function createWin32Module(){
                 filesOnly,
                 ()=>systemLibraryNames(),
                 { homeOf: libraryHome, programs: systemProgramFiles, wow64: machine64,
-                    borrow: name=>clientImage(name) ? null
+                    bring: name=>modules.bringSystemImage?.(name) ?? null,
+                    borrow: name=>clientImage(name) || modules.bringSystemImage?.(name) ? null
                         : modules.borrowSystemImage?.(name) ?? null,
                     sizeOf: name=>clientImage(name)?.length
                         ?? modules.systemImageSize?.(name) ?? null,
