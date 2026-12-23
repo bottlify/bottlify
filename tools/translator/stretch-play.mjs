@@ -46,7 +46,8 @@ const middleAndWorst = figures=>{
 const held = await stretchHost(root, file, cork);
 const { header } = held;
 console.log(`${file}: ${(header.instructions / 1e6).toFixed(0)} M instructions, ${header.presents
-} frames, ${header.frames.length} of the guest's 64 KB frames backed at its start`);
+} frames, ${header.frames.length} of the guest's 64 KB frames backed at its start${
+    header.cuts === 0 ? '' : `, ${header.cuts} turns cut in a loop that makes no call`}`);
 const met = held.play({});
 console.log(`met as recorded: ${met.crossings} crossings`);
 

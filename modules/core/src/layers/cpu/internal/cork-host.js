@@ -2698,11 +2698,11 @@ export function createCorkHost(config){
             moved[TSC_SAMPLE] = Math.floor((at - tscBase) * TICKS_PER_MS);
         }
     };
-    /** @type {((read: () => number) => number) | null} */
+    /** @type {((read: (budget?: number) => number, budget?: number) => number) | null} */
     let tscAnswered = null;
     /** @param {number} [budget] */
     const readTsc = budget=>(tscAnswered === null ? countTsc(budget)
-        : tscAnswered(()=>countTsc(budget)));
+        : tscAnswered(countTsc, budget));
     /** @param {number} [budget]  From the interpreter every read takes a fresh sample. */
     const countTsc = budget=>{
         const ran = budget === undefined ? TSC_LOOK_WORK : tscBudget - budget;
@@ -3707,11 +3707,9 @@ export function createCorkHost(config){
      * `hlt` would; a `trap` exit re-looks-up wherever the handler left eip.
      *
      * @param {number} maxInstructions
-     * @param {boolean} [exact]  by the interpreter alone, which ends at the very instruction
-     *     asked for: a region looks at its budget where it loops or leaves
      * @returns {number}
      */
-    const runSlice = (maxInstructions, exact = false)=>{
+    const runSlice = (/** @type {number} */ maxInstructions)=>{
         // Between slices this thread holds no frame's delta: what waited on it is done.
         frames?.settle();
         section?.enter();
@@ -3721,15 +3719,15 @@ export function createCorkHost(config){
             // this look is open, so no code made for it runs after.
             gatherRun();
             followRun();
-            return runSliceInside(maxInstructions, exact);
+            return runSliceInside(maxInstructions);
         }
         finally
         {
             section?.leave();
         }
     };
-    /** @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
-    const runSliceInside = (maxInstructions, exact)=>{
+    /** @param {number} maxInstructions */
+    const runSliceInside = maxInstructions=>{
         const sliceAt = clock();
         const wallAt = now();
         if (sharedAt >= 0)
@@ -3818,7 +3816,7 @@ export function createCorkHost(config){
                 formMs += clock() - formAt;
             }
             const at = eip();
-            const entry = exact ? -1 : runtime.entryOf(at, x87Top());
+            const entry = runtime.entryOf(at, x87Top());
             if (entry >= 0)
             {
                 // With `timings`: what the tier ran in place of the run's misses,
@@ -3943,7 +3941,7 @@ export function createCorkHost(config){
                 continue;
             }
             const interpretAt = clock();
-            const stepped = interpretRange(at, Math.min(remaining, INTERPRET_CHUNK), exact,
+            const stepped = interpretRange(at, Math.min(remaining, INTERPRET_CHUNK), false,
                 jumpedIn);
             interpretMs += clock() - interpretAt;
             interpreted += stepped;
@@ -5333,9 +5331,10 @@ export function createCorkHost(config){
     };
     /**
      * What an `rdtsc` answers from now on, `read` being the counter's own answer: a run
-     * recorded keeps each, and one played gives them again.
+     * recorded keeps each, and one played gives them again. Handed the budget it is read
+     * with, not a closure over it: a game asks at every turn of a wait.
      *
-     * @param {(read: () => number) => number} answer
+     * @param {(read: (budget?: number) => number, budget?: number) => number} answer
      */
     host.answerTsc = answer=>{
         tscAnswered = answer;
