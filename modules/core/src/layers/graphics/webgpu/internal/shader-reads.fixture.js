@@ -91,6 +91,7 @@ export function constantReads(wgsl){
  * @property {any} module  its shader module
  * @property {StageReads} reads
  * @property {Partial<Record<'c' | 'ci' | 'cb', Uint32Array>>} bits  each file as bound, a copy
+ * @property {Uint32Array | null} fixed  the fixed function's block, whole, where the stage is its
  */
 
 /**
@@ -104,6 +105,23 @@ export function constantReads(wgsl){
  *     before the frames looked at need not be read
  */
 export function watchDraws(gpu, told, wanted = ()=>true){
+    gpu.calls.push = drawFeed(told, wanted);
+}
+
+/**
+ * The draws of a log a fake device kept, as `watchDraws` tells them, their constants as the
+ * buffers hold them now: for a log of one frame.
+ * @param {any[]} calls
+ */
+export function drawsOf(calls){
+    /** @type {Parameters<Parameters<typeof watchDraws>[1]>[0][]} */
+    const draws = [];
+    calls.forEach(drawFeed(draw=>draws.push(draw)));
+    return draws;
+}
+
+/** @param {Parameters<typeof watchDraws>[1]} told @param {() => boolean} [wanted] */
+function drawFeed(told, wanted = ()=>true){
     /** @type {WeakMap<object, StageReads>} */
     const known = new WeakMap();
     /** @type {WeakMap<object, { pipeline: any, groups: any[] }>} */
@@ -137,10 +155,15 @@ export function watchDraws(gpu, told, wanted = ()=>true){
             const copy = bound.range;
             bits[file] = new Uint32Array(copy.buffer, copy.byteOffset, copy.byteLength >>> 2);
         }
-        return { module, reads, bits };
+        const own = /@group\((\d+)\) @binding\((\d+)\) var<uniform> uniforms:/
+            .exec(module.descriptor.code);
+        const block = own && groups[Number(own[1])]?.resolved
+            .find((/** @type {any} */ one)=>one.binding === Number(own[2])).range;
+        return { module, reads, bits, fixed: block
+            ? new Uint32Array(block.buffer, block.byteOffset, block.byteLength >>> 2) : null };
     };
     /** @param {any} call */
-    const feed = call=>{
+    return call=>{
         switch (call.op)
         {
             case 'beginRenderPass':
@@ -179,5 +202,4 @@ export function watchDraws(gpu, told, wanted = ()=>true){
         }
         return 0;
     };
-    gpu.calls.push = feed;
 }

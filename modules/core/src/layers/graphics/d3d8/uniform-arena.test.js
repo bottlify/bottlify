@@ -108,7 +108,8 @@ async function run(seed, where, { shared = false } = {}){
             const count = next() % 8 === 0 ? 200 + next() % 400 : 4 + next() % 60;
             const written = next() % 2 === 0;
             const before = /** @type {number} */ (arena.serial);
-            const block = arena.take(count, written);
+            /** @type {Float32Array} */
+            const block = arena.block(count, written).floats;
             assert.equal(arena.serial, before);
             assert.equal(block.length, count);
             if (!written)
@@ -197,12 +198,12 @@ test('a frame takes the blocks the frame before took, making none, in whatever o
     const arena = createUniformArena(4096, rooms.hold);
     const lengths = [16, 64, 80, 16, 64, 80, 5];
     arena.reset();
-    const first = new Set(lengths.map(count=>arena.take(count)));
+    const first = new Set(lengths.map(count=>arena.block(count).floats));
     assert.equal(first.size, lengths.length, 'each draw its own');
     arena.reset();
     for (const count of [5, 80, 16, 80, 64, 16, 64])
     {
-        const block = arena.take(count);
+        const block = arena.block(count).floats;
         assert.ok(first.delete(block), `a block of ${count} taken again`);
         assert.equal(block.length, count);
     }
@@ -219,11 +220,22 @@ test('lengths no draw takes any more do not grow the arena', async()=>{
         // Four hundred floats a frame, of lengths of its own.
         for (let draw = 0; draw < 4; draw++)
         {
-            arena.take(100 + frame);
+            arena.block(100 + frame).floats;
         }
         assert.ok(rooms.figures().heldBytes <= 64 << 10,
             `frame ${frame} holds ${rooms.figures().heldBytes} bytes`);
     }
     arena.release();
     assert.equal(rooms.figures().held, 0);
+});
+
+test('a block taken again in a later frame forgets where the ring laid it', async()=>{
+    const { api } = await testCache({ budget: 4 << 20, segmentBytes: 1 << 20 });
+    const arena = createUniformArena(1 << 10, (name, length)=>api.hold(name, length));
+    const block = arena.block(16);
+    block.laying = 7;
+    arena.reset();
+    assert.equal(arena.block(16), block, 'the same record');
+    assert.equal(block.laying, 0, 'other bytes: laid again');
+    arena.release();
 });

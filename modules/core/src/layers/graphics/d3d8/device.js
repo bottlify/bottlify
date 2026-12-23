@@ -309,6 +309,7 @@ function isTransformType(type){
  * @property {(name: string) => import('../../cache/scratch.js').Scratch} [scratches]  The
  *     renderer's (`createRenderer`).
  * @property {boolean} [nanProbe]
+ * @property {boolean} [keepConstantBlocks]  The renderer's (`createRenderer`).
  * @property {boolean} [verifyDynamic]  The renderer's (`createRenderer`).
  * @property {'legacy' | 'current'} [driverRules]  The renderer's (`createRenderer`).
  * @property {boolean} [rectangleBump]  The renderer's (`createRenderer`).
@@ -458,7 +459,8 @@ export function createDirect3D8(options = {}){
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         drawReads, playedFirst, occlusionCounted, leftStorage,
-        rectangleBump, renderedElsewhere, watchWrites, tookIn, verifyDynamic, texelCache,
+        rectangleBump, renderedElsewhere, watchWrites, tookIn, verifyDynamic, keepConstantBlocks,
+        texelCache,
         scratches, holds,
         ...caps
     } = options;
@@ -470,7 +472,8 @@ export function createDirect3D8(options = {}){
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         drawReads, playedFirst, occlusionCounted, leftStorage,
-        rectangleBump, renderedElsewhere, watchWrites, tookIn, verifyDynamic, texelCache,
+        rectangleBump, renderedElsewhere, watchWrites, tookIn, verifyDynamic, keepConstantBlocks,
+        texelCache,
         scratches, holds,
     };
     if (backend && !guest)
@@ -907,6 +910,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             mips: services.mips,
             nanProbe: services.nanProbe === true,
             verifyDynamic: services.verifyDynamic === true,
+            keepConstantBlocks: services.keepConstantBlocks,
             driverRules: services.driverRules,
             rectangleBump: services.rectangleBump,
             occlusionCounted: services.occlusionCounted,

@@ -10,22 +10,25 @@
  * compared for every register a shader reads, integers, booleans and indexed floats
  * included (`shader-reads.fixture.js`): against a model of the constant files kept here, and,
  * for the registers the renderer adds of its own (the viewport's scale, the fog, the alpha
- * reference, the clip planes), against a device whose draws take blocks of their own
- * (`keepConstantBlocks: false`).
+ * reference, the clip planes) and the fixed function's whole block, against a device whose
+ * draws take blocks of their own (`keepConstantBlocks: false`).
  *
  * Programs are drawn from a seed: constants of both stages set over any registers, with
  * values whose bits are no number as a float (-1, a NaN with a payload) among them; four
- * shaders a stage switched between, some reading integers, booleans or an indexed register;
+ * shaders a stage switched between, some reading integers, booleans or an indexed register,
+ * and none, the fixed function's stage in its place; the transforms it reads;
  * the states behind the renderer's own registers; a state block of everything captured and
  * applied, which writes the files without the setters; draws, frames presented between them
- * and a reset of the device, its constants set again after it.
+ * and a reset of the device, its constants set again after it. Direct3D 8's own calls draw the
+ * same way, through a shader and without.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK } from './constants.js';
-import { D3DPT, D3DRS, D3DSBT } from '../d3d8/constants.js';
+import { createDirect3D8 } from '../d3d8/device.js';
+import { D3DPT, D3DRS, D3DSBT, D3DTS } from '../d3d8/constants.js';
 import { createDirect3D9 } from './device.js';
 import { D3DDECLTYPE, D3DDECLUSAGE } from './declaration.js';
 import { END_TOKEN, OPCODE, REGISTER, SHADER_KIND, versionToken } from './shader.js';
@@ -115,6 +118,9 @@ const ELEMENTS = [
         UsageIndex: 0 },
 ];
 
+/** A matrix that moves by `step`. @param {number} step */
+const matrixOf = step=>[1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, step, 0, 0, 1];
+
 /** @param {number} seed */
 function random(seed){
     let state = seed >>> 0;
@@ -126,6 +132,27 @@ function random(seed){
         return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
 }
+
+/** A state behind what the renderer adds to a shader's constants, or the fixed function's.
+ * @param {(n: number) => number} below */
+const stateOf = below=>{
+    const kind = below(6);
+    if (kind < 2)
+    {
+        return { name: 'SetTransform',
+            args: [[D3DTS.WORLD, D3DTS.VIEW][below(2)], matrixOf(below(3))] };
+    }
+    if (kind === 2)
+    {
+        return { name: 'SetViewport', args: [{ X: 0, Y: 0, Width: 1 + below(8),
+            Height: 1 + below(8), MinZ: 0, MaxZ: 1 }] };
+    }
+    return { name: 'SetRenderState', args: [
+        [D3DRS.ALPHAREF, below(256)], [D3DRS.ALPHATESTENABLE, below(2)],
+        [D3DRS.FOGENABLE, below(2)], [D3DRS.FOGCOLOR, below(1 << 24)],
+        [D3DRS.CLIPPLANEENABLE, below(4)], [D3DRS.TEXTUREFACTOR, below(3)],
+    ][below(6)] };
+};
 
 /**
  * The program a seed draws, as calls on a device: the same list for both
@@ -159,7 +186,9 @@ function programOf(seed){
             else if (roll < 45)
             {
                 const count = 1 + below(3);
-                calls.push({ name: `Set${stage}ShaderConstantF`, args: [below(SET_FLOATS),
+                // Now and then far up the file, which only an indexed read reaches.
+                calls.push({ name: `Set${stage}ShaderConstantF`, args: [
+                    below(4) === 0 ? 200 + below(20) : below(SET_FLOATS),
                     Array.from({ length: count * 4 }, ()=>next() * 4 - 2), count] });
             }
             else if (roll < 60)
@@ -179,7 +208,7 @@ function programOf(seed){
             }
             else if (roll < 83)
             {
-                calls.push({ name: 'Shader', args: [stage, below(SHADERS[stage].length)] });
+                calls.push({ name: 'Shader', args: [stage, below(SHADERS[stage].length + 1)] });
             }
             else if (roll < 88)
             {
@@ -191,13 +220,7 @@ function programOf(seed){
             }
             else if (roll < 97)
             {
-                calls.push(below(4) === 0 ? { name: 'SetViewport', args: [{ X: 0, Y: 0,
-                    Width: 1 + below(8), Height: 1 + below(8), MinZ: 0, MaxZ: 1 }] }
-                    : { name: 'SetRenderState', args: [
-                        [D3DRS.ALPHAREF, below(256)], [D3DRS.ALPHATESTENABLE, below(2)],
-                        [D3DRS.FOGENABLE, below(2)], [D3DRS.FOGCOLOR, below(1 << 24)],
-                        [D3DRS.CLIPPLANEENABLE, below(4)],
-                    ][below(5)] });
+                calls.push(stateOf(below));
             }
             else
             {
@@ -244,9 +267,9 @@ const hexOf = (words, register)=>[0, 1, 2, 3]
  * truth, which is all a shader reads of it.
  * @param {import('../webgpu/internal/shader-reads.fixture.js').StageDrawn} stage
  */
-const readBy = ({ reads, bits })=>{
+const readBy = ({ reads, bits, fixed })=>{
     /** @type {Record<string, string>} */
-    const read = {};
+    const read = fixed ? { fixed: fixed.join() } : {};
     for (const file of /** @type {const} */ (['c', 'ci']))
     {
         for (const register of reads[file]?.registers ?? [])
@@ -316,7 +339,9 @@ async function play(calls, keep){
         assert.equal(device[`Create${stage}Shader`](tokens, made), D3D_OK);
         return made.shader;
     });
-    const shaders = { Vertex: shadersOf('Vertex'), Pixel: shadersOf('Pixel') };
+    // The last is none: the fixed function's stage.
+    const shaders = { Vertex: [...shadersOf('Vertex'), null],
+        Pixel: [...shadersOf('Pixel'), null] };
     const files = { Vertex: emptyFiles(), Pixel: emptyFiles() };
     const captured = { Vertex: emptyFiles(), Pixel: emptyFiles() };
     const bound = { Vertex: 0, Pixel: 0 };
@@ -336,7 +361,8 @@ async function play(calls, keep){
     const set = [];
     /** @param {'Vertex' | 'Pixel'} stage */
     const setFor = stage=>{
-        const { floats, ints = [], bools = [] } = SHADERS[stage][bound[stage]];
+        const { floats, ints = [], bools = [] } = SHADERS[stage][bound[stage]]
+            ?? { floats: [] };
         const file = files[stage];
         const bits = new Uint32Array(file.F.buffer);
         /** @type {Record<string, string>} */
@@ -427,7 +453,7 @@ async function play(calls, keep){
 test('every draw\'s shaders read what the program had set, however blocks are laid', async()=>{
     const laid = { kept: 0, own: 0 };
     /** Reads compared with the model, by file, and of the renderer's own registers. */
-    const compared = { c: 0, ci: 0, cb: 0, added: 0, indexed: 0 };
+    const compared = { c: 0, ci: 0, cb: 0, added: 0, indexed: 0, fixed: 0, mixed: 0 };
     for (let seed = 1; seed <= SEEDS; seed++)
     {
         const calls = programOf(seed);
@@ -450,7 +476,10 @@ test('every draw\'s shaders read what the program had set, however blocks are la
                 compared.added += reads.filter(name=>/^c\d/.test(name)
                     && !(name in set[stage])).length;
                 compared.indexed += reads.length > 200 ? 1 : 0;
+                compared.fixed += 'fixed' in read ? 1 : 0;
             }
+            const { Vertex, Pixel } = kept.drawn[draw];
+            compared.mixed += ('fixed' in Vertex) !== ('fixed' in Pixel) ? 1 : 0;
         }
         laid.kept += kept.laid;
         laid.own += own.laid;
@@ -459,4 +488,117 @@ test('every draw\'s shaders read what the program had set, however blocks are la
     assert.ok(Object.values(compared).every(count=>count > SEEDS), JSON.stringify(compared));
     assert.ok(laid.kept < laid.own * 0.9, `${laid.kept} bytes laid, ${laid.own} with blocks`
         + ' of their own');
+});
+
+/** Direct3D 8's declaration of v0 and v5 in stream zero, c4 loaded with it, and its shader:
+ * m4x4 oPos, v0, c0; mul oD0, v5, c4. */
+const DECLARATION_8 = [0x20000000, 0x40020000, 0x40040005, 0x82000004, 0x3f000000, 0x3f000000,
+    0x3f000000, 0x3f800000, 0xffffffff];
+const SHADER_8 = [versionToken(SHADER_KIND.VERTEX, 1, 1), 0x00000014, 0xc00f0000, 0x90e40000,
+    0xa0e40000, 0x00000005, 0xd00f0000, 0x90e40005, 0xa0e40004, END_TOKEN];
+/** D3DFVF_XYZ | D3DFVF_DIFFUSE. */
+const FVF_8 = 0x42;
+
+/** @param {number} seed @param {boolean} keep */
+async function play8(seed, keep){
+    const gpu = createFakeDevice();
+    const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
+        presentTo: ()=>{}, now: ()=>0 });
+    /** @type {{ Vertex: Record<string, string>, Pixel: Record<string, string> }[]} */
+    const drawn = [];
+    watchDraws(gpu, draw=>{
+        drawn.push({ Vertex: readBy(draw.vertex), Pixel: readBy(draw.pixel) });
+    });
+    const ram = new Uint8Array(1 << 20);
+    let place = RAM_BASE;
+    const d3d = createDirect3D8({ ...deviceRooms(), backend, guest: portOver(ram, {}, 4, RAM_BASE),
+        createSampler: descriptor=>({ kind: 'sampler', descriptor }),
+        allocate: bytes=>{
+            const address = place;
+            place += bytes + 0x100;
+            return address;
+        },
+        keepConstantBlocks: keep });
+    /** @type {{ device?: any, buffer?: any, handle?: number }} */
+    const out = {};
+    /** @param {number} hr */
+    const ok = hr=>assert.equal(hr, D3D_OK);
+    ok(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1, backBufferWidth: 8,
+        backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8,
+        enableAutoDepthStencil: false }, out));
+    const { device } = out;
+    ok(device.CreateVertexBuffer(16 * 3, 0, 0, D3DPOOL.MANAGED, out));
+    ok(device.SetStreamSource(0, out.buffer, 16));
+    ok(device.CreateVertexShader(DECLARATION_8, SHADER_8, out));
+    const next = random(seed);
+    /** @param {number} n */
+    const below = n=>Math.floor(next() * n);
+    const file = new Float32Array(96 * 4);
+    const bits = new Uint32Array(file.buffer);
+    let through = false;
+    /** The registers the shader reads as set, or null for a draw without it. */
+    const set = /** @type {(string[] | null)[]} */ ([]);
+    for (let frame = 0; frame < 3; frame++)
+    {
+        ok(device.BeginScene());
+        for (let step = 0; step < 40; step++)
+        {
+            const roll = below(10);
+            if (step === 0 || roll === 0)
+            {
+                through = below(3) > 0;
+                ok(device.SetVertexShader(through ? out.handle : FVF_8));
+                if (through)
+                {
+                    // The declaration's own constant is loaded as the shader is set.
+                    file.set([0.5, 0.5, 0.5, 1], 16);
+                }
+            }
+            else if (roll < 4)
+            {
+                // Now and then the value already there, or a register it does not read.
+                const values = [below(3), 0, -1, 1];
+                const register = below(7);
+                ok(device.SetVertexShaderConstant(register, values, 1));
+                file.set(values, register * 4);
+            }
+            else if (roll === 4)
+            {
+                ok(device.SetTransform(D3DTS.WORLD, matrixOf(below(3))));
+            }
+            else
+            {
+                set.push(through ? [0, 1, 2, 3, 4].map(register=>hexOf(bits, register)) : null);
+                ok(device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 1));
+            }
+        }
+        ok(device.EndScene());
+        ok(device.Present());
+        await device.idle();
+    }
+    assert.deepEqual(gpu.errors, []);
+    return { drawn, set, laid: backend.diagnostics().uniforms.laid };
+}
+
+test('a Direct3D 8 draw reads what the program had set, through a shader and without', async()=>{
+    const count = { shader: 0, fixed: 0, kept: 0, own: 0 };
+    for (let seed = 1; seed <= SEEDS; seed++)
+    {
+        const kept = await play8(seed, true);
+        const own = await play8(seed, false);
+        assert.equal(kept.drawn.length, kept.set.length, `seed ${seed}: every draw was played`);
+        assert.deepEqual(kept.drawn, own.drawn, `seed ${seed}: as with blocks of its own`);
+        for (const [draw, set] of kept.set.entries())
+        {
+            const read = kept.drawn[draw].Vertex;
+            count[set ? 'shader' : 'fixed']++;
+            assert.equal('fixed' in read, set === null);
+            set?.forEach((value, register)=>assert.equal(read[`c${register}`], value,
+                `seed ${seed}, draw ${draw}: c${register}`));
+        }
+        count.kept += kept.laid;
+        count.own += own.laid;
+    }
+    assert.ok(count.shader > SEEDS * 10 && count.fixed > SEEDS * 5, JSON.stringify(count));
+    assert.ok(count.kept < count.own * 0.8, JSON.stringify(count));
 });
