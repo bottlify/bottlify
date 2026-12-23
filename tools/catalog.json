@@ -1267,6 +1267,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-source-characters.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does a module's source file hold a character above U+00FF, which makes V8 keep the whole file at two bytes a character in each thread?",
+   "command": "node tools/checks/check-source-characters.mjs",
+   "tests": [
+    "tools/checks/check-source-characters.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-bundle-characters.mjs",
    "category": "checks",
    "kind": "check",

@@ -946,7 +946,7 @@ class Dispatcher {
         }
         // Text that runs to the end of the read is a long path or message
         // cut short, and is shown as that rather than as nothing.
-        return text.length >= 2 && span === PEEK_LIMIT ? `${text}…` : null;
+        return text.length >= 2 && span === PEEK_LIMIT ? `${text}\u2026` : null;
     }
 
     /**

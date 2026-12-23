@@ -310,7 +310,7 @@ const calendarOf = (parts, thisYear)=>{
  * @returns {number | null}
  */
 export function dateFromText(text, flags, thisYear){
-    const spaced = text.replaceAll('　', ' ').trim();
+    const spaced = text.replaceAll('\u3000', ' ').trim();
     if (spaced === '' || /^[-/,]|[-/,]$/.test(spaced))
     {
         return null;
