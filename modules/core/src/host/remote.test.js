@@ -360,10 +360,10 @@ function openTestKeeper(){
 /**
  * @param {Partial<import('./messages.js').StartOptions>} [options]
  * @param {{ threaded?: boolean, now?: () => number, gpu?: any,
- *     journal?: { capacity?: number },
+ *     journal?: { capacity?: number }, nap?: import('../app-options.js').Nap,
  *     duringBuild?: (app: any) => void, on?: Record<string, (event: any) => void> }} [deps]
  */
-async function connect(options = {}, { journal, duringBuild, on, ...deps } = {}){
+async function connect(options = {}, { journal, nap, duringBuild, on, ...deps } = {}){
     const channel = new MessageChannel();
     const app = fakeApp({ ...journal });
     const keeper = openTestKeeper();
@@ -380,7 +380,7 @@ async function connect(options = {}, { journal, duringBuild, on, ...deps } = {})
             // app's journal lies in, as in a run - and what the starter makes over
             // it, as `createApp` does.
             const given = { ...appOptions, ...appOptions.onRunMemory?.(testRun,
-                ()=>Promise.resolve(), ()=>Promise.resolve()) };
+                ()=>Promise.resolve(), nap ?? (()=>Promise.resolve())) };
             built = given;
             app.options = given;
             // What `buildApp` does for real: emit before the `start` request's
@@ -507,6 +507,19 @@ test('an input event arrives at the router as it left the page', async()=>{
         { kind: 'key', code: 'KeyA', down: true },
         { kind: 'pointerMove', x: 10, y: 20, dx: 1, dy: -1 },
     ]);
+    await remote.dispose();
+});
+
+test('input wakes an engine asleep for a host answer on its own bell', async()=>{
+    let rings = 0;
+    const nap = Object.assign(()=>Promise.resolve(), { wake: ()=>{ rings++; } });
+    const { remote, app } = await connect({}, { nap });
+    assert.equal(app.options.pacing.wake, nap.wake);
+    const before = rings;
+    remote.input.send({ kind: 'key', code: 'KeyA', down: true });
+    await settled();
+    assert.equal(rings, before + 1);
+    assert.deepEqual(app.sent, [{ kind: 'key', code: 'KeyA', down: true }]);
     await remote.dispose();
 });
 

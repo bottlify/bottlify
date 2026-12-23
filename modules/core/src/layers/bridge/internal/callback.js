@@ -106,6 +106,8 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     let sleeping = null;
     /** @type {(() => void) | null} */
     let wake = null;
+    /** The scheduler asleep on its link. @type {(() => void) | null} */
+    let ring = null;
     /** @param {() => void} resolve */
     const listen = resolve=>{
         wake = resolve;
@@ -113,6 +115,12 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     /** @param {any} thread */
     const answered = thread=>{
         thread.awaitingHost = false;
+        if (ring)
+        {
+            const notify = ring;
+            ring = null;
+            notify();
+        }
         if (wake)
         {
             const open = wake;
@@ -915,6 +923,11 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          * so it is what the run loop waits on instead of a timer.
          */
         answered: ()=>sleeping ??= new Promise(listen),
+
+        /** @param {(() => void) | null} notify */
+        ringOnAnswer(notify){
+            ring = notify;
+        },
 
         diagnostics: ()=>({
             callbacks: calls,

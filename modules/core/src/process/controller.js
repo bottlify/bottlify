@@ -116,6 +116,7 @@ export function processController(deps){
             // the host, which are the same shape from here and want opposite
             // waits.
             let spun = 0;
+            let slept = false;
             const sharedViews = options.system?.sharedViews ?? null;
             const turnProcess = options.processId ?? FIRST_PROCESS_ID;
             /**
@@ -218,7 +219,10 @@ export function processController(deps){
                     pending.suspended = onHost;
                     pending.fetching = fetching();
                     pending.idlers = queued;
-                    pending.spun = spun;
+                    // A deadline wait already gave the event loop its turn.
+                    // Still yield for input or if the interval is up.
+                    pending.spun = slept ? 0 : spun;
+                    slept = false;
                     const turnYield = pacing.yield(pending);
                     // Top up before a yield can drain the ring. A machine waiting
                     // for a deadline can turn tens of thousands of times a second.
@@ -338,7 +342,9 @@ export function processController(deps){
                     idle.spun = spun;
                     idle.others = othersRung !== null;
                     const wait = idleWait(idle);
-                    if (wait)
+                    // A yield before the pump also serves as the untimed wait
+                    // for a host answer. Idlers got their look only after it.
+                    if (wait && (wait.timer || !turnYield || queued || !pacing.yieldsOnWait))
                     {
                         journal.begin(wait.phase, journal.PhaseKind.HOST);
                         creditClock();
@@ -377,24 +383,37 @@ export function processController(deps){
                         {
                             wakes.push(fetched());
                         }
-                        if (wait.timer && bridge.suspended() > 0)
-                        {
-                            wakes.push(bridge.answered());
-                        }
                         if (wait.timer && othersRung !== null)
                         {
                             wakes.push(cpu.executorBell().waitAsync(othersRung, IDLE_LOOK_MS));
+                        }
+                        const onAnswer = wait.timer && bridge.suspended() > 0;
+                        const ring = onAnswer && wakes.length === 0 ? pacing.wake : null;
+                        if (onAnswer && !ring)
+                        {
+                            wakes.push(bridge.answered());
                         }
                         until.timer = wait.timer;
                         until.sleep = wait.timer;
                         until.deadlineMs = nextDeadlineMs();
                         until.retry = undefined;
+                        if (ring)
+                        {
+                            bridge.ringOnAnswer(ring);
+                        }
                         try
                         {
                             await pacing.wait(until);
                         }
                         catch (e){
                             await retryWait(until, e);
+                        }
+                        finally
+                        {
+                            if (ring)
+                            {
+                                bridge.ringOnAnswer(null);
+                            }
                         }
                         // This time passed for the guest too, and it is the only
                         // time nothing credits. A thread suspended on a host call
@@ -599,6 +618,7 @@ export function processController(deps){
                                 await retryWait(until, e);
                             }
                             journal.end(phase);
+                            slept = waitingOnTime && pacing.yieldsOnWait;
                             if (!waitingOnTime)
                             {
                                 journal.note(nested ? 'idle-host-wait inside a call'

@@ -259,15 +259,17 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
  * @returns {import('./app-options.js').Nap}
  */
 export function napOn(bell){
-    return (ms, watch)=>{
-        if (!watch)
-        {
-            return bell.waitAsync(bell.seen(), ms);
-        }
+    /** A timer beside another answer needs a way to cancel it.
+     * @param {number} ms @param {{ clear?: () => void }} watch */
+    const watched = (ms, watch)=>{
         const quit = { asleep: false, ended: false };
         watch.clear = ()=>bell.quit(quit);
         return bell.waitAsync(bell.seen(), ms, quit);
     };
+    /** @type {import('./app-options.js').Nap} */
+    const nap = (ms, watch)=>watch ? watched(ms, watch) : bell.waitAsync(bell.seen(), ms);
+    nap.wake = bell.ring;
+    return nap;
 }
 
 /**
@@ -282,7 +284,9 @@ export function napOn(bell){
  * @param {number} [deps.yieldMs]
  * @param {() => number} [deps.now]
  * @param {() => boolean} [deps.signalled]
- * @param {Pick<import('@bottlify/cellar').Link, 'idleAsync'>} [deps.inbound]
+ * @param {Pick<import('@bottlify/cellar').Link, 'idleAsync'> &
+ *     Partial<Pick<import('@bottlify/cellar').Link, 'pump' | 'closed'>>} [deps.inbound]
+ *     A link served beside a nap wakes it on each page request, input or visibility change.
  * @param {import('./app-options.js').Nap | null} [deps.nap]  A sleep to a deadline, the
  *     run's (`AppOptions.nap`); null or left out spins macrotasks to it.
  * @returns {RunPacing}
@@ -315,13 +319,25 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
         return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.())
             : look;
     };
+    // The link already serves the page. A host answer belongs to
+    // the machine alone. Ringing the link wakes its reader too.
+    const wake = inbound && nap?.wake;
     return {
         counts: ()=>({ ...counts }),
         now,
         ...pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, counts }),
+        yieldsOnWait: true,
+        wake,
         wait(until){
             const { timer, sleep, deadlineMs, wakes } = until;
             const limit = deadlineMs === null ? lookMs : Math.min(deadlineMs, lookMs);
+            if (timer && !wakes.length && wake && nap)
+            {
+                // Take a post already here. A later one runs on the event loop
+                // after this thread has begun waiting.
+                return inbound?.closed?.() || inbound?.pump?.()
+                    ? macrotask() : nap(limit);
+            }
             // The link samples the bell before pumping. Input either reaches
             // this turn or wakes it, including a post while the pump is busy.
             if (inbound && sleep && (timer || (deadlineMs !== null && limit > 0)))

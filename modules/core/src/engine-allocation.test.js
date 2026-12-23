@@ -97,26 +97,30 @@ test('engine allocation of an executor\'s own stores into code, none of which it
 
 /** A run loop over layers that answer nothing, for so many turns a run. @param {any} parts */
 function idleController({ runOnce, suspended = ()=>0, waitingOnHost = ()=>0, yieldTurn = ()=>null,
-    wait = ()=>{}, microtasksPending = suspended })
+    wait = ()=>{}, microtasksPending = suspended, yieldsOnWait = false, wake, ringOnAnswer,
+    deadline = ()=>null })
 {
     const zero = ()=>0;
     const none = ()=>null;
     const loop = { left: 0, retired: 0 };
     const controller = processController({
         core: { modules: [] }, options: {}, wasDisposed: zero, paused: none,
-        kernel: { runOnce }, cpu: { compiledModules: zero, fault: none },
+        kernel: { runOnce, nextDeadline: deadline }, cpu: { compiledModules: zero, fault: none },
         win32: { exitCode: ()=>loop.left-- ? null : 0 }, events: { emit: nothing },
-        journal: { begin: nothing, PhaseKind: {}, compiled: nothing,
+        journal: { begin: nothing, PhaseKind: {}, compiled: nothing, measured: zero,
+            note: nothing,
             end(/** @type {string} */ name, /** @type {any} */ data){
                 if (name === 'guest')
                 {
                     loop.retired += data.instructions;
                 }
             } },
-        bridge: { waitingOnHost, suspended, microtasksPending, failure: none },
+        bridge: { waitingOnHost, suspended, microtasksPending, failure: none, ringOnAnswer,
+            lastSuspended: ()=>'' },
         idlers: { value: [] },
         clockSource: zero, creditClock: nothing, fetching: zero, soundOutput: none,
-        pacing: { yield: yieldTurn, wait, now: zero }, nextDeadlineMs: none,
+        pacing: { yield: yieldTurn, wait, now: zero, yieldsOnWait, wake }, nextDeadlineMs: deadline,
+        fetched: none,
         showVideoFrame: nothing,
     });
     return { loop, drive: (/** @type {number} */ turns)=>{
@@ -163,6 +167,43 @@ test('an answer delivered in the yield needs no second trip to the event loop', 
         } });
     await drive(1);
     assert.equal(turns, 1);
+});
+
+test('an idle yield gives the event loop one turn, a timed wait still sleeps', async()=>{
+    /** @type {string[]} */
+    const order = [];
+    /** @type {(() => void) | null} */
+    let ring = null;
+    const wake = ()=>order.push('wake');
+    const { drive } = idleController({ suspended: ()=>1, waitingOnHost: ()=>1,
+        microtasksPending: ()=>false, yieldsOnWait: true, wake,
+        ringOnAnswer: (/** @type {typeof wake | null} */ on)=>{ ring = on; },
+        yieldTurn: async()=>{ order.push('yield'); },
+        wait: async(/** @type {any} */ until)=>{
+            assert.ok(until.timer);
+            assert.equal(until.wakes.length, 0);
+            assert.equal(ring, wake);
+            order.push('wait');
+        },
+        runOnce: ()=>({ ran: null, instructions: 0 }) });
+    await drive(5);
+    assert.deepEqual(order, ['yield', 'yield', 'yield', 'yield', 'yield', 'wait', 'yield', 'wait']);
+    assert.equal(ring, null);
+});
+
+test('returning from a deadline is a chance to run, even if the last turn ran nothing', async()=>{
+    /** @type {number[]} */
+    const spins = [];
+    let waits = 0;
+    const { drive } = idleController({ deadline: ()=>1, yieldsOnWait: true,
+        yieldTurn: (/** @type {any} */ pending)=>{
+            spins.push(pending.spun);
+            return null;
+        },
+        wait: async()=>{ waits++; }, runOnce: ()=>({ ran: null, instructions: 0 }) });
+    await drive(1);
+    assert.equal(waits, 1);
+    assert.deepEqual(spins, [0, 0]);
 });
 
 test('engine allocation parsing the pointer arguments of an export', async t=>{

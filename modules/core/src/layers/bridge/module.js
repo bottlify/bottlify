@@ -1216,6 +1216,18 @@ export function createBridgeModule(){
                 answered: ()=>live() ? state.callbacks.answered() : Promise.resolve(),
 
                 /**
+                 * Wake this process's scheduler on the next answer. It withdraws
+                 * its bell on any other wake, before giving the link back.
+                 * @param {(() => void) | null} notify
+                 */
+                ringOnAnswer: notify=>{
+                    if (live())
+                    {
+                        state.callbacks.ringOnAnswer(notify);
+                    }
+                },
+
+                /**
                  * Whose call is being handled right now.
                  *
                  * Read at the top of a handler that is going to await and then call

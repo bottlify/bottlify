@@ -203,11 +203,14 @@ test('a known answer waits on its own thread without keeping the dispatch argume
     assert.equal(calls[0].args, calls[1].args);
     assert.equal(calls[0].frame, calls[1].frame);
     const answered = m.api.answered();
+    let rings = 0;
+    m.api.ringOnAnswer(()=>{ rings++; });
     calls[1].wait.release();
     assert.equal(m.api.microtasksPending(), true);
     await answered;
     assert.equal(m.api.microtasksPending(), false);
     assert.equal(m.api.waitingOnHost(), 1);
+    assert.equal(rings, 1, 'a listener and a promise can wait together');
     assert.deepEqual(order, [2]);
     assert.deepEqual(m.resumed, [{ thread: 'thread-3', eip: 0x00401000,
         esp: WORKER.top - 0xf8, returnValue: 2, registers: undefined }]);
@@ -215,12 +218,16 @@ test('a known answer waits on its own thread without keeping the dispatch argume
     await settle();
     assert.equal(m.api.waitingOnHost(), 0);
     assert.equal(m.resumed[1].esp, MAIN.top - 0xf8);
+    assert.equal(rings, 1, 'only the first answer wakes the sleeper');
+    m.api.ringOnAnswer(()=>{ rings++; });
+    m.api.ringOnAnswer(null);
     assert.deepEqual(order, [2, 1]);
     m.trap(id, m.main, MAIN.top - 0x200);
     calls[2].wait.release();
     await settle();
     assert.equal(m.resumed[2].esp, MAIN.top - 0x1f8);
     assert.deepEqual(order, [2, 1, 3]);
+    assert.equal(rings, 1, 'a timer already woke it');
 });
 
 test('a reply in the handler waits for it to leave and reports a late failure', async()=>{
