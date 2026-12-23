@@ -85,6 +85,19 @@ test('what a call did not write is not its own, however the windows had parted',
         Uint8Array.from(highBefore), LOW, HIGH), []);
 });
 
+test('a difference is found wherever in a window it lies, on either side alone', ()=>{
+    // Blocks no call touched are passed over whole: a write in the last, or on one side.
+    const before = new Uint8Array(3 * 4096 + 8);
+    for (const at of [0, 4092, 4096, 8188, 3 * 4096, 3 * 4096 + 4])
+    {
+        const written = Uint8Array.from(before);
+        written[at] = 1;
+        assert.deepEqual(writeDifferences(before, written, before, before, LOW, HIGH), [at]);
+        assert.deepEqual(writeDifferences(before, before, before, written, LOW, HIGH), [at]);
+        assert.deepEqual(writeDifferences(before, written, before, written, LOW, HIGH), []);
+    }
+});
+
 test('an address may point anywhere in its own window, a value is judged by its low dword', ()=>{
     // Two arenas parted by a call before: each answer inside its own window is right.
     assert.equal(sameAnswer(0x156040n, 0x90160000n, LOW, HIGH, 'address'), true);

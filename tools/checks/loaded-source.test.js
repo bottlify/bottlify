@@ -10,6 +10,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { REPO_ROOT } from '../lib/common.mjs';
+import { KNOWN } from './check-source-characters.mjs';
 import { THREADS, closure, weigh } from './loaded-source.mjs';
 
 /** @param {string[]} entries */
@@ -48,26 +49,7 @@ test('the test page in worker mode loads no engine', ()=>{
     }
 });
 
-/**
- * The source files a thread loads that hold a character above U+00FF in code,
- * not a comment: each stays two bytes a character in V8 and Blink.
- */
-const WIDE_BY_CODE = new Set([
-    'modules/core/src/layers/graphics/opengl/gpu.js',
-    'modules/core/src/layers/win32/kernel32/locale.js',
-    'modules/core/src/layers/win32/kernel32/locale-data.js',
-    'modules/core/src/layers/win32/kernel32/collation.js',
-    'modules/core/src/layers/win32/kernel32/lcmap.js',
-    'modules/core/src/layers/bridge/internal/dispatch.js',
-    'modules/core/src/layers/graphics/opengl/arb-program.js',
-    'modules/core/src/layers/win32/riched/richedit.js',
-    'modules/core/src/layers/win32/oleaut32/vartext.js',
-    'modules/core/src/layers/win32/shlwapi/url-parts.js',
-    'modules/core/src/layers/win32/msxml/xml.js',
-    'modules/core/src/layers/win32/msvcrt/kana.js',
-]);
-
-test('no thread loads a file made two-byte by a comment', ()=>{
+test('no thread loads a file held at two bytes a character past those known', ()=>{
     const wide = new Set();
     for (const entries of Object.values(THREADS))
     {
@@ -79,6 +61,5 @@ test('no thread loads a file made two-byte by a comment', ()=>{
             }
         }
     }
-    assert.deepEqual([...wide].filter(path=>!WIDE_BY_CODE.has(path)), [],
-        'a dash is " - ", an arrow "->", an ellipsis "..." (CLAUDE.md)');
+    assert.deepEqual([...wide].filter(path=>!KNOWN.has(path)), []);
 });

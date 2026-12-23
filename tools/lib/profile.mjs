@@ -180,6 +180,8 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
     }, worker);
     /** @type {Map<string, { url: string, name: string }>} */
     const sessions = new Map();
+    // The window is over: the workers stay attached for `snapshots`, unprofiled.
+    let stopped = false;
     const attach = (/** @type {string} */ sessionId)=>cdp.send('Target.setAutoAttach',
         { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId);
     cdp.on('Target.attachedToTarget', async params=>{
@@ -194,6 +196,10 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
         try
         {
             await attach(worker);
+            if (stopped)
+            {
+                return;
+            }
             await cdp.send('Profiler.enable', {}, worker);
             await cdp.send('Profiler.setSamplingInterval', { interval }, worker);
             await cdp.send('Profiler.start', {}, worker);
@@ -236,6 +242,10 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
         /** Drops what every profiler has so far and starts it again: the window
          * then begins here, past a loading phase. */
         async restart(){
+            if (stopped)
+            {
+                return;
+            }
             for (const worker of sessions.keys())
             {
                 await cdp.send('Profiler.stop', {}, worker).catch(()=>{});
@@ -249,6 +259,7 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
         },
         /** @returns {Promise<{ url: string, name: string, profile: any, allocations: any }[]>} */
         async stop(){
+            stopped = true;
             const out = [];
             for (const [worker, { url, name }] of sessions)
             {
@@ -274,14 +285,13 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
                     // Gone, or never started.
                 }
             }
-            sessions.clear();
             return out;
         },
         /**
          * Each worker's heap as a snapshot (`HeapProfiler.takeHeapSnapshot`), what it
          * holds and what holds it, one worker at a time: the chunks the browser sends
          * carry no session, so only one snapshot is in flight. Each is written to
-         * `pathFor(index)` as it comes.
+         * `pathFor(index)` as it comes. The profiles' window may have ended.
          *
          * @param {(index: number) => string} pathFor
          * @returns {Promise<{ url: string, path: string }[]>}
@@ -319,6 +329,19 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
             return out;
         },
     };
+}
+
+/**
+ * Every worker's heap snapshot, or what to start the run with where nothing attached them.
+ *
+ * @param {Awaited<ReturnType<typeof profileWorkers>> | null} profiler
+ * @param {(index: number) => string} pathFor
+ */
+export async function workerSnapshots(profiler, pathFor){
+    return profiler === null
+        ? 'not taken: no worker is attached; start the run with --worker --cpu-profile SECONDS'
+            + ' (the snapshot may come after those seconds)'
+        : profiler.snapshots(pathFor);
 }
 
 /**

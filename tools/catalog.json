@@ -1195,6 +1195,28 @@
    ]
   },
   {
+   "path": "tools/checks/after-merge.mjs",
+   "category": "checks",
+   "kind": "generator",
+   "browser": false,
+   "question": "After a merge, conflicts included: the generated files made anew, the baselines merged and only lowered, and what changed",
+   "command": "node tools/checks/after-merge.mjs",
+   "tests": [
+    "tools/checks/after-merge.test.js"
+   ]
+  },
+  {
+   "path": "tools/checks/run-checks.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Every rule of the code at once, each check run whatever the others say, and the list of them",
+   "command": "npm run check:boundaries -- [--only RE] [--jobs N]",
+   "tests": [
+    "tools/checks/run-checks.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-is-main.mjs",
    "category": "checks",
    "kind": "check",
@@ -1276,6 +1298,17 @@
    ],
    "parts": [
     "tools/checks/control-structs-baseline.json"
+   ]
+  },
+  {
+   "path": "tools/checks/check-source-characters.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does a module's source file hold a character above U+00FF, which makes V8 keep the whole file at two bytes a character in each thread?",
+   "command": "node tools/checks/check-source-characters.mjs",
+   "tests": [
+    "tools/checks/check-source-characters.test.js"
    ]
   },
   {
@@ -1909,7 +1942,9 @@
    "browser": false,
    "question": "Sample the engine's workers and fold a CPU profile, for game.mjs and frames.mjs",
    "command": "",
-   "tests": []
+   "tests": [
+    "tools/lib/profile.test.js"
+   ]
   },
   {
    "path": "tools/lib/copy-probe.mjs",

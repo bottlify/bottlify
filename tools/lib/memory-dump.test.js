@@ -146,6 +146,11 @@ test('the footprint is split by owner: code by protection, a wasm memory by its 
         + '  /a/worker.js'), lines.join('\n'));
     assert.ok(lines.some(line=>line.endsWith('buffers not measured -> not measured  missing')));
     assert.ok(lines.some(line=>line.endsWith('buffers not measured -> 0 MB  empty')));
+    const note = lines.find(line=>line.includes('executable pages (JS code, wasm code)'));
+    assert.match(String(note), /every thread's together/);
+    assert.match(String(note), /`held by the process`/);
+    assert.ok(!accountedLines({ ...accounted, owners: accounted.owners.filter(o=>
+        !o.owner.startsWith('wasm code')) }).some(line=>line.includes('executable pages (JS')));
     // Once collected, each owner beside its figure in play; one gone entirely reads 0.
     const after = account({ footprint: 236 * MB, names, rows: rows.filter(r=>r[2] !== 5 * MB
         || r[4] !== '---') }, allocators, [], null);
