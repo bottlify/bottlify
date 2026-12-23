@@ -3000,6 +3000,9 @@ function newForming(){
                 predictedBlocks++;
             }
             let eip = start;
+            // The next block's start: none is made while this one is decoded.
+            const after = place(start + 1);
+            const limit = after < sortedCount ? blocks[scratch.sorted[after]].start : Infinity;
             for (;;)
             {
                 // The exclusive end can be 4 GiB even when the next 32-bit
@@ -3009,7 +3012,8 @@ function newForming(){
                     block.exit = exitRecord(probe, 'cut', eip);
                     break;
                 }
-                if (eip !== start && (blockAt(eip) || containing(eip)
+                if (eip !== start && (eip === limit
+                    || overlapping && (blockAt(eip) || containing(eip))
                     || depth === 0 && eip !== entry && (waiting.includes(eip)
                         || shut.includes(eip) || stopped?.includes(eip))))
                 {
@@ -3106,9 +3110,7 @@ function newForming(){
                 take(block, decoded, thunked !== null);
                 took(decoded.length);
                 // A block that starts inside this instruction's bytes shares them.
-                const after = place(decoded.eip + 1);
-                if (after < sortedCount && blocks[scratch.sorted[after]].start
-                    < decoded.eip + decoded.length)
+                if (limit < decoded.eip + decoded.length)
                 {
                     overlapping = true;
                 }
