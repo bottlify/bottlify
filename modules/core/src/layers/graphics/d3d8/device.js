@@ -1662,6 +1662,20 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         indices = null;
         baseVertexIndex = 0;
     };
+    /** Nothing bound, as on a new device: every texture, stream, index buffer and shader. */
+    const unbindAll = ()=>{
+        textures.clear();
+        for (const record of streamRecords)
+        {
+            record.buffer?.letGo?.();
+        }
+        streams.clear();
+        streamRecords.length = 0;
+        unbindIndices();
+        boundVertexShader = 0;
+        boundPixelShader = 0;
+        textureBindingVersion++;
+    };
 
     /** @type {(() => void) | undefined} */
     let stopWatchingLoss;
@@ -2158,6 +2172,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             clipStatus = { ClipUnion: 0, ClipIntersection: 0 };
             vertexConstants.clear();
             pixelConstants.clear();
+            unbindAll();
             buildImplicitResources();
             // The ramp outlasts the reset; whether it is shown follows the mode.
             showGamma();
