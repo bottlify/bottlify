@@ -246,18 +246,6 @@ export function deviceLock(guest, heldAt, refuse, pumpMemory){
     };
 }
 
-/**
- * A command reader outlives memory operations, including calls it re-enters.
- * A run contiguous now can move between those calls. Only keep a physical
- * address in flat RAM. Framed readers follow guest addresses through Port.
- * @param {{ framesAt: () => number,
- *     placedRun: (address: number, length: number) => number }} memory
- * @param {number} address @param {number} length
- */
-export function commandPlacement(memory, address, length){
-    return memory.framesAt() === -1 ? memory.placedRun(address, length) : -1;
-}
-
 /** The word of a record its length is in. */
 const LENGTH_WORD = COMMAND.BYTES >>> 2;
 

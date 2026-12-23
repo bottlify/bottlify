@@ -27,6 +27,9 @@ import { testLog } from '../log/testing.fixture.js';
 import { guestOver } from '../win32/common/guest.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
 import { testHold } from '../cache/testing.fixture.js';
+import { bringDrawingApis } from './api-code.fixture.js';
+
+await bringDrawingApis();
 
 const SRCCOPY = 0x00cc0020;
 const WHITENESS = 0x00ff0062;
