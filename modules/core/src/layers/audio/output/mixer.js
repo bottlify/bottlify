@@ -33,6 +33,9 @@ import {
 /** The number after `number` of a command a slot's words give, never 0. @param {number} number */
 const nextNumber = number=>number % 0x7fffffff + 1;
 
+/** How often a pump looks at every slot with no voice of its own waiting for it (`settle`). */
+const SETTLE_MS = 100;
+
 /** What comes out: the rate a browser's audio graph runs at anyway. */
 const OUTPUT_RATE_DEFAULT = 48000;
 const OUTPUT_CHANNELS = 2;
@@ -395,6 +398,7 @@ function createSharedMixer(options){
         writer.put(GENERATION, writer.words[GENERATION] + 1);
         writer.put(STATE, STATE_CLOSED);
         writer.end();
+        awaited = true;
     };
 
     /**
@@ -441,6 +445,8 @@ function createSharedMixer(options){
      * the maker and not given back by the gone, goes the same way.
      */
     const settle = ()=>{
+        awaited = false;
+        settledAt = performance.now();
         for (let slot = 0; slot < SLOTS; slot++)
         {
             const words = slots[slot].words.look();
@@ -454,11 +460,30 @@ function createSharedMixer(options){
                     closeLeft(slot, claim);
                 }
             }
-            else if (words[KIND] === KIND_DMA && claim !== 0
-                && slots[slot].device.look()[FREED] === claim && claims.release(claim))
+            else if (words[KIND] === KIND_DMA && claim !== 0)
             {
-                spans.give(arenaStart + words[BASE]);
+                if (slots[slot].device.look()[FREED] !== claim)
+                {
+                    awaited = true;
+                }
+                else if (claims.release(claim))
+                {
+                    spans.give(arenaStart + words[BASE]);
+                }
             }
+        }
+    };
+    /** Whether a voice closed is not freed by the device yet; and when `settle` last ran. */
+    let awaited = false;
+    let settledAt = -Infinity;
+    /**
+     * `settle` where a voice waits for it, else every `SETTLE_MS`, for what other threads left:
+     * the sound is pumped up to a thousand times a second, and each look was at every slot.
+     */
+    const settleDue = ()=>{
+        if (awaited || performance.now() - settledAt >= SETTLE_MS)
+        {
+            settle();
         }
     };
 
@@ -765,7 +790,7 @@ function createSharedMixer(options){
             settle();
         },
 
-        /** What the table's slots need of the engine now (`settle`): asked each turn too. */
+        /** What the table's slots need of the engine now: a gone process's closed. */
         settle,
 
         /** Not meaningful for a table with no single output cursor. */
@@ -778,7 +803,7 @@ function createSharedMixer(options){
          */
         pump(){
             fill?.();
-            settle();
+            settleDue();
             pumps++;
             if (openTracks.size === 0)
             {
