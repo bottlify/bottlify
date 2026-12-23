@@ -45,18 +45,18 @@ async function played(record, cork){
     return playStretch(host, record);
 }
 
-test('a stretch of a run plays on a bare host, translated in any way or not at all, and what'
-    + ' the host did that the record lacks is found', async()=>{
+test('a stretch of a run plays on a bare host, translated in any way or not at all, whatever it'
+    + ' counts, and what the host did that the record lacks is found', async()=>{
     await engine.loadInterpreter();
     const bytes = await recorded();
     const record = openStretch(new Uint8Array(bytes));
-    const said = await Promise.all([{}, { looseStacks: false }, { translate: false }]
+    const said = await Promise.all([{}, { helpers: false }, { translate: false }]
         .map(cork=>played(record, cork)));
     assert.ok(said[0].crossings > 10, `${said[0].crossings} crossings`);
     for (const one of said)
     {
         assert.equal(one.crossings, said[0].crossings);
-        assert.ok(one.instructions >= record.header.instructions);
+        assert.equal(one.instructions, record.header.instructions);
     }
 
     // One byte of the image otherwise than it was: a store of the host's not recorded.

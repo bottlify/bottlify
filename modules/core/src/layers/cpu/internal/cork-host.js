@@ -3714,11 +3714,9 @@ export function createCorkHost(config){
      * `hlt` would; a `trap` exit re-looks-up wherever the handler left eip.
      *
      * @param {number} maxInstructions
-     * @param {boolean} [exact]  by the interpreter alone, which ends at the very instruction
-     *     asked for: a region looks at its budget where it loops or leaves
      * @returns {number}
      */
-    const runSlice = (maxInstructions, exact = false)=>{
+    const runSlice = (/** @type {number} */ maxInstructions)=>{
         // Between slices this thread holds no frame's delta: what waited on it is done.
         frames?.settle();
         section?.enter();
@@ -3728,15 +3726,15 @@ export function createCorkHost(config){
             // this look is open, so no code made for it runs after.
             gatherRun();
             followRun();
-            return runSliceInside(maxInstructions, exact);
+            return runSliceInside(maxInstructions);
         }
         finally
         {
             section?.leave();
         }
     };
-    /** @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
-    const runSliceInside = (maxInstructions, exact)=>{
+    /** @param {number} maxInstructions */
+    const runSliceInside = maxInstructions=>{
         const sliceAt = clock();
         const wallAt = now();
         if (sharedAt >= 0)
@@ -3825,7 +3823,7 @@ export function createCorkHost(config){
                 formMs += clock() - formAt;
             }
             const at = eip();
-            const entry = exact ? -1 : runtime.entryOf(at, x87Top());
+            const entry = runtime.entryOf(at, x87Top());
             if (entry >= 0)
             {
                 // With `timings`: what the tier ran in place of the run's misses,
@@ -3950,7 +3948,7 @@ export function createCorkHost(config){
                 continue;
             }
             const interpretAt = clock();
-            const stepped = interpretRange(at, Math.min(remaining, INTERPRET_CHUNK), exact,
+            const stepped = interpretRange(at, Math.min(remaining, INTERPRET_CHUNK), false,
                 jumpedIn);
             interpretMs += clock() - interpretAt;
             interpreted += stepped;
@@ -5339,8 +5337,9 @@ export function createCorkHost(config){
         host.publishGuestClock();
     };
     /**
-     * What an `rdtsc` answers from now on, `read` of its `budget` being the counter's own
-     * answer: a run recorded keeps each, and one played gives them again.
+     * What an `rdtsc` answers from now on, `read` being the counter's own answer: a run
+     * recorded keeps each, and one played gives them again. Handed the budget it is read
+     * with, not a closure over it: a game asks at every turn of a wait.
      *
      * @param {(read: (budget?: number) => number, budget?: number) => number} answer
      */

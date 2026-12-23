@@ -16,26 +16,28 @@
 import { utf8 } from '../../../system/text.js';
 
 /**
- * What stopped the guest at an entry of the journal; an entry's value is the trap's, the
- * fault's address, or whether another thread went on after the turn's end. Its instructions
- * are exact at a turn's end alone: translated code counts its own as it leaves a region.
+ * What stopped the guest at an entry of the journal; an entry's value is the trap's, the fault's
+ * address, or whether another thread went on after a cut. A turn ends where the host had the
+ * guest leave, at a crossing or a halt, which is one place in any code. Not by a count: code
+ * translated and interpreted count some instructions otherwise, and so do two translators.
+ * A cut is a turn that met no crossing for `PATIENCE`: a wait in the program's own loop.
  */
-const Stop = Object.freeze({ TRAP: 1, FAULT: 2, END: 3 });
+const Stop = Object.freeze({ TRAP: 1, FAULT: 2, END: 3, CUT: 4 });
 /** What the host did before the guest went on. */
 const Did = Object.freeze({ REGISTERS: 1, WRITE: 2, FILL: 3, BACK: 4, UNBACK: 5, ACCESS: 6,
     PRESENT: 7, LEFT: 8, SUM: 9 });
 /** The records' form: one of another version is not read. */
-const VERSION = 1;
+const VERSION = 2;
 /** An entry: how it stopped, its value, the instructions (low and high), EIP. */
 const ENTRY_BYTES = 20;
 const PAGE = 4096;
-/** Room past a crossing for a played slice, which the crossing ends. */
+/** A slice given past a turn's budget, to its next crossing, and one played. */
 const TURN = 1e6;
-/** How many instructions before a turn's end the interpreter goes on alone, to end where the
- * record did: a region ends its turn some way past what was asked. */
-const EXACT = 1000;
-/** How far past where a crossing was recorded the program may run without meeting it. */
-const LATE = 2e7;
+/** How long past its budget a turn may go without a crossing before it is cut. */
+const PATIENCE = 2e7;
+/** How far past where a crossing was recorded the program may run without meeting it, the two
+ * counts being no more than near each other. */
+const LATE = 1e8;
 const FRAME = 65536;
 /** The page flags that close a page to the program (`PageFlag.INACCESSIBLE`). */
 const CLOSED = 1;
@@ -272,8 +274,12 @@ export function stretchRecorder(host, engine, config){
     /** @type {Uint8Array[]} */
     let image;
     const own = { ...host };
-    /** Where the last entry's value lies, if it is a turn's end. */
+    /** Where the last entry's value lies, if it is a cut. */
     let switched = { view: new DataView(new ArrayBuffer(0)), at: -1 };
+    /** The turn's budget is spent: it ends at its next crossing. */
+    let ending = false;
+    /** The host had the guest leave at the last crossing. */
+    let left = false;
 
     const begin = ()=>{
         journal = new Journal();
@@ -310,7 +316,7 @@ export function stretchRecorder(host, engine, config){
         beganAt = enteredAt = performance.now();
         guestMs = 0;
         traps = 0;
-        header = { version: VERSION, presents: 0, config, frames, closed,
+        header = { version: VERSION, presents: 0, cuts: 0, config, frames, closed,
             state: [...readState(host, before)], began: own.instructionCount() };
         image = pages.done();
         armed = true;
@@ -334,7 +340,8 @@ export function stretchRecorder(host, engine, config){
         const valueAt = journal.room(ENTRY_BYTES) + 4;
         journal.words(how, value, count % 2 ** 32, count / 2 ** 32, own.readReg32('eip'));
         const { proof, instructions, done } = /** @type {NonNullable<typeof asked>} */ (asked);
-        switched = { view: journal.view, at: how === Stop.END ? valueAt : -1 };
+        switched = { view: journal.view, at: how === Stop.CUT ? valueAt : -1 };
+        header.cuts += Number(how === Stop.CUT);
         if (count >= instructions)
         {
             armed = false;
@@ -345,7 +352,6 @@ export function stretchRecorder(host, engine, config){
         }
         else if (proof > 0 && how === Stop.TRAP && ++traps % proof === 0)
         {
-            // Not at a turn's end, which other code may reach a loop's turn later.
             journal.words(Did.SUM, sumOf(host, stacks));
         }
     };
@@ -371,16 +377,19 @@ export function stretchRecorder(host, engine, config){
             {
                 switched.view.setUint32(switched.at, 1, true);
             }
-            journal.words(Did.REGISTERS, changed);
+            // After a cut all of them: the play may have cut a turn of the loop elsewhere.
+            const whole = switched.at >= 0;
+            journal.words(Did.REGISTERS, whole ? is.length : changed);
             is.forEach((word, at)=>{
-                if (word !== was[at])
+                if (whole || word !== was[at])
                 {
                     journal.words(at, word);
                 }
             });
         }
         // A slice's start clears what is left of the turn before.
-        if (crossed && (own.stopRequested() || own.halted()))
+        left = crossed && (own.stopRequested() || own.halted());
+        if (left)
         {
             journal.words(Did.LEFT);
         }
@@ -454,7 +463,7 @@ export function stretchRecorder(host, engine, config){
     host.mirrorTicks = ()=>{};
     // Read by the program's own code, between crossings: by the order they were asked in.
     /** @param {(budget?: number) => number} read @param {number} [budget] */
-    const ticked = (read, budget)=>{
+    const keepTsc = (read, budget)=>{
         const count = read(budget);
         if (armed)
         {
@@ -462,7 +471,7 @@ export function stretchRecorder(host, engine, config){
         }
         return count;
     };
-    host.answerTsc(ticked);
+    host.answerTsc(keepTsc);
     /** A frame was shown: a mark among the deeds of the crossing that showed it. */
     host.presented = ()=>{
         if (armed)
@@ -495,6 +504,10 @@ export function stretchRecorder(host, engine, config){
         /** @type {(value: any) => number} */ said)=>(/** @type {any} */ value)=>{
         stop(how, said(value));
         const answer = handler(value);
+        if (ending)
+        {
+            own.stop();
+        }
         resume(true);
         return answer;
     };
@@ -511,11 +524,23 @@ export function stretchRecorder(host, engine, config){
         resume(false);
         try
         {
-            return own.runSlice(budget);
+            let ran = own.runSlice(budget);
+            const within = ran + PATIENCE;
+            for (let more = ran; more > 0 && ran < within; ran += more)
+            {
+                if (!armed || left || own.halted())
+                {
+                    break;
+                }
+                ending = true;
+                more = own.runSlice(TURN);
+            }
+            return ran;
         }
         finally
         {
-            stop(Stop.END);
+            ending = false;
+            stop(left || own.halted() ? Stop.END : Stop.CUT);
             slices--;
         }
     };
@@ -635,7 +660,8 @@ class Reader {
  * @param {any} host @param {Stretch} record
  * @param {{ crossed?: (instructions: number) => void, proof?: boolean }} [how]  crossed: told
  *     after each crossing; proof: false, the sums are not looked at: a play that is measured
- * @returns {{ instructions: number, crossings: number, frames: number[] }}  frames: when shown
+ * @returns {{ instructions: number, crossings: number, frames: number[] }}  the instructions, of
+ *     each frame's show too, as recorded: one count for every translator
  */
 export function playStretch(host, { header, image, journal, ticks }, { crossed = ()=>{},
     proof = true } = {})
@@ -666,7 +692,6 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
     host.publishGuestClock();
 
     const deeds = new Reader(journal);
-    const began = host.instructionCount();
     /** @type {number[]} */
     const frames = [];
     let crossings = 0;
@@ -675,27 +700,33 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
     /** Where the play stands. over: past the last crossing; left: the host had the guest
      * leave at the crossing, and its turn ends there. */
     const at = { over: false, left: false };
+    /** The recorded count at the last crossing, and the play's own there. */
+    let recorded = 0;
+    let met = host.instructionCount();
     const read = ()=>{
+        recorded = next.count;
+        met = host.instructionCount();
         next.how = deeds.word();
         next.value = deeds.word();
         next.count = deeds.word() + deeds.word() * 2 ** 32;
         next.eip = deeds.word();
     };
-    const done = ()=>host.instructionCount() - began;
+    /** How many instructions the entry is still away, by its own count. */
+    const ahead = ()=>next.count - recorded - (host.instructionCount() - met);
     const parted = (/** @type {number} */ how, /** @type {number} */ value)=>new Error(
         `stretch: not measured, crossing ${crossings} was recorded as ${next.how} of 0x${
             next.value.toString(16)} at 0x${next.eip.toString(16)} after ${next.count
         } instructions, and met as ${how} of 0x${(value >>> 0).toString(16)} at 0x${
-            host.readReg32('eip').toString(16)} after ${done()}`);
+            host.readReg32('eip').toString(16)}, ${-ahead()} past there`);
     const stacks = new Stacks();
-    const met = (/** @type {number} */ how, /** @type {number} */ value)=>{
+    const meet = (/** @type {number} */ how, /** @type {number} */ value)=>{
         if (proof)
         {
             stacks.stopped(readState(host, state));
         }
-        // A turn's end the guest ran past, its loop leaving elsewhere in other code: what the
-        // host did there is done late, unless another thread was to go on.
-        while (next.how === Stop.END && next.value === 0 && !at.over)
+        // A cut the guest ran past, its loop leaving elsewhere in other code: what the host did
+        // there is done late, unless another thread was to go on.
+        while (next.how === Stop.CUT && next.value === 0 && !at.over)
         {
             apply();
         }
@@ -765,22 +796,23 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
                     at.left = true;
                     break;
                 case Did.PRESENT:
-                    frames.push(done());
+                    frames.push(next.count);
                     break;
                 default:
                     throw new Error(`stretch: the record says ${did}, which is nothing`);
             }
         }
-        crossed(done());
+        crossed(next.count);
         read();
     };
     const crossing = (/** @type {number} */ how, /** @type {number} */ value)=>{
-        met(how, value);
+        meet(how, value);
         if (!at.over)
         {
             apply();
         }
-        if (at.over || at.left)
+        // Up to a cut that comes next the slices are counted out.
+        if (at.over || at.left || next.how === Stop.CUT)
         {
             host.stop();
         }
@@ -795,36 +827,27 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
     read();
     while (!at.over)
     {
-        host.setStopRequested(false);
-        host.setHaltedFlag(0);
-        if (next.how === Stop.END && (at.left || next.count <= done()))
+        if (at.left || host.halted())
         {
-            if (next.value !== 0 && !at.left && next.count !== done())
+            if (next.how !== Stop.END || host.readReg32('eip') >>> 0 !== next.eip)
             {
                 throw parted(Stop.END, 0);
             }
-            at.left = false;
+            host.setHaltedFlag(0);
             apply();
             continue;
         }
-        if (done() > next.count + LATE)
+        if (next.how === Stop.CUT && ahead() <= 0)
         {
-            throw parted(Stop.END, 0);
+            apply();
+            continue;
         }
-        at.left = false;
-        const left = next.count - done();
-        if (next.how !== Stop.END)
+        if (ahead() < -LATE)
         {
-            host.runSlice(TURN);
+            throw parted(Stop.CUT, 0);
         }
-        else if (left > EXACT)
-        {
-            host.runSlice(left - EXACT);
-        }
-        else
-        {
-            host.runSlice(left, true);
-        }
+        host.setStopRequested(false);
+        host.runSlice(next.how === Stop.CUT ? Math.min(TURN, ahead()) : TURN);
     }
-    return { instructions: done(), crossings, frames };
+    return { instructions: header.instructions, crossings, frames };
 }
