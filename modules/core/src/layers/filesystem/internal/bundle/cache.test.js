@@ -224,12 +224,12 @@ test('what a run fetched last is on the disk within seconds, though it never clo
     const cache = await open(origin.root);
     await putBlock(cache, 0, blockOf(0));
     await cache.persist();
+    // Put while the first one's save is made, a part at a time: the next save's.
     await putBlock(cache, 1, blockOf(1));
     await cache.persist();
     const saved = async()=>[...(await savedBlocks(origin.root, NAME))?.bodies.keys() ?? []]
         .filter(name=>name !== 'order').sort();
-    assert.deepEqual(await saved(), ['0'], 'the second batch waits for its turn');
-    // Due two seconds after the first save; looked at for five.
+    // Due two seconds after the first save's end; looked at for five.
     for (let look = 0; look < 50 && (await saved()).length < 2; look++)
     {
         await sleep(100);

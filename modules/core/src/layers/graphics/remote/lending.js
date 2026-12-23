@@ -200,7 +200,7 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  *     (`lost` said)
  * @property {PageReader} reader  the same lends, as the memory layer's held pages ask
  * @property {() => void} close  lends not begun withdrawn, those being read waited out; once
- * @property {() => Record<string, number>} diagnostics  the lending's figures (the bytes
+ * @property {() => Record<string, any>} diagnostics  the lending's figures (the bytes
  *     lent are the transport's, `lent`)
  */
 
