@@ -203,16 +203,17 @@ export function line(painter, x0, y0, x1, y1, pen, begun = 0){
 }
 
 /**
- * The lines from each point to the next, the last back to the first, as one stroke.
+ * The lines from each point to the next, as one stroke.
  *
  * @param {Painter} painter @param {Point[]} points @param {Pen} pen
  */
-function outline(painter, points, pen){
+export function polyline(painter, points, pen){
     let count = 0;
-    points.forEach((from, index)=>{
-        const to = points[(index + 1) % points.length];
+    for (let index = 1; index < points.length; index++)
+    {
+        const [from, to] = [points[index - 1], points[index]];
         count = line(painter, from.x, from.y, to.x, to.y, pen, count);
-    });
+    }
 }
 
 /**
@@ -291,8 +292,9 @@ export function rectangle(painter, rect, pen, pattern){
         bottom: rect.bottom - 1,
     }, pattern);
     const [right, bottom] = [rect.right - 1, rect.bottom - 1];
-    outline(painter, [{ x: right, y: rect.top }, { x: rect.left, y: rect.top },
-        { x: rect.left, y: bottom }, { x: right, y: bottom }], { ...pen, width: 1 });
+    const start = { x: right, y: rect.top };
+    polyline(painter, [start, { x: rect.left, y: rect.top }, { x: rect.left, y: bottom },
+        { x: right, y: bottom }, start], { ...pen, width: 1 });
 }
 
 /**
@@ -416,7 +418,7 @@ export function polyPolygon(painter, rings, pen, pattern, fillMode,
     {
         return;
     }
-    figures.forEach(points=>outline(painter, points, pen));
+    figures.forEach(points=>polyline(painter, [...points, points[0]], pen));
 }
 
 /**
