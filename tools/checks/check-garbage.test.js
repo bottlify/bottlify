@@ -6,8 +6,9 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { agreed, anew, judge, medianOf, nodesOwn, seesWhatItMade, settled, shrink }
-    from './check-garbage.mjs';
+import {
+    agreed, anew, judge, medianOf, nodesOwn, refuseOutside, seesWhatItMade, settled, shrink,
+} from './check-garbage.mjs';
 
 const RUN = 'runHere modules/core/src/threads.js';
 /** A thread's measure. @param {Record<string, number>} sites @param {number} [numbers] */
@@ -141,4 +142,12 @@ test('a listed site is gone only where no window of either run has it', ()=>{
     assert.deepEqual(judge(some, listed), []);
     assert.deepEqual(judge(agreed(none, some), listed), []);
     assert.equal(judge(agreed(none, none), listed).length, 1);
+});
+
+test('a list that names a folder of this machine is not written', ()=>{
+    const listed = (/** @type {string} */ site)=>({ gl: { engine: { sites: { [site]: 5 },
+        numbers: 0 } } });
+    refuseOutside(listed('wait cellar/src/bell.js'));
+    refuseOutside(listed('(no JS caller)'));
+    assert.throws(()=>refuseOutside(listed('wait ../../cel2/src/bell.js')), /this machine/);
 });
