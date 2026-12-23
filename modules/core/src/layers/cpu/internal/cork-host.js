@@ -40,7 +40,6 @@ import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
-import { createRunStrays } from './run-strays.js';
 import { openTsc } from './tsc.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
@@ -1137,13 +1136,13 @@ export function createCorkHost(config){
         pageFile: config.pageFile ?? null, prefix: framesPrefix(framesAt / 65536),
         // The space in one run of the memory, where it can be had, a page of it with no
         // memory under it told translated code by the flag a held page has.
-        window: corkConfig?.flatSpace !== false && !long && entryWords === 1
+        window: corkConfig?.flatSpace !== false && entryWords === 1
             ? { flags: { at: engine.pageFlagsAt(own), bit: PAGE_HELD } } : false });
     /** The space's one run (Cellar's `Frames.window`), null where it has none. */
     const spaceRun = frames?.window ?? null;
     /** Why a process that asked for one run has none, for the diagnostics. */
     const noRunFor = corkConfig?.flatSpace === false || spaceRun !== null ? undefined
-        : long ? 'a 64-bit process' : !mapped || entryWords === 2 ? 'its memory is no 4 GiB space'
+        : !mapped || entryWords === 2 ? 'its memory is no 4 GiB space'
             : runMemory?.window === null ? 'the bottle has too few places for a program\'s memory'
                 : 'another process of the run has the places';
     /**
@@ -3199,27 +3198,18 @@ export function createCorkHost(config){
         halted = true;
     };
 
-    const runStrays = createRunStrays(now, strays);
-    /** An access flat code left to the interpreter.
-     * @param {number} ran  the instructions the interpreter ran for it */
-    const noteStray = ran=>{
-        const why = runStrays.note(ran);
-        if (why !== null)
-        {
-            leftFor = why;
-            runtime.runLeft?.(true);
-        }
-    };
+    /** An access flat code left to the interpreter, which made it. @param {number} at */
+    const noteStray = at=>runtime.runMissed?.(at);
     /**
      * A fault translated code or the wasm tier left with, before the instruction: a #GP there
      * is for a page the program cannot reach, whose address neither carries, so the
      * instruction runs once more on the JavaScript interpreter, which raises it with the
      * address, or runs it if the page was opened meanwhile.
      *
-     * @param {number} vector
+     * @param {number} vector @param {boolean} [flat]  translated code left with it
      * @returns {number}  the instructions run
      */
-    const takeTieredFault = vector=>{
+    const takeTieredFault = (vector, flat = false)=>{
         if (vector !== GENERAL_PROTECTION)
         {
             takeFault(vector);
@@ -3227,10 +3217,11 @@ export function createCorkHost(config){
         }
         // Past the top its code was made to know, which may have risen since.
         followTop();
-        const ran = interpretJs(eip(), 1, true, false, false);
-        if (spaceRun !== null && ran > 0)
+        const at = eip();
+        const ran = interpretJs(at, 1, true, false, false);
+        if (flat && spaceRun !== null && ran > 0)
         {
-            noteStray(ran);
+            noteStray(at);
         }
         return ran;
     };
@@ -3897,7 +3888,7 @@ export function createCorkHost(config){
                 }
                 if (exit.kind === 'fault')
                 {
-                    ran += takeTieredFault(exit.vector);
+                    ran += takeTieredFault(exit.vector, true);
                     remaining--;
                     retried = true;
                     continue;
@@ -3936,7 +3927,7 @@ export function createCorkHost(config){
                         && (pastRun || runSeen === RUN_AWAY))
                     {
                         // Its window of accesses lies on such a page, or on code just written.
-                        noteStray(forced);
+                        noteStray(at);
                     }
                     remaining -= forced;
                     ran += forced;
@@ -5495,6 +5486,7 @@ function twoBlockRuntime(image, low){
         },
         noteHot: byRip('noteHot'),
         missAt: byRip('missAt'),
+        runMissed: byRip('runMissed'),
         storesTested,
         // Both blocks can write the same low stack. Arm the shared flags once
         // and trust the mark only when stores from both blocks would set it.

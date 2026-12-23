@@ -400,7 +400,9 @@ class SpaceAccess {
     constructor(emitter, frameMask){
         this.emitter = emitter;
         this.frameMask = frameMask;
-        this.low = false;
+        /** Flat code of a run: an address past 4 GiB leaves before anything is found by it. */
+        this.flat = emitter.context.flat === true;
+        this.low = this.flat;
     }
 
     get whole(){
@@ -534,6 +536,8 @@ const NO_BLOCKS = [];
  * @property {boolean} [watchWrites]  Test each store at its own EIP.
  * @property {boolean} [checkReads]  an instruction that only reads tests its pages too
  * @property {number} shut  the page flags that close a page to this code (`shutTo`)
+ * @property {import('../../../core/src/layers/cpu/engine.js').StateLayout} given  the layout
+ *     asked for, which `layout` is but for flat code's RAM (`flatLayout`)
  * @property {boolean} [flat]  guest memory addressed flat, the address its place in the RAM
  *     with no frame table read (`Body.frames` null): while the table is the identity
  * @property {boolean} [precise]  every relaxation off (the runtime's `precise`): the x87
@@ -733,7 +737,7 @@ export function prepareModule(m, given, features, memory = {},
     m.exportGlobal('entered', entered);
     /** @type {ModuleContext} */
     const context = {
-        shut: shutTo(layout, flat),
+        shut: shutTo(layout, flat), given,
         m, width, regionType, entered, layout, features, math, hash: hashed, rdtsc,
         leaveOut, ...bases, ...helpers,
     };
@@ -794,7 +798,7 @@ export function prepareModule(m, given, features, memory = {},
     }
     if (flat)
     {
-        if (layout.address === 'i64' || layout.space !== undefined)
+        if (layout.address === 'i64' || layout.space !== undefined && layout.runBase === undefined)
         {
             throw new Error('emit: flat addressing over a memory64 or a space, whose table is'
                 + ' never the identity');
@@ -1342,6 +1346,28 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32){
  *     x87.js)
  * @returns {Translation}
  */
+/**
+ * What a region may no longer take for granted of the frames, one bit each: the stack in one
+ * run of them, the frames its code addresses fixed, or its memory in the space's one run
+ * (`inRun`), whose region reads the frame table.
+ */
+export const FrameFallback = Object.freeze({ STACK: 1, FIXED: 2, TABLE: 4 });
+
+/** Each flat module's context for the regions of it that read the frame table.
+ * @type {WeakMap<ModuleContext, ModuleContext>} */
+const tabledOf = new WeakMap();
+/** @param {ModuleContext} context @returns {ModuleContext} */
+const tabled = context=>{
+    let made = tabledOf.get(context);
+    if (made === undefined)
+    {
+        made = { ...context, flat: false, layout: context.given,
+            shut: shutTo(context.given, false) };
+        tabledOf.set(context, made);
+    }
+    return made;
+};
+
 export function emitRegion(context, region, options = {}){
     openTables();
     try
@@ -1775,7 +1801,12 @@ export class RegionEmitter {
     {
         // An arbitrary stack switch breaks every offset relative to the entry stack pointer.
         this.frameFallback = frameFallback;
-        this.stackRebased = (frameFallback & 1) !== 0;
+        this.stackRebased = (frameFallback & FrameFallback.STACK) !== 0;
+        if (context.flat === true && frameFallback & FrameFallback.TABLE)
+        {
+            // Its accesses kept missing the run: this one reads the table, in the same module.
+            context = tabled(context);
+        }
         this.context = context;
         /** The region as formed, and the options, for the function of its copies. */
         this.formed = formed;
@@ -1912,7 +1943,7 @@ export class RegionEmitter {
         }
         if (this.stackRebased && context.looseStacks === true)
         {
-            this.context = { ...context, looseStacks: false };
+            this.context = { ...this.context, looseStacks: false };
         }
         /** By block start, its index in the region as formed, for a diagnostic build's marks. */
         this.formedIndex = import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.markBlocks
@@ -3397,7 +3428,12 @@ export class RegionEmitter {
                     {
                         atState(this.context, b).loadAt('i32',
                             /** @type {number} */ (this.layout.runTop));
-                        b.localSet(this.lazyLocal(ValType.i32, 'runTop'));
+                        if (this.width.bits === 64)
+                        {
+                            b.op(I64_EXTEND_U);
+                        }
+                        b.localSet(this.lazyLocal(this.width.bits === 64 ? ValType.i64
+                            : ValType.i32, 'runTop'));
                     }
                     // Raw: the blocks open before `$out`, a tail's and one a kind of
                     // way out but the first, and close after it: each kind's stores

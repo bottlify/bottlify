@@ -16,6 +16,7 @@
 
 import { FRAME_SEAM, frameBits } from '@bottlify/cellar';
 import { planRegion, seamStop } from '../emit/memory.js';
+import { FrameFallback } from '../emit/region.js';
 import { recorded } from '../region.js';
 import { keyOf } from './entries.js';
 import { flatAddressing, frameTableOf } from './layout.js';
@@ -40,6 +41,9 @@ const HELD_OWN = 64;
  * half as many instructions again for good.
  */
 const HELD_SPAN = 2 ** 25;
+/** Accesses of a flat region the interpreter made in place of the run, in one span, before the
+ * region reads the frame table. */
+const RUN_MISSES = 8;
 /** The pages of the low 4 GiB, all a stack lies on. */
 const LOW_PAGES = 2 ** 32 / GUEST_PAGE;
 
@@ -408,7 +412,8 @@ export function createVariants(state, onStackChecks, onFramesMapped){
     };
     /** @param {RegionRecord} record */
     const heldWindow = record=>{
-        if (record.flat || (record.entryMisses = (record.entryMisses ?? 0) + 1) !== HELD_OWN)
+        if (record.flat && !((record.frameFallback ?? 0) & FrameFallback.TABLE)
+            || (record.entryMisses = (record.entryMisses ?? 0) + 1) !== HELD_OWN)
         {
             return;
         }
@@ -471,6 +476,40 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         {
             leaving.push(record);
         }
+    };
+    /**
+     * The interpreter made an access at `eip` a flat region left, finding nothing where the
+     * space's run would have it (`inRun`): a region that keeps missing goes, to be formed again
+     * reading the frame table, the rest of the process flat as it was. Within a span, so that
+     * a miss an hour never adds up.
+     *
+     * @param {number} eip
+     * @returns {RegionRecord[]}  those that went
+     */
+    const runMissed = eip=>{
+        const span = Math.floor(rt.corkRetired / HELD_SPAN);
+        counts.runMisses++;
+        const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>{
+            if (!record.flat || (record.frameFallback ?? 0) & FrameFallback.TABLE
+                || !rt.facts.holds(record.facts, eip))
+            {
+                return false;
+            }
+            record.runMisses = record.runSpan === span ? (record.runMisses ?? 0) + 1 : 1;
+            record.runSpan = span;
+            return record.runMisses >= RUN_MISSES;
+        });
+        for (const record of going)
+        {
+            const key = keyOf(record.entry, record.entryTop);
+            frameFallbacks.set(key, (frameFallbacks.get(key) ?? 0) | FrameFallback.TABLE);
+            counts.tabled++;
+        }
+        if (going.length > 0)
+        {
+            unpublish(going);
+        }
+        return going;
     };
     /** A window can fail for a branch never taken, or lie over a seam of the frames that
      * none of its accesses crosses: every turn of its loop then left to the host.
@@ -605,7 +644,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         readsFaulted,
         precisionMissed,
         floatMissed,
-        heldMissed, heldWindow, seamStops, spansSeam,
+        heldMissed, runMissed, heldWindow, seamStops, spansSeam,
         ownKeys, frameFallbacks, frameMissed,
         shapeMissed,
         shapeTargets,

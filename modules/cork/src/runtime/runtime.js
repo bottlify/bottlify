@@ -484,6 +484,14 @@ export function createCorkRuntime(env){
         runHoled: ()=>rt.runHoled(),
         /** The host's space left its run (`inRun`): regions read the frame table from now on. */
         runLeft: strayed=>rt.framesMapped(undefined, strayed),
+        /** The host's interpreter made the access a region left before at `at`, which its run
+         * does not have: a region that keeps missing reads the frame table (`runMissed`). */
+        runMissed(at){
+            for (const record of rt.runMissed(at))
+            {
+                this.noteHot(record.entry, record.entryTop, 256);
+            }
+        },
         runTop,
         /** Whether translated reads test their pages now. */
         readsChecked: ()=>rt.readsChecked,
