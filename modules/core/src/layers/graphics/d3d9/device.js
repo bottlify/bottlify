@@ -1638,7 +1638,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
              *
              * @param {number} offset
              * @param {number} size
-             * @param {{ pBits?: number }} out
+             * @param {{ pBits?: number } | null} out  Null on replay of a guest lock.
              *        Left alone when the lock fails: callers read it back
              *        unconditionally and would otherwise write through an
              *        address the failed call invented.
@@ -1654,8 +1654,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
                 {
                     services.playedFirst?.();
                 }
-                // The storage it is on now: a move in the guest changes it.
-                out.pBits = buffer.base + offset;
+                if (out)
+                {
+                    // The storage it is on now: a move in the guest changes it.
+                    out.pBits = buffer.base + offset;
+                }
                 return D3D_OK;
             },
 

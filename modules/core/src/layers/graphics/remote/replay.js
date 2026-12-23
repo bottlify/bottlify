@@ -1360,6 +1360,26 @@ export function createRecording(options){
     };
 
     /**
+     * DISCARD and plain buffer locks let the program write anywhere in the
+     * buffer afterwards, under NOOVERWRITE locks taken in the guest. Only
+     * NOOVERWRITE alone claims just this lock's span.
+     *
+     * @param {string} name @param {any[]} args
+     * @param {number} bits @param {number | null} length
+     */
+    const claimLock = (name, args, bits, length)=>{
+        if (name === 'Lock' && ((args[3] ?? 0)
+            & (D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD)) !== D3DLOCK_NOOVERWRITE)
+        {
+            claim(bits - (args[0] ?? 0), null);
+        }
+        else
+        {
+            claim(bits, length);
+        }
+    };
+
+    /**
      * What a call let be written that is not a lock's: a surface's bytes a
      * context draws on until it is released, and the copies the caller makes
      * in guest memory after a call that described them.
@@ -2156,8 +2176,17 @@ export function createRecording(options){
                 }
                 lockedAt.set(target, locks);
             }
-            // A refused buffer lock leaves the caller's old pointer untouched.
-            if (making || (locking && !readOnly && (!bufferLocks || result === 0)))
+            // A replay of the guest's own lock has no out argument to read.
+            // A refused lock can leave an old pointer there.
+            if (bufferLocks && locking)
+            {
+                if (!readOnly && result === 0)
+                {
+                    const base = /** @type {any} */ (target).base;
+                    claimLock(name, args, base + args[0], args[1] > 0 ? args[1] : null);
+                }
+            }
+            else if (making || (locking && !readOnly))
             {
                 for (let index = 0; index < count; index++)
                 {
@@ -2174,26 +2203,10 @@ export function createRecording(options){
                     if (locking && typeof bits === 'number')
                     {
                         const length = lockedLength(name, args, arg);
-                        if (!bufferLocks)
-                        {
-                            const locks = lockedAt.get(target) ?? new Map();
-                            locks.set(partOf(args), { address: bits, length });
-                            lockedAt.set(target, locks);
-                        }
-                        if (name === 'Lock' && ((args[3] ?? 0)
-                            & (D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD)) !== D3DLOCK_NOOVERWRITE)
-                        {
-                            // A buffer's lock but NOOVERWRITE alone lets the program write
-                            // anywhere in it afterwards -- DISCARD's fresh storage, or a
-                            // plain lock's wait for the GPU -- under NOOVERWRITE locks
-                            // the guest takes itself (`seam/shadow.js`): all of it is
-                            // claimed now.
-                            claim(bits - (args[0] ?? 0), null);
-                        }
-                        else
-                        {
-                            claim(bits, length);
-                        }
+                        const locks = lockedAt.get(target) ?? new Map();
+                        locks.set(partOf(args), { address: bits, length });
+                        lockedAt.set(target, locks);
+                        claimLock(name, args, bits, length);
                     }
                 }
             }

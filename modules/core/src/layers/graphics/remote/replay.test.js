@@ -42,6 +42,7 @@ const RAM_BASE = 0x40000000;
  * @param {(services: any) => any} factory  the recorded side's
  * @param {Object} [options]
  * @param {(services: any) => any} [options.played]  the played side's factory
+ * @param {boolean} [options.held]  Hold the calls until pump.
  * @param {object} [options.services]  what the recorded root is given besides
  * @param {(played: any) => any} [options.wrap]  the played root as the rings see it
  */
@@ -55,11 +56,11 @@ async function carried(factory, options = {}){
     } };
     const played = playedDirect3D(options.played ?? factory, { ...deviceRooms(), ...memory,
         writeBack: nothingWrittenBack, borrower: shared.borrower });
-    const { sender } = carriedTo(options.wrap ? options.wrap(played) : played,
-        { lending: shared.lent });
+    const { sender, pump } = carriedTo(options.wrap ? options.wrap(played) : played,
+        { lending: shared.lent, held: options.held });
     const d3d = recordedDirect3D(factory, { ...deviceRooms(), ...memory, ...options.services,
         holdPages: shared.holdPages }, sender);
-    return { d3d, sender, shared, ram: shared.ram };
+    return { d3d, sender, shared, ram: shared.ram, pump };
 }
 
 /**
@@ -1142,7 +1143,7 @@ test('a texture written after its unlock, before a draw samples it, is drawn as 
 for (const factory of [createDirect3D8, createDirect3D9])
 {
     test(`${factory.name} lends a buffer's writable span only on its last valid unlock`, async()=>{
-        const { d3d, sender } = await carried(factory);
+        const { d3d, sender, pump } = await carried(factory, { held: true });
         /** @type {any} */
         const out = {};
         assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
@@ -1172,6 +1173,15 @@ for (const factory of [createDirect3D8, createDirect3D9])
         assert.equal(lent() - before, 16, 'the failed lock left old bits in its out argument');
         assert.notEqual(buffer.Unlock(), D3D_OK);
         assert.equal(lent() - before, 16, 'no lock to release');
+
+        // A replay of the guest's own lock has no pointer to hand back.
+        const stashed = sender.lender?.diagnostics().stashed ?? 0;
+        assert.equal(buffer.Lock(12, 4, null, D3DLOCK.NOOVERWRITE), D3D_OK);
+        assert.equal(sender.lender?.diagnostics().stashed, stashed + 1,
+            'the previous lend still needs the bytes about to be written');
+        assert.equal(buffer.Unlock(), D3D_OK);
+        assert.equal(lent() - before, 20);
+        pump();
     });
 }
 

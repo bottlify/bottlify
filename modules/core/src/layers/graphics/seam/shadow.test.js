@@ -52,7 +52,7 @@ function fakeBuffer(base, length){
         release: ()=>0,
         /**
          * @param {number} offset @param {number} size
-         * @param {{ pBits?: number }} out @param {number} [flags]
+         * @param {{ pBits?: number } | null} out @param {number} [flags]
          */
         Lock(offset, size, out, flags = 0){
             calls.push(`lock ${offset}+${size} 0x${flags.toString(16)}`);
@@ -61,7 +61,10 @@ function fakeBuffer(base, length){
                 return -1;
             }
             locked = true;
-            out.pBits = base + offset;
+            if (out)
+            {
+                out.pBits = base + offset;
+            }
             return 0;
         },
         Unlock(){
@@ -684,7 +687,7 @@ test('an entry with nothing to do reads its few words in place and copies none',
     bare.shadow.sync();
     assert.deepEqual(bare.reads.words, [SHADOW.HELD, SHADOW.RING_HEAD, SHADOW.HELD, SHADOW.HELD]);
 
-    // A buffer let go of: the counts and the ring in one read.
+    // The device lock covers both counts and every slot until the ring is empty.
     const vb = fakeBuffer(0x8000, 0x100);
     const block = bare.shadow.attachBuffer(vb);
     const at = bare.shadow.address();
@@ -693,8 +696,11 @@ test('an entry with nothing to do reads its few words in place and copies none',
     bare.put32(at + SHADOW.RING, block);
     bare.put32(at + SHADOW.RING_HEAD, 1);
     bare.reads.regions.length = 0;
+    bare.reads.words.length = 0;
     bare.shadow.sync();
-    assert.deepEqual(bare.reads.regions[0], [SHADOW.LOCK_CALLS, 16]);
+    assert.deepEqual(bare.reads.regions, []);
+    assert.deepEqual(bare.reads.words.slice(0, 5), [SHADOW.HELD, SHADOW.RING_HEAD,
+        SHADOW.LOCK_CALLS, SHADOW.UNLOCK_CALLS, SHADOW.RING]);
     assert.deepEqual(vb.calls, ['lock 0+16 0x0', 'unlock']);
 });
 
@@ -945,7 +951,7 @@ test('the buffers the guest let go of are settled before the ring\'s calls are m
     const { Lock } = vb;
     /**
      * @param {number} offset @param {number} size
-     * @param {{ pBits?: number }} out @param {number} [flags]
+     * @param {{ pBits?: number } | null} out @param {number} [flags]
      */
     vb.Lock = (offset, size, out, flags)=>{
         m.order.push('lock');

@@ -1420,7 +1420,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
              *
              * @param {number} offset
              * @param {number} size
-             * @param {{ pBits?: number }} out
+             * @param {{ pBits?: number } | null} out  Null on replay of a guest lock.
              * @param {number} [flags]
              */
             Lock(offset, size, out, flags = 0){
@@ -1433,8 +1433,11 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 {
                     services.playedFirst?.();
                 }
-                // The storage it is on now: a move in the guest changes it.
-                out.pBits = buffer.base + offset;
+                if (out)
+                {
+                    // The storage it is on now: a move in the guest changes it.
+                    out.pBits = buffer.base + offset;
+                }
                 return D3D_OK;
             },
 

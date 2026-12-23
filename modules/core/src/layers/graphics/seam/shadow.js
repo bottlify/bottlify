@@ -500,7 +500,7 @@ export function createCommandReader(deps){
  * @property {number} refCount
  * @property {number} [usage]     D3DUSAGE, of which DYNAMIC says it may be held locked while drawn.
  * @property {() => number} release
- * @property {(offset: number, size: number, out: { pBits?: number }, flags?: number) => number
+ * @property {(offset: number, size: number, out: null, flags?: number) => number
  *     } Lock
  * @property {() => number} Unlock
  * @property {number[]} [storages]  a dynamic one's, the first the one it was made with
@@ -1332,7 +1332,7 @@ export function createShadow(deps){
                 entry.buffer.Unlock();
                 entry.hostLocked = false;
             }
-            if (entry.buffer.Lock(from, to - from, {},
+            if (entry.buffer.Lock(from, to - from, null,
                 replayedFlags(guest.u32(block + BUFFER.LOCK_FLAGS))) === 0)
             {
                 entry.hostLocked = true;
@@ -1345,7 +1345,7 @@ export function createShadow(deps){
                     // writing comes at its unlock, under a lock taken again
                     // that keeps what the buffer holds.
                     entry.buffer.Unlock();
-                    entry.hostLocked = entry.buffer.Lock(from, to - from, {},
+                    entry.hostLocked = entry.buffer.Lock(from, to - from, null,
                         D3DLOCK_NOOVERWRITE) === 0;
                 }
             }
@@ -1506,7 +1506,7 @@ export function createShadow(deps){
             return true;
         }
         heldReplays.replayed++;
-        if (entry.buffer.Lock(from, to - from, {}, replayedFlags(flags)) === 0)
+        if (entry.buffer.Lock(from, to - from, null, replayedFlags(flags)) === 0)
         {
             entry.buffer.Unlock();
         }
@@ -1518,39 +1518,26 @@ export function createShadow(deps){
         return true;
     };
 
-    /** What settleUnlocked read: the two counts, a word of room, the ring. */
-    const settledWords = new Uint32Array(3 + SHADOW.RING_CAPACITY);
-    const settledBytes = new Uint8Array(settledWords.buffer);
-    /** @param {number} read @param {number} at @param {Uint8Array} part */
-    const saveLocks = (read, at, part)=>{
-        settledBytes.set(part, at);
-        return read + part.length;
-    };
     /** The command ring's reader, once the block has one. @type {ReturnType<typeof createCommandReader> | null} */
     let commandReader = null;
 
     /**
      * Replays the locks and unlocks of buffers the guest let go of since the
-     * host last looked, and empties the ring of them. The routines' two
-     * counts lie just before the ring, so one read takes them with it.
+     * host last looked. HELD keeps the guest from changing the ring until
+     * it is empty. The guest already has the pointer the lock hands out.
      *
      * @param {number} heads  how many the ring holds
      */
     const settleUnlocked = heads=>{
         const count = Math.min(heads, SHADOW.RING_CAPACITY);
-        // Save before replay writes the counters. A stopped machine can
-        // hand back fewer bytes than the ring holds.
-        const length = (3 + count) * 4;
-        if (guest.foldBytes(address + SHADOW.LOCK_CALLS, length, saveLocks, 0) < length)
+        // Read both counts before replay can change them.
+        guest.assertRange?.(address + SHADOW.LOCK_CALLS,
+            SHADOW.RING + count * 4 - SHADOW.LOCK_CALLS, 'read');
+        lockCalls = guest.u32(address + SHADOW.LOCK_CALLS);
+        unlockCalls = guest.u32(address + SHADOW.UNLOCK_CALLS);
+        for (let at = 0; at < count; at++)
         {
-            return;
-        }
-        const words = settledWords;
-        lockCalls = words[0];
-        unlockCalls = words[1];
-        for (let at = 3; at < 3 + count; at++)
-        {
-            const buffer = words[at];
+            const buffer = guest.u32(address + SHADOW.RING + at * 4);
             guest.set32(buffer + BUFFER.QUEUED, 0);
             const level = levels.get(buffer);
             if (level)

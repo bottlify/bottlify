@@ -643,21 +643,22 @@ export function createDirect3D7(ddraw, services = {}){
              * The whole buffer, always: D3D7 has no offset or size to lock.
              *
              * @param {number} flags DDLOCK
-             * @param {{ data?: number, size?: number }} out
+             * @param {{ data?: number, size?: number } | null} out  Null on replay.
              */
             Lock(flags, out){
                 // A buffer locked is locked again, its memory handed out once
                 // more, and one Unlock ends both (Wine's ddraw7
                 // test_process_vertices).
-                if (locked)
+                if (out)
                 {
                     out.data = base;
                     out.size = length;
+                }
+                if (locked)
+                {
                     return D3D_OK;
                 }
                 locked = true;
-                out.data = base;
-                out.size = length;
                 if (renderer)
                 {
                     renderer.lockBuffer(buffer, 0, length, bufferLockFlags(flags >>> 0));
@@ -713,19 +714,20 @@ export function createDirect3D7(ddraw, services = {}){
              * before the first draw that does (`seam/d3d7.js`). A buffer that
              * only ever feeds ProcessVertices is then never read here at all.
              *
-             * @param {{ data?: number, size?: number }} out
+             * @param {{ data?: number, size?: number } | null} out  Null on replay.
              */
             LockInPlace(out){
-                if (locked)
+                if (out)
                 {
                     out.data = base;
                     out.size = length;
+                }
+                if (locked)
+                {
                     return D3D_OK;
                 }
                 locked = true;
                 inPlace = true;
-                out.data = base;
-                out.size = length;
                 return D3D_OK;
             },
 
