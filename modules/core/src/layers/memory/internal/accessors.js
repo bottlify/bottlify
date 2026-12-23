@@ -309,8 +309,16 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
      */
     const scannable = (address, limit)=>{
         address = wholeAddress(address);
-        const end = regions.extent(address, 'read');
-        return end > address ? Math.min(limit, end - address) : limit;
+        if (limit <= 0)
+        {
+            return limit;
+        }
+        const end = regions.extent(address, 'read', address + limit);
+        if (end <= address)
+        {
+            throw guestFault(`Unmapped read at 0x${address.toString(16)}`, address, limit, 'read');
+        }
+        return Math.min(limit, end - address);
     };
 
     /**
@@ -678,7 +686,8 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
          */
         writable(address, length){
             address = wholeAddress(address);
-            if (!raw.wrote || length <= 0 || regions.extent(address, 'write') < address + length
+            if (!raw.wrote || length <= 0
+                || regions.extent(address, 'write', address + length) < address + length
                 || holds?.borrowed?.(address, length))
             {
                 return null;

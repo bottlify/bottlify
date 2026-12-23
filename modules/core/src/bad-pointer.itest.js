@@ -1,0 +1,89 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * A pointer to memory the program never had, handed to a system call, is the
+ * program's access violation at that address, as on Windows, not the engine's
+ * end: one no region holds, and one inside the span its heap may grow over,
+ * where nothing was given yet.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from './app.js';
+import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+
+/** @param {number} value */
+const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
+/** @param {number} value */
+const u64 = value=>[...u32(value % 2 ** 32), ...u32(Math.floor(value / 2 ** 32))];
+const STATUS_ACCESS_VIOLATION = 0xc0000005;
+
+/** What the handler exits with: the address, where the record says a write faulted there. */
+const signature = (/** @type {number} */ pointer)=>
+    (pointer % 2 ** 32 ^ Math.floor(pointer / 2 ** 32) ^ STATUS_ACCESS_VIOLATION ^ 1) >>> 0;
+
+/** GetSystemTime(pointer), under a vectored handler. @param {number} pointer */
+const writesAt32 = pointer=>buildExe({
+    imports: { 'KERNEL32.dll': ['AddVectoredExceptionHandler', 'GetSystemTime', 'ExitProcess'] },
+    codeSize: 0x100,
+    code: ({ iat, code })=>[
+        0x68, ...u32(code(0x40)), 0x6a, 1, 0xff, 0x15, ...u32(iat('AddVectoredExceptionHandler')),
+        0x68, ...u32(pointer), 0xff, 0x15, ...u32(iat('GetSystemTime')),
+        0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess')),
+        ...new Array(0x40 - 32).fill(0xcc),
+        // The record: its code, ExceptionInformation[0] (1, a write) and [1], the address.
+        0x8b, 0x44, 0x24, 0x04, 0x8b, 0x00, 0x8b, 0x08, 0x33, 0x48, 0x14, 0x33, 0x48, 0x18,
+        0x51, 0xff, 0x15, ...u32(iat('ExitProcess')),
+    ],
+});
+
+/** The same in a 64-bit program. @param {number} pointer */
+const writesAt64 = pointer=>buildExe({
+    bits: 64, codeSize: 0x100,
+    imports: { 'KERNEL32.dll': ['AddVectoredExceptionHandler', 'GetSystemTime', 'ExitProcess'] },
+    code: ({ iat, code })=>{
+        /** @type {number[]} */
+        const bytes = [];
+        /** @param {string} name  a call through its slot */
+        const call = name=>{
+            bytes.push(0xff, 0x15, ...u32(iat(name) - (code(bytes.length) + 6)));
+        };
+        bytes.push(0x48, 0x83, 0xec, 0x28, 0xb9, ...u32(1));
+        bytes.push(0x48, 0x8d, 0x15, ...u32(code(0x60) - (code(bytes.length) + 7)));
+        call('AddVectoredExceptionHandler');
+        bytes.push(0x48, 0xb9, ...u64(pointer));
+        call('GetSystemTime');
+        bytes.push(0x31, 0xc9);
+        call('ExitProcess');
+        while (bytes.length < 0x60)
+        {
+            bytes.push(0xcc);
+        }
+        // mov rax, [rcx]; mov ecx, [rax]; xor ecx, [rax+32]; and both halves of [rax+40]
+        bytes.push(0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x01, 0x8b, 0x08, 0x33, 0x48, 0x20,
+            0x33, 0x48, 0x28, 0x33, 0x48, 0x2c);
+        call('ExitProcess');
+        return bytes;
+    },
+});
+
+for (const [name, build, pointers] of /** @type {const} */ ([
+    ['32-bit', writesAt32, [0xdeadbeef, 0x5ead0010]],
+    ['64-bit', writesAt64, [0xdeadbeef, 0x5ead0010, 0x5_dead_0010, 0x7fff_dead_0010]]]))
+{
+    for (const pointer of pointers)
+    {
+        test(`a ${name} call given 0x${pointer.toString(16)} faults there, in the program`,
+            { timeout: 120_000 }, async t=>{
+                const app = await createApp({ executable: build(pointer),
+                    imagePath: 'C:\\App\\bad.exe' });
+                t.after(()=>app.dispose());
+                assert.equal((await app.run({ timeoutMs: 60_000 }) >>> 0).toString(16),
+                    signature(pointer).toString(16));
+            });
+    }
+}
