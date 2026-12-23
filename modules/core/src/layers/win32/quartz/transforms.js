@@ -275,8 +275,6 @@ export function createTransforms(base, host, icm, passThru){
         const start = Number(guest.i64(scratch + 4));
         const stop = Number(guest.i64(scratch + 12));
         host.free(scratch);
-        // The input's header says how much this frame is: biSizeImage.
-        guest.set32(state.input + 20, length >>> 0);
         const times = timed === S_OK ? { start, stop }
             : timed === VFW_S_NO_STOP_TIME ? { start } : {};
         // A frame the codec could not make is dropped, as Windows' does.
@@ -284,8 +282,13 @@ export function createTransforms(base, host, icm, passThru){
         /** @type {import('./filter.js').Outgoing} */
         const outgoing = { length: frameBytes(out.type),
             write: async bits=>{
+                // The input's header says how much this frame is (biSizeImage), for its call
+                // alone: the codec is asked and begun with the connection's own.
+                const own = guest.u32(state.input + 20);
+                guest.set32(state.input + 20, length >>> 0);
                 dropped = (await icm.decompress(state.hic, sync ? 0 : ICDECOMPRESS_NOTKEYFRAME,
                     state.input, data, state.output, bits) | 0) !== ICERR_OK;
+                guest.set32(state.input + 20, own);
                 return dropped ? S_FALSE : S_OK;
             },
             retype: async type=>{

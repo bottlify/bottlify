@@ -95,21 +95,24 @@ testAtWidths('a frame is decompressed in the type its sample was given, the code
                 }
             } });
         const base = createFilterBase(host);
-        /** What the codec was told, by message, and the size of the output's image. */
-        /** @type {[number, number][]} */
+        /** What the codec was told: a message, and the sizes of the input's and output's images. */
+        /** @type {number[][]} */
         const told = [];
         const image = (/** @type {number} */ header)=>(header ? guest.u32(header + 20) : 0);
         const icm = /** @type {any} */ ({ locate: async()=>7, close: async()=>0,
-            /** @param {number} _hic @param {number} message @param {number} _in @param {number} out */
-            send: async(_hic, message, _in, out)=>{
-                told.push([message - 0x4000, image(out)]);
+            /**
+             * @param {number} _hic @param {number} message @param {number} source
+             * @param {number} out
+             */
+            send: async(_hic, message, source, out)=>{
+                told.push([message - 0x4000, image(source), image(out)]);
                 // ICM_DECOMPRESS_QUERY, of anything but an 8-bit image.
                 return message === 0x400b && guest.u16(out + 14) === 8 ? -2 : 0;
             },
             /** @param {number[]} args */
             decompress: async(...args)=>{
-                const [header, bits] = args.slice(4);
-                told.push([13, image(header)]);
+                const [source, , header, bits] = args.slice(2);
+                told.push([13, image(source), image(header)]);
                 guest.fill(bits, 0x6f, image(header));
                 return 0;
             } });
@@ -123,7 +126,7 @@ testAtWidths('a frame is decompressed in the type its sample was given, the code
             new DataView(header.buffer).setUint32(20, size, true);
             return { ...videoInfo(header, new Uint8Array(0x30)), sampleSize };
         };
-        assert.equal(await from.spec.connected(from, typed(16, 200, 200)), 0);
+        assert.equal(await from.spec.connected(from, typed(16, 128, 128)), 0);
         const first = typed(32, 256, 256);
         assert.equal(await to.spec.connected(to, first), 0);
         Object.assign(to, { peer, memInput: peer, allocator, type: first });
@@ -136,21 +139,21 @@ testAtWidths('a frame is decompressed in the type its sample was given, the code
         };
 
         assert.equal(await deliver(), 0);
-        assert.deepEqual([sink.actual, told], [256, [[13, 256]]], 'the connection\'s');
+        assert.deepEqual([sink.actual, told], [256, [[13, 200, 256]]], 'the connection\'s');
         const given = typed(32, 222, 0);
         sink.given = given;
         assert.equal(await deliver(), 0);
-        assert.deepEqual(told, [[11, 222], [14, 0], [12, 222], [13, 222]],
-            'asked whether it can, ended, begun with the new header, then the frame');
+        assert.deepEqual(told, [[11, 128, 222], [14, 0, 0], [12, 128, 222], [13, 200, 222]],
+            'asked, ended, begun anew, then the frame: its length in its call alone');
         assert.deepEqual([sink.actual, sink.received], [222, 2]);
         assert.deepEqual([guest.u8(0x2000 + 221), guest.u8(0x2000 + 222)], [0x6f, 0]);
         assert.deepEqual(to.type.format, given.format, 'the connection\'s type from now on');
         sink.given = null;
         assert.equal(await deliver(), 0);
-        assert.deepEqual([sink.actual, told], [222, [[13, 222]]], 'and kept');
+        assert.deepEqual([sink.actual, told], [222, [[13, 200, 222]]], 'and kept');
         sink.given = typed(8, 64, 64);
         assert.equal(await deliver(), 0x8004022a, 'VFW_E_TYPE_NOT_ACCEPTED');
-        assert.deepEqual([sink.received, told], [3, [[11, 64]]]);
+        assert.deepEqual([sink.received, told], [3, [[11, 128, 64]]]);
         sink.given = null;
         assert.equal(await deliver(), 0, 'the codec stands as it was');
         assert.equal(sink.actual, 222);
