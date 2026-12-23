@@ -139,7 +139,12 @@ function random(seed){
 /** A state behind what the renderer adds to a shader's constants, or the fixed function's.
  * @param {(n: number) => number} below */
 const stateOf = below=>{
-    const kind = below(6);
+    const kind = below(10);
+    if (kind > 5)
+    {
+        // Of the two planes a draw may be clipped by.
+        return { name: 'SetClipPlane', args: [below(2), [below(5), 1, 0, 0.5]] };
+    }
     if (kind < 2)
     {
         return { name: 'SetTransform',
@@ -154,7 +159,7 @@ const stateOf = below=>{
     return { name: 'SetRenderState', args: [
         [D3DRS.ALPHAREF, below(256)], [D3DRS.ALPHATESTENABLE, below(2)],
         [D3DRS.FOGENABLE, below(2)], [D3DRS.FOGCOLOR, below(1 << 24)],
-        [D3DRS.CLIPPLANEENABLE, below(4)], [D3DRS.TEXTUREFACTOR, below(3)],
+        [D3DRS.CLIPPLANEENABLE, 3 - below(4)], [D3DRS.TEXTUREFACTOR, below(3)],
     ][below(6)] };
 };
 
@@ -496,6 +501,9 @@ const SHADER_8 = [versionToken(SHADER_KIND.VERTEX, 1, 1), 0x00000014, 0xc00f0000
     0xa0e40000, 0x00000005, 0xd00f0000, 0x90e40005, 0xa0e40004, END_TOKEN];
 /** D3DFVF_XYZ | D3DFVF_DIFFUSE. */
 const FVF_8 = 0x42;
+/** ps_1_1: mul r0, v0, c0. */
+const PIXEL_SHADER_8 = [versionToken(SHADER_KIND.PIXEL, 1, 1), 0x00000005, 0x800f0000, 0x90e40000,
+    0xa0e40000, END_TOKEN];
 
 /** @param {number} seed @param {boolean} keep */
 async function play8(seed, keep){
@@ -528,6 +536,9 @@ async function play8(seed, keep){
     ok(device.CreateVertexBuffer(16 * 3, 0, 0, D3DPOOL.MANAGED, out));
     ok(device.SetStreamSource(0, out.buffer, 16));
     ok(device.CreateVertexShader(DECLARATION_8, SHADER_8, out));
+    /** @type {{ handle?: number }} */
+    const pixel = {};
+    ok(device.CreatePixelShader(PIXEL_SHADER_8, pixel));
     const next = random(seed);
     /** @param {number} n */
     const below = n=>Math.floor(next() * n);
@@ -545,9 +556,9 @@ async function play8(seed, keep){
     for (let frame = 0; frame < 3; frame++)
     {
         ok(device.BeginScene());
-        for (let step = 0; step < 40; step++)
+        for (let step = 0; step < 80; step++)
         {
-            const roll = below(10);
+            const roll = below(16);
             if (step === 0 || roll === 0)
             {
                 through = below(3) > 0;
@@ -569,6 +580,17 @@ async function play8(seed, keep){
             else if (roll === 4)
             {
                 ok(device.SetTransform(D3DTS.WORLD, matrixOf(below(3))));
+            }
+            else if (roll === 10)
+            {
+                // A pixel shader or the fixed stage, behind either vertex stage.
+                ok(device.SetPixelShader(below(3) > 0 ? pixel.handle : 0));
+                ok(device.SetPixelShaderConstant(0, [below(2), 0, 1, 1], 1));
+            }
+            else if (roll > 10)
+            {
+                const { name, args } = stateOf(below);
+                ok(device[name](...args));
             }
             else if (roll === 5)
             {
@@ -600,7 +622,7 @@ async function play8(seed, keep){
 }
 
 test('a Direct3D 8 draw reads what the program had set, through a shader and without', async()=>{
-    const count = { shader: 0, fixed: 0, kept: 0, own: 0 };
+    const count = { shader: 0, fixed: 0, both: 0, planes: 0, kept: 0, own: 0 };
     for (let seed = 1; seed <= SEEDS; seed++)
     {
         const kept = await play8(seed, true);
@@ -611,13 +633,20 @@ test('a Direct3D 8 draw reads what the program had set, through a shader and wit
         {
             const read = kept.drawn[draw].Vertex;
             count[set ? 'shader' : 'fixed']++;
-            assert.equal('fixed' in read, set === null);
+            assert.equal('fixed' in read, set === null
+                && 'fixed' in kept.drawn[draw].Pixel);
+            // Through both, the vertex stage's block may stand: past c4 and the viewport's
+            // scale, a plane or two.
+            const both = set !== null && !('fixed' in kept.drawn[draw].Pixel);
+            count.both += both ? 1 : 0;
+            count.planes += both && 'c6' in read ? 1 : 0;
             set?.forEach((value, register)=>assert.equal(read[`c${register}`], value,
                 `seed ${seed}, draw ${draw}: c${register}`));
         }
         count.kept += kept.laid;
         count.own += own.laid;
     }
-    assert.ok(count.shader > SEEDS * 10 && count.fixed > SEEDS * 5, JSON.stringify(count));
+    assert.ok(count.shader > SEEDS * 10 && count.fixed > SEEDS * 5 && count.both > SEEDS * 5
+        && count.planes > SEEDS * 2, JSON.stringify(count));
     assert.ok(count.kept < count.own * 0.8, JSON.stringify(count));
 });

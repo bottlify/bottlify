@@ -23,6 +23,7 @@ import {
 import { createDirect3D8 } from './device.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { drawsOf } from '../webgpu/internal/shader-reads.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
@@ -411,5 +412,37 @@ test('a state changed by a state block or lost by a Reset is the next shader dra
     assert.notDeepEqual(applied, first, 'the block\'s culling');
     assert.deepEqual(reset, first, 'the default again');
     assert.equal(device.DeleteVertexShader(shader.handle), D3D_OK);
+    h.release();
+});
+
+test('a clip plane moved between two draws through both shaders is the second one\'s', async()=>{
+    const h = harness();
+    const { device } = h;
+    /** @type {{ handle?: number }} */
+    const vertex = {};
+    /** @type {{ handle?: number }} */
+    const pixel = {};
+    assert.equal(device.CreateVertexShader(DECLARATION, SHADER, vertex), D3D_OK);
+    // ps_1_1: mov r0, v0.
+    assert.equal(device.CreatePixelShader([0xffff0101, 0x00000001, 0x800f0000, 0x90e40000,
+        0x0000ffff], pixel), D3D_OK);
+    assert.equal(device.SetVertexShader(vertex.handle), D3D_OK);
+    assert.equal(device.SetPixelShader(pixel.handle), D3D_OK);
+    assert.equal(device.SetRenderState(D3DRS.CLIPPLANEENABLE, 1), D3D_OK);
+    assert.equal(device.BeginScene(), D3D_OK);
+    // The last draw's plane is set again as it is, which changes nothing.
+    for (const at of [1, 2, 3, 3])
+    {
+        assert.equal(device.SetClipPlane(0, [at, 0, 0, 0]), D3D_OK);
+        assert.equal(device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 1), D3D_OK);
+    }
+    assert.equal(device.EndScene(), D3D_OK);
+    assert.equal(device.Present(), D3D_OK);
+    await device.idle();
+    const planes = drawsOf(h.gpu.calls).map(draw=>[...new Float32Array(
+        /** @type {Uint32Array} */ (draw.vertex.bits.c).buffer).slice(-4)]);
+    assert.deepEqual(planes, [[1, 0, 0, 0], [2, 0, 0, 0], [3, 0, 0, 0], [3, 0, 0, 0]]);
+    assert.equal(device.DeleteVertexShader(vertex.handle), D3D_OK);
+    assert.equal(device.DeletePixelShader(pixel.handle), D3D_OK);
     h.release();
 });

@@ -2685,7 +2685,18 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             {
                 return D3DERR_INVALIDCALL;
             }
-            (recording?.clipPlanes ?? clipPlanes).set(index, Float32Array.from(plane));
+            if (recording)
+            {
+                recording.clipPlanes.set(index, Float32Array.from(plane));
+                return D3D_OK;
+            }
+            const held = clipPlanes.get(index);
+            if (held === undefined || held.some((value, at)=>
+                !Object.is(value, Math.fround(plane[at]))))
+            {
+                clipPlanes.set(index, Float32Array.from(plane));
+                drawStateVersion++;
+            }
             return D3D_OK;
         },
 
