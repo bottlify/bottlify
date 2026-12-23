@@ -32,12 +32,10 @@ const MAIN = { top: 0x00300000, limit: 0x00200000 };
 const WORKER = { top: 0x00700000, limit: 0x00600000 };
 
 /**
- * As much of a machine as the bridge touches: registers, a sparse memory, a
- * trap table and two threads with stacks of their own. Nothing executes -- what
- * is under test is where the bridge decides to write, and that is decided
- * before any guest instruction runs.
+ * Two separate stacks let a test tell which thread the bridge resumed.
+ * @param {number} [record] @param {(call: any) => void} [onCall]
  */
-async function bridge(record = 0){
+async function bridge(record = 0, onCall){
     /** @type {Record<string, number>} */
     const regs = { esp: 0, ecx: 0, eax: 0 };
     /** @type {Map<number, number>} */
@@ -122,7 +120,7 @@ async function bridge(record = 0){
         log: await testLog(),
     };
 
-    const api = await bridgeModule.create({ record }, /** @type {any} */ ({
+    const api = await bridgeModule.create({ record, onCall }, /** @type {any} */ ({
         /** @param {string} name */
         requireApi: name=>apis[name],
     }));
@@ -252,6 +250,63 @@ test('a reply in the handler waits for it to leave and reports a late failure', 
     await settle();
     assert.match(m.api.failure().message, /TEST.dll!Wait: device state missing/);
     assert.deepEqual(m.resumed, []);
+});
+
+test('a device refresh that fails still tells the trace how the call ended', async()=>{
+    for (const handled of [false, true])
+    {
+        const answers = /** @type {string[]} */ ([]);
+        const m = await bridge(0, call=>answers.push(call.result));
+        if (handled)
+        {
+            m.api.onGuestFault(async()=>23);
+        }
+        m.api.register('TEST.dll!Refresh', {
+            argBytes: 0,
+            handler: ()=>{
+                const wait = m.api.holdAnswer(1);
+                wait.beforeResume = ()=>{
+                    throw Object.assign(new Error('lost surface'), { code: 'GUEST_ACCESS' });
+                };
+                wait.release();
+                return wait;
+            },
+        });
+        m.trap(m.lastTrap(), m.main, MAIN.top - 0x100);
+        await settle();
+        assert.deepEqual(answers, ['waiting',
+            handled ? '0x17 (was waiting)' : 'threw (was waiting)']);
+        if (handled)
+        {
+            assert.equal(m.resumed[0].returnValue, 23);
+        }
+        else
+        {
+            assert.match(m.api.failure().message, /lost surface/);
+        }
+    }
+});
+
+test('a trace sink that throws on the device answer cannot strand the thread', async()=>{
+    const m = await bridge(0, call=>{
+        if (call.result !== 'waiting')
+        {
+            throw new Error('trace failed');
+        }
+    });
+    m.api.register('TEST.dll!Wait', {
+        argBytes: 0,
+        handler: ()=>{
+            const wait = m.api.holdAnswer(42);
+            wait.release();
+            return wait;
+        },
+    });
+    m.trap(m.lastTrap(), m.main, MAIN.top - 0x100);
+    await settle();
+    assert.match(m.api.failure().message, /TEST.dll!Wait: trace failed/);
+    assert.equal(m.api.waitingOnHost(), 0);
+    assert.equal(m.resumed[0].returnValue, 42);
 });
 
 test('a handler holding the processor calls back onto its own thread', async()=>{

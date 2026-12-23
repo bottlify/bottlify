@@ -39,4 +39,6 @@ export class HostWait {
     beforeResume = null;
     /** @type {((value: number) => void) | null} */
     onDone = null;
+    /** @type {(() => void) | null} */
+    onThrow = null;
 }

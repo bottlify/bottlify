@@ -552,9 +552,9 @@ class Dispatcher {
         this.cutWatch = null;
 
         /** The clock the call rates are measured by (`chatty`). */
-        this.now = deps.now ?? (()=>performance.now());
+        this.rateClock = deps.now ? { now: deps.now } : performance;
         /** When the current rate window began. */
-        this.windowStart = this.now();
+        this.windowStart = this.rateClock.now();
         /**
          * The functions over the chatty thresholds in the last whole window,
          * as report lines, the heaviest host time first.
@@ -823,6 +823,7 @@ class Dispatcher {
     frameChain(ebp){
         this.chainFirst = 0;
         this.chainSecond = 0;
+        const words = this.reader ?? this.memory;
         let frame = ebp >>> 0;
         for (let depth = 0; depth < 2 && frame !== 0; depth++)
         {
@@ -831,16 +832,16 @@ class Dispatcher {
             {
                 break;
             }
-            const returnTo = this.memory.readU32(frame + 4) >>> 0;
+            const returnTo = words.readU32(frame + 4) >>> 0;
             if (depth === 0)
             {
                 this.chainFirst = returnTo;
+                frame = words.readU32(frame) >>> 0;
             }
             else
             {
                 this.chainSecond = returnTo;
             }
-            frame = this.memory.readU32(frame) >>> 0;
         }
     }
 
@@ -1341,16 +1342,23 @@ class Dispatcher {
             asked.result = `${answerText(value)} (was waiting)`;
             onCall(asked);
         };
-        if (isDriven(result) || result instanceof HostWait)
+        if (isDriven(result))
         {
             result.onDone = answered;
             return;
         }
-        result.then(answered, ()=>{
+        const threw = ()=>{
             asked.kind = 'threw';
             asked.result = 'threw (was waiting)';
             onCall(asked);
-        });
+        };
+        if (result instanceof HostWait)
+        {
+            result.onDone = answered;
+            result.onThrow = threw;
+            return;
+        }
+        result.then(answered, threw);
     }
 
     /**
@@ -2051,7 +2059,7 @@ class Dispatcher {
         {
             this.innerWeight = TRAP_SAMPLE;
         }
-        const began = this.now();
+        const began = this.rateClock.now();
         try
         {
             this.cross(id);
@@ -2061,7 +2069,7 @@ class Dispatcher {
             const entry = this.functions[id];
             if (entry !== undefined)
             {
-                entry.sampledMs += this.now() - began;
+                entry.sampledMs += this.rateClock.now() - began;
                 entry.sampledCalls++;
             }
             this.innerWeight = outer;
@@ -2115,7 +2123,7 @@ class Dispatcher {
      * thresholds kept for the report.
      */
     measureRates(){
-        const now = this.now();
+        const now = this.rateClock.now();
         const elapsed = now - this.windowStart;
         if (elapsed < RATE_WINDOW_MS)
         {

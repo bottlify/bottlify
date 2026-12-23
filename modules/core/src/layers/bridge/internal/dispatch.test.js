@@ -2326,6 +2326,32 @@ test('an exception a handler raises on purpose goes to the guest the same way', 
     assert.deepEqual(raised.map(what=>[what.code, what.status]), [['GUEST_EXCEPTION', 0xc0000008]]);
 });
 
+test('a caller sample ends at the second return address', ()=>{
+    const memory = {
+        writer: ()=>-1,
+        find: ()=>({ base: 0x200000, size: 0x100000, access: 'rw' }),
+        reader: ()=>({
+            readU32(/** @type {number} */ at){
+                if (at === 0x201000)
+                {
+                    return 0x202000;
+                }
+                if (at === 0x201004)
+                {
+                    return 0x80000010;
+                }
+                assert.equal(at, 0x202004, 'the second frame pointer is no part of the sample');
+                return 0x401234;
+            },
+        }),
+        readU32: ()=>assert.fail('the dispatcher has a checked stack reader'),
+    };
+    const dispatcher = createDispatcher({ cpu: {}, parking: null, memory });
+    dispatcher.frameChain(0x201000);
+    assert.equal(dispatcher.chainFirst, 0x80000010);
+    assert.equal(dispatcher.chainSecond, 0x401234);
+});
+
 test('a frame chain through a region nothing may read ends there, rather than faulting', ()=>{
     // An EBP a program uses as a plain register, pointing into the engine's
     // range of a growing memory: a sampled crossing's chain stopped the run.

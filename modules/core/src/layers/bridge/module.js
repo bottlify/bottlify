@@ -249,12 +249,43 @@ export function createBridgeModule(){
             };
 
             /**
+             * A device may have answered before its last guest access fails.
+             * The trace follows the result of raising that fault too. A
+             * failing sink must not strand the thread in a microtask.
+             * @param {HostWait} wait @param {number | null} value  Null on failure.
+             */
+            const tellDeviceAnswer = (wait, value)=>{
+                const done = wait.onDone;
+                const threw = wait.onThrow;
+                wait.onDone = wait.onThrow = null;
+                try
+                {
+                    if (value === null)
+                    {
+                        threw?.();
+                    }
+                    else
+                    {
+                        done?.(value);
+                    }
+                }
+                catch (e){
+                    state.failure ??= named(e, wait.name);
+                }
+            };
+
+            /**
              * @param {Promise<number>} answer @param {any} thread
              * @param {string} name @param {boolean} zeroExtends
+             * @param {HostWait | null} [wait]
              */
-            const finishLater = (answer, thread, name, zeroExtends)=>{
+            const finishLater = (answer, thread, name, zeroExtends, wait = null)=>{
                 answer.then(
                     value=>{
+                        if (wait)
+                        {
+                            tellDeviceAnswer(wait, value);
+                        }
                         record?.({ t: 'finish', name, thread: thread?.name });
                         if (isContinuation(value))
                         {
@@ -275,6 +306,10 @@ export function createBridgeModule(){
                     // forever. Whoever is driving the machine asks for this.
                     (/** @type {Error} */ error)=>{
                         state.failure ??= named(error, name);
+                        if (wait)
+                        {
+                            tellDeviceAnswer(wait, null);
+                        }
                     });
             };
 
@@ -285,14 +320,12 @@ export function createBridgeModule(){
                     if (!wait.suspended || state.disposed)
                     {
                         wait.active = false;
-                        wait.beforeResume = wait.onDone = null;
+                        wait.beforeResume = wait.onDone = wait.onThrow = null;
                         return;
                     }
                     wait.suspended = false;
                     const before = wait.beforeResume;
-                    const done = wait.onDone;
-                    wait.beforeResume = wait.onDone = null;
-                    wait.active = false;
+                    wait.beforeResume = null;
                     try
                     {
                         before?.();
@@ -301,14 +334,19 @@ export function createBridgeModule(){
                         // Raising may call back into the guest. The
                         // suspended frame stays with this answer.
                         thread.hostWait = null;
-                        const raise = state.dispatcher.guestFault;
-                        const answer = raise ? state.dispatcher.lateRaise(wait.name)(e)
-                            : Promise.reject(e);
-                        finishLater(answer, thread, wait.name, wait.zeroExtends);
+                        wait.active = false;
+                        const failed = Promise.reject(e);
+                        const answer = state.dispatcher.guestFault
+                            ? failed.catch(state.dispatcher.lateRaise(wait.name)) : failed;
+                        finishLater(answer, thread, wait.name, wait.zeroExtends, wait);
                         return;
                     }
                     record?.({ t: 'finish', name: wait.name, thread: thread.name });
-                    done?.(wait.value);
+                    if (wait.onDone)
+                    {
+                        tellDeviceAnswer(wait, wait.value);
+                    }
+                    wait.active = false;
                     state.callbacks.finish(thread, lateAnswer(wait.value, wait.zeroExtends));
                 };
                 const wait = new HostWait(()=>{
