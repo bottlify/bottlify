@@ -104,6 +104,18 @@
     "reason": "the worker's post (a browser's or node's, one per run), once each: start, cache segments, a translator lent and recalled, diagnostics; the store goes over the executor's link"
    }
   },
+  "core/src/layers/cpu/internal/stretch.js": {
+   "JSON.stringify": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "the header of a recorded stretch, written once, in a run asked for one"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "that header read back, once a play, by a tool"
+   }
+  },
   "core/src/layers/filesystem/internal/bundle/format.js": {
    "JSON.stringify": {
     "count": 1,

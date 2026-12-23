@@ -22,14 +22,17 @@
  * judges an arm by the rest (`work`).
  */
 
-import { existsSync, fdatasyncSync, statSync } from 'node:fs';
+import { existsSync, fdatasyncSync, renameSync, statSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 /** node's flags under the count. */
 const COUNT_NODE_FLAGS = Object.freeze(['--single-threaded', '--predictable',
     '--no-flush-bytecode', '--min-semi-space-size=64', '--max-semi-space-size=64',
-    '--initial-old-space-size=4096']);
+    '--initial-old-space-size=4096',
+    // Optimised code in place of the first compiler's where its budget is spent, not when the
+    // machine's clock let the job run: one tree's counts parted by half a per cent.
+    '--wasm-sync-tier-up']);
 
 /** The plugin's kinds of code, in the order it prints them. */
 const KINDS = /** @type {const} */ (['js', 'compile', 'gc', 'other']);
@@ -112,8 +115,11 @@ function countPlugin(dir, machine = 'x86_64'){
     {
         const glib = execFileSync('pkg-config', ['--cflags', 'glib-2.0'], { encoding: 'utf8' })
             .trim().split(/\s+/);
+        // Whole at once: runs that start together each find it missing.
+        const part = `${built}.${process.pid}`;
         execFileSync('gcc', ['-shared', '-fPIC', '-O2', `-DMARK_SYSCALL=${MARK_SYSCALL[machine]}`,
-            ...glib, `-I${dir}`, source, '-o', built]);
+            ...glib, `-I${dir}`, source, '-o', part]);
+        renameSync(part, built);
     }
     return built;
 }

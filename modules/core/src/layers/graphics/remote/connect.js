@@ -703,6 +703,8 @@ function join(worker, connection, run, link){
  *     it lies through it
  * @param {number} [options.maxFrameLatency]  the frames a root's presents may leave the
  *     worker's GPU drawing (`graphics.maxFrameLatency`); absent, Direct3D's three, 0 no bound
+ * @param {boolean} [options.countsInGuest]  false: a lent root's occlusion counts come as
+ *     answers, stored by this thread, rather than from the worker as each is known
  * @param {(api: string, detail: string, severity?: 'loss') => void} [options.divergence]
  * @param {() => void} [options.lost]    the worker's GPU went away
  * @param {(message: string) => void} [options.failed]  a root's calls could not be played
@@ -711,7 +713,7 @@ function join(worker, connection, run, link){
 export function connectGraphicsWorker(options){
     const { worker, link, device, presentTo, framePlayed, guest, sharedMemory, framesAt, frameCount,
         ramStart, ramInRun, run, memoryGrown, adoptMemory, openWrite, holdPages, divergence, lost,
-        failed, source, maxFrameLatency, pointerSize = 4 } = options;
+        failed, source, maxFrameLatency, pointerSize = 4, countsInGuest = true } = options;
     /**
      * A root's lending placed in the run's memory; null, said, where it has no room: the
      * root is then refused.
@@ -932,7 +934,8 @@ export function connectGraphicsWorker(options){
                     // Where the worker shares the guest's memory it writes the
                     // occlusion counts into the query blocks itself.
                     return recordedDirect3D(factory,
-                        { ...services, countsInGuest: Boolean(lending),
+                        { ...services,
+                            countsInGuest: Boolean(lending) && countsInGuest,
                             holdPages: lending ? holdPages : undefined }, sender);
             }
         },

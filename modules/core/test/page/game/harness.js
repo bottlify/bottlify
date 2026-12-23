@@ -1543,6 +1543,30 @@ function filesUnder(app, directory){
  */
 
 /**
+ * A stretch of the run recorded some time into it (`debug.stretch`), the run ended once it is.
+ *
+ * @param {any} app
+ * @param {{ afterSeconds: number, instructions: number, proof?: number, to: string }} how
+ *     to: where the driver takes the record
+ * @param {() => void} ended
+ * @returns {() => any}  what came of it, asked at the run's end
+ */
+function recordStretch(app, { afterSeconds, to, ...asked }, ended){
+    /** @type {any} */
+    let said = { failed: `not begun: the run ended before its ${afterSeconds} s` };
+    setTimeout(()=>{
+        said = { failed: 'not finished when the run ended' };
+        app.debug.stretch({ ...asked, post: new URL(to, location.href).href })
+            .catch((/** @type {any} */ error)=>({ failed: String(error?.message ?? error) }))
+            .then((/** @type {any} */ answer)=>{
+                said = answer;
+                ended();
+            });
+    }, afterSeconds * 1000);
+    return ()=>said;
+}
+
+/**
  * @param {any} canvas   Where the last frame is shown: the page's, or an
  *     OffscreenCanvas of it inside a worker.
  * @param {{ drainElsewhere?: (table: Uint8Array, sampleRate: number) => void }} [how]
@@ -2063,6 +2087,8 @@ export function createHarness(canvas, how = {}){
         /** @type {any} */ (globalThis).__bottlifyPointer__ = request.pointer ?? null;
 
         const started = performance.now();
+        const stretched = request.stretch
+            ? recordStretch(app, request.stretch, ()=>endRun?.()) : null;
         try
         {
             // A driver's stop ends the run here, as its time running out
@@ -2087,6 +2113,7 @@ export function createHarness(canvas, how = {}){
             result.trace = failure.traceText ?? failure.stack;
         }
         result.elapsedMs = Math.round(performance.now() - started);
+        result.stretch = stretched?.() ?? null;
         if (request.exportTranslations)
         {
             // The run's translations as the seed a bundle carries, for the

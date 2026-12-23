@@ -924,6 +924,8 @@ export function createMemoryModule(){
                     {
                         return null;
                     }
+                    // Stores the machine does not see: told where, for a run that is recorded.
+                    /** @type {any} */ (cpu).wordsLent(whole, length);
                     // By division, not `>>> 2`, which names a dword below 4 GiB only.
                     return shared.subarray(at / 4, at / 4 + Math.ceil(length / 4));
                 },

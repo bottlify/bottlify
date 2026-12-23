@@ -10,7 +10,7 @@
  * translated, the first of the run to reach memory given back or never committed, finds
  * what lies there. Everything else faults alike: the null range, past the run, a page the
  * program closed itself, and any such read by code still interpreted, after which every
- * read is tested.
+ * read is tested. A read off esp is compared with nothing, as a push or a store through it is not.
  */
 
 import { test } from 'node:test';
@@ -83,13 +83,18 @@ const CASES = {
             ...WRITE, ...PUSH_EDI, ...site.call('UnmapViewOfFile')] },
 };
 
+/** The function read through: mov eax, [ebx]; ret. */
+const THROUGH_EBX = [0x8b, 0x03, 0xc3];
+/** The same off esp, ebx below where it is: sub esp, ebx; mov eax, [esp]; add esp, ebx; ret. */
+const OFF_ESP = [0x29, 0xdc, 0x8b, 0x04, 0x24, 0x01, 0xdc, 0xc3];
+
 /**
  * A program that reads a dword of its own `reads` times through one function, then the
  * address `made` leaves in edi through it. Its frame's handler exits with the exception.
  *
- * @param {(site: Site) => number[]} made @param {number} reads
+ * @param {(site: Site) => number[]} made @param {number} reads @param {number[]} reader
  */
-const programOf = (made, reads)=>buildExe({
+const programOf = (made, reads, reader)=>buildExe({
     imports: { 'KERNEL32.dll': FUNCTIONS },
     data: { good: u32(7), old: u32(0) },
     codeSize: 0x240,
@@ -101,7 +106,8 @@ const programOf = (made, reads)=>buildExe({
         const read = ()=>main.push(0xe8, ...u32(READER - main.length - 5));
         main.push(...push(code(HANDLER)), 0x64, 0xff, 0x35, ...u32(0),  // push fs:[0]
             0x64, 0x89, 0x25, ...u32(0),                        // mov fs:[0], esp
-            0xbb, ...u32(at('good')), 0xbe, ...u32(reads));     // mov ebx, good; mov esi, reads
+            // mov ebx, good, or 0 below esp; mov esi, reads
+            0xbb, ...u32(reader === OFF_ESP ? 0 : at('good')), 0xbe, ...u32(reads));
         const loop = main.length;
         read();
         main.push(0x4e, 0x0f, 0x85, ...u32(loop - main.length - 7));    // dec esi; jnz loop
@@ -116,14 +122,15 @@ const programOf = (made, reads)=>buildExe({
             0xc1, 0xc0, 8, 0x25, ...u32(0xffff),                // rol eax, 8; and eax, 0xffff
             0x50, ...call('ExitProcess')];
         bytes.splice(HANDLER, handler.length, ...handler);
-        bytes.splice(READER, 3, 0x8b, 0x03, 0xc3);              // mov eax, [ebx]; ret
+        bytes.splice(READER, reader.length, ...reader);
         return bytes;
     },
 });
 
-/** @param {(site: Site) => number[]} made @param {number} reads @param {boolean} flatSpace */
-async function endOf(made, reads, flatSpace){
-    const app = await createApp({ executable: programOf(made, reads), memorySize: 2 ** 30,
+/** @param {(site: Site) => number[]} made @param {number} reads @param {boolean} flatSpace
+ * @param {number[]} [reader] */
+async function endOf(made, reads, flatSpace, reader = THROUGH_EBX){
+    const app = await createApp({ executable: programOf(made, reads, reader), memorySize: 2 ** 30,
         exitNotice: false, cork: { config: { flatSpace, hotThreshold: 2, worker: false } } });
     try
     {
@@ -147,5 +154,29 @@ for (const [name, { made, ends, flat = ends }] of Object.entries(CASES))
             assert.deepEqual({ table: await endOf(made, HOT, false),
                 flat: await endOf(made, HOT, true), interpreted: await endOf(made, COLD, true) },
             { table: ends, flat, interpreted: ends });
+        });
+}
+
+/**
+ * Off esp, by how far below it: a stack's page is had wherever its reserve is, given yet or
+ * not, and where esp itself lies in no stack the process stops, whatever reads there.
+ *
+ * @type {Record<string, { made: number[], ends: string, flat?: string }>}
+ */
+const STACK_CASES = {
+    'a page of the stack not given yet': { made: [0xbf, ...u32(0x40000)], ends: 'zero' },
+    // mov edi, esp; sub edi, 0x40
+    'the null range': { made: [0x89, 0xe7, 0x83, 0xef, 0x40], ends: 'stops', flat: 'zero' },
+    'past the run': { made: [0xbf, ...u32(0x90000000)], ends: 'stops' },
+};
+
+for (const [name, { made, ends, flat = ends }] of Object.entries(STACK_CASES))
+{
+    test(`a read off esp of ${name}, by the table, flat, and flat while interpreted`,
+        { timeout: 4 * CASE_MS }, async()=>{
+            const end = (/** @type {number} */ reads, /** @type {boolean} */ flatSpace)=>
+                endOf(()=>made, reads, flatSpace, OFF_ESP).catch(()=>'stops');
+            assert.deepEqual({ table: await end(HOT, false), flat: await end(HOT, true),
+                interpreted: await end(COLD, true) }, { table: ends, flat, interpreted: ends });
         });
 }
