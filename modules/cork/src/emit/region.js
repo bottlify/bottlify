@@ -5591,11 +5591,18 @@ export class RegionEmitter {
         }
         else
         {
-            b.localGet(Local.label);
             openTables();
             try
             {
-                b.brTable(this.dispatchTable(items), 0);
+                const table = this.dispatchTable(items);
+                const { turn } = this.structure;
+                if (turn >= 0 && !this.copyFunction)
+                {
+                    // An interpreter's loop comes back here each turn: a compare to its
+                    // head, where the table is a bounds test and a jump through memory.
+                    b.localGet(Local.label).i32const(turn).op(I32.eq).brIf(table[turn]);
+                }
+                b.localGet(Local.label).brTable(table, 0);
             }
             finally
             {
@@ -7849,14 +7856,14 @@ const FALLS_THROUGH = new Set(['fallthrough', 'jcc', 'loop']);
  * @param {import('../region.js').Region} region
  * @param {Map<number, number[]>} returns
  * @param {boolean} [callReturn]
- * @returns {{ order: number[], loops: Map<number, number>, reentered: number[] }}
+ * @returns {{ order: number[], loops: Map<number, number>, turn: number, reentered: number[] }}
  */
 export function planStructure(region, returns, callReturn = false){
     openTables();
     try
     {
-        const { order, loops, reentered } = layoutBlocks(region, returns, callReturn);
-        return { order: Array.from(order), loops, reentered };
+        const { order, loops, turn, reentered } = layoutBlocks(region, returns, callReturn);
+        return { order: Array.from(order), loops, turn, reentered };
     }
     finally
     {
@@ -7905,42 +7912,47 @@ function layoutBlocks(region, returns, callReturn){
     /** @param {number} at */
     const fallOf = at=>(FALLS_THROUGH.has(blocks[at].exit.kind)
         ? index.get(blocks[at].exit.next) : undefined);
+    /** @param {number} at */
+    const casesOf = at=>blocks[at].exit.table?.entries.length ?? 0;
     // Dominators and traversal stacks have no use after placing the blocks.
     openTables();
     let layout;
     try
     {
-        layout = structureOf(successors, roots, fallOf, edges.order, edges.placed);
+        layout = structureOf(successors, roots, fallOf, casesOf, edges.order, edges.placed);
     }
     finally
     {
         closeTables();
     }
-    const { order, loops } = layout;
+    const { order, loops, turn } = layout;
     edges.order = order;
     const reordered = !order.every((at, i)=>at === i);
     const emitted = reordered ? edges.lists(JUMP) : successors;
-    return { order, loops, reentered, edges, reordered, successors: emitted };
+    return { order, loops, turn, reentered, edges, reordered, successors: emitted };
 }
 
 /**
- * The most blocks a wasm loop holds besides its head. A larger one - an interpreter's, whose
- * every turn goes to another case - holds no registers from turn to turn, while each of its
- * blocks entered from outside needs a copy: its jumps back take the dispatch, and the loops
- * inside it stay loops. At 16 SQLite's hot loops were past it (up to 1.25 of the machine
- * instructions), at 64 its interpreter's was not.
+ * An interpreter's loop: more blocks than this besides its head, and a switch of more cases
+ * than that. Every turn goes to another case, so it holds no registers from turn to turn,
+ * while each of its blocks entered from outside needs a copy: it is no wasm loop, its jumps
+ * back take the dispatch, which tests for its head first (`emitRange`), and the loops inside
+ * it stay loops. Of 16 blocks SQLite's hot loops were some, and of 64 its interpreter's was
+ * none. A long loop without a switch is a program's own, its callees formed in.
  */
 const LOOP_BLOCKS = 32;
+const LOOP_CASES = 16;
 
 /**
  * Keep a loop together and break ties in favour of fallthrough, then address order.
  * @param {import('./edges.js').Paths} successors  each internal target once
  * @param {number[]} roots  the blocks entered from outside, the region's entry first
  * @param {(at: number) => number | undefined} fallOf  the block `at` falls through into, if any
+ * @param {(at: number) => number} casesOf  the cases of the switch `at` ends with, or 0
  * @param {Int32Array} original @param {Int32Array} placed
- * @returns {{ order: Int32Array, loops: Map<number, number> }}  as `planStructure`'s
+ * @returns {{ order: Int32Array, loops: Map<number, number>, turn: number }}  as `planStructure`'s
  */
-function structureOf(successors, roots, fallOf, original, placed){
+function structureOf(successors, roots, fallOf, casesOf, original, placed){
     const count = successors.first.length - 1;
     // With no jump back in address order but a block's onto itself there is
     // no loop of more than one block, and the address order is one the jumps
@@ -7956,7 +7968,7 @@ function structureOf(successors, roots, fallOf, original, placed){
     }
     if (forward)
     {
-        return { order: original, loops: new Map() };
+        return { order: original, loops: new Map(), turn: -1 };
     }
     const entry = roots[0];
     let graph = successors;
@@ -8091,6 +8103,9 @@ function structureOf(successors, roots, fallOf, original, placed){
     // Reuse the open stack for self-loops and the dependency counts
     // to mark interiors after placement.
     let singles = 0;
+    /** The head most jumps go back to among the loops too large for a wasm loop. */
+    let turn = -1;
+    let turns = 0;
     waiting.fill(0);
     for (let k = 0; k < found.heads; k++)
     {
@@ -8111,10 +8126,30 @@ function structureOf(successors, roots, fallOf, original, placed){
         {
             at++;
         }
-        if (at > end && end - first <= LOOP_BLOCKS)
+        if (at <= end)
+        {
+            continue;
+        }
+        let cases = 0;
+        let back = 0;
+        for (let from = end - first > LOOP_BLOCKS ? first : count; from <= end; from++)
+        {
+            const block = blockOrder[from];
+            cases = Math.max(cases, casesOf(block));
+            for (let to = successors.first[block]; to < successors.first[block + 1]; to++)
+            {
+                back += Number(successors.to[to] === head);
+            }
+        }
+        if (cases <= LOOP_CASES)
         {
             loops.set(first, end);
             waiting.fill(1, first + 1, end + 1);
+        }
+        else if (back > turns)
+        {
+            turns = back;
+            turn = first;
         }
     }
     // A loop of one block is the block's own loop onto itself (`selfLoop`),
@@ -8130,7 +8165,7 @@ function structureOf(successors, roots, fallOf, original, placed){
             loops.set(at, at);
         }
     }
-    return { order: blockOrder, loops };
+    return { order: blockOrder, loops, turn };
 }
 
 /**

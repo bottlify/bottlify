@@ -282,6 +282,8 @@ const EMITTED = {
     245: '3bc9f5553c0086e2',
     // Long mode's switch over a loaded entry is picked by its index.
     246: '4ba3de46c4c4c705',
+    // A large loop is no wasm loop only with a large switch in it.
+    247: '14569c75d67cdf34',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -347,6 +349,12 @@ function digest(){
         calls.exportFunction('region', atCall.functionIndex);
         hash.update(`${name}:`).update(calls.toBytes());
     }
+    // A program's own long loop: test eax, eax; jz past the next; inc ecx, forty times, then
+    // dec edx; jnz the first; hlt.
+    const long = [...Array.from({ length: 40 }, ()=>[0x85, 0xc0, 0x74, 0x01, 0x41]).flat(),
+        0x4a, 0x0f, 0x85, 0x31, 0xff, 0xff, 0xff, 0xf4];
+    hash.update('long loop:').update(regionModule({ at: 0x1000, bits: 32,
+        hostFeatures: FEATURES, code: long }).wasm);
     // Long mode's switch whose index its load writes over (`SwitchTable.before`):
     // lea rdx, [rip + 0x19]; and ecx, 1; movsxd rcx, [rdx + rcx*4]; add rcx, rdx; jmp rcx;
     // two cases: inc eax; hlt; and the table at 0x1020.
