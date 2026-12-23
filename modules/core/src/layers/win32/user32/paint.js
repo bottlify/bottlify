@@ -32,10 +32,12 @@
  */
 
 import { PAINTSTRUCT, RECT, readRect, userLayouts, writeFields, writeRect } from './structs.js';
-import { readText } from './unicode.js';
 import { boundsOf, intersectArea, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
 import { lowDword, wholeAddress } from '../common/pointers.js';
+import { paired } from '../common/text.js';
+
+/** @typedef {import('../common/text.js').Text} Text */
 
 /** DrawText's flags. */
 const DT_CENTER = 0x0001;
@@ -1244,10 +1246,10 @@ export function createPaintFunctions(options){
     /**
      * `count` characters of either kind at an address, terminated or not.
      *
-     * @param {number} address @param {number} count @param {boolean} wide
+     * @param {number} address @param {number} count @param {Text} text
      */
-    const readCounted = (address, count, wide)=>guest.text(wholeAddress(address), wide,
-        wide ? count * 2 : count, true);
+    const readCounted = (address, count, text)=>
+        text.counted(wholeAddress(address), Math.max(count, 0));
 
     /**
      * DrawState of either kind of text: text, an icon or a bitmap at a
@@ -1258,9 +1260,9 @@ export function createPaintFunctions(options){
      * (DST_COMPLEX, into a memory context this layer cannot make) is left
      * out; each is said once and the call succeeds.
      *
-     * @param {number[]} args @param {boolean} wide
+     * @param {number[]} args @param {Text} text
      */
-    const drawState = ([hdc, brush, proc, given, length, x, y, cx, cy, flags], wide)=>{
+    const drawState = ([hdc, brush, proc, given, length, x, y, cx, cy, flags], text)=>{
         // Text, a picture's handle, or a procedure's own value, which nothing here reads.
         const data = wholeAddress(Number(given));
         void brush;
@@ -1288,8 +1290,8 @@ export function createPaintFunctions(options){
             // A length of 0 is a terminated string.
             const units = lowDword(length) | 0;
             const string = units > 0
-                ? readCounted(data, units, wide)
-                : readText(host, data, wide, 0x10000);
+                ? readCounted(data, units, text)
+                : text.read(data, 0x10000);
             const sized = (cx | 0) > 0 && (cy | 0) > 0;
             const bounds = { left: x | 0, top: y | 0,
                 right: sized ? (x | 0) + (cx | 0) : 0x7fff,
@@ -1354,15 +1356,15 @@ export function createPaintFunctions(options){
      * draws each line where the layout put it, in the context's own colour and
      * mode.
      *
-     * @param {number[]} args @param {boolean} [wide]  UTF-16 text, as the W calls take.
+     * @param {number[]} args @param {Text} form  UTF-16 text, as the W calls take.
      */
-    const drawText = ([hdc, text, count, rect, format], wide = false)=>{
+    const drawText = ([hdc, text, count, rect, format], form)=>{
         // No context, and the text and the rectangle are not looked at:
         // Windows answers zero before reading either, the UTF-16 form
         // without a word in the last error.
         if (host.draw?.isContext && !host.draw.isContext(hdc >>> 0))
         {
-            if (!wide)
+            if (!form.wide)
             {
                 host.setLastError?.(ERROR_INVALID_HANDLE);
             }
@@ -1374,8 +1376,8 @@ export function createPaintFunctions(options){
         const string = (text >>> 0) === 0 || (count | 0) === 0
             ? ''
             : (count | 0) < 0
-                ? readText(host, text >>> 0, wide, 0x10000)
-                : readCounted(text, count | 0, wide);
+                ? form.read(text >>> 0, 0x10000)
+                : readCounted(text, count | 0, form);
         const bounds = (rect >>> 0) === 0
             ? { left: 0, top: 0, right: 0x7fff, bottom: 0x7fff }
             : readRect(guest, rect);
@@ -1428,14 +1430,14 @@ export function createPaintFunctions(options){
     /**
      * GetTabbedTextExtent of either kind of text.
      *
-     * @param {number[]} args @param {boolean} wide
+     * @param {number[]} args @param {Text} form
      */
-    const tabbedExtent = ([hdc, text, count, positions, stops], wide)=>{
+    const tabbedExtent = ([hdc, text, count, positions, stops], form)=>{
         if ((text >>> 0) === 0 || (count | 0) <= 0)
         {
             return 0;
         }
-        const string = readCounted(text, count | 0, wide);
+        const string = readCounted(text, count | 0, form);
         const cell = cellOf(hdc);
         const widthOf = cell.width ?? ((/** @type {string} */ piece)=>piece.length * cell.cellWidth);
         const given = (stops >>> 0) === 0 ? 0 : Math.min(Math.max(positions | 0, 0), MAX_TAB_STOPS);
@@ -1446,7 +1448,7 @@ export function createPaintFunctions(options){
         return ((cell.cellHeight & 0xffff) << 16 | width & 0xffff) >>> 0;
     };
 
-    const table = {
+    const table = paired(guest, {
         GetDC: {
             sig: 'HDC GetDC(HWND hWnd)',
             /** @param {number[]} args */
@@ -1700,50 +1702,31 @@ export function createPaintFunctions(options){
          * which is what a program uses to lay itself out -- so this has to answer
          * even in a build with nothing to draw on.
          */
-        DrawTextA: {
-            sig: 'int DrawTextA(HDC hdc, LPCSTR lpchText, int cchText, LPRECT lprc, UINT format)',
-            /** @param {number[]} args */
-            handler: args=>drawText(args),
+        DrawText: {
+            text: true,
+            sig: 'int DrawText(HDC hdc, LPCTSTR lpchText, int cchText, LPRECT lprc, UINT format)',
+            handler: (args, text)=>drawText(args, text),
         },
 
         /**
          * DrawTextA with a parameter block on the end -- margins and a tab
          * width -- which the layout above does not use.
          */
-        DrawTextExA: {
-            sig: 'int DrawTextExA(HDC, LPSTR, int, LPRECT, UINT, LPDRAWTEXTPARAMS)',
-            /** @param {number[]} args */
-            handler: args=>drawText(args.slice(0, 5)),
-        },
-
-        /** The same in UTF-16, the count in characters. */
-        DrawTextW: {
-            sig: 'int DrawTextW(HDC, LPCWSTR, int cchText, LPRECT, UINT)',
-            /** @param {number[]} args */
-            handler: args=>drawText(args, true),
-        },
-
-        DrawTextExW: {
-            sig: 'int DrawTextExW(HDC, LPWSTR, int cchText, LPRECT, UINT, LPDRAWTEXTPARAMS)',
-            /** @param {number[]} args */
-            handler: args=>drawText(args.slice(0, 5), true),
+        DrawTextEx: {
+            text: true,
+            sig: 'int DrawTextEx(HDC, LPTSTR, int cchText, LPRECT, UINT, LPDRAWTEXTPARAMS)',
+            handler: (args, text)=>drawText(args.slice(0, 5), text),
         },
 
         /**
          * The width in the low word and the height in the high, the tabs
          * expanded as `tabbedWidth` lays them out; zero for no text.
          */
-        GetTabbedTextExtentA: {
-            sig: 'DWORD GetTabbedTextExtentA(HDC hDC, LPCSTR lpString, int chCount, '
-                + 'int nTabPositions, const INT *lpnTabStopPositions)',
-            /** @param {number[]} args */
-            handler: args=>tabbedExtent(args, false),
-        },
-        GetTabbedTextExtentW: {
-            sig: 'DWORD GetTabbedTextExtentW(HDC hDC, LPCWSTR lpString, int chCount, '
-                + 'int nTabPositions, const INT *lpnTabStopPositions)',
-            /** @param {number[]} args */
-            handler: args=>tabbedExtent(args, true),
+        GetTabbedTextExtent: {
+            text: true,
+            sig: 'DWORD GetTabbedTextExtent(HDC hDC, LPCTSTR lpString, int chCount, int '
+                + 'nTabPositions, const INT *lpnTabStopPositions)',
+            handler: (args, text)=>tabbedExtent(args, text),
         },
 
         /**
@@ -2012,19 +1995,12 @@ export function createPaintFunctions(options){
             },
         },
 
-        DrawStateA: {
-            sig: 'BOOL DrawState(HDC hdc, HBRUSH hbrFore, DRAWSTATEPROC qfnCallBack, '
-                + 'LPARAM lData, WPARAM wData, int x, int y, int cx, int cy, UINT uFlags)',
-            /** @param {number[]} args */
-            handler: args=>drawState(args, false),
-        },
-
         /** DrawStateA with UTF-16 text. */
-        DrawStateW: {
-            sig: 'BOOL DrawStateW(HDC hdc, HBRUSH hbrFore, DRAWSTATEPROC qfnCallBack, '
-                + 'LPARAM lData, WPARAM wData, int x, int y, int cx, int cy, UINT uFlags)',
-            /** @param {number[]} args */
-            handler: args=>drawState(args, true),
+        DrawState: {
+            text: true,
+            sig: 'BOOL DrawState(HDC hdc, HBRUSH hbrFore, DRAWSTATEPROC qfnCallBack, LPARAM '
+                + 'lData, WPARAM wData, int x, int y, int cx, int cy, UINT uFlags)',
+            handler: (args, text)=>drawState(args, text),
         },
 
         /**
@@ -2197,7 +2173,7 @@ export function createPaintFunctions(options){
                     : area.length === 1 ? SIMPLEREGION : COMPLEXREGION;
             },
         },
-    };
+    });
 
     return { table, beginPaint, endPaint, invalidate, validate, updateNow, eraseNow, clientArea,
         cellOf, contextOn, owesPaint, updateOf, refreshContext, forgetContexts };

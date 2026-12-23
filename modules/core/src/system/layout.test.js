@@ -180,3 +180,23 @@ test('a LONG_PTR of the program\'s own comes back every bit of it', ()=>{
         assert.equal(read(port, 0, table, 'own'), value, 'a number, wherever a number holds it');
     }
 });
+
+test('a tchar is a byte in the A form and a word in the W form, embedded and in an array', ()=>{
+    // wingdi.h's shape: a name between dwords, the W form's later fields moved by it.
+    const name = struct([['face', 'tchar', 5]]);
+    const device = struct([['cb', 'u32'], ['name', 'tchar', 3], ['next', 'ptr'], ['font', name],
+        ['pad', 'tchar']]);
+    assert.deepEqual({ ...device.at(4, 1) },
+        { cb: 0, name: 4, next: 8, font: 12, pad: 17, SIZE: 20 });
+    assert.deepEqual({ ...device.at(4, 2) },
+        { cb: 0, name: 4, next: 12, font: 16, pad: 26, SIZE: 28 });
+    assert.deepEqual({ ...device.at(8, 2) },
+        { cb: 0, name: 4, next: 16, font: 24, pad: 34, SIZE: 40 });
+    assert.equal(device.at(8), device.at(8, 1), 'the A form where no unit is named');
+    assert.equal(POINT.at(4, 2), POINT.at(4, 1), 'one table where there is no text in it');
+    const port = bufferPort(new Uint8Array(40));
+    write(port, 0, device.at(4, 1), 'pad', 0x141);
+    write(port, 0, device.at(4, 2), 'pad', 0x141);
+    assert.equal(read(port, 0, device.at(4, 1), 'pad'), 0x41);
+    assert.equal(read(port, 0, device.at(4, 2), 'pad'), 0x141);
+});

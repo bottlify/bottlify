@@ -11,9 +11,10 @@
  * Built once per process and handed to each library (`host.guest`), and to
  * the layers beside it through its api.
  *
- * Text is one reader and one writer with the width a modifier (`text`,
- * `setText`: ANSI or UTF-16), and every A/W pair's guest text goes through
- * them; `cstr`, `wstr`, `writeAnsi` and `writeWide` are the two widths named.
+ * Text is `A` and `W` (`text.js`): one reader and writer at the ANSI page's
+ * width, one at UTF-16's, the same calls on both. `text`, `setText`, `cstr`,
+ * `wstr`, `writeAnsi` and `writeWide` are those two under the names of callers
+ * not yet given a width of their own; their read limits are in bytes.
  * A string read stops at its terminator or at `limit` bytes, whichever comes
  * first: a handler's limit is the most of a string it reads (a fixed char[32]
  * field holds exactly that, terminated or not), so a longer string is cut
@@ -22,10 +23,8 @@
  * there is a fault, as the processor's would be.
  */
 
-import { readGuestText } from '../../../system/text.js';
-import { encodeAnsiInto } from '../kernel32/locale.js';
+import { createTexts } from './text.js';
 import { readGuid, parseGuid } from '../../../system/guid.js';
-import { encodeUtf16Into } from './utf16.js';
 import { createPort, verifyGuestRange } from '../../../system/port.js';
 import { ByteRange } from '../../../system/byte-range.js';
 
@@ -36,12 +35,13 @@ import { ByteRange } from '../../../system/byte-range.js';
  *     writable?: (address: number, length: number) =>
  *         { bytes: Uint8Array, close: (written: boolean) => void } | null,
  *     assert?: (address: number, length: number, mode: 'read' | 'write') => void,
- *     scanCString: (address: number, limit?: number) => { index: number },
- *     scanWideString: (address: number, limit?: number) => number }} GuestMemory
+ * } & import('./text.js').TextMemory} GuestMemory
  */
 
 /**
  * @typedef {Object} GuestText
+ * @property {import('./text.js').Text} A  Text in the process's ANSI page.
+ * @property {import('./text.js').Text} W  Text in UTF-16.
  * @property {import('../../../system/byte-range.js').ByteRun} [run]  The owning process run.
  * @property {GuestMemory['writable']} [writable]  A synchronous write into guest RAM.
  * @property {GuestMemory['assert']} [assertRange]  The main memory port checks a whole span
@@ -86,12 +86,6 @@ import { ByteRange } from '../../../system/byte-range.js';
  */
 export const WHOLE = 0x7ffffffe;
 
-/** The shared conversion block never grows with the caller's string. */
-const textScratch = new Uint8Array(8192);
-
-/** @param {unknown} e */
-const unterminated = e=>/** @type {{ code?: unknown }} */ (e)?.code === 'UNTERMINATED';
-
 /**
  * @param {GuestMemory} memory
  * @param {4 | 8} [pointerSize]
@@ -99,70 +93,23 @@ const unterminated = e=>/** @type {{ code?: unknown }} */ (e)?.code === 'UNTERMI
  * @returns {Guest}
  */
 export function createGuest(memory, pointerSize = 4, canWriteDirectly){
-    const { writeU8, writeBytes } = memory;
+    const { writeBytes } = memory;
+    const port = createPort(memory, pointerSize);
+    const { A, W } = createTexts(memory, port);
+    /** A limit in bytes as the text's units: a wide string's odd last byte is none.
+     * @param {import('./text.js').Text} at @param {number | undefined} limit */
+    const units = (at, limit)=>(at === W && limit !== undefined ? Math.floor(limit / 2) : limit);
     /** @type {GuestText['stringByteLength']} */
-    const stringByteLength = (address, wide, limit = wide ? 8192 : 4096)=>{
-        // A whole number of units: a wide string's odd last byte is no unit.
-        const most = wide ? Math.floor((limit ?? 0) / 2) * 2 : (limit ?? 0);
-        let length = most;
-        try
-        {
-            length = wide ? memory.scanWideString(address, limit) * 2
-                : memory.scanCString(address, limit).index;
-        }
-        catch (e){
-            if (!unterminated(e))
-            {
-                throw e;
-            }
-        }
-        return length;
+    const stringByteLength = (address, wide, limit)=>{
+        const at = wide ? W : A;
+        return at.span(address, units(at, limit)) * at.unit;
     };
     /** @type {GuestText['text']} */
     const text = (address, wide, limit, counted = false)=>{
-        const span = counted ? (wide ? Math.floor((limit ?? 0) / 2) * 2 : (limit ?? 0))
-            : stringByteLength(address, wide, limit);
-        return counted && span <= 0 ? ''
-            : readGuestText(port.foldBytes, address, span, wide, memory.readInto);
+        const at = wide ? W : A;
+        const most = units(at, limit);
+        return at.counted(address, counted ? Math.max(most ?? 0, 0) : at.span(address, most));
     };
-    /** @type {GuestText['setText']} */
-    const setText = (address, value, wide, room = Infinity, terminated = true)=>{
-        if (room <= 0)
-        {
-            return 0;
-        }
-        const end = terminated ? 1 : 0;
-        const count = Math.min(value.length, room - end);
-        const length = wide ? (count + end) * 2 : count;
-        if (length > textScratch.length)
-        {
-            // Validate the same span a single write covered before splitting it.
-            memory.assert?.(address, length, 'write');
-        }
-        let at = 0;
-        do {
-            const size = Math.min(length - at, textScratch.length);
-            const bytes = textScratch.subarray(0, size);
-            if (wide)
-            {
-                const last = terminated && at + size === length;
-                encodeUtf16Into(bytes, 0, value, last, size / 2 - (last ? 1 : 0), at / 2);
-            }
-            else
-            {
-                encodeAnsiInto(value, bytes, 0, at, size);
-            }
-            writeBytes(address + at, bytes);
-            at += size;
-        }
-        while (at < length);
-        if (!wide && terminated)
-        {
-            writeU8(address + count, 0);
-        }
-        return count;
-    };
-    const port = createPort(memory, pointerSize);
     /** @type {Guest} */
     const guest = {
         ...port,
@@ -172,11 +119,14 @@ export function createGuest(memory, pointerSize = 4, canWriteDirectly){
         stringByteLength,
         text,
         optionalText: (address, wide, limit)=>(address === 0 ? null : text(address, wide, limit)),
-        setText,
+        A,
+        W,
+        setText: (address, value, wide, room, terminated)=>
+            (wide ? W : A).write(address, value, room, terminated),
         cstr: (address, limit)=>text(address, false, limit),
         wstr: (address, limit)=>text(address, true, limit),
-        writeAnsi: (address, value, room)=>setText(address, value, false, room),
-        writeWide: (address, value, room)=>setText(address, value, true, room),
+        writeAnsi: (address, value, room)=>A.write(address, value, room),
+        writeWide: (address, value, room)=>W.write(address, value, room),
         // Formatted where it lies: nothing runs between the read and the text.
         guid: address=>readGuid(port, address),
         method: (object, slot)=>port.ptr(port.ptr(object) + slot * pointerSize),

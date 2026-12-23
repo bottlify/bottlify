@@ -1,0 +1,332 @@
+{
+ "audio/dsound": {
+  "pairs": 2,
+  "bodies": 0,
+  "flags": 4,
+  "factories": 0
+ },
+ "filesystem/internal": {
+  "pairs": 0,
+  "bodies": 0,
+  "flags": 7,
+  "factories": 0
+ },
+ "graphics/d3d8": {
+  "pairs": 0,
+  "bodies": 0,
+  "flags": 1,
+  "factories": 0
+ },
+ "graphics/glu": {
+  "pairs": 0,
+  "bodies": 0,
+  "flags": 1,
+  "factories": 0
+ },
+ "graphics/opengl": {
+  "pairs": 2,
+  "bodies": 0,
+  "flags": 4,
+  "factories": 0
+ },
+ "graphics/seam": {
+  "pairs": 2,
+  "bodies": 0,
+  "flags": 0,
+  "factories": 0
+ },
+ "input/dinput": {
+  "pairs": 1,
+  "bodies": 0,
+  "flags": 6,
+  "factories": 0
+ },
+ "loader/internal": {
+  "pairs": 0,
+  "bodies": 0,
+  "flags": 2,
+  "factories": 0
+ },
+ "win32/advapi32": {
+  "pairs": 89,
+  "bodies": 3,
+  "flags": 55,
+  "factories": 0
+ },
+ "win32/advpack": {
+  "pairs": 1,
+  "bodies": 0,
+  "flags": 2,
+  "factories": 0
+ },
+ "win32/avifil32": {
+  "pairs": 2,
+  "bodies": 0,
+  "flags": 0,
+  "factories": 0
+ },
+ "win32/cfgmgr32": {
+  "pairs": 1,
+  "bodies": 0,
+  "flags": 1,
+  "factories": 0
+ },
+ "win32/comctl32": {
+  "pairs": 3,
+  "bodies": 0,
+  "flags": 49,
+  "factories": 0
+ },
+ "win32/comdlg32": {
+  "pairs": 10,
+  "bodies": 0,
+  "flags": 5,
+  "factories": 0
+ },
+ "win32/common": {
+  "pairs": 0,
+  "bodies": 0,
+  "flags": 8,
+  "factories": 0
+ },
+ "win32/crypt32": {
+  "pairs": 6,
+  "bodies": 0,
+  "flags": 6,
+  "factories": 0
+ },
+ "win32/d3dx10": {
+  "pairs": 0,
+  "bodies": 0,
+  "flags": 10,
+  "factories": 0
+ },
+ "win32/d3dx11": {
+  "pairs": 1,
+  "bodies": 0,
+  "flags": 0,
+  "factories": 0
+ },
+ "win32/d3dx9": {
+  "pairs": 4,
+  "bodies": 0,
+  "flags": 17,
+  "factories": 0
+ },
+ "win32/dbghelp": {
+  "pairs": 0,
+  "bodies": 0,
+  "flags": 1,
+  "factories": 0
+ },
+ "win32": {
+  "pairs": 2,
+  "bodies": 0,
+  "flags": 0,
+  "factories": 0
+ },
+ "win32/display": {
+  "pairs": 2,
+  "bodies": 0,
+  "flags": 3,
+  "factories": 0
+ },
+ "win32/dplayx": {
+  "pairs": 2,
+  "bodies": 0,
+  "flags": 16,
+  "factories": 0
+ },
+ "win32/dsetup": {
+  "pairs": 4,
+  "bodies": 0,
+  "flags": 1,
+  "factories": 0
+ },
+ "win32/gdi32": {
+  "pairs": 39,
+  "bodies": 3,
+  "flags": 12,
+  "factories": 0
+ },
+ "win32/gdiplus": {
+  "pairs": 2,
+  "bodies": 1,
+  "flags": 4,
+  "factories": 0
+ },
+ "win32/imm32": {
+  "pairs": 9,
+  "bodies": 1,
+  "flags": 0,
+  "factories": 0
+ },
+ "win32/iphlpapi": {
+  "pairs": 3,
+  "bodies": 0,
+  "flags": 3,
+  "factories": 0
+ },
+ "win32/kernel32": {
+  "pairs": 161,
+  "bodies": 12,
+  "flags": 94,
+  "factories": 0
+ },
+ "win32/libcef": {
+  "pairs": 0,
+  "bodies": 0,
+  "flags": 2,
+  "factories": 0
+ },
+ "win32/loadperf": {
+  "pairs": 2,
+  "bodies": 0,
+  "flags": 1,
+  "factories": 0
+ },
+ "win32/lz32": {
+  "pairs": 1,
+  "bodies": 0,
+  "flags": 0,
+  "factories": 0
+ },
+ "win32/mpr": {
+  "pairs": 4,
+  "bodies": 0,
+  "flags": 0,
+  "factories": 0
+ },
+ "win32/msacm32": {
+  "pairs": 5,
+  "bodies": 0,
+  "flags": 8,
+  "factories": 0
+ },
+ "win32/msi": {
+  "pairs": 0,
+  "bodies": 0,
+  "flags": 120,
+  "factories": 2
+ },
+ "win32/mspatcha": {
+  "pairs": 4,
+  "bodies": 0,
+  "flags": 3,
+  "factories": 0
+ },
+ "win32/msvcrt": {
+  "pairs": 0,
+  "bodies": 0,
+  "flags": 19,
+  "factories": 0
+ },
+ "win32/msvfw32": {
+  "pairs": 1,
+  "bodies": 0,
+  "flags": 0,
+  "factories": 0
+ },
+ "win32/ntdll": {
+  "pairs": 8,
+  "bodies": 0,
+  "flags": 10,
+  "factories": 0
+ },
+ "win32/offline": {
+  "pairs": 1,
+  "bodies": 0,
+  "flags": 0,
+  "factories": 0
+ },
+ "win32/oleaut32": {
+  "pairs": 0,
+  "bodies": 0,
+  "flags": 1,
+  "factories": 0
+ },
+ "win32/oledlg": {
+  "pairs": 3,
+  "bodies": 0,
+  "flags": 3,
+  "factories": 0
+ },
+ "win32/power": {
+  "pairs": 3,
+  "bodies": 0,
+  "flags": 0,
+  "factories": 0
+ },
+ "win32/rpcrt4": {
+  "pairs": 6,
+  "bodies": 0,
+  "flags": 8,
+  "factories": 0
+ },
+ "win32/secur32": {
+  "pairs": 8,
+  "bodies": 1,
+  "flags": 1,
+  "factories": 0
+ },
+ "win32/setupapi": {
+  "pairs": 7,
+  "bodies": 0,
+  "flags": 93,
+  "factories": 1
+ },
+ "win32/sfc": {
+  "pairs": 1,
+  "bodies": 0,
+  "flags": 0,
+  "factories": 0
+ },
+ "win32/shell32": {
+  "pairs": 24,
+  "bodies": 3,
+  "flags": 24,
+  "factories": 0
+ },
+ "win32/shlwapi": {
+  "pairs": 51,
+  "bodies": 3,
+  "flags": 4,
+  "factories": 4
+ },
+ "win32/user32": {
+  "pairs": 0,
+  "bodies": 0,
+  "flags": 48,
+  "factories": 0
+ },
+ "win32/version": {
+  "pairs": 4,
+  "bodies": 0,
+  "flags": 0,
+  "factories": 0
+ },
+ "win32/wininet": {
+  "pairs": 44,
+  "bodies": 0,
+  "flags": 24,
+  "factories": 0
+ },
+ "win32/winmm": {
+  "pairs": 23,
+  "bodies": 1,
+  "flags": 11,
+  "factories": 0
+ },
+ "win32/winspool": {
+  "pairs": 10,
+  "bodies": 0,
+  "flags": 4,
+  "factories": 0
+ },
+ "win32/wsock32": {
+  "pairs": 2,
+  "bodies": 0,
+  "flags": 0,
+  "factories": 0
+ }
+}
