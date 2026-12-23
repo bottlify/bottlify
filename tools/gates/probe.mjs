@@ -43,7 +43,7 @@ export async function probe({ attempts = 3 } = {}){
             return await singleProbe(attempt);
         } catch (e){
             lastError = e;
-            console.error(`probe attempt ${attempt}/${attempts} failed: ${e.message}`);
+            console.error(`probe attempt ${attempt}/${attempts} failed: ${/** @type {Error} */ (e).message}`);
         }
     }
     throw lastError;
@@ -81,7 +81,7 @@ async function singleProbe(attempt){
                 + `${params.exceptionDetails?.exception?.description ?? JSON.stringify(params)}`);
         });
         cdp.on('Runtime.consoleAPICalled', params=>{
-            const text = (params.args ?? []).map(arg=>arg.value ?? arg.description ?? '').join(' ');
+            const text = (params.args ?? []).map((/** @type {any} */ arg)=>arg.value ?? arg.description ?? '').join(' ');
             pageEvents.push(`console: ${text}`);
         });
 
@@ -130,7 +130,7 @@ async function singleProbe(attempt){
                 );
                 debugText = debug.result?.value ?? JSON.stringify(debug);
             } catch (e){
-                debugText = `debug-eval failed: ${e.message}`;
+                debugText = `debug-eval failed: ${/** @type {Error} */ (e).message}`;
             }
             throw new Error(`worker did not answer ping within 10s; page: ${debugText}; `
                 + `events: ${pageEvents.join(' | ')}`);
@@ -165,7 +165,7 @@ export async function runProbeAndExit(){
         console.log(JSON.stringify(result, null, 2));
         return result.ok ? 0 : 1;
     } catch (e){
-        console.error(`probe failed: ${e.message}`);
+        console.error(`probe failed: ${/** @type {Error} */ (e).message}`);
         return 1;
     }
 }

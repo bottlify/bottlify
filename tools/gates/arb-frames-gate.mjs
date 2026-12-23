@@ -31,7 +31,9 @@ import { fileURLToPath } from 'node:url';
 import { launchWithGpu, shutdown } from '../lib/browser.mjs';
 import { CdpEndpoint, openPage } from '../lib/cdp.mjs';
 import { serveStatic } from '../lib/server.mjs';
+import { CANVAS_ON_TEXTURE } from '../lib/canvas-texture.mjs';
 import { isMain } from '../lib/common.mjs';
+import { openGatePage } from './gate-page.mjs';
 import { glArbProgram } from '../fixtures/gl-arb-program.mjs';
 
 const TOOL_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
@@ -53,7 +55,11 @@ const number = (flag, fallback)=>{
 export async function arbFramesGate({ frames = 30, seconds = 60, headed = false } = {}){
     const folder = mkdtempSync(join(tmpdir(), 'bottlify-arb-'));
     writeFileSync(join(folder, 'entry.exe'), glArbProgram());
+    let software = false;
     const server = await serveStatic({
+        // A software GPU loses its device to a real canvas (`canvas-texture.mjs`).
+        script: (pathname, code)=>(software && pathname.endsWith('.worker.js')
+            ? `${code}\n${CANVAS_ON_TEXTURE}` : code),
         sandboxDir: PACKAGE_DIR,
         srcDir: join(PACKAGE_DIR, 'src'),
         extra: [
@@ -71,6 +77,9 @@ export async function arbFramesGate({ frames = 30, seconds = 60, headed = false 
     {
         cdp = new CdpEndpoint(browser.browserWs);
         await cdp.open();
+        const ask = await openGatePage(cdp, server.port, '/gate/');
+        software = await ask('navigator.gpu?.requestAdapter()'
+            + '.then(one => one?.info?.architecture === \'swiftshader\')') === true;
         const { sessionId } = await openPage(cdp,
             `http://127.0.0.1:${server.port}/gate/arb-frames.html`);
         await cdp.send('Runtime.enable', {}, sessionId);

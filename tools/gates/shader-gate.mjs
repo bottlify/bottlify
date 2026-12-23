@@ -30,9 +30,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchWithGpu, shutdown } from '../lib/browser.mjs';
-import { CdpEndpoint } from '../lib/cdp.mjs';
-import { serveStatic } from '../lib/server.mjs';
+import { onGatePage, sound } from './gate-page.mjs';
 import { buildCase, PROFILES } from './shader-cases.mjs';
 import { isMain } from '../lib/common.mjs';
 
@@ -263,7 +261,7 @@ function pageRunner(){
             { binding: 2, resource: { buffer: intBuffer(device, bools, UNIFORM) } },
         ] });
     };
-    /** @param {any} device @param {any} buffer @param {number} size */
+    /** @param {any} device @param {any} source @param {number} size */
     const readBack = async(device, source, size)=>{
         const staging = device.createBuffer({ size, usage: MAP_READ | COPY_DST });
         const encoder = device.createCommandEncoder();
@@ -555,49 +553,13 @@ async function main(){
     const seed = Number(flag('--seed', '1'));
     const length = Number(flag('--length', '10'));
     const profiles = flag('--profiles', Object.keys(PROFILES).join(',')).split(',');
-    const server = await serveStatic({ sandboxDir: TOOL_ROOT, srcDir: TOOL_ROOT });
-    // `--chrome-flag X`, repeatable: `--use-webgpu-adapter=swiftshader` runs the
-    // gate on the software adapter a CI runner without a GPU has.
-    const extraFlags = process.argv.flatMap((arg, at)=>(arg === '--chrome-flag'
-        ? [process.argv[at + 1]] : []));
-    const browser = await launchWithGpu({ headed: process.argv.includes('--headed'), extraFlags });
-    /** @type {CdpEndpoint | null} */
-    let cdp = null;
     /** @type {any[]} */
     const failures = [];
     /** @type {Record<string, { cases: number, passed: number, undefinedComponents: number,
         filled: number, unsettled: number }>} */
     const byProfile = {};
     let adapter = null;
-    try
-    {
-        cdp = new CdpEndpoint(browser.browserWs);
-        await cdp.open();
-        const { targetId } = await cdp.send('Target.createTarget',
-            { url: `http://127.0.0.1:${server.port}/sandbox/shader-gate.html` });
-        const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
-        await cdp.send('Runtime.enable', {}, sessionId);
-        // A new target answers on about:blank first, where there is no
-        // navigator.gpu; the runner goes in once the gate's own page is up.
-        for (let tries = 0; ; tries++)
-        {
-            const loaded = await cdp.send('Runtime.evaluate', {
-                expression: 'location.pathname.endsWith(\'shader-gate.html\')'
-                    + ' && document.readyState === \'complete\'',
-                returnByValue: true,
-            }, sessionId);
-            if (loaded.result?.value === true)
-            {
-                break;
-            }
-            if (tries > 100)
-            {
-                throw new Error('the gate page did not load');
-            }
-            await new Promise(done=>setTimeout(done, 100));
-        }
-        await cdp.send('Runtime.evaluate', { expression: `(${pageRunner.toString()})(); null` },
-            sessionId);
+    await onGatePage([pageRunner], async call=>{
         for (const profile of profiles)
         {
             const cases = Array.from({ length: count },
@@ -606,19 +568,7 @@ async function main(){
                 constants: c.constants, ints: c.ints, bools: c.bools,
                 viewportRegister: c.viewportRegister, biasRegister: c.biasRegister,
                 texels: c.texels }));
-            const answer = await cdp.send('Runtime.evaluate', {
-                expression: `gateRun(${JSON.stringify(plans)}).then(r => JSON.stringify(r))`,
-                awaitPromise: true, returnByValue: true,
-            }, sessionId);
-            if (answer.exceptionDetails)
-            {
-                throw new Error(`page threw: ${JSON.stringify(answer.exceptionDetails)}`);
-            }
-            const ran = JSON.parse(answer.result.value);
-            if (ran.error)
-            {
-                throw new Error(`no device: ${ran.error}`);
-            }
+            const ran = sound(await call('gateRun', plans));
             adapter = ran.adapter;
             const stats = { cases: cases.length, passed: 0, undefinedComponents: 0, filled: 0,
                 unsettled: 0 };
@@ -655,13 +605,7 @@ async function main(){
                 + `${stats.unsettled ? `, ${stats.unsettled} reading where the GPU's rounding`
                     + ' decides, not compared' : ''}`);
         }
-    }
-    finally
-    {
-        cdp?.close();
-        await shutdown(browser);
-        await server.close();
-    }
+    });
     mkdirSync(REPORTS_DIR, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const reportPath = join(REPORTS_DIR, `shader-gate-${stamp}.json`);

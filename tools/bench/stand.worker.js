@@ -37,6 +37,7 @@ async function recordOf(){
         const record = await packed.json();
         return { ...record, images: async name=>bytesOf(record.workloads[name].image) };
     }
+    /** @type {any} */
     const record = await (await fetch(here('expected.json'))).json();
     return {
         ...record,
@@ -87,10 +88,10 @@ self.onmessage = async(/** @type {MessageEvent} */ event)=>{
         let saidAt = 0;
         const rows = await runStand(arms, workloads, {
             warm: record.warm, warmMs, rounds, windowMs, timed, work, now: ()=>performance.now(),
-            expected: recordFor(record, cork), onRow: row=>self.postMessage({ row }),
+            expected: recordFor(/** @type {any} */ (record), cork), onRow: (/** @type {any} */ row)=>self.postMessage({ row }),
             // Where a run is, a few times a second: a phone takes minutes on one
             // workload (calls4096's 4100 regions are as many modules to compile).
-            onProgress: (name, step)=>{
+            onProgress: (/** @type {string} */ name, /** @type {string} */ step)=>{
                 if (performance.now() - saidAt > 250)
                 {
                     saidAt = performance.now();

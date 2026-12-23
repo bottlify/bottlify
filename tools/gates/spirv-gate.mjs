@@ -29,18 +29,18 @@
  */
 
 import { GATE_FIXTURES } from './spirv-gate-fixtures.mjs';
-import { launchWithGpu, shutdown } from '../lib/browser.mjs';
-import { CdpEndpoint } from '../lib/cdp.mjs';
-import { serveStatic } from '../lib/server.mjs';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { onGatePage, sound } from './gate-page.mjs';
 import { GL } from '../../modules/core/src/layers/graphics/opengl/constants.js';
 import { computeRig } from '../../modules/core/src/layers/graphics/opengl/compute-fixture.js';
+import { isMain } from '../lib/common.mjs';
 import { spirvBytes } from '../../modules/core/src/layers/graphics/opengl/spirv-fixtures.js';
 
-const TOOL_ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
 
-/** Each case's output words, whether they are floats, and the constants it is specialized with. */
+/**
+ * Each case's output words, whether they are floats, and the constants it is specialized with.
+ *
+ * @type {{ name: string, outWords: number, floats?: boolean, spec?: Record<number, number> }[]}
+ */
 const CASES = [
     { name: 'ints', outWords: 64 * 8 },
     { name: 'floats', outWords: 64 * 8, floats: true },
@@ -140,9 +140,12 @@ async function record(c, arm){
         layouts: pipeline.layout.descriptor.bindGroupLayouts.map((/** @type {any} */ l)=>
             l.descriptor.entries),
         groups: dispatched.groups.map((/** @type {any} */ g)=>g.descriptor.entries
-            .map((/** @type {any} */ e)=>({ binding: e.binding,
-                bytes: Array.from(e.resource.buffer.bytes), offset: e.resource.offset ?? 0,
-                size: e.resource.size }))),
+            // The bytes bound alone: a small buffer lies in a room of megabytes with others.
+            .map((/** @type {any} */ e)=>{
+                const { buffer, offset = 0, size = buffer.bytes.length - offset } = e.resource;
+                return { binding: e.binding,
+                    bytes: Array.from(buffer.bytes.subarray(offset, offset + size)) };
+            })),
         grid: dispatched.grid,
     };
 }
@@ -150,9 +153,10 @@ async function record(c, arm){
 /** What runs in the page: each recorded dispatch on the device, every buffer read back. */
 function pageRunner(){
     const page = /** @type {any} */ (globalThis);
+    const { GPUBufferUsage, GPUMapMode } = page;
     /** @param {any[]} plans */
     page.spirvRun = async plans=>{
-        const adapter = await navigator.gpu?.requestAdapter();
+        const adapter = await /** @type {any} */ (navigator).gpu?.requestAdapter();
         if (!adapter)
         {
             return { error: 'no adapter' };
@@ -194,8 +198,7 @@ function pageRunner(){
                         bytes.set(e.bytes);
                         device.queue.writeBuffer(buffer, 0, bytes);
                         made.push({ buffer, size });
-                        return { binding: e.binding, resource: { buffer, offset: e.offset,
-                            size: e.size } };
+                        return { binding: e.binding, resource: { buffer } };
                     }) }));
             });
             pass.dispatchWorkgroups(...plan.grid);
@@ -273,53 +276,8 @@ async function main(){
             plans.push(plan);
         }
     }
-    const extraFlags = process.argv.flatMap((arg, at)=>(arg === '--chrome-flag'
-        ? [process.argv[at + 1]] : []));
-    const server = await serveStatic({ sandboxDir: TOOL_ROOT, srcDir: TOOL_ROOT });
-    const browser = await launchWithGpu({ headed: process.argv.includes('--headed'), extraFlags });
-    /** @type {CdpEndpoint | null} */
-    let cdp = null;
-    try
-    {
-        cdp = new CdpEndpoint(browser.browserWs);
-        await cdp.open();
-        const { targetId } = await cdp.send('Target.createTarget',
-            { url: `http://127.0.0.1:${server.port}/sandbox/shader-gate.html` });
-        const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
-        await cdp.send('Runtime.enable', {}, sessionId);
-        for (let tries = 0; ; tries++)
-        {
-            const loaded = await cdp.send('Runtime.evaluate', {
-                expression: 'location.pathname.endsWith(\'shader-gate.html\')'
-                    + ' && document.readyState === \'complete\'',
-                returnByValue: true,
-            }, sessionId);
-            if (loaded.result?.value === true)
-            {
-                break;
-            }
-            if (tries > 100)
-            {
-                throw new Error('the gate page did not load');
-            }
-            await new Promise(done=>setTimeout(done, 100));
-        }
-        await cdp.send('Runtime.evaluate', { expression: `(${pageRunner.toString()})(); null` },
-            sessionId);
-        const answer = await cdp.send('Runtime.evaluate', {
-            expression: `spirvRun(${JSON.stringify(plans.filter(p=>!p.error))})`
-                + '.then(r => JSON.stringify(r))',
-            awaitPromise: true, returnByValue: true,
-        }, sessionId);
-        if (answer.exceptionDetails)
-        {
-            throw new Error(`page threw: ${JSON.stringify(answer.exceptionDetails)}`);
-        }
-        const ran = JSON.parse(answer.result.value);
-        if (ran.error)
-        {
-            throw new Error(`no device: ${ran.error}`);
-        }
+    await onGatePage([pageRunner], async call=>{
+        const ran = sound(await call('spirvRun', plans.filter(p=>!p.error)));
         console.log(`adapter: ${ran.adapter || 'not said'}`);
         let next = 0;
         const outputs = plans.map(p=>(p.error ? null : ran.results[next++]));
@@ -352,15 +310,12 @@ async function main(){
                 bad += differ.length > 0 ? 1 : 0;
             });
         });
-    }
-    finally
-    {
-        cdp?.close();
-        await shutdown(browser);
-        await server.close();
-    }
+    });
     console.log(bad === 0 ? 'spirv gate: every arm the same' : `spirv gate: ${bad} failed`);
     process.exitCode = bad === 0 ? 0 : 1;
 }
 
-await main();
+if (isMain(import.meta.url))
+{
+    await main();
+}

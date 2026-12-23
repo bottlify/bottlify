@@ -22,9 +22,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchWithGpu, shutdown } from '../lib/browser.mjs';
-import { CdpEndpoint } from '../lib/cdp.mjs';
-import { serveStatic } from '../lib/server.mjs';
+import { onGatePage, sound } from './gate-page.mjs';
 import { generator } from './shader-cases.mjs';
 import {
     LIGHTS, UNIFORM, UNIFORM_STRUCT, lightingFunction, lightingStateOf, writeLighting,
@@ -262,10 +260,6 @@ async function main(){
     const count = Number(flag('--count', '60'));
     const vertices = Number(flag('--vertices', '32'));
     const seed = Number(flag('--seed', '1'));
-    const server = await serveStatic({ sandboxDir: TOOL_ROOT, srcDir: TOOL_ROOT });
-    const browser = await launchWithGpu({ headed: process.argv.includes('--headed') });
-    /** @type {CdpEndpoint | null} */
-    let cdp = null;
     const cases = Array.from({ length: count }, (_, k)=>buildCase(seed * 1000003 + k, vertices));
     /** @type {any[]} */
     const failures = [];
@@ -273,47 +267,8 @@ async function main(){
     let unsettled = 0;
     /** @type {any} */
     let adapter;
-    try
-    {
-        cdp = new CdpEndpoint(browser.browserWs);
-        await cdp.open();
-        const { targetId } = await cdp.send('Target.createTarget',
-            { url: `http://127.0.0.1:${server.port}/sandbox/shader-gate.html` });
-        const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
-        await cdp.send('Runtime.enable', {}, sessionId);
-        for (let tries = 0; ; tries++)
-        {
-            const loaded = await cdp.send('Runtime.evaluate', {
-                expression: 'location.pathname.endsWith(\'shader-gate.html\')'
-                    + ' && document.readyState === \'complete\'',
-                returnByValue: true,
-            }, sessionId);
-            if (loaded.result?.value === true)
-            {
-                break;
-            }
-            if (tries > 100)
-            {
-                throw new Error('the gate page did not load');
-            }
-            await new Promise(done=>setTimeout(done, 100));
-        }
-        await cdp.send('Runtime.evaluate', { expression: `(${pageRunner.toString()})(); null` },
-            sessionId);
-        const answer = await cdp.send('Runtime.evaluate', {
-            expression: `gateRun(${JSON.stringify(cases.map(pagePlan))})`
-                + '.then(r => JSON.stringify(r))',
-            awaitPromise: true, returnByValue: true,
-        }, sessionId);
-        if (answer.exceptionDetails)
-        {
-            throw new Error(`page threw: ${JSON.stringify(answer.exceptionDetails)}`);
-        }
-        const ran = JSON.parse(answer.result.value);
-        if (ran.error)
-        {
-            throw new Error(`no device: ${ran.error}`);
-        }
+    await onGatePage([pageRunner], async call=>{
+        const ran = sound(await call('gateRun', cases.map(pagePlan)));
         adapter = ran.adapter;
         cases.forEach((c, at)=>{
             const result = ran.results[at];
@@ -334,13 +289,7 @@ async function main(){
                     ...verdict });
             }
         });
-    }
-    finally
-    {
-        cdp?.close();
-        await shutdown(browser);
-        await server.close();
-    }
+    });
     console.log(`lighting: ${passed}/${count} setups pass, ${count * vertices} vertices`
         + `${unsettled ? `, ${unsettled} on an edge the last bit decides, not compared` : ''}`);
     mkdirSync(REPORTS_DIR, { recursive: true });
