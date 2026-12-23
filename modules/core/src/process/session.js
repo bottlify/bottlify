@@ -46,9 +46,10 @@ export async function openSession(deps){
     const system = deps.system ?? null;
     const remote = system?.remote === true;
     /** @type {{ storage: any, owner: object | null,
-     *     waiting: { self: object, start: () => void }[] } | null} */
+     *     saved: Promise<unknown>, waiting: { self: object, start: () => void }[] } | null} */
     const run = system && !remote
-        ? (system.session ??= { storage: null, owner: null, waiting: [] }) : null;
+        ? (system.session ??= { storage: null, owner: null,
+            saved: Promise.resolve(), waiting: [] }) : null;
     const storage = run?.storage ?? resolveStorage(options.storage, options.id ?? 'session');
     if (run)
     {
@@ -80,7 +81,7 @@ export async function openSession(deps){
     const persist = remote ? null : storage.save;
     /** @type {ReturnType<typeof coalescedSaver> | null} */
     let saver = null;
-    let stopSaving = ()=>{};
+    let stopHearing = ()=>{};
     const start = ()=>{
         if (!persist)
         {
@@ -120,7 +121,7 @@ export async function openSession(deps){
         // The hive is the run's and outlives this machine: the subscription
         // goes with it (`dispose`).
         const stopRegistry = registry.onChanged(()=>save([{ kind: 'registry' }]));
-        stopSaving = ()=>{
+        stopHearing = ()=>{
             filesystem.onChanged(()=>{});
             stopRegistry();
         };
@@ -139,10 +140,12 @@ export async function openSession(deps){
         run.waiting.push({ self, start });
     }
     // Its machine is about to go: what it noted is saved now, and the saving
-    // passes to the next process standing here, the store with it.
-    const stopSavingRegistry = ()=>{
-        saver?.flush();
-        stopSaving();
+    // passes to the next process standing here, the store with it. Nothing the
+    // files are read from may go before the promise answered - the run waits for
+    // it as it ends (`run.saved`), and not the next process.
+    const stopSaving = ()=>{
+        const saved = Promise.resolve(saver?.finish());
+        stopHearing();
         saver = null;
         if (run && run.owner === self)
         {
@@ -158,9 +161,13 @@ export async function openSession(deps){
         {
             run.waiting = run.waiting.filter(waiting=>waiting.self !== self);
         }
+        if (run)
+        {
+            run.saved = Promise.all([run.saved, saved]);
+        }
+        return saved;
     };
-    const flush = ()=>saver?.flush() ?? Promise.resolve();
-    return { seeded, saver: { flush }, stopSavingRegistry };
+    return { seeded, stopSaving };
 }
 
 /** Sessions laid under a volume in this thread: each one's pieces under a name of its own. */

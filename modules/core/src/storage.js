@@ -884,6 +884,14 @@ export function coalescedSaver({ snapshot, persist, settleMs = 250, schedule, cl
     /** @type {Promise<unknown> | null} */
     let inFlight = null;
 
+    /** What is pending and the session as it stands now: called, they go to the store. */
+    const taken = ()=>{
+        const changes = [...pending.values()];
+        pending = new Map();
+        const session = snapshot();
+        return ()=>persist(session, changes);
+    };
+
     const flush = ()=>{
         timer = null;
         if (inFlight)
@@ -894,10 +902,8 @@ export function coalescedSaver({ snapshot, persist, settleMs = 250, schedule, cl
         {
             return Promise.resolve();
         }
-        const changes = [...pending.values()];
-        pending = new Map();
         const began = now();
-        inFlight = Promise.resolve(persist(snapshot(), changes)).finally(()=>{
+        inFlight = Promise.resolve(taken()()).finally(()=>{
             lastMs = now() - began;
             inFlight = null;
             if (pending.size > 0 && timer === null)
@@ -924,6 +930,19 @@ export function coalescedSaver({ snapshot, persist, settleMs = 250, schedule, cl
         },
         /** Saves what is pending now rather than after it settles. */
         flush,
+        /**
+         * Saves what is pending as the volume goes: behind a save under way, but of the
+         * session as it stands now - taken after, it would be an empty one.
+         *
+         * @returns {Promise<unknown>}  once the last save is done
+         */
+        finish(){
+            if (!inFlight || pending.size === 0)
+            {
+                return flush();
+            }
+            return inFlight.catch(()=>{}).then(taken());
+        },
         /** Changes noted and not yet handed to the store, each file once. */
         get pending(){
             return pending.size;
