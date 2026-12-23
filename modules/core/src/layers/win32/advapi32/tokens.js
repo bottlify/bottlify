@@ -2095,10 +2095,8 @@ export function createTokenFunctions(host){
     /** What an object with no DACL, or a null one, grants: every right there is. */
     const EVERY_RIGHT = -1;
     /**
-     * The rights a descriptor's DACL grants whoever `member` says is meant by a
-     * SID: EVERY_RIGHT with no DACL, null for one that is no ACL. What an ACE
-     * already allowed stays allowed, as the DACL is read in order and the first
-     * word on a right decides it; an audit or alarm ACE lets nobody in.
+     * The rights a DACL grants whoever `member` says a SID means: EVERY_RIGHT with
+     * no DACL, null for what is no ACL. The first word on a right decides it.
      *
      * @param {NonNullable<ReturnType<typeof anyDescriptor>>} held
      * @param {(sid: Uint8Array | SidFields) => boolean} member
