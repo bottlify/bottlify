@@ -472,10 +472,21 @@ function createSharedMixer(options){
             };
             const voice = {
                 slot,
-                /** Bytes of the program's buffer into the mirror, at `offset`. @param {number} offset @param {Uint8Array} data */
-                write(offset, data){
-                    const room = Math.max(0, format.bytes - offset);
-                    arena.set(data.length > room ? data.subarray(0, room) : data, mirror + offset);
+                /**
+                 * Bytes of the program's buffer into the mirror at `offset`, made there by
+                 * `produce`, as a track's `writeMade` is.
+                 *
+                 * @param {number} offset @param {number} length
+                 * @param {(from: number, bytes: number, into: Uint8Array, at: number)
+                 *     => void} produce
+                 * @param {number} [source]
+                 */
+                writeMade(offset, length, produce, source = 0){
+                    const count = Math.min(length, format.bytes - offset);
+                    if (count > 0)
+                    {
+                        produce(source, count, arena, mirror + offset);
+                    }
                 },
                 /**
                  * The program wrote `length` bytes at `offset` while it plays:
