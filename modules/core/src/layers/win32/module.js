@@ -4269,6 +4269,8 @@ export function createWin32Module(){
                             /** @param {any} node */
                             size: node=>volume.standInSize?.(node)
                                 ?? filesystem.size(node),
+                            /** @param {any} node @param {number} size */
+                            grow: (node, size)=>volume.truncateOrFetch(node, size),
                             /** @param {any} node */
                             retain: node=>volume.retain(node),
                             /** @param {any} node */

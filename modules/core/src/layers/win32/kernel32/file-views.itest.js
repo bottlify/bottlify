@@ -146,6 +146,16 @@ const CASES = [
                 with: [{ to: 'v:n' }, 5, 0, 0, PAGE_READONLY, 0x8000000, { of: `f${i}` }] },
             { note: 'status' }, close(`f${i}`)]),
         sees: [5, 5, 5, 0xc0000022, 5, 5, 5, 0xc0000022, 0, 0, 5, 0] },
+    { name: 'a section larger than the file it writes makes the file as large', size: 0x1000,
+        steps: [open('f', 'data.bin', READ | WRITE),
+            ...[[PAGE_READONLY, 0x3000], [PAGE_READWRITE, 0x23456], [PAGE_READONLY, 0x3000]]
+                .flatMap(([page, size])=>[
+                    { call: 'CreateFileMappingA', with: [{ of: 'f' }, 0, page, 0, size, 0],
+                        into: 's' }, ...error(), close('s'),
+                    { call: 'GetFileSize', with: [{ of: 'f' }, 0], into: 'size' },
+                    { note: 'size' }]),
+            section('s', 'f'), map('v', 's'), peek('v', 0xffc), peek('v', 0x23400)],
+        sees: [8, 0x1000, 0, 0x23456, 0, 0x23456, wordAt(0xffc), 0] },
     // Everything the file allows: a read-only one is opened, for all but its data's writing.
     ...[0x80, 1].map((attributes, i)=>({
         name: 'a file opened with MAXIMUM_ALLOWED is '

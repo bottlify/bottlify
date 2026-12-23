@@ -5,7 +5,7 @@
  */
 
 import { writeRecords } from '../../../system/records.js';
-import { ERROR_DISK_FULL, guestPut } from './vfs.js';
+import { ERROR_DISK_FULL, diskFull, guestPut } from './vfs.js';
 import { createFileViews } from './file-views.js';
 import { writeRange } from '../../../system/port.js';
 import { ByteRange, roomDenied } from '../../../system/byte-range.js';
@@ -544,6 +544,7 @@ const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
  *              placeOf: (node: any) =>
  *                  import('../../filesystem/internal/memory-store.js').FilePlace | null,
  *              size?: (node: any) => number,
+ *              grow?: (node: any, size: number) => void | Promise<void>,
  *              retain: (node: any) => void,
  *              close: (node: any) => void,
  *              section?: (node: any, kind: 'readonly' | 'readwrite' | 'image') => any }} files
@@ -808,10 +809,37 @@ export function createMappingFunctions(host){
             // Only a section that may be written grows its file to its size.
             return { status: STATUS.SECTION_TOO_BIG };
         }
+        const writesFile = FILE_WRITING_PAGES.includes(page);
         // A size of zero over a file means the file's own size, which is
         // how a program maps a file whole without asking first.
-        return { node, writable, size: asked || length, attributes: SEC_FILE | caching,
-            writesFile: FILE_WRITING_PAGES.includes(page), protect: page };
+        const made = { node, writable, size: asked || length, attributes: SEC_FILE | caching,
+            writesFile, protect: page };
+        return writesFile && asked > length ? grownFor(made) : made;
+    };
+
+    /**
+     * A section larger than the file it writes makes the file as large as itself, there and
+     * then (CreateFileMapping's documentation).
+     *
+     * @param {Section} made @returns {SectionResult | Promise<SectionResult>}
+     */
+    const grownFor = made=>{
+        /** @param {unknown} error @returns {SectionResult} */
+        const refused = error=>{
+            if (!diskFull(error))
+            {
+                throw error;
+            }
+            return { status: STATUS.DISK_FULL };
+        };
+        try
+        {
+            const grown = host.files.grow?.(made.node, made.size);
+            return grown instanceof Promise ? grown.then(()=>made, refused) : made;
+        }
+        catch (e){
+            return refused(e);
+        }
     };
 
     /**

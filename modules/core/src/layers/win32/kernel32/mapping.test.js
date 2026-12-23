@@ -240,6 +240,21 @@ test('a flushed view reaches its file at once, from the address flushed on, and 
     assert.equal(errors.at(-1), 87);
 });
 
+test('a section whose file cannot be made as large is refused: the disk is full', async()=>{
+    const full = ()=>Object.assign(new Error('full'), { code: 'DISK_FULL' });
+    for (const grow of [()=>{
+        throw full();
+    }, ()=>Promise.reject(full())])
+    {
+        const { fns, errors, errorsFor, table, fileHandle } = setup({}, { files: { grow } });
+        const before = table.size;
+        assert.equal(await fns.CreateFileMappingA.handler(
+            [fileHandle, 0, PAGE_READWRITE, 0, 0x10000, 0]), 0);
+        assert.equal(errorsFor.at(-1)?.[1] ?? errors.at(-1), 112, 'ERROR_DISK_FULL');
+        assert.equal(table.size, before, 'no handle');
+    }
+});
+
 test('an image section asks its file for the page\'s rights; PAGE_EXECUTE is refused', ()=>{
     // A handle opened for FILE_EXECUTE alone, as a loader may open a library.
     const { fns, file, fileHandle } = setup({}, { handleAccess: ()=>0x1000a0 });
