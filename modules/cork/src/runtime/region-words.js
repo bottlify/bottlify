@@ -62,6 +62,28 @@ const span = (words, at)=>[words[at], endAt(words, at)];
  * @param {Uint32Array} words @param {number} at @returns {[number, number]} */
 export const tableAt = (words, at)=>[words[at] + (words[at + 1] | 0) * 2 ** 32, words[at + 2]];
 
+/**
+ * Whether an address lies in one of the blocks: a binary search, as they are in address order.
+ * @param {Uint32Array} words @param {number} first  where they begin @param {number} blocks
+ * @param {number} address
+ */
+export function holdsIn(words, first, blocks, address){
+    let low = 0, high = blocks;
+    while (low < high)
+    {
+        const middle = low + high >> 1;
+        if (endAt(words, first + 2 * middle) <= address)
+        {
+            low = middle + 1;
+        }
+        else
+        {
+            high = middle;
+        }
+    }
+    return low < blocks && words[first + 2 * low] <= address;
+}
+
 /** The blocks as `[start, end)`. @param {Uint32Array} words @param {number} at
  * @param {number} first */
 export const spansOf = (words, at, first)=>listOf(words, first, words[at + BLOCKS], 2, span);

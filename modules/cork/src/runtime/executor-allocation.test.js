@@ -45,7 +45,7 @@ for (const bits of [32, 64])
     const region = formRegion(read, ENTRY, formHere);
     const state = { settings: { translateOnce: false }, found: {}, emitLayout: { ramSize: 1 << 20 },
         leaveOut: new Set(), counts: { formedBlocks: 0, formedHeld: 0, onceStops: 0,
-            unrunStops: 0, askedBefore: 0 }, entries: { entryOf: ()=>-1 }, facts,
+            unrunStops: 0, askedBefore: 0 }, entries: { holderAt: absent }, facts,
         seamStops: new Map(), stubPage: ()=>false, formableFrom: ()=>seen, formHere, read,
         loose: false };
     const store = createStore(state);

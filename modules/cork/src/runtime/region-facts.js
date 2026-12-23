@@ -13,7 +13,7 @@
 
 import { Tables } from './layout.js';
 import { PAGE_MASK, PAGE_SHIFT } from './paged-words.js';
-import { BLOCKS, FORMABLE, OWN, READ, SHARED, eachPiece, endAt, hashOfWords, listOf, one, pagesBy,
+import { BLOCKS, FORMABLE, OWN, READ, SHARED, eachPiece, hashOfWords, holdsIn, listOf, one, pagesBy,
     partAt, spansOf } from './region-words.js';
 import { SUMMARY_PARTS } from './summary.js';
 import { createWordRuns } from './word-runs.js';
@@ -21,7 +21,7 @@ import { createWordRuns } from './word-runs.js';
 /** The header past the shared parts' places (`region-words.js`), how many of each: LABELS, a
  * block start and its label; CLOSED starts. */
 const LABELS = SHARED, CLOSED = SHARED + 1;
-const HEADER = SHARED + 2;
+export const HEADER = SHARED + 2;
 
 /** What `drop` leaves in a record: none. */
 export const NO_FACTS = -1;
@@ -122,32 +122,14 @@ export function createRegionFacts(run){
         },
         /** @param {number} facts */
         blocks: facts=>wordsAt(facts)[(facts & PAGE_MASK) + BLOCKS],
-        /**
-         * Whether an address lies in a block of the region: a binary search, as its blocks
-         * are in address order.
-         * @param {number} facts @param {number} address
-         */
+        /** Whether an address lies in a block of the region.
+         * @param {number} facts @param {number} address */
         holds(facts, address){
             const words = wordsAt(facts);
             const at = facts & PAGE_MASK;
-            const first = at + HEADER;
             // A small integer for the engine: a word read can be past one, and the search
             // was in doubles.
-            const blocks = words[at + BLOCKS] | 0;
-            let low = 0, high = blocks;
-            while (low < high)
-            {
-                const middle = low + high >> 1;
-                if (endAt(words, first + 2 * middle) <= address)
-                {
-                    low = middle + 1;
-                }
-                else
-                {
-                    high = middle;
-                }
-            }
-            return low < blocks && words[first + 2 * low] <= address;
+            return holdsIn(words, at + HEADER, words[at + BLOCKS] | 0, address);
         },
         /** Whether its labels are these, in this order. @param {number} facts
          * @param {ArrayLike<number>} labels */
@@ -187,5 +169,7 @@ export function createRegionFacts(run){
         /** Whether it ended, after which no region's can be asked. */
         ended: ()=>ended,
         bytes: runs.bytes,
+        /** The pages of words the facts lie in (`held-reader.js`). */
+        wordPages: pages,
     };
 }

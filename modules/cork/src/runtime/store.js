@@ -296,14 +296,6 @@ export function createStore(state){
         return view().getUint32(at + 4, true) === 0 ? view().getUint32(at, true) : null;
     };
     const liveBase = formHere.mode?.bits === 64 ? registerBase : undefined;
-    /**
-     * The facts of the region with an entry at an address and top, or `NO_FACTS`.
-     * @param {number} address @param {number} top
-     */
-    const holderAt = (address, top)=>{
-        const index = rt.entries.entryOf(address, top);
-        return index < 0 ? NO_FACTS : rt.recordOf.get(index)?.facts ?? NO_FACTS;
-    };
     /** Whether the interpreters have jumped to an address (`seenWith`); null where no host
      * says, and then every address counts as run. @type {((address: number) => boolean)
      * | null} */
@@ -331,7 +323,7 @@ export function createStore(state){
         counts.formedBlocks += region.blocks.length;
         for (const block of region.blocks)
         {
-            if (block.start !== eip && holderAt(block.start, entryTop) !== NO_FACTS)
+            if (block.start !== eip && entries.holderAt(block.start, entryTop) !== NO_FACTS)
             {
                 counts.formedHeld++;
             }
@@ -349,7 +341,8 @@ export function createStore(state){
         {
             releaseBlocks(region);
         }
-        const held = settings.translateOnce === false ? [] : stopsOf(reachable, entryTop, holderAt,
+        const held = settings.translateOnce === false ? [] : stopsOf(reachable, entryTop,
+            entries.holderAt,
             rt.facts.holds);
         counts.onceStops += held.length;
         counts.unrunStops += unrun.length;

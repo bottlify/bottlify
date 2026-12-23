@@ -292,6 +292,7 @@ export function createPublish(state){
             {
                 record.slots.push(slot);
                 recordOf.set(slot, record);
+                entries.hold(slot, record.facts);
             }
         }
         // A cut block start has no entry here: an address the runtime must
