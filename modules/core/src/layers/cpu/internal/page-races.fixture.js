@@ -58,6 +58,8 @@ while (Atomics.load(word, 0) === 0 && host.fault() === null && host.readReg32('e
         await host.cork().translatePending();
     }
 }
+// Ended, by itself or as told: whoever waits for its slices goes on.
+word.length > 1 && Atomics.add(word, 1, 1 << 20);
 const { framesMapped, readSwitches } = host.corkDiagnostics();
 port.postMessage({ slices, held, fault: host.fault(), differs: host.readReg32('esi') === 1,
     framesMapped, readSwitches });
