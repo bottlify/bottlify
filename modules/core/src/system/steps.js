@@ -12,10 +12,11 @@
 
 /**
  * One guest call a step asks for; `stackAtRest` and `registers` as `callGuest`
- * takes them, for a routine run below a record or in another's frame.
+ * takes them, for a routine run below a record or in another's frame. `wide`: the
+ * step is handed RAX whole, a bigint, where a 64-bit routine answers an address.
  *
  * @typedef {{ entry: number, args: number[], thread?: any, stackAtRest?: number,
- *     registers?: Record<string, number> }} GuestCall
+ *     registers?: Record<string, number>, wide?: boolean }} GuestCall
  */
 
 /**
@@ -26,28 +27,42 @@
  * @typedef {Generator<GuestCall | Promise<any>, any, any>} Steps
  */
 
+/**
+ * What a call's step is handed: the dword it returned, or of a `wide` one the
+ * quadword, whose high half comes beside it.
+ *
+ * @param {GuestCall} call @param {number} low @param {number} [high]
+ */
+export const answerOf = (call, low, high = 0)=>(call.wide
+    ? BigInt(high >>> 0) << 32n | BigInt(low >>> 0) : low);
+
 /** @param {any} value @returns {value is Promise<any>} */
 export const isPromise = value=>typeof value?.then === 'function';
 
 /**
- * Runs steps through promises: each guest call through `callGuest`, awaited.
+ * Runs steps through promises: each guest call through `callGuest`, awaited. What
+ * comes before the first call runs at once, on the registers and the thread of the
+ * handler that began them, and the call once its caller is parked: it names its thread.
  *
  * @param {Steps} steps
- * @param {(call: GuestCall) => Promise<number>} callGuest
+ * @param {(call: GuestCall) => Promise<number> & { high?: number }} callGuest
  * @param {Promise<any>} [waited]  What steps begun elsewhere are waiting on.
  * @returns {Promise<any>}
  */
 export async function stepsThroughPromises(steps, callGuest, waited){
-    // Begun once the handler has returned and its caller is parked, as a
-    // handler's promise always began: a step's guest call names its thread.
-    let returned = await (waited ?? null);
-    for (;;)
+    let next = waited ? steps.next(await waited) : steps.next();
+    await null;
+    while (!next.done)
     {
-        const next = steps.next(returned);
-        if (next.done)
+        const step = next.value;
+        if (isPromise(step))
         {
-            return next.value;
+            next = steps.next(await step);
+            continue;
         }
-        returned = await (isPromise(next.value) ? next.value : callGuest(next.value));
+        const answer = callGuest(step);
+        const low = await answer;
+        next = steps.next(answerOf(step, low, answer.high));
     }
+    return next.value;
 }

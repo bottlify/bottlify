@@ -10,7 +10,7 @@ import { createDispatcher } from './internal/dispatch.js';
 import { unsignedAddress } from './internal/arguments.js';
 import { createCallbacks } from './internal/callback.js';
 import { driven, isDriven } from './internal/drive.js';
-import { isPromise, stepsThroughPromises } from '../../system/steps.js';
+import { answerOf, isPromise, stepsThroughPromises } from '../../system/steps.js';
 import { createVtables } from './internal/vtable.js';
 import { argBytesOf } from '../../system/signature.js';
 
@@ -240,6 +240,16 @@ export function createBridgeModule(){
             };
 
             /**
+             * Steps of a thread that is off the processor, their guest calls named by the
+             * host call they are of.
+             *
+             * @param {import('./internal/drive.js').Steps} steps @param {any} thread
+             * @param {string} name @param {Promise<any>} [waited]
+             */
+            const throughPromises = (steps, thread, name, waited)=>stepsThroughPromises(steps,
+                one=>state.callbacks.call({ thread, by: name, ...one }), waited);
+
+            /**
              * The answer of a suspended host call once it comes: the thread goes
              * back with it, or on where it says.
              *
@@ -249,6 +259,14 @@ export function createBridgeModule(){
             const settleLater = (answer, thread, name, zeroExtends)=>{
                 answer.then(
                     value=>{
+                        if (isDriven(value))
+                        {
+                            // Raised once the handler had waited: the thread is off the
+                            // processor, so the steps run as the rest of the wait.
+                            settleLater(throughPromises(value.steps, thread, name), thread, name,
+                                zeroExtends);
+                            return;
+                        }
                         record?.({ t: 'finish', name, thread: thread?.name });
                         if (isContinuation(value))
                         {
@@ -302,14 +320,16 @@ export function createBridgeModule(){
                         // Not the guest's to answer: the thread is let go, and what is
                         // left of the steps runs through promises.
                         kernel.holdThread();
-                        settleLater(stepsThroughPromises(token.steps, one=>state.callbacks.call({
-                            thread, by: name, ...one }), call), thread, name, zeroExtends);
+                        settleLater(throughPromises(token.steps, thread, name, call), thread, name,
+                            zeroExtends);
                         return;
                     }
                     state.callbacks.callNow({
                         thread, entry: call.entry, args: call.args ?? [],
                         stackAtRest: call.stackAtRest ?? stackAtRest, registers: call.registers,
-                        by: name, onReturn: step,
+                        by: name,
+                        /** @param {number} low @param {number} [high] */
+                        onReturn: (low, high)=>step(answerOf(call, low, high)),
                     });
                 };
                 /**
@@ -320,9 +340,9 @@ export function createBridgeModule(){
                  *
                  * @param {import('./internal/drive.js').GuestCall | Promise<any>} call
                  */
-                const inPlace = call=>(isPromise(call) ? undefined
+                const inPlace = call=>(isPromise(call) || call.wide ? undefined
                     : state.vtables?.answerInPlace(call.entry, call.args ?? []));
-                /** @param {number} returned */
+                /** @param {number | bigint} returned */
                 function step(returned){
                     /** @type {IteratorResult<import('./internal/drive.js').GuestCall | Promise<any>, any>} */
                     let next;
@@ -417,7 +437,7 @@ export function createBridgeModule(){
             state.dispatcher = createDispatcher({
                 cpu, memory, parking: state.parking, suspend, lastError: config?.lastError,
                 inPlace: call=>{
-                    if (isPromise(call))
+                    if (isPromise(call) || call.wide)
                     {
                         return undefined;
                     }

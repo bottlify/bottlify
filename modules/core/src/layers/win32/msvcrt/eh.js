@@ -631,7 +631,8 @@ export function createCxxExceptions(host){
             && knownMagic(guest.u32(wholeAddress(record) + RECORD.INFORMATION));
         if (left.some(one=>one.any || isCxx))
         {
-            return yield* terminating('an exception left what the runtime ran to handle another');
+            return yield* terminating('an exception left what the runtime ran to handle another',
+                thread);
         }
         if (info.tryBlocks === 0)
         {
@@ -707,19 +708,19 @@ export function createCxxExceptions(host){
      * Ends the process the way `terminate` does: the program's own handler
      * first, then abort.
      *
-     * @param {string} why
+     * @param {string} why @param {any} thread
      * @returns {import('../../../system/steps.js').Steps}
      */
-    const terminating = function*(why){
+    const terminating = function*(why, thread){
         if (terminateHandler !== 0)
         {
-            yield { entry: terminateHandler, args: [], thread: host.currentThread() };
+            yield { entry: terminateHandler, args: [], thread };
         }
         host.abort(why);
         return new Promise(()=>{});
     };
     /** @param {string} why */
-    const terminate = why=>host.run(terminating(why));
+    const terminate = why=>host.run(terminating(why, host.currentThread()));
 
     // The stub reaches here by a jump with the tables in EAX, and the trap
     // needs EAX for itself: `preserveResult` has the stub move it to ECX first.

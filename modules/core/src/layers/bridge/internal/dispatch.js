@@ -1302,6 +1302,44 @@ class Dispatcher {
     }
 
     /**
+     * Steps a handler answered with: the first runs here, in the call. Those that
+     * enter the guest for nothing answer now; the rest the bridge runs in this slice.
+     *
+     * @param {import('./drive.js').Driven} driven @param {number} at  Its slot in the ring.
+     * @param {Entry | null} entry  Null for the steps an exception is raised by.
+     * @returns {any} the answer, or what it is to come from, as `kinds` says of the call
+     */
+    begin(driven, at, entry){
+        let first = driven.steps.next();
+        const inPlace = this.inPlace;
+        if (inPlace)
+        {
+            for (let answered; !first.done && (answered = inPlace(first.value)) !== undefined;)
+            {
+                first = driven.steps.next(answered | 0);
+            }
+        }
+        this.kinds[at] = WAITING;
+        if (!first.done)
+        {
+            if (entry !== null && this.guestFault !== null && !entry.hook)
+            {
+                driven.raises = entry.raisesLate ??= this.lateRaise(entry.name);
+            }
+            driven.first = first.value;
+            return driven;
+        }
+        if (typeof first.value === 'object')
+        {
+            // Where the thread goes on, or a promise: taken as a promise's answer is.
+            return Promise.resolve(first.value);
+        }
+        this.kinds[at] = ANSWERED;
+        this.answers[at] = Number(first.value);
+        return first.value;
+    }
+
+    /**
      * What raises a guest fault met after a function's handler waited, as one met at once:
      * made once a function, and not in `cross`, where a variable a closure holds costs a
      * context at every call, whether the closure is made or not.
@@ -1554,43 +1592,8 @@ class Dispatcher {
             }
             else if (isDriven(result))
             {
-                // Steps: the first runs here, while the call still holds the
-                // processor. Steps that call the guest for nothing answer now,
-                // as a plain handler does -- those whose every call is answered
-                // in place too; the rest the bridge runs on in this slice.
-                let first = result.steps.next();
-                const inPlace = this.inPlace;
-                if (inPlace)
-                {
-                    for (let answered; !first.done
-                        && (answered = inPlace(first.value)) !== undefined;)
-                    {
-                        first = result.steps.next(answered | 0);
-                    }
-                }
-                if (first.done && typeof first.value === 'object')
-                {
-                    // Where the thread goes on, or a promise: taken as a promise's answer is.
-                    result = Promise.resolve(first.value);
-                    kinds[at] = WAITING;
-                    late = true;
-                }
-                else if (first.done)
-                {
-                    result = first.value;
-                    kinds[at] = ANSWERED;
-                    this.answers[at] = Number(result);
-                }
-                else
-                {
-                    if (this.guestFault !== null && !entry.hook)
-                    {
-                        result.raises = entry.raisesLate ??= this.lateRaise(entry.name);
-                    }
-                    result.first = first.value;
-                    kinds[at] = WAITING;
-                    late = true;
-                }
+                result = this.begin(result, at, entry);
+                late = kinds[at] === WAITING;
             }
             else if (typeof (/** @type {any} */ (result))?.then === 'function')
             {
@@ -1622,7 +1625,11 @@ class Dispatcher {
             }
             result = this.guestFault(Object.assign(e, { call: entry.name }));
             kinds[at] = WAITING;
-            late = true;
+            if (isDriven(result))
+            {
+                result = this.begin(result, at, null);
+            }
+            late = kinds[at] === WAITING;
         }
         finally
         {

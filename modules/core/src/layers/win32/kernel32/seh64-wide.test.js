@@ -78,9 +78,12 @@ function wideMachine({ callFunclet = ()=>0n, interpreter, vectored, host = {} } 
         vectored,
         handlerStubs: ()=>(interpreter ? [] : [WIDE + 0x3000]),
         interpreters: ()=>(interpreter ? [{ stubs: [WIDE + 0x3000], interpreter }] : []),
-        callFunclet: (/** @type {any} */ call)=>{
+        callGuest: (/** @type {any} */ { entry, args: [rcx, rdx, r8, r9], stackAtRest })=>{
+            const call = { entry, rcx, rdx, r8, r9, stack: stackAtRest };
             funclets.push(call);
-            return Promise.resolve(callFunclet(call, read));
+            const rax = callFunclet(call, read);
+            return Object.assign(Promise.resolve(Number(BigInt.asIntN(32, rax))),
+                { high: Number(BigInt.asUintN(32, rax >> 32n)) });
         },
         continueAt: (/** @type {any} */ where)=>({ continued: where }),
         ...host,
@@ -132,12 +135,12 @@ test('a catch block\'s continuation past 4 GiB comes back from RAX whole', async
     // where its function goes on.
     const interpreter = {
         /** @param {any} visit @param {any} pass */
-        search: async(visit, pass)=>{
-            const rip = addressIn(await pass.call(WIDE + 0x1090,
+        search: function*(visit, pass){
+            const rip = addressIn(yield* pass.call(WIDE + 0x1090,
                 { rcx: 0, rdx: visit.establisher }));
             return pass.continueAt({ ...visit.context, rip });
         },
-        unwind: async()=>{},
+        *unwind(){},
     };
     const { seh, funclets } = wideMachine({ interpreter, callFunclet: ()=>BigInt(WIDE + 0x10a0) });
     const answer = await seh.raise({ code: 0xe06d7363,
@@ -227,6 +230,19 @@ test('the unwind tables\' entries take a 64-bit caller\'s addresses whole, as th
         3, madeBase, 0x1000, WIDE + 0x5000, 0, 0]), 1);
     assert.ok(call(seh.table.RtlLookupFunctionEntry, [madeBase + 0x150, out, 0])
         instanceof Promise, 'the range is the one the address lies in');
+});
+
+test('a JIT\'s lookup a walk makes runs below the record and context its handlers share', async()=>{
+    // F's caller is code a callback describes: the filter is asked, passes the
+    // exception on, and the walk asks the callback for the caller's entry.
+    const { seh, view, funclets } = wideMachine();
+    view.setBigUint64(0xc030, BigInt(WIDE + 0x9010), true);
+    seh.table.RtlInstallFunctionTableCallback.handler([WIDE + 0x9003, 1, WIDE + 0x9000, 1,
+        0x1000, WIDE + 0x5000, 0, 0]);
+    await seh.table.RaiseException.handler([0xe0001234, 0, 0, 0]);
+    assert.deepEqual(funclets.slice(0, 2).map(call=>call.entry), [WIDE + 0x1050, WIDE + 0x5000]);
+    const laid = Number(view.getBigUint64(funclets[0].rcx - WIDE, true));
+    assert.ok(funclets[1].stack <= laid, 'the callback\'s stack is under the record');
 });
 
 test('RtlUnwindEx to a target past 4 GiB goes on there whole, its return value and a'
