@@ -5,141 +5,167 @@
  */
 
 /**
- * Runs every check of the code (`npm run check:boundaries`), a few at a time, and ends with one
- * list of those that failed: a red one hides no other. A check that passes prints its last line,
- * one that fails all it said.
+ * Every rule of the code held at once (`npm run check:boundaries`): the checks run beside one
+ * another, each in a process of its own as it is run by hand, and all of them whatever the
+ * others say - chained with `&&`, the first red hid the reds after it for days.
  *
- *     node tools/checks/run-checks.mjs [NAME...]
+ *     node tools/checks/run-checks.mjs [--only RE] [--jobs N]
  *
- * With names only the checks whose command holds one of them are run.
+ * A check that ends well says one line, what it looked at; one that ends well and says
+ * nothing has not shown it ran, and is red. The reds are said whole at the end. The checks
+ * do not share a reading of the tree: all its sources are read in 0.2 s, and what takes a
+ * check long is what it does with them.
  */
 
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
-import { REPO_ROOT, isMain } from '../lib/common.mjs';
-
-/** The checks, each a script and its arguments; core's own come from its package.json. */
-export const CHECKS = [
-    'tools/checks/check-emit-options.mjs',
-    'tools/checks/check-cork-settings.mjs',
-    'tools/checks/check-budget-writes.mjs',
-    'tools/checks/check-lock-release.mjs',
-    'tools/checks/check-frame-writes.mjs',
-    'tools/checks/check-routine-leaves.mjs',
-    'tools/checks/check-scan-windows.mjs',
-    'tools/checks/check-guest-pointers.mjs',
-    'tools/checks/check-guest-access.mjs',
-    'tools/checks/check-machine-buffer.mjs',
-    'tools/checks/check-copies.mjs',
-    'tools/checks/copy-inventory.mjs',
-    'tools/checks/check-crossings.mjs',
-    'tools/checks/check-pointer-outs.mjs',
-    'tools/checks/check-wide-limits.mjs',
-    'tools/checks/check-buffer-words.mjs',
-    'tools/checks/check-wide-arguments.mjs',
-    'tools/checks/check-wide-addresses.mjs',
-    'tools/checks/check-wide-addresses.mjs --high 0x140000000 --known tools/checks/wide-addresses-high.json',
-    'tools/checks/check-struct-tables.mjs',
-    'tools/checks/check-text-codecs.mjs',
-    'tools/checks/check-comment-length.mjs',
-    'tools/checks/check-pointer-writes.mjs',
-    'tools/checks/check-decision-numbers.mjs',
-    'tools/checks/check-wall-bounds.mjs',
-    'tools/checks/check-overlapped-layout.mjs',
-    'tools/checks/check-store-protocol.mjs',
-    'tools/checks/check-link-slots.mjs',
-    'tools/checks/check-run-links.mjs',
-    'tools/checks/check-volume-spread.mjs',
-    'tools/checks/check-module-registries.mjs',
-    'tools/checks/check-cache-fallbacks.mjs',
-    'tools/checks/check-required-calls.mjs',
-    'tools/checks/check-library-needs.mjs',
-    'tools/checks/check-engine-thread.mjs',
-    'tools/checks/emit-digest.mjs --check',
-    'tools/checks/check-emit-density.mjs',
-    'tools/checks/check-package-files.mjs',
-    'tools/checks/check-out-before-park.mjs',
-    'tools/checks/check-is-main.mjs',
-    'tools/checks/check-catalog.mjs',
-    'tools/docs/check.mjs',
-    'tools/checks/check-code-width.mjs',
-    'tools/checks/check-source-characters.mjs',
-    'tools/checks/check-method-signatures.mjs',
-    'tools/checks/check-top-loops.mjs',
-    'tools/checks/check-control-structs.mjs',
-];
-
-/** At once at most: several hold all of core parsed, some up to a gigabyte. */
-const AT_ONCE = 4;
-
-/** @typedef {{ command: string, cwd: string }} Check */
-
-/** Every check of the repository. @returns {Check[]} */
-export function allChecks(){
-    const core = join(REPO_ROOT, 'modules', 'core');
-    const { scripts } = JSON.parse(readFileSync(join(core, 'package.json'), 'utf8'));
-    return [...scripts['check:boundaries'].split(' && ').map((/** @type {string} */ command)=>
-        ({ command: command.replace(/^node /, ''), cwd: core })),
-    ...CHECKS.map(command=>({ command, cwd: REPO_ROOT }))];
-}
+import { REPO_ROOT, isMain, number, option } from '../lib/common.mjs';
 
 /**
- * One check run to its end. One that cannot start or is killed failed.
- *
- * @param {Check} check
- * @returns {Promise<{ failed: boolean, said: string }>}
+ * The checks, each a script from the root and its arguments: the long ones first, so the
+ * last to end is not one of them begun late. A script of a module's runs in the module.
  */
-function run({ command, cwd }){
-    return new Promise(done=>{
-        const child = spawn(process.execPath, command.split(' '), { cwd,
-            stdio: ['ignore', 'pipe', 'pipe'] });
+export const CHECKS = [
+    'tools/checks/copy-inventory.mjs',
+    'tools/checks/check-wide-addresses.mjs --high 0x140000000'
+        + ' --known tools/checks/wide-addresses-high.json',
+    'tools/checks/check-wide-addresses.mjs',
+    'tools/checks/check-guest-pointers.mjs',
+    'tools/checks/check-copies.mjs',
+    'tools/checks/emit-digest.mjs --check',
+    'tools/checks/check-code-width.mjs',
+    'tools/checks/check-emit-density.mjs',
+    'modules/core/scripts/check-boundaries.mjs',
+    'modules/core/scripts/check-thread-after-await.mjs',
+    'modules/core/scripts/check-deterministic-math.mjs',
+    'modules/core/scripts/check-link-handlers.mjs',
+    'tools/checks/check-buffer-words.mjs',
+    'tools/checks/check-budget-writes.mjs',
+    'tools/checks/check-cache-fallbacks.mjs',
+    'tools/checks/check-catalog.mjs',
+    'tools/checks/check-comment-length.mjs',
+    'tools/checks/check-control-structs.mjs',
+    'tools/checks/check-cork-settings.mjs',
+    'tools/checks/check-crossings.mjs',
+    'tools/checks/check-decision-numbers.mjs',
+    'tools/checks/check-emit-options.mjs',
+    'tools/checks/check-engine-thread.mjs',
+    'tools/checks/check-frame-writes.mjs',
+    'tools/checks/check-guest-access.mjs',
+    'tools/checks/check-is-main.mjs',
+    'tools/checks/check-library-needs.mjs',
+    'tools/checks/check-link-slots.mjs',
+    'tools/checks/check-lock-release.mjs',
+    'tools/checks/check-machine-buffer.mjs',
+    'tools/checks/check-method-signatures.mjs',
+    'tools/checks/check-module-registries.mjs',
+    'tools/checks/check-out-before-park.mjs',
+    'tools/checks/check-overlapped-layout.mjs',
+    'tools/checks/check-package-files.mjs',
+    'tools/checks/check-pointer-outs.mjs',
+    'tools/checks/check-pointer-writes.mjs',
+    'tools/checks/check-required-calls.mjs',
+    'tools/checks/check-routine-leaves.mjs',
+    'tools/checks/check-run-links.mjs',
+    'tools/checks/check-scan-windows.mjs',
+    'tools/checks/check-source-characters.mjs',
+    'tools/checks/check-store-protocol.mjs',
+    'tools/checks/check-struct-tables.mjs',
+    'tools/checks/check-text-codecs.mjs',
+    'tools/checks/check-top-loops.mjs',
+    'tools/checks/check-volume-spread.mjs',
+    'tools/checks/check-wall-bounds.mjs',
+    'tools/checks/check-wide-arguments.mjs',
+    'tools/checks/check-wide-limits.mjs',
+    'tools/docs/check.mjs',
+];
+
+/** The checks run elsewhere, and where. @type {Record<string, string>} */
+export const ELSEWHERE = {
+    'tools/checks/check-bundle-characters.mjs': 'reads the built bundles, after npm run build',
+    'tools/checks/check-garbage.mjs': 'timed alone, by zero-garbage.itest.js (test:realtime)',
+    'modules/core/scripts/check-package.mjs': 'packs the built package, at its publishing',
+};
+
+/** @typedef {{ check: string, failed: string | null, said: string, seconds: number }} Outcome */
+
+/**
+ * Runs one check to its end.
+ *
+ * @param {string} check @param {string} [root]
+ * @returns {Promise<Outcome>}
+ */
+export function runCheck(check, root = REPO_ROOT){
+    const [script, ...args] = check.split(' ');
+    const module = /^modules\/[^/]+/.exec(script)?.[0] ?? '.';
+    const began = performance.now();
+    return new Promise(resolve=>{
+        const child = spawn(process.execPath, [join(root, script), ...args],
+            { cwd: join(root, module), stdio: ['ignore', 'pipe', 'pipe'] });
         /** @type {Buffer[]} */
         const said = [];
-        child.stdout.on('data', chunk=>said.push(chunk));
-        child.stderr.on('data', chunk=>said.push(chunk));
-        const end = (/** @type {boolean} */ failed, /** @type {string} */ why)=>done({ failed,
-            said: `${Buffer.concat(said).toString('utf8').trimEnd()}${why}` });
-        child.on('error', e=>end(true, `\nnot started: ${e.message}`));
-        child.on('close', (code, signal)=>end(code !== 0, signal ? `\nended by ${signal}` : ''));
+        child.stdout.on('data', data=>said.push(data));
+        child.stderr.on('data', data=>said.push(data));
+        /** @param {string | null} failed */
+        const end = failed=>{
+            const text = Buffer.concat(said).toString().trim();
+            resolve({ check, said: text, seconds: (performance.now() - began) / 1000,
+                failed: failed ?? (text === '' ? 'said nothing of what it looked at' : null) });
+        };
+        child.on('error', error=>end(`did not start: ${error.message}`));
+        child.on('close', (code, signal)=>end(signal !== null ? `ended by ${signal}`
+            : code !== 0 ? `exit code ${code}` : null));
     });
 }
 
 /**
- * @param {Check[]} checks @param {(line: string) => void} say @param {number} [atOnce]
- * @returns {Promise<string[]>} the commands that failed, in the checks' order
+ * Runs every check, `jobs` at once.
+ *
+ * @param {string[]} checks @param {number} jobs @param {(outcome: Outcome) => void} ended
+ * @param {string} [root]
+ * @returns {Promise<Outcome[]>}  in the order of `checks`
  */
-export async function runChecks(checks, say, atOnce = Math.min(AT_ONCE, availableParallelism())){
-    /** @type {Set<Check>} */
-    const failed = new Set();
-    const left = checks.values();
-    await Promise.all(Array.from({ length: atOnce }, async()=>{
-        for (const check of left)
+export async function runChecks(checks, jobs, ended, root = REPO_ROOT){
+    /** @type {Outcome[]} */
+    const outcomes = new Array(checks.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(jobs, checks.length) }, async()=>{
+        while (next < checks.length)
         {
-            const result = await run(check);
-            if (result.failed)
-            {
-                failed.add(check);
-                say(`FAILED ${check.command}\n${result.said}`);
-            }
-            else
-            {
-                say(result.said.split('\n').at(-1) || `${check.command}: passed`);
-            }
+            const at = next++;
+            outcomes[at] = await runCheck(checks[at], root);
+            ended(outcomes[at]);
         }
     }));
-    return checks.filter(check=>failed.has(check)).map(check=>check.command);
+    return outcomes;
+}
+
+/** @param {string[]} argv */
+async function main(argv){
+    const only = new RegExp(option(argv, '--only', '') ?? '');
+    const checks = CHECKS.filter(check=>only.test(check));
+    if (checks.length === 0)
+    {
+        console.error(`run-checks: no check matches ${only}`);
+        return 1;
+    }
+    const began = performance.now();
+    const outcomes = await runChecks(checks, number(argv, '--jobs', availableParallelism()),
+        ({ check, failed, said, seconds })=>console.log(`${failed === null ? 'ok ' : 'RED'} ${
+            seconds.toFixed(1).padStart(5)} s  ${failed === null ? said.split('\n').at(-1)
+            : `${check}: ${failed}`}`));
+    const red = outcomes.filter(({ failed })=>failed !== null);
+    for (const { check, failed, said } of red)
+    {
+        console.error(`\n== node ${check}: ${failed}\n${said}`);
+    }
+    console.log(`\n${checks.length} checks, ${red.length} red, ${
+        ((performance.now() - began) / 60000).toFixed(1)} min`);
+    return red.length > 0 ? 1 : 0;
 }
 
 if (isMain(import.meta.url))
 {
-    const names = process.argv.slice(2);
-    const checks = allChecks().filter(({ command })=>
-        names.length === 0 || names.some(name=>command.includes(name)));
-    const failed = await runChecks(checks, line=>console.log(line));
-    console.log(checks.length === 0 ? `\nno check named ${names.join(', ')}`
-        : failed.length === 0 ? `\nall ${checks.length} checks passed`
-            : `\n${failed.length} of ${checks.length} checks failed:\n  ${failed.join('\n  ')}`);
-    process.exitCode = checks.length === 0 || failed.length > 0 ? 1 : 0;
+    process.exitCode = await main(process.argv.slice(2));
 }

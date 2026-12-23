@@ -6,59 +6,56 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { allChecks, runChecks } from './run-checks.mjs';
+import { CHECKS, ELSEWHERE, runChecks } from './run-checks.mjs';
+import { REPO_ROOT } from '../lib/common.mjs';
 
-test('a failed check stops none, and all that failed are listed in order', async()=>{
-    const cwd = mkdtempSync(join(tmpdir(), 'run-checks-'));
-    try
-    {
-        writeFileSync(join(cwd, 'slow-red.mjs'),
-            "console.log('first'); console.error('why'); setTimeout(()=>process.exit(1), 200);");
-        writeFileSync(join(cwd, 'red.mjs'), 'process.exit(Number(process.argv[2]));');
-        writeFileSync(join(cwd, 'killed.mjs'), "process.kill(process.pid, 'SIGKILL');");
-        writeFileSync(join(cwd, 'green.mjs'), "console.log('detail'); console.log('all well');");
-        /** @type {string[]} */
-        const said = [];
-        const checks = ['slow-red.mjs', 'red.mjs 3', 'killed.mjs', 'gone.mjs', 'green.mjs']
-            .map(command=>({ command, cwd }));
-        assert.deepEqual(await runChecks(checks, line=>said.push(line), 2),
-            ['slow-red.mjs', 'red.mjs 3', 'killed.mjs', 'gone.mjs']);
-        assert.equal(said.length, checks.length);
-        assert.ok(said.includes('all well'), 'a green one says its last line alone');
-        assert.ok(said.some(line=>/^FAILED slow-red\.mjs\nfirst\nwhy$/.test(line)), said.join('|'));
-    }
-    finally
-    {
-        rmSync(cwd, { recursive: true, force: true });
-    }
+test('every check in the tree is run, or is said to run elsewhere', ()=>{
+    // With what is not added to git yet: a check just written is one too.
+    const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard', 'tools/checks',
+        'modules/*/scripts/**'], { cwd: REPO_ROOT, encoding: 'utf8' }).split('\n')
+        .filter(file=>/\/check-[^/]*\.mjs$/.test(file));
+    assert.ok(files.length > 40, `${files.length} checks found`);
+    const run = new Set(CHECKS.map(check=>check.split(' ')[0]));
+    assert.deepEqual(files.filter(file=>!run.has(file) && !(file in ELSEWHERE)), [],
+        'in neither CHECKS nor ELSEWHERE');
+    assert.deepEqual(Object.keys(ELSEWHERE).filter(file=>run.has(file) || !files.includes(file)),
+        []);
+    assert.equal(new Set(CHECKS).size, CHECKS.length);
 });
 
-test('no more run at once than asked', async()=>{
-    const cwd = mkdtempSync(join(tmpdir(), 'run-checks-'));
-    try
+test('every check runs whatever the others say, and each red is told', async t=>{
+    const root = mkdtempSync(join(tmpdir(), 'run-checks-'));
+    t.after(()=>rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, 'modules/one/scripts'), { recursive: true });
+    /** @type {Record<string, string>} */
+    const scripts = {
+        'red.mjs': 'console.error("two offences"); process.exit(1);',
+        'good.mjs': 'console.log("looked at", process.argv[2]);',
+        'silent.mjs': '',
+        'killed.mjs': 'console.log("half"); process.kill(process.pid, "SIGKILL");',
+        'modules/one/scripts/where.mjs': 'console.log(process.cwd());',
+    };
+    for (const [name, text] of Object.entries(scripts))
     {
-        // Fails if another one stands: the folder is each one's while it runs.
-        writeFileSync(join(cwd, 'alone.mjs'), `import { mkdirSync, rmdirSync } from 'node:fs';
-            mkdirSync('taken'); setTimeout(()=>rmdirSync('taken'), 50);`);
-        const checks = Array.from({ length: 4 }, ()=>({ command: 'alone.mjs', cwd }));
-        assert.deepEqual(await runChecks(checks, ()=>{}, 1), []);
-        assert.notDeepEqual(await runChecks(checks, ()=>{}, 4), []);
+        writeFileSync(join(root, name), text);
     }
-    finally
+    const checks = ['red.mjs', 'gone.mjs', 'killed.mjs', 'silent.mjs', 'good.mjs --all',
+        'modules/one/scripts/where.mjs'];
+    /** @type {string[]} */
+    const ended = [];
+    for (const jobs of [1, 3])
     {
-        rmSync(cwd, { recursive: true, force: true });
+        ended.length = 0;
+        const outcomes = await runChecks(checks, jobs, ({ check })=>void ended.push(check), root);
+        assert.deepEqual([...ended].sort(), [...checks].sort());
+        assert.deepEqual(outcomes.map(({ failed })=>failed), ['exit code 1', 'exit code 1',
+            'ended by SIGKILL', 'said nothing of what it looked at', null, null]);
+        assert.equal(outcomes[0].said, 'two offences');
+        assert.equal(outcomes[4].said, 'looked at --all');
+        assert.match(outcomes[5].said, /modules.one$/);
     }
-});
-
-test('every check listed is a file, core\'s own among them, none twice', ()=>{
-    const checks = allChecks();
-    for (const { command, cwd } of checks)
-    {
-        assert.ok(existsSync(join(cwd, command.split(' ')[0])), command);
-    }
-    assert.ok(checks.some(check=>check.command === 'scripts/check-boundaries.mjs'));
-    assert.equal(new Set(checks.map(check=>check.command)).size, checks.length);
 });
