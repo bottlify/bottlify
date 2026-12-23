@@ -693,23 +693,36 @@ test('redirection is not implemented on a 32-bit system, and under WOW64 the cal
     const none = createSystemFunctions(plain);
     assert.equal(none.Wow64DisableWow64FsRedirection.handler([0x200]), 0);
     assert.deepEqual(plain.errors, [120], 'ERROR_CALL_NOT_IMPLEMENTED');
-    let off = false;
+    let off = 0;
     const host = Object.assign(fakeHost(), { machine64: true, pointerSize: 4,
-        fsRedirection: { disabled: ()=>off, set: (/** @type {boolean} */ to)=>{
+        fsRedirection: { disabled: ()=>off, set: (/** @type {number} */ to)=>{
             off = to;
         } } });
     const fns = createSystemFunctions(host);
     assert.equal(fns.Wow64DisableWow64FsRedirection.handler([0x200]), 1);
     assert.equal(host.view.getUint32(0x200, true), 0, 'the old value: it was on');
-    assert.equal(off, true, 'and now it is off');
+    assert.equal(off, 1, 'and now it is off');
     assert.equal(fns.Wow64DisableWow64FsRedirection.handler([0x204]), 1);
     assert.equal(host.view.getUint32(0x204, true), 1, 'off already');
     assert.equal(fns.Wow64RevertWow64FsRedirection.handler([0]), 1);
-    assert.equal(off, false, 'the first old value put back');
+    assert.equal(off, 0, 'the first old value put back');
     assert.equal(fns.Wow64EnableWow64FsRedirection.handler([0]), 1);
-    assert.equal(off, true, 'Enable(FALSE) turns it off');
+    assert.equal(off, 1, 'Enable(FALSE) turns it off');
     assert.equal(fns.Wow64EnableWow64FsRedirection.handler([1]), 1);
-    assert.equal(off, false);
+    assert.equal(off, 0);
+    // The native form keeps the word it is given (Wine's ntdll directory test).
+    const { handler: enableEx } = fns.Wow64DisableWow64FsRedirection
+        .natives.RtlWow64EnableFsRedirectionEx;
+    const words = [1, 123, 0xdeadbeef, 0].map(word=>[enableEx([word, 0x200]),
+        host.view.getUint32(0x200, true)]);
+    assert.deepEqual(words, [[0, 0], [0, 1], [0, 123], [0, 0xdeadbeef]]);
+    const reached = host.guest.set32;
+    host.guest.set32 = ()=>{
+        throw Object.assign(new Error('no page'), { code: 'GUEST_ACCESS' });
+    };
+    assert.equal(enableEx([1, 0xdeadbeef]), 0xc0000005, 'STATUS_ACCESS_VIOLATION, not a fault');
+    assert.equal(off, 0, 'and nothing changed');
+    host.guest.set32 = reached;
     assert.deepEqual(host.errors, []);
 });
 
