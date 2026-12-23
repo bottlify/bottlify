@@ -280,6 +280,8 @@ export function createVariants(state, onStackChecks, onFramesMapped){
      * Its stores through esp too: a stack may lie in any memory of the program's.
      */
     let holed = layout.runBase !== undefined;
+    /** Whether the program ever had memory past the run's reach, which has no home in it. */
+    let pastRun = false;
     const flatPageClosed = ()=>{
         if (mapped || closedUnderFlat)
         {
@@ -305,6 +307,8 @@ export function createVariants(state, onStackChecks, onFramesMapped){
         {
             return;
         }
+        pastRun ||= layout.runSize !== undefined && to < Infinity
+            && to * 0x10000 > layout.runSize;
         const { flat, closed, at } = flatAddressing(memory, layout, from, to);
         if (!flat)
         {
@@ -514,15 +518,22 @@ export function createVariants(state, onStackChecks, onFramesMapped){
     };
     /** A window can fail for a branch never taken, or lie over a seam of the frames that
      * none of its accesses crosses: every turn of its loop then left to the host.
-     * Rebuild frequent misses with each access a window of its own.
-     * @param {number} eip */
-    const heldMissed = eip=>{
+     * Rebuild frequent misses with each access a window of its own. One of a flat region's
+     * while the program has memory off the run is a miss of that first (`runMissed`): rebuilt
+     * so, the region reached the frame table with none of its accesses grouped.
+     * @param {number} eip @param {number} [mark]  of the flat region that left (`regionMark`)
+     * @returns {RegionRecord[]}  those gone to the frame table */
+    const heldMissed = (eip, mark = 0)=>{
+        if (mark !== 0 && (pastRun || holed))
+        {
+            return runMissed(eip, mark);
+        }
         heldAddress = eip;
         heldSpan = Math.floor(rt.corkRetired / HELD_SPAN);
         byPage.get(eip >>> 12)?.forEach(countHeld);
         if (leaving.length === 0)
         {
-            return;
+            return leaving;
         }
         const going = leaving;
         leaving = [];
@@ -532,6 +543,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
             counts.windowsOwn++;
         }
         unpublish(going);
+        return leaving;
     };
 
     /**

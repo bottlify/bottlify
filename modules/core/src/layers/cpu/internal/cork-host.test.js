@@ -1642,6 +1642,38 @@ test('of a routine\'s callers the one that misses the run goes to the table, the
         assert.equal(h.corkDiagnostics().tabled, gone);
     });
 
+test('a loop whose accesses share a look goes to the frame table as it is, each not its own',
+    async()=>{
+        // O: mov ecx, 6; call R; dec edx; jnz O; hlt. R: L: mov eax, [ebx]; add eax, [ebx+4];
+        // mov [ebx+8], eax; mov ebx, [ebx+12]; dec ecx; jnz L; ret - formed into O, where the
+        // loop has no entry to come back to. The pointer is loaded each turn, so its accesses
+        // are looked at together.
+        const code = new Uint8Array(0x80).fill(0xcc);
+        code.set([0x90, 0xf4]);
+        code.set([0xb9, 6, 0, 0, 0, 0xe8, 0x36, 0, 0, 0, 0x4a, 0x75, 0xf3, 0xf4], 0x10);
+        code.set([0x8b, 0x03, 0x03, 0x43, 0x04, 0x89, 0x43, 0x08, 0x8b, 0x5b, 0x0c, 0x49, 0x75,
+            0xf2, 0xc3], 0x50);
+        const { h } = await flatHost([...code], { clock: 'virtual' });
+        assert.ok(h.back(0x500000, 0x510000));
+        const own = h.shareFrames(0x400000, 0x10000);
+        assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+        h.writeU32Data(0x40000c, 0x410000);
+        for (const [name, value] of Object.entries({ ebx: 0x410000, edx: 40_000, esp: 0x508000,
+            eip: 0x20010 }))
+        {
+            h.writeReg32(/** @type {'eax'} */ (name), value);
+        }
+        while (h.readReg32('edx') !== 0)
+        {
+            h.runSlice(5_000);
+            h.cork().noteHot(0x20010, 0);
+            await h.cork().translatePending();
+        }
+        const { tabled, windowsOwn, framesMapped, untranslatedBy } = h.corkDiagnostics();
+        assert.ok(tabled > 0 && untranslatedBy.held < 200, `${tabled}, ${untranslatedBy.held}`);
+        assert.deepEqual([windowsOwn, framesMapped], [0, false]);
+    });
+
 test('a page past 4 GiB of a process in one run is held for a reader, and a store there waits',
     async()=>{
         const FAR = 0x140000000;
