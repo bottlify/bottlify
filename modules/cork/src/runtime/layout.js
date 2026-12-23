@@ -863,7 +863,9 @@ export function flatAddressing(memory, layout, from = 0, to = Infinity){
     {
         const runFrames = /** @type {number} */ (layout.runSize) / 0x10000;
         const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), table.length * 16);
-        for (let frame = Math.max(0, from); frame < last; frame++)
+        // Past 4 GiB flat code leaves by the address, whatever lies there.
+        const flagged = Math.min(last, LOW_SPACE / 0x10000);
+        for (let frame = Math.max(0, from); frame < flagged; frame++)
         {
             const found = frame < runFrames && entryDelta(table, frame) === layout.runBase;
             if (!found && !shutWhole(flags, frame))
