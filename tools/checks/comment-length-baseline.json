@@ -947,7 +947,7 @@
  "modules/core/src/layers/win32/user32/button-v6.js": 2,
  "modules/core/src/layers/win32/user32/caret.js": 2,
  "modules/core/src/layers/win32/user32/classes.js": 1,
- "modules/core/src/layers/win32/user32/controls.js": 11,
+ "modules/core/src/layers/win32/user32/controls.js": 10,
  "modules/core/src/layers/win32/user32/cursors.js": 2,
  "modules/core/src/layers/win32/user32/desktops.js": 2,
  "modules/core/src/layers/win32/user32/dialogs.js": 6,
