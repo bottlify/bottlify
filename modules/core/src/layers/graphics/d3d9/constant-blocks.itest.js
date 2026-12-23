@@ -433,7 +433,7 @@ test('every draw\'s shaders read what the program had set, however blocks are la
         const calls = programOf(seed);
         const kept = await play(calls, true);
         const own = await play(calls, false);
-        assert.equal(kept.drawn.length, kept.set.length, `seed ${seed}: every draw reached the GPU`);
+        assert.equal(kept.drawn.length, kept.set.length, `seed ${seed}: every draw was played`);
         assert.deepEqual(kept.drawn, own.drawn, `seed ${seed}: as with blocks of its own`);
         for (const [draw, set] of kept.set.entries())
         {
