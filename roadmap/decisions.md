@@ -641,8 +641,8 @@ revisit when a program is found that passes one. *2026-10-29.*
 *Reconsidered:* the condition came with the space past 4 GiB, where a program's own image and
 data lie. The dwords are kept, and what a 64-bit caller passed that they do not say rides beside
 the message (`wide`, `common/pointers.js`) through every way of sending, the queue and MSG to the
-procedure, the hook procedures and back in the LRESULT. A message to another process still
-carries the dwords alone. *2026-12-23.*
+procedure, the hook procedures and back in the LRESULT. One sent to another process still
+carries the dwords alone; one posted there is whole. *2026-12-23.*
 
 **A64. A run is on a 64-bit Windows when its first program is a 64-bit one.** A 64-bit process
 needs a 64-bit Windows beneath it, and a 32-bit process started on that machine runs under WOW64:
