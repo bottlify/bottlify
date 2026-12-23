@@ -480,11 +480,8 @@ export function createFilterBase(host){
             {
                 guest.setBytes(buffer, sample.data.subarray(0, size));
             }
-            const set = await invoke(media, SAMPLE.SetActualDataLength, [size]);
-            if (failed(set))
-            {
-                return set;
-            }
+            // Its answer is nobody's: a sample of the peer's own may refuse, and is delivered.
+            await invoke(media, SAMPLE.SetActualDataLength, [size]);
             if (sample.start !== undefined)
             {
                 guest.set64(scratch + 8, Math.trunc(sample.start));
