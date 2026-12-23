@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    classify, markdown, parseOutput, regressions, summarise, windowsOf,
+    WINETEST, classify, extractTest, markdown, parseArgs, parseOutput, regressions, summarise,
+    windowsOf,
 } from './wine-tests.mjs';
 
 /** @param {Partial<import('./wine-tests.mjs').ChildResult>} [extra] */
@@ -173,4 +174,88 @@ test('each library runs on the Windows its tests are written for', ()=>{
     assert.equal(windowsOf('combase'), 'win10', 'only Windows 10 has it');
     assert.equal(windowsOf('shcore'), 'win10');
     assert.equal(windowsOf('windows.gaming.input'), 'win10', 'the Windows Runtime\'s');
+});
+
+/**
+ * A winetest of one test program: a TESTRES resource by name, in one section.
+ *
+ * @param {32 | 64} bits @param {string} name @param {number[]} program
+ */
+function winetestOfOne(bits, name, program){
+    const file = Buffer.alloc(0x600);
+    const wide = bits === 64;
+    file.write('MZ');
+    file.writeUInt32LE(0x40, 0x3c);
+    file.write('PE\0\0', 0x40, 'latin1');
+    file.writeUInt16LE(wide ? 0x8664 : 0x14c, 0x44);
+    file.writeUInt16LE(1, 0x46);
+    const optionalSize = wide ? 0xf0 : 0xe0;
+    file.writeUInt16LE(optionalSize, 0x54);
+    const optional = 0x58;
+    file.writeUInt16LE(wide ? 0x20b : 0x10b, optional);
+    file.writeUInt32LE(0x1000, optional + 32);
+    file.writeUInt32LE(0x200, optional + 36);
+    file.writeUInt32LE(0x2000, optional + 56);
+    file.writeUInt32LE(0x200, optional + 60);
+    const directories = optional + (wide ? 112 : 96);
+    file.writeUInt32LE(16, directories - 4);
+    file.writeUInt32LE(0x1000, directories + 16);
+    file.writeUInt32LE(0x400, directories + 20);
+    const section = optional + optionalSize;
+    file.write('.rsrc', section);
+    file.writeUInt32LE(0x400, section + 8);
+    file.writeUInt32LE(0x1000, section + 12);
+    file.writeUInt32LE(0x400, section + 16);
+    file.writeUInt32LE(0x200, section + 20);
+
+    // Three directories of one entry each - type, name, language - then the data entry.
+    const at = 0x200;
+    const text = (/** @type {number} */ offset, /** @type {string} */ value)=>{
+        file.writeUInt16LE(value.length, at + offset);
+        file.write(value, at + offset + 2, 'utf16le');
+    };
+    file.writeUInt16LE(1, at + 12);
+    file.writeUInt32LE((0x80000000 | 0x80) >>> 0, at + 16);
+    file.writeUInt32LE((0x80000000 | 0x18) >>> 0, at + 20);
+    file.writeUInt16LE(1, at + 0x18 + 12);
+    file.writeUInt32LE((0x80000000 | 0xa0) >>> 0, at + 0x18 + 16);
+    file.writeUInt32LE((0x80000000 | 0x30) >>> 0, at + 0x18 + 20);
+    file.writeUInt16LE(1, at + 0x30 + 14);
+    file.writeUInt32LE(0x409, at + 0x30 + 16);
+    file.writeUInt32LE(0x48, at + 0x30 + 20);
+    file.writeUInt32LE(0x1100, at + 0x48);
+    file.writeUInt32LE(program.length, at + 0x4c);
+    text(0x80, 'TESTRES');
+    text(0xa0, name);
+    Buffer.from(program).copy(file, at + 0x100);
+    return new Uint8Array(file);
+}
+
+test('a test program is lifted out of the winetest of either width', async()=>{
+    for (const bits of /** @type {const} */ ([32, 64]))
+    {
+        const winetest = winetestOfOne(bits, 'VERSION_TEST.EXE', [0x4d, 0x5a, bits]);
+        assert.deepEqual([...await extractTest(winetest, 'version') ?? []], [0x4d, 0x5a, bits]);
+        assert.equal(await extractTest(winetest, 'msvcrt'), null);
+    }
+});
+
+test('--x64 takes the x86-64 winetest, and keeps its programs apart from the i386 ones', ()=>{
+    const i386 = parseArgs(['version']);
+    const x64 = parseArgs(['--x64', 'version']);
+    assert.match(i386.winetest ?? '', /winetest\.exe$/);
+    assert.match(x64.winetest ?? '', /winetest64\.exe$/);
+    assert.equal(i386.winetestUrl, WINETEST.i386.url);
+    assert.equal(x64.winetestUrl, WINETEST.x64.url);
+    assert.notEqual(i386.build.extracted, x64.build.extracted,
+        'one name in both widths is two programs');
+    assert.deepEqual(x64.specs, ['version']);
+    assert.equal(parseArgs(['--x64', '--winetest', 'mine.exe']).winetest, 'mine.exe');
+});
+
+test('--raw names where each test\'s output is kept, and is no library', ()=>{
+    const options = parseArgs(['--raw', 'kept', 'version']);
+    assert.equal(options.raw, 'kept');
+    assert.deepEqual(options.specs, ['version']);
+    assert.equal(parseArgs(['version']).raw, undefined);
 });

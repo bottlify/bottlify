@@ -217,7 +217,7 @@ machine's data. Run `node tools/run/play.mjs <bundle-id> (then open the page it 
 
 ### Do Wine's conformance tests pass in the engine?
 
-[`run/wine-tests.mjs`](run/wine-tests.mjs): `npm run wine-tests -- <dll>[:<test>]... [--browser] [--baseline FILE]`
+[`run/wine-tests.mjs`](run/wine-tests.mjs): `npm run wine-tests -- <dll>[:<test>]... [--x64] [--browser] [--baseline FILE]`
 
 ```
 winetest build 4e819f054dd2d9ee855ee3f1e30d8c1bb8f80fcf, 2 at a time, 120 s each
