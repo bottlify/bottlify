@@ -371,6 +371,7 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  *        The client area of a window, which is the size a back buffer asked
  *        for as zero by zero takes. Without it the configured display is the
  *        nearest size this layer knows.
+ * @param {(window: number) => boolean} [deps.windowExists]  Even while hidden.
  * @param {(window: number) => boolean} [deps.windowShown]  Whether a window and its
  *     ancestors are shown, which decides whether a present into it is (`present-window.js`);
  *     absent, every present is.
@@ -390,8 +391,8 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
 export function createDirect3D8Seam(
     { focus: focusWindows = null, publisher, memory, screen, allocate, allocateCode, privateHeap,
         divergence, cursor, placeCursor, cursorAt, resolution, identity, callGuest, currentThread,
-        windowClientSize, windowShown, shownIn, now = ()=>performance.now(), waitUntil, presented,
-        refresh = ()=>REFRESH_HZ,
+        windowClientSize, windowExists, windowShown, shownIn, now = ()=>performance.now(),
+        waitUntil, presented, refresh = ()=>REFRESH_HZ,
         traps = new Set(), phases, ringBytes },
 )
 {
@@ -1495,7 +1496,8 @@ export function createDirect3D8Seam(
             // Into a window that is gone, nothing is presented (Wine's d3d8
             // test_destroyed_window; Direct3D 9 answers D3D_OK there).
             const window = (args[2] >>> 0) || deviceWindow;
-            if (window !== 0 && windowClientSize && windowClientSize(window) === null)
+            if (window !== 0 && (windowExists ? !windowExists(window)
+                : windowClientSize?.(window) === null))
             {
                 return D3DERR_INVALIDCALL;
             }

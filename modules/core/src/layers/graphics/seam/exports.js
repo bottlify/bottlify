@@ -41,6 +41,7 @@ import { createFields, D3DCAPS8 } from './structs.js';
 import { GL_COMMANDS } from '../opengl/commands.js';
 import { commandCode } from './routines/command.js';
 import { createShaderValidator } from './shader-validator.js';
+import { createPresentedWindow } from './present-window.js';
 import { createFocusWindows } from './focus.js';
 import { DEVICE_STATE } from '../d3d9/device.js';
 import { wholeAddress } from '../../../system/address.js';
@@ -165,6 +166,7 @@ const DXGI_LIBRARIES = ['D3D10.dll', 'D3D10_1.dll', 'D3D11.dll', 'DXGI.dll',
  *     [deps.windowClientSize]
  *        A window's client area, which is the size a back buffer asked for as
  *        zero by zero takes.
+ * @param {(window: number) => boolean} [deps.windowExists]  Even while hidden.
  * @param {(window: number) => boolean} [deps.windowShown]  Whether a window and its
  *     ancestors are shown, which decides whether a Direct3D 8 or 9 present into it is.
  * @param {(hwnd: number) => { left: number, top: number, right: number, bottom: number }
@@ -252,7 +254,7 @@ export function createGraphicsLibraries(
         free, exportAddress, moduleExportAddress, processHeapAllocate,
         currentThread,
         scratch, scratches, render, allocate, allocateCode, divergence, cursor, placeCursor,
-        cursorAt, resolution, windowClientSize, windowShown,
+        cursorAt, resolution, windowClientSize, windowExists, windowShown,
         windowClient, gamma, deactivated, deactivations, now = ()=>performance.now(), waitUntil,
         presented,
         refresh = ()=>refreshOf(screen()), guestCode: guestCodeAsked = true, phases, ringBytes,
@@ -427,17 +429,8 @@ export function createGraphicsLibraries(
         ? createFocusWindows({ user32, procedure, cover, states: DEVICE_STATE, currentThread,
             answering })
         : null;
-    /**
-     * The window the last GPU picture was shown in, whichever API presented
-     * it, and whether full screen (`present-window.js`); null before any.
-     *
-     * @type {{ window: number, fullscreen: boolean } | null}
-     */
-    let shownLast = null;
-    /** @param {number} window @param {boolean} fullscreen */
-    const shownIn = (window, fullscreen)=>{
-        shownLast = { window: window >>> 0, fullscreen };
-    };
+    // The desktop follows the last picture shown through any graphics API.
+    const { shownIn, read: presentedWindow } = createPresentedWindow();
     // Where SetPrivateData keeps the bytes it is given: the process heap.
     const privateHeap = allocate && free ? { allocate, free } : undefined;
     const d3d8 = built('D3D8.dll', ()=>createDirect3D8Seam({
@@ -445,7 +438,8 @@ export function createGraphicsLibraries(
         privateHeap,
         traps: new Set(guestTraps), divergence, cursor, placeCursor, cursorAt, resolution,
         ringBytes,
-        windowClientSize, windowShown, shownIn, now, waitUntil, presented, refresh, phases,
+        windowClientSize, windowExists, windowShown, shownIn, now, waitUntil, presented, refresh,
+        phases,
         focus, callGuest,
         currentThread, identity: ()=>graphics.adapter(),
     }));
@@ -1056,6 +1050,6 @@ export function createGraphicsLibraries(
          * The window the last picture a device showed went into, full screen
          * or not: a DXGI swap chain's, or a Direct3D 8 or 9 device's or chain's.
          */
-        presentedWindow: ()=>shownLast,
+        presentedWindow,
     };
 }
