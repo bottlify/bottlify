@@ -12,6 +12,7 @@
 
 import { d3d8FramesProgram } from '../fixtures/d3d8-frames-program.mjs';
 import { framesProgram } from '../fixtures/d3d9-frames-program.mjs';
+import { gdiFramesProgram } from '../fixtures/gdi-frames-program.mjs';
 import { glFramesProgram } from '../fixtures/gl-frames-program.mjs';
 import { inputProgram } from '../fixtures/input-program.mjs';
 import { threadsProgram } from '../fixtures/threads-program.mjs';
@@ -30,6 +31,8 @@ export const ENDLESS = {
     input: { program: inputProgram },
     // A buffer kept full as it plays, the program asleep between.
     sound: { program: ()=>directSoundTone({ endless: true }) },
+    // A 2D game: a whole picture put on its window, and the screen composed of it.
+    gdi: { program: gdiFramesProgram, graphics: true },
     gl: { program: ()=>glFramesProgram({ frames, draws, stream: true }), graphics: true },
     d3d8: { program: ()=>d3d8FramesProgram({ frames, draws }), graphics: true },
     d3d9: { program: ()=>framesProgram({ frames, draws, queries: 0, immediate: true }),

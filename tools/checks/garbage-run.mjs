@@ -40,13 +40,16 @@ const hostCalls = (/** @type {any} */ app)=>metricsOf(app, 'bridge').calls;
 const turns = (/** @type {any} */ app)=>metricsOf(app, 'kernel').turns;
 const frames = (/** @type {any} */ app)=>metricsOf(app, 'graphics').worker.received.presented;
 
+/** Presents of the screen this thread composed. */
+const pictures = (/** @type {any} */ app)=>metricsOf(app, 'graphics').presenter.presents;
+
 /**
  * What a step of each program is: a call into the host, a round of input, a turn that ran
  * something, a frame shown.
  * @type {Record<string, (app: any) => number>}
  */
 const STEPS = { threads: hostCalls, input: app=>hostCalls(app) / INPUT_CALLS, sound: turns,
-    gl: frames, d3d8: frames, d3d9: frames };
+    gdi: pictures, gl: frames, d3d8: frames, d3d9: frames };
 
 /** A thread by what it does. @param {string} name */
 const kindOf = name=>(name === MAIN ? 'engine' : name.startsWith('executor') ? 'executor'
@@ -139,7 +142,7 @@ for (let window = 0; window < WINDOWS; window++)
     {
         // The fake GPU, the programs' fixtures and this script are no thread of the engine's.
         const found = heapSites(profile, { interval: INTERVAL, host: false,
-            without: /\/fake-device\.js$|\/tools\/(checks|fixtures|lib)\// });
+            without: /\/fake-device\.fixture\.js$|\/tools\/(checks|fixtures|lib)\// });
         (sites[kindOf(thread)] ??= []).push(...found.sites.map(one=>{
             const numbers = one.numbers ?? 0;
             const bytes = what === 'numbers' ? numbers : one.bytes - numbers;

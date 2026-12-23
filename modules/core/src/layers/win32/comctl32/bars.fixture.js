@@ -22,6 +22,7 @@ import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
 import { testDirectory } from '../user32/directory.fixture.js';
+import { pixelMemory } from '../../../system/pixels.fixture.js';
 
 export const MSG_BUFFER = 0x13000;
 export const TEXT = 0x13100;
@@ -143,18 +144,8 @@ export function setupBars(gdiEngine){
     let windowService = null;
     // The screen as the engine composes it, its surfaces in memory of their
     // own: a window's pixels are larger than the fake guest memory.
-    /** @type {Map<number, Uint8Array>} */
-    const pixels = new Map();
-    let pixelsNext = 0x10000000;
     const screen = createScreen({
-        allocate: (/** @type {number} */ bytes)=>{
-            const at = pixelsNext;
-            pixelsNext += (bytes + 15) & ~15;
-            pixels.set(at, new Uint8Array(bytes));
-            return at;
-        },
-        bytesAt: (/** @type {number} */ at, /** @type {number} */ length)=>
-            (pixels.get(at) ?? new Uint8Array(0)).subarray(0, length),
+        ...pixelMemory(),
         size: ()=>SCREEN,
         surfaceOf: (/** @type {number} */ hwnd)=>windowService?.surfaceOf(hwnd) ?? null,
         windows: ()=>windowService?.surfaces() ?? [],
