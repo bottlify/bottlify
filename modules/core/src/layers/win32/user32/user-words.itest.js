@@ -276,7 +276,7 @@ const outer = widthProgram(32, {
     w.exit();
 });
 
-test('a program that ends with the cursor hidden leaves the page as the host\'s path does',
+test('a program that ends with the cursor hidden leaves the page its own',
     { timeout: 60_000 }, async()=>{
         for (const shows of [[0], [0, 0, 1], [0, 1], [1, 0, 0, 0]])
         {
@@ -284,10 +284,11 @@ test('a program that ends with the cursor hidden leaves the page as the host\'s 
             const inHost = await run(hider(shows), CROSSED, IN_HOST);
             assert.equal(inGuest.code, inHost.code);
             assert.deepEqual(inGuest.shown, inHost.shown, `${shows}`);
+            assert.equal(inGuest.shown.at(-1), true, `${shows}: shown at the end`);
         }
     });
 
-test('two processes keep a count each, and the page is told alike whoever hides last',
+test('two processes keep a count each, and one that ends gives the page the other\'s cursor',
     { timeout: 90_000 }, async()=>{
         for (const concurrency of [1, 2])
         {
@@ -297,5 +298,8 @@ test('two processes keep a count each, and the page is told alike whoever hides 
             const inHost = await run(outer, CROSSED, { ...options, ...IN_HOST });
             assert.equal(inGuest.code, inHost.code, `${concurrency} at once`);
             assert.deepEqual(inGuest.shown, inHost.shown, `${concurrency} at once`);
+            // Hidden, the other ended, its own again; shown, so too; hidden; all ended.
+            assert.deepEqual(inGuest.shown, [false, false, false, true, false, true, false, false,
+                false, true], `${concurrency} at once`);
         }
     });

@@ -48,7 +48,8 @@ export async function layerConfig(deps){
         giveBackBlocks, handed, heapAtFrameStart, heapReadable, heapUsed, holdBlock, imagesTold,
         interpretedAtFrameStart, journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
         mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
-        programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
+        programLoaded, releaseCursor, reportDivergence, retiredAtFrameStart, runPresenter,
+        showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
         translationStore, withoutThreadCalls, markWorkerFrame,
         writtenAtFrameStart,
@@ -724,6 +725,7 @@ export async function layerConfig(deps){
                 systemCursor.value = cursor;
                 showCursor();
             },
+            releaseCursor,
             // Sound leaves through the audio layer's mixer, and win32 sits
             // below it. Handed down as a thunk and asked for only when a
             // program opens a device: audio is created after win32, and a build

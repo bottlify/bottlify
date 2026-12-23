@@ -1343,7 +1343,8 @@ export function createWin32Module(){
             leaveWindows = ()=>windowDirectory.detach(processId);
             // A process's windows end with it, for every other process too,
             // and so does the table a handle is duplicated into.
-            endTasks.push(()=>leaveWindows(), ()=>leaveTable(), ()=>leaveNames());
+            endTasks.push(()=>leaveWindows(), ()=>leaveTable(), ()=>leaveNames(),
+                ()=>config?.releaseCursor?.());
             // The guest's clock, because a timer is due against the clock the
             // program itself reads, and the input layer's key state, because a
             // hot key fires on a combination and only the layer that sees the

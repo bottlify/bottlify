@@ -366,6 +366,11 @@ export function processesBeside(deps){
             // Everything else that happens to it, for the page subscribed here.
             events: {
                 emit: (/** @type {string} */ name, /** @type {any} */ payload)=>{
+                    if (name === 'cursor')
+                    {
+                        system.cursors.report(request.id, eventFrom(payload));
+                        return;
+                    }
                     events.emit(name, eventFrom(payload));
                 },
             },
@@ -707,6 +712,7 @@ export function processesBeside(deps){
                         system.windows?.detach(id);
                     }
                 },
+                ()=>system.cursors.ended(request.id),
                 ()=>com.gone(),
                 async()=>{
                     link?.close();
