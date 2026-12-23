@@ -28,3 +28,21 @@ export function wordsOf(buffer){
     }
     return view;
 }
+
+/** @type {WeakMap<ArrayBufferLike, Int32Array>} */
+const bufferInts = new WeakMap();
+
+/** The same view of signed words. @param {ArrayBufferLike} buffer */
+export function intsOf(buffer){
+    let view = bufferInts.get(buffer);
+    if (view === undefined)
+    {
+        // `wordsOf`'s length where it is a fixed one: where the buffer grows, so does this.
+        const growing = /** @type {any} */ (buffer).resizable
+            || /** @type {any} */ (buffer).growable;
+        view = growing ? new Int32Array(buffer)
+            : new Int32Array(buffer, 0, Math.floor(buffer.byteLength / 4));
+        bufferInts.set(buffer, view);
+    }
+    return view;
+}
