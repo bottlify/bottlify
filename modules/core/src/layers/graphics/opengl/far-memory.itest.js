@@ -81,7 +81,7 @@ async function run(seed, base, remote){
             return at;
         } },
         screen: ()=>({ width: 16, height: 16 }), present: ()=>{},
-        presenter: ()=>({ claim: ()=>{} }), backend: ()=>backend,
+        backend: ()=>backend,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             id: JSON.stringify(descriptor), descriptor }),
         frameQueued: (/** @type {any} */ settled)=>{

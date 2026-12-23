@@ -159,6 +159,60 @@ test('a value written in place after a draw does not change what the cached unif
     }
 });
 
+test('a settled frame needs no lists for dumps or texture uploads', async()=>{
+    const gpu = createFakeDevice({ quiet: true });
+    const renderer = createGpuRenderer({
+        backend: createBackend({ scratches: testScratch, device: gpu.device,
+            queue: gpu.queue, presentTo: ()=>{} }),
+        createSampler: descriptor=>({ kind: 'sampler', descriptor }),
+    });
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold,
+        memory: { guest: portOver(new Uint8Array(0x10000)) }, gpu: renderer });
+    context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+    const frames = 500;
+    const run = ()=>{
+        for (let k = 0; k < frames; k++)
+        {
+            renderer.present(context);
+        }
+    };
+    renderer.present(context);
+    await renderer.settled();
+    run();
+    const made = await bytesMadeIn('opengl/gpu.js', run, { windows: 5, interval: 128 });
+    assert.equal(renderer.settled(), null);
+    assert.ok(made < 480 * frames, `${made / frames} bytes a settled frame`);
+});
+
+test('discarded draws do not retain a command and its bindings for each draw', async()=>{
+    const r = rig();
+    const { context, renderer } = r;
+    triangle(r, 0x1000);
+    context.glGenBuffersARB(1);
+    context.glBindBufferARB(GL.ARRAY_BUFFER, 1);
+    context.glBufferDataARB(GL.ARRAY_BUFFER, 3 * STRIDE, 0x1000, GL.STATIC_DRAW);
+    context.glEnableClientState(GL.VERTEX_ARRAY);
+    context.glVertexPointer(3, GL.FLOAT, STRIDE, 0);
+    context.glEnable(GL.TEXTURE_2D);
+    context.glEnable(GL.RASTERIZER_DISCARD);
+    const draws = 500;
+    const discard = ()=>{
+        for (let i = 0; i < draws; i++)
+        {
+            context.glDrawArrays(GL.TRIANGLES, 0, 3);
+        }
+    };
+    discard();
+    const bytes = await bytesMadeIn('opengl/gpu.js', discard, { windows: 5 });
+    assert.equal(context.glGetError(), GL.NO_ERROR);
+    assert.equal(renderer.diagnostics().draws, 0);
+    context.glDisable(GL.RASTERIZER_DISCARD);
+    context.glDrawArrays(GL.TRIANGLES, 0, 3);
+    await r.swap();
+    assert.equal(renderer.diagnostics().draws, 1);
+    assert.ok(bytes < 128 * draws, `${bytes / draws} bytes a discarded draw`);
+});
+
 test('a frame of draws and clears leaves nothing a draw or a clear of the renderer\'s own',
     async()=>{
         const gpu = createFakeDevice({ quiet: true });
@@ -467,6 +521,30 @@ test('a write into a range a recorded draw read renames; one elsewhere does not'
     context.glBufferSubDataARB(GL.ARRAY_BUFFER, 0, 12, 0x1000);
     context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
     assert.equal(r.renderer.diagnostics().renames, 1);
+});
+
+test('each draw keeps the client backings it read across a rename', async()=>{
+    const r = rig({}, true);
+    const { context } = r;
+    triangle(r, 0x1000);
+    context.glEnableClientState(GL.VERTEX_ARRAY);
+    context.glVertexPointer(3, GL.FLOAT, STRIDE, 0x1000);
+    for (let k = 0; k < 4; k++)
+    {
+        r.words(0x2000, [k % 2, 2, 0]);
+        r.floats(0x1000, [k]);
+        context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    }
+    await r.swap();
+    const indices = r.gpu.of('setIndexBuffer');
+    const vertices = r.gpu.of('setVertexBuffer');
+    assert.equal(indices.length, 4);
+    assert.equal(vertices.length, 4);
+    for (let k = 0; k < 4; k++)
+    {
+        assert.equal(indices[k].buffer.bytes[0], k % 2);
+        assert.equal(new DataView(vertices[k].buffer.bytes.buffer).getFloat32(0, true), k);
+    }
 });
 
 test('a kept draw uploads split indices and vertices before its client overwrites them',
@@ -1433,6 +1511,13 @@ test('a draw in a later frame that samples fewer textures than the one before it
     draw(alone, 1);
     await alone.swap();
     assert.equal(bound(reused, from), bound(alone, fresh));
+    for (const units of [0, 2, 1, 0])
+    {
+        const start = reused.gpu.calls.length;
+        draw(reused, units);
+        await reused.swap();
+        assert.equal(bound(reused, start), 1 + 2 * units, 'one uniform and a pair per unit');
+    }
 });
 
 test('a draw in a later frame from fewer arrays than the one before it in its place binds only '
@@ -1835,9 +1920,12 @@ test('a sub-image write after a draw sampled the texture reaches only the draws 
             ['draw', 'copyBufferToTexture', 'draw', 'draw', 'submit'],
             'the write lands between the two draws (the last draw shows the frame)');
 
-        // The next frame is recorded before this one is flushed.
+        // A new pipeline leaves this frame waiting while the next is recorded.
+        context.glEnable(GL.BLEND);
+        context.glBlendFunc(GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA);
         draw();
         r.renderer.present(context);
+        assert.ok(r.renderer.settled() instanceof Promise);
         write(2);
         draw();
         await r.swap();
@@ -2145,6 +2233,25 @@ test('changing matrices and ARB parameters need no temporary blocks or staging c
         assert.deepEqual({ made, copied }, { made: [0, 0, 0], copied: [0, 0, 0] });
     });
 
+test('a swap submits ready pipelines in order without a pending replay', async()=>{
+    const r = rig();
+    const { context, renderer } = r;
+    context.glClear(GL.COLOR_BUFFER_BIT);
+    renderer.present(context);
+    const building = renderer.settled();
+    assert.ok(building instanceof Promise);
+    context.glClear(GL.COLOR_BUFFER_BIT);
+    renderer.present(context);
+    assert.equal(r.presented.length, 0, 'the second frame waits behind the first');
+    await renderer.settled();
+    assert.equal(r.presented.length, 2);
+    context.glClear(GL.COLOR_BUFFER_BIT);
+    renderer.present(context);
+    assert.equal(r.presented.length, 3);
+    assert.equal(renderer.settled(), null);
+    assert.equal(renderer.diagnostics().unflushed, 0);
+});
+
 test('seeded draws preserve every bound byte across queued swaps', async()=>{
     const r = rig();
     programRig(r);
@@ -2164,7 +2271,9 @@ test('seeded draws preserve every bound byte across queued swaps', async()=>{
     recordPrograms(r);
     r.renderer.present(r.context);
     recordPrograms(r, 89);
+    assert.equal(r.renderer.diagnostics().unflushed, 2);
     await r.swap();
+    assert.equal(r.renderer.diagnostics().unflushed, 0);
     assert.equal(count, 6002);
     // Captured from the per-draw arrays before staging in place.
     assert.equal(hash.digest('hex'),

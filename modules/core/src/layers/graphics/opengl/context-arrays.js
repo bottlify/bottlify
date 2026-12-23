@@ -22,7 +22,7 @@ import { GL } from './constants.js';
 import {
     INTERLEAVED_LAYOUTS, componentBytes, isPacked, readElement, readIndex,
 } from './arrays.js';
-import { createBufferObject, widenWritten } from './objects.js';
+import { EMPTY_STORE, createBufferObject, widenWritten } from './objects.js';
 import { SIZED_FORMATS, TEX } from './formats.js';
 import { clientBytes, transferError, unpackToStorage } from './texture-transfer.js';
 import { TEXTURE_COORDS } from './state.js';
@@ -489,7 +489,7 @@ export function installArrayCalls(context, kernel){
      * @param {any} buffer @param {number} at @param {number} length
      */
     const bufferRange = (buffer, at, length)=>{
-        const bytes = buffer.data.subarray(at, at + length);
+        const bytes = buffer.data.subarray(at, Math.min(at + length, buffer.size));
         if (bytes.length === length)
         {
             return bytes;
@@ -787,7 +787,7 @@ export function installArrayCalls(context, kernel){
                     record(GL.PROVOKING_VERTEX).values[0] === GL.LAST_VERTEX_CONVENTION,
                     kernel.side.glslExecutable?.()?.linked);
             // A bound buffer's indices are read where they lie in its store.
-            const inStore = bufferObject !== null && base + length <= bufferObject.data.length;
+            const inStore = bufferObject !== null && base + length <= bufferObject.size;
             indices = drawIndices;
             indices.bytes = kept ? null : typeof supplied !== 'number' ? supplied
                 : bound === 0 ? readGuest(base, length) : inStore ? bufferObject.data
@@ -1121,7 +1121,7 @@ export function installArrayCalls(context, kernel){
             // Written into guest memory before the call returns: the store's
             // own bytes are handed, not a copy of them.
             kernel.memory()?.guest.setBytes(buffer.mapped + start - buffer.mapOffset,
-                buffer.data.subarray(start, end));
+                buffer.data, start, end - start);
         }
     };
 
@@ -1181,7 +1181,7 @@ export function installArrayCalls(context, kernel){
         const block = memory?.allocate
             ? memory.allocate(Math.max(1, length) + skew + MAP_ALIGNMENT - 1) : 0;
         const address = block === 0 ? 0
-            : (((block + MAP_ALIGNMENT - 1) & -MAP_ALIGNMENT) >>> 0) + skew;
+            : Math.ceil(block / MAP_ALIGNMENT) * MAP_ALIGNMENT + skew;
         if (address === 0)
         {
             lose(`${call} could not map a buffer into guest memory: a program that`
@@ -1191,20 +1191,11 @@ export function installArrayCalls(context, kernel){
         }
         const discards = (bits
             & (GL.MAP_INVALIDATE_RANGE_BIT | GL.MAP_INVALIDATE_BUFFER_BIT)) !== 0;
-        if (!discards && length > 0)
+        if (!discards && length > 0 && memory)
         {
-            const into = /** @type {NonNullable<typeof memory>} */ (memory);
-            const fill = ()=>into.guest.setBytes(address,
-                buffer.data.subarray(offset, offset + length));
-            // The store is the same on a played twin, whose map writes it too.
-            if (into.twin)
-            {
-                into.twin(fill);
-            }
-            else
-            {
-                fill();
-            }
+            // Even a map of buffer.size may cover only part of the room.
+            const write = memory.fillMap ?? memory.guest.setBytes;
+            write(address, buffer.data, offset, length);
         }
         buffer.mapped = address;
         buffer.mapBlock = block;
@@ -1232,7 +1223,7 @@ export function installArrayCalls(context, kernel){
             return;
         }
         memory.guest.snapshot(buffer.mapped + offset - buffer.mapOffset, length,
-            buffer.data.subarray(offset, offset + length));
+            buffer.data, offset);
         noteWritten(buffer, offset, length);
     };
 
@@ -1245,12 +1236,17 @@ export function installArrayCalls(context, kernel){
      * @param {string} call
      */
     const storeFor = (buffer, size, call)=>{
-        // A store made anew at about its size keeps its room: a graphics worker's hold
-        // waits for the engine's thread, and a program redefines its buffers every frame.
-        const again = buffer.held?.again?.(size);
+        // A program may orphan a store between uploads. Give back an
+        // oversized room when both definitions fit in less than half of it.
+        const again = buffer.held?.again?.(size, buffer.size);
         if (again)
         {
             buffer.data = again;
+            return true;
+        }
+        if (size === 0)
+        {
+            letGoOfStore(buffer);
             return true;
         }
         /** @type {import('../../cache/scratch.js').Held} */
@@ -1285,7 +1281,7 @@ export function installArrayCalls(context, kernel){
             buffer.held.release();
             buffer.held = null;
         }
-        buffer.data = new Uint8Array(0);
+        buffer.data = EMPTY_STORE;
     };
 
     /** The map ended: its memory given back and its state the unmapped one. */
@@ -1681,7 +1677,7 @@ export function installArrayCalls(context, kernel){
         const buffer = bound === 0 ? null : kernel.shareGroup().buffers.objects.get(bound);
         refreshMapped();
         if (buffer && (mappedApart(buffer) || (count > 0
-            && offset + (count - 1) * step + words * 4 > buffer.data.length)))
+            && offset + (count - 1) * step + words * 4 > buffer.size)))
         {
             // A command past the store's end, or one mapped, is refused.
             setError(GL.INVALID_OPERATION);
@@ -1716,7 +1712,7 @@ export function installArrayCalls(context, kernel){
         const bound = record(GL.PARAMETER_BUFFER_BINDING).values[0];
         const buffer = bound === 0 ? null : kernel.shareGroup().buffers.objects.get(bound);
         refreshMapped();
-        if (!buffer || mappedApart(buffer) || offset + 4 > buffer.data.length)
+        if (!buffer || mappedApart(buffer) || offset + 4 > buffer.size)
         {
             setError(GL.INVALID_OPERATION);
             return null;
@@ -2669,7 +2665,7 @@ export function installArrayCalls(context, kernel){
                 }
                 else
                 {
-                    guest?.snapshot(data, size, buffer.data.subarray(offset, offset + size));
+                    guest?.snapshot(data, size, buffer.data, offset);
                 }
                 noteWritten(buffer, offset, size);
                 mirrorToMap(buffer, offset, size);
@@ -2807,7 +2803,7 @@ export function installArrayCalls(context, kernel){
                 return device.then((/** @type {Uint8Array | null} */ bytes)=>{
                     if (bytes)
                     {
-                        buffer.data.set(bytes.subarray(0, buffer.data.length));
+                        buffer.data.set(bytes.subarray(0, buffer.size));
                         buffer.captured = false;
                     }
                     else

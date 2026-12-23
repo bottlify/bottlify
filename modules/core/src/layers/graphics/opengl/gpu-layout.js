@@ -833,14 +833,11 @@ export function geometryOrder(mode, count){
  * A recorded draw and a kept index buffer need only the bounds. Read whole
  * runs of indices in place, carrying a split word across a page boundary.
  * @param {import('../internal/guest-span.js').ByteSource} bytes
- * @param {number} type @param {number} count @param {number} [from]  where they begin
- * @param {{ min: number, max: number, format: 'uint16' | 'uint32' }} [into]  written over,
- *     for a caller that reads it at once
+ * @param {number} type @param {number} count @param {number} from  where they begin
+ * @param {{ min: number, max: number, format: 'uint16' | 'uint32' }} into  the draw or range
  * @returns {{ min: number, max: number, format: 'uint16' | 'uint32' }}
  */
-export function indexBounds(bytes, type, count, from = 0,
-    into = { min: 0, max: 0, format: 'uint16' })
-{
+export function indexBounds(bytes, type, count, from, into){
     const size = componentBytes(type);
     const length = count * size;
     if (!size || from + length > bytes.length)
@@ -990,64 +987,28 @@ export function instanceElements(slot, instances, baseInstance){
 }
 
 /**
- * What of client memory a draw by arrays reads, one entry per slot -- null for
- * a slot in a buffer object or one read by instance: from the first vertex
- * the draw reaches when every slot is client memory, and from vertex zero
- * when a buffer object shares the draw, so that one index numbers every slot
- * alike. The renderer copies these ranges and a renderer elsewhere is sent
- * them, so both ask here.
+ * The first vertex of each client array to send. A buffer binding fixes vertex
+ * zero for every slot so all the slots use the same indices.
  *
- * @param {readonly DrawSlot[]} slots
- * @param {number} min @param {number} max  the vertices the draw reaches
- * @param {{ from: number, reads: ({ at: number, length: number } | null)[] }} [into]
- *     written over, its ranges too, for a caller that reads it at once
- * @param {number} [count]  how many of `slots` the draw has
- * @returns {{ from: number, reads: ({ at: number, length: number } | null)[] }}
- *     `from` the vertex the client ranges begin at
+ * @param {readonly DrawSlot[]} slots @param {number} min
+ * @param {number} [count]  how many slots the plan uses
  */
-export function clientReads(slots, min, max, into = { from: 0, reads: [] },
-    count = slots.length)
-{
-    // A per-instance slot is read by instance (`instanceElements`), not here.
-    // Loops, not callbacks: this is asked for every draw, on both sides.
-    let from = min;
+export function firstClientVertex(slots, min, count = slots.length){
     for (let index = 0; index < count; index++)
     {
-        if (slots[index].buffer !== 0 && !(slots[index].divisor > 0))
+        if (slots[index].buffer !== 0 && !slots[index].divisor)
         {
-            from = 0;
-            break;
+            return 0;
         }
     }
-    const reads = into.reads;
-    for (let index = 0; index < count; index++)
-    {
-        const slot = slots[index];
-        if (slot.buffer !== 0 || slot.divisor > 0)
-        {
-            reads[index] = null;
-            continue;
-        }
-        const at = slot.base + from * slot.stride;
-        const length = (max + 1 - from) * slot.stride;
-        const read = reads[index];
-        if (read)
-        {
-            read.at = at;
-            read.length = length;
-        }
-        else
-        {
-            reads[index] = { at, length };
-        }
-    }
-    if (reads.length !== count)
-    {
-        reads.length = count;
-    }
-    into.from = from;
-    return into;
+    return min;
 }
+
+/** @param {DrawSlot} slot @param {number} first */
+export const clientAddress = (slot, first)=>slot.base + first * slot.stride;
+
+/** @param {DrawSlot} slot @param {number} first @param {number} last */
+export const clientLength = (slot, first, last)=>(last + 1 - first) * slot.stride;
 
 /**
  * What a frame read of its locked ranges (`lockedFor`), once a lock per slot: by the slot's

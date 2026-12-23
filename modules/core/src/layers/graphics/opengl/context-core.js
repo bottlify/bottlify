@@ -281,7 +281,7 @@ export function installCoreCalls(context, kernel){
                     return;
                 }
             }
-            kernel.side.setDrawBuffers?.([...buffers]);
+            kernel.side.setDrawBuffers?.(buffers);
         },
 
         // --- points and samples ---

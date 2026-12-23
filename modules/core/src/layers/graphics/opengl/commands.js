@@ -168,27 +168,36 @@ const completed = (floats, count, defaults, at = 0)=>{
 };
 
 /**
- * A parameter call's scalar form, made as the vector form with one value;
- * an integer form normalises a colour parameter, as the entry point does.
+ * The floats after the enums are the vector itself. A display list keeps
+ * its own copy, just as it does for a pointer parameter.
  *
- * @param {number} leading  the enums before the value
- * @param {'f' | 'i'} type @param {string} method @param {ReadonlySet<number>} colours
+ * @param {number} leading @param {string} method @param {number} [count]
  * @returns {import('../d3d8/commands.js').CommandEntry}
  */
-const parameter = (leading, type, method, colours)=>({
-    args: leading + 1,
-    make: (context, c)=>{
-        const name = c.arg(leading - 1) >>> 0;
-        const word = c.arg(leading);
-        ONE_VALUE[0] = type === 'f' ? c.argFloats[leading]
-            : colours.has(name) ? normaliseInt(word) : word | 0;
-        return leading === 1 ? context[method](name, ONE_VALUE)
-            : context[method](c.arg(0) >>> 0, name, ONE_VALUE);
-    },
+const inlineFloats = (leading, method, count = 1)=>({
+    args: leading + count, inline: count,
+    make: (context, c)=>leading === 1 ? context[method](c.arg(0), c.first('floats', count))
+        : context[method](c.arg(0), c.arg(1), c.first('floats', count)),
 });
 
-/** The one value a parameter call hands its vector form, read before it returns. */
-const ONE_VALUE = [0];
+/**
+ * An integer colour is normalised at the entry point, without rounding it to a float.
+ * @param {string} method @param {number} [colour]
+ * @returns {import('../d3d8/commands.js').CommandEntry}
+ */
+const integerParameter = (method, colour)=>({
+    args: 3, inline: 1,
+    make: (context, c)=>{
+        const name = c.arg(1);
+        if (name === colour)
+        {
+            const value = c.first('doubles', 1);
+            value[0] = normaliseInt(c.ints[0]);
+            return context[method](c.arg(0), name, value);
+        }
+        return context[method](c.arg(0), name, c.first('ints', 1));
+    },
+});
 
 /**
  * A parameter call's float vector form, as many values as its parameter
@@ -226,47 +235,18 @@ const sizedVector = (leading, method, sizes)=>({
 
 const COLOURED = [GL.AMBIENT, GL.DIFFUSE, GL.SPECULAR];
 
-/**
- * The vector and the matrix a call is given, made once: the context copies
- * what it keeps of either, as it must of the program's own memory, and a
- * typed array made per call is an allocation outside the heap.
- */
-const VECTOR = new Float32Array(4);
 /** Four numbers a list form is given, a byte's 255th among them, which a float would round. */
 const NUMBERS = new Float64Array(4);
-const MATRIX = new Float32Array(16);
-
-/** @param {Float32Array} to @param {Float32Array} from */
-const filled = (to, from)=>{
-    for (let i = 0; i < to.length; i++)
-    {
-        to[i] = from[i];
-    }
-    return to;
-};
-
 /** @param {string} method @returns {import('../d3d8/commands.js').CommandEntry} */
 const programParameterVector = method=>({
     args: 3, pointer: 2, bytes: 16,
-    make: (context, c)=>context[method](c.arg(0) >>> 0, c.arg(1) >>> 0, filled(VECTOR, c.floats)),
+    make: (context, c)=>context[method](c.arg(0) >>> 0, c.arg(1) >>> 0, c.first('floats', 4)),
 });
-
-/**
- * A four-float call's words 2 to 5 as `VECTOR`, the one the vector forms hand on.
- * @param {import('../d3d8/commands.js').CommandArgs} c
- */
-const immediateVector = c=>{
-    for (let i = 0; i < 4; i++)
-    {
-        VECTOR[i] = c.argFloats[2 + i];
-    }
-    return VECTOR;
-};
 
 /** @param {string} method @returns {import('../d3d8/commands.js').CommandEntry} */
 const matrix = method=>({
     args: 1, pointer: 0, bytes: 64,
-    make: (context, c)=>context[method](filled(MATRIX, c.floats)),
+    make: (context, c)=>context[method](c.first('floats', 16)),
 });
 
 /**
@@ -352,7 +332,6 @@ const ringed = (context, c, name, count, type, indices)=>{
 const AT_INDICES = /** @type {import('./kept-ranges.js').RingIndices} */ ({ at: 0,
     copy: undefined, from: 0 });
 
-const NONE = new Set();
 const VERTEX = [0, 0, 0, 1];
 const COLOUR = [0, 0, 0, 1];
 
@@ -384,11 +363,7 @@ const TABLE = {
     glDepthMask: same('b', 'glDepthMask'),
     glColorMask: same('bbbb', 'glColorMask'),
     glBlendFunc: same('uu', 'glBlendFunc'),
-    glAlphaFunc: { args: 2,
-        make: (context, c)=>{
-            ONE_VALUE[0] = c.argFloats[1];
-            return context.glAlphaFuncv(c.arg(0) >>> 0, ONE_VALUE);
-        } },
+    glAlphaFunc: inlineFloats(1, 'glAlphaFuncv'),
     glStencilOp: same('uuu', 'glStencilOp'),
     glStencilFunc: same('uiu', 'glStencilFunc'),
     glStencilMask: same('u', 'glStencilMask'),
@@ -453,27 +428,23 @@ const TABLE = {
     // --- program parameters ---
     glProgramEnvParameter4fvARB: programParameterVector('glProgramEnvParameter4fARB'),
     glProgramLocalParameter4fvARB: programParameterVector('glProgramLocalParameter4fARB'),
-    glProgramEnvParameter4fARB: { args: 6,
-        make: (context, c)=>context.glProgramEnvParameter4fARB(c.arg(0) >>> 0, c.arg(1) >>> 0,
-            immediateVector(c)) },
-    glProgramLocalParameter4fARB: { args: 6,
-        make: (context, c)=>context.glProgramLocalParameter4fARB(c.arg(0) >>> 0, c.arg(1) >>> 0,
-            immediateVector(c)) },
+    glProgramEnvParameter4fARB: inlineFloats(2, 'glProgramEnvParameter4fARB', 4),
+    glProgramLocalParameter4fARB: inlineFloats(2, 'glProgramLocalParameter4fARB', 4),
     // --- lights and fog: a frame sets them per object ---
     glLightfv: sizedVector(2, 'glLightfv', new Map([...COLOURED, GL.POSITION]
         .map(name=>/** @type {[number, number]} */ ([name, 4])).concat([[GL.SPOT_DIRECTION, 3]]))),
-    glLightf: parameter(2, 'f', 'glLightfv', NONE),
+    glLightf: inlineFloats(2, 'glLightfv'),
     glFogfv: sizedVector(1, 'glFogfv', new Map([[GL.FOG_COLOR, 4]])),
-    glFogf: parameter(1, 'f', 'glFogfv', NONE),
+    glFogf: inlineFloats(1, 'glFogfv'),
     glLightModelfv: sizedVector(1, 'glLightModelfv', new Map([[GL.LIGHT_MODEL_AMBIENT, 4]])),
     // --- texture environment, generation and parameters ---
-    glTexEnvf: parameter(2, 'f', 'glTexEnvfv', new Set([GL.TEXTURE_ENV_COLOR])),
-    glTexEnvi: parameter(2, 'i', 'glTexEnvfv', new Set([GL.TEXTURE_ENV_COLOR])),
+    glTexEnvf: inlineFloats(2, 'glTexEnvfv'),
+    glTexEnvi: integerParameter('glTexEnvfv', GL.TEXTURE_ENV_COLOR),
     glTexEnvfv: parameterVector('glTexEnvfv', [GL.TEXTURE_ENV_COLOR]),
-    glTexGenf: parameter(2, 'f', 'glTexGenfv', NONE),
-    glTexGeni: parameter(2, 'i', 'glTexGenfv', NONE),
-    glTexParameterf: parameter(2, 'f', 'glTexParameterfv', new Set([GL.TEXTURE_BORDER_COLOR])),
-    glTexParameteri: parameter(2, 'i', 'glTexParameterfv', new Set([GL.TEXTURE_BORDER_COLOR])),
+    glTexGenf: inlineFloats(2, 'glTexGenfv'),
+    glTexGeni: integerParameter('glTexGenfv'),
+    glTexParameterf: inlineFloats(2, 'glTexParameterfv'),
+    glTexParameteri: integerParameter('glTexParameterfv', GL.TEXTURE_BORDER_COLOR),
     // --- immediate mode: the values themselves, a draw at glEnd ---
     glBegin: same('u', 'glBegin'),
     glEnd: same('', 'glEnd'),

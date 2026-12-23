@@ -445,9 +445,7 @@ export class TextureLevels extends TextureMap
  * @property {number} name
  * @property {number} target
  * @property {Map<number, number>} parameters
- * @property {number} parametersVersion  bumped by every `glTexParameter*` write,
- *           so a cache keyed on the texture can tell a stale sampler from a
- *           current one without re-deriving it
+ * @property {number} parametersVersion  changes when the sampler needs deriving again
  * @property {number[]} borderColour
  * @property {Map<number, TextureLevel>} levels  keyed by `levelKey`
  * @property {number} [completeAt]  the count of texture edits its completeness was found at
@@ -473,10 +471,10 @@ export class TextureLevels extends TextureMap
  * @property {number} size
  * @property {number} usage
  * @property {number} access
- * @property {Uint8Array} data  its store: memory held in the run's cache (`held`), or
- *           none while it has no size
+ * @property {Uint8Array} data  the room held in the run's cache. Only the first `size`
+ *           bytes belong to the store.
  * @property {import('../../cache/scratch.js').Held | null} [held]  the store's room, let
- *           go of when the store is made again or the buffer goes
+ *           go of when the room changes or the buffer goes
  * @property {boolean} [captured]  transform feedback has written it on the device
  * @property {boolean} immutable  its store was made by glBufferStorage (4.4)
  * @property {number} storageFlags  GL_BUFFER_STORAGE_FLAGS: what the store may be
@@ -495,7 +493,7 @@ export class TextureLevels extends TextureMap
  *           not null, the buffer's own, filled again
  * @property {number} version  raised on every glBufferDataARB, glBufferSubDataARB
  *           or write-back unmap, so a reader of its bytes elsewhere -- the
- *           index scan cache in gpu.js -- can tell a redefined or rewritten
+ *           index scan cache in gpu.js - can tell a redefined or rewritten
  *           buffer from the one it already scanned
  */
 
@@ -792,12 +790,15 @@ function contains(outer, inner){
             && (inner.z ?? 0) + inner.depth <= (outer.z ?? 0) + outer.depth));
 }
 
+/** A buffer without a store owns no bytes. */
+export const EMPTY_STORE = new Uint8Array(0);
+
 /**
  * @param {number} name
  * @returns {BufferObject}
  */
 export function createBufferObject(name){
-    return { name, size: 0, usage: GL.STATIC_DRAW, access: GL.READ_WRITE, data: new Uint8Array(0),
+    return { name, size: 0, usage: GL.STATIC_DRAW, access: GL.READ_WRITE, data: EMPTY_STORE,
         immutable: false, storageFlags: 0, mapped: 0, mapBlock: 0, accessFlags: 0, mapOffset: 0,
         mapLength: 0, flushed: [], written: null,
         version: 1 };
