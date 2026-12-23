@@ -21,7 +21,7 @@
  * writes the flags first leaves an empty record, so a fault's context is not
  * promised them).
  * Beside them: loop bodies of blocks that charge the count of the block before
- * them (`planCarries` in region.js), stopped at a limit and compared with the
+ * them (`planCounts` in region.js), stopped at a limit and compared with the
  * interpreter run to the count they report; and a narrow register write
  * widened soon after (`widenedNext` in integer.js).
  */
@@ -334,7 +334,7 @@ test('loops left at the budget, a fault or their turns\' end match the interpret
 
 /**
  * A loop whose body is a run of blocks each reached by one way from the block
- * before (`planCarries`): if/else diamonds (`jcc else; then; jmp join; else:`),
+ * before (`planCounts`): if/else diamonds (`jcc else; then; jmp join; else:`),
  * a then-block alone (`jcc join; then`), a jump to the next instruction, and a
  * break out of the loop, their blocks storing through edi -- off RAM's end
  * in some programs, a fault in the middle of a block that charges the blocks

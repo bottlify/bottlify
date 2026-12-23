@@ -275,6 +275,8 @@ const EMITTED = {
     242: '4a692567d6edda63',
     // A 32-bit rep counts one and looks at no budget.
     243: 'be780e0c884622fb',
+    // A block charges the count its likeliest way in brings, at a join too.
+    244: '3ad3675554ade839',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
