@@ -20,10 +20,6 @@ import { utf8 } from '../../../system/text.js';
  * address, or whether another thread went on after a cut. A turn ends where the host had the
  * guest leave, at a crossing or a halt, which is one place in any code. Not by a count: code
  * translated and interpreted count some instructions otherwise, and so do two translators.
- * A cut is a turn that met no crossing for `PATIENCE`: a wait in the program's own loop, which
- * may store at every turn, so a play stops at that very turn. The turn's last `WATCHED`
- * instructions are interpreted, and the record has where they stored and the thread's whole
- * state at the cut (`header.cutAt`); the play goes there an instruction at a time.
  */
 const Stop = Object.freeze({ TRAP: 1, FAULT: 2, END: 3, CUT: 4 });
 /** What the host did before the guest went on. */
@@ -37,7 +33,12 @@ const ENTRY_BYTES = 20;
 const PAGE = 4096;
 /** A slice given past a turn's budget, to its next crossing, and one played. */
 const TURN = 1e6;
-/** How long past its budget a turn may go without a crossing before it is cut. */
+/**
+ * How long past its budget a turn may go without a crossing before it is cut: a wait in the
+ * program's own loop, which may store at every turn, so a play stops at that very turn. The
+ * turn's last `WATCHED` instructions are interpreted, and the record has where they stored and
+ * the thread's state at the cut (`header.cutAt`); the play goes there an instruction at a time.
+ */
 const PATIENCE = 2e7;
 /** How many instructions before a cut have their stores watched. A play looks for the cut within
  * half of them by its own count, two translators counting some instructions otherwise: whatever
@@ -761,14 +762,14 @@ class Reader {
 }
 
 /**
- * Plays a record on a bare host made as its `header.config` says, and holds it to the record:
- * a crossing met elsewhere than it was recorded is an error, and no measurement.
+ * Plays a record on a bare host made as its `header.config` says: a crossing met elsewhere than
+ * it was recorded is an error, and no measurement. `sums`: how many of the memory the record has.
  *
  * @param {any} host @param {Stretch} record
  * @param {{ crossed?: (instructions: number) => void, proof?: boolean | 'anew',
  *     touched?: Set<number> }} [how]  crossed: told after each crossing; proof: false, sums are
  *     not looked at, 'anew', made anew; touched: filled with the image's pages the program meets
- * @returns {{ instructions: number, crossings: number, frames: number[] }}  as recorded
+ * @returns {{ instructions: number, crossings: number, sums: number, frames: number[] }}
  */
 export function playStretch(host, { header, image, journal, ticks }, { crossed = ()=>{},
     proof = true, touched } = {})
@@ -816,6 +817,7 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
     /** @type {number[]} */
     const frames = [];
     let crossings = 0;
+    let sums = 0;
     /** The entry the guest is on its way to. */
     const next = { how: 0, value: 0, count: 0, eip: 0 };
     /** Where the play stands. over: past the last crossing; left: the host had the guest
@@ -924,6 +926,7 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
                 }
                 case Did.SUM:
                 {
+                    sums++;
                     const said = deeds.word();
                     const found = proof ? sumOf(host, stacks) : said;
                     if (proof === 'anew')
@@ -1016,5 +1019,5 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
         }
         host.runSlice(next.how === Stop.CUT ? Math.min(TURN, ahead() - near) : TURN);
     }
-    return { instructions: header.instructions, crossings, frames };
+    return { instructions: header.instructions, crossings, sums, frames };
 }

@@ -8,8 +8,9 @@
  * Table-based structured exception handling in a 64-bit process, through
  * `createApp` (`test/fixtures/src/seh64.c` says which): a raised exception and
  * processor faults reaching their `__except` filter through the images' unwind
- * tables, a `__finally` the unwind runs on the way, and a hundred faults in a
- * row. No handler chain at FS:[0] is involved -- a 64-bit thread has none.
+ * tables, a `__finally` the unwind runs on the way, a hundred faults in a row,
+ * and filters that mend the fault's registers and go on. No handler chain at
+ * FS:[0] is involved -- a 64-bit thread has none.
  *
  * Run twice: where its relocations let the image be put, and with them
  * stripped at 0x140000000, in the process's space, where every frame's address, its
@@ -54,6 +55,12 @@ for (const wide of [false, true])
         assert.match(text, /^ok {3}a longjmp returns to its mark with its value and the registers/m,
             text);
         assert.match(text, /^ok {3}through the __finally between$/m, text);
+        // EXCEPTION_POINTERS' context is the fault's, one for every filter asked.
+        assert.match(text, /^ok {3}a filter's change to the fault's registers is what goes on$/m,
+            text);
+        assert.match(text, /^ok {3}through a language handler of the program's too$/m, text);
+        assert.match(text, /^ok {3}a filter that passes the exception on leaves its change/m, text);
+        assert.match(text, /^ok {3}and the last-chance filter's goes on the same$/m, text);
         assert.match(text, /^ok {3}a longjmp of zero arrives as one$/m, text);
         const calls = JSON.stringify(/** @type {any} */ (app.diagnostics()
             .find((/** @type {any} */ layer)=>layer.name === 'bridge'))?.metrics?.byFunction ?? []);

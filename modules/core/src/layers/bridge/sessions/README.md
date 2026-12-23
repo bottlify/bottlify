@@ -14,7 +14,7 @@ To record one, run with `record` set to the number of events to keep, and write
 ```json
 {
   "about": "the campaign crash, before the wave notifier named its thread",
-  "threads": [{ "name": "main", "stackTop": 3145728, "stackLimit": 2097152 }],
+  "threads": [{ "name": "main", "stackBase": 3145728, "stackLimit": 2097152 }],
   "events": [
     { "t": "call", "name": "WINMM.dll!waveOutWrite", "thread": "main", "freeStack": 3141632 },
     { "t": "park", "name": "WINMM.dll!waveOutWrite", "thread": "main" },

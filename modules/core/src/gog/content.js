@@ -8,7 +8,7 @@
  * GOG's content system as its Galaxy client reads it, generation 2: a
  * product's builds (`content-system.gog.com/products/<id>/os/windows/builds`),
  * a build's manifest and each depot's on the CDN by the hash of their bytes
- * (`content-system/v2/meta/ab/cd/abcd…`), zlib-deflated JSON; a depot lists
+ * (`content-system/v2/meta/ab/cd/abcd...`), zlib-deflated JSON; a depot lists
  * its files, each a run of chunks named by the MD5 of their deflated bytes,
  * fetched from the endpoints a secure link gives. The redistributables a
  * build depends on (`dependencies`) come from a repository of their own,
@@ -30,7 +30,7 @@ export const GOG_CDN = 'https://gog-cdn-fastly.gog.com';
 export const SUPPORT_DIRECTORY = '__support';
 
 /**
- * Where a hash lies under a content-system root: `ab/cd/abcd…`.
+ * Where a hash lies under a content-system root: `ab/cd/abcd...`.
  *
  * @param {string} hash
  */

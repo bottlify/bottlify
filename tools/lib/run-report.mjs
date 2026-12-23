@@ -187,6 +187,21 @@ export function describeStoreModules(figures){
         + ` ${figures.retired ?? 'not measured'} retired after replacement or eviction`;
 }
 
+/**
+ * The tab's account in one line. It is no measurement: the browser's own part is one
+ * constant (app.js) and a translated module its wasm bytes by a factor, so the line says so
+ * and names what measures the tab.
+ *
+ * @param {any} figures  the cpu layer's `tabMemory`, or null
+ * @returns {string}
+ */
+export function describeTabMemory(figures){
+    return 'tab memory, the engine\'s own estimate (a constant for the browser, a factor for'
+        + ' translated modules; what the tab really holds: --memory-dump S, or on Linux the'
+        + ` renderer's Pss in /proc/PID/smaps_rollup): ${
+            figures ? JSON.stringify(figures) : 'not measured'}`;
+}
+
 /** The longest call of the disk within a hold. @param {any} call @returns {string} */
 const holdCall = call=>(call ? ` (${call.call} ${call.file} ${call.ms.toFixed(1)}, ${
     call.bytes} bytes)` : '');

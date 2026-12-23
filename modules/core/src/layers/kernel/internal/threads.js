@@ -77,8 +77,9 @@ export const THREAD_STATES = ['ready', 'running', 'blocked', 'terminated'];
 // The public metrics table above is sampled separately, once per frame.
 const threadFields = slotLayout({
     state: THREAD_STATES, entry: 'number', tebAddress: 'number', stackTop: 'number',
-    stackLimit: 'optional', priority: 'number', suspendCount: 'number', frozen: 'number',
-    exitCode: 'nullable', waitId: 'number', awaitingHost: 'boolean', answeredElsewhere: 'boolean',
+    stackBase: 'optional', stackLimit: 'optional', priority: 'number', suspendCount: 'number',
+    frozen: 'number', exitCode: 'nullable', waitId: 'number', awaitingHost: 'boolean',
+    answeredElsewhere: 'boolean',
 }, ['lastRanAt', 'readySince', 'quantumUsed', 'sinceWait', 'betweenWaits', 'perMs',
     'cpuMs', 'crossRate', 'instructions', 'hostTotal', 'blockedAt', 'publishedAt']);
 const { lastRanAt: LAST_RAN, readySince: READY_SINCE, quantumUsed: QUANTUM_USED,
@@ -743,7 +744,7 @@ export function createScheduler(options){
      * @param {any} thread
      */
     const watchStack = thread=>{
-        if (thread.stackTop === undefined || thread.stackLimit === undefined)
+        if (thread.stackBase === undefined || thread.stackLimit === undefined)
         {
             return;
         }
@@ -753,7 +754,7 @@ export function createScheduler(options){
         {
             lowWater.set(thread, esp);
         }
-        if (esp < thread.stackLimit || esp > thread.stackTop)
+        if (esp < thread.stackLimit || esp > thread.stackBase)
         {
             noteEscape(thread, esp);
         }
@@ -768,7 +769,7 @@ export function createScheduler(options){
         {
             escaped.push(`${thread.name}: esp 0x${esp.toString(16)} outside`
                 + ` 0x${(thread.stackLimit >>> 0).toString(16)}`
-                + `..0x${(thread.stackTop >>> 0).toString(16)}`);
+                + `..0x${(thread.stackBase >>> 0).toString(16)}`);
         }
     };
     /**
@@ -2949,7 +2950,9 @@ export function createScheduler(options){
          *
          * @param {Object} options
          * @param {number} options.entry
-         * @param {number} options.stackTop
+         * @param {number} options.stackTop  Where the thread's stack pointer starts.
+         * @param {number} [options.stackBase]  Where its stack ends, `stackTop` by default: what
+         *     asks whether an address is on the stack asks this one.
          * @param {number} [options.stackLimit]  The low end of the same stack, when known.
          * @param {number} options.tebAddress
          * @param {string} [options.name]
@@ -2957,7 +2960,7 @@ export function createScheduler(options){
          *     parent was told its child's first thread has
          * @returns {any} the thread
          */
-        create({ entry, stackTop, stackLimit, tebAddress, name, id }){
+        create({ entry, stackTop, stackBase = stackTop, stackLimit, tebAddress, name, id }){
             const made = id ?? takeId(ids, 'thread', 1);
             const thread = {
                 id: made,
@@ -2971,6 +2974,7 @@ export function createScheduler(options){
                 stackTop,
                 // Both ends, so anything writing on this thread's behalf can
                 // check that what it wrote landed on this thread's stack.
+                stackBase,
                 stackLimit,
                 entry,
                 context: cpu.newContext({ entry, stackTop }),
@@ -3692,7 +3696,7 @@ export function createScheduler(options){
             return {
                 lowest: lowWater.get(thread) ?? null,
                 limit: thread.stackLimit ?? null,
-                top: thread.stackTop ?? null,
+                top: thread.stackBase ?? null,
             };
         },
 
@@ -3770,11 +3774,11 @@ export function createScheduler(options){
                 table.set(row, 6, thread.boosted ? 1 : 0);
                 table.set(row, 7, thread.waitingOn ? intern(thread.waitingOn) : -1);
                 const low = lowWater.get(thread);
-                table.set(row, 8, low !== undefined && thread.stackTop !== undefined
-                    ? thread.stackTop - low : 0);
+                table.set(row, 8, low !== undefined && thread.stackBase !== undefined
+                    ? thread.stackBase - low : 0);
                 table.set(row, 9,
-                    thread.stackTop !== undefined && thread.stackLimit !== undefined
-                        ? thread.stackTop - thread.stackLimit : 0);
+                    thread.stackBase !== undefined && thread.stackLimit !== undefined
+                        ? thread.stackBase - thread.stackLimit : 0);
             }
             counters.set(0, 12, busiest);
             counters.set(0, 13, busiestRetired);
@@ -3871,9 +3875,9 @@ export function createScheduler(options){
                 stackEscapes: escaped.length,
                 stackEscaped: escaped.join('; '),
                 deepestStackUse: [...lowWater]
-                    .filter(([thread])=>thread.stackTop !== undefined)
+                    .filter(([thread])=>thread.stackBase !== undefined)
                     .map(([thread, low])=>`${thread.name} ${
-                        thread.stackTop - low}/${thread.stackTop - thread.stackLimit}`)
+                        thread.stackBase - low}/${thread.stackBase - thread.stackLimit}`)
                     .join(' '),
                 threads: threads.length,
                 byState,

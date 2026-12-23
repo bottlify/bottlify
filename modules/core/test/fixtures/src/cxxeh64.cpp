@@ -12,19 +12,24 @@
  * as the stack unwinds, rethrow, a try inside a catch block, a throw out of a
  * catch block to the try around it, a throw out of a callback the system
  * made, two threads throwing at once, a catch (...) a structured exception
- * passes by, and frames whose language handler is guest code that hands them
- * on to the runtime's, as a /GS build's handler does.
+ * passes by, a structured exception the thread's translator throws as a C++
+ * one, and frames whose language handler is guest code that hands them on to
+ * the runtime's, as a /GS build's handler does.
  *
  * Built twice (`scripts/build-fixtures.mjs`): with the tables as the compiler
  * emits them, read by `__CxxFrameHandler3`, and with the same tables rewritten
  * into the compressed form `__CxxFrameHandler4` reads. FRAME_HANDLER names the
- * one the guest handler hands its frames on to.
+ * one the guest handler hands its frames on to, SET_SE_TRANSLATOR the name the
+ * runtime it is in exports the translator's setter by.
  */
 
 #include "rt.h"
 
 #ifndef FRAME_HANDLER
 #define FRAME_HANDLER __CxxFrameHandler3
+#endif
+#ifndef SET_SE_TRANSLATOR
+#define SET_SE_TRANSLATOR "?_set_se_translator@@YAP6AXIPEAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z"
 #endif
 
 extern "C" {
@@ -41,6 +46,19 @@ __declspec(dllimport) void __stdcall RaiseException(DWORD code, DWORD flags, DWO
 __declspec(dllimport) int __cdecl FRAME_HANDLER(void *record, void *frame, void *context,
     void *dispatch);
 unsigned long __cdecl _exception_code(void);
+
+struct Record
+{
+    DWORD code, flags;
+    Record *next;
+    void *address;
+    DWORD count;
+    unsigned long long information[15];
+};
+struct Pointers { Record *record; void *context; };
+typedef void (__cdecl *Translator)(unsigned code, Pointers *pointers);
+__declspec(dllimport) Translator __cdecl set_translator(Translator translator)
+    __asm__(SET_SE_TRANSLATOR);
 }
 
 /* The vtable every type descriptor's first word points at and the marker that
@@ -191,6 +209,84 @@ static int structured_seen(void)
     return r;
 }
 
+struct Structured { unsigned code; unsigned long long told; };
+
+static int translated = 0;
+
+static void __cdecl throw_structured(unsigned code, Pointers *pointers)
+{
+    Tracked local(1);
+    translated++;
+    Structured what = { code, pointers->record->code == code && pointers->context != 0
+        ? pointers->record->information[0] : 0 };
+    throw what;
+}
+
+static void __cdecl decline_structured(unsigned, Pointers *)
+{
+    translated++;
+}
+
+/* Two frames below the try block, each with an object of its own. */
+__declspec(noinline) static void raise_deep(int depth)
+{
+    Tracked local(depth);
+    if (depth == 0)
+    {
+        unsigned long long told = 0x123456789aULL;
+        RaiseException(0xe0001234, 0, 1, &told);
+        return;
+    }
+    raise_deep(depth - 1);
+}
+
+__declspec(noinline) static int translated_raise(void)
+{
+    int r = 0;
+    try
+    {
+        raise_deep(2);
+    }
+    catch (Structured &caught)
+    {
+        r = caught.code == 0xe0001234 && caught.told == 0x123456789aULL && live == 0;
+    }
+    return r;
+}
+
+/* It may throw as far as the compiler knows, so its caller's try block stays.
+ * No object of its own: tables built with /EHs cover calls, not a load. */
+__declspec(noinline) static int fault(volatile int *nowhere)
+{
+    if (*nowhere)
+    {
+        throw 1;
+    }
+    return 0;
+}
+
+/* A fault of the processor's rather than a raise. */
+__declspec(noinline) static int translated_fault(volatile int *nowhere)
+{
+    int r = 0;
+    try
+    {
+        r = fault(nowhere);
+    }
+    catch (Structured &caught)
+    {
+        r = caught.code == 0xc0000005;
+    }
+    return r;
+}
+
+/* The translator is the thread's that set it. */
+static DWORD __stdcall no_translator(void *result)
+{
+    *(int *)result = structured_seen() == 2 && set_translator(0) == 0;
+    return 0;
+}
+
 static int forwarded = 0;
 
 /* A language handler of the program's own, which hands every frame on to the
@@ -313,6 +409,21 @@ extern "C" int mainCRTStartup()
     check("two hundred throws in a row", r == 19900);
 
     check("a catch (...) lets a structured exception pass", structured_seen() == 2);
+
+    check("the first translator replaces none", set_translator(throw_structured) == 0);
+    check("a translator throws a raise as a C++ exception", translated_raise() == 1);
+    check("with every object below destroyed", live == 0 && translated == 1);
+    check("and a catch of the C++ exception is asked once", translated_raise() == 1
+        && translated == 2);
+    int alone = 0;
+    WaitForSingleObject(CreateThread(0, 0, no_translator, &alone, 0, 0), 0xffffffff);
+    check("another thread has none", alone == 1 && translated == 2);
+    check("a translator throws a fault as a C++ exception", translated_fault(0) == 1);
+    check("the one before comes back", set_translator(decline_structured) == throw_structured);
+    translated = 0;
+    check("a translator that returns lets the exception on", structured_seen() == 2
+        && translated == 1);
+    set_translator(0);
 
     forwarded = 0;
     r = via_guest_handler(2);
