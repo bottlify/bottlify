@@ -15,11 +15,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { serveWhileWaiting } from '@bottlify/cellar';
 import { deviceRooms } from '../../cache/testing.fixture.js';
 import { playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { carriedTo, nothingWrittenBack } from './ring-fixtures.js';
 import { D3D_OK } from '../d3d9/constants.js';
 import { sharedGuest } from './lending.fixture.js';
+import { STASH_BYTES } from './lending.js';
 import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
 
 /** A seeded generator. @param {number} seed */
@@ -48,9 +50,11 @@ const toy = (seen, dynamic = true)=>(/** @type {any} */ services)=>{
             out.buffer = {
                 base,
                 length,
-                /** @param {{ pBits?: number }} locked */
-                Lock(locked){
-                    locked.pBits = base;
+                /** @param {number} offset @param {number} size @param {{ pBits?: number }} locked @param {number} flags */
+                Lock(offset, size, locked, flags){
+                    void size;
+                    void flags;
+                    locked.pBits = base + offset;
                     return D3D_OK;
                 },
                 Unlock: ()=>D3D_OK,
@@ -185,7 +189,7 @@ async function run(seed, watched, dynamic = true, checking = null){
         {
             /** @type {{ pBits?: number }} */
             const locked = {};
-            assert.equal(buffer.Lock(locked), D3D_OK);
+            assert.equal(buffer.Lock(0, 0, locked, 0), D3D_OK);
             for (let stores = dynamic ? 1 : 1 + next(3); stores > 0; stores--)
             {
                 store(buffer);
@@ -446,7 +450,7 @@ test('a dynamic buffer another thread writes between two draws of one call, or o
             assert.equal(root.Draw(buffer, first[0], first[1]), D3D_OK);
             /** @type {{ pBits?: number }} */
             const locked = {};
-            assert.equal(buffer.Lock(locked), D3D_OK);
+            assert.equal(buffer.Lock(0, 0, locked, 0), D3D_OK);
             store(8, 0x1800, 0x2000);
             assert.equal(buffer.Unlock(), D3D_OK);
             store(9, second[0], second[1]);
@@ -575,7 +579,7 @@ test('a range a draw sends that could not be lent, read in place by the played s
                 + ' reads what the program wrote');
         }
         // An unlock sends what was written under it; the draw after it sends nothing more.
-        assert.equal(buffer.Lock({}), D3D_OK);
+        assert.equal(buffer.Lock(0, 0, {}, 0), D3D_OK);
         store(6, 0x2400, 0x2600);
         assert.equal(buffer.Unlock(), D3D_OK);
         seen.push([]);
@@ -587,3 +591,56 @@ test('a range a draw sends that could not be lent, read in place by the played s
         assert.equal(check.stale, 0, `refused ${refused}: ${JSON.stringify(check.samples[0])}`);
     }
 });
+
+test('a buffer locked again under a draw not sent is drawn as it was, the stash having no room',
+    async t=>{
+        // A program that fills a large buffer, draws it and locks it whole again: the copy of
+        // what the draw reads found no room, and the lock's record was still open.
+        const base = 0x40000000;
+        const bytes = 1 << 20;
+        const shared = await sharedGuest({ ramBytes: 24 << 20, base });
+        let next = base + (20 << 20);
+        const memory = { guest: shared.guest, allocate: (/** @type {number} */ length)=>{
+            const at = next;
+            next += (length + 0xfff) & ~0xfff;
+            return at;
+        } };
+        /** @type {Uint8Array[][]} */
+        const seen = [[]];
+        /** @type {string[]} */
+        const lost = [];
+        const played = playedDirect3D(toy(seen), { ...deviceRooms(), ...memory,
+            writeBack: nothingWrittenBack, backend: {}, borrower: shared.borrower });
+        const { sender, pump } = carriedTo(played, { lending: shared.lent, held: true,
+            later: ()=>{}, now: ()=>0,
+            on: { divergence: (/** @type {string} */ _, /** @type {string} */ detail)=>
+                void lost.push(detail) } });
+        const d3d = recordedDirect3D(toy(seen), { ...deviceRooms(), ...memory,
+            holdPages: shared.holdPages }, sender);
+        const stop = serveWhileWaiting(pump);
+        t.after(stop);
+        /** @type {{ buffer?: any }} */
+        const out = {};
+        d3d.CreateBuffer(bytes, out);
+        sender.flush();
+        pump();
+        // The stash's room taken by a lend nothing reads yet.
+        assert.ok(/** @type {any} */ (sender.lender).lend(base, STASH_BYTES - 4096, 'other', true)
+            >= 0);
+        const at = out.buffer.base;
+        for (let frame = 1; frame <= 3; frame++)
+        {
+            /** @type {{ pBits?: number }} */
+            const locked = {};
+            out.buffer.Lock(0, 0, locked, 0);
+            shared.writing(at, bytes);
+            shared.ram.fill(frame, at - base, at - base + bytes);
+            out.buffer.Unlock();
+            d3d.Draw(out.buffer, 0, bytes);
+        }
+        sender.flush();
+        pump();
+        assert.deepEqual(lost, []);
+        assert.deepEqual(seen[0].map(drawn=>[drawn[0], drawn[bytes - 1], drawn.length]),
+            [1, 2, 3].map(frame=>[frame, frame, bytes]));
+    });

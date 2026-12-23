@@ -1374,6 +1374,20 @@ export function createRecording(options){
     };
 
     /**
+     * The same for what the program may write once the recorded call returned: claimed by
+     * the end of its record at the latest.
+     *
+     * @param {number} address @param {number | null} length  null to its block's end
+     */
+    const claimAtEnd = (address, length)=>{
+        const extent = extentOf(address, length);
+        if (extent > 0)
+        {
+            lender.claimAtEnd(address, extent);
+        }
+    };
+
+    /**
      * DISCARD and plain buffer locks let the program write anywhere in the
      * buffer afterwards, under NOOVERWRITE locks taken in the guest. Only
      * NOOVERWRITE alone claims just this lock's span.
@@ -1385,11 +1399,11 @@ export function createRecording(options){
         if (name === 'Lock' && ((args[3] ?? 0)
             & (D3DLOCK_NOOVERWRITE | D3DLOCK_DISCARD)) !== D3DLOCK_NOOVERWRITE)
         {
-            claim(bits - (args[0] ?? 0), null);
+            claimAtEnd(bits - (args[0] ?? 0), null);
         }
         else
         {
-            claim(bits, length);
+            claimAtEnd(bits, length);
         }
     };
 
@@ -1403,7 +1417,7 @@ export function createRecording(options){
     const claimWritten = (target, name, args)=>{
         if (name === 'GetDC' && typeof target.base === 'number')
         {
-            claim(target.base, null);
+            claimAtEnd(target.base, null);
         }
         // Loops by index: every call comes here, and an iterator a loop was its garbage.
         for (let index = 0; index < args.length; index++)
@@ -1418,7 +1432,7 @@ export function createRecording(options){
                 const move = moves[k];
                 if (move.rows > 0)
                 {
-                    claim(move.to, (move.rows - 1) * move.toPitch + move.rowBytes);
+                    claimAtEnd(move.to, (move.rows - 1) * move.toPitch + move.rowBytes);
                 }
             }
         }
