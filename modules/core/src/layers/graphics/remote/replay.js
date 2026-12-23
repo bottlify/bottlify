@@ -58,10 +58,6 @@ const PURE_GETTERS = new Set([
     'GetDesc', 'GetLevelDesc', 'GetLevelCount', 'GetLOD', 'GetPriority', 'GetType',
     'GetAvailableTextureMem', 'GetCreationParameters', 'GetNumberOfSwapChains',
     'GetPresentParameters', 'GetGammaRamp',
-    // Not Direct3D's: what the shadow block's routines check a call against,
-    // read back after every entry of the host's -- 222 thousand sends in four
-    // minutes of one title, each played for nothing.
-    'ringState',
     // Direct3D 10's: which interfaces an object has, asked whenever the seam
     // hands one out, and whether a map waits for a copy into the resource --
     // never, on a device with no renderer, whose map is the played one's.
@@ -1519,15 +1515,14 @@ export function createRecording(options){
      * the device's own is left as it is, since it may be its state.
      *
      * @param {any} result
-     * @param {boolean} [structure]  a known record, even if it has a local visitor
      */
-    const answerOf = (result, structure = false)=>{
+    const answerOf = result=>{
         if (result === null || typeof result !== 'object' || byteArgument(result)
             || result instanceof Promise || Array.isArray(result))
         {
             return result;
         }
-        if (!structure && isDeviceObject(result))
+        if (isDeviceObject(result))
         {
             return proxyOf(result);
         }
@@ -1536,7 +1531,6 @@ export function createRecording(options){
         for (const key in result)
         {
             const member = result[key];
-            // A list of objects too, as `ringState`'s targets are.
             const listed = Array.isArray(member) && member.some(isDeviceObject);
             if (listed || isDeviceObject(member))
             {
@@ -1848,6 +1842,12 @@ export function createRecording(options){
      * @returns {(...args: any[]) => any}
      */
     const methodOf = (target, name, method)=>{
+        // The guest already has this device's command block. Only the surfaces
+        // it names need their proxies, whose pointers the guest's getters hand out.
+        if (name === 'ringState')
+        {
+            return write=>method.call(target, write, depth === 0 ? proxyOf : undefined);
+        }
         const unlocking = UNLOCKS.has(name);
         // A buffer's bytes go with its unlock; a texture's or a surface's
         // wait (`readsNothing`).
@@ -1902,14 +1902,7 @@ export function createRecording(options){
                     applied = unwrapInto(applied, args, index);
                 }
                 const result = method.apply(target, applied);
-                // A pure getter's answer leaves for the caller as any answer
-                // does: `ringState` names the targets, which the caller knows
-                // by their proxies. Given the device's own, the seam finds no
-                // pointer for them, and the guest's GetRenderTarget and
-                // GetDepthStencilSurface go to the host on every call.
-                // The record may expose a local state-block visitor. Only
-                // objects it names have identities on the played side.
-                return depth > 0 ? result : answerOf(result, name === 'ringState');
+                return depth > 0 ? result : answerOf(result);
             }
             // A poll of an occlusion count already asked is answered here and
             // recorded nowhere: the played side has nothing to do with it, and

@@ -4,12 +4,14 @@
  * See LICENSE for details
  */
 
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GuestSpan, putBytes } from '../internal/guest-span.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 import { deviceRooms } from '../../cache/testing.fixture.js';
-import { HOST_MIRRORS, commandPlacement, createCommandReader, createShadow } from './shadow.js';
+import { HOST_MIRRORS, commandPlacement, createCommandReader, createDeviceRings,
+    createShadow, syncedMethods } from './shadow.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import {
     BUFFER, COMMAND, COMMAND_RING_BYTES, FLAG_SLOW_PATH, FLAG_STALE, HELD_GUEST, HELD_HOST, LEVEL,
@@ -1104,6 +1106,66 @@ test('a Direct3D 9 device\'s render states, stage states and transforms are mirr
         true), 12);
 });
 
+test('a late answer refreshes the guest before reporting the refused call', async()=>{
+    /** @type {any[]} */
+    const order = [];
+    const shadow = { sync: ()=>order.push('sync'), settled: ()=>order.push('settled') };
+    const methods = syncedMethods({
+        Present: async(device, args)=>{
+            order.push([device, ...args]);
+            return -1;
+        },
+    }, ()=>shadow, (name, value, args)=>order.push([name, value, ...args]));
+    const answer = methods.Present(3, [5, 6]);
+    assert.deepEqual(order, ['sync', [3, 5, 6]]);
+    assert.equal(await answer, -1);
+    assert.deepEqual(order, ['sync', [3, 5, 6], 'settled', ['Present', -1, 5, 6]]);
+});
+
+test('the devices play in creation order and count only rings ready to play', ()=>{
+    /** @type {Map<number, { drain: (least: number) => boolean }>} */
+    const live = new Map();
+    const rings = createDeviceRings(pointer=>live.get(pointer) ?? null);
+    /** @type {number[]} */
+    const order = [];
+    for (const size of [32, 8, 24])
+    {
+        live.set(size, { drain(least){
+            order.push(size);
+            return size >= least;
+        } });
+        rings.add(size);
+    }
+    assert.equal(rings.drain(24), 2);
+    assert.deepEqual(order, [32, 8, 24]);
+    order.length = 0;
+    live.delete(8);
+    live.set(32, { drain: ()=>!!order.push(64) });
+    rings.add(32);
+    assert.equal(rings.drain(24), 2);
+    assert.deepEqual(order, [24, 64]);
+});
+
+test('after a host call the device writes the command checks straight into the guest', async()=>{
+    /** @type {{ device?: any }} */
+    const out = {};
+    assert.equal(createDirect3D9(deviceRooms()).CreateDevice({
+        swapEffect: D3DSWAPEFFECT9.DISCARD, backBufferCount: 1, backBufferWidth: 64,
+        backBufferHeight: 64, backBufferFormat: D3DFMT9.X8R8G8B8,
+    }, out), 0);
+    const device = out.device;
+    const memory = new Uint8Array(0x220000);
+    const guest = portOver(memory);
+    const shadow = createShadow({ allocate: ()=>0x2000, guest, device });
+    const at = shadow.address();
+    assert.equal(device.SetScissorRect({ left: 3, top: 5, right: 12, bottom: 30 }), 0);
+    const made = await bytesPerCall(shadow.settled);
+    assert.equal(guest.u32(at + SHADOW.SCISSOR), 3);
+    assert.equal(guest.u32(at + SHADOW.SCISSOR + 12), 30);
+    assert.equal(guest.u32(at + SHADOW.TARGET_WIDTH), 64);
+    assert.ok(made < 12, `${made} bytes a call`);
+});
+
 test('a ring started over keeps the record a routine on another executor took space for meanwhile',
     ()=>{
         // The host has read every record up to a head past the point where it
@@ -1695,12 +1757,12 @@ test('command validation, stride pairs and token bits live in the device block',
     let shader = 1;
     let deleted = 0;
     Object.assign(m.device, {
-        ringState: ()=>({
-            drawable: 1, targetWidth: 64, targetHeight: 16, clipPlanes: 4,
-            taken: [shader], takes: [(/** @type {number} */ value)=>value !== deleted],
-            strides: token ? [[0x112, 16], [0x142, 24]] : [],
-            /** @param {(handle: number, draws: boolean) => void} visit */
-            visitStateBlocks(visit){
+        /** @param {import('./shadow.js').RingWriter} write */
+        ringState(write){
+            write.draw(1, 64, 16, 4, 1, 0);
+            write.validate(0, shader, value=>value !== deleted);
+            write.strides(token ? [[0x112, 16], [0x142, 24]] : []);
+            write.blocks(visit=>{
                 if (token)
                 {
                     visit(1, false);
@@ -1708,8 +1770,8 @@ test('command validation, stride pairs and token bits live in the device block',
                     visit(255, true);
                     visit(256, true);
                 }
-            },
-        }),
+            });
+        },
     });
     const at = m.shadow.address();
     const values = ()=>Array.from({ length: SHADOW.VALIDATED_SLOTS },

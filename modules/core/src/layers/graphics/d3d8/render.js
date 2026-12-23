@@ -3664,16 +3664,17 @@ export function createRenderer(options){
 
     /** @param {any} buffer @param {any} gpu  the copy the bytes go into */
     const writtenOf = (buffer, gpu)=>{
-        if (!options.watchWrites || typeof buffer?.base !== 'number' || !(buffer.length > 0))
+        const base = buffer?.base;
+        if (!options.watchWrites || typeof base !== 'number' || !(buffer.length > 0))
         {
             return null;
         }
         const known = writtenPages.get(buffer);
-        if (known && known.base === buffer.base && known.gpu === gpu)
+        if (known && known.base === base && known.gpu === gpu)
         {
             return known;
         }
-        const watch = options.watchWrites(buffer.base, buffer.length);
+        const watch = options.watchWrites(base, buffer.length);
         if (!watch)
         {
             return null;
@@ -3685,17 +3686,17 @@ export function createRenderer(options){
             // Looked at from now: only the look, not the pages, is wanted.
             if (watch.changed)
             {
-                watch.changed(buffer.base, buffer.length);
+                watch.changed(base, buffer.length);
             }
             else
             {
-                watch.take(buffer.base, buffer.length);
+                watch.take(base, buffer.length);
             }
         }
-        const tracked = { base: buffer.base, gpu, watch,
-            dirty: pageMarksOf(buffer.base, buffer.length, !moved),
+        const tracked = { base, gpu, watch,
+            dirty: pageMarksOf(base, buffer.length, !moved),
             // A device told what its calls bring is brought these too (`replay.js` `sentTo`).
-            stale: pageMarksOf(buffer.base, buffer.length, moved && !watch.brought) };
+            stale: pageMarksOf(base, buffer.length, moved && !watch.brought) };
         writtenPages.set(buffer, tracked);
         return tracked;
     };

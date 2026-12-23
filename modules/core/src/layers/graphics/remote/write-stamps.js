@@ -27,8 +27,11 @@ export function createWriteStamps(run){
         watch(address, length){
             const watch = stamps.watch(wholeAddress(address), Math.max(length, 1));
             return {
-                /** @param {number} from @param {number} bytes */
-                take: (from, bytes)=>watch.take(wholeAddress(from), Math.max(bytes, 1)),
+                /**
+                 * @template {number[] | undefined} [T=undefined]
+                 * @param {number} from @param {number} bytes @param {T} [into]
+                 */
+                take: (from, bytes, into)=>watch.take(wholeAddress(from), Math.max(bytes, 1), into),
                 /**
                  * What `take` does, answering how many pages it found and making no list: for a
                  * caller that asks only whether the bytes were written.

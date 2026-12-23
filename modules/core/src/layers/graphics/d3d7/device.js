@@ -46,6 +46,7 @@ import {
 } from './constants.js';
 import { DEVICE_DESCRIPTIONS } from './caps.js';
 import { D3D7_COMMANDS } from './commands.js';
+import { commandRefusals } from '../d3d8/commands.js';
 import { DRAW } from '../seam/block.js';
 import { D3DCLEAR, D3DLOCK, D3DFMT_INDEX, D3DTSS } from '../d3d8/constants.js';
 import { createDefaultRenderStates } from '../d3d8/renderstates.js';
@@ -850,6 +851,10 @@ export function createDirect3D7(ddraw, services = {}){
         const stateBlocks = new Map();
         /** @param {(token: number, draws: boolean) => void} visit */
         const visitStateBlocks = visit=>{
+            if (!stateBlocks.size)
+            {
+                return;
+            }
             // These blocks hold no state the draw checks read.
             for (const token of stateBlocks.keys())
             {
@@ -1321,6 +1326,8 @@ export function createDirect3D7(ddraw, services = {}){
         };
         const stopWatchingColor = ddraw.watchColorFills?.(colorFilled) ?? (()=>{});
 
+        const refusedCommand = commandRefusals((key, detail)=>
+            services.divergence?.('IDirect3DDevice7::commands', detail));
         const device = {
             description,
             get refCount(){
@@ -1392,33 +1399,21 @@ export function createDirect3D7(ddraw, services = {}){
              * @param {import('../internal/guest-span.js').ByteSource} records @param {readonly any[]} [objects]
              */
             commands(records, objects = []){
-                return D3D7_COMMANDS.runCommands(device, records, objects, (name, hr)=>
-                    services.divergence?.('IDirect3DDevice7::commands', name === 'commands'
-                        ? 'a command ring held a record its routines could not have written'
-                        : `${name} made in the guest was answered D3D_OK; the device answers ${
-                            hr.toString(16)}`));
+                return D3D7_COMMANDS.runCommands(device, records, objects, refusedCommand);
             },
 
             /**
              * What the command routines check a call against (`seam/shadow.js`):
-             * a scene, a depth surface -- of which this version's Clear asks
-             * no more, stencil or not -- the target's size and the planes.
-             *
-             * @returns {import('../seam/shadow.js').ShadowRingState}
+             * a scene, a depth surface (Clear asks no more, stencil or not),
+             * the target's size and the planes.
+             * @param {import('../seam/shadow.js').RingWriter} write
              */
-            ringState(){
+            ringState(write){
                 const depth = attachedDepth(renderTarget) !== null;
-                return {
-                    drawable: (inScene ? DRAW.SCENE : 0)
-                        | (depth ? DRAW.DEPTH | DRAW.STENCIL : 0),
-                    targetWidth: renderTarget.width,
-                    targetHeight: renderTarget.height,
-                    clipPlanes: 32,
-                    taken: [],
-                    cooperative: 0,
-                    strides,
-                    visitStateBlocks,
-                };
+                write.draw((inScene ? DRAW.SCENE : 0) | (depth ? DRAW.DEPTH | DRAW.STENCIL : 0),
+                    renderTarget.width, renderTarget.height, 32, 0, 0);
+                write.strides(strides);
+                write.blocks(visitStateBlocks);
             },
 
             BeginScene(){

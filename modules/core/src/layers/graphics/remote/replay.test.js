@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { ringStateOf } from '../seam/ring-state.fixture.js';
 import { test } from 'node:test';
 import { GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -1229,7 +1230,7 @@ test('the recorder visits D3D8 blocks locally and returns the recorded target', 
     const target = {};
     assert.equal(device.GetRenderTarget(target), D3D_OK);
     const before = sender.sent().bytes;
-    const state = device.ringState();
+    const state = ringStateOf(device);
     /** @type {number[]} */
     const tokens = [];
     state.visitStateBlocks((/** @type {number} */ token)=>tokens.push(token));
@@ -1266,7 +1267,7 @@ test('a getter of plain state answers on the program\'s side and sends nothing',
     const matrix = {};
     assert.equal(device.GetTransform(D3DTS.WORLD, matrix), D3D_OK);
     // What the shadow block mirrors after every entry of the host's.
-    assert.equal(typeof device.ringState().drawable, 'number');
+    assert.equal(typeof ringStateOf(device).drawable, 'number');
     assert.equal(sentBytes(), before, 'nothing sent for the reads');
     assert.equal(device.SetRenderState(D3DRS.LIGHTING, 1), D3D_OK);
     assert.ok(sentBytes() > before, 'a set still is');

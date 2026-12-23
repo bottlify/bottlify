@@ -432,7 +432,8 @@ const siftDown = (root, count)=>{
  * watch says of it makes all of it unsent again. A page put in `dirty` other
  * than by the watch must have no parts.
  *
- * @param {{ watch: { take: (address: number, length: number) => number[] },
+ * @param {{ watch: { take: (address: number, length: number, into: number[]) =>
+ *     number | number[] },
  *     dirty: PageMarks, parts?: Map<number, number[]> }} tracked
  * @param {number} base @param {number} length  the buffer's
  * @param {number} from @param {number} reach  what a draw names of it, which may run past
@@ -450,8 +451,12 @@ export function writtenSpans(tracked, base, length, from, reach){
     }
     const dirty = tracked.dirty;
     const parts = tracked.parts ??= new Map();
-    const pages = tracked.watch.take(base + from, to - from);
-    for (let k = 0; k < pages.length; k++)
+    // The result holds page numbers until dirty has taken them. From then on
+    // it holds byte ranges. A watch without a destination returns its own list.
+    const taken = tracked.watch.take(base + from, to - from, spans);
+    const pages = typeof taken === 'number' ? spans : taken;
+    const found = typeof taken === 'number' ? taken : taken.length;
+    for (let k = 0; k < found; k++)
     {
         dirty.add(pages[k]);
         parts.delete(pages[k]);

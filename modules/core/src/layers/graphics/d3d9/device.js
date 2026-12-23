@@ -83,6 +83,7 @@ import {
 } from './validity.js';
 import { createAdditionalChain } from './swapchain.js';
 import { runCommands } from './commands.js';
+import { commandRefusals } from '../d3d8/commands.js';
 import { validateStages } from '../d3d8/validity.js';
 import { processStreams } from '../d3d8/process.js';
 import { createBufferLocks } from '../d3d8/buffer-locks.js';
@@ -2613,6 +2614,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         });
     };
 
+    const refusedCommand = commandRefusals(report);
     const device = {
         caps,
         get refCount(){
@@ -2875,11 +2877,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @returns {number} how many calls were made
          */
         commands(records, objects = []){
-            return runCommands(/** @type {any} */ (device), records, objects, (name, hr)=>report(
-                `commands:${name}`, name === 'commands'
-                    ? 'a command ring held a record its routines could not have written'
-                    : `${name} made in the guest was answered D3D_OK; the device answers ${
-                        hr.toString(16)}`));
+            return runCommands(/** @type {any} */ (device), records, objects, refusedCommand);
         },
 
         BeginScene(){
@@ -2909,29 +2907,27 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
         /**
          * What the command ring's routines check a call against in the guest
-         * (`seam/shadow.js`): what a draw needs that this device has -- the
-         * conditions `drawPreconditions`, `streamBias` and the indexed draw
-         * refuse without -- the target's size, the clip planes, and the format
-         * just set, which the device takes or not for its value alone.
+         * (`seam/shadow.js`) includes the conditions checked in streamBias.
+         * Only a draw can report a stream the device cannot read.
+         * @param {import('../seam/shadow.js').RingWriter} write
+         * @param {(surface: object) => object} [proxyOf]
          */
-        ringState(){
+        ringState(write, proxyOf){
             const declared = vertexDeclaration.declaration !== null
                 && (vertexDeclaration.fvf === 0 || (vertexDeclaration.fvf & 0xe) !== 0);
             const target = renderTargets.get(0);
-            return {
-                drawable: (inScene ? 1 : 0) | (declared ? 2 : 0)
-                    | ((streamBias(false) ?? DRAWS_NOTHING) >= 0 ? 4 : 0) | (indices ? 8 : 0)
-                    | (depthStencil ? 16 : 0)
-                    | (depthStencil && describe(depthStencil).Format === D3DFMT.D24S8 ? 32 : 0),
-                targetWidth: target ? describe(target).Width : 0,
-                targetHeight: target ? describe(target).Height : 0,
-                clipPlanes: caps.maxUserClipPlanes,
-                taken: [vertexDeclaration.fvf >>> 0],
-                cooperative: device.TestCooperativeLevel() === D3D_OK ? 0 : 1,
-                elsewhere: services.renderedElsewhere === true || services.drawsNothing === true
-                    ? 1 : 0,
-                targets: [target ?? null, depthStencil ?? null],
-            };
+            const size = target ? describe(target) : null;
+            const drawable = (inScene ? 1 : 0) | (declared ? 2 : 0)
+                | ((streamBias(false) ?? DRAWS_NOTHING) >= 0 ? 4 : 0) | (indices ? 8 : 0)
+                | (depthStencil ? 16 : 0)
+                | (depthStencil && describe(depthStencil).Format === D3DFMT.D24S8 ? 32 : 0);
+            write.draw(drawable, size?.Width ?? 0, size?.Height ?? 0, caps.maxUserClipPlanes,
+                device.TestCooperativeLevel() === D3D_OK ? 0 : 1,
+                services.renderedElsewhere === true || services.drawsNothing === true ? 1 : 0);
+            write.validate(0, vertexDeclaration.fvf >>> 0);
+            write.scissor(scissor);
+            write.targets(proxyOf && target ? proxyOf(target) : target ?? null,
+                proxyOf && depthStencil ? proxyOf(depthStencil) : depthStencil ?? null);
         },
 
         /**

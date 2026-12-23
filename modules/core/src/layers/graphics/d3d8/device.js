@@ -87,7 +87,7 @@ import { elementsOfFvf, fixedFunctionLayoutOf } from '../d3d9/declaration.js';
 import {
     REGISTER, SHADER_KIND, createConstantFile, functionOf, parseShader,
 } from '../d3d9/shader.js';
-import { D3D8_COMMANDS } from './commands.js';
+import { D3D8_COMMANDS, commandRefusals } from './commands.js';
 
 export { DEVICE_STATE, LIGHT_ENABLED };
 
@@ -838,6 +838,10 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
     const stateBlocks = new Map();
     /** @param {(token: number, draws: boolean) => void} visit */
     const visitStateBlocks = visit=>{
+        if (!stateBlocks.size)
+        {
+            return;
+        }
         for (const [token, block] of stateBlocks)
         {
             visit(token, block.vertexShader !== undefined || block.streams.size > 0
@@ -1722,6 +1726,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         return presented(submitted);
     };
 
+    const refusedCommand = commandRefusals(reportOnce);
     const device = {
         caps,
         get refCount(){
@@ -1978,11 +1983,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          * @returns {number} how many calls were made
          */
         commands(records, objects = []){
-            return D3D8_COMMANDS.runCommands(device, records, objects, (name, hr)=>reportOnce(
-                `commands:${name}`, name === 'commands'
-                    ? 'a command ring held a record its routines could not have written'
-                    : `${name} made in the guest was answered D3D_OK; the device answers ${
-                        hr.toString(16)}`));
+            return D3D8_COMMANDS.runCommands(device, records, objects, refusedCommand);
         },
 
         /** What a live view reads once a frame (`figures.js`). Null without a backend. */
@@ -2033,12 +2034,6 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
         },
 
         /**
-         * What the command ring's routines check a call against in the guest
-         * (`seam/shadow.js`): what a draw needs that this device has, the
-         * target's size a viewport must lie within, the clip planes, and the
-         * shaders bound, each taken for its handle alone while it lives.
-         */
-        /**
          * How many times a surface may have been drawn into on the GPU; see
          * `drawnInto`.
          *
@@ -2046,26 +2041,29 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          */
         drawnInto: surface=>drawnInto.get(surface) ?? 0,
 
-        ringState(){
-            const declared = isShaderHandle(boundVertexShader) || (boundVertexShader & 0xe) !== 0;
+        /**
+         * A shader handle is taken for its value alone while it lives. The
+         * guest's getter also answers a vertex format where it was given one.
+         * @param {import('../seam/shadow.js').RingWriter} write
+         * @param {(surface: object) => object} [proxyOf]
+         */
+        ringState(write, proxyOf){
+            const shader = isShaderHandle(boundVertexShader);
+            const declared = shader || (boundVertexShader & 0xe) !== 0;
             const target = renderTarget ? describe(renderTarget) : null;
-            return {
-                drawable: (inScene ? 1 : 0) | (declared ? 2 : 0)
-                    | (streams.get(0)?.buffer ? 4 : 0) | (indices ? 8 : 0)
-                    | (depthStencil ? 16 : 0)
-                    | (depthStencil && describe(depthStencil).Format === D3DFMT.D24S8 ? 32 : 0),
-                targetWidth: target?.Width ?? 0,
-                targetHeight: target?.Height ?? 0,
-                clipPlanes: CLIP_PLANES,
-                cooperative: device.TestCooperativeLevel() === D3D_OK ? 0 : 1,
-                elsewhere: services.renderedElsewhere === true ? 1 : 0,
-                visitStateBlocks,
-                taken: [isShaderHandle(boundVertexShader) ? boundVertexShader >>> 0 : 0,
-                    boundPixelShader >>> 0],
-                takes: acceptedShaders,
-                shaders: [boundVertexShader >>> 0, boundPixelShader >>> 0],
-                targets: [renderTarget ?? null, depthStencil ?? null],
-            };
+            const drawable = (inScene ? 1 : 0) | (declared ? 2 : 0)
+                | (streams.get(0)?.buffer ? 4 : 0) | (indices ? 8 : 0)
+                | (depthStencil ? 16 : 0)
+                | (depthStencil && describe(depthStencil).Format === D3DFMT.D24S8 ? 32 : 0);
+            write.draw(drawable, target?.Width ?? 0, target?.Height ?? 0, CLIP_PLANES,
+                device.TestCooperativeLevel() === D3D_OK ? 0 : 1,
+                services.renderedElsewhere === true ? 1 : 0);
+            write.validate(0, shader ? boundVertexShader >>> 0 : 0, acceptedShaders[0]);
+            write.validate(1, boundPixelShader >>> 0, acceptedShaders[1]);
+            write.blocks(visitStateBlocks);
+            write.shaders(boundVertexShader >>> 0, boundPixelShader >>> 0);
+            write.targets(proxyOf && renderTarget ? proxyOf(renderTarget) : renderTarget ?? null,
+                proxyOf && depthStencil ? proxyOf(depthStencil) : depthStencil ?? null);
         },
 
         /**

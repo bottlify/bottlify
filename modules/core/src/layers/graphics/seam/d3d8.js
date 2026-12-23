@@ -67,8 +67,8 @@ import { D3D_PRIVATE_DATA, createPrivateData } from './privatedata.js';
 import { declarationLength } from '../d3d8/declaration.js';
 import { functionLength } from '../../win32/common/shader-tokens.js';
 import {
-    createShadow, settledAfter, HOST_MIRRORS, appendCommand, createLevelLocks,
-    levelIndex,
+    createShadow, syncedMethods, HOST_MIRRORS, appendCommand, createLevelLocks,
+    levelIndex, createDeviceRings,
 } from './shadow.js';
 import { compiledAt } from '../../../system/guest-code.js';
 import {
@@ -474,12 +474,6 @@ export function createDirect3D8Seam(
      */
     const shadows = new WeakMap();
     /**
-     * Every device's block, for the rings played between turns (`drainRings`).
-     *
-     * @type {Set<WeakRef<ReturnType<typeof createShadow>>>}
-     */
-    const drained = new Set();
-    /**
      * The shadow of the device each buffer and texture belongs to, for the
      * host's own lock and unlock to settle the guest's first, and for a
      * release to make the calls in the ring that may still name the object.
@@ -489,6 +483,7 @@ export function createDirect3D8Seam(
     const resourceShadows = new WeakMap();
     /** @param {any} device */
     const shadowOf = device=>shadows.get(device) ?? null;
+    const rings = createDeviceRings(pointer=>shadowOf(publisher.objectAt(pointer)));
 
     /**
      * A resource's interface, whose methods the host makes after the calls
@@ -739,6 +734,10 @@ export function createDirect3D8Seam(
         }
         const pointer = publisher.publish(object, interfaces, id);
         guest.setPtr(out, pointer);
+        if (pointer && interfaces === deviceInterfaces)
+        {
+            rings.add(pointer);
+        }
         return pointer === 0 ? failure : D3D_OK;
     };
 
@@ -2608,17 +2607,7 @@ export function createDirect3D8Seam(
         DeletePixelShader: (device, [handle])=>device.DeletePixelShader(handle >>> 0),
     };
 
-    // Every method of the device first makes what the guest did since the
-    // host last looked -- the buffers it let go of, then the calls in the
-    // command ring -- so a read, a draw or a present sees the state the
-    // program set last, through the same methods a trap would have called,
-    // which is where validation and invalidation live; and after it, what
-    // the guest's routines check a call against is the device's again.
-    const refusedLoudly = loudRefusals('Direct3D 8', divergence);
-    /** @type {Record<string, (device: any, args: number[]) => number | Promise<number>>} */
-    const syncedMethods = Object.fromEntries(Object.entries(deviceMethods)
-        .map(([name, method])=>[name, (/** @type {any} */ device, /** @type {number[]} */ args)=>
-            refusedLoudly(name, settledAfter(shadowOf(device), ()=>method(device, args)), args)]));
+    const synced = syncedMethods(deviceMethods, shadowOf, loudRefusals('Direct3D 8', divergence));
     /** @type {Record<string, (builder: { trap: number }) => number>} */
     const deviceGuests = guestsBut(deviceGroup, allocate
         ? {
@@ -2652,7 +2641,7 @@ export function createDirect3D8Seam(
         return [name, (/** @type {number[]} */ call)=>appendCommand(words, placed, mirror, call)];
     }));
     const deviceInterfaces = [
-        describe(IID_IDirect3DDevice8, IDIRECT3DDEVICE8_SLOTS, syncedMethods, deviceGuests,
+        describe(IID_IDirect3DDevice8, IDIRECT3DDEVICE8_SLOTS, synced, deviceGuests,
             (/** @type {any} */ device)=>privateData.sweep(holder=>ownerOf(holder) === device),
             IN_PLACE),
     ];
@@ -3082,10 +3071,10 @@ export function createDirect3D8Seam(
                     divergence,
                     phases,
                     // The surfaces the guest's target getters hand out, as Direct3D 9's.
-                    handedOut: surface=>((publisher.adapterFor(surface)?.pointers.size ?? 0) === 0
-                        ? [0, 0]
-                        : [publisher.publish(surface, surfaceInterfaces, IID_IDirect3DSurface8),
-                            publisher.countCell(surface)]),
+                    surfacePointer: surface=>(publisher.adapterFor(surface)?.pointers.size
+                        ? publisher.publish(surface, surfaceInterfaces, IID_IDirect3DSurface8)
+                        : 0),
+                    countCell: surface=>publisher.countCell(surface),
                     commands: { take: records=>{
                         const made = held.device.commands(records, D3D8_COMMANDS.commandObjects(
                             records, publisher.objectAt, null, runObjects));
@@ -3114,7 +3103,6 @@ export function createDirect3D8Seam(
                     } },
                 });
                 shadows.set(held.device, shadow);
-                drained.add(new WeakRef(shadow));
                 held.device.guestState = ()=>shadow.address();
                 // The device's count holds what is bound at a count of zero
                 // until it is unbound, which may be a record in the ring.
@@ -3162,29 +3150,7 @@ export function createDirect3D8Seam(
         { screen, resolution, focusWindows });
 
     return {
-        /**
-         * Each device's command ring played where it holds `least` bytes or more
-         * (`createShadow` `drain`): between the engine's turns. Answers how many
-         * were played.
-         *
-         * @param {number} least
-         */
-        drainRings(least){
-            let played = 0;
-            for (const ref of drained)
-            {
-                const shadow = ref.deref();
-                if (shadow)
-                {
-                    played += shadow.drain(least) ? 1 : 0;
-                }
-                else
-                {
-                    drained.delete(ref);
-                }
-            }
-            return played;
-        },
+        drainRings: rings.drain,
 
         /**
          * Publishes the object Direct3DCreate8 hands back.
