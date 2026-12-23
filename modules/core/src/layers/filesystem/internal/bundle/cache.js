@@ -14,7 +14,8 @@
  * block once, from where the keeper holds it into what the program asked for,
  * and decodes nothing. Hot, it is in the run cache's shared memory, within its
  * one budget beside every other body of the run; idle 10 s (`IDLE_MS` of
- * `process/run-cache.js`), or pushed out for room, it goes cold into the
+ * `process/run-cache.js`), pushed out for room or past what the blocks may
+ * hold in memory (`BLOCKS_HOT` there), it goes cold into the
  * origin's store (`layers/cache/store.js`), a body
  * kept for later runs (`disk: 'kept'`), and a read brings it back from there
  * at once, as it waits for nothing but the disk. The run's cache saves the
@@ -86,13 +87,6 @@ const ORDER_LIMIT = 4096;
 const KEPT = reserveFlags({ disk: 'kept' });
 const THIS_RUN = reserveFlags({ disk: 'run', idle: 'stay' });
 
-/**
- * How many blocks of a bundle stay in memory, 32 MiB of them: those used last. A level's
- * loading reads faster than the keeper lets idle bodies go, and the memory it filled meanwhile
- * (194 MiB of Doom 3's demo) stays the tab's: a wasm memory's page touched is never given back.
- */
-const HOT_BLOCKS = 128;
-
 /** A read's options, made once: a cold block is brought back for it. */
 const WAIT = Object.freeze({ wait: true });
 
@@ -103,11 +97,10 @@ const WAIT = Object.freeze({ wait: true });
  * @param {string} options.name       Names this bundle's blocks. Two bundles must
  *                                    not share one, so this is its identity.
  * @param {number} options.blockCount
- * @param {number} [options.hotBlocks]  how many stay in memory, `HOT_BLOCKS` by default
  * @returns {BlockCache}
  */
 export function createBlockCache(options){
-    const { cache, name, blockCount, kept, hotBlocks = HOT_BLOCKS } = options;
+    const { cache, name, blockCount, kept } = options;
     const { reader: blocks } = cache;
     const flags = kept ? KEPT : THIS_RUN;
     const backed = kept && cache.persistent;
@@ -140,41 +133,6 @@ export function createBlockCache(options){
     const demanded = new Set();
     let dirty = false;
     let closed = false;
-    /** When each block was last used, 0 for one not counted among the hot. */
-    const usedAt = new Float64Array(blockCount);
-    let uses = 0;
-    let hot = 0;
-
-    /**
-     * Block `index` used: with too many hot, the one used longest ago goes to the disk.
-     *
-     * @param {number} index
-     */
-    const used = index=>{
-        if (!cache.disk)
-        {
-            return;
-        }
-        hot += usedAt[index] === 0 ? 1 : 0;
-        usedAt[index] = ++uses;
-        if (hot <= hotBlocks)
-        {
-            return;
-        }
-        let oldest = index;
-        for (let at = 0; at < blockCount; at++)
-        {
-            if (usedAt[at] !== 0 && usedAt[at] < usedAt[oldest])
-            {
-                oldest = at;
-            }
-        }
-        // One being read now stays and is counted again when it is next used.
-        blocks.coolNow(nameOf(oldest));
-        usedAt[oldest] = 0;
-        hot--;
-    };
-
     /** The order put beside the blocks, written out with the rest. */
     const putOrder = ()=>{
         if (dirty)
@@ -217,8 +175,6 @@ export function createBlockCache(options){
             if (cache.disk)
             {
                 blocks.coolNow(nameOf(index));
-                hot -= usedAt[index] === 0 ? 0 : 1;
-                usedAt[index] = 0;
             }
         },
 
@@ -244,14 +200,7 @@ export function createBlockCache(options){
          * @param {number} index @param {(body: Uint8Array) => T} read
          * @returns {T | undefined}
          */
-        with(index, read){
-            const answer = blocks.with(nameOf(index), read, WAIT);
-            if (answer !== undefined)
-            {
-                used(index);
-            }
-            return answer;
-        },
+        with: (index, read)=>blocks.with(nameOf(index), read, WAIT),
 
         /**
          * Block `index`'s room in the run's cache, filled where it lies, then
@@ -273,14 +222,7 @@ export function createBlockCache(options){
         made: index=>blocks.madeAsync(nameOf(index), Infinity),
 
         /** The block written into its `room` made readable; false where it came too late. @param {number} index */
-        commit(index){
-            const readable = blocks.commit(nameOf(index));
-            if (readable)
-            {
-                used(index);
-            }
-            return readable;
-        },
+        commit: index=>blocks.commit(nameOf(index)),
 
         /** Its `room` let go, nothing kept. @param {number} index */
         abandon(index){

@@ -48,6 +48,7 @@ import { RUN_CACHE_BYTES } from '../layers/cache/account.js';
 import { ownedSpace } from '../layers/cache/module.js';
 import { createScratches } from '../layers/cache/scratch.js';
 import { STORE_FOLDER, forgotten, isOtherStore } from '../layers/cache/store.js';
+import { BLOCK_DIRECTORY } from '../layers/filesystem/internal/bundle/saved.js';
 import { opfsDisk } from '../layers/filesystem/internal/opfs-disk.js';
 import { heldBuffers, markGuest } from '../system/buffers.js';
 
@@ -75,6 +76,13 @@ const SAVE_MS = 2000;
 
 /** A body idle so long goes: hot is what was used in the last seconds, not the last minute (owner, 30.11). */
 const IDLE_MS = 10_000;
+
+/**
+ * What the bundles' blocks hold in memory at most, those read last. A level's loading reads
+ * faster than idle bodies go, and the memory it filled meanwhile (194 MiB of Doom 3's demo)
+ * stays the tab's: a wasm memory's page touched is never given back.
+ */
+const BLOCKS_HOT = 32 * MIB;
 
 /**
  * How far past the placed bytes its spaces were last weighed at the peak grows before a sweep
@@ -168,7 +176,7 @@ export function placedPeak(keeper, weigh){
  *         | (() => Promise<import('../layers/filesystem/internal/run-folder.js').RunFolder | null>),
  *     onTail?: (tail: import('../layers/cache/module.js').OwnerTail) => void,
  *     onLoss?: (detail: string) => void, onFull?: (reason: string) => void,
- *     sweepMs?: number, now?: () => number,
+ *     sweepMs?: number, blocksHot?: number, now?: () => number,
  *     memory?: import('@bottlify/cellar').KeeperOptions['memory'],
  *     pages?: import('@bottlify/cellar').Pages }} [opened]
  *     `account`: the machine's (`createRunAccount`), by default the keeper's own of
@@ -186,6 +194,7 @@ export function placedPeak(keeper, weigh){
  *     never on a timer - what a run holds then follows its calls alone, as two
  *     runs compared call by call need: a sweep between two calls changes which
  *     body leaves for room next, both answers a cache may give;
+ *     `blocksHot`: the bundles' blocks' bytes in memory at most, `BLOCKS_HOT` by default;
  *     `now`: the keeper's clock, for a test;
  *     `memory`: where everything the keeper holds lies - the guest's memory, its pages
  *     taken from the account the guest's frames are (Cellar's `pageArena`); a memory of
@@ -196,7 +205,7 @@ export function placedPeak(keeper, weigh){
  */
 export async function openRunCache(opened = {}){
     const { budget, store = null, runFolder = null, onTail = ()=>{}, onLoss = ()=>{},
-        onFull = ()=>{}, sweepMs = SWEEP_MS, now, memory, pages } = opened;
+        onFull = ()=>{}, sweepMs = SWEEP_MS, blocksHot = BLOCKS_HOT, now, memory, pages } = opened;
     /** Why the store last refused a body for room, once it has. @type {string | null} */
     let full = null;
     const onQuota = (/** @type {string} */ reason)=>{
@@ -212,6 +221,8 @@ export async function openRunCache(opened = {}){
         // A cache alone (a tool's, a test's) counts in an account of the keeper's own.
         ...account ? { account, controlKind: 'keeper' } : { budget: budget ?? RUN_CACHE_BYTES },
         segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
+        // With no disk one gone for it would be fetched again.
+        ...disk ? { hotMost: { [`${BLOCK_DIRECTORY}/`]: blocksHot } } : {},
         ...now ? { now } : {},
         ...memory ? { memory } : {},
     });

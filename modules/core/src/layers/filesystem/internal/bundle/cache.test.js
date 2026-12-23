@@ -32,12 +32,12 @@ const blockOf = index=>{
  * bundle's blocks in it. `close` ends both, as a run's end does.
  *
  * @param {any} root
- * @param {{ budget?: number, kept?: boolean, hotBlocks?: number, now?: () => number,
+ * @param {{ budget?: number, kept?: boolean, blocksHot?: number, now?: () => number,
  *     onFull?: (reason: string) => void, onLoss?: (detail: string) => void }} [options]
  */
-const open = async(root, { budget = 16 << 20, kept = true, hotBlocks, ...options } = {})=>{
+const open = async(root, { budget = 16 << 20, kept = true, ...options } = {})=>{
     const run = await openRunCache({ budget, store: root, ...options });
-    const cache = createBlockCache({ cache: run, kept, name: NAME, blockCount: 64, hotBlocks });
+    const cache = createBlockCache({ cache: run, kept, name: NAME, blockCount: 64 });
     const { close } = cache;
     return Object.assign(cache, { run, close(){
         close();
@@ -93,7 +93,7 @@ test('a block pushed out for room goes to the disk and comes back at its read', 
 
 test('the blocks used last stay in memory, so many of them, and any other is read back', async()=>{
     const origin = fakeOpfs();
-    const cache = await open(origin.root, { hotBlocks: 3 });
+    const cache = await open(origin.root, { blocksHot: 3 * BLOCK });
     const hot = ()=>Array.from({ length: 10 }, (_, index)=>index).filter(index=>cache.hot(index));
     for (let index = 0; index < 10; index++)
     {
@@ -411,9 +411,8 @@ test('a guest grow has the room the bundle\'s blocks can give though a block in 
     // their bodies reach them, so one can be held to fewer.
     const memory = await createMemory({ memory: { hot: 128 * MIB } });
     const run = await openRunCache({ account: account.machine, store: fakeOpfs().root,
-        memory: memory.arena, pages: memory.pages });
-    const cache = createBlockCache({ cache: run, kept: false, name: NAME, blockCount: 4096,
-        hotBlocks: 4096 });
+        memory: memory.arena, pages: memory.pages, blocksHot: 1024 * MIB });
+    const cache = createBlockCache({ cache: run, kept: false, name: NAME, blockCount: 4096 });
     try
     {
         const machine = openAccount(account.machine);
