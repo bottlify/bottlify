@@ -3716,9 +3716,11 @@ export function createCorkHost(config){
      * `hlt` would; a `trap` exit re-looks-up wherever the handler left eip.
      *
      * @param {number} maxInstructions
+     * @param {boolean} [exact]  by the interpreter alone, which ends at the very instruction
+     *     asked for: a region looks at its budget where it loops or leaves
      * @returns {number}
      */
-    const runSlice = (/** @type {number} */ maxInstructions)=>{
+    const runSlice = (maxInstructions, exact = false)=>{
         // Between slices this thread holds no frame's delta: what waited on it is done.
         frames?.settle();
         section?.enter();
@@ -3728,15 +3730,15 @@ export function createCorkHost(config){
             // this look is open, so no code made for it runs after.
             gatherRun();
             followRun();
-            return runSliceInside(maxInstructions);
+            return runSliceInside(maxInstructions, exact);
         }
         finally
         {
             section?.leave();
         }
     };
-    /** @param {number} maxInstructions */
-    const runSliceInside = maxInstructions=>{
+    /** @param {number} maxInstructions @param {boolean} exact  as `runSlice` has them */
+    const runSliceInside = (maxInstructions, exact)=>{
         const sliceAt = clock();
         const wallAt = now();
         if (sharedAt >= 0)
@@ -3825,7 +3827,7 @@ export function createCorkHost(config){
                 formMs += clock() - formAt;
             }
             const at = eip();
-            const entry = runtime.entryOf(at, x87Top());
+            const entry = exact ? -1 : runtime.entryOf(at, x87Top());
             if (entry >= 0)
             {
                 // With `timings`: what the tier ran in place of the run's misses,
@@ -3950,7 +3952,7 @@ export function createCorkHost(config){
                 continue;
             }
             const interpretAt = clock();
-            const stepped = interpretRange(at, Math.min(remaining, INTERPRET_CHUNK), false,
+            const stepped = interpretRange(at, Math.min(remaining, INTERPRET_CHUNK), exact,
                 jumpedIn);
             interpretMs += clock() - interpretAt;
             interpreted += stepped;

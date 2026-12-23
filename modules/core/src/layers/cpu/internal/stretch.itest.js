@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as engine from '@bottlify/cork';
 import { createMemory } from '@bottlify/cellar';
+import { spinProgram } from '../../../../../../tools/fixtures/spin-program.mjs';
 import { createApp } from '../../../app.js';
 import { createRunAccount } from '../../cache/account.js';
 import { createCorkHost } from './cork-host.js';
@@ -96,6 +97,33 @@ test('a stretch without the pages its program never meets plays as the whole one
     const other = openStretch(new Uint8Array(bytes));
     other.image[0][4 + 0x40] ^= 1;
     await assert.rejects(played(other, {}), /stretch: /);
+});
+
+test('a turn cut in a loop that makes no call goes on, however it is played, at the turn of the'
+    + ' loop where it was cut', async()=>{
+    await engine.loadInterpreter();
+    const app = await createApp({ executable: spinProgram({ rounds: 4 }), exitNotice: false,
+        cpu: { cores: 1, stretch: true }, cork: { config: { clock: 'virtual' } } });
+    const asked = app.debug.stretch({ from: 1000, instructions: 5e7, proof: 1 });
+    await app.run({ maxTurns: Number.MAX_SAFE_INTEGER });
+    const { record } = await asked;
+    await app.dispose();
+    const { cuts, cutAt } = record.header;
+    assert.ok(cuts >= 2, `${cuts} cuts`);
+    assert.equal(cutAt.length, cuts);
+    const bytes = Buffer.concat(packStretch(record));
+    for (const cork of [{}, { helpers: false }, { translate: false }])
+    {
+        await played(openStretch(new Uint8Array(bytes)), cork);
+    }
+    // By the count alone, as before the record had the state, the loop's stores part.
+    const counted = openStretch(new Uint8Array(bytes));
+    delete counted.header.cutAt;
+    await assert.rejects(played(counted, { translate: false }), /stretch: the memory at/);
+    // A state the loop is never in.
+    const elsewhere = openStretch(new Uint8Array(bytes));
+    elsewhere.header.cutAt[0][0] ^= 1;
+    await assert.rejects(played(elsewhere, {}), /stretch: not measured/);
 });
 
 test('a stretch the run ends before is an answer that says so', async()=>{
