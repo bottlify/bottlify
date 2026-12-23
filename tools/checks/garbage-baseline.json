@@ -1,7 +1,7 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "fdba6bd6b",
+  "commit": "6f80d55ac",
   "node": "v26.15.0"
  },
  "scenarios": {
@@ -155,7 +155,6 @@
      "serve modules/core/src/layers/graphics/remote/ring.js": 57.5,
      "serveLoop cellar/src/link.js": 57.4,
      "settle modules/core/src/layers/graphics/seam/shadow.js": 92.7,
-     "settleHeld modules/core/src/layers/graphics/seam/shadow.js": 161,
      "settledAfter modules/core/src/layers/graphics/seam/shadow.js": 243,
      "shownIn modules/core/src/layers/graphics/seam/exports.js": 53.4,
      "sleepOver cellar/src/bell.js": 157,
@@ -175,15 +174,14 @@
    },
    "graphics": {
     "sites": {
-     "(no JS caller)": 134,
+     "(no JS caller)": 9.07,
      "Clear modules/core/src/layers/graphics/d3d8/device.js": 70.2,
      "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 1.64,
      "beginPass modules/core/src/layers/graphics/d3d8/render.js": 175,
      "blockFor modules/core/src/layers/graphics/d3d8/render.js": 10.4,
      "carriedRanges modules/core/src/layers/graphics/webgpu/internal/buffers.js": 193,
-     "clear modules/core/src/layers/graphics/d3d8/render.js": 272,
+     "clear modules/core/src/layers/graphics/d3d8/render.js": 66.9,
      "colorToFloats modules/core/src/layers/graphics/d3d8/render.js": 135,
-     "colourTargetsOf modules/core/src/layers/graphics/d3d8/render.js": 63.3,
      "createDynamicBuffer.carry modules/core/src/layers/graphics/webgpu/backend.js": 199,
      "end modules/core/src/layers/graphics/webgpu/backend.js": 254,
      "endFrame modules/core/src/layers/graphics/webgpu/internal/bindings.js": 77.8,
@@ -203,8 +201,6 @@
      "present modules/core/src/layers/graphics/d3d8/render.js": 848,
      "record modules/core/src/layers/graphics/d3d8/render.js": 188,
      "rename modules/core/src/layers/graphics/webgpu/internal/buffers.js": 119,
-     "replay modules/core/src/layers/graphics/d3d8/render.js": 932,
-     "replayInto modules/core/src/layers/graphics/d3d8/render.js": 484,
      "serve modules/core/src/layers/graphics/remote/ring.js": 121,
      "sleepOver cellar/src/bell.js": 1.66,
      "sleptAsync cellar/src/bell.js": 1.66,
@@ -245,13 +241,12 @@
    },
    "graphics": {
     "sites": {
-     "(no JS caller)": 110,
+     "(no JS caller)": 13.3,
      "Clear modules/core/src/layers/graphics/d3d9/device.js": 48.1,
      "allocate modules/core/src/layers/graphics/webgpu/internal/buffers.js": 1.69,
      "beginPass modules/core/src/layers/graphics/d3d8/render.js": 121,
      "clear modules/core/src/layers/graphics/d3d8/render.js": 207,
      "colorToFloats modules/core/src/layers/graphics/d3d8/render.js": 99.5,
-     "colourTargetsOf modules/core/src/layers/graphics/d3d8/render.js": 46.1,
      "end modules/core/src/layers/graphics/webgpu/backend.js": 88.3,
      "endFrame modules/core/src/layers/graphics/webgpu/internal/bindings.js": 55.5,
      "ensureFrame modules/core/src/layers/graphics/d3d8/render.js": 348,
@@ -263,8 +258,6 @@
      "ownViews modules/core/src/layers/graphics/remote/channel.js": 53.7,
      "present modules/core/src/layers/graphics/d3d8/render.js": 640,
      "record modules/core/src/layers/graphics/d3d8/render.js": 139,
-     "replay modules/core/src/layers/graphics/d3d8/render.js": 670,
-     "replayInto modules/core/src/layers/graphics/d3d8/render.js": 360,
      "serve modules/core/src/layers/graphics/remote/ring.js": 44.8,
      "sleepOver cellar/src/bell.js": 3.29,
      "sleptAsync cellar/src/bell.js": 11,

@@ -6252,7 +6252,7 @@ export function createRenderer(options){
             {
                 texelStore.fill(key, length, read);
             }
-            frame.texels.push(key);
+            (frame.texels ??= []).push(key);
             frame.commands.push({ kind: 'upload', surface, ...upload, key });
             return;
         }
@@ -6895,11 +6895,14 @@ export function createRenderer(options){
      */
     const releaseFrame = recorded=>{
         arenas.push(recorded.arena);
-        for (const key of recorded.texels)
+        if (recorded.texels)
         {
-            texelStore.drop(key);
+            for (const key of recorded.texels)
+            {
+                texelStore.drop(key);
+            }
+            recorded.texels = null;
         }
-        recorded.texels.length = 0;
     };
     /** What each frame drew, the one being recorded among them (`frame-history.js`). */
     const frameHistory = createFrameHistory(240, import.meta.BOTTLIFY_DIAGNOSTICS !== false);
@@ -6946,12 +6949,7 @@ export function createRenderer(options){
             recording = {
                 commands: arena.commands, pipelines: [], pass: null, viewport: null, scissor: '',
                 arena,
-                // Where each pipeline asked for is in `pipelines`: preparations
-                // that differ in no pipeline state share one entry, which the
-                // replay waits on once.
-                pipelineIndices: /** @type {Map<any, number>} */ (new Map()),
-                // The keys of its uploads' texels in the store, let go of with the arena.
-                texels: /** @type {string[]} */ ([]),
+                texels: null,
                 drawsTaken: 0, occlusion: false, cut: /** @type {number | undefined} */ (undefined), parked: false,
             };
         }
@@ -7139,20 +7137,21 @@ export function createRenderer(options){
 
     /**
      * @param {RenderModel} model
-     * @param {{ clearColor?: any, clearDepth?: number, clearStencil?: number } | null} clearing
+     * @param {any} [clearColor] @param {number} [clearDepth] @param {number} [clearStencil]
      */
-    const beginPass = (model, clearing)=>{
+    const beginPass = (model, clearColor, clearDepth, clearStencil)=>{
         const frame = ensureFrame();
         const target = surfaceFor(model.renderTarget);
         drawsInto(model.renderTarget);
         model.extraTargets?.forEach(drawsInto);
         const depth = depthFor(model, target);
         const extra = extraSurfacesOf(model, target);
-        frame.commands.push({ kind: 'pass', target, depth, extra,
-            clearColor: clearing?.clearColor, clearDepth: clearing?.clearDepth,
-            clearStencil: clearing?.clearStencil,
-            targetId: liveDump ? textures.get(model.renderTarget)?.id ?? '' : undefined });
-        frame.pass = { target, depth, extra };
+        const pass = { kind: 'pass', target, depth, extra, clearColor, clearDepth, clearStencil,
+            clear: clearColor !== undefined, clearValue: clearColor,
+            depthStencilAttachment: undefined,
+            targetId: liveDump ? textures.get(model.renderTarget)?.id ?? '' : undefined };
+        frame.commands.push(pass);
+        frame.pass = pass;
         frame.viewport = null;
         frame.scissor = '';
     };
@@ -7165,7 +7164,7 @@ export function createRenderer(options){
         if (!frame.pass || frame.pass.target !== target || frame.pass.depth !== depth
             || !sameExtras(frame.pass.extra, extraSurfacesOf(model, target)))
         {
-            beginPass(model, null);
+            beginPass(model);
         }
         return frame;
     };
@@ -9008,7 +9007,7 @@ export function createRenderer(options){
         return { gpu, layout };
     };
 
-    /** The frame shown last, which a frozen run shows again (`replayLast`). @type {{ recorded: any, surface: any } | null} */
+    /** The frame shown last, which a frozen run shows again (`replayLast`). @type {any} */
     let lastShown = null;
     /** Whether a replay of it is on its way, so a slow GPU is not handed a queue of them. */
     let replayingLast = false;
@@ -9028,8 +9027,8 @@ export function createRenderer(options){
         }
         replayingLast = true;
         const shotAsked = liveDump?.snapshot ? snapshotAsked(liveDump) : null;
-        const played = chain.then(()=>replay(shown.recorded, shown.surface,
-            shotAsked ? shotAsked.map(one=>one.gpu) : null, { cut }))
+        const played = chain.then(()=>replay(shown, shown.surface,
+            shotAsked ? surfacesOf(shotAsked) : null, { cut }))
             .then(shots=>handSnapshots(shotAsked, shots))
             .catch(failure);
         chain = played;
@@ -9072,7 +9071,7 @@ export function createRenderer(options){
             (y ?? shown.surface.height / 2) * height / shown.surface.height)));
         /** @param {number} cut @returns {Promise<number[]>} red, green, blue */
         const pixelAt = async cut=>{
-            const job = chain.then(()=>replay(shown.recorded, shown.surface, read, { cut }));
+            const job = chain.then(()=>replay(shown, shown.surface, read, { cut }));
             chain = job.catch(failure);
             const bytes = /** @type {{ data: Uint8Array }} */ (await job).data;
             const at = (py * width + px) * 4;
@@ -9147,7 +9146,7 @@ export function createRenderer(options){
         /** Draws by the surface they went into, and the last of each. */
         /** @type {Map<any, { count: number, last: number }>} */
         const into = new Map();
-        for (const command of lastShown.recorded.commands.copy())
+        for (const command of lastShown.commands.copy())
         {
             if (command.kind === 'pass')
             {
@@ -9423,14 +9422,9 @@ export function createRenderer(options){
                     holder.pipelineKey ??= programKey(prepared.state, prepared.program.source))
                 : backend.pipelineFor(prepared.state,
                     holder.pipelineKey ??= pipelineKey(prepared.state));
-            let index = frame.pipelineIndices.get(pipeline);
-            if (index === undefined)
-            {
-                index = frame.pipelines.length;
-                frame.pipelines.push(pipeline);
-                frame.pipelineIndices.set(pipeline, index);
-            }
-            holder.pipelineIndex = index;
+            // Preparations that differ only in uniforms name one pipeline.
+            const known = frame.pipelines.indexOf(pipeline);
+            holder.pipelineIndex = known >= 0 ? known : frame.pipelines.push(pipeline) - 1;
             holder.recordedIn = frame.arena.serial;
         }
         // The draw commands of a frame are kept with its arena and written
@@ -11809,19 +11803,30 @@ export function createRenderer(options){
         clear(model, rects, flags, color, z, stencil){
             const target = describe(model.renderTarget);
             const rect = model.viewport.rect;
-            const viewport = {
-                x1: rect.x,
-                y1: rect.y,
-                x2: rect.x + rect.width,
-                y2: rect.y + rect.height,
-            };
-            const areas = rects.length > 0 ? clippedTo(rects, viewport)
-                : rect.width > 0 && rect.height > 0 ? [viewport] : NO_AREAS;
-            if (areas.length === 0)
+            if (!rects.length && !(rect.width > 0 && rect.height > 0))
             {
                 return;
             }
-            if (dumping())
+            // A depth surface larger than the target is cleared only under
+            // the target's corner: a pass's load clear would take all of it.
+            const depthDesc = model.depthStencil ? describe(model.depthStencil) : null;
+            const widerDepth = depthDesc !== null && (flags & ~D3DCLEAR.TARGET) !== 0
+                && (depthDesc.Width > target.Width || depthDesc.Height > target.Height);
+            const full = !rects.length && !widerDepth && rect.x <= 0 && rect.y <= 0
+                && rect.x + rect.width >= target.Width && rect.y + rect.height >= target.Height;
+            const tell = dumping();
+            let areas = NO_AREAS;
+            if (!full || tell || model.extraTargets?.length)
+            {
+                const viewport = { x1: rect.x, y1: rect.y,
+                    x2: rect.x + rect.width, y2: rect.y + rect.height };
+                areas = rects.length ? clippedTo(rects, viewport) : [viewport];
+                if (!areas.length)
+                {
+                    return;
+                }
+            }
+            if (tell)
             {
                 // A target drawn into by passes that each write some of its
                 // channels keeps the rest from its clear: without the clears a
@@ -11843,23 +11848,16 @@ export function createRenderer(options){
             {
                 clearOtherSizes(model, areas, color);
             }
-            // A depth surface larger than the target is cleared only under
-            // the target's corner: a pass's load clear would take all of it.
-            const depthDesc = model.depthStencil ? describe(model.depthStencil) : null;
-            const widerDepth = depthDesc !== null && (flags & ~D3DCLEAR.TARGET) !== 0
-                && (depthDesc.Width > target.Width || depthDesc.Height > target.Height);
             // A viewport may reach past the target: what covers it is all of it.
-            const whole = areas.length === 1 && areas[0].x1 <= 0 && areas[0].y1 <= 0
-                && areas[0].x2 >= target.Width && areas[0].y2 >= target.Height && !widerDepth;
-            if (whole)
+            if (full || (areas.length === 1 && areas[0].x1 <= 0 && areas[0].y1 <= 0
+                && areas[0].x2 >= target.Width && areas[0].y2 >= target.Height && !widerDepth))
             {
-                const value = colorToFloats(color);
+                const value = (flags & D3DCLEAR.TARGET) !== 0 ? colorToFloats(color) : undefined;
                 // Under D3DRS_SRGBWRITEENABLE the clear's colour is encoded as
                 // a draw's is (Wine's d3d9 clear_test: 0x7f clears as 0xbb);
                 // the pass clears the target's plain view, so it is encoded
                 // here. A partial clear's quad is encoded by its pipeline.
-                if ((flags & D3DCLEAR.TARGET) !== 0
-                    && encodesSrgb(model, surfaceFor(model.renderTarget).format))
+                if (value && encodesSrgb(model, surfaceFor(model.renderTarget).format))
                 {
                     value.r = srgbEncode(value.r);
                     value.g = srgbEncode(value.g);
@@ -11869,13 +11867,12 @@ export function createRenderer(options){
                 // channel is undefined, and a zero there would make the
                 // presented frame transparent. One with alpha, whichever format
                 // it is, keeps what the clear gives it.
-                const alpha = FORMAT_INFO[target.Format]?.alpha === true ? value.a : 1;
-                value.a = alpha;
-                beginPass(model, {
-                    clearColor: (flags & D3DCLEAR.TARGET) !== 0 ? value : undefined,
-                    clearDepth: (flags & D3DCLEAR.ZBUFFER) !== 0 ? z : undefined,
-                    clearStencil: (flags & D3DCLEAR.STENCIL) !== 0 ? stencil : undefined,
-                });
+                if (value && FORMAT_INFO[target.Format]?.alpha !== true)
+                {
+                    value.a = 1;
+                }
+                beginPass(model, value, (flags & D3DCLEAR.ZBUFFER) !== 0 ? z : undefined,
+                    (flags & D3DCLEAR.STENCIL) !== 0 ? stencil : undefined);
                 return;
             }
             const depthFormat = formatsOf(model).depthFormat;
@@ -12329,8 +12326,13 @@ export function createRenderer(options){
             // at replay, which happens after another frame may have begun.
             recorded.dump = dump;
             const parts = dump.length > 0 ? [...submittedDump, dump] : submittedDump;
-            submittedDump = [];
-            const written = parts.some(part=>part.length > 0);
+            // A submit adds only dumps with lines. An empty list need not
+            // travel with the frame unless a dump was explicitly requested.
+            const written = parts.length > 0;
+            if (submittedDump.length || dumpDraws)
+            {
+                submittedDump = [];
+            }
             // A frame nobody asked to write down leaves the last one that was:
             // a dump asked for on a running program is read a report later.
             if (written || dumpDraws)
@@ -12352,7 +12354,10 @@ export function createRenderer(options){
                     dumps.shift();
                 }
             }
-            dump = [];
+            if (dump.length)
+            {
+                dump = [];
+            }
             kept = 0;
             const shown = describe(model.backBuffer);
             const rect = model.viewport.rect;
@@ -12376,23 +12381,36 @@ export function createRenderer(options){
             const replayed = ++counters.frames;
             sweepStates();
             const shotAsked = liveDump?.snapshot ? snapshotAsked(liveDump) : null;
-            chain = chain.then(()=>replay(recorded, surface,
-                shotAsked ? shotAsked.map(one=>one.gpu) : null)).then(shots=>{
-                submittedFrames = replayed;
-                handSnapshots(shotAsked, shots);
-            }).catch(failure);
             if (liveDump)
             {
-                if (lastShown?.recorded.parked)
+                if (lastShown?.parked)
                 {
-                    releaseFrame(lastShown.recorded);
+                    releaseFrame(lastShown);
                 }
-                lastShown = { recorded, surface };
+                recorded.surface = surface;
+                lastShown = recorded;
                 liveDump.replayLast = replayLast;
                 liveDump.shownDraws = shownDraws;
                 liveDump.pick = pickDraw;
                 liveDump.shaderText = shaderText;
             }
+            // The caller can acknowledge the batch before encoding it. Doing
+            // that work here parks the program behind a frame it need not wait for.
+            chain = chain.then(()=>{
+                try
+                {
+                    const wait = replay(recorded, surface,
+                        shotAsked ? surfacesOf(shotAsked) : null);
+                    if (wait)
+                    {
+                        return submittedAfter(wait, replayed, shotAsked);
+                    }
+                    submittedFrames = replayed;
+                }
+                catch (e){
+                    failure(e);
+                }
+            }, failure);
             if (handOver !== null)
             {
                 // After the replay, which appends what the GPU was given to
@@ -12853,6 +12871,24 @@ export function createRenderer(options){
         }
     }
 
+    /** @param {{ gpu: any }[]} shots */
+    function surfacesOf(shots){
+        return shots.map(one=>one.gpu);
+    }
+
+    /** @param {Promise<any>} wait @param {number} index @param {any} shots */
+    async function submittedAfter(wait, index, shots){
+        try
+        {
+            const pixels = await wait;
+            submittedFrames = index;
+            handSnapshots(shots, pixels);
+        }
+        catch (e){
+            failure(e);
+        }
+    }
+
     /**
      * @param {any} recorded
      * @param {any} surface what to present, or null for a flush
@@ -12861,11 +12897,25 @@ export function createRenderer(options){
      *     shown again with its draws past `cut` passed over: it counts no
      *     occlusion, reads nothing back and gives its arena back to nobody --
      *     the first replay did, and a second would hand it to two recordings
-     * @returns {Promise<any>} the snapshot's pixels, when one was asked for
+     * @returns {Promise<any> | undefined} pending submission or the snapshot's pixels
      */
-    async function replay(recorded, surface, snapshot = null, again = null){
-        const waitFrom = clock();
-        await unsettled(recorded.pipelines);
+    function replay(recorded, surface, snapshot = null, again = null){
+        const start = clock();
+        const wait = unsettled(recorded.pipelines);
+        return wait || snapshot?.depthOf
+            ? afterBuild(wait, start, recorded, surface, snapshot, again)
+            : play(start, recorded, surface, snapshot, again, null);
+    }
+
+    /**
+     * @param {Promise<unknown> | null} wait @param {number} start
+     * @param {any} recorded @param {any} surface @param {any} snapshot @param {any} again
+     */
+    async function afterBuild(wait, start, recorded, surface, snapshot, again){
+        if (wait)
+        {
+            await wait;
+        }
         // A read of depths (`readDepth`) through the pipelines of its format.
         const depthRead = snapshot?.depthOf
             ? await Promise.allSettled([snapshot.built]).then(([made])=>made)
@@ -12874,6 +12924,14 @@ export function createRenderer(options){
         {
             failure(depthRead.reason);
         }
+        return play(start, recorded, surface, snapshot, again, depthRead);
+    }
+
+    /**
+     * @param {number} waitFrom @param {any} recorded @param {any} surface
+     * @param {any} snapshot @param {any} again @param {PromiseSettledResult<any> | null} depthRead
+     */
+    function play(waitFrom, recorded, surface, snapshot, again, depthRead){
         const began = clock();
         if (began - waitFrom >= PIPELINE_WAIT_MS)
         {
@@ -12882,7 +12940,7 @@ export function createRenderer(options){
             waits.ms += began - waitFrom;
             waits.worst = Math.max(waits.worst, began - waitFrom);
         }
-        const frame = backend.beginFrame({ cut: recorded.cut });
+        const frame = backend.beginFrame(recorded);
         // A frame counts when a query is open as it starts or opens in it,
         // and then every pass of it can: a BEGIN may land in any of them.
         const counts = again === null && (countingQuery !== null
@@ -12892,8 +12950,8 @@ export function createRenderer(options){
         frameOcclusion = occlusion;
         /** @type {(() => Promise<number[]>) | null} */
         let counted = null;
-        /** @type {any[]} */
-        const checks = [];
+        /** @type {any[] | null} */
+        let checks = null;
         /** @type {(() => Promise<Uint8Array[]>) | null} */
         let read = null;
         /** @type {(() => Promise<any>) | null} */
@@ -12931,10 +12989,10 @@ export function createRenderer(options){
                 const check = recorded.commands.items[index].check;
                 if (check?.block)
                 {
-                    checks.push(check);
+                    (checks ??= []).push(check);
                 }
             }
-            if (checks.length > 0)
+            if (checks)
             {
                 read = checksOut(frame, checks);
             }
@@ -12945,7 +13003,7 @@ export function createRenderer(options){
             {
                 // The frame a paused run plays again keeps its arena -- its
                 // draws and their blocks -- until another frame is shown.
-                if (recorded === lastShown?.recorded)
+                if (recorded === lastShown)
                 {
                     recorded.parked = true;
                 }
@@ -12983,11 +13041,16 @@ export function createRenderer(options){
         {
             countLater(counted, occlusion);
         }
+        return read && checks ? readChecks(recorded, checks, read, shot) : shot?.();
+    }
+
+    /**
+     * @param {any} recorded @param {any[]} checks
+     * @param {() => Promise<Uint8Array[]>} read @param {(() => Promise<any>) | null} shot
+     */
+    async function readChecks(recorded, checks, read, shot){
         const pixels = shot ? await shot() : undefined;
-        if (read)
-        {
-            await writeChecks(recorded, checks, await read());
-        }
+        await writeChecks(recorded, checks, await read());
         return pixels;
     }
 
@@ -13144,21 +13207,55 @@ export function createRenderer(options){
     }
 
     /**
-     * A pass's colour targets: the first alone, or with Direct3D 9's
-     * targets past it (`extra`), every one cleared to the colour a clear
-     * gives.
-     *
-     * @param {any} command @param {any} clearColor  undefined for no clear
+     * A pass through a stand-in must copy every target, including Direct3D
+     * 9's targets after the first. A slot between two bound ones may be empty.
+     * @param {any} frame @param {any} opened @param {boolean} into
      */
-    function colourTargetsOf(command, clearColor){
-        if (!command.extra)
+    function copyStandIns(frame, opened, into){
+        const count = opened.extra?.length ?? 0;
+        for (let index = 0; index <= count; index++)
         {
-            return { target: command.target, clear: clearColor !== undefined,
-                clearValue: clearColor };
+            const standIn = index ? opened.extra[index - 1] : opened.target;
+            const real = index ? opened.extraWithin?.[index - 1] : opened.within;
+            if (standIn && real)
+            {
+                copyCorner(frame, into ? real : standIn, into ? standIn : real, real);
+            }
         }
-        const targets = [command.target, ...command.extra];
-        return clearColor === undefined ? { targets }
-            : { targets, clearValues: targets.map(()=>clearColor) };
+    }
+
+    /** @param {any} frame @param {any} pass @param {any} opened */
+    function giveBack(frame, pass, opened){
+        if (pass && opened?.within)
+        {
+            copyStandIns(frame, opened, false);
+        }
+    }
+
+    /**
+     * After an upload or a copy, reopen the pass loading what was there.
+     * The clear belongs only to its first opening.
+     * @param {any} frame @param {any} opened @param {boolean} load
+     */
+    function openPass(frame, opened, load){
+        const value = load ? undefined : opened.clearColor;
+        if (opened.within && value === undefined)
+        {
+            copyStandIns(frame, opened, true);
+        }
+        const depthStencilAttachment = opened.depth ? depthAttachment(opened, load) : undefined;
+        if (!opened.extra)
+        {
+            // The command already names the target and the clear. Hand the
+            // backend that command with the attachment for this opening.
+            opened.clear = value !== undefined;
+            opened.clearValue = value;
+            opened.depthStencilAttachment = depthStencilAttachment;
+            return countingPass(frame, opened);
+        }
+        const targets = [opened.target, ...opened.extra];
+        return countingPass(frame, value === undefined ? { targets, depthStencilAttachment }
+            : { targets, clearValues: targets.map(()=>value), depthStencilAttachment });
     }
 
     /**
@@ -13178,60 +13275,6 @@ export function createRenderer(options){
         let viewport = null;
         /** @type {any} */
         let scissor = null;
-        /**
-         * Every target of a stand-in pass into its stand-in (`toStandIn`), or
-         * back out of it.
-         *
-         * @param {boolean} toStandIn
-         */
-        const copyStandIns = toStandIn=>{
-            const pairs = [[opened.target, opened.within],
-                ...(opened.extra ?? []).map((/** @type {any} */ one, /** @type {number} */ at)=>
-                    [one, opened.extraWithin?.[at]])];
-            for (const [standIn, real] of pairs)
-            {
-                if (standIn && real)
-                {
-                    copyCorner(frame, toStandIn ? real : standIn, toStandIn ? standIn : real, real);
-                }
-            }
-        };
-        // A pass drawing into a stand-in gives the target its pixels back as
-        // it closes: before anything else reads or writes the target.
-        const giveBack = ()=>{
-            if (pass && opened?.within)
-            {
-                copyStandIns(false);
-            }
-            pass = null;
-        };
-        // An upload or a copy closes the pass it lands in; the pass is
-        // reopened, loading what is there, before the next command that
-        // needs one.
-        const reopen = ()=>{
-            if (pass || !opened)
-            {
-                return;
-            }
-            if (opened.within)
-            {
-                copyStandIns(true);
-            }
-            pass = countingPass(frame, {
-                ...colourTargetsOf(opened, undefined),
-                depthStencilAttachment: opened.depth
-                    ? depthAttachment({ depth: opened.depth })
-                    : undefined,
-            });
-            if (viewport)
-            {
-                pass.setViewport(viewport);
-            }
-            if (scissor)
-            {
-                pass.setScissor(scissor);
-            }
-        };
         const commands = recorded.commands;
         for (let played = 0; played < commands.length; played++)
         {
@@ -13259,24 +13302,15 @@ export function createRenderer(options){
             }
             if (command.kind === 'pass')
             {
-                giveBack();
+                giveBack(frame, pass, opened);
                 opened = widened(command);
                 drawArea = reachableArea(command.target);
-                if (opened.within && command.clearColor === undefined)
-                {
-                    copyStandIns(true);
-                }
-                pass = countingPass(frame, {
-                    ...colourTargetsOf(opened, command.clearColor),
-                    depthStencilAttachment: command.depth
-                        ? depthAttachment(command)
-                        : undefined,
-                });
+                pass = openPass(frame, opened, false);
                 continue;
             }
             if (command.kind === 'upload')
             {
-                giveBack();
+                giveBack(frame, pass, opened);
                 // The frame holds its uploads' keys until it is let go of: one
                 // missing is the frame's texels lost, not an upload to skip.
                 if (!texelStore.has(command.key))
@@ -13292,7 +13326,7 @@ export function createRenderer(options){
             }
             if (command.kind === 'mips')
             {
-                giveBack();
+                giveBack(frame, pass, opened);
                 const made = pipelines[command.pipeline];
                 if (made.status === 'rejected')
                 {
@@ -13307,7 +13341,7 @@ export function createRenderer(options){
             }
             if (command.kind === 'stretch')
             {
-                giveBack();
+                giveBack(frame, pass, opened);
                 const made = pipelines[command.pipeline];
                 if (made.status === 'rejected')
                 {
@@ -13322,7 +13356,7 @@ export function createRenderer(options){
             }
             if (command.kind === 'copy')
             {
-                giveBack();
+                giveBack(frame, pass, opened);
                 frame.copyTexture(
                     { texture: command.source.texture, mipLevel: command.source.mipLevel ?? 0,
                         origin: { ...command.sourceOrigin, z: command.source.layer ?? 0 } },
@@ -13336,7 +13370,7 @@ export function createRenderer(options){
             }
             if (command.kind === 'depthWrite')
             {
-                giveBack();
+                giveBack(frame, pass, opened);
                 const made = pipelines[command.pipeline];
                 if (made.status === 'rejected')
                 {
@@ -13349,7 +13383,18 @@ export function createRenderer(options){
                 pass = null;
                 continue;
             }
-            reopen();
+            if (!pass && opened)
+            {
+                pass = openPass(frame, opened, true);
+                if (viewport)
+                {
+                    pass.setViewport(viewport);
+                }
+                if (scissor)
+                {
+                    pass.setScissor(scissor);
+                }
+            }
             if (command.kind === 'viewport')
             {
                 // Setting the viewport sets the scissor to it, so a pass
@@ -13400,7 +13445,7 @@ export function createRenderer(options){
                     target: opened.target,
                     clear: false,
                     depthStencilAttachment: opened.depth
-                        ? depthAttachment({ depth: opened.depth })
+                        ? depthAttachment(opened, true)
                         : undefined,
                 });
                 if (viewport)
@@ -13709,7 +13754,7 @@ export function createRenderer(options){
                     target: opened.target,
                     clear: false,
                     depthStencilAttachment: opened.depth
-                        ? depthAttachment({ depth: opened.depth })
+                        ? depthAttachment(opened, true)
                         : undefined,
                 });
                 if (viewport)
@@ -13722,30 +13767,30 @@ export function createRenderer(options){
                 }
             }
         }
-        giveBack();
+        giveBack(frame, pass, opened);
         if (surface)
         {
             frame.present(surface);
         }
     }
 
-    /** @param {any} command a pass command with a depth target */
-    function depthAttachment(command){
+    /** @param {any} command a pass command with a depth target @param {boolean} load */
+    function depthAttachment(command, load){
+        const depth = load ? undefined : command.clearDepth;
+        const stencil = load ? undefined : command.clearStencil;
+        /** @type {any} */
         const attachment = {
             view: command.depth.view,
-            depthLoadOp: command.clearDepth === undefined ? 'load' : 'clear',
+            depthLoadOp: depth === undefined ? 'load' : 'clear',
             depthStoreOp: 'store',
-            depthClearValue: command.clearDepth === undefined ? 1 : command.clearDepth,
+            depthClearValue: depth === undefined ? 1 : depth,
         };
-        if (!hasStencil(command.depth.format))
+        if (hasStencil(command.depth.format))
         {
-            return attachment;
+            attachment.stencilLoadOp = stencil === undefined ? 'load' : 'clear';
+            attachment.stencilStoreOp = 'store';
+            attachment.stencilClearValue = stencil === undefined ? 0 : stencil;
         }
-        return {
-            ...attachment,
-            stencilLoadOp: command.clearStencil === undefined ? 'load' : 'clear',
-            stencilStoreOp: 'store',
-            stencilClearValue: command.clearStencil === undefined ? 0 : command.clearStencil,
-        };
+        return attachment;
     }
 }

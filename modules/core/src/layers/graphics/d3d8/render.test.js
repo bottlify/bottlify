@@ -1836,6 +1836,7 @@ test('recorded: a texture rewritten after a draw sampled it reaches only the dra
         // The next frame is recorded before this one reaches the queue.
         draw();
         assert.equal(device.Present(), D3D_OK);
+        assert.equal(gpu.count('submit'), 1);
         write(2);
         draw();
         await h.present();
@@ -1848,6 +1849,15 @@ test('recorded: a texture rewritten after a draw sampled it reaches only the dra
         draw();
         await h.present();
         assert.deepEqual(order().slice(10), ['writeTexture', 'draw', 'submit']);
+
+        draw();
+        assert.equal(device.Present(), D3D_OK);
+        await Promise.resolve();
+        write(4);
+        draw();
+        await h.present();
+        assert.deepEqual(order().slice(13), ['draw', 'submit', 'writeTexture', 'draw', 'submit'],
+            'the previous draw was submitted before the direct write');
     });
 
 test('a lock of a rectangle takes up that rectangle alone', async()=>{
@@ -2618,6 +2628,28 @@ test('recorded: a frame with nothing drawn still presents the back buffer', asyn
     assert.equal(h.presented.length, 2);
     assert.equal(h.gpu.count('submit'), 2, 'one submit per frame, drawn or not');
     assert.equal(h.presented[0].surface, h.presented[1].surface, 'the same back buffer');
+});
+
+test('a ready frame needs only its queued turn, behind any frame still building', async()=>{
+    const { gpu, device } = harness({ gpu: { pipelineDelayMs: 20 } });
+    const draw = ()=>{
+        assert.equal(device.BeginScene(), D3D_OK);
+        assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
+        assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(60), 20), D3D_OK);
+        assert.equal(device.EndScene(), D3D_OK);
+        assert.equal(device.Present(), D3D_OK);
+    };
+    draw();
+    assert.equal(device.Present(), D3D_OK);
+    assert.equal(gpu.count('submit'), 0, 'the blank frame must not pass the draw');
+    await device.idle();
+    assert.equal(gpu.count('submit'), 2);
+    draw();
+    assert.equal(gpu.count('submit'), 2, 'the batch can return before encoding');
+    await Promise.resolve();
+    assert.equal(gpu.count('submit'), 3, 'no pipeline or earlier frame left to wait for');
+    await device.idle();
+    assert.equal(gpu.count('submit'), 3);
 });
 
 test('recorded: frames replay in order, one at a time, however fast Present is called', async()=>{
