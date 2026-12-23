@@ -558,7 +558,7 @@ export function createForming(state){
                 // A callee that never ran is no more than a stop's code (`first-form.js`), and
                 // one held for another top is asked for at this once met here often enough.
                 if (batch.length < ceiling && (seen === null || seen(callee))
-                    && entries.entryOf(callee, top) < 0 && !entries.heldAtSomeTop(callee)
+                    && entries.entryOf(callee, top) < 0 && entries.heldAtSomeTop(callee) < 0
                     && translatable(callee) && bringsIn(eip, callee)
                     && !batch.some(([, queued])=>queued === callee))
                 {

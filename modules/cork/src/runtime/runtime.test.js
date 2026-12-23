@@ -212,7 +212,8 @@ test('a formed-in leaf two tops reach takes an exchanged stack as it is', async(
         const top = view.getUint8(m.layout.x87Top);
         if (m.runtime.entryOf(eip, top) < 0)
         {
-            m.runtime.noteHot(eip, top);
+            // At once, not after the arrivals a further top waits for.
+            m.runtime.noteHot(eip, top, 256);
             await m.runtime.translatePending();
         }
         m.runtime.run(m.runtime.entryOf(eip, top), 100);
@@ -2566,9 +2567,12 @@ test('a second x87 top at an entry is a miss of its own, not done for every top'
         assert.equal(await m.runtime.translatePending(), 1);
         assert.ok(m.runtime.entryOf(CODE, 0) >= 0);
         assert.equal(m.runtime.entryOf(CODE, 1), -1, 'nothing for top 1 yet');
-        // A machine arriving with top 1: the entry at top 0 is no answer, so
-        // the runtime notes the top and forms a second region for it.
-        m.runtime.noteHot(CODE, 1);
+        // A machine arriving with top 1, again and again: the entry at top 0 is no
+        // answer, so the runtime notes the top and forms a second region for it.
+        for (let met = 0; met < 64; met++)
+        {
+            m.runtime.entryOf(CODE, 1);
+        }
         assert.equal(await m.runtime.translatePending(), 1, 'a region for top 1');
         assert.ok(m.runtime.entryOf(CODE, 1) >= 0, 'top 1 runs now');
         assert.ok(m.runtime.entryOf(CODE, 0) >= 0, 'top 0 keeps its own');
