@@ -6616,8 +6616,14 @@ export function createFileFunctions(host){
                 + 'LPCSTR lpPrefixString, UINT uUnique, LPSTR lpTempFileName)',
             getTempFileName.wide),
 
-        CreateSymbolicLinkA: createSymbolicLink.ansi,
-        CreateSymbolicLinkW: createSymbolicLink.wide,
+        CreateSymbolicLinkA: signed(
+            'BOOLEAN CreateSymbolicLinkA(LPCSTR lpSymlinkFileName, LPCSTR lpTargetFileName, '
+                + 'DWORD dwFlags)',
+            createSymbolicLink.ansi),
+        CreateSymbolicLinkW: signed(
+            'BOOLEAN CreateSymbolicLinkW(LPCWSTR lpSymlinkFileName, LPCWSTR lpTargetFileName, '
+                + 'DWORD dwFlags)',
+            createSymbolicLink.wide),
         CreateHardLinkA: signed(
             'BOOL CreateHardLinkA(LPCTSTR lpFileName, '
                 + 'LPCTSTR lpExistingFileName, LPSECURITY_ATTRIBUTES)',

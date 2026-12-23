@@ -1911,17 +1911,25 @@ export function createTokenFunctions(host){
         }
         if (wholeAddress(previous) !== 0)
         {
-            const before = privilegeBytes([...held]
-                .filter(([number, attributes])=>next.get(number) !== attributes));
+            const before = [...held].filter(([number, attributes])=>
+                next.get(number) !== attributes);
+            const needed = TOKEN_PRIVILEGES_LIST + LUID_AND_ATTRIBUTES.SIZE * before.length;
             if (wholeAddress(returnLength) !== 0)
             {
-                guest.set32(wholeAddress(returnLength), before.length);
+                guest.set32(wholeAddress(returnLength), needed);
             }
-            if (before.length > (length >>> 0))
+            if (needed > (length >>> 0))
             {
                 return ERROR_INSUFFICIENT_BUFFER;
             }
-            guest.setBytes(wholeAddress(previous), before);
+            guest.set32(wholeAddress(previous), before.length);
+            before.forEach(([number, attributes], index)=>{
+                const at = wholeAddress(previous) + TOKEN_PRIVILEGES_LIST
+                    + index * LUID_AND_ATTRIBUTES.SIZE;
+                guest.set32(at + LUID_AND_ATTRIBUTES.LOW, number);
+                guest.set32(at + LUID_AND_ATTRIBUTES.HIGH, 0);
+                guest.set32(at + LUID_AND_ATTRIBUTES.ATTRIBUTES, attributes);
+            });
         }
         const all = asked.every(({ number })=>held.has(number));
         held.clear();
