@@ -142,7 +142,8 @@ none, as at 32 bits.
 a stretch: `shared` gains 0.3, `alloc` loses 0.13. A refill by whole stretch, not by frame, needs a
 word or two a frame from Cellar saying how far its stretch goes (1 to 2 MiB for a 16 GiB space,
 calculated). Such a stretch leaves out any frame with CHECK, so a closed, absent or freed page is
-the table's. The locals would have to be dropped after every host call, as deltas are; my prototype did not do that.
+the table's. The locals would have to be dropped after every host call, as deltas are; my prototype
+did not do that.
 
 ## What it costs and brings
 
