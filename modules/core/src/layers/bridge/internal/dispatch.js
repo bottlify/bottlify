@@ -435,7 +435,8 @@ const NO_ERROR = ()=>0;
  *        Where a host call's time is accounted. Optional: this layer is
  *        testable without one, and a phase nobody reads is work nobody asked
  *        for.
- * @param {(call: { entry: number, args?: number[] }) => number | undefined} [deps.inPlace]
+ * @param {(call: import('../../../system/steps.js').GuestCall | Promise<any>) =>
+ *        number | undefined} [deps.inPlace]
  *        What a driven step's guest call is answered with in place, with no
  *        entry into the guest (`answerInPlace` of the vtables), or undefined
  *        for one that goes in.
@@ -1567,7 +1568,14 @@ class Dispatcher {
                         first = result.steps.next(answered | 0);
                     }
                 }
-                if (first.done)
+                if (first.done && typeof first.value === 'object')
+                {
+                    // Where the thread goes on, or a promise: taken as a promise's answer is.
+                    result = Promise.resolve(first.value);
+                    kinds[at] = WAITING;
+                    late = true;
+                }
+                else if (first.done)
                 {
                     result = first.value;
                     kinds[at] = ANSWERED;
@@ -1575,6 +1583,10 @@ class Dispatcher {
                 }
                 else
                 {
+                    if (this.guestFault !== null && !entry.hook)
+                    {
+                        result.raises = entry.raisesLate ??= this.lateRaise(entry.name);
+                    }
                     result.first = first.value;
                     kinds[at] = WAITING;
                     late = true;

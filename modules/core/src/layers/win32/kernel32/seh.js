@@ -52,6 +52,7 @@ import {
 import { accessRefused } from '../common/raise.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
+import { stepsThroughPromises } from '../../../system/steps.js';
 
 /** EXCEPTION_RECORD, and the size the whole of one occupies. */
 export const RECORD = Object.freeze({
@@ -244,9 +245,9 @@ const hex = value=>`0x${(value >>> 0).toString(16)}`;
  * @property {(value: number, registers: Record<string, number>) => any} answerWith
  *           An answer that returns `value` and sets `registers` on the
  *           calling thread as it resumes (the bridge's `answerWith`).
- * @property {(options: { entry: number, args: number[], thread?: any,
- *                        stackAtRest?: number,
- *                        registers?: Record<string, number> }) => Promise<number>} callGuest
+ * @property {(steps: import('../../../system/steps.js').Steps) => any} [drive]
+ *           Runs steps in the slice the exception came in (`bridge.drive`).
+ * @property {(call: import('../../../system/steps.js').GuestCall) => Promise<number>} callGuest
  *           Runs guest code with its frame built at `stackAtRest`, which is
  *           where a handler has to start: the record and context it is handed
  *           sit on this same stack, and a frame built anywhere above them is
@@ -601,6 +602,15 @@ export function createSeh(host){
     let nextVectored = VECTORED_HANDLE_BASE;
 
     /**
+     * Runs steps that call the program's handlers, in the slice the exception
+     * came in where the host drives them.
+     *
+     * @param {import('../../../system/steps.js').Steps} steps
+     */
+    const run = steps=>(host.drive ? host.drive(steps)
+        : stepsThroughPromises(steps, host.callGuest));
+
+    /**
      * Calls a list of vectored handlers in order with the exception's
      * pointers, stopping at the first that answers
      * EXCEPTION_CONTINUE_EXECUTION. Over a copy: a handler may add or remove
@@ -608,12 +618,12 @@ export function createSeh(host){
      *
      * @param {{ entry: number }[]} list
      * @param {number} pointers @param {any} thread @param {number} flags
-     * @returns {Promise<boolean>} whether one asked to continue
+     * @returns {Generator<any, boolean, number>} whether one asked to continue
      */
-    const callVectored = async(list, pointers, thread, flags)=>{
+    const callVectored = function*(list, pointers, thread, flags){
         for (const { entry } of [...list])
         {
-            const answer = await host.callGuest({
+            const answer = (yield {
                 entry, args: [pointers], thread, stackAtRest: pointers, ...entryFlags(flags),
             }) | 0;
             if (answer === EXCEPTION_CONTINUE_EXECUTION)
@@ -759,13 +769,13 @@ export function createSeh(host){
      * @param {Record<string, number>} [shown]  The context handlers are shown, when it
      *        is not those registers: RaiseException shows its caller as it stands once
      *        the call has returned.
-     * @returns {Promise<{ handled: boolean, registers?: Record<string, number>,
+     * @returns {Generator<any, { handled: boolean, registers?: Record<string, number>,
      *     record?: number, context?: number, top?: number, asked?: any, flags?: number,
-     *     images?: import('./fpu-context.js').FloatImages | null }>}
+     *     images?: import('./fpu-context.js').FloatImages | null }, any>}
      *     When nothing handled it, where the record and context were built,
      *     for the last-chance filter to be handed the same ones.
      */
-    const dispatch = async(what, given, shown)=>{
+    const dispatchSteps = function*(what, given, shown){
         const registers = given ?? host.registers();
         const flags = registers.eflags;
         const at = carve(registers);
@@ -796,7 +806,7 @@ export function createSeh(host){
         // A debuggee's debugger hears of it before any handler, and may
         // take it: continued with DBG_CONTINUE, the thread goes on from the
         // context as the debugger left it.
-        if (await toDebugger(what, asked, at.context, true) === DBG_CONTINUE)
+        if (debugging() && (yield toDebugger(what, asked, at.context, true)) === DBG_CONTINUE)
         {
             return { handled: true, registers: continuation(at.context, flags, asked, images) };
         }
@@ -804,9 +814,9 @@ export function createSeh(host){
         const pointers = (at.top - 8) >>> 0;
         guest.set32(pointers, at.record);
         guest.set32(pointers + 4, at.context);
-        if (await callVectored(vectored.exception, pointers, asked, flags))
+        if (yield* callVectored(vectored.exception, pointers, asked, flags))
         {
-            await callVectored(vectored.continue, pointers, asked, flags);
+            yield* callVectored(vectored.continue, pointers, asked, flags);
             return { handled: true, registers: continuation(at.context, flags, asked, images) };
         }
         const caught = what.code === STATUS.ACCESS_VIOLATION
@@ -929,7 +939,7 @@ export function createSeh(host){
             guest.set32(teb, own);
             // Handlers run below the record they were handed, each with the
             // flags the system gives one.
-            const answer = await host.callGuest({
+            const answer = (yield {
                 entry: handler,
                 args: [at.record, frame, at.context, 0],
                 thread: asked,
@@ -952,7 +962,7 @@ export function createSeh(host){
                     // over where the pointers were.
                     guest.set32(pointers, at.record);
                     guest.set32(pointers + 4, at.context);
-                    await callVectored(vectored.continue, pointers, asked, flags);
+                    yield* callVectored(vectored.continue, pointers, asked, flags);
                 }
                 return { handled: true, registers: continuation(at.context, flags, asked, images) };
             }
@@ -1001,10 +1011,10 @@ export function createSeh(host){
      *        handlers' context shows, where they are not the ones the record
      *        is carved below: RtlUnwind's caller as it stands once the call
      *        returns.
-     * @returns {Promise<{ unwound: boolean, context: number }>}  `context`:
+     * @returns {Generator<any, { unwound: boolean, context: number }, any>}  `context`:
      *        where the handlers' context lies, which they may have changed.
      */
-    const unwind = async(targetFrame, address, options = {})=>{
+    const unwindSteps = function*(targetFrame, address, options = {}){
         const asked = options.thread ?? host.currentThread?.();
         const { frames, damaged } = chain(asked);
         const registers = options.registers ?? host.registers();
@@ -1053,12 +1063,12 @@ export function createSeh(host){
             // The dispatch's own frame answers nothing worth a call.
             if (host.isMapped(handler) && handler !== host.dispatcherHandler?.())
             {
-                await host.callGuest({
+                yield {
                     entry: handler,
                     args: [shown, frame, at.context, 0],
                     thread: asked,
                     stackAtRest: at.top,
-                });
+                };
             }
             // The next frame is published only when it is one the walk could
             // read. A chain damaged beyond this frame is left where it is
@@ -1081,9 +1091,9 @@ export function createSeh(host){
      * @param {{ code: number, flags?: number, address: number }} what
      * @param {{ record: number, context: number, top: number, asked?: any,
      *     images?: import('./fpu-context.js').FloatImages | null, flags?: number }} at
-     * @returns {Promise<{ handled: boolean, registers?: Record<string, number> }>}
+     * @returns {Generator<any, any, any>}  a dispatch's result; never, for a process that ends
      */
-    const lastChance = async(what, at)=>{
+    const lastChance = function*(what, at){
         // No record: the thread had no stack left for one, nor for the filter.
         const laid = at.record !== 0;
         // A debuggee's unhandled exception is its debugger's second chance,
@@ -1091,7 +1101,7 @@ export function createSeh(host){
         // UnhandledExceptionFilter declines when a debugger is attached.
         if (laid && debugging())
         {
-            if (await toDebugger(what, at.asked, at.context, false) === DBG_CONTINUE)
+            if ((yield toDebugger(what, at.asked, at.context, false)) === DBG_CONTINUE)
             {
                 return { handled: true,
                     registers: continuation(at.context, at.flags, at.asked, at.images) };
@@ -1104,7 +1114,7 @@ export function createSeh(host){
             guest.set32(pointers + 4, at.context);
             // With the flags a handler starts with: a chain with no frame on
             // it leaves the thread with the faulting code's own.
-            const answer = await host.callGuest({
+            const answer = (yield {
                 entry: topLevelFilter,
                 args: [pointers],
                 thread: at.asked,
@@ -1125,26 +1135,24 @@ export function createSeh(host){
     };
 
     /**
-     * Raises an exception on the running thread and answers with what the
-     * raising call should do next. Nothing handled means the process ends.
+     * Raises an exception on the running thread; `then` tells the raising call's
+     * answer from the dispatch's result. Nothing handled ends the process.
      *
      * @param {{ code: number, flags?: number, address: number, parameters?: number[],
      *     raisedFrom?: number, call?: string }} what  `raisedFrom` the return address of
      *     RaiseException's caller, `call` the host function it was met in
-     * @param {Record<string, number>} [shown]  The context handlers are shown, when it
-     *     is not the registers on the processor (`dispatch`).
+     * @param {Record<string, number>} [shown]  as `dispatchSteps` takes it
+     * @param {(result: any) => any} [then]
      */
-    const raise = async(what, shown)=>{
-        const result = await dispatch(what, undefined, shown);
-        if (result.handled)
-        {
-            return result;
-        }
-        return lastChance(what, {
+    const raise = (what, shown, then = result=>result)=>run((function*(){
+        const result = yield* dispatchSteps(what, undefined, shown);
+        const ended = result.handled ? result : yield* lastChance(what, {
             record: result.record ?? 0, context: result.context ?? 0,
             top: result.top ?? 0, asked: result.asked, flags: result.flags, images: result.images,
         });
-    };
+        // The end of the process: no answer comes, and none is made of it.
+        return typeof ended.then === 'function' ? ended : then(ended);
+    })());
 
     /**
      * Raises an exception at the host call running now, as RaiseException
@@ -1163,13 +1171,21 @@ export function createSeh(host){
             parameters,
             raisedFrom: guest.u32(wholeAddress(registers.esp)),
             ...call ? { call } : {},
-        }).then(result=>(result.registers ? host.answerWith(0, result.registers) : 0));
+        }, undefined, result=>(result.registers ? host.answerWith(0, result.registers) : 0));
     };
+
+    /** The dispatch and the unwind for a caller that waits on them. */
+    const dispatch = (/** @type {Parameters<typeof dispatchSteps>} */ ...args)=>
+        stepsThroughPromises(dispatchSteps(...args), host.callGuest);
+    const unwind = (/** @type {Parameters<typeof unwindSteps>} */ ...args)=>
+        stepsThroughPromises(unwindSteps(...args), host.callGuest);
 
     return {
         dispatch,
         raise,
         unwind,
+        unwindSteps,
+        run,
         chain,
         vectored,
 
@@ -1293,11 +1309,11 @@ export function createSeh(host){
             {
                 return { handled: false };
             }
-            return lastChance({ code, address: registers.eip }, {
+            return stepsThroughPromises(lastChance({ code, address: registers.eip }, {
                 record: result.record ?? 0, context: result.context ?? 0,
                 top: result.top ?? 0, asked: result.asked, flags: result.flags,
                 images: result.images,
-            });
+            }), host.callGuest);
         },
 
         /** The guest-callable half. */
@@ -1360,7 +1376,7 @@ export function createSeh(host){
                         address: registers.eip,
                         parameters,
                         raisedFrom: caller.eip,
-                    }, caller).then(result=>(!result.registers ? 0
+                    }, caller, result=>(!result.registers ? 0
                         : host.continueAt ? host.continueAt(result.registers)
                             : host.answerWith(0, result.registers)));
                 },
@@ -1383,9 +1399,11 @@ export function createSeh(host){
                     const esp = registers.esp >>> 0;
                     const caller = { ...registers, eip: guest.u32(esp),
                         esp: esp + 4 + 16 >>> 0, eax: wholeAddress(returnValue) };
-                    return unwind(wholeAddress(targetFrame), caller.eip,
-                        { record: wholeAddress(record), registers, shown: caller })
-                        .then(({ context })=>guest.u32(context + CONTEXT.EAX));
+                    return run((function*(){
+                        const { context } = yield* unwindSteps(wholeAddress(targetFrame),
+                            caller.eip, { record: wholeAddress(record), registers, shown: caller });
+                        return guest.u32(context + CONTEXT.EAX);
+                    })());
                 },
             },
 
