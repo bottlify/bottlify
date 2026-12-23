@@ -243,6 +243,29 @@ export function createCxxExceptions(host){
     let terminateHandler = 0;
     let unexpectedHandler = 0;
 
+    /**
+     * What each thread is running for an exception that another may not leave:
+     * a destructor of an unwind (no C++ one), and the thrown object's own copy
+     * and destructor (none at all). `stack` is what the call was given.
+     *
+     * @type {WeakMap<object, { stack: number, any: boolean }[]>}
+     */
+    const closed = new WeakMap();
+    /**
+     * @param {import('../../../system/steps.js').GuestCall} call @param {boolean} any
+     * @returns {import('../../../system/steps.js').Steps}
+     */
+    const enclosed = function*(call, any){
+        const stack = call.stackAtRest ?? 0;
+        const inside = { stack, any };
+        // One given a stack below this one's was left by a jump.
+        closed.set(call.thread, [...(closed.get(call.thread) ?? [])
+            .filter(one=>one.stack > stack), inside]);
+        const answer = yield call;
+        closed.set(call.thread, (closed.get(call.thread) ?? []).filter(one=>one !== inside));
+        return answer;
+    };
+
     /** @param {number} at */
     const funcInfo = at=>{
         const magic = guest.u32(at + FUNC_INFO.MAGIC) & 0x1fffffff;
@@ -353,13 +376,13 @@ export function createCxxExceptions(host){
             guest.set32(frame + EH_FRAME.STATE, next);
             if (action !== 0 && host.isMapped(action))
             {
-                yield {
+                yield* enclosed({
                     entry: action,
                     args: [],
                     thread: how.thread,
                     stackAtRest: how.stackAtRest,
                     registers: { ebp: frame + EH_FRAME.EBP },
-                };
+                }, false);
             }
             state = next;
         }
@@ -380,10 +403,10 @@ export function createCxxExceptions(host){
         const destructor = guest.u32(throwInfo + THROW_INFO.UNWIND);
         if (destructor !== 0 && host.isMapped(destructor))
         {
-            yield {
+            yield* enclosed({
                 entry: destructor, args: [], thread: how.thread,
                 stackAtRest: how.stackAtRest, registers: { ecx: object },
-            };
+            }, true);
         }
     };
 
@@ -430,13 +453,13 @@ export function createCxxExceptions(host){
             guest.copy(into, source, size);
             return;
         }
-        yield {
+        yield* enclosed({
             entry: copy,
             args: (properties & CT.VIRTUAL_BASE) !== 0 ? [source, 1] : [source],
             thread: how.thread,
             stackAtRest: how.stackAtRest,
             registers: { ecx: into },
-        };
+        }, true);
     };
 
     /**
@@ -587,23 +610,30 @@ export function createCxxExceptions(host){
             return Disposition.CONTINUE_SEARCH;
         }
 
+        const left = (closed.get(thread) ?? []).filter(one=>one.stack < at);
         if ((flags & EH_UNWINDING) !== 0)
         {
+            // Unwound past: a structured exception's way out of a destructor, or a jump's.
+            closed.set(thread, (closed.get(thread) ?? []).filter(one=>!left.includes(one)));
             if (info.maxState > 0)
             {
                 yield* unwindTo(at, info, EMPTY_STATE, how);
             }
             return Disposition.CONTINUE_SEARCH;
         }
+        const code = guest.u32(wholeAddress(record) + RECORD.CODE);
+        const parameters = guest.u32(wholeAddress(record) + RECORD.PARAMETER_COUNT);
+        const isCxx = code === EH_EXCEPTION_NUMBER && parameters >= 3
+            && knownMagic(guest.u32(wholeAddress(record) + RECORD.INFORMATION));
+        if (left.some(one=>one.any || isCxx))
+        {
+            return yield* terminating('an exception left what the runtime ran to handle another');
+        }
         if (info.tryBlocks === 0)
         {
             return Disposition.CONTINUE_SEARCH;
         }
 
-        const code = guest.u32(wholeAddress(record) + RECORD.CODE);
-        const parameters = guest.u32(wholeAddress(record) + RECORD.PARAMETER_COUNT);
-        const isCxx = code === EH_EXCEPTION_NUMBER && parameters >= 3
-            && knownMagic(guest.u32(wholeAddress(record) + RECORD.INFORMATION));
         const state = stateOf(at);
 
         const translator = translatorOf(thread);
@@ -674,15 +704,18 @@ export function createCxxExceptions(host){
      * first, then abort.
      *
      * @param {string} why
+     * @returns {import('../../../system/steps.js').Steps}
      */
-    const terminate = why=>host.run((function*(){
+    const terminating = function*(why){
         if (terminateHandler !== 0)
         {
             yield { entry: terminateHandler, args: [], thread: host.currentThread() };
         }
         host.abort(why);
         return new Promise(()=>{});
-    })());
+    };
+    /** @param {string} why */
+    const terminate = why=>host.run(terminating(why));
 
     // The stub reaches here by a jump with the tables in EAX, and the trap
     // needs EAX for itself: `preserveResult` has the stub move it to ECX first.

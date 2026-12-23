@@ -187,11 +187,11 @@ const FLOOR_GAP = 0x100;
 const STATUS_INVALID_PARAMETER = 0xc000000d;
 
 /**
- * Where a funclet the dispatcher called stands, once its frame has been
- * undone: the return into the call the bridge built, a few quadwords below
- * the stack the call was given.
+ * How far below the stack it was given a call the walk made returns to: the
+ * bridge's frame has its return address six quadwords down, and whatever the
+ * call itself calls returns at least two further.
  */
-const NESTED_REACH = 0x100;
+const NESTED_REACH = 0x40;
 
 /** Codes raised by the processor, by their vector, reused from the 32-bit table's values. */
 const VECTOR_TO_STATUS = Object.freeze({
@@ -235,6 +235,9 @@ const quadOf = value=>(typeof value === 'bigint' ? BigInt.asUintN(64, value)
 
 /** RAX as a funclet answers it, as EAX: a filter's or a handler's int. @param {bigint} rax */
 const eaxOf = rax=>Number(BigInt.asIntN(32, rax));
+
+/** RAX as a funclet answers it, as an address. @param {bigint} rax */
+export const addressIn = rax=>Number(BigInt.asUintN(64, rax));
 
 /** A stack address rounded down to 16, whole. @param {number} at */
 const align16 = at=>at - at % 16;
@@ -283,15 +286,32 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  */
 
 /**
- * A funclet the dispatcher called and whose frame a later walk may meet:
- * where it was called from, and what the walk goes on with past it.
+ * Where a walk begun inside a call made for an exception goes on past it: the
+ * raise while handlers are looked for (Windows' nested exception), the frame
+ * being unwound after that (its collided unwind).
  *
- * @typedef {Object} NestedCall
- * @property {number} stack            The stack the call was given.
- * @property {UnwindContext} resume    The registers the walk takes on past the funclet.
+ * @typedef {Object} Progress
+ * @property {UnwindContext} resume
+ * @property {[key: string, value: any] | null} done  What the frame's handler has already
+ *     run, for the `memo` of the walk that comes to it again.
+ */
+
+/**
+ * What a walk is told of a call it meets from inside.
+ *
+ * @typedef {Object} NestedHow
  * @property {(pass: Pass) => Promise<void> | void} [abandoned]
- *     Told when an unwind takes the funclet's frame off the stack, the call
+ *     Told when an unwind takes the call's frame off the stack, the call
  *     never to return.
+ * @property {(record: ExceptionRecord) => Promise<void> | void} [searched]
+ *     Told when an exception raised in the call has found no handler in it:
+ *     where it may not be let out, the process ends here.
+ */
+
+/**
+ * A call into the program made for an exception, which a later walk may meet.
+ *
+ * @typedef {NestedHow & Progress & { stack: number }} NestedCall  `stack` what it was given
  */
 
 /**
@@ -302,15 +322,11 @@ const LONG_NAMES = ['rax', 'rcx', 'rdx', 'rbx', 'rsp', 'rbp', 'rsi', 'rdi',
  * @property {UnwindContext} faultContext  The registers at the raise.
  * @property {any} thread
  * @property {number} floor  The stack funclets are called on.
+ * @property {Progress} progress
  * @property {(entry: number, registers?: { rcx?: number, rdx?: number, r8?: number,
- *     r9?: number }) => Promise<number>} call
- *     Calls guest code on the floor with the argument registers set; answers EAX.
- * @property {(entry: number, registers: { rcx?: number, rdx?: number },
- *     resume: UnwindContext, abandoned?: (pass: Pass) => Promise<void> | void)
- *     => Promise<number>} callNested
- *     The same for a funclet that runs on after the frames below its function
- *     are unwound -- a catch block: a walk from inside it goes on at `resume`.
- *     Answers RAX whole: where the thread goes on after it.
+ *     r9?: number }, how?: NestedHow) => Promise<bigint>} call
+ *     Calls guest code on the floor with the argument registers set; answers
+ *     RAX whole, where the thread goes on after a catch block.
  * @property {number} pointers  The exception's EXCEPTION_POINTERS, above the
  *     floor: its record and the context at the raise, the same for everyone
  *     asked about it. Zero for an unwind no exception's dispatch began.
@@ -400,8 +416,8 @@ export function createSeh64(host){
     let topLevelFilter = 0;
 
     /**
-     * The funclets each thread is inside that a walk may have to go past: a
-     * catch block called by a C++ handler, innermost last.
+     * The calls into the program each thread is inside that were made for an
+     * exception, innermost last.
      *
      * @type {WeakMap<object, NestedCall[]>}
      */
@@ -445,6 +461,35 @@ export function createSeh64(host){
     const dispatching = new Map();
 
     /**
+     * Calls guest code for an exception: a walk from inside it goes on where
+     * the exception's handling stands.
+     *
+     * @param {any} thread @param {Progress} progress
+     * @param {{ entry: number, rcx?: number, rdx?: number, r8?: number, r9?: number,
+     *     stack: number }} call
+     * @param {NestedHow} [how]
+     * @returns {Promise<bigint>}  RAX
+     */
+    const callNested = async(thread, progress, call, how = {})=>{
+        const list = nestedOf(thread);
+        /** @type {NestedCall} */
+        const nested = { ...how, ...progress, stack: call.stack };
+        list.push(nested);
+        try
+        {
+            return await host.callFunclet({ ...call, thread });
+        }
+        finally
+        {
+            const at = list.indexOf(nested);
+            if (at >= 0)
+            {
+                list.splice(at, 1);
+            }
+        }
+    };
+
+    /**
      * The running thread's registers as an unwind context.
      *
      * @param {{ gpr?: bigint[], eflags?: number, xmm?: Uint8Array, mxcsr?: number }} [over]
@@ -480,17 +525,11 @@ export function createSeh64(host){
         guest.setBytes(at, bytes);
     };
 
-    /**
-     * Read into the walk's registers if it is done with them. A virtual
-     * unwind instead owns its mutable copy for the duration of the call.
-     *
-     * @param {number} at @param {UnwindContext} [into]
-     * @returns {UnwindContext}
-     */
-    const readContext = (at, into)=>{
+    /** @param {number} at @returns {UnwindContext} */
+    const readContext = at=>{
         const view = guestFields(guest, at, CONTEXT64.SIZE);
         /** @type {UnwindContext} */
-        const context = into ?? { gpr: [], xmm: new Uint8Array(256), rip: 0, eflags: 0, mxcsr: 0 };
+        const context = { gpr: [], xmm: new Uint8Array(256), rip: 0, eflags: 0, mxcsr: 0 };
         for (let index = 0; index < 16; index++)
         {
             context.gpr[index] = view.getBigUint64(CONTEXT64.RAX + index * 8, true);
@@ -649,9 +688,8 @@ export function createSeh64(host){
             unwinder.unwindLeaf(context);
             return {};
         }
-        // Outside every image: a return into a call the engine made. A catch
-        // block the dispatcher called goes on in its function, at the
-        // registers the function had when the catch was entered.
+        // Outside every image: a return into a call the engine made. One made
+        // for an exception goes on where the handling of that exception stands.
         const stack = stackOf(context);
         const list = nestedOf(thread);
         for (let index = list.length - 1; index >= 0; index--)
@@ -659,8 +697,13 @@ export function createSeh64(host){
             const nested = list[index];
             if (stack <= nested.stack && stack > nested.stack - NESTED_REACH)
             {
-                const resume = copyContext(nested.resume);
-                Object.assign(context, resume);
+                Object.assign(context, copyContext(nested.resume));
+                // A catch block's own frame, met on the way here, says more of its
+                // function's state than the call of the block could.
+                if (nested.done && !memo.has(nested.done[0]))
+                {
+                    memo.set(...nested.done);
+                }
                 return { nested };
             }
         }
@@ -713,13 +756,13 @@ export function createSeh64(host){
         guest.setBytes(scratch.dispatcher, bytes);
         dispatching.set(scratch.dispatcher, { visit,
             pass: passFor(pass.record, pass.faultContext, pass.thread, scratch.top,
-                pass.pointers), unwinding });
+                pass.pointers, pass.progress), unwinding });
         try
         {
-            const answer = await host.callFunclet({
+            const answer = await callNested(pass.thread, pass.progress, {
                 entry: visit.handler, rcx: scratch.record, rdx: visit.establisher,
                 r8: unwinding ? scratch.context : guest.ptr(pass.pointers + 8),
-                r9: scratch.dispatcher, stack: scratch.top, thread: pass.thread,
+                r9: scratch.dispatcher, stack: scratch.top,
             });
             return eaxOf(answer) >>> 0;
         }
@@ -750,7 +793,7 @@ export function createSeh64(host){
         const memo = new Map();
         const unwindingPass = passFor({ ...pass.record,
             flags: pass.record.flags | EH_UNWINDING | (everything ? EH_EXIT_UNWIND : 0) },
-        pass.faultContext, pass.thread, pass.floor);
+        pass.faultContext, pass.thread, pass.floor, pass.pointers, pass.progress);
         const list = nestedOf(pass.thread);
         for (let guard = 0; guard < WALK_LIMIT; guard++)
         {
@@ -771,14 +814,18 @@ export function createSeh64(host){
             }
             if (taken.nested)
             {
-                const at = list.indexOf(taken.nested);
-                if (at >= 0)
+                // The calls inside it are gone with it, and those between it and
+                // the frame gone on in: a language handler's that called it.
+                const { nested } = taken;
+                const inner = list.indexOf(nested);
+                const gone = list.filter((one, at)=>at >= inner
+                    || one.stack > nested.stack && one.stack < stackOf(context));
+                list.splice(0, list.length, ...list.filter(one=>!gone.includes(one)));
+                pass.progress.resume = nested.resume;
+                pass.progress.done = nested.done;
+                for (const one of gone.reverse())
                 {
-                    const gone = list.splice(at);
-                    for (const nested of gone.reverse())
-                    {
-                        await nested.abandoned?.(pass);
-                    }
+                    await one.abandoned?.(pass);
                 }
                 continue;
             }
@@ -787,6 +834,8 @@ export function createSeh64(host){
             {
                 continue;
             }
+            pass.progress.resume = visit.context;
+            pass.progress.done = null;
             const atTarget = !everything && wholeAddress(visit.establisher) === frame;
             if (visit.handler !== 0)
             {
@@ -822,20 +871,22 @@ export function createSeh64(host){
      * handed, so what one writes in the context the next one reads, and the
      * thread goes on with.
      *
-     * @typedef {{ context: number, pointers: number, floor: number }} LaidException
+     * @typedef {{ pointers: number, floor: number, thread: any,
+     *     progress: Progress }} LaidException
      *     `floor`: the stack below them, for what is called next.
      */
     /**
-     * @param {ExceptionRecord} record @param {UnwindContext} faultContext
+     * @param {ExceptionRecord} record @param {UnwindContext} faultContext @param {any} thread
      * @returns {LaidException}
      */
-    const layException = (record, faultContext)=>{
+    const layException = (record, faultContext, thread)=>{
         const scratch = scratchBelow(floorBelow(stackOf(faultContext)));
         writeRecord(scratch.record, record);
         writeContext(scratch.context, faultContext);
         guest.setPtr(scratch.pointers, scratch.record);
         guest.setPtr(scratch.pointers + 8, scratch.context);
-        return { context: scratch.context, pointers: scratch.pointers, floor: scratch.top };
+        return { pointers: scratch.pointers, floor: scratch.top, thread,
+            progress: { resume: faultContext, done: null } };
     };
 
     /**
@@ -843,15 +894,15 @@ export function createSeh64(host){
      * one may add or remove another, up to the first that answers
      * EXCEPTION_CONTINUE_EXECUTION.
      *
-     * @param {{ entry: number }[]} list @param {number} pointers @param {number} stack
-     * @param {any} thread @returns {Promise<boolean>}  whether one did
+     * @param {{ entry: number }[]} list @param {LaidException} laid
+     * @returns {Promise<boolean>}  whether one did
      */
-    const offered = async(list, pointers, stack, thread)=>{
+    const offered = async(list, laid)=>{
         for (const { entry } of [...list])
         {
-            const answer = await host.callFunclet({ entry, rcx: pointers, stack, thread })
-                .then(eaxOf);
-            if (answer === EXCEPTION_CONTINUE_EXECUTION)
+            const answer = await callNested(laid.thread, laid.progress,
+                { entry, rcx: laid.pointers, stack: laid.floor });
+            if (eaxOf(answer) === EXCEPTION_CONTINUE_EXECUTION)
             {
                 return true;
             }
@@ -863,11 +914,11 @@ export function createSeh64(host){
      * On from the exception's context as its handlers left it, once the vectored
      * continue handlers were told.
      *
-     * @param {number} pointers @param {number} stack @param {any} thread
+     * @param {LaidException} laid
      */
-    const goOn = async(pointers, stack, thread)=>{
-        await offered(host.vectored?.continue ?? [], pointers, stack, thread);
-        return resumeOwned(readContext(guest.ptr(pointers + 8)));
+    const goOn = async laid=>{
+        await offered(host.vectored?.continue ?? [], laid);
+        return resumeOwned(readContext(guest.ptr(laid.pointers + 8)));
     };
 
     /**
@@ -875,10 +926,12 @@ export function createSeh64(host){
      *
      * @param {ExceptionRecord} record @param {UnwindContext} faultContext @param {any} thread
      * @param {number} [floor] @param {number} [pointers]  Where the exception is laid.
+     * @param {Progress} [progress]
      * @returns {Pass}
      */
     const passFor = (record, faultContext, thread,
-        floor = floorBelow(stackOf(faultContext)), pointers = 0)=>
+        floor = floorBelow(stackOf(faultContext)), pointers = 0,
+        progress = { resume: faultContext, done: null })=>
     {
         /** @type {Pass} */
         const pass = {
@@ -887,30 +940,9 @@ export function createSeh64(host){
             thread,
             floor,
             pointers,
-            call: (entry, registers = {})=>host.callFunclet({
-                entry, ...registers, stack: pass.floor, thread,
-            }).then(eaxOf),
-            callNested: async(entry, registers, resume, abandoned)=>{
-                const list = nestedOf(thread);
-                /** @type {NestedCall} */
-                const nested = { stack: pass.floor, resume: copyContext(resume),
-                    ...abandoned ? { abandoned } : {} };
-                list.push(nested);
-                try
-                {
-                    // Where the thread goes on, an address: RAX whole.
-                    return Number(BigInt.asUintN(64, await host.callFunclet({ entry,
-                        ...registers, stack: pass.floor, thread })));
-                }
-                finally
-                {
-                    const at = list.indexOf(nested);
-                    if (at >= 0)
-                    {
-                        list.splice(at, 1);
-                    }
-                }
-            },
+            progress,
+            call: (entry, registers = {}, how = {})=>callNested(thread, progress,
+                { entry, ...registers, stack: pass.floor }, how),
             unwindTo: async target=>{
                 await unwindFrames(pass, target);
             },
@@ -950,11 +982,21 @@ export function createSeh64(host){
             // RIP, as a catch funclet does.
             const scratch = scratchBelow(pass.floor);
             writeRecord(scratch.record, record);
-            const below = passFor(record, pass.faultContext, thread, scratch.top);
-            resume.rip = await below.callNested(callback, { rcx: scratch.record }, resume);
+            const below = passFor(record, pass.faultContext, thread, scratch.top, 0,
+                { resume, done: null });
+            resume.rip = addressIn(await below.call(callback, { rcx: scratch.record }));
         }
         return pass.continueAt(resume);
     };
+
+    /**
+     * The memo's name for how many of a frame's scopes have had their turn, the
+     * dispatcher context's ScopeIndex: a __finally left by an exception is not
+     * run again by the walk that comes back to its frame.
+     *
+     * @param {FrameVisit} visit
+     */
+    const scopesDone = visit=>`scopes:${wholeAddress(visit.establisher)}`;
 
     /**
      * The C language handler, `__C_specific_handler`: its scope table read
@@ -968,7 +1010,7 @@ export function createSeh64(host){
             const scopes = readScopeTable(visit.handlerData);
             const controlPc = visit.context.rip - visit.fn.imageBase >>> 0;
             const establisher = visit.establisher;
-            for (const scope of scopes)
+            for (const scope of scopes.slice(visit.memo.get(scopesDone(visit)) ?? 0))
             {
                 if (controlPc < scope.begin || controlPc >= scope.end || scope.target === 0)
                 {
@@ -980,8 +1022,8 @@ export function createSeh64(host){
                 let answer = EXCEPTION_EXECUTE_HANDLER;
                 if (scope.handler !== 1)
                 {
-                    answer = await pass.call(visit.fn.imageBase + scope.handler,
-                        { rcx: pass.pointers, rdx: establisher });
+                    answer = eaxOf(await pass.call(visit.fn.imageBase + scope.handler,
+                        { rcx: pass.pointers, rdx: establisher }));
                 }
                 if (answer === EXCEPTION_CONTINUE_SEARCH)
                 {
@@ -989,7 +1031,7 @@ export function createSeh64(host){
                 }
                 if (answer === EXCEPTION_CONTINUE_EXECUTION)
                 {
-                    return goOn(pass.pointers, pass.floor, pass.thread);
+                    return goOn(pass);
                 }
                 // Accepted: unwind the frames below the __except to it and jump in.
                 const targetIp = visit.fn.imageBase + scope.target;
@@ -1010,8 +1052,10 @@ export function createSeh64(host){
             const scopes = readScopeTable(visit.handlerData);
             const controlPc = visit.context.rip - visit.fn.imageBase >>> 0;
             const targetPc = target.ip - visit.fn.imageBase >>> 0;
-            for (const scope of scopes)
+            const done = scopesDone(visit);
+            for (let index = visit.memo.get(done) ?? 0; index < scopes.length; index++)
             {
+                const scope = scopes[index];
                 if (controlPc < scope.begin || controlPc >= scope.end)
                 {
                     continue;
@@ -1024,6 +1068,7 @@ export function createSeh64(host){
                 {
                     continue;
                 }
+                pass.progress.done = [done, index + 1];
                 await pass.call(visit.fn.imageBase + scope.handler,
                     { rcx: 1, rdx: visit.establisher });
             }
@@ -1106,8 +1151,9 @@ export function createSeh64(host){
             return { handled: false };
         }
         const thread = host.currentThread();
-        const laid = layException(record, faultContext);
-        const pass = passFor(record, faultContext, thread, laid.floor, laid.pointers);
+        const laid = layException(record, faultContext, thread);
+        const pass = passFor(record, faultContext, thread, laid.floor, laid.pointers,
+            laid.progress);
         // A dispatcher context below this raise belongs to a walk a handler
         // left by sending the thread on: nothing will hand it on again.
         for (const address of dispatching.keys())
@@ -1119,10 +1165,9 @@ export function createSeh64(host){
         }
         const context = copyContext(faultContext);
         // The vectored handlers before any frame, and before it is known there is one.
-        if (await offered(host.vectored?.exception ?? [], pass.pointers, pass.floor, thread))
+        if (await offered(host.vectored?.exception ?? [], laid))
         {
-            return { handled: true,
-                continuation: await goOn(pass.pointers, pass.floor, thread) };
+            return { handled: true, continuation: await goOn(laid) };
         }
         /** @type {Map<string, any>} */
         const memo = new Map();
@@ -1165,6 +1210,7 @@ export function createSeh64(host){
                 return { handled: true,
                     continuation: resumeOwned(resume, frame) };
             }
+            await taken.nested?.searched?.(record);
             const visit = taken.visit;
             if (visit && visit.handler !== 0)
             {
@@ -1183,8 +1229,7 @@ export function createSeh64(host){
                     if (answer === Disposition.CONTINUE_EXECUTION
                         && (record.flags & EXCEPTION_NONCONTINUABLE) === 0)
                     {
-                        return { handled: true,
-                            continuation: await goOn(pass.pointers, pass.floor, thread) };
+                        return { handled: true, continuation: await goOn(laid) };
                     }
                 }
             }
@@ -1208,14 +1253,13 @@ export function createSeh64(host){
     const lastChance = async(what, laid)=>{
         if (topLevelFilter !== 0 && laid)
         {
-            const thread = host.currentThread();
-            const answer = await host.callFunclet({ entry: topLevelFilter, rcx: laid.pointers,
-                stack: laid.floor, thread }).then(eaxOf);
-            if (answer === EXCEPTION_CONTINUE_EXECUTION
+            const answer = await callNested(laid.thread, laid.progress,
+                { entry: topLevelFilter, rcx: laid.pointers, stack: laid.floor });
+            if (eaxOf(answer) === EXCEPTION_CONTINUE_EXECUTION
                 && ((what.flags ?? 0) & EXCEPTION_NONCONTINUABLE) === 0)
             {
                 return { handled: true,
-                    continuation: resumeOwned(readContext(laid.context)) };
+                    continuation: resumeOwned(readContext(guest.ptr(laid.pointers + 8))) };
             }
         }
         host.trace?.(`unhandled exception ${hex(what.code)} at ${hex(what.address)}`);
@@ -1341,7 +1385,7 @@ export function createSeh64(host){
         const { pass } = found;
         const floor = Math.min(pass.floor, floorBelow(stackOf(captureContext())));
         return { ...found, pass: passFor(pass.record, pass.faultContext, pass.thread, floor,
-            pass.pointers) };
+            pass.pointers, pass.progress) };
     };
 
     /** @param {any} thread @param {Guard} guard */

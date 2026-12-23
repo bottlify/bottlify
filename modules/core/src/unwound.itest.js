@@ -34,11 +34,18 @@ const SEEN = [
     'f1 f2 g0 f1 f2 y0 y1 y2 y3 e1',
     // Each destructor leaves by longjmp, which unwinds the frames left.
     `G0 ${down('l0 ')}j4`,
+    // A __finally the unwind runs raises: the handler of the first is asked about the second,
+    // and only the __finally outside runs then. A filter that raises: the search goes up again
+    // from the fault. By longjmp the same frames are unwound.
+    'H0 f1 y0 y1 f2 y2 e2 I0 f3 f2 y3 e2',
+    'H1 f1 y0 y1 y2 j6 I1 f3 y3 j6',
     `F0 ${down('')}c5`,
+    // A throw may not leave a destructor an unwind runs: the terminate handler is called.
+    'K0 ~0 t0 T0',
 ].join(' ');
 
 for (const [name, driveGuestCalls] of /** @type {[string, boolean][]} */ ([['unwound', true],
-    ['unwound', false]]))
+    ['unwound', false], ['unwound64', false]]))
 {
     test(`an unwind's order and what its destructors see, its calls ${
         driveGuestCalls ? 'in place' : 'a turn each'} (${name})`, { timeout: 120000 }, async t=>{
@@ -52,7 +59,9 @@ for (const [name, driveGuestCalls] of /** @type {[string, boolean][]} */ ([['unw
         assert.equal(await app.run({ timeoutMs: 60000 }), 0, seen);
         assert.equal(seen.trim(), SEEN);
         const bridge = app.diagnostics().find((/** @type {any} */ entry)=>entry.name === 'bridge');
-        assert.equal(bridge?.metrics?.suspended, 0, 'no host call is left waiting');
+        // It ends in its terminate handler: the two throws still stand, and at 32 bits the three
+        // calls of a frame's handler between them. One more is a call left waiting.
+        assert.equal(bridge?.metrics?.suspended, name === 'unwound64' ? 2 : 5);
         assert.equal(bridge?.metrics?.driveSteps > 100, driveGuestCalls,
             'the path it says it took');
     });
