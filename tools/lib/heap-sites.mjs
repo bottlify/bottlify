@@ -11,7 +11,8 @@
  * and what it inlined is charged to the function it was inlined into.
  */
 
-import { relative } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REPO_ROOT } from './common.mjs';
 
@@ -31,17 +32,43 @@ const NODE_ONLY = /^node:(internal\/(async_hooks|timers|perf\/|process\/|errors|
 /** Whether a frame is the VM's or node's rather than a script's. @param {any} frame */
 const builtIn = frame=>frame.url === '' || frame.url.startsWith('node:');
 
+/** A linked package's name by the folder of a script of it. @type {Map<string, string>} */
+const packages = new Map();
+
+/**
+ * The package a folder outside the repository belongs to, by its package.json: the folder it
+ * is linked from has another name on each machine. '' for none.
+ * @param {string} folder @returns {string}
+ */
+function packageOf(folder){
+    let name = packages.get(folder);
+    if (name === undefined)
+    {
+        const above = dirname(folder);
+        const manifest = join(folder, 'package.json');
+        name = existsSync(manifest)
+            ? `${JSON.parse(readFileSync(manifest, 'utf8')).name ?? ''}`.replace(/^@[^/]*\//, '')
+            : above === folder ? '' : packageOf(above);
+        packages.set(folder, name);
+    }
+    return name;
+}
+
 /**
  * A script's path from the repository's root, or from its server's; a linked package's from
- * its own folder, which lies elsewhere on each machine. @param {string} url
+ * its `src`, under the package's name, or as it lies where it has none. @param {string} url
  */
 function pathOf(url){
     if (url.startsWith('file:'))
     {
-        const path = relative(REPO_ROOT, fileURLToPath(url)).replaceAll('\\', '/');
-        return /^(\.\.|node_modules)\//.test(path) ? path.replace(/^.*?([^/]+\/src\/)/, '$1') : path;
+        const file = fileURLToPath(url);
+        const path = relative(REPO_ROOT, file).replaceAll('\\', '/');
+        const name = /^(\.\.|node_modules)\//.test(path) ? packageOf(dirname(file)) : '';
+        return name === '' ? path : path.replace(/^.*?[^/]+\/src\//, `${name}/src/`);
     }
-    return url.replace(/^[a-z]+:\/\/[^/]*\//, '').replace(/\?.*$/, '');
+    // A wasm module's name is a hash of its bytes: another with each version of it.
+    return url.startsWith('wasm:') ? 'wasm'
+        : url.replace(/^[a-z]+:\/\/[^/]*\//, '').replace(/\?.*$/, '');
 }
 
 /**

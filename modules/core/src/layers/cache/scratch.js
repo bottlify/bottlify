@@ -60,13 +60,14 @@ const URGENT = Object.freeze({ urgent: true });
  */
 
 /**
- * Memory one object keeps for its life (`hold`): `bytes` until `release`, after which it is
- * not touched again, or until `until`'s object is collected. `again` returns the whole room,
- * its first `length` bytes zeroed unless `whole` says the caller writes them all; null if
- * released, too small or over twice what both stores need (`previous` the length before, where
- * sizes alternate). `release` may be handed on alone; the others are called on the hold.
+ * Memory one object keeps for its life (`hold`): `bytes` until `release`, which may be handed
+ * on alone, or until `until`'s object is collected. `again` returns the whole room, zeroed for
+ * `length` bytes unless the caller writes them all (`whole`); null if released, too small or over
+ * twice what this store and the `previous` need. `refit` swaps the room under the hold for one of
+ * `length`, so its owner needs no other; `NoRoom` thrown, the room is as it was.
  * @typedef {{ bytes: Uint8Array, release: () => void, until: (owner: object) => void,
- *     again?: (length: number, previous?: number, whole?: boolean) => Uint8Array | null }} Held
+ *     again?: (length: number, previous?: number, whole?: boolean) => Uint8Array | null,
+ *     refit?: (length: number, whole?: boolean) => Uint8Array | null }} Held
  */
 
 /**
@@ -98,8 +99,11 @@ const SPARE_MOST = 64;
 const SPARE_ROOM = 256 << 10;
 const SPARE_MS = 2000;
 
-/** @typedef {{ name: string, key: string, size: number, got: NonNullable<ReturnType<Hold>>,
- *     since: number }} SpareRoom */
+/**
+ * A room of the cache, one record as long as it is held: under a hold, then spare since `since`.
+ * @typedef {{ name: string, key: string, size: number, got: NonNullable<ReturnType<Hold>>,
+ *     since: number }} Room
+ */
 
 /**
  * A hold's room: one record with `until` and `again` on the class, where a hold made a
@@ -107,16 +111,12 @@ const SPARE_MS = 2000;
  */
 class HeldRoom {
     /**
-     * @param {HeldRooms} rooms @param {string} name @param {string} key  the cache's name
-     * @param {number} size @param {{ bytes: Uint8Array, release: () => void }} got
-     * @param {number} length @param {boolean} whole
+     * @param {HeldRooms} rooms @param {Room} room @param {number} length @param {boolean} whole
      */
-    constructor(rooms, name, key, size, got, length, whole){
+    constructor(rooms, room, length, whole){
         this.rooms = rooms;
-        this.name = name;
-        this.key = key;
-        this.size = size;
-        this.got = got;
+        this.room = room;
+        const { got } = room;
         // A block of the cache holds what its last holder left in it; shared memory, so
         // zeroed eight bytes a store (Cellar's `zero`), not a byte at a time.
         whole || zero(got.bytes, 0, length);
@@ -132,13 +132,29 @@ class HeldRoom {
 
     /** @param {number} next @param {number} [previous] @param {boolean} [whole] */
     again(next, previous = 0, whole = false){
-        if (next > this.size || roomFor(Math.max(previous, next)) * 2 < this.size
+        const { size, got } = this.room;
+        if (next > size || roomFor(Math.max(previous, next)) * 2 < size
             || !this.rooms.holding.has(this))
         {
             return null;
         }
-        whole || zero(this.got.bytes, 0, next);
-        return this.got.bytes;
+        whole || zero(got.bytes, 0, next);
+        return got.bytes;
+    }
+
+    /** @param {number} next @param {boolean} [whole] */
+    refit(next, whole = false){
+        if (!this.rooms.holding.has(this))
+        {
+            return null;
+        }
+        const before = this.room;
+        this.room = this.rooms.roomOf(before.name, next);
+        this.rooms.leave(before);
+        const { bytes } = this.room.got;
+        whole || zero(bytes, 0, next);
+        this.bytes = bytes;
+        return bytes;
     }
 }
 
@@ -148,7 +164,8 @@ class HeldRoom {
  *
  * @typedef {{ holding: Set<{ release: () => void }>,
  *     owned: FinalizationRegistry<{ release: () => void }>,
- *     letGo: (held: HeldRoom) => void }} HeldRooms
+ *     letGo: (held: HeldRoom) => void, leave: (room: Room) => void,
+ *     roomOf: (name: string, length: number) => Room }} HeldRooms
  */
 
 /**
@@ -220,21 +237,43 @@ export function createScratches(hold){
             if (holding.delete(held))
             {
                 owned.unregister(held);
-                counted(held.name, held.size, -1);
-                keep({ name: held.name, key: held.key, size: held.size, got: held.got, since: 0 });
+                rooms.leave(held.room);
             }
         },
+        leave(room){
+            counted(room.name, room.size, -1);
+            keep(room);
+        },
+        roomOf(name, length){
+            const size = roomFor(length);
+            spare.asked[name] = (spare.asked[name] ?? 0) + 1;
+            const kept = spareFor(name, size);
+            if (kept !== null)
+            {
+                counted(name, kept.size, 1);
+                return kept;
+            }
+            const key = freeKeys.get(name)?.pop() ?? `${name}/${++keys}`;
+            return { name, key, size, got: take(name, key, size), since: 0 };
+        },
     };
-    /** Rooms let go and kept, the one let go first ahead. @type {SpareRoom[]} */
+    /** Names of the cache's made for holds. */
+    let keys = 0;
+    /** Rooms let go and kept, the one let go first ahead. @type {Room[]} */
     const spares = [];
     /** The spare room at `at` no spare any more. @param {number} at */
     const unspare = at=>{
-        const [one] = spares.splice(at, 1);
+        const one = spares[at];
+        for (let i = at + 1; i < spares.length; i++)
+        {
+            spares[i - 1] = spares[i];
+        }
+        spares.pop();
         spare.rooms--;
         spare.bytes -= one.size;
         return one;
     };
-    /** A room back to the cache, its name there free for another. @param {SpareRoom} one */
+    /** A room back to the cache, its name there free for another. @param {Room} one */
     const giveBack = one=>{
         one.got.release();
         let free = freeKeys.get(one.name);
@@ -257,7 +296,7 @@ export function createScratches(hold){
             giveBack(unspare(0));
         }
     };
-    /** A room a hold let go of, kept or given back. @param {SpareRoom} one */
+    /** A room a hold let go of, kept or given back. @param {Room} one */
     const keep = one=>{
         if (one.size > SPARE_ROOM || going)
         {
@@ -382,14 +421,8 @@ export function createScratches(hold){
          * @returns {Held}
          */
         hold(name, length, whole = false){
-            const number = ++counts.holds;
-            const size = roomFor(length);
-            spare.asked[name] = (spare.asked[name] ?? 0) + 1;
-            const kept = spareFor(name, size);
-            kept !== null && counted(name, kept.size, 1);
-            const key = kept?.key ?? freeKeys.get(name)?.pop() ?? `${name}/${number}`;
-            const held = new HeldRoom(rooms, name, key, kept?.size ?? size,
-                kept?.got ?? take(name, key, size), length, whole);
+            counts.holds++;
+            const held = new HeldRoom(rooms, rooms.roomOf(name, length), length, whole);
             holding.add(held);
             return held;
         },

@@ -575,13 +575,21 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             }
             ({ link } = await attach(null));
         }
-        link = side.open(link);
+        const opened = side.open(link);
+        link = opened;
         ready = true;
+        const builtOrClosed = ()=>built.done() || opened.closed();
         // Its link is pumped here, not served: its `built` is handled as it comes.
         // A side that ended is pumped no more: a closed side refuses every call.
         while (!built.done())
         {
-            await link.idleAsync(50, ()=>built.done() || link.closed());
+            try
+            {
+                await opened.idleAsync(50, builtOrClosed);
+            }
+            catch (e){
+                await opened.retryIdle(e, 50, builtOrClosed);
+            }
             if (link.closed())
             {
                 // What it told ahead of its close is read first: that it was built, and why it

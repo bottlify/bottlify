@@ -839,7 +839,7 @@ export function createDirect3D7Seam(
         }
         else if (locking)
         {
-            buffer.LockInPlace({});
+            buffer.LockInPlace(null);
             unseen.add(buffer);
         }
         const hr = processVertices({ memory: { from: memory.guest, into: memory.guest },
@@ -912,7 +912,7 @@ export function createDirect3D7Seam(
      * it, in place before that (`drawingFrom` reads it whole then).
      *
      * @param {any} buffer @param {number} flags DDLOCK
-     * @param {{ data?: number, size?: number }} locked
+     * @param {{ data?: number, size?: number } | null} locked
      * @returns {number}
      */
     const lockOnHost = (buffer, flags, locked)=>{

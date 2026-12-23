@@ -5,7 +5,7 @@
  */
 
 import { textureBytes } from './ledger.js';
-import { LockFlags, carriedRanges, createDynamicBuffer } from './internal/buffers.js';
+import { LockFlags, createCarries, createDynamicBuffer } from './internal/buffers.js';
 import { createBindingCache, createUniformPool, dynamicOffsetsOf } from './internal/bindings.js';
 import { ABSENT_PROFILER, createProfiler } from './internal/profiler.js';
 import { createGpuTimer } from './internal/gputime.js';
@@ -448,6 +448,7 @@ export function createBackend(options){
         {
             if (dying[i].at < dying[i].owner.frames.submits)
             {
+                carries.forget(dying[i].gpu);
                 dying[i].gpu.destroy();
                 dying.splice(i, 1);
             }
@@ -492,8 +493,7 @@ export function createBackend(options){
             touchedBuffers[touchedCount++] = buffer;
         }
     };
-    /** Renames' carries waiting for the frame's end. @type {import('./internal/buffers.js').Carry[]} */
-    const carries = [];
+    const carries = createCarries(device);
     /** @type {any[]} */
     const pendingCopies = [];
     /**
@@ -1614,21 +1614,7 @@ export function createBackend(options){
             // The contents renames kept, copied old backing to new on
             // the GPU, ahead of the frame's draws and after the
             // uploads above, which the copies leave alone.
-            /** @type {any} */
-            let carried = null;
-            if (carries.length > 0)
-            {
-                const copier = device.createCommandEncoder({ label: 'carries' });
-                for (const carry of carries.splice(0))
-                {
-                    for (const range of carriedRanges(carry))
-                    {
-                        copier.copyBufferToBuffer(carry.from, range.start, carry.to,
-                            range.start, range.end - range.start);
-                    }
-                }
-                carried = copier.finish();
-            }
+            const carried = carries.finish();
             profiler.phaseEnd('uploads');
 
             profiler.phaseBegin('submit');
@@ -1814,9 +1800,7 @@ export function createBackend(options){
                 ...descriptor,
                 onUpload: (/** @type {string} */ label, /** @type {number} */ bytes)=>
                     profiler.bufferUpload(label, bytes),
-                carry: descriptor.keep === false ? undefined
-                    : (/** @type {import('./internal/buffers.js').Carry} */ carry)=>
-                        carries.push(carry),
+                carry: descriptor.keep === false ? undefined : carries.add,
                 frames: owner.frames,
                 copied,
                 touched,
@@ -1848,7 +1832,10 @@ export function createBackend(options){
 
         /** The same, now: for an owner that knows no frame to come reads it. @param {any} buffer */
         destroyDynamicBuffer(buffer){
-            letGoOf(buffer).forEach(({ gpu })=>gpu.destroy());
+            letGoOf(buffer).forEach(({ gpu })=>{
+                carries.forget(gpu);
+                gpu.destroy();
+            });
         },
         /**
          * A surface its owner is done with - a texture the program deleted: its

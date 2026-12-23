@@ -69,6 +69,18 @@ const first = (kind, length)=>{
 };
 
 /**
+ * The guest was told D3D_OK as it made the record. A refusal here means
+ * the checks on the two sides disagree.
+ * @param {(key: string, detail: string) => void} report
+ */
+export function commandRefusals(report){
+    /** @param {string} name @param {number} hr */
+    return (name, hr)=>report(`commands:${name}`, name === 'commands'
+        ? 'a command ring held a record its routines could not have written'
+        : `${name} made in the guest was answered D3D_OK; the device answers ${hr.toString(16)}`);
+}
+
+/**
  * What a method's call is made of: `arg(i)` its arguments as dwords, `object()`
  * the next object argument, and the vector as words, floats or integers.
  *
@@ -482,8 +494,9 @@ export function commandSet(slots, table){
         run.next = 0;
         const call = run.call;
         let made = 0;
-        let at = base + (from >>> 2);
-        const last = base + (Math.min(to, records.length) >>> 2);
+        // A batch can end at or beyond byte 2^32 in the run's memory.
+        let at = base + Math.floor(from / 4);
+        const last = base + Math.floor(Math.min(to, records.length) / 4);
         while (at < last)
         {
             const entry = bySlot[commandWord(all, at)];

@@ -11,6 +11,7 @@
  * the one a conformance test of the real runtime pins.
  */
 
+import { ringStateOf } from '../seam/ring-state.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testHold } from '../../cache/testing.fixture.js';
@@ -1429,7 +1430,7 @@ test('what the ring checks a draw against is asked without a draw, and reports n
     const { device } = make({ services: { divergence: (/** @type {string} */ _api,
         /** @type {string} */ detail)=>reports.push(detail) } });
     assert.equal(device.SetFVF(0x44), D3D_OK);
-    assert.equal(device.ringState().drawable & 4, 0, 'no buffer on stream zero to draw from');
+    assert.equal(ringStateOf(device).drawable & 4, 0, 'no buffer on stream zero to draw from');
     assert.deepEqual(reports, []);
 });
 
