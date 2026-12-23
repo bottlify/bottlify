@@ -28,7 +28,8 @@ for (const concurrency of /** @type {const} */ ([1, 2, 4]))
 {
     test(`a server's life and what its calls see: the call context, the client's security, a`
         + ` proxy's blanket, a wait that serves the apartment, a server process counted down, a`
-        + ` failed call's error information and an object disconnected`
+        + ` failed call's error information, an object disconnected and a server that ends inside`
+        + ` a call`
         + ` (concurrency ${concurrency})`, { timeout: 120000 }, async t=>{
         const program = new Uint8Array(await readFile(new URL('../test/fixtures/comlife.exe',
             import.meta.url)));
@@ -51,7 +52,7 @@ for (const concurrency of /** @type {const} */ ([1, 2, 4]))
         // Every line the program checks, client and server, each written whole: two
         // processes at once write between each other's lines and never within one.
         output.forEach(line=>assert.match(line, /^ok {3}[^\r\n]+\r\n$/));
-        assert.equal(output.length, 18, lines);
+        assert.equal(output.length, 22, lines);
     });
 }
 

@@ -105,7 +105,7 @@ test('what one process sends another goes through the run\'s table and comes bac
         assert.equal(client.table.take(CLSID), null, 'its class went with it');
         assert.equal(client.table.endpoint(id)?.alive, false);
         assert.deepEqual(await client.table.endpoint(id)?.deliver({ kind: 'call', object: 7 }),
-            { hr: 0x80010108 | 0, disconnected: true });
+            { hr: 0x800706ba | 0, disconnected: true });
     });
 
 test('a server the run has no room for is started beside the process that asked, and waited'
@@ -232,6 +232,6 @@ test('a call into a process whose link closed while it was delivered answers tha
     });
     const id = side.handlers.attach();
     const reply = await /** @type {any} */ (table.endpoint(id)).deliver({ kind: 'call' });
-    assert.equal(reply.hr, 0x80010007 | 0, 'RPC_E_SERVER_DIED');
+    assert.equal(reply.hr, 0x800706be | 0, 'RPC_S_CALL_FAILED');
     assert.equal(reply.disconnected, true, 'and the proxy takes the server as gone');
 });

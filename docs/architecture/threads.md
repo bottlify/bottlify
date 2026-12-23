@@ -264,7 +264,7 @@ layouts through its link. Only after the run accepts those layouts does the work
 corresponding WebAssembly.Memory objects by structured clone. A failed join or a broken
 link can still report a startup or transport error by message.
 When a process ends, however it ends, its link is closed:
-every call still waiting on it fails (a COM call into it answers `RPC_E_SERVER_DIED`), a call made
+every call still waiting on it fails (a COM call into it answers `RPC_S_CALL_FAILED`), a call made
 after fails at once, and the run detaches the windows the process answered for, so nothing asks a
 gone process again. The translation workers lent to it and the graphics thread let go of what they
 kept for it (the translator port, its graphics roots and rings, and their view of

@@ -45,6 +45,7 @@
  * ends gives back everything its proxies held, as COM's rundown does.
  */
 
+import { OBJECT_GONE, SERVER_DIED, SERVER_GONE } from '../../../system/com-gone.js';
 import { formatGuid, parseGuid } from '../../../system/guid.js';
 import { IUNKNOWN_METHODS } from './objects.js';
 import {
@@ -1099,7 +1100,7 @@ export function createRemoting(host){
         const endpoint = host.table.endpoint(target);
         if (!endpoint?.alive)
         {
-            return { hr: RPC_E_DISCONNECTED, disconnected: true };
+            return SERVER_GONE;
         }
         const sent = { target, what: callName(message), since: Date.now() };
         inFlight.add(sent);
@@ -1559,10 +1560,6 @@ export function createRemoting(host){
         const bytes = guest.snapshot(request, guest.u32(message + MESSAGE.BUFFER_LENGTH));
         const reply = await outgoing(thread, proxy.endpoint, { kind: 'ndr', object: proxy.object,
             iid, method: guest.u32(message + MESSAGE.PROC_NUM), bytes });
-        if (reply.disconnected)
-        {
-            return RPC_E_DISCONNECTED;
-        }
         if ((reply.hr | 0) < 0)
         {
             return reply.hr | 0;
@@ -1881,10 +1878,6 @@ export function createRemoting(host){
         }
         const reply = await outgoing(thread, proxy.endpoint,
             { kind: 'call', object: proxy.object, iid, slot: method.slot, request });
-        if (reply.disconnected)
-        {
-            return RPC_E_DISCONNECTED;
-        }
         if (reply.reply)
         {
             await unmarshalReply(side, method, args, request, reply.reply);
@@ -1925,7 +1918,7 @@ export function createRemoting(host){
         const entry = exported.get(message.object);
         if (!entry)
         {
-            return { hr: RPC_E_DISCONNECTED, disconnected: true };
+            return OBJECT_GONE;
         }
         switch (message.kind)
         {
@@ -2002,7 +1995,7 @@ export function createRemoting(host){
             const entry = exported.get(message.object);
             if (!entry || !endpoint.alive)
             {
-                return Promise.resolve({ hr: RPC_E_DISCONNECTED, disconnected: true });
+                return Promise.resolve(endpoint.alive ? OBJECT_GONE : SERVER_GONE);
             }
             // Counting needs no guest code, so it needs no apartment either.
             if (message.kind === 'addref')
@@ -2016,11 +2009,11 @@ export function createRemoting(host){
             for (const home of apartments.values())
             {
                 // A process that ended in the middle of a call never answers
-                // it: the caller is told the server is gone.
+                // it: the caller is told the call failed.
                 for (const resolve of [...home.queue.splice(0).map(item=>item.resolve),
                     ...home.running])
                 {
-                    resolve({ hr: RPC_E_DISCONNECTED, disconnected: true });
+                    resolve(SERVER_DIED);
                 }
                 home.running.clear();
             }
