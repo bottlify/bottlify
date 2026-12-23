@@ -15,7 +15,9 @@
  * client that waits for an instance, opens it and talks synchronously; and a
  * program that makes the first instance inheritable, hands it to the handler
  * it starts, closes its own copy and transacts with it as a client while the
- * handler makes a second instance and listens on the one it inherited.
+ * handler makes a second instance and listens on the one it inherited. And a
+ * console tool run by a program that talks to it: two anonymous pipes, the
+ * child's standard input and output.
  */
 
 import { test } from 'node:test';
@@ -241,6 +243,106 @@ const handler = ()=>buildExe({
 });
 
 /**
+ * A program that runs a console tool through two anonymous pipes, as Windows'
+ * documentation of a child with redirected input and output has it: both made
+ * inheritable, the child's ends handed as its standard handles and closed
+ * here, "ping" written to its input and that closed, so the child reads its
+ * end. It reads the answer until the pipe is broken and exits with
+ * (the child's code << 16) | (bytes read << 8) | the first byte, or 0xDx for
+ * the step that failed.
+ */
+const piper = ()=>buildExe({
+    imports: { 'KERNEL32.dll': ['CreatePipe', 'SetHandleInformation', 'CreateProcessA',
+        'CloseHandle', 'WriteFile', 'ReadFile', 'GetLastError', 'WaitForSingleObject',
+        'GetExitCodeProcess', 'ExitProcess'] },
+    data: {
+        child: cString('C:\\App\\tool.exe'), ping: cString('ping'),
+        // STARTUPINFO: cb, STARTF_USESTDHANDLES at 44, hStdInput 56, hStdOutput 60, hStdError 64.
+        si: [...u32(68), ...zeros(40), ...u32(0x100), ...zeros(20)],
+        sa: [...u32(12), ...u32(0), ...u32(1)],
+        toChild: zeros(4), fromChild: zeros(4), total: zeros(4),
+        pi: zeros(16), buf: zeros(16), n: zeros(4), code: zeros(4),
+    },
+    codeSize: 0x200,
+    code: pe=>{
+        const { push, pushAt, pushFrom, call, load, unlessTrue, exitWith } = x86(pe);
+        /** push dword [si + offset] @param {number} offset */
+        const pushStd = offset=>[0xff, 0x35, ...u32(pe.at('si') + offset)];
+        return assemble([
+            // CreatePipe(&si.hStdInput, &toChild), CreatePipe(&fromChild, &si.hStdOutput).
+            ...push(0), ...pushAt('sa'), ...pushAt('toChild'), 0x68, ...u32(pe.at('si') + 56),
+            ...call('CreatePipe'), ...unlessTrue('d1'),
+            ...push(0), ...pushAt('sa'), 0x68, ...u32(pe.at('si') + 60), ...pushAt('fromChild'),
+            ...call('CreatePipe'), ...unlessTrue('d1'),
+            // Its own ends are not the child's: one inherited would keep the pipe whole.
+            ...push(0), ...push(1), ...pushFrom('toChild'), ...call('SetHandleInformation'),
+            ...unlessTrue('d2'),
+            ...push(0), ...push(1), ...pushFrom('fromChild'), ...call('SetHandleInformation'),
+            ...unlessTrue('d2'),
+            ...pushAt('pi'), ...pushAt('si'), ...push(0), ...push(0), ...push(0), ...push(1),
+            ...push(0), ...push(0), ...pushAt('child'), ...push(0), ...call('CreateProcessA'),
+            ...unlessTrue('d3'),
+            ...pushStd(56), ...call('CloseHandle'), ...unlessTrue('d4'),
+            ...pushStd(60), ...call('CloseHandle'), ...unlessTrue('d4'),
+            ...push(0), ...pushAt('n'), ...push(4), ...pushAt('ping'), ...pushFrom('toChild'),
+            ...call('WriteFile'), ...unlessTrue('d5'),
+            ...pushFrom('toChild'), ...call('CloseHandle'), ...unlessTrue('d4'),
+            { label: 'more' },
+            ...push(0), ...pushAt('n'), ...push(8),
+            0xa1, ...u32(pe.at('total')), 0x05, ...u32(pe.at('buf')), 0x50, // &buf[total]
+            ...pushFrom('fromChild'), ...call('ReadFile'),
+            0x85, 0xc0, { jump: 'jz', to: 'broken' },
+            ...load('n'), 0x01, 0x05, ...u32(pe.at('total')), //  add [total], eax
+            { jump: 'jmp', to: 'more' },
+            { label: 'broken' },
+            // ERROR_BROKEN_PIPE: the child's was the last write end.
+            ...call('GetLastError'), 0x3d, ...u32(109), { jump: 'jnz', to: 'd6' },
+            ...push(-1), ...pushFrom('pi'), ...call('WaitForSingleObject'),
+            ...pushAt('code'), ...pushFrom('pi'), ...call('GetExitCodeProcess'),
+            ...load('total'), 0xc1, 0xe0, 0x08, 0x0f, 0xb6, 0x0d, ...u32(pe.at('buf')),
+            0x09, 0xc8, 0x89, 0xc3, //                          or eax, ecx; mov ebx, eax
+            ...load('code'), 0xc1, 0xe0, 0x10, 0x09, 0xd8, 0x50, ...call('ExitProcess'),
+            ...exitWith('d1', 0xd1), ...exitWith('d2', 0xd2), ...exitWith('d3', 0xd3),
+            ...exitWith('d4', 0xd4), ...exitWith('d5', 0xd5), ...exitWith('d6', 0xd6),
+        ]);
+    },
+});
+
+/**
+ * The tool: reads its standard input until it is broken, answering each read
+ * with "pong!" on its standard output, and exits with (bytes read << 8) | the
+ * first byte, or 0xF1 when the input ends any other way.
+ */
+const tool = ()=>buildExe({
+    imports: { 'KERNEL32.dll': ['GetStdHandle', 'ReadFile', 'WriteFile', 'GetLastError',
+        'ExitProcess'] },
+    data: { pong: cString('pong!'), buf: zeros(16), n: zeros(4), wrote: zeros(4),
+        total: zeros(4) },
+    codeSize: 0x100,
+    code: pe=>{
+        const { push, pushAt, call, load, exitWith } = x86(pe);
+        return assemble([
+            ...push(-10), ...call('GetStdHandle'), 0x89, 0xc6, // mov esi, eax
+            ...push(-11), ...call('GetStdHandle'), 0x89, 0xc7, // mov edi, eax
+            { label: 'more' },
+            ...push(0), ...pushAt('n'), ...push(8),
+            0xa1, ...u32(pe.at('total')), 0x05, ...u32(pe.at('buf')), 0x50,
+            0x56, ...call('ReadFile'),
+            0x85, 0xc0, { jump: 'jz', to: 'broken' },
+            ...load('n'), 0x01, 0x05, ...u32(pe.at('total')),
+            ...push(0), ...pushAt('wrote'), ...push(5), ...pushAt('pong'), 0x57,
+            ...call('WriteFile'),
+            { jump: 'jmp', to: 'more' },
+            { label: 'broken' },
+            ...call('GetLastError'), 0x3d, ...u32(109), { jump: 'jnz', to: 'f1' },
+            ...load('total'), 0xc1, 0xe0, 0x08, 0x0f, 0xb6, 0x0d, ...u32(pe.at('buf')),
+            0x09, 0xc8, 0x50, ...call('ExitProcess'),
+            ...exitWith('f1', 0xf1),
+        ]);
+    },
+});
+
+/**
  * Where the two run: the program the run starts, and whether each process
  * started in a worker of its own.
  *
@@ -300,6 +402,19 @@ for (const placement of PLACEMENTS)
             handler());
         assert.equal(code.toString(16), (((4 << 8 | 0x70) << 16) | (5 << 8 | 0x70)).toString(16),
             'the handler read "ping" and the program "pong!"');
+        assert.deepEqual(workers, placement.workers, 'where each process ran');
+    });
+}
+
+for (const placement of PLACEMENTS)
+{
+    test(`a program writes to its child's standard input and reads its standard output, `
+        + `${placement.where}: each side sees the other's end closed as a broken pipe`,
+    { timeout: 90000 }, async t=>{
+        const { code, workers } = await runPair(t, placement, piper(), 'C:\\App\\tool.exe',
+            tool());
+        assert.equal(code.toString(16), (((4 << 8 | 0x70) << 16) | (5 << 8 | 0x70)).toString(16),
+            'the tool read "ping" and the program "pong!"');
         assert.deepEqual(workers, placement.workers, 'where each process ran');
     });
 }
