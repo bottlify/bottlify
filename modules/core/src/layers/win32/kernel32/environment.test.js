@@ -382,6 +382,13 @@ const PROCESSOR_VARIABLES = Object.freeze({
     PROCESSOR_REVISION: '1a05',
 });
 
+/** What every Windows defines of the machine and the one signed in, whatever its layout. */
+const MACHINE_VARIABLES = Object.freeze({
+    ComSpec: 'C:\\WINDOWS\\system32\\cmd.exe', COMPUTERNAME: 'BOTTLIFY', HOMEDRIVE: 'C:',
+    LOGONSERVER: '\\\\BOTTLIFY', OS: 'Windows_NT', SESSIONNAME: 'Console', SystemDrive: 'C:',
+    USERDOMAIN: 'BOTTLIFY', USERNAME: 'User',
+});
+
 test('a process starts with the profile variables of the machine\'s layout', ()=>{
     // The same folders the registry and the shell name: a program that joins
     // %APPDATA% and one that asks SHGetFolderPath arrive at one directory.
@@ -390,6 +397,9 @@ test('a process starts with the profile variables of the machine\'s layout', ()=
         ALLUSERSPROFILE: 'C:\\Documents and Settings\\All Users',
         APPDATA: 'C:\\Documents and Settings\\User\\Application Data',
         CommonProgramFiles: 'C:\\Program Files\\Common Files',
+        ...MACHINE_VARIABLES,
+        HOMEPATH: '\\Documents and Settings\\User',
+        PATHEXT: '.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH',
         ...PROCESSOR_VARIABLES,
         Path: 'C:\\WINDOWS\\system32;C:\\WINDOWS;C:\\WINDOWS\\System32\\Wbem',
         ProgramFiles: 'C:\\Program Files',
@@ -409,6 +419,9 @@ test('a process starts with the profile variables of the machine\'s layout', ()=
         APPDATA: 'C:\\Users\\User\\AppData\\Roaming',
         CommonProgramFiles: 'C:\\Program Files\\Common Files',
         LOCALAPPDATA: 'C:\\Users\\User\\AppData\\Local',
+        ...MACHINE_VARIABLES,
+        HOMEPATH: '\\Users\\User',
+        PATHEXT: '.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC',
         ...PROCESSOR_VARIABLES,
         Path: 'C:\\WINDOWS\\system32;C:\\WINDOWS;C:\\WINDOWS\\System32\\Wbem',
         ProgramData: 'C:\\ProgramData',
