@@ -53,8 +53,8 @@ export function createForming(state){
         refusedWhy,
         regionOfRecord,
         relinkStep, sampleCalls, sourcesChanged, stamp, storeHere, storedOwner, toPublish,
-        translatable, translatorLoading, translatorReady, translators, unqueue, waitedFor,
-        workerUrl } = rt;
+        translatable, translatorComes, translatorLoading, translatorReady, translators, unqueue,
+        waitedFor, workerUrl } = rt;
     /** A profiling run's entries batched as some region's callee, not met running: what a
      * block profile tells apart from code that ran (`regionBytes` in the diagnostics). */
     const calleesBatched = new Set();
@@ -333,8 +333,10 @@ export function createForming(state){
         const keeps = leaveOut.size > 0 || profiling
             ? null : (settings.store ?? null);
         // The steps that take over running regions go out alone: only with no
-        // batch out, and nothing goes beside them until they are back.
-        if (!batchesOut() && toPublish.length === 0)
+        // batch out, and nothing goes beside them until they are back. What they
+        // take over runs meanwhile, so they wait for a translator that may come.
+        if (!batchesOut() && toPublish.length === 0
+            && (freeTranslator() !== null || !translatorComes()))
         {
             postingAlone = true;
             try

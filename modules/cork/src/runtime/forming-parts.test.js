@@ -573,6 +573,65 @@ test('regions formed again with their calls\' callees are formed a share at a ca
     }
 });
 
+test('running regions are formed again by a translator alone, however long one is away',
+    async t=>{
+        if (!probeFeatures().tailCalls)
+        {
+            t.skip(NO_TAIL_CALLS);
+            return;
+        }
+        // The pool takes an idle translator back in quiet play: forming again then emitted
+        // here, up to a batch of regions in one frame.
+        const m = machine({ worker: true, translators: 0, callTargets: true, callReturn: false,
+            predictAfter: 1, ...ONE_A_CALL });
+        const idle = heldTranslator();
+        const at = 0x2000;
+        const run = ()=>{
+            m.setReg(1, 0);
+            m.setReg(2, 0);
+            m.setReg(4, 0x80000);
+            assert.equal(m.runtime.run(m.runtime.entryOf(at), 1_000_000).kind, 'halt');
+        };
+        try
+        {
+            m.runtime.attachTranslator?.(idle.adapter);
+            idle.ready();
+            m.runtime.detachTranslator?.(idle.adapter);
+            const { code, table, slots, f, g } = callingLoop(at);
+            m.write(at, code);
+            m.write(table, slots);
+            for (const hot of [f, g, at])
+            {
+                m.runtime.noteHot(hot, 0, 64);
+            }
+            await translateUntil(m, ()=>m.runtime.entryOf(at) >= 0);
+            const { reforms } = /** @type {any} */ (m.runtime.diagnostics());
+            for (let i = 0; i < 20; i++)
+            {
+                run();
+                await m.runtime.translatePending();
+                await turn();
+            }
+            assert.equal(/** @type {any} */ (m.runtime.diagnostics()).reforms, reforms,
+                'none on this thread');
+            const lent = heldTranslator();
+            m.runtime.attachTranslator?.(lent.adapter);
+            lent.ready();
+            for (let i = 0; i < 200 && lent.held.length === 0; i++)
+            {
+                run();
+                await m.runtime.translatePending();
+                await turn();
+            }
+            assert.equal(lent.held.length, 1, 'the translator lent next takes it');
+            assert.deepEqual(lent.held[0].relink.jobs.map((/** @type {any} */ job)=>job.entry), [at]);
+        }
+        finally
+        {
+            await m.runtime.flush();
+        }
+    });
+
 test('regions formed again with copies of their loops are formed a share at a call', async()=>{
     const m = machine({ worker: true, translators: 1, ...ONE_A_CALL });
     // mov ecx, 1000; L: call F; dec ecx; jnz L; hlt; F: inc edx; ret -- F is a block
