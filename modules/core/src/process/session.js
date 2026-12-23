@@ -10,6 +10,7 @@
  * layers, and the volume furnished as a fresh Windows has it.
  */
 
+import { FilesUnread } from '../system/files-unread.js';
 import { coalescedSaver, noted, normaliseSession, resolveStorage } from '../storage.js';
 import {
     SESSION_LAYER, createSessionSource,
@@ -100,7 +101,19 @@ export async function openSession(deps){
             queue.unsaved.clear();
         }
         catch (e){
-            events.emit('error', { reason: 'session-save', error: e });
+            if (!(e instanceof FilesUnread))
+            {
+                events.emit('error', { reason: 'session-save', error: e });
+                return;
+            }
+            // The rest is stored; these go with the next save, or the end's.
+            queue.unsaved.clear();
+            noted(queue.unsaved, e.files.map(({ path })=>({ kind: 'written', path })));
+            for (const { path, error } of e.files)
+            {
+                events.emit('loss', { api: 'session', detail: `${path} is not saved as it is now:`
+                    + ` some of its bundle could not be fetched (${error?.message ?? error})` });
+            }
         }
         finally
         {

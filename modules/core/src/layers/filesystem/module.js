@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { FilesUnread } from '../../system/files-unread.js';
 import { ErrorCode, fsError } from './internal/errors.js';
 import { Disposition, SeekFrom, createFileTable, createSharing } from './internal/handles.js';
 import { BLOCK_MISS } from './internal/bundle/source.js';
@@ -56,6 +57,35 @@ async function fetched(read, fetch){
     }
 }
 
+/** How long after a fetch failed the next is not made: a save of many files is one wait. */
+const REFUSED_MS = 5000;
+
+/**
+ * `fetch`, which for `ms` after it failed fails at once with the same reason: each failure
+ * has taken all of a bundle's retries, some 8 s with no connection.
+ *
+ * @param {number} ms @param {(blocks: any[]) => Promise<void>} fetch
+ */
+function refusedFor(ms, fetch){
+    /** @type {{ until: number, reason: any } | null} */
+    let refused = null;
+    return async(/** @type {any[]} */ blocks)=>{
+        if (refused && performance.now() < refused.until)
+        {
+            throw refused.reason;
+        }
+        try
+        {
+            await fetch(blocks);
+            refused = null;
+        }
+        catch (e){
+            refused = { until: performance.now() + ms, reason: e };
+            throw e;
+        }
+    };
+}
+
 /**
  * A file of the writable layer as `export` and `changesSince` hand it on: its
  * contents as the store keeps them, which a volume of the same kind takes in
@@ -99,7 +129,9 @@ const handedOut = (tree, components, path, fetch)=>{
     if (paged?.sourced)
     {
         const read = (offset = 0, length = size - offset)=>
-            fetched(()=>paged.read(offset, length), fetch);
+            fetched(()=>paged.read(offset, length), fetch).catch(e=>{
+                throw new FilesUnread([{ path, error: e }]);
+            });
         Object.defineProperties(entry, {
             size: { value: size, enumerable: true },
             read: { value: read, enumerable: true },
@@ -199,7 +231,8 @@ export function createFilesystemModule(){
         async create(config, host){
             const log = host.requireApi('log');
             /** @type {(blocks: any[]) => Promise<void>} */
-            const fetchBlocks = config?.fetchBlocks ?? (()=>Promise.resolve());
+            const fetchBlocks = refusedFor(REFUSED_MS,
+                config?.fetchBlocks ?? (()=>Promise.resolve()));
             /** Names `export` could not read, each said once. @type {Set<string>} */
             const unreadable = new Set();
             /**

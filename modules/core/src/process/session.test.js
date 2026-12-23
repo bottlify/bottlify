@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createEvents } from '../events.js';
 import { createFilesystemModule } from '../layers/filesystem/module.js';
+import { FilesUnread } from '../system/files-unread.js';
 import { logHost } from '../layers/log/testing.fixture.js';
 import { testPageFile } from './page-file.fixture.js';
 import { openSession } from './session.js';
@@ -150,6 +151,42 @@ test('a listener that throws at a failed save stops none of the saves after it',
     assert.match(String(shown.mock.calls[0]?.arguments[0]), /the listener's own/);
     await module.dispose();
 });
+
+test('a file a save could not read is said by its name and goes with the next, the rest stored',
+    async()=>{
+        /** @type {string[][]} */
+        const asked = [];
+        let offline = true;
+        const { module, deps, said, write } = await volumeWith((session, changes)=>{
+            asked.push(changes.map(change=>change.path).sort());
+            if (offline)
+            {
+                throw new FilesUnread([{ path: 'C:\\big.pak', error: new Error('offline') }]);
+            }
+        });
+        /** @type {string[]} */
+        const losses = [];
+        const events = { emit: (/** @type {string} */ name, /** @type {any} */ what)=>{
+            if (name === 'loss')
+            {
+                losses.push(what.detail);
+            }
+        } };
+        const system = /** @type {any} */ ({});
+        const first = await openSession({ ...deps, events, system });
+        await write('C:\\big.pak');
+        await write('C:\\save.dat');
+        await first.stopSaving();
+        offline = false;
+        // Nothing written since: the end of the next process tries it again.
+        const second = await openSession({ ...deps, events, system, inherited: true });
+        await second.stopSaving();
+        assert.deepEqual(asked, [['C:\\big.pak', 'C:\\save.dat'], ['C:\\big.pak']]);
+        assert.equal(losses.length, 1);
+        assert.match(losses[0], /^C:\\big\.pak is not saved/);
+        assert.deepEqual(said, []);
+        await module.dispose();
+    });
 
 /** Numbers under `most`, the same for one seed. @param {number} seed */
 function randomOf(seed){
