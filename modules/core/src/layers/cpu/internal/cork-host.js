@@ -1100,11 +1100,19 @@ export function createCorkHost(config){
             }
         }
         while (faultIn(frame));
-        // The frame table does not say whether the host meant to write: told as a read.
-        throw Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
-            { vector: PAGE_FAULT, address, code: 'GUEST_ACCESS', length: 1, mode: 'read',
-                ...inPageAt(address) });
+        throw noPage(address);
     };
+    /**
+     * The refused access of a frame that does not come back. The frame table does not say
+     * whether the host meant to write: told as a read.
+     *
+     * @param {number} address
+     */
+    const noPage = address=>Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
+        { vector: PAGE_FAULT, address, code: 'GUEST_ACCESS', length: 1, mode: 'read',
+            ...inPageAt(address) });
+    /** Whether frame `frame` is paged out, trimmed or not filled yet. @param {number} frame */
+    const isAway = frame=>frames !== null && (ramWords[entryWord(frame)] & FRAME_AWAY) !== 0;
     /** A space's memory: every frame of it given its own place in the run's memory. */
     const mapped = spaced && mmuWord >= 0;
     if (mapped && keptAt < 0)
@@ -1460,18 +1468,18 @@ export function createCorkHost(config){
         }
     };
     /**
-     * `faultIn` for an access the wasm tier has begun, whose instruction's bytes it reads on
-     * where they lie: their frame `code` is pinned meanwhile, as a wait for bytes leaves the
-     * section.
+     * `faultIn` for an access that goes on in frame `beside` where it lies - the wasm tier's
+     * instruction's bytes, the other end of a copy: that one is pinned meanwhile, as a wait
+     * for bytes or for room leaves the section.
      *
-     * @param {number} frame @param {number} code
+     * @param {number} frame @param {number} beside
      */
-    const bringBeside = (frame, code)=>{
+    const bringBeside = (frame, beside)=>{
         if (frames === null)
         {
             return false;
         }
-        const pinned = frames.pin(code * 0x10000, 0x10000) === 'ok';
+        const pinned = frames.pin(beside * 0x10000, 0x10000) === 'ok';
         try
         {
             return faultIn(frame);
@@ -1480,7 +1488,7 @@ export function createCorkHost(config){
         {
             if (pinned)
             {
-                frames.release(code * 0x10000, 0x10000);
+                frames.release(beside * 0x10000, 0x10000);
             }
         }
     };
@@ -2041,6 +2049,23 @@ export function createCorkHost(config){
             : (address + entryOf(address) * 0x10000) >>> 0;
     };
     /**
+     * Where `address` lies, for an access that goes on to `next`: both frames are in the
+     * memory after, and stay where they lie until the section is left.
+     *
+     * @param {number} address @param {number} next
+     */
+    const placedWith = (address, next)=>{
+        const at = placed(address);
+        while (isAway(frameOf(next)))
+        {
+            if (!bringBeside(frameOf(next), frameOf(address)))
+            {
+                throw noPage(next);
+            }
+        }
+        return at;
+    };
+    /**
      * The code byte at `address` for a report, 0 where none is backed: no frame is brought
      * back for it.
      *
@@ -2075,6 +2100,8 @@ export function createCorkHost(config){
     /**
      * Whether `[address, address + length)` lies in frames apart in the RAM: one
      * of its frames' entries is not the first's (one entry is one run of the RAM).
+     * A frame brought back may have put out one before it, so they are looked at
+     * again, and a range still coming back then is taken piece by piece.
      *
      * @param {number} address @param {number} length
      */
@@ -2083,15 +2110,30 @@ export function createCorkHost(config){
         {
             return false;
         }
-        const first = entryOf(address);
-        for (let frame = frameOf(address) + 1; frame <= frameOf(address + length - 1); frame++)
+        const low = frameOf(address);
+        const high = frameOf(address + length - 1);
+        if (low === high)
         {
-            if (entryOf(frame * 0x10000) !== first)
+            return false;
+        }
+        for (let look = 0; look < 2; look++)
+        {
+            const first = entryOf(address);
+            let brought = false;
+            for (let frame = low + 1; frame <= high; frame++)
             {
-                return true;
+                brought = isAway(frame) || brought;
+                if (entryOf(frame * 0x10000) !== first)
+                {
+                    return true;
+                }
+            }
+            if (!brought)
+            {
+                return false;
             }
         }
-        return false;
+        return true;
     };
     /**
      * The span in pieces each in one frame: its offset, length and where its
@@ -2233,8 +2275,9 @@ export function createCorkHost(config){
      */
     const splitWord = address=>{
         const size = 0x10000 - address % 0x10000;
-        const low = placed(address);
-        const high = placed(long ? address + size : (address + size) >>> 0);
+        const next = long ? address + size : (address + size) >>> 0;
+        const low = placedWith(address, next);
+        const high = placed(next);
         let word = 0;
         if (holds(low, size))
         {
@@ -4166,7 +4209,7 @@ export function createCorkHost(config){
                 : Math.min(left, 0x10000 - (target + done) % 0x10000,
                     0x10000 - (source + done) % 0x10000);
             const offset = up ? left - size : done;
-            const at = placed(target + offset);
+            const at = placedWith(target + offset, source + offset);
             const bytes = placed(source + offset);
             reach(at + size);
             if (!holds(bytes, size) || acrossEngine(at, size))
