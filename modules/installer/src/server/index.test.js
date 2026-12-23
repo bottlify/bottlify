@@ -175,7 +175,7 @@ test('a part that does not follow the last one is refused rather than leaving a 
     }
 });
 
-test('an upload begun again at 0 takes the place of the one that stopped, none of it left', async()=>{
+test('an upload begun again at 0 takes the place of the one that stopped', async()=>{
     const host = await serving();
     try
     {

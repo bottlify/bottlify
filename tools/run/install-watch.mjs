@@ -128,8 +128,8 @@ import { createMemoryDirectory }
 import { createDirectoryTranslationStore }
     from '../../modules/core/src/process/directory-translation-store.js';
 import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.fixture.js';
-import { archiveDisc, collectFrom, collectLayer, discOptions, placementOf, prefixOptions,
-    readZip } from '../../modules/installer/src/index.js';
+import { archiveMedia, collectFrom, collectLayer, discOptions, isDiscMedia, placementOf,
+    prefixOptions, readZip } from '../../modules/installer/src/index.js';
 import { bundleDir, hostFiles, number as numberOf, option, options } from '../lib/common.mjs';
 import * as recordFrames from '../../modules/cork/src/runtime/record-frame.js';
 
@@ -261,7 +261,7 @@ const besideSetup = ()=>readdirSync(dirname(file), { withFileTypes: true })
 /**
  * A disc image, or a zip built into one as the page builds it, mounted as D:
  * with the program it names started from there -- the autorun's, or the one
- * `--entry PATH` names on it.
+ * `--entry PATH` names on it; a zip of one program is that program on C:.
  */
 /** What an install came from, for `--collect`: the setup, or the disc built for it. */
 /** @type {any} */
@@ -270,9 +270,9 @@ const discMedia = async()=>{
     const name = basename(file);
     const bytes = new Uint8Array(readFileSync(file));
     const read = /\.zip$/i.test(name) ? readZip : null;
-    const disc = read ? archiveDisc(name, await read(new Blob([bytes]))) : { name, disc: bytes };
+    const disc = read ? archiveMedia(name, await read(new Blob([bytes]))) : { name, disc: bytes };
     collectable = disc;
-    return discOptions(disc, argv.includes('--entry')
+    return !isDiscMedia(disc) ? prefixOptions(disc) : discOptions(disc, argv.includes('--entry')
         ? { entry: argv[argv.indexOf('--entry') + 1] } : {});
 };
 const isDisc = !bundleId && /\.(iso|zip)$/i.test(file);
