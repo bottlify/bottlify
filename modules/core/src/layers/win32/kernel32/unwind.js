@@ -66,7 +66,8 @@ const CHAIN_LIMIT = 32;
  * @property {bigint[]} gpr     rax..r15, in the encoding's order.
  * @property {number} rip
  * @property {number} eflags
- * @property {Uint8Array} xmm   Sixteen registers of sixteen bytes.
+ * @property {Uint8Array} xmm   Sixteen registers of sixteen bytes, shared by a
+ *     context's copies: whoever changes one gives its context another array (`setXmm`).
  * @property {number} mxcsr
  */
 
@@ -76,8 +77,20 @@ const CHAIN_LIMIT = 32;
  */
 export const copyContext = context=>({
     gpr: context.gpr.slice(), rip: context.rip, eflags: context.eflags,
-    xmm: context.xmm.slice(), mxcsr: context.mxcsr,
+    xmm: context.xmm, mxcsr: context.mxcsr,
 });
+
+/**
+ * XMM registers of a context changed, from the byte `at` on: a walk copies its
+ * context for every frame, and hardly a frame saves one of them.
+ *
+ * @param {UnwindContext} context @param {number} at @param {Uint8Array} bytes
+ */
+export const setXmm = (context, at, bytes)=>{
+    const xmm = context.xmm.slice();
+    xmm.set(bytes, at);
+    context.xmm = xmm;
+};
 
 /**
  * RSP as an address, whole: a stack is below 4 GiB as the kernel lays them
@@ -321,15 +334,15 @@ export function createUnwinder(host){
      * specification allows one to be written -- `add rsp, n` or
      * `lea rsp, [frame register + n]` at most once, pops of non-volatile
      * registers, then a return or a jump out of the function -- and if so
-     * the context as it is once they have run.
+     * `context` is left as it is once they have run. The code is read to its
+     * end first: hardly a frame of a walk stands in one.
      *
      * @param {FunctionEntry} fn @param {number} pc @param {UnwindContext} context
      * @param {number} frameRegister
-     * @returns {UnwindContext | null}
+     * @returns {boolean}
      */
     const epilogue = (fn, pc, context, frameRegister)=>{
         const code = guestFields(guest, wholeAddress(pc), 48);
-        const after = copyContext(context);
         let at = 0;
         /** @param {number} offset */
         const s8 = offset=>code.getInt8(offset);
@@ -338,14 +351,17 @@ export function createUnwinder(host){
         /** @param {number} offset */
         const byte = offset=>offset < code.byteLength ? code.getUint8(offset) : -1;
         const wide = (byte(at) & 0xf8) === 0x48;
+        /** The register the stack pointer is made from, and what is added to it. */
+        let base = RSP;
+        let displacement = 0;
         if (wide && byte(at + 1) === 0x83 && byte(at + 2) === 0xc4)
         {
-            after.gpr[RSP] = BigInt(stackOf(after) + s8(at + 3));
+            displacement = s8(at + 3);
             at += 4;
         }
         else if (wide && byte(at + 1) === 0x81 && byte(at + 2) === 0xc4)
         {
-            after.gpr[RSP] = BigInt(stackOf(after) + s32(at + 3));
+            displacement = s32(at + 3);
             at += 7;
         }
         else if (wide && (byte(at) & 4) === 0 && byte(at + 1) === 0x8d
@@ -353,35 +369,31 @@ export function createUnwinder(host){
         {
             // lea rsp, [base + displacement]: only through the frame register.
             const modrm = byte(at + 2);
-            const base = (modrm & 7) | ((byte(at) & 1) << 3);
+            base = (modrm & 7) | ((byte(at) & 1) << 3);
             const mod = modrm >> 6;
             if (frameRegister === 0 || base !== frameRegister || (modrm & 7) === 4)
             {
-                return null;
+                return false;
             }
-            const displacement = mod === 1 ? s8(at + 3) : mod === 2 ? s32(at + 3) : 0;
-            after.gpr[RSP] = BigInt(addressIn(after, base) + displacement);
+            displacement = mod === 1 ? s8(at + 3) : mod === 2 ? s32(at + 3) : 0;
             at += 3 + (mod === 1 ? 1 : mod === 2 ? 4 : 0);
         }
-        for (;;)
+        const pops = at;
+        let popped = 0;
+        for (;; popped++)
         {
             const rex = (byte(at) & 0xf0) === 0x40 ? byte(at) : 0;
             const op = byte(at + (rex ? 1 : 0));
-            if (op >= 0x58 && op <= 0x5f && (rex & 0x0e) === 0)
+            if (op < 0x58 || op > 0x5f || (rex & 0x0e) !== 0)
             {
-                const register = (op - 0x58) | ((rex & 1) << 3);
-                const rsp = stackOf(after);
-                after.gpr[register] = guest.u64(rsp);
-                after.gpr[RSP] = BigInt(rsp + 8);
-                at += rex ? 2 : 1;
-                continue;
+                break;
             }
-            break;
+            at += rex ? 2 : 1;
         }
         const op = byte(at);
         const rexOp = (byte(at) & 0xf0) === 0x40 ? byte(at + 1) : -1;
-        const target = (/** @type {number} */ length, /** @type {number} */ displacement)=>
-            pc + at + length + displacement;
+        const target = (/** @type {number} */ length, /** @type {number} */ distance)=>
+            pc + at + length + distance;
         const outside = (/** @type {number} */ address)=>address < fn.begin || address >= fn.end;
         const ends = op === 0xc3
             || op === 0xc2
@@ -393,10 +405,19 @@ export function createUnwinder(host){
             || rexOp === 0xff && (byte(at + 2) === 0x25 || (byte(at + 2) & 0xf8) === 0xe0);
         if (!ends)
         {
-            return null;
+            return false;
         }
-        returnFrom(after);
-        return after;
+        context.gpr[RSP] = BigInt(addressIn(context, base) + displacement);
+        for (at = pops; popped > 0; popped--)
+        {
+            const rex = (byte(at) & 0xf0) === 0x40 ? byte(at) : 0;
+            const rsp = stackOf(context);
+            context.gpr[(byte(at + (rex ? 1 : 0)) - 0x58) | ((rex & 1) << 3)] = guest.u64(rsp);
+            context.gpr[RSP] = BigInt(rsp + 8);
+            at += rex ? 2 : 1;
+        }
+        returnFrom(context);
+        return true;
     };
 
     /**
@@ -432,10 +453,8 @@ export function createUnwinder(host){
             {
                 establisher = addressIn(context, head.frameRegister) - head.frameOffset * 16;
             }
-            const finished = epilogue(fn, at, context, head.frameRegister);
-            if (finished)
+            if (epilogue(fn, at, context, head.frameRegister))
             {
-                Object.assign(context, finished);
                 return { handler: 0, handlerData: 0, establisher };
             }
         }
@@ -499,12 +518,12 @@ export function createUnwinder(host){
                         context.gpr[opInfo] = guest.u64(frame + far(index + 1));
                         break;
                     case UWOP.SAVE_XMM128:
-                        guest.snapshot(frame + slot(index + 1) * 16, 16,
-                            context.xmm.subarray(opInfo * 16));
+                        setXmm(context, opInfo * 16,
+                            guest.snapshot(frame + slot(index + 1) * 16, 16));
                         break;
                     case UWOP.SAVE_XMM128_FAR:
-                        guest.snapshot(frame + far(index + 1), 16,
-                            context.xmm.subarray(opInfo * 16));
+                        setXmm(context, opInfo * 16,
+                            guest.snapshot(frame + far(index + 1), 16));
                         break;
                     case UWOP.PUSH_MACHFRAME:
                     {

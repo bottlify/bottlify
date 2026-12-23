@@ -40,7 +40,7 @@
 import { guestFields } from '../../../system/port.js';
 import { EXCEPTION_NONCONTINUABLE, STATUS } from './seh.js';
 import { createStackGuard } from './stack-guard.js';
-import { UNW_FLAG, copyContext, stackOf } from './unwind.js';
+import { UNW_FLAG, copyContext, setXmm, stackOf } from './unwind.js';
 import { pointerArg, wholeAddress } from '../common/pointers.js';
 
 /** EXCEPTION_RECORD at 64 bits: the code and flags, then quadword fields. */
@@ -498,7 +498,7 @@ export function createSeh64(host){
         context.rip = Number(view.getBigUint64(CONTEXT64.RIP, true));
         context.eflags = view.getUint32(CONTEXT64.EFLAGS, true);
         context.mxcsr = view.getUint32(CONTEXT64.MXCSR, true);
-        guest.snapshot(at + CONTEXT64.XMM0, 256, context.xmm);
+        setXmm(context, 0, guest.snapshot(at + CONTEXT64.XMM0, 256));
         return context;
     };
 
@@ -509,7 +509,8 @@ export function createSeh64(host){
     const resumeOwned = (context, below)=>host.continueAt({
         rip: wholeAddress(context.rip),
         rsp: stackOf(context),
-        long: { gpr: context.gpr, xmm: context.xmm, mxcsr: context.mxcsr },
+        // The thread's own from here on, changed in place by a SetThreadContext.
+        long: { gpr: context.gpr, xmm: context.xmm.slice(), mxcsr: context.mxcsr },
         ...below === undefined ? {} : { below },
     });
 
@@ -1318,7 +1319,7 @@ export function createSeh64(host){
         resume.rip = rip;
         resume.gpr[0] = BigInt(((value | 0) === 0 ? 1 : value) >>> 0);
         resume.mxcsr = view.getUint32(JUMP_BUFFER64.MXCSR, true);
-        resume.xmm.set(bytes.subarray(JUMP_BUFFER64.XMM6, JUMP_BUFFER64.SIZE), 6 * 16);
+        setXmm(resume, 6 * 16, bytes.subarray(JUMP_BUFFER64.XMM6, JUMP_BUFFER64.SIZE));
         host.setControlWord?.(view.getUint16(JUMP_BUFFER64.FPCSR, true));
         return pass.continueAt(resume);
     };
