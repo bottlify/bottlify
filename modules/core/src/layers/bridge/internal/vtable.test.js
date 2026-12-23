@@ -15,6 +15,8 @@ import assert from 'node:assert/strict';
 
 import { LONG_RSP, longMachine } from './long-machine.fixture.js';
 import { createVtables } from './vtable.js';
+import { driven } from './drive.js';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { withPointers } from '../../memory/pointers.fixture.js';
 
 const IID = '{00000001-0000-0000-C000-000000000046}';
@@ -322,6 +324,41 @@ test('objects whose lists are made afresh share the stubs of their shape, each i
         assert.equal(handlers.size, 8);
     });
 
+test('a high address does not box the words of every following method call', async()=>{
+    const { table, handlers } = interfaces();
+    const method = { name: 'Data', argBytes: 20, addresses: [2, 3],
+        /** @param {any} self @param {number[]} args */
+        invoke: (self, [size, array, count, flags])=>size ^ array ^ count ^ flags };
+    const pointer = table.publish({ ...object,
+        interfaceFor: ()=>({ id: IID, methods: [method] }) }, IID);
+    const read = handlers.get(`${IID}::Data`).handler;
+    const args = [pointer, 16, 0x401020, 0x401030, 0];
+    read(args);
+    read([pointer, 16, -4096, 0x401030, 0]);
+    const made = await bytesPerCall(()=>read(args));
+    assert.equal(read(args), 0);
+    assert.ok(made < 24, `${made} bytes a call after a high pointer`);
+});
+
+test('a method waiting for a guest step keeps the arguments it was called with', ()=>{
+    const { table, handlers } = interfaces();
+    /** @param {number[]} args */
+    function* steps(args){
+        yield { entry: 0x400000 };
+        return args[0];
+    }
+    const method = { name: 'Step', argBytes: 8,
+        /** @param {any} self @param {number[]} args */
+        invoke: (self, args)=>driven(steps(args)) };
+    const pointer = table.publish({ ...object,
+        interfaceFor: ()=>({ id: IID, methods: [method] }) }, IID);
+    const step = handlers.get(`${IID}::Step`).handler;
+    const first = step([pointer, 7]).steps;
+    first.next();
+    step([pointer, 11]);
+    assert.deepEqual(first.next(), { done: true, value: 7 });
+});
+
 test('a method hands its implementation one argument array, until a call answers late', ()=>{
     // The arguments after the interface pointer are copied into an array the
     // method keeps: one allocation at registration, none per call. An
@@ -492,6 +529,7 @@ function interfaces(){
     return {
         table,
         freed,
+        handlers,
         call,
         /** @param {number} pointer @param {string} iid @returns {number} the pointer answered */
         query(pointer, iid){

@@ -2047,6 +2047,22 @@ test('an answer is placed by its result kind, and a kind no dword answer places 
     }
 });
 
+test('a waiting call keeps both halves of a 64-bit argument across another call', ()=>{
+    const { dispatcher, r } = longMachine({ rcx: 0x1_0000_0010n });
+    /** @type {any[]} */
+    const calls = [];
+    dispatcher.register(1, { name: 'X!ReadLater', ...STDCALL, argBytes: 4,
+        /** @param {any} args */
+        handler: args=>{
+            calls.push(args);
+            return Promise.resolve(0);
+        } });
+    dispatcher.dispatch(1);
+    r.set('rcx', 0x2_0000_0020n);
+    dispatcher.dispatch(1);
+    assert.deepEqual(calls.map(args=>[args[0], args.high[0]]), [[16, 1], [32, 2]]);
+});
+
 test('a call that waits says whether its answer is an address, for the resume to widen it', ()=>{
     // An allocation that waits (a file mapped once its blocks are fetched):
     // the answer comes after the dispatcher has gone on, and RAX must take it
