@@ -335,7 +335,16 @@ function wordsAt(at, length){
 
 /** @param {number} length @returns {Int32Array} */
 export function i32Table(length){
-    return wordsAt(take(length * 4), length).fill(0);
+    return i32Room(length).fill(0);
+}
+
+/**
+ * A table holding what the last one there left, for what is written before it is read: one
+ * sized for the longest region is zeroed whole for each short one otherwise.
+ * @param {number} length @returns {Int32Array}
+ */
+export function i32Room(length){
+    return wordsAt(take(length * 4), length);
 }
 
 /**
@@ -421,7 +430,12 @@ function doublesAt(at, length){
 
 /** @param {number} length @returns {Float64Array} */
 export function f64Table(length){
-    return doublesAt(take(length * 8), length).fill(0);
+    return f64Room(length).fill(0);
+}
+
+/** `i32Room` of doubles. @param {number} length @returns {Float64Array} */
+export function f64Room(length){
+    return doublesAt(take(length * 8), length);
 }
 
 /** The doubles in a table of words just taken. @param {Int32Array} table */
