@@ -722,7 +722,7 @@
  "modules/core/src/layers/win32/msi/record.js": 1,
  "modules/core/src/layers/win32/msi/registration.js": 2,
  "modules/core/src/layers/win32/msi/removal.js": 1,
- "modules/core/src/layers/win32/msi/session.js": 6,
+ "modules/core/src/layers/win32/msi/session.js": 5,
  "modules/core/src/layers/win32/msi/sql.js": 2,
  "modules/core/src/layers/win32/msi/summary.js": 1,
  "modules/core/src/layers/win32/msi/system.js": 1,

@@ -77,13 +77,23 @@
  */
 
 /**
+ * What an installation changed, to be undone (`rollback.js`).
+ *
+ * @typedef {Object} Rollback
+ * @property {(undo: () => unknown) => void} step  Work an undoing does, last first.
+ * @property {(path: string) => void} created  A file made past the recorder.
+ * @property {() => Promise<void>} undo  Everything back as it was.
+ * @property {() => void} settle  The changes stay: what was kept to undo them goes.
+ */
+
+/**
  * @typedef {Object} Engine
  * @property {import('./session.js').Session} session
  * @property {unknown} thread  Whose call the installation answers, where its libraries run.
  * @property {EngineHost} host
  * @property {Set<string>} ran   Custom actions that ran, for the once-only kinds.
  * @property {boolean} executing  In the execute sequence rather than the UI one.
- * @property {import('./rollback.js').Rollback | null} [rollback]  What is changed, to be
+ * @property {Rollback | null} [rollback]  What is changed, to be
  *     undone, from InstallInitialize until InstallFinalize.
  * @property {{ run: () => Promise<number> }[]} commit  Commit custom actions, after the script.
  * @property {{ name: string, wait: boolean, over: boolean, done: Promise<number | null>,
