@@ -1183,7 +1183,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
      */
     let clip = null;
     /** The words this library's guest code reads, ShowCursor's display count among them. */
-    const userWords = createUserWords(host);
+    const userWords = host.words ?? createUserWords(host);
     /** Whether SetCursor named the null cursor, which hides it whatever the count says. */
     let cursorIsNull = false;
     /** The last picture handed up, so only a change is ever reported. */

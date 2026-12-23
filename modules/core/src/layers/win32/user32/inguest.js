@@ -11,7 +11,7 @@
  * written.
  */
 
-/** @typedef {import('../msvcrt/guest-code.js').GuestMemory} Guest */
+/** @typedef {import('../msvcrt/guest-code.js').Guest} Guest */
 /** @typedef {import('../msvcrt/guest-code.js').u32} u32 */
 /** @typedef {import('../msvcrt/guest-code.js').i32} i32 */
 /** @typedef {import('../msvcrt/guest-code.js').ptr} ptr */
@@ -66,4 +66,24 @@ export function ShowCursor({ i32, compareExchange, host }, show){
         return host();
     }
     return next;
+}
+
+/**
+ * BOOL PeekMessage(LPMSG, HWND, UINT, UINT, UINT), in either encoding: FALSE while the
+ * calling thread's word says its queue is empty. A look that filters is the host's.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest @param {ptr} message @param {ptr} window @param {u32} first
+ * @param {u32} last @param {u32} remove
+ * @returns {i32}
+ */
+export function PeekMessage({ u32, teb, host, pointerBytes }, message, window, first, last,
+    remove) // eslint-disable-line no-unused-vars
+{
+    if (window !== 0 || first !== 0 || last !== 0
+        || u32(teb() + (pointerBytes === 8 ? 0x800 : 0x6cc)) === 0)
+    {
+        return host();
+    }
+    return 0;
 }

@@ -25,6 +25,13 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['i32', 'compareExchange', 'host'],
         wide: true,
     },
+    PeekMessage: {
+        convention: 'stdcall',
+        params: ['ptr', 'ptr', 'u32', 'u32', 'u32'],
+        returns: 'i32',
+        uses: ['u32', 'teb', 'host', 'pointerBytes'],
+        wide: true,
+    },
 });
 
 export const COMPILED = declareGuestCode('layers/win32/user32/inguest.js', FUNCTIONS, {

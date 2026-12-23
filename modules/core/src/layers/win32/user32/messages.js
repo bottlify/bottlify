@@ -380,12 +380,23 @@ export function createMessageQueue(options = {}){
         return look;
     };
     /**
+     * Told that a queue found empty may be so no longer: the thread's, or every
+     * one's for null. The guest answers a look at an empty queue by itself
+     * until then (`user-words.js`).
+     *
+     * @type {((thread: number | null) => void) | null}
+     */
+    let stirred = null;
+    /** @param {number | null} thread */
+    const stir = thread=>stirred?.(thread);
+    /**
      * News of a class for a thread. A message whichever thread looks first
      * may take is news to every thread.
      *
      * @param {number | null} thread @param {number} classes
      */
     const arrived = (thread, classes)=>{
+        stir(thread);
         for (const listener of newsListeners)
         {
             listener(thread, classes);
@@ -1090,6 +1101,8 @@ export function createMessageQueue(options = {}){
         }
         threadOf.set(entry, thread);
         pending.push(entry);
+        // Again, now that it is there: a listener may have looked in between.
+        stir(thread);
         posted++;
     };
 
@@ -1373,6 +1386,7 @@ export function createMessageQueue(options = {}){
                 thread: (hwnd >>> 0) === 0 ? currentThread() : null,
             };
             timers.set(key, timer);
+            stir(null);
             timerBySlot[timer.slot] = timer;
             // Set again, it keeps its place among the timers due with it.
             if (was)
@@ -1450,6 +1464,7 @@ export function createMessageQueue(options = {}){
             const was = later.get(key);
             const entry = { key, slot: was ? was.slot : laterDeadlines.claim(), make };
             later.set(key, entry);
+            stir(null);
             laterBySlot[entry.slot] = entry;
             // Asked again, it keeps its place among the messages due with it.
             if (was)
@@ -1681,6 +1696,24 @@ export function createMessageQueue(options = {}){
         sent(thread){
             arrived(thread, QS_SENDMESSAGE);
         },
+
+        /**
+         * Tells `listener` whenever a queue found empty may be so no longer.
+         *
+         * @param {(thread: number | null) => void} listener
+         */
+        whenStirred(listener){
+            stirred = listener;
+        },
+
+        /** What the window half knows changes a look's answer. */
+        stir,
+
+        /**
+         * Whether a queue just found empty stays so until it is stirred: a
+         * timer, or a message asked for later, comes due with the clock alone.
+         */
+        restful: ()=>timers.size === 0 && later.size === 0,
 
         /**
          * Tells `listener` of every arrival as it comes: the thread it is for

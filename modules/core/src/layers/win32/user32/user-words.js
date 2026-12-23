@@ -6,14 +6,18 @@
 
 import { placeCompiled } from '../../../system/guest-code.js';
 import { struct } from '../../../system/layout.js';
+import { TEB, TEB64 } from '../kernel32/teb.js';
 import { COMPILED } from './inguest.calls.js';
+import { threadIdOf } from './messages.js';
 
 /**
  * What user32 keeps in the program's memory for its own guest code to read
  * (`inguest.js`): the cursor's position and ShowCursor's count. Each is one
  * dword, so a thread on another executor never reads half of a change. The
  * position is the host's to write, as the input layer moves the cursor; the
- * count is changed by both sides with one exchange.
+ * count is changed by both sides with one exchange. And one word a thread, in
+ * its block's Win32ClientInfo, where Windows' user32 keeps its own: that the
+ * thread's queue is empty.
  */
 
 /** The block: the same at either width, no word of it being a pointer. */
@@ -45,6 +49,14 @@ export function createUserWords(host){
         && allocateCode !== undefined && compareExchangeU32 !== undefined;
     /** The block's address: 0 before the first bind, and where memory has no room. */
     let block = 0;
+    const clientInfo = (host.pointerSize === 8 ? TEB64 : TEB).WIN32_CLIENT_INFO;
+    /** The blocks of the threads whose word says their queue is empty, by id. @type {Map<number, number>} */
+    const resting = new Map();
+    /** @param {number} thread @param {number} teb */
+    const wake = (thread, teb)=>{
+        guest.set32(teb + clientInfo, 0);
+        resting.delete(thread);
+    };
     /** ShowCursor's count while there is no block. */
     let showCount = 0;
 
@@ -86,22 +98,58 @@ export function createUserWords(host){
         },
 
         /**
+         * A look at everything in a thread's queue found nothing, and only
+         * `stirred` will change that. @param {any} thread
+         */
+        queueEmpty(thread){
+            const id = threadIdOf(thread);
+            const teb = thread?.tebAddress ?? 0;
+            if (usable && id !== null && teb !== 0 && !resting.has(id))
+            {
+                guest.set32(teb + clientInfo, 1);
+                resting.set(id, teb);
+            }
+        },
+
+        /** The thread's queue, or every one for null, may have something. @param {number | null} thread */
+        stirred: thread=>{
+            if (resting.size === 0)
+            {
+                return;
+            }
+            if (thread === null)
+            {
+                resting.forEach((teb, id)=>wake(id, teb));
+                return;
+            }
+            const teb = resting.get(thread);
+            if (teb !== undefined)
+            {
+                wake(thread, teb);
+            }
+        },
+
+        /** Its block is given back: written no more. @param {any} thread */
+        threadEnded: thread=>void resting.delete(threadIdOf(thread) ?? thread),
+
+        /**
          * An export with its guest code, `entry` answering what the words do not say.
          *
          * @template T
-         * @param {keyof typeof COMPILED} name @param {T} entry
+         * @param {string} name @param {T} entry
+         * @param {keyof typeof COMPILED} [routine]  the export's own name unless given
          * @returns {T}
          */
-        inGuest: (name, entry)=>(!usable ? entry : {
+        inGuest: (name, entry, routine = /** @type {keyof typeof COMPILED} */ (name))=>(!usable ? entry : {
             ...entry,
             guestLong: true,
             /** @param {{ register: (name: string, entry: any) => number }} builder */
             guest: builder=>{
                 const trap = builder.register(`USER32.dll!${name}`, entry);
                 place();
-                return block === 0 ? trap
-                    : placeCompiled(COMPILED[name].at(host.pointerSize === 8 ? 64 : 32), trap,
-                        { allocateCode, guest }, { USER_WORDS: block });
+                const compiled = COMPILED[routine].at(host.pointerSize === 8 ? 64 : 32);
+                return block === 0 ? trap : placeCompiled(compiled, trap, { allocateCode, guest },
+                    compiled?.tables ? { USER_WORDS: block } : {});
             },
         }),
     };

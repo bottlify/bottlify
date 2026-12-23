@@ -8,14 +8,16 @@
  * user32's guest code (`inguest.js`) answers and writes as its JavaScript,
  * input by input, through its i386 and its x86-64: positions in and out of
  * what the cursor's word holds, a null pointer, counts on either side of zero
- * and at a LONG's ends. Against the host's own handlers it is held by
- * `user-words.itest.js`.
+ * and at a LONG's ends, a queue resting or not and a look at a part of it.
+ * Against the host's own handlers it is held by `user-words.itest.js` and
+ * `queue-words.itest.js`.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { compiledAt } from '../../../system/guest-code.js';
+import { TEB, TEB64 } from '../kernel32/teb.js';
 import { COMPILED } from './inguest.calls.js';
 import * as sources from './inguest.js';
 import { CURSOR_UNKNOWN, USER_WORD, cursorWord } from './user-words.js';
@@ -27,7 +29,8 @@ const POINT = DATA + 0x20;
 const placedOf = (/** @type {32 | 64} */ bits)=>Object.fromEntries(
     Object.entries(COMPILED).map(([name, fn])=>{
         const record = /** @type {any} */ (fn.at(bits));
-        return [name, { ...record, code: compiledAt(record, 0, 0, { USER_WORDS: DATA }) }];
+        return [name, { ...record, code: compiledAt(record, 0, 0,
+            record.tables ? { USER_WORDS: DATA } : {}) }];
     }));
 sources.USER_WORDS[0] = DATA;
 const { same } = equivalence(/** @type {any} */ (placedOf(32)), sources, undefined,
@@ -67,5 +70,23 @@ test('GetCursorPos and ShowCursor in the guest answer and write as their JavaScr
         const memory = /** @type {[number, Uint8Array][]} */ ([[DATA, bytes]]);
         same('GetCursorPos', { stack: [next() % 8 === 0 ? 0 : POINT], memory }, HANDED);
         same('ShowCursor', { stack: [[0, 1, 0xffffffff, next()][next() % 4]], memory }, HANDED);
+    }
+});
+
+test('PeekMessage in the guest answers by the calling thread\'s word, or hands over', ()=>{
+    const next = random(9);
+    for (let round = 0; round < 120; round++)
+    {
+        const teb = DATA + 0x1000 * (1 + next() % 2);
+        const block = new Uint8Array(0x840).fill(0x5a);
+        const view = new DataView(block.buffer);
+        const resting = next() % 2;
+        view.setUint32(TEB.WIN32_CLIENT_INFO, resting, true);
+        view.setUint32(TEB64.WIN32_CLIENT_INFO, resting, true);
+        const some = ()=>(next() % 4 === 0 ? next() : 0);
+        const stack = [POINT, some(), some(), some(), next() % 2];
+        const { handedOver } = same('PeekMessage', { stack, teb,
+            memory: /** @type {[number, Uint8Array][]} */ ([[teb, block]]) }, HANDED);
+        assert.equal(handedOver, resting === 0 || stack.slice(1, 4).some(Boolean));
     }
 });

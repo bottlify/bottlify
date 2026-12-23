@@ -271,7 +271,10 @@ sequenceDiagram
   touches it. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
   keeps. GetCursorPos reads the cursor from a word the host writes at each move, and ShowCursor
   changes its count there, the host called only as the count crosses zero and the cursor shows or
-  hides ([`user-words.js`](../../modules/core/src/layers/win32/user32/user-words.js)). Others are written once in JavaScript, marked `@guestCode`, and compiled to i386 by the
+  hides. PeekMessage of a whole queue answers there while the thread's word says the queue is
+  empty: the host says so after a look that found nothing, and takes it back at anything that may
+  be found - a post, a sent message, a paint owed, a timer set, something drawn and not yet shown
+  ([`user-words.js`](../../modules/core/src/layers/win32/user32/user-words.js)). Others are written once in JavaScript, marked `@guestCode`, and compiled to i386 by the
   build ([`core/scripts/guest-code/`](../../modules/core/scripts/guest-code/)): the compiled bytes sit beside the source as `*.x86.js`. The
   JavaScript stays the host's handler and the reference a test holds the x86 to, and
   `return host()` hands a rare case to that handler. For a 64-bit process the same source is
