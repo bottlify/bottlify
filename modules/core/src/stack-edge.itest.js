@@ -114,7 +114,7 @@ const exitOf = async(t, executable, config)=>{
 };
 
 /** In one run a read tests no page of memory never given, nor a store through esp any page:
- * past the top neither faults there (docs/architecture/cork.md). */
+ * past the top neither faults there (roadmap/decisions.md A79, A285; closed-reads.itest.js). */
 const UNTESTED = ['a read', 'an SSE read', 'a push'];
 
 for (const [bits, config, form] of /** @type {[32 | 64, object, string][]} */ ([

@@ -154,12 +154,13 @@ address is past the run's reach, or a page with `AWAY` (a frame off its home, or
 leaves before the instruction with a vector of its own; today it leaves as a fault, and the host
 finds out which. The interpreter makes the access, or faults it if the page is closed.
 
-1. **How often one is left for the other.** A region counts its misses. At the eighth (guessed; to be
-   measured) its key joins `tabledKeys`, beside `ownKeys` and `frameFallbacks` in `variants.js`, the
-   region is unpublished as `frameMissed` does it, and it is formed again reading the table. A loop
-   that misses every turn is interpreted for eight turns and until the new code is there, then never
-   leaves for this again. It does not go back to flat by itself: one that did could change sides for
-   ever. A relink may, when no frame is off its home any more.
+1. **How often one is left for the other.** A region counts its misses. At the eighth (guessed; to
+   be measured) within one span of the run's instructions, as `heldMissed` counts (`HELD_SPAN`),
+   its key joins `tabledKeys`, beside `ownKeys` and `frameFallbacks` in `variants.js`, the region
+   is unpublished as `frameMissed` does it, and it is formed again reading the table. A miss an
+   hour never adds up. A loop that misses every turn is interpreted for eight turns and until the
+   new code is there, then never leaves for this again. It does not go back to flat by itself: one
+   that did could change sides for ever. A relink may, when no frame is off its home any more.
 2. **What tells the two apart.** `flat` is a field of a region's record and `-f` a part of its
    store key already, but every place that forms asks the process (`!rt.mapped`, seven of them);
    they would ask the key. A module's mode is an option of the whole module, and batches, relinks
@@ -175,6 +176,17 @@ finds out which. The interpreter makes the access, or faults it if the page is c
    and `runHoled` / `runWhole` choose tested or untested reads, not the table. No drop of the whole
    process is left: Cellar gives a run up (`WINDOW_LEFT`) where its readers have no page flags, which
    this host always passes, or as the space ends, when nothing of the process runs.
+   **What tests no page.** While every frame of the run is home, a read compares with the run's
+   ends alone and an access through esp tests nothing, so neither would see a frame moved. None
+   moves then. Before a frame that has a home may lie elsewhere (its home another's for good, a
+   page at two addresses, a file read later, a frame put out), Cellar raises the run's state to
+   `WINDOW_AWAY` and waits until every section entered before has ended (`mayStray`, `mayGo`);
+   each executor looks at the state as it enters a slice and after each crossing (`followRun`),
+   and drops the regions that test nothing (`runHoled`). A stack's frames are covered by the same.
+   That state is the process's, and its price is tested reads and stores until all are home again
+   (`becomeWhole`). A reservation past the run's reach does not raise it, so a program of sixteen
+   pieces does not pay it for them. How often games stand in it is not known: `readSwitches` and
+   `runHomes` in the diagnostics say it of a run.
 4. **The wasm.** Two variants of one region are never published together, so what is held twice is the
    old module until its last region goes. The rows of the bench miss nothing. Counted as `tabled`
    regions and their bytes in the diagnostics, on the rows, `pieces.c` and Doom's record.
@@ -182,7 +194,9 @@ finds out which. The interpreter makes the access, or faults it if the page is c
    seeded programs at both widths with pointers into the run, past it and past 4 GiB, and between
    turns a frame put out, brought back, laid off its home, unmapped, given again or closed; flat with
    the marks, all on the table and interpreted compared in registers, memory and faults. It has to
-   fail with the `AWAY` test taken out.
+   fail with the `AWAY` test taken out. Two cases are met on purpose: a stack's frame laid off its
+   home between two pushes, and a frame in mid-run moved while a plain read's loop runs on another
+   executor.
 
 At 64 bits besides: Cellar's window asked for by a long process, `inRun` and `flatAddressing` taking a
 space past 4 GiB, a read's compare on the whole address, and a store's test of the high half.
