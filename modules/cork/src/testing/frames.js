@@ -106,6 +106,25 @@ export function scrambleFramesMoving(memory, layout, seed, runs = []){
 }
 
 /**
+ * The parts of `length` bytes from a guest address that lie each in one frame, whose entry
+ * says where all of it lies: looked up a byte, the entry was most of a guest-code gate's time.
+ *
+ * @param {number} ramBase @param {(address: number) => number} place
+ * @param {number} address @param {number} length
+ * @param {(at: number, from: number, size: number) => void} part  where it lies in the
+ *     memory, how far into the range it is, and its bytes
+ */
+function eachFrame(ramBase, place, address, length, part){
+    for (let from = 0; from < length;)
+    {
+        const start = (address + from) >>> 0;
+        const size = Math.min(length - from, FRAME - start % FRAME);
+        part(ramBase + place(start), from, size);
+        from += size;
+    }
+}
+
+/**
  * `length` bytes of guest memory from `address`, read where each lies.
  *
  * @param {Uint8Array} bytes  the whole memory
@@ -114,10 +133,9 @@ export function scrambleFramesMoving(memory, layout, seed, runs = []){
  */
 export function readPlaced(bytes, ramBase, place, address, length){
     const out = new Uint8Array(length);
-    for (let i = 0; i < length; i++)
-    {
-        out[i] = bytes[ramBase + place((address + i) >>> 0)];
-    }
+    eachFrame(ramBase, place, address, length, (at, from, size)=>{
+        out.set(bytes.subarray(at, at + size), from);
+    });
     return out;
 }
 
@@ -129,8 +147,10 @@ export function readPlaced(bytes, ramBase, place, address, length){
  * @param {number} address @param {ArrayLike<number>} data
  */
 export function writePlaced(bytes, ramBase, place, address, data){
-    for (let i = 0; i < data.length; i++)
-    {
-        bytes[ramBase + place((address + i) >>> 0)] = data[i];
-    }
+    eachFrame(ramBase, place, address, data.length, (at, from, size)=>{
+        for (let i = 0; i < size; i++)
+        {
+            bytes[at + i] = data[from + i];
+        }
+    });
 }
