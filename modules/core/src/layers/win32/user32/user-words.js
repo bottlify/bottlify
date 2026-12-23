@@ -12,16 +12,16 @@ import { threadIdOf } from './messages.js';
 
 /**
  * What user32 keeps in the program's memory for its own guest code to read
- * (`inguest.js`): the cursor's position and ShowCursor's count. Each is one
- * dword, so a thread on another executor never reads half of a change. The
- * position is the host's to write, as the input layer moves the cursor; the
- * count is changed by both sides with one exchange. And one word a thread, in
- * its block's Win32ClientInfo, where Windows' user32 keeps its own: that the
- * thread's queue is empty.
+ * (`inguest.js`), a dword each, so that no thread reads half of a change: the
+ * cursor's position, the input layer's to write; ShowCursor's count, changed by
+ * both sides with one exchange; the run's foreground window, written by the
+ * run's thread (`manager.js`'s `mirror`). And one a thread, in its block's
+ * Win32ClientInfo, where Windows' user32 keeps its own: its queue is empty.
  */
 
 /** The block: the same at either width, no word of it being a pointer. */
-export const USER_WORD = struct([['CURSOR', 'u32'], ['SHOW_COUNT', 'i32']]).at(4);
+export const USER_WORD = struct([['CURSOR', 'u32'], ['SHOW_COUNT', 'i32'],
+    ['FOREGROUND', 'u32']]).at(4);
 
 /** The cursor's word where it does not say the position: the host is asked. */
 export const CURSOR_UNKNOWN = 0x80008000;
@@ -32,18 +32,23 @@ export const cursorWord = (/** @type {number} */ x, /** @type {number} */ y)=>(
         ? (x & 0xffff | y << 16) >>> 0 : CURSOR_UNKNOWN);
 
 /**
- * `userWords: false` keeps no words, every call the host's. `whenCursorMoves` tells its
- * listener where the cursor is, now and at every move; without it the host answers that.
+ * `userWords: false`: no words. `whenCursorMoves` tells its listener where the cursor is, now
+ * and at every move. `wordsOver`: a word the run's thread can write, or null.
  *
  * @typedef {{ guest: import('../common/guest.js').Guest, pointerSize?: number,
- *     userWords?: boolean, allocate?: (bytes: number) => number,
- *     allocateCode?: (bytes: number) => number,
+ *     userWords?: boolean, allocate?: Bytes, allocateCode?: Bytes,
  *     compareExchangeU32?: (address: number, expected: number, value: number) => number,
- *     whenCursorMoves?: (listener: (x: number, y: number) => void) => void }} UserWordsHost
+ *     whenCursorMoves?: (listener: (x: number, y: number) => void) => void,
+ *     wordsOver?: (address: number, bytes: number) => Int32Array | null }} UserWordsHost
  */
+/** @typedef {(bytes: number) => number} Bytes  An address, 0 where there is no room. */
 
-/** @param {UserWordsHost} host */
-export function createUserWords(host){
+/**
+ * @param {UserWordsHost} host
+ * @param {(word: Int32Array) => void} [mirrorForeground]  has the run keep its foreground
+ *     window in the word
+ */
+export function createUserWords(host, mirrorForeground){
     const { guest, allocate, allocateCode, compareExchangeU32 } = host;
     const usable = host.userWords !== false && allocate !== undefined
         && allocateCode !== undefined && compareExchangeU32 !== undefined;
@@ -70,8 +75,14 @@ export function createUserWords(host){
         {
             guest.set32(block + USER_WORD.CURSOR, CURSOR_UNKNOWN);
             guest.set32(block + USER_WORD.SHOW_COUNT, showCount);
+            guest.set32(block + USER_WORD.FOREGROUND, 0);
             host.whenCursorMoves?.((x, y)=>
                 guest.set32(block + USER_WORD.CURSOR, cursorWord(x, y)));
+            const word = host.wordsOver?.(block + USER_WORD.FOREGROUND, 4) ?? null;
+            if (word !== null)
+            {
+                mirrorForeground?.(word);
+            }
         }
     };
 

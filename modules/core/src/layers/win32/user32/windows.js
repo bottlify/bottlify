@@ -1003,6 +1003,7 @@ const MAX_WINDOW_TEXT = 1 << 16;
  * @property {boolean} [userWords]  false: no such words, every call the host's.
  * @property {(bytes: number) => number} [allocateCode]  Pages for guest code.
  * @property {(address: number, expected: number, value: number) => number} [compareExchangeU32]
+ * @property {(address: number, bytes: number) => Int32Array | null} [wordsOver]
  * @property {(key: number) => number} [keyState]
  *           Whether a virtual key is down, as GetKeyState reports it: the
  *           high bit set while it is held. Absent means nothing is pressed,
@@ -1155,10 +1156,6 @@ export function createWindowFunctions(host){
         layoutRevision++;
         host.queue.stir?.(null);
     };
-    /** What this library's guest code reads (`user-words.js`). */
-    const userWords = createUserWords(host);
-    host.queue.whenStirred?.(userWords.stirred);
-    host.onThreadEnd?.(userWords.threadEnded);
     for (const change of /** @type {const} */ (['set', 'delete', 'clear']))
     {
         const plain = windows[change].bind(windows);
@@ -1169,6 +1166,10 @@ export function createWindowFunctions(host){
     }
     const processId = host.processId ?? 0x1000;
     const directory = host.directory ?? createWindowDirectory();
+    /** What this library's guest code reads (`user-words.js`). */
+    const userWords = createUserWords(host, word=>directory.mirror?.(processId, word));
+    host.queue.whenStirred?.(userWords.stirred);
+    host.onThreadEnd?.(userWords.threadEnded);
 
     /**
      * Resolves the argument every API takes where a class name is declared. It

@@ -44,6 +44,7 @@ test('the places the guest code reads are the block\'s', async()=>{
     assert.equal(literal('CURSOR'), USER_WORD.CURSOR);
     assert.equal(literal('SHOW_COUNT'), USER_WORD.SHOW_COUNT);
     assert.equal(literal('UNKNOWN'), CURSOR_UNKNOWN);
+    assert.equal(literal('FOREGROUND'), USER_WORD.FOREGROUND);
 });
 
 test('a position past 16 bits, or one the word\'s own mark would be, is the host\'s to say', ()=>{
@@ -57,7 +58,7 @@ test('a position past 16 bits, or one the word\'s own mark would be, is the host
     }
 });
 
-test('GetCursorPos and ShowCursor in the guest answer and write as their JavaScript', ()=>{
+test('the words in the guest are answered and written as in their JavaScript', ()=>{
     const next = random(5);
     const words = [CURSOR_UNKNOWN, 0, 0xffffffff, cursorWord(-0x7fff, 0x7fff)];
     const counts = [0, -1, 1, -2, 0x7fffffff, -0x80000000];
@@ -68,6 +69,10 @@ test('GetCursorPos and ShowCursor in the guest answer and write as their JavaScr
         view.setUint32(USER_WORD.CURSOR, words[next() % 8] ?? next(), true);
         view.setInt32(USER_WORD.SHOW_COUNT, counts[next() % 8] ?? next() | 0, true);
         const memory = /** @type {[number, Uint8Array][]} */ ([[DATA, bytes]]);
+        const hwnd = next() % 3 === 0 ? 0 : next();
+        view.setUint32(USER_WORD.FOREGROUND, hwnd, true);
+        const asked = same('GetForegroundWindow', { stack: [], memory }, HANDED);
+        assert.equal(asked.eax, hwnd || HANDED.host());
         same('GetCursorPos', { stack: [next() % 8 === 0 ? 0 : POINT], memory }, HANDED);
         same('ShowCursor', { stack: [[0, 1, 0xffffffff, next()][next() % 4]], memory }, HANDED);
     }

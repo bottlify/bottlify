@@ -39,6 +39,7 @@ export const held = (/** @type {string} */ name)=>({ value: name });
  * @property {(name: string, args?: Argument[]) => void} call
  * @property {() => void} fold  EAX into the exit code.
  * @property {(name: string, offset?: number) => void} foldWord  A dword of the data into it.
+ * @property {(one: string, other: string) => void} foldSame  Whether two dwords are the same.
  * @property {(name: string, offset: number, value: number) => void} store
  * @property {(name: string, offset?: number) => void} keep  EAX or RAX into a data entry.
  * @property {(name: string) => void} load  A data entry's pointer into EAX or RAX.
@@ -136,6 +137,12 @@ export function widthProgram(bits, { imports, data = {}, text = {}, routines = {
                     fold: ()=>put(0x6b, 0xff, 0x1f, 0x01, 0xc7),
                     foldWord(name, offset = 0){
                         operand([0x8b, 0x05], placed(name) + offset);
+                        w.fold();
+                    },
+                    foldSame(one, other){
+                        operand([0x8b, 0x05], placed(one));
+                        operand([0x3b, 0x05], placed(other));
+                        put(0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0); // sete al; movzx eax, al
                         w.fold();
                     },
                     store(name, offset, value){

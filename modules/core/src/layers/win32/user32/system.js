@@ -6793,13 +6793,13 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         },
 
         /** The run's: another program's window when another program has it. */
-        GetForegroundWindow: {
+        GetForegroundWindow: userWords.inGuest('GetForegroundWindow', {
             sig: 'HWND GetForegroundWindow(void)',
             handler: ()=>{
                 const run = host.runForeground?.() ?? 0;
                 return run !== 0 ? run : programs(host.active?.() ?? 0);
             },
-        },
+        }),
 
         /**
          * The window the keyboard goes to, which is a control more often

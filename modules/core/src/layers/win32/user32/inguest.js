@@ -19,6 +19,7 @@
 /** Where each word lies in the block (`user-words.js`'s USER_WORD). */
 const CURSOR = 0;
 const SHOW_COUNT = 4;
+const FOREGROUND = 8;
 /** The cursor's word where it does not say the position (`CURSOR_UNKNOWN`). */
 const UNKNOWN = 0x80008000;
 
@@ -66,6 +67,23 @@ export function ShowCursor({ i32, compareExchange, host }, show){
         return host();
     }
     return next;
+}
+
+/**
+ * HWND GetForegroundWindow(void): the run's, or at none the host's to say, which
+ * looks for a window of the program's own.
+ *
+ * @guestCode stdcall
+ * @param {Guest} guest
+ * @returns {u32}
+ */
+export function GetForegroundWindow({ u32, host }){
+    const hwnd = u32(USER_WORDS[0] + FOREGROUND);
+    if (hwnd === 0)
+    {
+        return host();
+    }
+    return hwnd;
 }
 
 /**

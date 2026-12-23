@@ -25,6 +25,13 @@ const FUNCTIONS = /** @type {const} */ ({
         uses: ['i32', 'compareExchange', 'host'],
         wide: true,
     },
+    GetForegroundWindow: {
+        convention: 'stdcall',
+        params: [],
+        returns: 'u32',
+        uses: ['u32', 'host'],
+        wide: true,
+    },
     PeekMessage: {
         convention: 'stdcall',
         params: ['ptr', 'ptr', 'u32', 'u32', 'u32'],

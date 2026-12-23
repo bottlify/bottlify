@@ -6076,6 +6076,9 @@ export function createWin32Module(){
                     whenCursorMoves: config?.whenCursorMoves,
                     // What user32's guest code reads lies in the program's memory.
                     userWords: config?.userWords,
+                    // One the run's own thread writes too, where the memory is the run's.
+                    wordsOver: (address, bytes)=>(memory.ramInRun()
+                        ? memory.wordsOver(address, bytes) : null),
                     allocateCode: bytes=>heap.allocateCode(bytes),
                     compareExchangeU32: (address, expected, value)=>
                         memory.compareExchangeU32(address, expected, value),

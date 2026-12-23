@@ -271,7 +271,8 @@ sequenceDiagram
   touches it. Sleep(0) answers in the guest while no thread waits to run, read from a count the scheduler
   keeps. GetCursorPos reads the cursor from a word the host writes at each move, and ShowCursor
   changes its count there, the host called only as the count crosses zero and the cursor shows or
-  hides. PeekMessage of a whole queue answers there while the thread's word says the queue is
+  hides. GetForegroundWindow reads a word the run's thread keeps in every process's memory,
+  written with the run's own as the foreground moves. PeekMessage of a whole queue answers there while the thread's word says the queue is
   empty: the host says so after a look that found nothing, and takes it back at anything that may
   be found - a post, a sent message, a paint owed, a timer set, something drawn and not yet shown
   ([`user-words.js`](../../modules/core/src/layers/win32/user32/user-words.js)). Others are written once in JavaScript, marked `@guestCode`, and compiled to i386 by the
