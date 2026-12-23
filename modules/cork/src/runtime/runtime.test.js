@@ -3321,6 +3321,8 @@ test('a block profile says what the hot code is made of: each form\'s executions
     m.write(CODE, COUNTDOWN);
     m.runtime.noteHot(CODE);
     await m.runtime.translatePending();
+    const early = /** @type {any} */ (m.runtime.diagnostics()).forms;
+    assert.equal(early.executed, 0, 'asked before anything ran, an answer not kept');
     m.runtime.run(m.runtime.entryOf(CODE), 100_000);
     const { forms } = /** @type {any} */ (m.runtime.diagnostics());
     assert.equal(forms.regions, 1);

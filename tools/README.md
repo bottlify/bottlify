@@ -550,15 +550,17 @@ From `node tools/translator/launch-probe.mjs wine-d3d8 --turns 20000`. The head 
 [`translator/cork-mix.mjs`](translator/cork-mix.mjs): `node tools/translator/cork-mix.mjs <blocks.json> [--file DLL@BASE]... [--calls]`
 
 ```
-114795 blocks, 5435328071 instructions in TheSwapper.exe, clr.dll@0x2dea000, 1082654156 block executions outside them
-share  ops-share  ops/insn  form
-  9.6%      14.1%        48  push r32
-  3.3%       9.7%        95  mov m32,r32
-  4.0%       7.2%        59  call rel
-  4.8%       7.0%        48  jne rel
+18719 blocks, 714517292 instructions in scenes.exe, 39965 block executions outside them
+priced in 3376 regions formed again, which hold 96% of them
+share  cost-share  bytes/insn  form
+  2.2%       20.0%         211  xor m32,r32
+  2.1%       11.9%         128  fst m32,x87
+  4.3%        8.8%          47  add r32,m32
+  2.1%        6.3%          67  fadd x87,m32
+ 13.3%        2.3%           4  mov r32,r32
 ```
 
-From `cork-mix.mjs dbg/leak/swapper-ngen-load-blocks.json --file clr.dll@0x2dea000`. share is of the executed instructions, ops-share of the wasm operations they cost, ops/insn what one form costs: a form whose ops-share is far above its share (push stack32, 147 ops) is where the translator spends. --calls prints the calls' shape as JSON (direct, indirect, import; registers live around them).
+From `cork-mix.mjs scenes-blocks.json --bundle scenes, the profile from launch-probe.mjs scenes --turns 60000 --cork-config '{"blockProfile":true}' --cork-out, cork 241, node 24.24.0, 2026-12-23`. share is of the executed instructions, bytes/insn the wasm bytes one execution of the form takes inside its region, cost-share those bytes weighed by how often they ran: a form whose cost-share is far above its share is where the translator spends. Bytes of wasm, not machine instructions: V8 folds a local's get and set away, so check a form at the top with cork-asm.mjs. The second line is how much of the run was priced; a form in none of those regions says not measured. A game's own report has the same table for the regions the run made (forms). --runs adds the runs of two and three forms by how often they ran, --calls prints the calls' shape as JSON (direct, indirect, import; registers live around them).
 
 ### What machine code, wasm text or wasm bytes does a region become, weighed by how often it ran?
 

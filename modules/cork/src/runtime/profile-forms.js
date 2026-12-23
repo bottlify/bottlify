@@ -60,8 +60,9 @@ export function formOf(instruction){
  * @param {Map<number, number>} executions  by block start, how often it ran
  * @param {(note: import('../emit/region.js').ExpansionNote) => void} emit
  * @param {number} [top]  rows kept, the heaviest first
+ * @param {typeof formOf} [nameOf]  a form's name
  */
-export function profileForms(regions, executions, emit, top = 40){
+export function profileForms(regions, executions, emit, top = 40, nameOf = formOf){
     /** @type {Map<number, number>} */
     const bytesAt = new Map();
     /** @type {Map<number, string>} */
@@ -70,7 +71,7 @@ export function profileForms(regions, executions, emit, top = 40){
         if (!bytesAt.has(instruction.eip))
         {
             bytesAt.set(instruction.eip, wasm);
-            formAt.set(instruction.eip, formOf(instruction));
+            formAt.set(instruction.eip, nameOf(instruction));
         }
     });
     /** @type {Map<string, { executed: number, bytes: number }>} */

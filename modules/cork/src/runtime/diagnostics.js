@@ -488,7 +488,8 @@ export function createDiagnostics(state){
             note=>emitBatch(jobs, emitLayout, found, { ...rt.emitOptions(), blockProfile: false,
                 countTransfers: false, timings: false, expansion: note })),
         held: total > 0 ? held / total : 0 };
-        formsTaken = { at: now, forms };
+        // Asked before anything ran, the answer costs nothing and is not one to keep.
+        formsTaken = total > 0 ? { at: now, forms } : null;
         return forms;
     };
 
