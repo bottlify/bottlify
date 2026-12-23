@@ -3627,7 +3627,7 @@ export function createRenderer(options){
      * after a move holds the storage left; all of a 4.5 MB buffer counted
      * written at each move, and its unlock uploaded all of it every frame.
      *
-     * @type {WeakMap<object, { base: number, gpu: any,
+     * @type {WeakMap<object, { page: number, offset: number, gpu: any,
      *     watch: { take: (address: number, length: number) => number[] },
      *     dirty: import('../webgpu/internal/changed.js').PageMarks,
      *     stale: import('../webgpu/internal/changed.js').PageMarks }>}
@@ -3669,7 +3669,11 @@ export function createRenderer(options){
             return null;
         }
         const known = writtenPages.get(buffer);
-        if (known && known.base === buffer.base && known.gpu === gpu)
+        // Its address by page and place there, small numbers both: an address kept in a field is
+        // made on the heap anew each time it is read, once a draw.
+        const page = Math.floor(buffer.base / 4096);
+        const offset = buffer.base - page * 4096;
+        if (known && known.page === page && known.offset === offset && known.gpu === gpu)
         {
             return known;
         }
@@ -3692,7 +3696,7 @@ export function createRenderer(options){
                 watch.take(buffer.base, buffer.length);
             }
         }
-        const tracked = { base: buffer.base, gpu, watch,
+        const tracked = { page, offset, gpu, watch,
             dirty: pageMarksOf(buffer.base, buffer.length, !moved),
             // A device told what its calls bring is brought these too (`replay.js` `sentTo`).
             stale: pageMarksOf(buffer.base, buffer.length, moved && !watch.brought) };
