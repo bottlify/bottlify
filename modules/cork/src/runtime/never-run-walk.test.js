@@ -13,46 +13,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MODE_64 } from '../decode/decoder.js';
+import { branchingProgram, wordsOf } from '../testing/branching-program.js';
 import { calleesOf, formRegion, formedWith, waysOn } from '../region.js';
 
 const BASE = 0x1000;
-
-/** @param {number} seed */
-const randomly = seed=>()=>{
-    seed = Math.imul(seed ^ seed >>> 15, seed | 1);
-    seed ^= seed + Math.imul(seed ^ seed >>> 7, seed | 61);
-    return (seed ^ seed >>> 14) >>> 0;
-};
-
-/**
- * A program of short instructions that branch, call and return among themselves.
- * @param {() => number} next @param {number} count
- */
-function program(next, count){
-    /** @type {{ at: number, bytes: number[], to?: number }[]} */
-    const all = [];
-    let at = BASE;
-    for (let i = 0; i < count; i++)
-    {
-        const pick = next() % 12;
-        const bytes = pick < 5 ? [0x01, 0xc8] : pick < 9 ? [0x0f, 0x84, 0, 0, 0, 0]
-            : pick === 9 ? [0xe9, 0, 0, 0, 0] : pick === 10 ? [0xe8, 0, 0, 0, 0] : [0xc3];
-        all.push({ at, bytes, ...pick < 5 || pick > 10 ? {} : { to: next() % count } });
-        at += bytes.length;
-    }
-    const code = new Uint8Array(at - BASE + 16).fill(0xc3);
-    for (const { at: from, bytes, to } of all)
-    {
-        code.set(bytes, from - BASE);
-        if (to !== undefined)
-        {
-            new DataView(code.buffer).setInt32(from - BASE + bytes.length - 4,
-                all[to].at - (from + bytes.length), true);
-        }
-    }
-    return { starts: all.map(one=>one.at),
-        read: (/** @type {number} */ address)=>code[address - BASE] ?? 0xc3 };
-}
 
 /**
  * The blocks to keep of a region formed with everything: from the entry, a branch's target
@@ -169,11 +133,11 @@ for (const [bits, mode] of /** @type {const} */ ([[32, undefined], [64, MODE_64]
 {
     const form = mode === undefined ? {} : { mode };
     test(`a walk told what ran forms what is worth keeping of the whole, ${bits}-bit`, ()=>{
-        const next = randomly(bits);
+        const next = wordsOf(bits);
         let stopped = 0;
         for (let round = 0; round < 3000; round++)
         {
-            const { starts, read } = program(next, 6 + next() % 40);
+            const { starts, read } = branchingProgram(BASE, next, 6 + next() % 40);
             const part = 1 + next() % 7;
             const ranAt = new Set(starts.filter(()=>next() % 8 < part));
             const ran = (/** @type {number} */ address)=>ranAt.has(address);
@@ -200,12 +164,12 @@ for (const [bits, mode] of /** @type {const} */ ([[32, undefined], [64, MODE_64]
     });
 
     test(`and the same region again where the caps cut it, ${bits}-bit`, ()=>{
-        const next = randomly(bits + 1);
+        const next = wordsOf(bits + 1);
         let differ = 0;
         let moved = 0;
         for (let round = 0; round < 3000; round++)
         {
-            const { starts, read } = program(next, 60 + next() % 100);
+            const { starts, read } = branchingProgram(BASE, next, 60 + next() % 100);
             const ranAt = new Set(starts.filter(()=>next() % 3 > 0));
             const caps = { ...form, maxBlocks: 4 + next() % 20, maxBytes: 40 + next() % 300 };
             const region = formRegion(read, starts[0], { ...caps, ran: at=>ranAt.has(at) });
