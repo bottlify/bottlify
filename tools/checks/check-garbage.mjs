@@ -287,6 +287,20 @@ export function anew(runs){
 }
 
 /**
+ * A site outside the tree and its packages is a folder of this machine: the list would name
+ * nothing on another. @param {Record<string, Record<string, Listed>>} scenarios
+ */
+export function refuseOutside(scenarios){
+    const outside = Object.values(scenarios).flatMap(threads=>Object.values(threads))
+        .flatMap(({ sites })=>Object.keys(sites)).filter(site=>/ (\.\.\/|\/)/.test(site));
+    if (outside.length > 0)
+    {
+        throw new Error(`the list is not written, it would name this machine's folders: ${
+            outside.join(', ')}`);
+    }
+}
+
+/**
  * Whether a run died in Node's own timer queue, no frame of ours on the stack: a list in it
  * is undefined, once in some thirty runs. That run measured nothing; any other death fails.
  * @param {{ stderr?: string }} error
@@ -428,6 +442,7 @@ if (isMain(import.meta.url))
     }
     if (writes)
     {
+        refuseOutside(listed);
         const list = { on: madeOn(), scenarios: listed };
         writeFileSync(BASELINE, `${JSON.stringify(list, null, 1)}\n`);
     }

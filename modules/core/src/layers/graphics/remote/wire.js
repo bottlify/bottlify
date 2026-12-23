@@ -42,7 +42,7 @@ const INLINE_STRING = 0xfffffffe;
 const TAG = {
     UNDEFINED: 0, NULL: 1, FALSE: 2, TRUE: 3, INT: 4, DOUBLE: 5, STRING: 6, ARRAY: 7,
     OBJECT: 8, BYTES: 9, REF: 10, SERVICE: 11, NEW_SHAPE: 12, SHAPE: 13, FLAT: 14,
-    MAP: 15, SET: 16, PIECES: 17, LIST: 18,
+    MAP: 15, SET: 16, PIECES: 17, LIST: 18, REFS: 19,
 };
 
 /**
@@ -278,6 +278,31 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
             carry(records, base + cuts[k], cuts[k + 1] - cuts[k]);
         }
     };
+
+    /**
+     * Whether a list is of objects the other side has by number and of nulls alone, as a run's
+     * is, its numbers then in `numbers`: one more than each, and none for a null.
+     *
+     * @param {readonly any[]} items @param {RefOf} refOf
+     */
+    const numbered = (items, refOf)=>{
+        if (items.length > numbers.length)
+        {
+            numbers = new Uint32Array(items.length * 2);
+        }
+        for (let index = 0; index < items.length; index++)
+        {
+            const item = items[index];
+            const ref = item === null ? -1 : typeof item === 'object' ? refOf(item) : undefined;
+            if (ref === undefined || (ref === SERVICE_REF && item !== null))
+            {
+                return false;
+            }
+            numbers[index] = ref + 1;
+        }
+        return true;
+    };
+    let numbers = new Uint32Array(64);
 
     /**
      * `size` bytes of a source from `start` into the batch, a part at a time: each part's room
@@ -593,6 +618,16 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
          * @param {readonly any[]} items @param {RefOf} refOf
          */
         list(items, refOf){
+            if (numbered(items, refOf))
+            {
+                emit8(TAG.REFS);
+                emit32(items.length);
+                for (let index = 0; index < items.length; index++)
+                {
+                    emit32(numbers[index]);
+                }
+                return;
+            }
             emit8(TAG.LIST);
             emit32(items.length);
             for (let index = 0; index < items.length; index++)
@@ -974,6 +1009,20 @@ export function createReader({ ref, service, owned = false, run }){
             case TAG.REF: return ref(emit32());
             case TAG.SERVICE: return service();
             case TAG.FLAT: return flat(shapes[emit32()]);
+            case TAG.REFS:
+            {
+                const length = emit32();
+                need(length * 4);
+                const out = owned ? new Array(length)
+                    : sizedList(depths[depth - 1].runs, length);
+                for (let index = 0; index < length; index++)
+                {
+                    const number = view.getUint32(at, true);
+                    at += 4;
+                    out[index] = number === 0 ? null : ref(number - 1);
+                }
+                return out;
+            }
             case TAG.LIST:
             {
                 const length = emit32();

@@ -100,9 +100,12 @@ flowchart TB
   outstanding. A thread's stack is not held while its stores through `esp` go untested (cork's
   `looseStacks`), as no closed page would stop them: a range there - a stack array handed to
   `glBufferData` - is lent and stashed at once, its copy's room taken at the lend (`untested`,
-  `lending.js` `stashed`), the copy a store's claim would have made. So is a range of up to 64 KB
-  with a page the program's access found held before (`rewritten`): it is lent again only as the
-  program wrote it again, and the copy spares that store its fault. The memory layer keeps the ranges it closed, a few looked at as each hold or
+  `lending.js` `stashed`), the copy a store's claim would have made. So is a range the
+  program wrote while a lend of it was still to be read (`raced`), for some 640 KB of its copies
+  (`rewritten`), about what such a store's fault costs; it is then held again, and copied for
+  twice as long if raced for at once. A store that finds the read ended is no race, and mostly
+  finds the page open: a batch sent and a frame played open the ranges read by then
+  (`PageReader.look`). The memory layer keeps the ranges it closed, a few looked at as each hold or
   trapped store comes - first whether the range's own lend still reads in place (one load,
   Cellar's `readsInPlace`: a lend stashed reads the stash), the lender's index asked only once
   it does not - and opens those nothing reads in place any more; a trapped store
@@ -209,7 +212,13 @@ flowchart TB
   draws take their blocks from and its replay reads, is memory held in the run's cache
   (`d3d8/render.js` `createUniformArena`, `cache/scratch.js` `hold`), one hold a generation:
   outgrown mid-frame, it holds a larger one and lets the old go only at its next reset, after
-  the frame that read it replayed, and all of them when the device goes. The glyphs GDI draws
+  the frame that read it replayed, and all of them when the device goes. A draw takes a block
+  there only where its constants hold other bits than the last draw's of the frame
+  (`webgpu/internal/kept-block.js`): each forms its block whole, a shader stage's float
+  registers up to the last its shader reads and the few the renderer adds, or the fixed
+  function's, and one that holds the same is read again, laid in the uniform ring once.
+  A stage's integer and boolean registers are blocks of their own, bound only where its
+  shader reads one. The glyphs GDI draws
   text with (`gdi/fonts.js`) are pages of the run's cache under `glyphs/`, each a face's request
   and a run of 32 codes: a record a code (its advance, its box, where its coverage starts) and
   the coverage of the glyphs drawn so far, a glyph drawn for the first time putting its page

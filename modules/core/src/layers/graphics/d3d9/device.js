@@ -1058,6 +1058,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
      * its stream already had, and the shaders and the declaration, which a
      * renderer keys its preparations by apart from the rest -- a program that
      * switches shaders between draws has changed no render state.
+     * What changes other state too raises `drawStateVersion` alone, or the
+     * difference would say that nothing changed.
      */
     let drawStateVersion = 1;
     let bindingVersion = 0;
@@ -1145,7 +1147,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const streams = new BindingMap();
     /** @type {Map<number, number>} */
     const streamFrequencies = new Map();
-    /** Each held while a sampler binds it (`HeldBindings`). @type {Map<number, any>} */
+    /** Each held while a sampler binds it. @type {HeldBindings} */
     const textures = new HeldBindings();
     /** @type {Map<number, any>} */
     const renderTargets = new Map();
@@ -2573,6 +2575,8 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         vertexDeclaration = { declaration: null, fvf: 0 };
         vertexShader = null;
         pixelShader = null;
+        vertexConstants.clear();
+        pixelConstants.clear();
         streams.clear();
         streamFrequencies.clear();
         textures.clear();
@@ -2886,8 +2890,16 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @param {number} [from] @param {number} [to]  Byte bounds in a played batch.
          */
         commands(records, objects = [], from, to){
-            return runCommands(/** @type {any} */ (device), records, objects,
-                refusedCommand, from, to);
+            textures.begin();
+            try
+            {
+                return runCommands(/** @type {any} */ (device), records, objects,
+                    refusedCommand, from, to);
+            }
+            finally
+            {
+                textures.settle();
+            }
         },
 
         BeginScene(){

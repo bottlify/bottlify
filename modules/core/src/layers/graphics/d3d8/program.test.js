@@ -17,11 +17,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import {
-    D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DPT, D3DSWAPEFFECT, D3DTOP, D3DTSS, D3D_OK,
+    D3DCULL, D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DPT, D3DRS, D3DSWAPEFFECT, D3DTOP, D3DTS,
+    D3DTSS, D3D_OK,
 } from './constants.js';
 import { createDirect3D8 } from './device.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { drawsOf } from '../webgpu/internal/shader-reads.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 const RAM_BASE = 0x40000000;
@@ -64,7 +66,11 @@ const SHADER = [
     0x0000ffff,
 ];
 
-function harness(){
+/** ps_1_1: mov r0, v0. */
+const PIXEL_SHADER = [0xffff0101, 0x00000001, 0x800f0000, 0x90e40000, 0x0000ffff];
+
+/** @param {boolean} [keepConstantBlocks] */
+function harness(keepConstantBlocks = true){
     const gpu = createFakeDevice();
     /** @type {string[]} */
     const reports = [];
@@ -78,6 +84,7 @@ function harness(){
     const ram = new Uint8Array(RAM_SIZE);
     let next = RAM_BASE;
     const d3d = createDirect3D8({ ...deviceRooms(), backend,
+        keepConstantBlocks,
         guest: portOver(ram, {}, 4, RAM_BASE),
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         allocate: bytes=>{
@@ -377,3 +384,129 @@ test('under a vertex shader a stage samples the set of its own number, whatever 
         assert.equal(h.device.DeleteVertexShader(made.handle), D3D_OK);
         h.release();
     });
+
+test('a state changed by a state block or lost by a Reset is the next shader draw\'s', async()=>{
+    // Neither goes by the setters, and each binds textures too: the state's version has to move
+    // apart from the bindings', or the draw keeps the pipeline of the state before.
+    const h = harness();
+    const { device } = h;
+    /** @type {{ handle?: number }} */
+    const shader = {};
+    assert.equal(device.CreateVertexShader(DECLARATION, SHADER, shader), D3D_OK);
+    /** @type {{ handle?: number }} */
+    const block = {};
+    assert.equal(device.BeginStateBlock(), D3D_OK);
+    assert.equal(device.SetRenderState(D3DRS.CULLMODE, D3DCULL.CW), D3D_OK);
+    assert.equal(device.EndStateBlock(block), D3D_OK);
+    const culled = async()=>{
+        // A Reset binds nothing: what a draw needs is bound for each.
+        assert.equal(device.SetVertexShader(shader.handle), D3D_OK);
+        assert.equal(device.SetStreamSource(0, h.first, 12), D3D_OK);
+        assert.equal(device.SetStreamSource(1, h.second, 4), D3D_OK);
+        const before = h.gpu.of('setPipeline').length;
+        await h.draw();
+        return h.gpu.of('setPipeline').slice(before)
+            .map(call=>call.pipeline.descriptor.primitive.cullMode);
+    };
+    const first = await culled();
+    assert.equal(device.ApplyStateBlock(block.handle), D3D_OK);
+    const applied = await culled();
+    assert.equal(device.Reset(), D3D_OK);
+    const reset = await culled();
+    assert.equal(first.length, 1);
+    assert.notDeepEqual(applied, first, 'the block\'s culling');
+    assert.deepEqual(reset, first, 'the default again');
+    assert.equal(device.DeleteVertexShader(shader.handle), D3D_OK);
+    h.release();
+});
+
+test('a clip plane moved between two draws through both shaders is the second one\'s', async()=>{
+    const h = harness();
+    const { device } = h;
+    /** @type {{ handle?: number }} */
+    const vertex = {};
+    /** @type {{ handle?: number }} */
+    const pixel = {};
+    assert.equal(device.CreateVertexShader(DECLARATION, SHADER, vertex), D3D_OK);
+    assert.equal(device.CreatePixelShader(PIXEL_SHADER, pixel), D3D_OK);
+    assert.equal(device.SetVertexShader(vertex.handle), D3D_OK);
+    assert.equal(device.SetPixelShader(pixel.handle), D3D_OK);
+    assert.equal(device.SetRenderState(D3DRS.CLIPPLANEENABLE, 1), D3D_OK);
+    assert.equal(device.BeginScene(), D3D_OK);
+    // The last draw's plane is set again as it is, which changes nothing.
+    for (const at of [1, 2, 3, 3])
+    {
+        assert.equal(device.SetClipPlane(0, [at, 0, 0, 0]), D3D_OK);
+        assert.equal(device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 1), D3D_OK);
+    }
+    assert.equal(device.EndScene(), D3D_OK);
+    assert.equal(device.Present(), D3D_OK);
+    await device.idle();
+    const planes = drawsOf(h.gpu.calls).map(draw=>[...new Float32Array(
+        /** @type {Uint32Array} */ (draw.vertex.bits.c).buffer).slice(-4)]);
+    assert.deepEqual(planes, [[1, 0, 0, 0], [2, 0, 0, 0], [3, 0, 0, 0], [3, 0, 0, 0]]);
+    assert.equal(device.DeleteVertexShader(vertex.handle), D3D_OK);
+    assert.equal(device.DeletePixelShader(pixel.handle), D3D_OK);
+    h.release();
+});
+
+/**
+ * Every way a register the renderer adds to a shader's constants changes with no constant set:
+ * a stage's blocks stand between two draws only while none of these was called.
+ *
+ * @type {[string, (device: any, made: { target: any, block: number }) => number][]}
+ */
+const CHANGES = [
+    ['SetViewport', device=>device.SetViewport({ X: 0, Y: 0, Width: 4, Height: 2, MinZ: 0,
+        MaxZ: 1 })],
+    ['SetRenderTarget, which sets the viewport', (device, { target })=>
+        device.SetRenderTarget(target, null)],
+    ['the fog\'s colour', device=>device.SetRenderState(D3DRS.FOGCOLOR, 0x102030)],
+    ['the fog\'s end', device=>device.SetRenderState(D3DRS.FOGEND, 0x40000000)],
+    ['a projection', device=>device.SetTransform(D3DTS.PROJECTION, PERSPECTIVE)],
+    ['a projection multiplied', device=>device.MultiplyTransform(D3DTS.PROJECTION, PERSPECTIVE)],
+    ['a clip plane', device=>device.SetClipPlane(0, [2, 0, 0, 1])],
+    ['another plane on', device=>device.SetRenderState(D3DRS.CLIPPLANEENABLE, 2)],
+    ['the alpha reference', device=>device.SetRenderState(D3DRS.ALPHAREF, 77)],
+    ['a state block', (device, { block })=>device.ApplyStateBlock(block)],
+];
+const PERSPECTIVE = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0];
+
+for (const [name, change] of CHANGES)
+{
+    test(`a shader draw after ${name} reads it, though no constant was set`, async()=>{
+        const read = [];
+        for (const keep of [true, false])
+        {
+            const h = harness(keep);
+            const { device } = h;
+            /** @type {{ handle?: number, surface?: any }} */
+            const out = {};
+            assert.equal(device.CreateVertexShader(DECLARATION, SHADER, out), D3D_OK);
+            const vertex = out.handle;
+            assert.equal(device.CreatePixelShader(PIXEL_SHADER, out), D3D_OK);
+            const pixel = out.handle;
+            assert.equal(device.CreateRenderTarget(16, 4, D3DFMT.X8R8G8B8, false, out), D3D_OK);
+            assert.equal(device.BeginStateBlock(), D3D_OK);
+            assert.equal(device.SetClipPlane(0, [5, 0, 0, 1]), D3D_OK);
+            assert.equal(device.EndStateBlock(out), D3D_OK);
+            const made = { target: out.surface, block: Number(out.handle) };
+            const steps = [device.SetVertexShader(vertex), device.SetPixelShader(pixel),
+                ...[[D3DRS.FOGENABLE, 1], [D3DRS.FOGTABLEMODE, 3], [D3DRS.ALPHATESTENABLE, 1],
+                    [D3DRS.ALPHAFUNC, 5], [D3DRS.CLIPPLANEENABLE, 1]].map(([state, value])=>
+                    device.SetRenderState(state, value)),
+                device.SetClipPlane(0, [1, 0, 0, 1]), device.SetClipPlane(1, [3, 0, 0, 1]),
+                device.BeginScene(), device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 1),
+                change(device, made), device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, 1),
+                device.EndScene(), device.Present()];
+            assert.ok(steps.every(hr=>hr === D3D_OK), `every call taken: ${steps}`);
+            await device.idle();
+            read.push(drawsOf(h.gpu.calls).map(draw=>[...draw.vertex.bits.c ?? [], '|',
+                ...draw.pixel.bits.c ?? []].join()));
+        }
+        const [kept, own] = read;
+        assert.equal(own.length, 2);
+        assert.notEqual(own[0], own[1], 'the change is one a shader reads');
+        assert.deepEqual(kept, own);
+    });
+}

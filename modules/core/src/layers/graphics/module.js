@@ -14,6 +14,7 @@ import { createDirect3D8 } from './d3d8/device.js';
 import { markWorkerFrame, publishFigures } from './figures.js';
 import { ringTrace } from './d3d8/commands.js';
 import { noIndexReads } from './d3d8/drawn.js';
+import { ringPlay } from './seam/ring-tally.js';
 import { createDirect3D9 } from './d3d9/device.js';
 import { createDirect3D10 } from './d3d10/root.js';
 import { profileBehaviour, profileCaps } from './seam/adapter.js';
@@ -1863,6 +1864,14 @@ export function createGraphicsModule(){
                  * @param {number} [count]
                  */
                 ringTrace: (/** @type {number | undefined} */ count)=>ringTrace(count),
+
+                /**
+                 * Where the play of the Direct3D 8 and 9 rings goes on this thread, told
+                 * from now on while `on` (`ring-tally.js`): a debugging switch.
+                 *
+                 * @param {boolean} [on]
+                 */
+                ringPlay: (/** @type {boolean | undefined} */ on)=>ringPlay(on),
 
                 /**
                  * Turns the draw check on or off as the program runs: each draw

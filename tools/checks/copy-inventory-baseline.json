@@ -68,9 +68,6 @@
   "src/layers/audio/module.js": {
    "host -> guest (writeMemory)": 2
   },
-  "src/layers/audio/output/mixer.js": {
-   "block into block (.set)": 1
-  },
   "src/layers/bridge/internal/dispatch.js": {
    "block into block (.set)": 1
   },
@@ -238,14 +235,13 @@
    "block copied (.slice)": 3,
    "block into a JS array (Array.from)": 1,
    "block into a JS array ([...])": 1,
-   "block into block (.set)": 19,
+   "block into block (.set)": 26,
    "guest -> host (readMemory)": 10,
    "guest -> unverified destination": 5,
    "guest read use": 10
   },
   "src/layers/graphics/d3d8/stateblock.js": {
-   "block copied (TypedArray.from)": 2,
-   "block into block (.set)": 1
+   "block copied (TypedArray.from)": 2
   },
   "src/layers/graphics/d3d8/verify-dynamic.js": {
    "block into a JS array (Array.from)": 1,
@@ -274,8 +270,7 @@
    "block into block (.set)": 3
   },
   "src/layers/graphics/d3d9/stateblock.js": {
-   "block copied (TypedArray.from)": 2,
-   "block into block (.set)": 2
+   "block copied (TypedArray.from)": 2
   },
   "src/layers/graphics/d3d9/wgsl.js": {
    "block into a JS array ([...])": 2
@@ -527,6 +522,9 @@
    "block copied (.slice)": 2,
    "block copied (new TypedArray)": 2
   },
+  "src/layers/graphics/webgpu/internal/kept-block.js": {
+   "block into block (.set)": 1
+  },
   "src/layers/graphics/webgpu/internal/presenter.js": {
    "block copied (.slice)": 3,
    "block into a JS array ([...])": 2,
@@ -534,7 +532,7 @@
    "guest read use": 1
   },
   "src/layers/graphics/webgpu/internal/programmable.js": {
-   "block into block (.set)": 7
+   "block into block (.set)": 3
   },
   "src/layers/graphics/webgpu/internal/reference.js": {
    "block copied (TypedArray.from)": 1

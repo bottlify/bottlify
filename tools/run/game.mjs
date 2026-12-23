@@ -3051,8 +3051,7 @@ export async function game(options){
                 console.log(capture.posted?.bytes > 0
                     ? `graphics capture: ${options.graphicsCapture} (${
                         (capture.posted.bytes / 1048576).toFixed(1)} MB; ${counts.batches}`
-                        + ` batches, ${counts.presents} presents, ${mb(counts.sent)} MB sent, ${
-                            mb(counts.zeroed)} MB of it zeroed${
+                        + ` batches, ${counts.presents} presents, ${mb(counts.sent)} MB sent${
                             counts.stopped ? '' : '; never marked: the whole run'})`
                     : `graphics capture: none written (${capture.posted?.failed
                         ?? capture.notAnswered ?? `${capture.bytes} bytes captured`}${counts.failed

@@ -86,36 +86,94 @@ export const D3DLOCK_NO_DIRTY_UPDATE = 0x00008000;
  */
 
 /**
- * A device's bindings of resources, each held (`hold`) while bound and let go
- * when it is replaced or unbound, as Windows keeps a bound resource alive past
- * the program's last Release: the last Release of a texture still bound, or
- * bound by a draw still waiting in the ring, used to destroy it under that
- * draw. A state block applied into the same map holds what it binds too.
+ * A device's bindings of resources, each held (`hold`) while bound and let go when replaced, as
+ * Windows keeps a bound resource alive past the program's last Release. Within a run of the
+ * command ring (`begin`, `settle`) only what the run leaves bound is held and what it replaced
+ * let go: no Release comes between a run's calls, as each plays the ring first.
  *
  * @extends {Map<number, any>}
  */
 export class HeldBindings extends Map {
-    /** @param {number} key @param {any} value */
-    set(key, value){
-        const was = super.get(key);
-        if (was !== value)
+    /** Runs open, one within another. */
+    #runs = 0;
+    /** What the run found at each key it changed: the first `#changed` of each list. */
+    #keys = /** @type {number[]} */ ([]);
+    #found = /** @type {any[]} */ ([]);
+    #changed = 0;
+
+    begin(){
+        this.#runs++;
+    }
+
+    /** The run is over: its bindings held, then what they replaced let go. */
+    settle(){
+        if (--this.#runs > 0 || this.#changed === 0)
+        {
+            return;
+        }
+        const changed = this.#changed;
+        for (let at = 0; at < changed; at++)
+        {
+            const now = super.get(this.#keys[at]);
+            if (now !== this.#found[at])
+            {
+                now?.hold?.();
+            }
+        }
+        this.#changed = 0;
+        for (let at = 0; at < changed; at++)
+        {
+            const was = this.#found[at];
+            this.#found[at] = null;
+            if (super.get(this.#keys[at]) !== was)
+            {
+                was?.letGo?.();
+            }
+        }
+    }
+
+    /**
+     * A key's value replaced: counted now, or at the run's end.
+     * @param {number} key @param {any} was @param {any} value
+     */
+    #replace(key, was, value){
+        if (was === value)
+        {
+            return;
+        }
+        if (this.#runs === 0)
         {
             value?.hold?.();
             was?.letGo?.();
+            return;
         }
+        for (let at = 0; at < this.#changed; at++)
+        {
+            if (this.#keys[at] === key)
+            {
+                return;
+            }
+        }
+        this.#keys[this.#changed] = key;
+        this.#found[this.#changed++] = was;
+    }
+
+    /** @param {number} key @param {any} value */
+    set(key, value){
+        this.#replace(key, super.get(key), value);
         return super.set(key, value);
     }
 
     /** @param {number} key */
     delete(key){
-        super.get(key)?.letGo?.();
+        this.#replace(key, super.get(key), undefined);
         return super.delete(key);
     }
 
     clear(){
-        for (const value of super.values())
+        for (const [key, value] of super.entries())
         {
-            value?.letGo?.();
+            this.#replace(key, value, undefined);
         }
         super.clear();
     }
