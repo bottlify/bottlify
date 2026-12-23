@@ -12,7 +12,7 @@ import { createMemory } from '@bottlify/cellar';
 import { createApp } from '../../../app.js';
 import { createRunAccount } from '../../cache/account.js';
 import { createCorkHost } from './cork-host.js';
-import { openStretch, packStretch, playStretch } from './stretch.js';
+import { openStretch, packStretch, playStretch, trimStretch } from './stretch.js';
 
 const ARCHIVE = new URL('../../../../test/fixtures/archive.exe', import.meta.url);
 /** Where the stretch begins in the run and how long it is, in instructions. */
@@ -35,14 +35,14 @@ async function recorded(){
     return Buffer.concat(packStretch(record));
 }
 
-/** @param {any} record @param {Record<string, any>} cork */
-async function played(record, cork){
+/** @param {any} record @param {Record<string, any>} cork @param {object} [how] */
+async function played(record, cork, how){
     const run = await createMemory({ memory: { hot: 2 ** 28, window: 2 ** 31 } });
     const { routines, ...config } = record.header.config;
     const host = createCorkHost({ ...config, engine, run, memoryBudget: createRunAccount(run),
         cork: { clock: 'virtual', worker: false, sliceMs: Infinity, helpersAlso: routines,
             ...cork } });
-    return playStretch(host, record);
+    return playStretch(host, record, how);
 }
 
 test('a stretch of a run plays on a bare host, translated in any way or not at all, whatever it'
@@ -69,6 +69,33 @@ test('a stretch of a run plays on a bare host, translated in any way or not at a
     await assert.rejects(played(elsewhere, {}), /stretch: not measured/);
     assert.throws(()=>openStretch(new Uint8Array(bytes.subarray(0, bytes.length - 4))),
         /cut short/);
+});
+
+test('a stretch without the pages its program never meets plays as the whole one, whatever plays'
+    + ' it, and a page kept otherwise than it was is found', async()=>{
+    await engine.loadInterpreter();
+    const whole = openStretch(new Uint8Array(await recorded()));
+    const pagesOf = (/** @type {any} */ { image })=>image.reduce(
+        (/** @type {number} */ all, /** @type {Uint8Array} */ piece)=>all + piece.length, 0) / 4100;
+    /** @type {Set<number>} */
+    const touched = new Set();
+    const first = await played(whole, {}, { proof: false, touched });
+    const left = trimStretch(whole, touched);
+    assert.equal(pagesOf(left), touched.size);
+    assert.ok(touched.size > 0 && touched.size < pagesOf(whole),
+        `${touched.size} of ${pagesOf(whole)} pages`);
+    // Its sums are still the whole memory's.
+    await assert.rejects(played(left, {}), /is not the recorded one/);
+
+    await played(left, {}, { proof: 'anew' });
+    const bytes = Buffer.concat(packStretch(left));
+    for (const cork of [{}, { translate: false }])
+    {
+        assert.deepEqual(await played(openStretch(new Uint8Array(bytes)), cork), first);
+    }
+    const other = openStretch(new Uint8Array(bytes));
+    other.image[0][4 + 0x40] ^= 1;
+    await assert.rejects(played(other, {}), /stretch: /);
 });
 
 test('a stretch the run ends before is an answer that says so', async()=>{

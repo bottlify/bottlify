@@ -596,6 +596,26 @@ export function openStretch(bytes){
     return opened;
 }
 
+/**
+ * A record without the pages of its image the program never meets, most of a game's memory.
+ * Its sums are of the memory as it was, and are to be made anew (`proof: 'anew'`).
+ * @param {Stretch} record @param {Set<number>} touched @returns {Stretch}
+ */
+export function trimStretch({ header, image, journal, ticks }, touched){
+    const kept = new Journal();
+    for (const pages = new Reader(image); !pages.ended;)
+    {
+        const page = pages.word();
+        const bytes = pages.take(PAGE);
+        if (touched.has(page))
+        {
+            kept.words(page);
+            kept.put(bytes);
+        }
+    }
+    return { header, image: kept.done(), journal, ticks };
+}
+
 /** A record's words and bytes read in order, over its pieces. */
 class Reader {
     /** @param {Uint8Array[]} pieces */
@@ -658,13 +678,13 @@ class Reader {
  * a crossing met elsewhere than it was recorded is an error, and no measurement.
  *
  * @param {any} host @param {Stretch} record
- * @param {{ crossed?: (instructions: number) => void, proof?: boolean }} [how]  crossed: told
- *     after each crossing; proof: false, the sums are not looked at: a play that is measured
- * @returns {{ instructions: number, crossings: number, frames: number[] }}  the instructions, of
- *     each frame's show too, as recorded: one count for every translator
+ * @param {{ crossed?: (instructions: number) => void, proof?: boolean | 'anew',
+ *     touched?: Set<number> }} [how]  crossed: told after each crossing; proof: false, sums are
+ *     not looked at, 'anew', made anew; touched: filled with the image's pages the program meets
+ * @returns {{ instructions: number, crossings: number, frames: number[] }}  as recorded
  */
 export function playStretch(host, { header, image, journal, ticks }, { crossed = ()=>{},
-    proof = true } = {})
+    proof = true, touched } = {})
 {
     const counts = new Reader(ticks);
     let ticked = 0;
@@ -677,12 +697,26 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
     {
         host.back(frame * FRAME, (frame + 1) * FRAME);
     }
+    /** The image's pages not met yet, of a play asked which are: closed until they are. */
+    const unmet = new Set();
     for (const pages = new Reader(image); !pages.ended;)
     {
-        const at = pages.word() * PAGE;
-        host.writePhysical(at, pages.take(PAGE));
+        const page = pages.word();
+        host.writePhysical(page * PAGE, pages.take(PAGE));
+        touched && unmet.add(page);
     }
+    /** Whether a page was waited for: it is the program's from here on. */
+    const metNow = (/** @type {number} */ page)=>{
+        const was = unmet.delete(page);
+        was && touched?.add(page);
+        return was;
+    };
     for (const page of header.closed)
+    {
+        metNow(page);
+        host.pageAccess(page * PAGE, PAGE, false);
+    }
+    for (const page of unmet)
     {
         host.pageAccess(page * PAGE, PAGE, false);
     }
@@ -698,8 +732,9 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
     /** The entry the guest is on its way to. */
     const next = { how: 0, value: 0, count: 0, eip: 0 };
     /** Where the play stands. over: past the last crossing; left: the host had the guest
-     * leave at the crossing, and its turn ends there. */
-    const at = { over: false, left: false };
+     * leave at the crossing, and its turn ends there; opened: it stopped at a page of the
+     * image just met, and goes on. */
+    const at = { over: false, left: false, opened: false };
     /** The recorded count at the last crossing, and the play's own there. */
     let recorded = 0;
     let met = host.instructionCount();
@@ -779,13 +814,26 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
                     host.unback(deeds.word(), deeds.word());
                     break;
                 case Did.ACCESS:
-                    host.pageAccess(deeds.word(), deeds.word(), deeds.word() === 1);
+                {
+                    const address = deeds.word();
+                    const length = deeds.word();
+                    for (let page = Math.floor(address / PAGE); page * PAGE < address + length;
+                        page++)
+                    {
+                        metNow(page);
+                    }
+                    host.pageAccess(address, length, deeds.word() === 1);
                     break;
+                }
                 case Did.SUM:
                 {
                     const said = deeds.word();
                     const found = proof ? sumOf(host, stacks) : said;
-                    if (found !== said)
+                    if (proof === 'anew')
+                    {
+                        deeds.view.setUint32(deeds.at - 4, found, true);
+                    }
+                    else if (found !== said)
                     {
                         throw new Error(`stretch: the memory at crossing ${crossings} is not the`
                             + ` recorded one (sum ${found}, recorded ${said})`);
@@ -821,12 +869,24 @@ export function playStretch(host, { header, image, journal, ticks }, { crossed =
         crossing(Stop.TRAP, value);
     });
     host.onFault((/** @type {any} */ fault)=>{
+        const page = Math.floor((fault.address ?? 0) / PAGE);
+        if (metNow(page))
+        {
+            host.pageAccess(page * PAGE, PAGE, true);
+            at.opened = true;
+            return true;
+        }
         crossing(Stop.FAULT, fault.address ?? 0);
         return true;
     });
     read();
     while (!at.over)
     {
+        if (at.opened)
+        {
+            at.opened = false;
+            host.setHaltedFlag(0);
+        }
         if (at.left || host.halted())
         {
             if (next.how !== Stop.END || host.readReg32('eip') >>> 0 !== next.eip)
