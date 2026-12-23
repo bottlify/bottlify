@@ -17,8 +17,8 @@ import { fileURLToPath } from 'node:url';
 const CHECK = fileURLToPath(new URL('../../../../../../tools/checks/check-live-heap.mjs',
     import.meta.url));
 
-test('a held texture and a held shader cost each thread no more than their limits', ()=>{
+test('a held texture and a shader, drawn with or not, stay within each thread\'s limit', ()=>{
     const { status, stdout, stderr } = spawnSync(process.execPath, [CHECK], { encoding: 'utf8' });
     assert.equal(status, 0, `${stdout}${stderr}`);
-    assert.equal([...stdout.matchAll(/bytes of heap/g)].length, 4, 'two objects on two threads');
+    assert.equal([...stdout.matchAll(/bytes of heap/g)].length, 6, 'three objects on two threads');
 });

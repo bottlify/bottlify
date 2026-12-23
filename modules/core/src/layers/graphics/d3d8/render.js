@@ -67,7 +67,7 @@ import {
     D3DSAMP, D3DTSS9, D3DVERTEXTEXTURESAMPLER0, SAMPLER_COUNT, SAMPLER_STATE_KEY,
 } from '../d3d9/samplerstates.js';
 import { D3DDECLUSAGE, MAX_STREAMS } from '../d3d9/declaration.js';
-import { OPCODE, REGISTER, SHADER_KIND } from '../d3d9/shader.js';
+import { LEGACY_STAGES, OPCODE, REGISTER } from '../d3d9/shader.js';
 import { createS3tcDecoder, decodeAlphaBlock } from '../../media/internal/s3tc.js';
 import { createTexelStore } from '../internal/texel-store.js';
 import { depthWriteBuffer } from '../webgpu/internal/depth.js';
@@ -154,45 +154,6 @@ const PLANAR_ROWS = Object.freeze([0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7,
 
 /** What those elements hold when the transform moves nothing: the identity, by columns. */
 const PLANAR_IDENTITY = Object.freeze([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-
-/**
- * The stages a 1.x pixel shader samples: four below 1.4, six in it.
- */
-const LEGACY_STAGES = 6;
-
-/** The texture a `dcl` of each D3DSAMPLER_TEXTURE_TYPE declares. */
-const DECLARED_DIMENSION = Object.freeze({ 2: '2d', 3: 'cube', 4: '3d' });
-
-/** @type {WeakMap<object, { index: number, dimension: string | null }[]>} */
-const declaredSamplerLists = new WeakMap();
-
-/**
- * The samplers a shader reads, each with the dimension it declares: a 1.x pixel
- * shader's are its stages, of whatever dimension is bound there; every other
- * shader's are its `dcl`s.
- *
- * @param {import('../d3d9/shader.js').ParsedShader} parsed
- * @returns {{ index: number, dimension: string | null }[]}
- */
-function declaredSamplers(parsed){
-    let list = declaredSamplerLists.get(parsed);
-    if (!list)
-    {
-        list = parsed.version.kind === SHADER_KIND.PIXEL && parsed.version.major < 2
-            ? Array.from({ length: LEGACY_STAGES }, (_, index)=>({ index, dimension: null }))
-            : parsed.instructions
-                .filter(instruction=>instruction.opcode === OPCODE.DCL
-                    && instruction.dest?.type === REGISTER.SAMPLER)
-                .map(instruction=>({
-                    index: /** @type {import('../d3d9/shader.js').Operand} */ (instruction.dest)
-                        .index,
-                    dimension: /** @type {Record<number, string>} */ (DECLARED_DIMENSION)[
-                        /** @type {any} */ (instruction.declaration).samplerType] ?? '2d',
-                }));
-        declaredSamplerLists.set(parsed, list);
-    }
-    return list;
-}
 
 /**
  * A list of `onesAt`'s, for a key: each sampler's channels, empty for none.
@@ -1980,11 +1941,11 @@ const INVERSE = new Float64Array(9);
 /**
  * @typedef {Object} ProgramState
  *     The programmable half of a draw, as the device holds it.
- * @property {import('../d3d9/shader.js').ParsedShader | null} vertex
- * @property {object | null} vertexShader   The shader object, for caching by identity.
+ * @property {import('../d3d9/shader.js').ShaderFacts | null} vertex
+ * @property {any} vertexShader   The shader object, for caching by identity.
  * @property {number} vertexId
- * @property {import('../d3d9/shader.js').ParsedShader | null} pixel
- * @property {object | null} pixelShader
+ * @property {import('../d3d9/shader.js').ShaderFacts | null} pixel
+ * @property {any} pixelShader
  * @property {number} pixelId
  * @property {readonly import('../webgpu/internal/programmable.js').VertexElement[] | null}
  *           declaration
@@ -4421,9 +4382,7 @@ export function createRenderer(options){
             return '/vst';
         }
         const vertex = model.stageProcessing.program?.vertex;
-        const writes = vertex?.instructions.some((/** @type {any} */ instruction)=>
-            instruction.dest?.type === REGISTER.RASTOUT && instruction.dest.index === 1);
-        return vertex ? `/vsv${writes ? '+' : '-'}` : '/ps';
+        return vertex ? `/vsv${vertex.writesFog ? '+' : '-'}` : '/ps';
     };
 
     /**
@@ -4941,8 +4900,10 @@ export function createRenderer(options){
                 // stride is read from the vertex's last bytes.
                 + ` strides=${Array.from({ length: PROGRAM_STREAMS }, (_, stream)=>
                     strideOf(model, stream)).join('/')}`
-                + ` vc=${describeConstants(held.vertex, held.vertexConstants.floats)}`
-                + ` pc=${describeConstants(held.pixel, held.pixelConstants.floats)}` : ''));
+                + ` vc=${describeConstants(held.vertexShader?.read?.() ?? null,
+                    held.vertexConstants.floats)}`
+                + ` pc=${describeConstants(held.pixelShader?.read?.() ?? null,
+                    held.pixelConstants.floats)}` : ''));
     };
 
     /**
@@ -8068,18 +8029,18 @@ export function createRenderer(options){
      * and has nothing filled.
      *
      * @param {RenderModel} model
-     * @param {import('../d3d9/shader.js').ParsedShader | null} parsed
+     * @param {import('../d3d9/shader.js').ShaderFacts | null} facts
      * @param {number} first  The stage the shader's s0 is: 0, or D3DVERTEXTEXTURESAMPLER0.
      * @returns {number[] | null}
      */
-    const onesAt = (model, parsed, first)=>{
-        if (!parsed)
+    const onesAt = (model, facts, first)=>{
+        if (!facts)
         {
             return null;
         }
         /** @type {number[] | null} */
         let ones = null;
-        for (const { index, dimension } of declaredSamplers(parsed))
+        for (const { index, dimension } of facts.samplers)
         {
             const texture = model.textures.get(first + index);
             const bound = texture
@@ -8102,18 +8063,18 @@ export function createRenderer(options){
      * declares no dimension, is addressed as the texture bound there is.
      *
      * @param {RenderModel} model
-     * @param {import('../d3d9/shader.js').ParsedShader | null} parsed
+     * @param {import('../d3d9/shader.js').ShaderFacts | null} facts
      * @param {number} first  The stage the shader's s0 is: 0, or D3DVERTEXTEXTURESAMPLER0.
      * @returns {import('../d3d9/wgsl.js').SamplerVariant[] | null}
      */
-    const variantsAt = (model, parsed, first)=>{
-        if (!parsed)
+    const variantsAt = (model, facts, first)=>{
+        if (!facts)
         {
             return null;
         }
         /** @type {import('../d3d9/wgsl.js').SamplerVariant[] | null} */
         let variants = null;
-        for (const { index, dimension } of declaredSamplers(parsed))
+        for (const { index, dimension } of facts.samplers)
         {
             variantStates = model.stageStates(first + index);
             const lodBias = lodBiasOf(variantState(D3DTSS.MIPMAPLODBIAS));
@@ -8309,22 +8270,21 @@ export function createRenderer(options){
                 + (srgbWrite ? '|srgb' : '') + (luminance ? '|lum' : '')
                 + (rectangleBump ? '|rb' : '')
                 + (discards ? `|k${planes.count}` : ''),
-            ()=>translateShader(
-                /** @type {import('../d3d9/shader.js').ParsedShader} */ (program.pixel), {
-                    ...(fog.source === FOG_SOURCE.NONE
-                        ? {} : { fog: fog.mode, fogSource: fog.source }),
-                    flatColours: flat,
-                    stageDimensions: sampling.stageDimensions,
-                    projectedBy: sampling.projectedBy,
-                    ...(sampling.pixelOnes ? { ones: sampling.pixelOnes } : {}),
-                    ...(sampling.pixelVariants ? { sampling: sampling.pixelVariants } : {}),
-                    ...(alphaFunc === undefined ? {} : { alphaTest: alphaFunc }),
-                    ...(srgbWrite ? { srgbWrite } : {}),
-                    ...(luminance ? { luminance } : {}),
-                    ...(nanProbe ? { nanProbe } : {}),
-                    ...(rectangleBump ? { rectangleBump } : {}),
-                    ...(discards ? { clip: planes } : {}),
-                }));
+            ()=>translateShader(program.pixelShader.read(), {
+                ...(fog.source === FOG_SOURCE.NONE
+                    ? {} : { fog: fog.mode, fogSource: fog.source }),
+                flatColours: flat,
+                stageDimensions: sampling.stageDimensions,
+                projectedBy: sampling.projectedBy,
+                ...(sampling.pixelOnes ? { ones: sampling.pixelOnes } : {}),
+                ...(sampling.pixelVariants ? { sampling: sampling.pixelVariants } : {}),
+                ...(alphaFunc === undefined ? {} : { alphaTest: alphaFunc }),
+                ...(srgbWrite ? { srgbWrite } : {}),
+                ...(luminance ? { luminance } : {}),
+                ...(nanProbe ? { nanProbe } : {}),
+                ...(rectangleBump ? { rectangleBump } : {}),
+                ...(discards ? { clip: planes } : {}),
+            }));
         if (liveDump)
         {
             liveShaders.set(`ps${program.pixelId}`, pixelShader);
@@ -8345,8 +8305,7 @@ export function createRenderer(options){
         if (program.vertex)
         {
             const base = translationOf(/** @type {object} */ (program.vertexShader), 'vs',
-                ()=>translateShader(
-                    /** @type {import('../d3d9/shader.js').ParsedShader} */ (program.vertex)));
+                ()=>translateShader(program.vertexShader.read()));
             if (base.error)
             {
                 skip('program');
@@ -8386,8 +8345,7 @@ export function createRenderer(options){
         // was left in the register.
         const written = program.vertex
             ? translationOf(/** @type {object} */ (program.vertexShader), 'vs',
-                ()=>translateShader(
-                    /** @type {import('../d3d9/shader.js').ParsedShader} */ (program.vertex)))
+                ()=>translateShader(program.vertexShader.read()))
                 .outputs
             : wanted
                 .filter(element=>element.usage === D3DDECLUSAGE.COLOR
@@ -8437,8 +8395,7 @@ export function createRenderer(options){
                     + (sampling.vertexOnes ? `|o${onesKey(sampling.vertexOnes)}` : '')
                     + (sampling.vertexVariants ? `|s${variantsKey(sampling.vertexVariants)}` : '')
                     + clipKey + (tableFogOverDepth ? '|zfog' : ''),
-                ()=>translateShader(
-                    /** @type {import('../d3d9/shader.js').ParsedShader} */ (program.vertex),
+                ()=>translateShader(program.vertexShader.read(),
                     { inputs: layout.shapes, alsoWrite: missing, flatColours: flat,
                         fogSource: fog.source, ...(points ? { points } : {}),
                         ...(tableFogOverDepth ? { tableFogOverDepth } : {}),
@@ -8620,8 +8577,7 @@ export function createRenderer(options){
      */
     const mixedPiecesOf = (model, stride, topology, program)=>{
         const base = translationOf(/** @type {object} */ (program.vertexShader), 'vs',
-            ()=>translateShader(
-                /** @type {import('../d3d9/shader.js').ParsedShader} */ (program.vertex)));
+            ()=>translateShader(program.vertexShader.read()));
         if (base.error)
         {
             skip('program');
@@ -8663,8 +8619,7 @@ export function createRenderer(options){
                 ? `|p${points.sprite ? 's' : ''}w${spriteSets.join(',')}` : ''}`
                 + (planes ? `|k${planes.count}${planes.distances ? 'd' : 'v'}` : '')
                 + (table ? `|f${FOG_SOURCE.TABLE}${tableFogOverDepth ? '|zfog' : ''}` : ''),
-            ()=>translateShader(
-                /** @type {import('../d3d9/shader.js').ParsedShader} */ (program.vertex),
+            ()=>translateShader(program.vertexShader.read(),
                 { inputs: layout.shapes, flatColours: flat,
                     ...(points ? { points, alsoWrite: spriteSets } : {}),
                     ...(planes ? { clip: planes } : {}),
@@ -9287,9 +9242,9 @@ export function createRenderer(options){
             const vertexShader = liveShaders.get(`vs${command.state?.vertexShader}`);
             const pixelShader = liveShaders.get(`ps${command.state?.pixelShader}`);
             const blocks = command.program
-                ? ` vc=${describeConstants(vertexShader?.parsed ?? null,
+                ? ` vc=${describeConstants(vertexShader?.read?.() ?? null,
                     command.program.vertexBlocks?.[0] ?? new Float32Array(0))}`
-                    + ` pc=${describeConstants(pixelShader?.parsed ?? null,
+                    + ` pc=${describeConstants(pixelShader?.read?.() ?? null,
                         command.program.pixelBlocks?.[0] ?? new Float32Array(0))}`
                 : '';
             lines.push(`#${lines.length} vs=${command.state?.vertexShader ?? '?'}`

@@ -143,7 +143,7 @@ const CLIP_PLANES = 32;
  * @property {number} handle
  * @property {import('./declaration.js').Declaration8} declaration
  * @property {Uint32Array | null} tokens  The function as the program gave it, if any.
- * @property {import('../d3d9/shader.js').ParsedShader | null} parsed
+ * @property {import('../d3d9/shader.js').ShaderFacts | null} facts
  *           The function as the translator reads it, its inputs declared.
  * @property {import('../d3d9/declaration.js').FixedFunctionLayout | null} layout
  *           How the fixed-function stage reads the declaration, for a handle
@@ -156,7 +156,7 @@ const CLIP_PLANES = 32;
  * @property {number} handle
  * @property {Uint32Array} tokens  The function as the program gave it.
  * @property {import('../d3d9/shader.js').ShaderVersion} version
- * @property {import('../d3d9/shader.js').ParsedShader} parsed
+ * @property {import('../d3d9/shader.js').ShaderFacts} facts
  */
 
 /** A vertex shader's function as the translator reads it. @param {Uint32Array} tokens */
@@ -3678,7 +3678,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             vertexShaders.set(handle, tokens
                 ? Object.assign(new ShaderFunction(tokens, readDeclared),
                     { handle, declaration: declared, layout: null })
-                : { handle, declaration: declared, tokens: null, parsed: null,
+                : { handle, declaration: declared, tokens: null, facts: null,
                     layout: fixedFunctionLayoutOf({ id: handle, elements: declared.elements }) });
             out.handle = handle;
             return D3D_OK;

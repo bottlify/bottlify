@@ -57,12 +57,12 @@ const SHADER = [0xffff0200, 0x0200001f, 0x80000000, 0xb00f0000,
 
 /**
  * @param {{ frames?: number, draws?: number, queries?: number, immediate?: boolean,
- *     loading?: number, textures?: number, shaders?: number,
+ *     loading?: number, textures?: number, shaders?: number, drawn?: number,
  *     reserve?: number }} [shape]  `reserve`, `buildExe`'s
  * @returns {Uint8Array}
  */
 export function framesProgram({ frames = 600, draws = 300, queries = 1, immediate = false,
-    loading = 0, textures = 0, shaders = 0, reserve = 0 } = {})
+    loading = 0, textures = 0, shaders = 0, drawn = 0, reserve = 0 } = {})
 {
     /** Two triangles of XYZRHW | DIFFUSE vertices. @type {number[]} */
     const vertices = [];
@@ -141,6 +141,12 @@ export function framesProgram({ frames = 600, draws = 300, queries = 1, immediat
                         ...surface('UnlockRect'), ...surface('Release')]).flat()]),
                 ...repeat(shaders, device('CreatePixelShader',
                     [push(at('shader')), push(at('surface'))])),
+                ...drawn === 0 ? [] : [...device('BeginScene'), ...repeat(drawn, [
+                    ...device('CreatePixelShader', [push(at('shader')), push(at('surface'))]),
+                    ...device('SetPixelShader', [[0xff, 0x35, ...u32(at('surface'))]]),
+                    ...device('DrawPrimitiveUP', [push(4), push(2), push(at('vertices')),
+                        push(20)])]),
+                ...device('SetPixelShader', [push(0)]), ...device('EndScene')],
             ];
             const frame = [
                 ...device('Clear', [push(0), push(0), push(1), push(0xff102030),
@@ -181,11 +187,11 @@ export function framesProgram({ frames = 600, draws = 300, queries = 1, immediat
                 0x89, 0xc6, //                                           mov esi, eax
                 ...call(slotIn(IDIRECT3D9_SLOTS, 'CreateDevice'), [push(0), push(1), [0x57],
                     push(0x20), push(at('present')), push(at('device'))]),
+                ...device('SetFVF', [push(0x44)]),
                 ...level,
                 ...device('CreateTexture', [push(64), push(64), push(1), push(0),
                     push(21), push(1), push(at('texture')), push(0)]),
                 ...device('CreateQuery', [push(OCCLUSION), push(at('query'))]),
-                ...device('SetFVF', [push(0x44)]),
                 ...frame,
                 ...again,
                 ...push(0), 0xff, 0x15, ...u32(iat('ExitProcess')),

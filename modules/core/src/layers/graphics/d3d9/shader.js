@@ -525,7 +525,8 @@ export function functionOf(tokens){
  * @property {string} kind
  * @property {ShaderVersion} version
  * @property {Uint32Array} tokens   The function, end token included.
- * @property {ParsedShader} parsed
+ * @property {ShaderFacts} facts
+ * @property {() => ParsedShader} read
  * @property {number} refCount
  * @property {boolean} destroyed  whether its last reference has gone for good
  * @property {any} counter  its count, which guest code may keep (`ReferenceCount.place`)
@@ -535,14 +536,44 @@ export function functionOf(tokens){
  *           GetFunction
  */
 
+/** The stages a 1.x pixel shader samples: four below 1.4, six in it. */
+export const LEGACY_STAGES = 6;
+
+/** The texture a `dcl` of each D3DSAMPLER_TEXTURE_TYPE declares. */
+const DECLARED_DIMENSION = /** @type {Readonly<Record<number, string>>} */ (
+    Object.freeze({ 2: '2d', 3: 'cube', 4: '3d' }));
+
 /**
- * A shader's function and what it reads as, read the first time it is asked for and kept:
- * a renderer asks at the first draw through it. A thread that hands its draws to another
- * never does, and 1209 shaders of a game were 21 MB of its heap read.
+ * What a draw asks of a shader beside its translation. `samplers` are those it reads, each
+ * with the dimension it declares: a 1.x pixel shader's are its stages, of whatever dimension
+ * is bound there, every other shader's are its `dcl`s. `writesFog`: a vertex shader's oFog.
+ *
+ * @typedef {{ version: ShaderVersion, writesFog: boolean,
+ *     samplers: { index: number, dimension: string | null }[] }} ShaderFacts
+ */
+
+/** @param {ParsedShader} parsed @returns {ShaderFacts} */
+const factsOf = ({ version, instructions })=>({
+    version,
+    writesFog: instructions.some(({ dest })=>dest?.type === REGISTER.RASTOUT && dest.index === 1),
+    samplers: version.kind === SHADER_KIND.PIXEL && version.major < 2
+        ? Array.from({ length: LEGACY_STAGES }, (_, index)=>({ index, dimension: null }))
+        : instructions.filter(({ opcode, dest })=>opcode === OPCODE.DCL
+            && dest?.type === REGISTER.SAMPLER).map(({ dest, declaration })=>({
+            index: /** @type {Operand} */ (dest).index,
+            dimension: DECLARED_DIMENSION[/** @type {any} */ (declaration).samplerType] ?? '2d',
+        })),
+});
+
+/**
+ * A shader's function and what every draw through it asks. Its instructions are read again
+ * for each translation and not kept: they are ten times the function's size, 21 MB in each
+ * thread of a game with 1209 shaders, and reading them costs less than a tenth of a
+ * millisecond beside a module the GPU then compiles.
  */
 export class ShaderFunction {
-    /** @type {ParsedShader | null} */
-    #parsed = null;
+    /** @type {ShaderFacts | null} */
+    #facts = null;
     #read;
 
     /**
@@ -555,8 +586,13 @@ export class ShaderFunction {
         this.#read = read;
     }
 
-    get parsed(){
-        return this.#parsed ??= this.#read(this.tokens);
+    get facts(){
+        return this.#facts ??= factsOf(this.read());
+    }
+
+    /** @returns {ParsedShader} */
+    read(){
+        return this.#read(this.tokens);
     }
 }
 

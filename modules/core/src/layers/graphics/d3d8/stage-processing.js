@@ -33,11 +33,11 @@ export const createStageProcessing = (vertexConstants = null, pixelConstants = n
         pixelShader: 0, program: null },
     program: { vertexShader: null, vertexId: 0, pixelShader: null, pixelId: 0,
         declaration: null, declarationId: 0, vertexConstants, pixelConstants,
-        // What the shaders read as, read when it is asked for (`ShaderFunction`).
+        // What a draw asks of each (`ShaderFacts`), null for none.
         get vertex(){
-            return this.vertexShader?.parsed ?? null;
+            return this.vertexShader?.facts ?? null;
         },
         get pixel(){
-            return this.pixelShader?.parsed ?? null;
+            return this.pixelShader?.facts ?? null;
         } },
 });

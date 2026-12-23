@@ -1535,7 +1535,7 @@
    "category": "checks",
    "kind": "check",
    "browser": false,
-   "question": "How many bytes of live heap does one held texture (with its levels) and one held shader cost the engine's thread and the graphics worker, and is it within the limit?",
+   "question": "How many bytes of live heap does one held texture (with its levels) and one held shader, drawn with or not, cost the engine's thread and the graphics worker, and is it within the limit?",
    "command": "node tools/checks/check-live-heap.mjs",
    "tests": [],
    "parts": []

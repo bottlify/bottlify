@@ -30,10 +30,12 @@ const MANY = 1100;
 const LIMITS = {
     texture: { engine: 20000, graphics: 8000 },
     shader: { engine: 5000, graphics: 3000 },
+    'drawn shader': { engine: 5500, graphics: 20000 },
 };
 
-/** One run: each thread's live bytes. @param {number} textures @param {number} shaders */
-async function held(textures, shaders){
+/** One run: each thread's live bytes. `drawn` are shaders drawn with once.
+ * @param {number} textures @param {number} shaders @param {number} drawn */
+async function held(textures, shaders, drawn){
     await import('../../modules/cork/src/testing/workspace.preload.js');
     const { sampleHeaps, MAIN } = await import('../lib/node-heaps.mjs');
     const { createApp } = await import('../../modules/core/src/app.js');
@@ -47,7 +49,7 @@ async function held(textures, shaders){
     Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     const app = await createApp({ imagePath: 'C:\\level.exe', executable: framesProgram({
-        frames: 0x7fffffff, draws: 10, queries: 0, textures, shaders }),
+        frames: 0x7fffffff, draws: 10, queries: 0, textures, shaders, drawn }),
     device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
         adapter: { vendor: 'fake', architecture: '', description: 'stand-in' },
         openWorker: graphicsThread({ frames: 'none' }).openWorker } });
@@ -75,22 +77,23 @@ async function held(textures, shaders){
     process.exit(0);
 }
 
-/** @param {number} textures @param {number} shaders */
-const run = (textures, shaders)=>JSON.parse(execFileSync(process.execPath,
-    [fileURLToPath(import.meta.url), 'run', String(textures), String(shaders)],
+/** @param {number} textures @param {number} shaders @param {number} [drawn] */
+const run = (textures, shaders, drawn = 0)=>JSON.parse(execFileSync(process.execPath,
+    [fileURLToPath(import.meta.url), 'run', String(textures), String(shaders), String(drawn)],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }));
 
 if (isMain(import.meta.url))
 {
-    const [mode, textures, shaders] = process.argv.slice(2);
+    const [mode, textures, shaders, drawn] = process.argv.slice(2);
     if (mode === 'run')
     {
-        await held(Number(textures), Number(shaders));
+        await held(Number(textures), Number(shaders), Number(drawn ?? 0));
     }
     const base = run(FEW, FEW);
     let failed = false;
     for (const [what, more] of /** @type {[keyof typeof LIMITS, any][]} */ ([
-        ['texture', run(MANY, FEW)], ['shader', run(FEW, MANY)]]))
+        ['texture', run(MANY, FEW)], ['shader', run(FEW, MANY)],
+        ['drawn shader', run(FEW, FEW, MANY - FEW)]]))
     {
         for (const thread of /** @type {const} */ (['engine', 'graphics']))
         {
