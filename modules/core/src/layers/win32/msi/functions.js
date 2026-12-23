@@ -22,6 +22,7 @@
 
 import { SERVE_CUSTOM_ACTIONS } from './serve.js';
 import { openCompound } from './compound.js';
+import { createHeldFiles } from './held-files.js';
 import { createEmptyDatabase, decoderFor, isKey, openDatabase } from './database.js';
 import {
     ERROR_BAD_QUERY_SYNTAX, ERROR_FUNCTION_FAILED, ERROR_NO_MORE_ITEMS, columnInfo,
@@ -228,15 +229,36 @@ const IDOK = 1;
  *     => Promise<number> }}
  */
 export function createMsiFunctions(host){
-    /** @type {Map<number, { kind: string, object: any }>} */
+    /** @type {Map<number, { kind: string, object: any, source: object | null }>} */
     const handles = new Map();
     let nextHandle = 1;
-    /** @param {string} kind @param {any} object */
-    const open = (kind, object)=>{
+    const heldFiles = createHeldFiles(node=>host.files.close(node));
+    /**
+     * A new handle; `source` is the database its object reads from, whose file
+     * stays open for it.
+     *
+     * @param {string} kind @param {any} object @param {object | null} [source]
+     */
+    const open = (kind, object, source = null)=>{
         const handle = nextHandle++;
-        handles.set(handle, { kind, object });
+        if (source)
+        {
+            heldFiles.keep(source);
+        }
+        handles.set(handle, { kind, object, source });
         return handle;
     };
+    /** Closes a handle; false when it is none. @param {number} handle */
+    const close = handle=>{
+        const entry = handles.get(handle >>> 0);
+        if (entry?.source)
+        {
+            heldFiles.letGo(entry.source);
+        }
+        return handles.delete(handle >>> 0);
+    };
+    /** What another handle to the same database keeps. @param {number} handle */
+    const sourceOf = handle=>handles.get(handle >>> 0)?.source ?? null;
     /** @param {number} handle @param {string} kind */
     const get = (handle, kind)=>{
         const entry = handles.get(handle >>> 0);
@@ -469,7 +491,7 @@ export function createMsiFunctions(host){
             }
             finally
             {
-                handles.delete(handle);
+                close(handle);
             }
         }
         if (externalUi && (externalUi.filter & bit) !== 0)
@@ -538,10 +560,9 @@ export function createMsiFunctions(host){
                     hive: host.hive,
                     registration,
                     message: (type, record)=>deliver(type, record, session, made.thread),
-                    openHandle: (owner, deferred)=>open('session', { session: owner, deferred }),
-                    closeHandle: handle=>{
-                        handles.delete(handle);
-                    },
+                    openHandle: (owner, deferred)=>open('session', { session: owner, deferred },
+                        owner.db),
+                    closeHandle: close,
                     callDll: (path, entry, args)=>callDll(path, entry, args, made.thread),
                     startDll: (path, entry, args)=>startDll(path, entry, args, made.thread),
                     runExe: async(commandLine, directory, wait)=>
@@ -595,7 +616,12 @@ export function createMsiFunctions(host){
                         const name = list ? valueText(host.hive.getValue(list, 'PackageName'))
                             : null;
                         const folder = session.getProperty('SourceDir');
-                        return name && folder ? loadDatabase(`${folder}${name}`) : null;
+                        const db = name && folder ? await loadDatabase(`${folder}${name}`) : null;
+                        if (db)
+                        {
+                            heldFiles.carry(session.db, db);
+                        }
+                        return db;
                     },
                     divergence: host.divergence,
                     // What the engine notes is an informational line of the
@@ -965,7 +991,7 @@ export function createMsiFunctions(host){
             }
             finally
             {
-                handles.delete(handle);
+                close(handle);
             }
         }, detail=>host.divergence?.('MSI', detail));
     }
@@ -1070,13 +1096,6 @@ export function createMsiFunctions(host){
     };
 
     /**
-     * The file each opened database reads its streams from.
-     *
-     * @type {WeakMap<import('./database.js').Database, any>}
-     */
-    const readers = new WeakMap();
-
-    /**
      * What a summary information handle belongs to: its database, the file
      * when it was opened by path, whether it was opened for changes and
      * whether any were made.
@@ -1122,12 +1141,7 @@ export function createMsiFunctions(host){
             return ERROR_FUNCTION_FAILED;
         }
         host.files.close(node);
-        const old = readers.get(db);
-        if (old)
-        {
-            host.files.close(old);
-            readers.delete(db);
-        }
+        heldFiles.put(db, null);
         if (host.files.stat(target))
         {
             host.files.remove(target);
@@ -1145,7 +1159,7 @@ export function createMsiFunctions(host){
             {
                 /** @type {any} */ (db)[name] = /** @type {any} */ (fresh)[name];
             }
-            readers.set(db, readers.get(fresh));
+            heldFiles.move(fresh, db);
         }
         return ERROR_SUCCESS;
     };
@@ -1193,11 +1207,7 @@ export function createMsiFunctions(host){
         const name = `${folder.replace(/\\$/, '')}\\${Math.floor(Math.random() * 0x100000000).toString(16)}.msi`;
         const cabinets = embeddedCabinets(db);
         const code = await saveDatabase(db, name, { omitStreams: stream=>cabinets.has(stream) });
-        const node = readers.get(db);
-        if (node)
-        {
-            host.files.close(node);
-        }
+        heldFiles.letGo(db);
         return code === ERROR_SUCCESS ? name : null;
     };
 
@@ -1255,7 +1265,8 @@ export function createMsiFunctions(host){
     };
 
     /**
-     * A database out of a file on the volume, read where it lies.
+     * A database out of a file on the volume, read where it lies: the caller
+     * keeps it (`heldFiles`) or lets it go.
      *
      * @param {string} path
      * @returns {Promise<import('./database.js').Database | null>}
@@ -1279,8 +1290,7 @@ export function createMsiFunctions(host){
                 read: (offset, length)=>host.files.read(node, offset, length),
                 readInto: (offset, length, put)=>host.files.readInto(node, offset, length, put),
             }));
-            // Read where it lies, the file stays open until a commit replaces it.
-            readers.set(db, node);
+            heldFiles.put(db, node);
             return db;
         }
         catch (e){
@@ -1291,8 +1301,8 @@ export function createMsiFunctions(host){
     };
 
     /**
-     * A patch file opened for as long as an installation reads the cabinets
-     * inside it; the patch, or the error the patch calls answer.
+     * A patch file opened, its cabinets read inside it for as long as it is
+     * kept (`heldFiles`); the patch, or the error the patch calls answer.
      *
      * @param {string} path @returns {Promise<import('./patch.js').Patch | number>}
      */
@@ -1312,6 +1322,10 @@ export function createMsiFunctions(host){
         {
             host.files.close(node);
         }
+        else
+        {
+            heldFiles.put(patch, node);
+        }
         return patch;
     };
 
@@ -1327,7 +1341,7 @@ export function createMsiFunctions(host){
 
     /**
      * Applies an installation's patches to its package before the session
-     * reads it.
+     * reads it. The database carries every patch file opened here.
      *
      * @param {import('./database.js').Database} db @param {string} commandLine
      */
@@ -1347,6 +1361,7 @@ export function createMsiFunctions(host){
             {
                 return patch;
             }
+            heldFiles.carry(db, patch);
             found.push({ patch, path: resolvePath(path) ?? path, fresh: true });
         }
         for (const installed of registration.patches(productCode))
@@ -1359,6 +1374,7 @@ export function createMsiFunctions(host){
             const patch = await loadPatch(installed.localPackage);
             if (typeof patch !== 'number')
             {
+                heldFiles.carry(db, patch);
                 found.push({ patch, path: installed.localPackage, fresh: false });
             }
         }
@@ -1383,7 +1399,7 @@ export function createMsiFunctions(host){
 
     /**
      * A package opened as a session: a path, or "#n" for a database handle
-     * already open.
+     * already open. The caller keeps the session's database or lets it go.
      *
      * @param {string} path @param {string} [commandLine]
      * @param {{ db: import('./database.js').Database, packagePath: string }} [given]
@@ -1399,6 +1415,14 @@ export function createMsiFunctions(host){
         {
             return ERROR_INSTALL_PACKAGE_OPEN_FAILED;
         }
+        /** The refusal, the package opened here closed with it. @param {number} code */
+        const refused = code=>{
+            if (!byHandle)
+            {
+                heldFiles.letGo(db);
+            }
+            return code;
+        };
         // The transforms the installation names, applied to the package before
         // anything is read from it. A database handed over by handle is the
         // caller's, transformed already if it wanted that.
@@ -1412,13 +1436,13 @@ export function createMsiFunctions(host){
             if (applied.code !== ERROR_SUCCESS)
             {
                 host.log?.(`${packagePath}: transforms ${transforms} answered ${applied.code}.`);
-                return ERROR_INSTALL_TRANSFORM_FAILURE;
+                return refused(ERROR_INSTALL_TRANSFORM_FAILURE);
             }
         }
         const patched = byHandle ? [] : await patchesFor(db, commandLine);
         if (typeof patched === 'number')
         {
-            return patched;
+            return refused(patched);
         }
         db.readOnly = true;
         const session = createSession({
@@ -1462,6 +1486,23 @@ export function createMsiFunctions(host){
         {
             return session;
         }
+        heldFiles.keep(session.db);
+        try
+        {
+            return await installSession(session, path, thread);
+        }
+        finally
+        {
+            heldFiles.letGo(session.db);
+        }
+    };
+
+    /**
+     * The installation of an opened package.
+     *
+     * @param {import('./session.js').Session} session @param {string} path @param {unknown} thread
+     */
+    const installSession = async(session, path, thread)=>{
         session.setProperty('ACTION', session.getProperty('ACTION') || 'INSTALL');
         const advertising = session.getProperty('ACTION') === 'ADVERTISE';
         if (advertising && session.getProperty('ADVERTISE') === '')
@@ -1765,12 +1806,21 @@ export function createMsiFunctions(host){
             },
             openPackage: async path=>{
                 const db = await loadDatabase(path);
+                if (db)
+                {
+                    heldFiles.letGo(db);
+                }
                 return db ? { compound: db.compound } : null;
             },
             maintain: (productCode, request)=>maintain(productCode, request),
             openProduct: async productCode=>{
                 const local = localPackage(productCode);
-                return typeof local === 'number' ? local : openSession(local);
+                const session = typeof local === 'number' ? local : await openSession(local);
+                if (typeof session !== 'number')
+                {
+                    heldFiles.letGo(session.db);
+                }
+                return session;
             },
             messageBox: host.messageBox
                 ? (text, caption, type)=>/** @type {any} */ (host.messageBox)(text, caption, type)
@@ -1780,11 +1830,19 @@ export function createMsiFunctions(host){
                 `ACTION=ADVERTISE${transforms ? ` TRANSFORMS="${transforms}"` : ''}`),
             inspectPatch: async path=>{
                 const patch = await loadPatch(path);
-                return typeof patch === 'number' ? patch
-                    : { code: patch.code, targets: patch.targets };
+                if (typeof patch === 'number')
+                {
+                    return patch;
+                }
+                heldFiles.letGo(patch);
+                return { code: patch.code, targets: patch.targets };
             },
             productCodeOf: async path=>{
                 const db = await loadDatabase(path);
+                if (db)
+                {
+                    heldFiles.letGo(db);
+                }
                 const row = db?.table('Property')?.rows
                     .find((/** @type {any[]} */ entry)=>entry[0] === 'ProductCode');
                 return row ? String(row[1]) : null;
@@ -1811,21 +1869,21 @@ export function createMsiFunctions(host){
                 {
                     releaseStreams(record);
                 }
-                return handles.delete(handle >>> 0) ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
+                return close(handle) ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
             },
         },
         MsiCloseAllHandles: {
             argBytes: 0,
             handler: ()=>{
                 const count = handles.size;
-                for (const { kind, object } of handles.values())
+                for (const [handle, { kind, object }] of [...handles])
                 {
                     if (kind === 'record')
                     {
                         releaseStreams(object);
                     }
+                    close(handle);
                 }
-                handles.clear();
                 return count;
             },
         },
@@ -2044,7 +2102,7 @@ export function createMsiFunctions(host){
                 db.readOnly = mode === MSIDBOPEN_READONLY;
             }
             writeU32(out, open('database', { db, path: resolvePath(name) ?? name, mode,
-                outPath: outPath === null ? null : resolvePath(outPath) ?? outPath }));
+                outPath: outPath === null ? null : resolvePath(outPath) ?? outPath }, db));
             return ERROR_SUCCESS;
         }),
         ...both('MsiDatabaseOpenView', 12, wide=>([database, query, out])=>{
@@ -2079,7 +2137,8 @@ export function createMsiFunctions(host){
             {
                 return result.error;
             }
-            writeU32(out, open('view', { view: result.view, db: opened.db }));
+            writeU32(out, open('view', { view: result.view, db: opened.db },
+                sourceOf(database)));
             return ERROR_SUCCESS;
         }),
         MsiViewExecute: {
@@ -2136,7 +2195,8 @@ export function createMsiFunctions(host){
                     return opened.view.kind === 'select' ? ERROR_NO_MORE_ITEMS
                         : ERROR_FUNCTION_FAILED;
                 }
-                writeU32(out, open('record', record));
+                // Its streams are read in the database's file.
+                writeU32(out, open('record', record, sourceOf(view)));
                 return ERROR_SUCCESS;
             },
         },
@@ -2273,7 +2333,7 @@ export function createMsiFunctions(host){
                 }
                 const owner = sessionOf(install);
                 return owner ? open('database', { db: owner.session.active,
-                    path: owner.session.packagePath }) : 0;
+                    path: owner.session.packagePath }, owner.session.db) : 0;
             },
         },
         MsiGetLastErrorRecord: { argBytes: 0, handler: ()=>0 },
@@ -2302,7 +2362,7 @@ export function createMsiFunctions(host){
             const summary = readSummary(db.summaryStream());
             summaries.set(summary, { db, path: opened ? null : reader(wide)(path), changed: false,
                 readOnly: Boolean(opened?.db.readOnly ?? (count | 0) === 0) });
-            writeU32(out, open('summary', summary));
+            writeU32(out, open('summary', summary, opened ? sourceOf(database) : db));
             return ERROR_SUCCESS;
         }),
         MsiSummaryInfoGetPropertyCount: {
@@ -2430,7 +2490,7 @@ export function createMsiFunctions(host){
             {
                 return session;
             }
-            writeU32(out, open('session', { session, deferred: null }));
+            writeU32(out, open('session', { session, deferred: null }, session.db));
             return ERROR_SUCCESS;
         }),
         ...both('MsiOpenPackageEx', 12, wide=>async([path, options, out])=>{
@@ -2445,7 +2505,7 @@ export function createMsiFunctions(host){
             {
                 return session;
             }
-            writeU32(out, open('session', { session, deferred: null }));
+            writeU32(out, open('session', { session, deferred: null }, session.db));
             return ERROR_SUCCESS;
         }),
         ...both('MsiGetProperty', 16, wide=>([install, name, buffer, size])=>{
@@ -2888,7 +2948,7 @@ export function createMsiFunctions(host){
             {
                 return session;
             }
-            writeU32(out, open('session', { session, deferred: null }));
+            writeU32(out, open('session', { session, deferred: null }, session.db));
             return ERROR_SUCCESS;
         }),
         ...both('MsiDatabaseApplyTransform', 12, wide=>async([database, transform, conditions])=>{
