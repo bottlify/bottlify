@@ -127,6 +127,7 @@ vcall 0.9995).
 | 2026-12-23 | the ways out of every loop of a region never left are taken in, not of the entry's loop alone | the same counts: Lua's frame 4444 -> 6420 | dead end by weight | - |
 | 2026-12-23 | a callee is batched with its caller only once it ran 8 times, not once | the same counts: Lua's frame 4444 -> 3242, spread 1772 -> 2974 | mixed, not taken | a rule that tells the two apart |
 | 2026-12-23 | the functions of a new batch compiled on the translator right after its answer, not at their first call (e75197fe0) | Doom 3's demo level, one executor, 512 MB, fake GPU, headless Chromium 1243, 4 cores, no profile, 3 runs each, median (range), against dev 97b349e1c: load 66.6 s (61.0-70.4) -> 76.1 (69.7-83.3), interpreted in the first 10 s 5.6 M (5.5-7.7) -> 10.1 (9.7-18.2), p99 there 254 ms (200-264) -> 305 (196-508), level later | dead end there: slower or level | a translator free while code waits, or more than one |
+| 2026-12-23 | a module under half of whose functions any region still runs is built anew without the rest (1779ab55a, not landed) | Call of Duty 4's level at 230 s, two executors, one snapshot, over the rule of what ran: functions no region runs are 1.7 MB of 70.7 held, 0.2 of them in such modules, the rest a little in each large one; Lua's frame, no worker, held 3932 -> 3686 KB for 5 KB made again | not worth its code there | a game where such modules hold more, as translated without that rule: 4.9 MB of 102.4 |
 
 ## Executors and scheduler
 
