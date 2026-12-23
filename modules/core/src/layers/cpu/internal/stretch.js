@@ -482,6 +482,9 @@ export function stretchRecorder(host, engine, config){
         return count;
     };
     host.answerTsc(keepTsc);
+    // A page another thread reads where it lies would be closed in the image, and a store that
+    // waits for it a fault of the program's: told no store is tested, a reader takes a copy.
+    host.storesTested = ()=>false;
     /** A frame was shown: a mark among the deeds of the crossing that showed it. */
     host.presented = ()=>{
         if (armed)

@@ -13,7 +13,8 @@ import { spinProgram } from '../../../../../../tools/fixtures/spin-program.mjs';
 import { createApp } from '../../../app.js';
 import { createRunAccount } from '../../cache/account.js';
 import { createCorkHost } from './cork-host.js';
-import { openStretch, packStretch, playStretch, trimStretch } from './stretch.js';
+import { openStretch, packStretch, playStretch, stretchRecorder, trimStretch }
+    from './stretch.js';
 
 const ARCHIVE = new URL('../../../../test/fixtures/archive.exe', import.meta.url);
 /** Where the stretch begins in the run and how long it is, in instructions. */
@@ -36,15 +37,20 @@ async function recorded(){
     return Buffer.concat(packStretch(record));
 }
 
-/** @param {any} record @param {Record<string, any>} cork @param {object} [how] */
-async function played(record, cork, how){
+/**
+ * The host a record's program ran on, with nothing in it.
+ * @param {any} record @param {Record<string, any>} cork
+ */
+async function bareHost(record, cork){
     const run = await createMemory({ memory: { hot: 2 ** 28, window: 2 ** 31 } });
     const { routines, ...config } = record.header.config;
-    const host = createCorkHost({ ...config, engine, run, memoryBudget: createRunAccount(run),
+    return createCorkHost({ ...config, engine, run, memoryBudget: createRunAccount(run),
         cork: { clock: 'virtual', worker: false, sliceMs: Infinity, helpersAlso: routines,
             ...cork } });
-    return playStretch(host, record, how);
 }
+
+/** @param {any} record @param {Record<string, any>} cork @param {object} [how] */
+const played = async(record, cork, how)=>playStretch(await bareHost(record, cork), record, how);
 
 test('a stretch of a run plays on a bare host, translated in any way or not at all, whatever it'
     + ' counts, and what the host did that the record lacks is found', async()=>{
@@ -124,6 +130,15 @@ test('a turn cut in a loop that makes no call goes on, however it is played, at 
     const elsewhere = openStretch(new Uint8Array(bytes));
     elsewhere.header.cutAt[0][0] ^= 1;
     await assert.rejects(played(elsewhere, {}), /stretch: not measured/);
+});
+
+test('no other thread closes a page of a run recorded to read it in place', async()=>{
+    await engine.loadInterpreter();
+    const { header } = openStretch(new Uint8Array(await recorded()));
+    const host = await bareHost({ header }, {});
+    assert.equal(host.storesTested(0x400000, 4096), true, 'a page could be held');
+    stretchRecorder(host, engine, header.config);
+    assert.equal(host.storesTested(0x400000, 4096), false);
 });
 
 test('a stretch the run ends before is an answer that says so', async()=>{
