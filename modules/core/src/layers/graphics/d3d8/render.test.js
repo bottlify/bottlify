@@ -5196,6 +5196,45 @@ test('a frozen frame is played again only once the GPU has drawn its last playin
     assert.equal(liveDump.replayLast(), true, 'and again once it has');
 });
 
+for (const [again, how] of /** @type {[string, (dump: any) => any][]} */ ([
+    ['played again', dump=>dump.replayLast()],
+    ['searched for the draw of a pixel', dump=>dump.pick(4, 4)]]))
+{
+    test(`a frame ${again} keeps its draws until then, whatever is shown meanwhile`, async()=>{
+        /** The draws of what was asked, with two more frames shown before its turn, or none. */
+        const played = async(/** @type {boolean} */ shownMeanwhile)=>{
+            /** @type {any} */
+            const liveDump = { dumpFrames: 0 };
+            const { device, gpu } = harness({ width: 64, height: 64, liveDump });
+            const show = (/** @type {number[]} */ ...lefts)=>{
+                assert.equal(device.SetVertexShader(FVF_QUAD), D3D_OK);
+                assert.equal(device.BeginScene(), D3D_OK);
+                for (const left of lefts)
+                {
+                    assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 2,
+                        quad([left, 0, left + 8, 8], argb(255, 255, 0, 0)), 20), D3D_OK);
+                }
+                assert.equal(device.EndScene(), D3D_OK);
+                assert.equal(device.Present(), D3D_OK);
+            };
+            show(0, 16);
+            await device.idle();
+            const before = gpu.count('draw');
+            const asked = how(liveDump);
+            // The second would record into the first one's room, let go of too early.
+            shownMeanwhile && show(32);
+            shownMeanwhile && show(40);
+            await asked;
+            await device.idle();
+            assert.deepEqual(device.diagnostics().failures ?? [], []);
+            return gpu.count('draw') - before - (shownMeanwhile ? 2 : 0);
+        };
+        const alone = await played(false);
+        assert.ok(alone >= 2);
+        assert.equal(await played(true), alone);
+    });
+}
+
 test('a frame submitted early for a read-back keeps the lines of its draws', async()=>{
     const h = harness({ width: 64, height: 64, dumpDraws: true });
     const { device } = h;
