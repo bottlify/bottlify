@@ -18,6 +18,7 @@
  * is in the control's one font.
  */
 
+import { struct } from '../../../system/layout.js';
 import { guestFields } from '../../../system/port.js';
 import { byteAt, guestInput } from '../kernel32/byte-input.js';
 import { ansiByteOf, ansiUnit } from '../kernel32/locale.js';
@@ -75,9 +76,11 @@ const MAX_SET_TEXT = 1 << 22;
 /** The colour a rich edit's background is until EM_SETBKGNDCOLOR: COLOR_WINDOW. */
 const COLOR_WINDOW = 5;
 
-/** EDITSTREAM: the cookie, the error, the callback. */
-const EDITSTREAM_ERROR = 4;
-const EDITSTREAM_CALLBACK = 8;
+/** EDITSTREAM and TEXTRANGE: richedit.h packs its structures by 4 in both widths. */
+const editStream = struct([['dwCookie', 'iptr'], ['dwError', 'u32'], ['pfnCallback', 'ptr']],
+    { pack: 4 });
+const textRange = struct([['cpMin', 'i32'], ['cpMax', 'i32'], ['lpstrText', 'ptr']],
+    { pack: 4 });
 /** How much of the stream one call of the callback is offered room for. */
 const STREAM_CHUNK = 4096;
 
@@ -277,13 +280,15 @@ export function rtfToText(bytes){
  *
  * @param {import('../user32/controls.js').ControlHost & {
  *     call?: (entry: number, args: number[], thread?: unknown) => number | Promise<number> }} host
- * @param {import('../user32/controls.js').ControlToolkit} toolkit
+ * @param {Pick<import('../user32/controls.js').ControlToolkit, 'stateOf' | 'editProc'>} toolkit
  * @returns {{ name: string, procedure: any, atom: number }[]}
  */
 export function createRichEditControls(host, toolkit){
     const edit = toolkit.editProc;
-    const { stateOf, writeU32 } = toolkit;
+    const { stateOf } = toolkit;
     const { guest } = host;
+    const EDITSTREAM = editStream.at(guest.pointerSize);
+    const TEXTRANGE = textRange.at(guest.pointerSize);
 
     /** @param {any} value @param {(answer: any) => any} then */
     const after = (value, then)=>(typeof value?.then === 'function'
@@ -300,22 +305,22 @@ export function createRichEditControls(host, toolkit){
      *     | Promise<import('../common/stream-read.js').StreamBlock | null>}  Null when it failed.
      */
     const readStream = (stream, thread)=>{
-        const callback = guest.u32(stream + EDITSTREAM_CALLBACK);
-        const cookie = guest.u32(stream);
+        const callback = guest.ptr(stream + EDITSTREAM.pfnCallback);
+        const cookie = guest.iptr(stream + EDITSTREAM.dwCookie);
         const { allocate, release, call } = host;
         const count = allocate?.(4) ?? 0;
         if (callback === 0 || count === 0 || !allocate || !call || !release)
         {
             return null;
         }
-        writeU32(stream + EDITSTREAM_ERROR, 0);
+        guest.set32(stream + EDITSTREAM.dwError, 0);
         /** @param {number} at @param {number} want */
         const read = (at, want)=>{
-            writeU32(count, 0);
+            guest.set32(count, 0);
             return after(call(callback, [cookie, at, want, count], thread), error=>{
                 if ((error >>> 0) !== 0)
                 {
-                    writeU32(stream + EDITSTREAM_ERROR, error >>> 0);
+                    guest.set32(stream + EDITSTREAM.dwError, error >>> 0);
                     return -1;
                 }
                 return Math.min(guest.u32(count), want);
@@ -403,9 +408,10 @@ export function createRichEditControls(host, toolkit){
     /**
      * @param {any} record
      * @param {{ hwnd: number, message: number, wParam: number, lParam: number }} message
-     * @param {unknown} [thread]
+     * @param {unknown} thread
+     * @param {boolean} wide  whether the class is a Unicode one, which its text answers are in
      */
-    const procedure = (record, message, thread)=>{
+    const answer = (record, message, thread, wide)=>{
         const state = stateOf(record);
         // Painted in its own background, not one its parent is asked for.
         state.richBackground ??= host.sysColor(COLOR_WINDOW);
@@ -436,8 +442,8 @@ export function createRichEditControls(host, toolkit){
                 return edit(record, { ...message, message: EM_LIMITTEXT, wParam: lParam,
                     lParam: 0 }, thread);
             case EM_EXGETSEL:
-                writeU32(lParam, Math.min(state.selStart ?? 0, state.selEnd ?? 0));
-                writeU32(lParam + 4, Math.max(state.selStart ?? 0, state.selEnd ?? 0));
+                guest.set32(lParam, Math.min(state.selStart ?? 0, state.selEnd ?? 0));
+                guest.set32(lParam + 4, Math.max(state.selStart ?? 0, state.selEnd ?? 0));
                 return 0;
             case EM_EXSETSEL:
                 return after(edit(record, { ...message, message: EM_SETSEL,
@@ -447,13 +453,13 @@ export function createRichEditControls(host, toolkit){
                 return edit(record, { ...message, message: EM_LINEFROMCHAR, wParam: lParam,
                     lParam: 0 }, thread);
             case EM_GETTEXTRANGE: {
-                const from = guest.u32(lParam) | 0;
-                const to = guest.u32(lParam + 4) | 0;
-                const target = guest.u32(lParam + 8);
+                const from = guest.u32(lParam + TEXTRANGE.cpMin) | 0;
+                const to = guest.u32(lParam + TEXTRANGE.cpMax) | 0;
+                const target = guest.ptr(lParam + TEXTRANGE.lpstrText);
                 const slice = record.title.slice(Math.max(0, from), to < 0 ? undefined : to);
                 if (target !== 0)
                 {
-                    toolkit.writeString(target, slice);
+                    guest.setText(target, slice, wide);
                 }
                 return slice.length;
             }
@@ -502,6 +508,8 @@ export function createRichEditControls(host, toolkit){
     };
 
     return RICHEDIT_CLASSES.map((name, index)=>({
-        name, atom: RICHEDIT_ATOM + index, procedure,
+        name, atom: RICHEDIT_ATOM + index,
+        /** @param {any} record @param {any} message @param {unknown} [thread] */
+        procedure: (record, message, thread)=>answer(record, message, thread, name.endsWith('W')),
     }));
 }
