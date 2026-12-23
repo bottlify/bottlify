@@ -461,6 +461,9 @@ const settle = (value, then)=>(typeof (/** @type {any} */ (value))?.then === 'fu
 /** A size or an offset in a file, handed in halves. @param {number} low @param {number} high */
 const fileOffset = (low, high)=>(high >>> 0) * 2 ** 32 + (low >>> 0);
 
+/** The largest file of an NTFS volume of 4 KiB clusters: 16 TiB less 64 KiB. */
+const LARGEST_FILE = 2 ** 44 - 2 ** 16;
+
 /** @param {number} bytes */
 const pageRound = bytes=>Math.ceil(bytes / PAGE_SIZE) * PAGE_SIZE;
 
@@ -779,9 +782,10 @@ export function createMappingFunctions(host){
         {
             return { status: STATUS.MAPPED_FILE_SIZE_ZERO };
         }
-        if (asked > length && !writable && host.files.size)
+        if (asked > LARGEST_FILE || (asked > length && !writable && host.files.size))
         {
-            // Only a section that may be written grows its file to its size.
+            // Only a section that may be written grows its file to its size, and no file past
+            // the largest.
             return { status: STATUS.SECTION_TOO_BIG };
         }
         // A size of zero over a file means the file's own size, which is
