@@ -161,6 +161,9 @@ finds out which. The interpreter makes the access, or faults it if the page is c
    hour never adds up. A loop that misses every turn is interpreted for eight turns and until the
    new code is there, then never leaves for this again. It does not go back to flat by itself: one
    that did could change sides for ever. A relink may, when no frame is off its home any more.
+   Open: the store keeps the mark, so a region sent to the table once, by one bad pointer, starts
+   there in every later run until its record goes. A relink, or a run in which it would not have
+   missed, should bring it back; a region that reads the table does not know that it would not.
 2. **What tells the two apart.** `flat` is a field of a region's record and `-f` a part of its
    store key already, but every place that forms asks the process (`!rt.mapped`, seven of them);
    they would ask the key. A module's mode is an option of the whole module, and batches, relinks

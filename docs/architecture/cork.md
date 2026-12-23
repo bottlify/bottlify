@@ -286,9 +286,10 @@ for the access keeps testing one window for several (`closedReached`).
   run does not have - a page that lies elsewhere, an address past its end - is the interpreter's,
   and a region that leaves eight such within a span of the run's instructions is made again
   reading the frame table (`runMissed`), beside flat ones in the same module and the rest of the
-  process flat as it was. The diagnostics count both (`runMisses`, `tabled`) and say how the
-  frames lay (`runHomes`). The host sees the RAM from the run on, a place in it the guest's own
-  address. Outside
+  process flat as it was. Its record in the store says so: a later run takes it as it is and does
+  not make it flat first, until the record goes. The diagnostics count both (`runMisses`,
+  `tabled`) and say how the frames lay (`runHomes`). The host sees the RAM from the run on, a
+  place in it the guest's own address. Outside
   precise mode reads of a mapped frame are not checked until the program first touches a page it
   cannot reach; from that fault on, every region tests the pages it reads. Every write checks the page's flag byte (the accesses a block makes off one register once
   for all of them, as one window). A store through `esp` alone goes unchecked while no translated

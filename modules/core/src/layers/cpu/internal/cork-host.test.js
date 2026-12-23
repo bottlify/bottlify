@@ -1642,6 +1642,42 @@ test('of a routine\'s callers the one that misses the run goes to the table, the
         assert.equal(h.corkDiagnostics().tabled, gone);
     });
 
+test('a region gone to the frame table is taken so from the store, never flat first', async()=>{
+    const records = new Map();
+    const store = { get: async(/** @type {string} */ key)=>records.get(key) ?? null,
+        getNow: (/** @type {string} */ key)=>records.get(key) ?? null,
+        put: async(/** @type {string} */ key, /** @type {any} */ value)=>{
+            records.set(key, value);
+        } };
+    /** A run of the loop over memory off the run: the times it left there, and what was made. */
+    const runs = async()=>{
+        const memory = await createMemory({ memory: { hot: SPACE_RAM, window: 2 ** 31 } });
+        const h = spaceHost({ run: memory, cork: { flatSpace: true, clock: 'virtual', store } });
+        assert.ok(h.back(0x20000, 0x30000) && h.back(0x400000, 0x420000));
+        const own = h.shareFrames(0x400000, 0x10000);
+        assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+        h.writeU32Data(0x400000, 1);
+        // L: add eax, [ebx]; dec ecx; jnz L; hlt
+        h.writePhysical(0x20000, Uint8Array.of(0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4));
+        for (const [name, value] of Object.entries({ eax: 0, ebx: 0x410000, ecx: 100_000,
+            eip: 0x20000 }))
+        {
+            h.writeReg32(/** @type {'eax'} */ (name), value);
+        }
+        while (h.readReg32('ecx') !== 0)
+        {
+            h.runSlice(5_000);
+            h.cork().noteHot(0x20000, 0);
+            await h.cork().translatePending();
+        }
+        assert.equal(h.readReg32('eax'), 100_000);
+        const { runMisses, tabled } = h.corkDiagnostics();
+        return { runMisses, tabled };
+    };
+    assert.deepEqual(await runs(), { runMisses: 8, tabled: 1 });
+    assert.deepEqual(await runs(), { runMisses: 0, tabled: 0 }, 'warm');
+});
+
 test('a loop over a frame another keeps from its home reads the table, and finds it there',
     async()=>{
         // L: add eax, [ebx]; dec ecx; jnz L; hlt - by a clock of instructions: within a second.
