@@ -71,15 +71,16 @@ test('counts by address land in the kind listed there, mark by mark, and what is
     const listed = ['1000 100 JS:r00401e80-22-liftoff', '1100 80 JS:r00401e80-22-turbofan',
         '2000 40 JS:*emit file:///cork/src/emit/region.js:1:1', '3000 10 Builtin:LoadIC',
         ''].join('\n');
-    const [first, last] = namedCounts(['0 1000 5', '0 2010 7', '1 1000 50', '1 10ff 3',
-        '1 1100 100', '1 2010 70', '1 2040 1', '1 3000 11', '1 9000 13', ''].join('\n'), listed, 2);
+    const [first, last] = namedCounts(['0 1000 5 5', '0 2010 7 7', '1 1000 50 5',
+        '1 10ff 3 3', '1 1100 100 4', '1 2010 70 7', '1 2040 2 2', '1 2050 9 1', '1 3000 11 11',
+        '1 9000 12 3', ''].join('\n'), listed, 2);
     assert.deepEqual(first, { optimised: 0, baseline: 5, helpers: 0, js: 7, builtins: 0,
         compile: 0, gc: 0, other: 0, unlisted: 0 });
-    assert.deepEqual(last, { optimised: 100, baseline: 53, helpers: 0, js: 70, builtins: 11,
+    assert.deepEqual(last, { optimised: 100, baseline: 53, helpers: 9, js: 70, builtins: 11,
         compile: 0, gc: 0, other: 14, unlisted: 14 });
     assert.throws(()=>guestCode(last), /not measured: 14 instructions/);
     assert.equal(guestCode({ ...last, unlisted: 0 }), 153);
-    assert.equal(work({ ...last, compile: 1000 }), 248);
+    assert.equal(work({ ...last, compile: 1000 }), 257);
 });
 
 test('code V8\'s second compiler made in place is listed once the modules are made again', ()=>{

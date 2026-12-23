@@ -43,9 +43,9 @@ const COUNT_NODE_FLAGS = Object.freeze(['--single-threaded', '--predictable',
 const SYMBOLS = /** @type {const} */ (['builtins', 'compile', 'gc', 'other']);
 /**
  * Every kind of code a count tells apart: the guest's translated code by the compiler V8 made
- * it with (`baseline`, Liftoff's; `optimised`, TurboFan's), `helpers` (cork's other wasm: its
- * interpreter, a module's own functions), `js` (JavaScript V8 compiled: the engine's and the
- * translator's), and the plugin's own.
+ * it with (`baseline`, Liftoff's; `optimised`, TurboFan's), `helpers` (cork's other wasm, its
+ * interpreter and a module's own functions, and V8's jumps from one function to another), `js`
+ * (JavaScript V8 compiled: the engine's and the translator's), and the plugin's own.
  */
 export const KINDS = /** @type {const} */ (['optimised', 'baseline', 'helpers', 'js',
     ...SYMBOLS]);
@@ -76,7 +76,8 @@ const WASM_PAST = 1 << 24;
 /**
  * The plugin's counts by address, told by V8's list of what it put where, mark by mark.
  *
- * @param {string} counted  the plugin's file: a mark, an address, its instructions so far
+ * @param {string} counted  the plugin's file: a mark, a block's address, its instructions so far
+ *     and how many it has
  * @param {string} listed   V8's (`perf-PID.map`): an address, a size, a name
  * @param {number} marks
  * @returns {(Kinds & { unlisted: number })[]}  what lies in nothing listed is `other`, a library
@@ -114,20 +115,20 @@ export function namedCounts(counted, listed, marks){
     const known = new Map();
     for (const line of counted.split('\n'))
     {
-        const [mark, at, count] = line.split(' ');
-        if (count === undefined)
+        const [mark, at, count, size] = line.split(' ');
+        if (size === undefined)
         {
             continue;
         }
-        const kind = known.get(at) ?? kindAt(parseInt(at, 16));
-        known.set(at, kind);
-        sums[Number(mark)][kind] += Number(count);
         const place = parseInt(at, 16);
-        if (kind === 'other' && wasm.length > 0 && place >= wasm[0].at
-            && place < /** @type {{ end: number }} */ (wasm.at(-1)).end + WASM_PAST)
-        {
-            sums[Number(mark)].unlisted += Number(count);
-        }
+        const listedAs = known.get(at) ?? kindAt(place);
+        known.set(at, listedAs);
+        const lost = listedAs === 'other' && wasm.length > 0 && place >= wasm[0].at
+            && place < /** @type {{ end: number }} */ (wasm.at(-1)).end + WASM_PAST;
+        // A jump alone is a slot of a module's jump table, which V8 lists nowhere.
+        const slot = lost && size === '1';
+        sums[Number(mark)][slot ? 'helpers' : listedAs] += Number(count);
+        sums[Number(mark)].unlisted += lost && !slot ? Number(count) : 0;
     }
     return sums;
 }
@@ -151,26 +152,26 @@ export const mark = ()=>{
  * Keeps every wasm module the counted program makes from now on, and answers what has V8 list
  * their code: with `--wasm-sync-tier-up` it lists what its second compiler made nowhere, but a
  * module made again of the same bytes is the live one, listed whole. (A profiler that starts is
- * told all code too, and ends the program under QEMU.) To be called past a mark that closes a
- * part, so that no part holds the listing.
+ * told all code too, and ends the program under QEMU.) They are held to the end: what one let
+ * go by a relink had run would be listed nowhere. To be called past a mark that closes a part,
+ * so that no part holds the listing.
  */
 export function keepModules(){
-    /** @type {{ bytes: Uint8Array, made: WeakRef<WebAssembly.Module> }[]} */
-    let kept = [];
+    /** @type {{ bytes: Uint8Array, made: WebAssembly.Module }[]} */
+    const kept = [];
     const { Module, compile } = WebAssembly;
     /** @param {BufferSource} source @param {WebAssembly.Module} made */
     const keep = (source, made)=>{
         const bytes = ArrayBuffer.isView(source)
             ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
             : new Uint8Array(source);
-        kept.push({ bytes: bytes.slice(), made: new WeakRef(made) });
+        kept.push({ bytes: bytes.slice(), made });
         return made;
     };
     WebAssembly.Module = new Proxy(Module, { construct: (of, [bytes, ...more])=>
         keep(bytes, Reflect.construct(of, [bytes, ...more])) });
     WebAssembly.compile = async(bytes, ...more)=>keep(bytes, await compile(bytes, ...more));
     return ()=>{
-        kept = kept.filter(({ made })=>made.deref() !== undefined);
         for (const { bytes } of kept)
         {
             Reflect.construct(Module, [bytes]);

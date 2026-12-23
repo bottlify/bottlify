@@ -12,8 +12,8 @@
  * split is by where the code is, not by who called it. Code with no symbol - what V8 made at run
  * time, its builtins where it copied them, a stripped library - is counted by its address, for
  * qemu-count.mjs to name by V8's own list. At every fdatasync the guest makes (the measured
- * program's mark) the totals are printed, and to the file COUNT_BLOCKS names one line an address:
- * the mark, the address and its instructions so far.
+ * program's mark) the totals are printed, and to the file COUNT_BLOCKS names one line a block:
+ * the mark, its address, its instructions so far and how many it has.
  *
  *     gcc -shared -fPIC -O2 $(pkg-config --cflags glib-2.0) -I<qemu>/include/qemu count.c -o count.so
  */
@@ -132,8 +132,8 @@ static void on_syscall(qemu_plugin_id_t id, unsigned int cpu, int64_t number, ui
             uint64_t runs = __atomic_load_n(&block->runs, __ATOMIC_RELAXED);
             if (runs)
             {
-                fprintf(blocks, "%d %llx %llu\n", marks, (unsigned long long)block->at,
-                    (unsigned long long)(runs * block->size));
+                fprintf(blocks, "%d %llx %llu %llu\n", marks, (unsigned long long)block->at,
+                    (unsigned long long)(runs * block->size), (unsigned long long)block->size);
             }
         }
         marks++;
