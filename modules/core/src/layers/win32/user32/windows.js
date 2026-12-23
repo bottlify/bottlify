@@ -52,13 +52,14 @@ import {
     createControlProcedures, pointOf,
 } from './controls.js';
 import {
-    putFields,
     readMessage,
     readRect,
     readWindowClass,
     userLayouts,
+    writeActivation,
     writeFields,
     writeMessage,
+    writeMouseHook,
     writeRect,
     writeWindowClass, lowLevelBytes,
     BSMINFO, COPYDATASTRUCT, FLASHWINFO, TRACKMOUSEEVENT, structIn,
@@ -344,9 +345,17 @@ const WH_MOUSE_LL = 14;
  * @param {'mouse' | 'keyboard'} kind @param {number} message
  */
 const lowLevelMessage = (kind, message)=>{
-    const DOUBLE_CLICKS = new Map([[0x0203, 0x0201], [0x0206, 0x0204], [0x0209, 0x0207],
-        [0x020d, 0x020b]]);
-    return kind === 'mouse' ? DOUBLE_CLICKS.get(message) ?? message : message;
+    if (kind === 'mouse')
+    {
+        switch (message)
+        {
+            case 0x0203: return 0x0201;
+            case 0x0206: return 0x0204;
+            case 0x0209: return 0x0207;
+            case 0x020d: return 0x020b;
+        }
+    }
+    return message;
 };
 
 /**
@@ -2841,24 +2850,17 @@ export function createWindowFunctions(host){
      * @returns {number | Promise<number>}
      */
     const askActivate = (target, how, thread)=>{
-        if (chainOf(WH_CBT, thread).length === 0)
+        if (!nextHook(WH_CBT, thread))
         {
             return 0;
         }
         const at = host.allocate?.(L.CBTACTIVATESTRUCT.SIZE) ?? 0;
-        if (at !== 0)
-        {
-            const bytes = new Uint8Array(L.CBTACTIVATESTRUCT.SIZE);
-            putFields(new DataView(bytes.buffer), 0, L.CBTACTIVATESTRUCT,
-                { fMouse: how === WA_CLICKACTIVE ? 1 : 0, hWndActive: active });
-            guest.setBytes(at, bytes);
-        }
-        return andThen(callHook(WH_CBT, null, [HCBT_ACTIVATE, target, at], thread), answer=>{
+        return withGuestBlock(host, at, ()=>{
             if (at !== 0)
             {
-                host.release?.(at);
+                writeActivation(guest, at, L, how === WA_CLICKACTIVE, active);
             }
-            return answer;
+            return callHook(WH_CBT, null, [HCBT_ACTIVATE, target, at], thread);
         });
     };
 
@@ -3714,19 +3716,28 @@ export function createWindowFunctions(host){
         {
             return storeWindowLong(record, index, value, unicode);
         }
+        return andThen(changeStyle(at, record, index, value, unicode), ignoreStyleAnswer);
+    };
+
+    // Neither notification can refuse the change. The window can edit the
+    // new style during the first one, and reads both styles during the second.
+    const ignoreStyleAnswer = ()=>undefined;
+    /**
+     * @param {number} at @param {any} record @param {number} index
+     * @param {number} value @param {boolean} unicode
+     */
+    const changeStyle = (at, record, index, value, unicode)=>withGuestBlock(host, at, ()=>{
         const thread = host.callerThread?.();
         const old = windowLong(record, index) >>> 0;
-        guest.set32s(at, [old, value >>> 0]);
+        guest.set32(at, old);
+        guest.set32(at + 4, value);
         return andThen(send(record.hwnd, WM_STYLECHANGING, index, at, thread), ()=>{
-            const given = guest.u32(at + 4);
-            storeWindowLong(record, index, given, unicode);
-            guest.set32s(at, [old, windowLong(record, index) >>> 0]);
-            return andThen(send(record.hwnd, WM_STYLECHANGED, index, at, thread), ()=>{
-                host.release?.(at);
-                return undefined;
-            });
+            storeWindowLong(record, index, guest.u32(at + 4), unicode);
+            guest.set32(at, old);
+            guest.set32(at + 4, windowLong(record, index));
+            return send(record.hwnd, WM_STYLECHANGED, index, at, thread);
         });
-    };
+    });
 
     /**
      * @param {any} record @param {number} index @param {number} value
@@ -3916,17 +3927,8 @@ export function createWindowFunctions(host){
     };
 
     /**
-     * Hooks, in the order they were installed: the newest is called first and
-     * reaches the older ones through CallNextHookEx. Only a CBT hook is ever
-     * called, and only for a window being created, which is what a framework
-     * installs one for -- to attach its own object to the window before the
-     * window's procedure runs.
-     *
-     * A hook set for one thread hears what happens on that thread alone; one
-     * set for none -- a global hook -- hears every thread of the process. A
-     * chain on a thread is its own hooks, newest first, and after them the
-     * global ones, newest first: the last of a thread's own passes on to the
-     * newest global hook.
+     * Hooks in installation order. A thread hears its own hooks newest
+     * first, then the global ones newest first (`nextHook`).
      *
      * @type {{ handle: number, type: number, proc: number, thread: number,
      *     owner?: number | null }[]}
@@ -3994,25 +3996,35 @@ export function createWindowFunctions(host){
     const hookDepth = new Map();
 
     /**
-     * Whether a hook hears what a thread does. A caller the bridge names
-     * without an identifier is a build with no scheduler, and its one
-     * thread is every thread.
+     * The first hook, or the one following `after` in this thread's chain.
+     * A caller without a thread id hears every thread's hooks.
      *
-     * @param {{ thread: number }} hook @param {unknown} thread
+     * @param {number} type @param {unknown} thread @param {number | null} [after]
      */
-    const hears = (hook, thread)=>{
+    const nextHook = (type, thread, after = null)=>{
         const id = threadIdOf(thread);
-        return hook.thread === 0 || id === null || hook.thread === id;
-    };
-
-    /**
-     * A thread's chain of hooks of a type, in the order they are called.
-     *
-     * @param {number} type @param {unknown} thread
-     */
-    const chainOf = (type, thread)=>{
-        const heard = hooks.filter(hook=>hook.type === type && hears(hook, thread)).reverse();
-        return [...heard.filter(hook=>hook.thread !== 0), ...heard.filter(hook=>hook.thread === 0)];
+        for (let group = 0; group < 2; group++)
+        {
+            const global = group === 1;
+            for (let at = hooks.length - 1; at >= 0; at--)
+            {
+                const hook = hooks[at];
+                if (hook.type !== type || (hook.thread === 0) !== global
+                    || (!global && id !== null && hook.thread !== id))
+                {
+                    continue;
+                }
+                if (after === null)
+                {
+                    return hook;
+                }
+                if (hook.handle === after)
+                {
+                    after = null;
+                }
+            }
+        }
+        return null;
     };
 
     /**
@@ -4051,10 +4063,7 @@ export function createWindowFunctions(host){
      * @returns {number | Promise<number>} what the hook answered; 0 with none to call.
      */
     const callHook = (type, after, args, thread)=>{
-        const chain = chainOf(type, thread);
-        // A hook not in this thread's chain has nothing after it here.
-        const next = after === null ? chain[0] : chain.findIndex(hook=>hook.handle === after) < 0
-            ? undefined : chain[chain.findIndex(hook=>hook.handle === after) + 1];
+        const next = nextHook(type, thread, after);
         if (!next || !host.call)
         {
             return 0;
@@ -4113,7 +4122,7 @@ export function createWindowFunctions(host){
      */
     const lowLevelHook = (type, wParam, structure, thread, device = false)=>{
         const on = device ? null : thread ?? host.callerThread?.();
-        const hook = chainOf(type, on)[0];
+        const hook = nextHook(type, on);
         if (!hook || !host.call || !host.allocate)
         {
             return 0;
@@ -4124,10 +4133,9 @@ export function createWindowFunctions(host){
         /** @param {unknown} who */
         const run = who=>{
             const at = allocate(bytes.length);
-            guest.setBytes(at, bytes);
-            return andThen(call(hook.proc, [HC_ACTION, wParam >>> 0, at], who), answer=>{
-                host.release?.(at);
-                return answer;
+            return at === 0 ? 0 : withGuestBlock(host, at, ()=>{
+                guest.setBytes(at, bytes);
+                return call(hook.proc, [HC_ACTION, wParam >>> 0, at], who);
             });
         };
         const caller = threadIdOf(on);
@@ -4169,7 +4177,7 @@ export function createWindowFunctions(host){
         /** @param {'mouse' | 'keyboard'} kind */
         const typeOf = kind=>(kind === 'mouse' ? WH_MOUSE_LL : WH_KEYBOARD_LL);
         host.queue.lowLevel = {
-            hooked: kind=>hooks.some(hook=>hook.type === typeOf(kind)),
+            hooked: kind=>nextHook(typeOf(kind), null) !== null,
             show: (kind, message)=>lowLevelHook(typeOf(kind),
                 lowLevelMessage(kind, message.message), ()=>lowLevelStructure(kind, message),
                 null, true),
@@ -4185,7 +4193,7 @@ export function createWindowFunctions(host){
      * @param {unknown} thread
      * @returns {number | Promise<number>}
      */
-    const askCbt = (code, wParam, lParam, thread)=>(chainOf(WH_CBT, thread).length === 0 ? 0
+    const askCbt = (code, wParam, lParam, thread)=>(!nextHook(WH_CBT, thread) ? 0
         : callHook(WH_CBT, null, [code, wParam >>> 0, lParam >>> 0], thread));
 
     /**
@@ -4703,7 +4711,7 @@ export function createWindowFunctions(host){
         const systemProcedure = ()=>record.wndProc === 0 || procedures.has(record.wndProc);
         // A CBT hook hears of every window, a system class's too: a framework
         // subclasses a dialog there, and the messages that follow go to it.
-        const hooked = hooks.some(hook=>hook.type === WH_CBT && hears(hook, thread));
+        const hooked = nextHook(WH_CBT, thread) !== null;
         if (!hooked)
         {
             settle();
@@ -6305,10 +6313,6 @@ export function createWindowFunctions(host){
      * @returns {any} the entry, placed
      */
     const rehit = (entry, thread)=>{
-        if (!askable(entry))
-        {
-            return entry;
-        }
         const kind = entry.message >>> 0;
         const client = kind >= WM_MOUSEMOVE && kind <= WM_MOUSELAST;
         const x = entry.x | 0;
@@ -6372,58 +6376,56 @@ export function createWindowFunctions(host){
     };
 
     /**
-     * Places the mouse messages a retrieval could take before its filter
-     * looks at them, oldest first, up to the first the filter takes: the
-     * range and the window a program asks for are those of the message as
-     * its procedures place it, not as it arrived. Only a message the range
-     * could take in either form is asked about.
+     * Settle where the waiting messages go before filtering by window
+     * or message number. A hit test can change the queue, so look again
+     * afterwards, skipping the messages already asked about.
      *
      * @param {import('./messages.js').MessageFilter} filter @param {unknown} thread
+     * @param {Set<object> | null} [asked]
      * @returns {null | Promise<null>}
      */
-    const placeWaiting = (filter, thread)=>(host.queue.hasQueued(filter.thread
-        ?? threadIdOf(thread)) ? placeQueued(filter, thread) : null);
+    const placeWaiting = (filter, thread, asked = null)=>{
+        const entry = host.queue.toPlace(filter.thread ?? threadIdOf(thread), filter,
+            needsHit, asked);
+        return entry ? placeMouse(entry, filter, thread, asked ?? new Set()) : null;
+    };
 
     /**
-     * `placeWaiting` over a queue that holds something. Mostly the queue is
-     * empty, and finding that out makes nothing.
-     *
-     * @param {import('./messages.js').MessageFilter} filter @param {unknown} thread
-     * @returns {null | Promise<null>}
+     * @param {any} entry @param {import('./messages.js').MessageFilter} filter
+     * @param {unknown} thread @param {Set<object>} asked
      */
-    const placeQueued = (filter, thread)=>{
-        const asked = new Set();
-        /** @param {number} kind */
-        const inRange = kind=>(filter.first === 0 && filter.last === 0)
-            || (kind >= filter.first && kind <= filter.last);
-        /** @returns {any} */
-        const walk = ()=>{
-            for (const entry of host.queue.queued(filter.thread ?? threadIdOf(thread)))
-            {
-                const kind = entry.message >>> 0;
-                if (kind >= WM_KEYFIRST && kind <= WM_KEYLAST && host.queue.fromInput(entry))
-                {
-                    toFocus(entry);
-                }
-                const client = kind >= WM_MOUSEMOVE ? kind : kind - WM_NCMOUSEMOVE + WM_MOUSEMOVE;
-                if (!asked.has(entry) && askable(entry)
-                    && (inRange(client) || inRange(client + WM_NCMOUSEMOVE - WM_MOUSEMOVE)))
-                {
-                    asked.add(entry);
-                    return andThen(rehit(entry, thread), walk);
-                }
-                if (host.queue.accepts(entry, filter))
-                {
-                    return null;
-                }
-            }
-            return null;
-        };
-        return walk();
+    const placeMouse = (entry, filter, thread, asked)=>{
+        asked.add(entry);
+        return andThen(rehit(entry, thread), ()=>placeWaiting(filter, thread, asked));
+    };
+
+    /** @param {import('./messages.js').MessageFilter} filter @param {number} kind */
+    const inRange = (filter, kind)=>(filter.first === 0 && filter.last === 0)
+        || (kind >= filter.first && kind <= filter.last);
+
+    /**
+     * @param {any} entry @param {import('./messages.js').MessageFilter} filter
+     * @param {Set<object> | null} asked
+     */
+    const needsHit = (entry, filter, asked)=>{
+        const kind = entry.message >>> 0;
+        if (kind >= WM_KEYFIRST && kind <= WM_KEYLAST && host.queue.fromInput(entry))
+        {
+            toFocus(entry);
+        }
+        if (asked?.has(entry) || !askable(entry))
+        {
+            return false;
+        }
+        const client = kind >= WM_MOUSEMOVE ? kind : kind - WM_NCMOUSEMOVE + WM_MOUSEMOVE;
+        return inRange(filter, client) || inRange(filter, client + WM_NCMOUSEMOVE - WM_MOUSEMOVE);
     };
 
     /** The last press of the mouse taken, which the next may be the second click of. */
     let lastPress = /** @type {any} */ (null);
+    /** @param {any} entry @param {'x' | 'y'} axis @param {number} metric */
+    const nearPress = (entry, axis, metric)=>Math.abs(entry[axis] - lastPress[axis])
+        <= (/** @type {any} */ (table)).GetSystemMetrics.handler([metric]) / 2;
     /**
      * A press being retrieved as the program gets it: the second of two of one button, soon
      * enough and near enough in one window, is its double click - in the frame always, in the
@@ -6437,14 +6439,11 @@ export function createWindowFunctions(host){
         {
             return entry;
         }
-        /** @param {'x' | 'y'} axis @param {number} metric */
-        const near = (axis, metric)=>Math.abs(entry[axis] - lastPress[axis])
-            <= (/** @type {any} */ (table)).GetSystemMetrics.handler([metric]) / 2;
         const second = lastPress !== null && lastPress.message === press
             && lastPress.hwnd === entry.hwnd && lastPress.wParam >>> 16 === entry.wParam >>> 16
             && (entry.time - lastPress.time >>> 0)
                 <= (/** @type {any} */ (table)).GetDoubleClickTime.handler([])
-            && near('x', SM_CXDOUBLECLK) && near('y', SM_CYDOUBLECLK);
+            && nearPress(entry, 'x', SM_CXDOUBLECLK) && nearPress(entry, 'y', SM_CYDOUBLECLK);
         const doubled = second && (press < WM_MOUSEMOVE
             || ((live(entry.hwnd)?.cls ?? classNamed(live(entry.hwnd)?.className ?? ''))?.style
                 & CS_DBLCLKS) !== 0);
@@ -6493,64 +6492,38 @@ export function createWindowFunctions(host){
     };
 
     /**
-     * A key message being retrieved, shown to the thread's WH_KEYBOARD hooks
-     * first, as Windows shows it: the virtual key and the message's lParam,
-     * HC_ACTION when it is taken and HC_NOREMOVE when it is only looked at.
-     * A hook that answers nonzero on HC_ACTION discards the message. A
-     * program that keeps its key state in such a hook hears no key at all
-     * without it.
-     *
-     * @param {any} entry @param {number} code @param {unknown} thread
-     * @returns {number | Promise<number>}
+     * The point and the hit live as long as the hook call. Only a hook
+     * that will run needs a block and the callback that borrows it.
+     * @param {any} entry @param {number} code @param {unknown} thread @param {number} hit
      */
-    const askKeyboardHooks = (entry, code, thread)=>(!KEY_MESSAGES.has(entry.message >>> 0)
-        || chainOf(WH_KEYBOARD, thread).length === 0 ? 0
-        : callHook(WH_KEYBOARD, null, [code, entry.wParam >>> 0, entry.lParam | 0], thread));
-
-    /**
-     * A mouse message being retrieved, shown to the thread's WH_MOUSE hooks
-     * first, as Windows shows it: the message and a MOUSEHOOKSTRUCT -- the
-     * point on the screen, the window, the hit -- with HC_ACTION or
-     * HC_NOREMOVE as for the keyboard; nonzero on HC_ACTION discards it. A
-     * program that reads its buttons in such a hook saw the pointer move,
-     * through GetCursorPos, and no click land.
-     *
-     * @param {any} entry @param {number} code @param {unknown} thread
-     * @returns {number | Promise<number>}
-     */
-    const askMouseHooks = (entry, code, thread)=>{
-        const kind = entry.message >>> 0;
-        const client = kind >= WM_MOUSEMOVE && kind <= WM_MOUSELAST;
-        const frame = kind >= WM_NCMOUSEMOVE && kind <= WM_NCMOUSELAST;
-        if (!(client || frame) || chainOf(WH_MOUSE, thread).length === 0)
-        {
-            return 0;
-        }
-        const at = (host.allocate?.(L.MOUSEHOOKSTRUCT.SIZE) ?? 0) >>> 0;
-        if (at === 0)
-        {
-            return 0;
-        }
-        const bytes = new Uint8Array(L.MOUSEHOOKSTRUCT.SIZE);
-        putFields(new DataView(bytes.buffer), 0, L.MOUSEHOOKSTRUCT, {
-            ptX: entry.x | 0, ptY: entry.y | 0, hwnd: entry.hwnd >>> 0,
-            wHitTestCode: client ? HTCLIENT : entry.wParam & 0xffff, dwExtraInfo: 0,
-        });
-        guest.setBytes(at, bytes);
-        return andThen(callHook(WH_MOUSE, null, [code, kind, at], thread), answer=>{
-            host.release?.(at);
-            return answer;
+    const askMouseHooks = (entry, code, thread, hit)=>{
+        const at = host.allocate?.(L.MOUSEHOOKSTRUCT.SIZE) ?? 0;
+        return at === 0 ? 0 : withGuestBlock(host, at, ()=>{
+            writeMouseHook(guest, at, L, entry, hit);
+            return callHook(WH_MOUSE, null, [code, entry.message >>> 0, at], thread);
         });
     };
 
     /**
-     * An input message being retrieved, shown to the hooks of its kind.
-     *
+     * A hook sees HC_NOREMOVE on a look and HC_ACTION on a take.
+     * Only a nonzero answer on the take discards the message.
      * @param {any} entry @param {number} code @param {unknown} thread
      * @returns {number | Promise<number>}
      */
-    const askInputHooks = (entry, code, thread)=>(KEY_MESSAGES.has(entry.message >>> 0)
-        ? askKeyboardHooks(entry, code, thread) : askMouseHooks(entry, code, thread));
+    const askInputHooks = (entry, code, thread)=>{
+        const kind = entry.message >>> 0;
+        if (KEY_MESSAGES.has(kind))
+        {
+            return nextHook(WH_KEYBOARD, thread)
+                ? callHook(WH_KEYBOARD, null, [code, entry.wParam >>> 0, entry.lParam | 0], thread)
+                : 0;
+        }
+        const client = kind >= WM_MOUSEMOVE && kind <= WM_MOUSELAST;
+        const frame = kind >= WM_NCMOUSEMOVE && kind <= WM_NCMOUSELAST;
+        return (client || frame) && nextHook(WH_MOUSE, thread)
+            ? askMouseHooks(entry, code, thread, client ? HTCLIENT : entry.wParam & 0xffff)
+            : 0;
+    };
 
     /**
      * A message GetMessage or PeekMessage has written for its caller, shown to
@@ -6564,7 +6537,7 @@ export function createWindowFunctions(host){
      * @param {boolean} remove @param {unknown} thread
      * @returns {number | Promise<number>}
      */
-    const showGotMessage = (out, remove, thread)=>(chainOf(WH_GETMESSAGE, thread).length === 0
+    const showGotMessage = (out, remove, thread)=>(!nextHook(WH_GETMESSAGE, thread)
         ? 0 : callHook(WH_GETMESSAGE, null, [HC_ACTION, remove ? PM_REMOVE : 0, out >>> 0],
             thread));
 
@@ -7223,8 +7196,8 @@ export function createWindowFunctions(host){
         take: thread=>andThen(receiveSent(thread),
             ()=>takeThrough({ hwnd: ANY_WINDOW, first: 0, last: 0, remove: true }, thread)),
         // Each message is shown to the filter hooks as a MSG.
-        filter: (message, code, thread)=>(chainOf(WH_MSGFILTER, thread).length
-            + chainOf(WH_SYSMSGFILTER, thread).length === 0 ? 0
+        filter: (message, code, thread)=>(!nextHook(WH_MSGFILTER, thread)
+            && !nextHook(WH_SYSMSGFILTER, thread) ? 0
             : filtered(message, code, thread)),
         repaintBar: record=>barChanged(record),
         bar: record=>{
@@ -8427,18 +8400,12 @@ export function createWindowFunctions(host){
     };
 
     /**
-     * Each thread's filter for the looks that answer at once, filled in place:
-     * a game waiting for a frame looks hundreds of thousands of times a
-     * second, and a filter made at each was most of what the engine's thread
-     * made as garbage. A look that goes on past its call -- a sent message,
-     * a hook -- keeps its filter until it settles, and a look meanwhile is
-     * given a new one.
-     *
-     * @type {WeakMap<object, import('./messages.js').MessageFilter>}
+     * A thread can look at an empty queue hundreds of thousands of times
+     * per second. Its filter belongs to the current call until that call
+     * settles, even if a hit test or a hook calls PeekMessage again.
+     * @type {WeakMap<object, import('./messages.js').MessageFilter & { held: boolean }>}
      */
     const lookFilters = new WeakMap();
-    /** @type {WeakSet<object>} */
-    const filtersHeld = new WeakSet();
 
     /**
      * PeekMessage, in either encoding.
@@ -8446,38 +8413,43 @@ export function createWindowFunctions(host){
      * @param {number[]} args  lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, wRemoveMsg.
      * @param {boolean} unicode
      */
-    const peekMessage = ([out, hwnd, filterMin, filterMax, removeFlag], unicode)=>{
-        const remove = (removeFlag & PM_REMOVE) !== 0;
+    const peekMessage = (args, unicode)=>{
+        const out = args[0];
         const thread = host.callerThread?.();
         hasQueue(thread);
         const owner = typeof thread === 'object' && thread !== null ? thread : null;
         let filter = owner === null ? undefined : lookFilters.get(owner);
-        if (filter === undefined || filtersHeld.has(filter))
+        if (!filter || filter.held)
         {
-            filter = { hwnd: 0, first: 0, last: 0, remove: false, thread: 0, program: true };
+            filter = { hwnd: 0, first: 0, last: 0, remove: false, thread: 0, program: true,
+                held: false };
             if (owner !== null)
             {
                 lookFilters.set(owner, filter);
             }
         }
-        filter.hwnd = windowFilter(hwnd);
-        filter.first = filterMin >>> 0;
-        filter.last = filterMax >>> 0;
-        filter.remove = remove;
+        filter.hwnd = windowFilter(args[1]);
+        filter.first = args[2] >>> 0;
+        filter.last = args[3] >>> 0;
+        filter.remove = (args[4] & PM_REMOVE) !== 0;
         filter.thread = threadIdOf(thread);
-        // What other threads sent is handled before anything posted is looked
-        // for. A game waiting for its next frame looks at an empty queue
-        // hundreds of thousands of times a second, so the way through makes
-        // no closure while every step answers at once: the garbage of those
-        // looks outran the collector on a phone, and the tab was killed.
+        // Dispatch sent messages before looking for posted ones. Either
+        // step can reenter before it even returns a promise.
+        filter.held = true;
         const sent = receiveSent(thread);
         const answer = promised(sent) ? peekAfter(sent, out, filter, thread, unicode)
             : peekQueued(out, filter, thread, unicode);
         if (promised(answer))
         {
-            const held = filter;
-            filtersHeld.add(held);
-            answer.then(()=>filtersHeld.delete(held), ()=>filtersHeld.delete(held));
+            const pending = filter;
+            const release = ()=>{
+                pending.held = false;
+            };
+            answer.then(release, release);
+        }
+        else
+        {
+            filter.held = false;
         }
         return answer;
     };
@@ -8534,7 +8506,13 @@ export function createWindowFunctions(host){
     };
 
     /** A message looked at, shown to the input hooks. @param {any} seen @param {unknown} thread */
-    const showLook = (seen, thread)=>andThen(askInputHooks(seen, HC_NOREMOVE, thread), ()=>seen);
+    const showLook = (seen, thread)=>{
+        const answer = askInputHooks(seen, HC_NOREMOVE, thread);
+        return promised(answer) ? afterHooks(answer, seen) : seen;
+    };
+
+    /** @param {any} answer @param {any} result */
+    const afterHooks = (answer, result)=>answer.then(()=>result);
 
     /**
      * `step(filter, thread)` once `placed` settles.
@@ -8562,7 +8540,8 @@ export function createWindowFunctions(host){
             return 0;
         }
         writeMessage(guest, out, retrieved(taken, unicode), L);
-        return andThen(showGotMessage(out, remove, thread), ()=>1);
+        const answer = showGotMessage(out, remove, thread);
+        return promised(answer) ? afterHooks(answer, 1) : 1;
     };
 
     /**

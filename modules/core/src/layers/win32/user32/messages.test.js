@@ -269,14 +269,19 @@ test('a timer killed before its tick leaves the next one due when it is due', ()
     assert.equal(queue.peek(ALL)?.wParam, 2);
 });
 
-test('whether anything posted waits is said without taking it', ()=>{
+test('placing messages stops at the first match and leaves the queue intact', ()=>{
     const queue = createMessageQueue();
-    assert.equal(queue.hasQueued(null), false);
-    queue.post({ hwnd: 0x40, message: 0x400, wParam: 0, lParam: 0 });
-    assert.equal(queue.hasQueued(null), true);
-    assert.equal(queue.hasQueued(null), true, 'asking twice takes nothing');
-    assert.ok(queue.peek(ALL));
-    assert.equal(queue.hasQueued(null), false);
+    const filter = { ...ALL, first: 0x401, last: 0x401 };
+    const needsGuest = (/** @type {{ message: number }} */ entry,
+        /** @type {unknown} */ _filter, /** @type {number} */ kind)=>entry.message === kind;
+    for (const message of [0x400, 0x401, 0x402])
+    {
+        queue.post({ hwnd: 0x40, message, wParam: 0, lParam: 0 });
+    }
+    assert.equal(queue.toPlace(null, filter, needsGuest, 0x400)?.message, 0x400);
+    assert.equal(queue.toPlace(null, filter, needsGuest, 0x402), null);
+    assert.equal(queue.peek(ALL)?.message, 0x400);
+    assert.equal(queue.toPlace(null, filter, needsGuest, 0x401)?.message, 0x401);
 });
 
 /** A queue whose pump is run by one thread or another, as a test says. */

@@ -188,9 +188,9 @@ const DCX_INTERSECTRGN = 0x0080;
  *           table, which this layer cannot reach, so it arrives as a service or
  *           not at all.
  * @property {() => any} [dc]
- *           The device-context service, when the build has one: `get(hwnd,
- *           bounds)` makes a DC for a window over the screen rectangle given,
- *           `release(hwnd, hdc)` gives it back. Absent in a build that cannot draw.
+ *           `get(hwnd, bounds, client)` and `rebind(hdc, bounds, hwnd, client)`
+ *           give GDI both rectangles for this layout. A class DC follows
+ *           the requesting window. `release(hwnd, hdc)` returns a DC.
  * @property {any} [draw]
  *           The window manager's own drawing, over a DC: fills, text and the
  *           measure of the selected font. Absent with `dc`.
@@ -833,10 +833,10 @@ export function createPaintFunctions(options){
      * GetDCEx gave it taken in or out, and during a paint the part the
      * paint is of.
      *
-     * @param {number} hdc @param {HeldContext} entry
+     * @param {number} hdc @param {HeldContext} entry @param {Rect} [area]
      */
-    const clipHeld = (hdc, entry)=>{
-        const area = entry.whole
+    const clipHeld = (hdc, entry, area)=>{
+        area ??= entry.whole
             ? geometry.windowRect(entry.record) : geometry.clientRect(entry.record);
         let visible = visibleArea(entry.record, entry.whole, area);
         if (entry.region)
@@ -884,7 +884,8 @@ export function createPaintFunctions(options){
     const contextOn = (record, whole = false, flags = 0, region = 0)=>{
         const kind = kindOf(record, whole, flags);
         const owner = kind === 'own' ? record : kind === 'class' ? options.classOf?.(record) : null;
-        const area = whole ? geometry.windowRect(record) : geometry.clientRect(record);
+        const client = geometry.clientRect(record);
+        const area = whole ? geometry.windowRect(record) : client;
         let hdc = owner?.keptContext ?? 0;
         let entry = held.get(hdc);
         if (entry)
@@ -897,11 +898,11 @@ export function createPaintFunctions(options){
                 entry.region = null;
                 entry.limit = null;
             }
-            contexts()?.rebind?.(hdc, area);
+            contexts()?.rebind?.(hdc, area, record.hwnd, client);
         }
         else
         {
-            hdc = contexts()?.get(record.hwnd, area) ?? 0;
+            hdc = contexts()?.get(record.hwnd, area, client) ?? 0;
             if (hdc === 0)
             {
                 return 0;
@@ -924,7 +925,7 @@ export function createPaintFunctions(options){
             entry.region = given === 0 ? null
                 : { handle: given, exclude: (flags & DCX_EXCLUDERGN) !== 0 };
         }
-        clipHeld(hdc, entry);
+        clipHeld(hdc, entry, area);
         return hdc;
     };
 
@@ -1038,10 +1039,10 @@ export function createPaintFunctions(options){
         // Set first: re-clipping draws nothing, but it reaches the drawing
         // layer, which asks again.
         entry.revision = revision;
-        const area = entry.whole
-            ? geometry.windowRect(entry.record) : geometry.clientRect(entry.record);
-        contexts()?.rebind?.(hdc >>> 0, area);
-        clipHeld(hdc >>> 0, entry);
+        const client = geometry.clientRect(entry.record);
+        const area = entry.whole ? geometry.windowRect(entry.record) : client;
+        contexts()?.rebind?.(hdc >>> 0, area, entry.record.hwnd, client);
+        clipHeld(hdc >>> 0, entry, area);
     };
 
     /**

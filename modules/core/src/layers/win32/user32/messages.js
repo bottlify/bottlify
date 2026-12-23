@@ -1166,39 +1166,34 @@ export function createMessageQueue(options = {}){
         fromInput: entry=>input.has(entry),
 
         /**
-         * The messages posted and not yet taken, oldest first: what a
-         * retrieval looks through before its filter, to settle where a
-         * mouse message goes. A copy, so settling one does not move the
-         * walk under itself.
-         *
-         * @param {number | null} [thread]  Whose; the running thread's if left out.
+         * Settle up to the first match. Stop before calling the guest,
+         * which can change the queue.
+         * @template T
+         * @param {number | null} thread @param {MessageFilter} filter
+         * @param {(entry: import('./structs.js').MessageFields,
+         *     filter: MessageFilter, state: T) => boolean} needsGuest
+         * @param {T} state
          */
-        queued: thread=>{
-            const asking = whose(thread);
-            return pending.filter(entry=>belongs(entry, asking));
-        },
-
-        /**
-         * Whether anything posted waits for a thread, asked before `queued`
-         * copies it: a game's loop looks at an empty queue hundreds of
-         * thousands of times a second.
-         *
-         * @param {number | null} [thread]  Whose; the running thread's if left out.
-         */
-        hasQueued: thread=>{
+        toPlace(thread, filter, needsGuest, state){
             const asking = whose(thread);
             for (let at = 0; at < pending.length; at++)
             {
-                if (belongs(pending[at], asking))
+                const entry = pending[at];
+                if (!belongs(entry, asking))
                 {
-                    return true;
+                    continue;
+                }
+                if (needsGuest(entry, filter, state))
+                {
+                    return entry;
+                }
+                if (accepts(entry, filter))
+                {
+                    break;
                 }
             }
-            return false;
+            return null;
         },
-
-        /** Whether a retrieval's filter takes a message. */
-        accepts,
 
         /**
          * Registers a hot key, or replaces the registration this `hwnd` and

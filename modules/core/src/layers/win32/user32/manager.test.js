@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createWindowManager } from './manager.js';
 
 const WS_EX_TOPMOST = 0x8;
@@ -239,4 +240,23 @@ test('the report keeps the top-level windows made, by whom, after they are gone'
     const made = manager.diagnostics().made;
     assert.equal(made.length, 32, 'the last ones only');
     assert.equal(made.at(-1)?.hwnd, '0x31');
+});
+
+test('the compositor sees the current order without copying the window list', async()=>{
+    const manager = createWindowManager();
+    manager.publish(state(1));
+    manager.publish(state(2));
+    const windows = manager.stack;
+    const snapshot = manager.topLevel();
+    let top = 0;
+    const made = await bytesPerCall(()=>{
+        top = windows.at(0)?.hwnd ?? 0;
+    });
+    assert.equal(top, 2);
+    manager.raise(1);
+    assert.equal(windows.at(0)?.hwnd, 1);
+    assert.equal(windows.at(-1)?.hwnd, 2);
+    assert.equal(windows.length, 2);
+    assert.equal(snapshot[0].hwnd, 2);
+    assert.ok(made < 24, `${made} bytes a look at the top window`);
 });
