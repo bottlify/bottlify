@@ -319,10 +319,10 @@ export function processesBeside(deps){
         {
             directory.set(request.id, listed);
         }
-        const { dispose: forgetObjects, shareNames, ...objects } = objectHandlers({
-            table: system.namedObjects,
+        const { dispose: forgetObjects, join: joinNames, ...objects } = objectHandlers({
+            table: system.namedObjects, run: options.run,
             processes: system.processDirectory,
-            wake: (token, result)=>link.call('kernel', 'wake', [token, result]) });
+            wake: (threadId, token)=>void tellOpen(link, 'kernel', 'wake', [threadId, token]) });
         /**
          * Its worker, once open: what the pool lends a process there through.
          *
@@ -577,7 +577,7 @@ export function processesBeside(deps){
                     // The run's foreground window, focus and captured window,
                     // read where the run keeps them.
                     windowCells: system.windows?.cells ?? null,
-                    objectNames: shareNames(options.run),
+                    objectNames: joinNames(),
                     cache: { shared: joined.shared },
                     // Where the run's store keeps its records in that cache, if it does.
                     records: sharedRecords(translationStore, joined) ?? null,

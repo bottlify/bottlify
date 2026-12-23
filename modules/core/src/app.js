@@ -4016,7 +4016,7 @@ async function startApp(options, onFailure){
      * objects, and the registry -- the first process's hive, the one each
      * later process is handed rather than a copy of it.
      *
-     * @type {{ namedObjects: Map<string, any>, registry: any, bundle: any, windows: any,
+     * @type {{ namedObjects: RunNames, registry: any, bundle: any, windows: any,
      *     sharedViews?: any, processDirectory?: Map<number, any>,
      *     processTables?: Map<number, any>, ids: { thread: number, process: number },
      *     volume: { drives: Map<string, any>, volumes: Map<string, any>,
@@ -4025,7 +4025,7 @@ async function startApp(options, onFailure){
      */
     // A process in a worker of its own is handed the run's across a link
     // (`system-link.js`), and joins it rather than making one.
-    const system = options.system ?? { namedObjects: new RunNames(),
+    const system = options.system ?? { namedObjects: new RunNames(run),
         registry: null, bundle: null, windows: null,
         // The descriptors programs set on files (`named-security.js`).
         fileSecurity: new Map(),

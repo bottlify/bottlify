@@ -705,7 +705,8 @@ export function createWin32Module(){
             // to share it with; a caller with nothing to share it with gets
             // its own. The one namespace a mutex, event, semaphore, timer and
             // file mapping all share is part of it.
-            /** @type {{ namedObjects: Map<string, any>, registry: any, windows?: any,
+            /** @type {{ namedObjects: import('../../system/object-names.js').RunNames, registry: any,
+             *     windows?: any,
              *     objects?: any,
              *     fileSecurity?: import('./advapi32/named-security.js').FileSecurity,
              *     processTables?: Map<number, any>,
@@ -717,8 +718,9 @@ export function createWin32Module(){
             // objects here are stand-ins for the run's (`system-objects.js`).
             const runObjects = system?.objects
                 ? createRemoteNamedObjects({ objects: system.objects, kernel,
-                    handles: kernel.handles })
-                : createNamedObjects({ table: system?.namedObjects, handles: kernel.handles });
+                    handles: kernel.handles, run: config?.run })
+                : createNamedObjects({ table: system?.namedObjects, handles: kernel.handles,
+                    run: config?.run });
             leaveNames = ()=>runObjects.ended(object=>kernel.forsake(object));
             // The objects a running Steam client offers by name (its
             // SteamStart lock and section), made when a process first opens

@@ -69,7 +69,7 @@ test('records are found by their number as in a Map, through growth, removal and
                     assert.equal(rows.remove(gone), map.get(gone));
                     map.delete(gone);
                 }
-                most = Math.max(most, rows.table.rows);
+                most = Math.max(most, rows.rows);
                 assert.equal(rows.size, map.size);
                 if (turn % 50 === 0)
                 {
@@ -86,7 +86,7 @@ test('records are found by their number as in a Map, through growth, removal and
                     assert.equal(rows.objects.filter(Boolean).length, map.size,
                         'no object is held past its record');
                 }
-                assert.equal(state.held.size, 1, 'one table at a time');
+                assert.equal(state.held.size, rows.rows > 0 ? 1 : 0, 'one table at a time');
             }
             assert.ok(most > 16);
             for (const one of map.keys())
@@ -100,7 +100,7 @@ test('records are found by their number as in a Map, through growth, removal and
                 rows.add(4);
                 rows.remove(4);
             }
-            assert.equal(rows.table.rows, 16, 'what the peak took is given back');
+            assert.equal(rows.rows, 16, 'what the peak took is given back');
             rows.dispose();
             rows.dispose();
             assert.equal(state.held.size, 0);

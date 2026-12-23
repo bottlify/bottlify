@@ -49,7 +49,7 @@ test('a process across a link writes the run\'s registry, takes the run\'s ids, 
     };
     const { a, b } = createLinkMemory();
     const exited = { kind: 'event', signalled: true, manualReset: true, waiters: [] };
-    const { objects } = objectHandlers({ table: new Map(), wake: async()=>{},
+    const { objects } = objectHandlers({ table: new RunNames(), run: /** @type {any} */ ({}), wake(){},
         processes: new Map([[0xffffffff, { exited, completed: true, exitCode: 42 }]]) });
     const link = openLink(a, { ...systemHandlers(system), objects });
     const serving = link.serve();
@@ -357,12 +357,12 @@ test('a process across a link waits for a block of the run\'s bundle where it st
 test('a running worker discovers later creations and replacement by slot without a link call',
     { timeout: 30000 }, async t=>{
         const run = await createMemory({ memory: { hot: 8 << 20 } });
-        const table = new RunNames();
-        const first = objectHandlers({ table, wake: async()=>{} });
-        const second = objectHandlers({ table, wake: async()=>{} });
-        const memory = first.shareNames(run);
+        const table = new RunNames(run);
+        const first = objectHandlers({ table, run, wake(){} });
+        const second = objectHandlers({ table, run, wake(){} });
+        const memory = first.join();
         assert.ok(memory);
-        assert.equal(second.shareNames(run), memory);
+        assert.equal(second.join(), memory);
         const worker = new Worker(`
             const { workerData, parentPort } = require('node:worker_threads');
             (async()=>{

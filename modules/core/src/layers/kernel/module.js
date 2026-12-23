@@ -422,8 +422,8 @@ export function createKernelModule(){
             // ends there; the word comes back here. Every machine of a
             // worker hears every word on the link and takes its own: a child
             // started beside its parent there shares the link.
-            state.unwake = config?.remoteObjects?.onWake?.((/** @type {number} */ token,
-                /** @type {number} */ result)=>state.sync?.wakeRemote(token, result)) ?? null;
+            state.unwake = config?.remoteObjects?.onWake?.((/** @type {number} */ threadId,
+                /** @type {number} */ token)=>state.sync?.wakeRemote(threadId, token)) ?? null;
             state.handles = createHandleTable({ watch: handleWords, run: config?.run });
             state.handleWords = handleWords;
             state.readWord = (/** @type {number} */ address)=>memory.readU32(address);

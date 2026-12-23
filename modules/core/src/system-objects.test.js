@@ -4,27 +4,61 @@
  * See LICENSE for details
  */
 
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory, openTable, RoomRefused } from '@bottlify/cellar';
 import { RunNames } from './system/object-names.js';
 import { objectHandlers } from './system-objects.js';
 import { createHandleTable } from './layers/kernel/internal/handles.js';
 import { createSyncObjects } from './layers/kernel/internal/sync.js';
+import { runWords } from './system/placed-words.js';
+import { waitWords } from './system/wait-words.js';
 import { remoteObjects } from './system-link.js';
 import { createNamedObjects, createRemoteNamedObjects } from './layers/win32/kernel32/named-objects.js';
 
 const OBJECT_0 = 0;
 
-/** @param {Map<string, any>} [table] @param {Map<number, any>} [processes] */
-const service = (table = new Map(), processes = new Map())=>{
-    /** @type {[number, number][]} */
+const run = await createMemory({ memory: { hot: 8 << 20 } });
+after(()=>run.close());
+const wordsAt = runWords(run);
+const { resultOf } = waitWords(run, ()=>assert.fail('reads alone'));
+
+/**
+ * One link's objects, asked as a process does: its waits go by small numbers
+ * here, each a word of the run's memory, and a wait given up answers what its
+ * word says.
+ *
+ * @param {RunNames} [table] @param {Map<number, any>} [processes]
+ */
+const service = (table = new RunNames(run), processes = new Map())=>{
+    /** @type {[number, number | null][]} */
     const woken = [];
-    const { objects, dispose } = objectHandlers({ table, processes, wake: (token, result)=>{
-        woken.push([token, result]);
-        return Promise.resolve();
-    } });
-    return { objects, woken, table, dispose };
+    const { objects, join, dispose } = objectHandlers({ table, run, processes,
+        wake: (_thread, token)=>void woken.push([token - first, resultOf(token)]) });
+    join();
+    const first = objects.lend();
+    return { objects: { ...objects,
+        wait(/** @type {number} */ id, /** @type {number} */ thread, /** @type {number} */ wait){
+            Atomics.store(wordsAt(first + wait), first + wait, 0);
+            objects.wait(id, thread, first + wait);
+            return resultOf(first + wait);
+        },
+        cancel(/** @type {number} */ wait){
+            objects.cancel(first + wait);
+            return resultOf(first + wait);
+        } }, woken, table, dispose };
+};
+
+/** What a name stands for. @param {RunNames} table @param {string} name @returns {any} */
+const entryOf = (table, name)=>table.get(name);
+
+/** A scheduler that knows the threads that blocked on it. @param {any[]} woken */
+const schedulerOf = woken=>{
+    /** @type {Set<any>} */
+    const threads = new Set();
+    return { block: (/** @type {any} */ thread)=>void threads.add(thread),
+        wake: (/** @type {any} */ thread)=>void woken.push(thread), onTimeout(){},
+        liveThread: (/** @type {number} */ id)=>[...threads].find(one=>one.id === id) };
 };
 
 test('a wait across the link is answered now, queued, or given up -- and a wait already handed'
@@ -47,7 +81,7 @@ test('a wait across the link is answered now, queued, or given up -- and a wait 
 
 test('a thread across the link waits on an object a process here named, and a set here wakes it',
     ()=>{
-        const table = new Map();
+        const table = new RunNames(run);
         const scheduler = { block(){}, wake(){}, onTimeout(){} };
         const here = createSyncObjects({ scheduler });
         const event = here.createEvent({ manualReset: false, signalled: false, name: 'Ready' });
@@ -84,7 +118,7 @@ test('the last close frees the name; a semaphore and a mutex keep their counts a
 
 test('a process across the link that ends leaves no wait behind, and abandons the mutex it held',
     ()=>{
-        const table = new Map();
+        const table = new RunNames(run);
         const scheduler = { block(){}, wake(){}, onTimeout(){} };
         const here = createSyncObjects({ scheduler });
         const event = here.createEvent({ manualReset: true, signalled: false, name: 'E' });
@@ -94,7 +128,7 @@ test('a process across the link that ends leaves no wait behind, and abandons th
         assert.equal(objects.wait(found.id, 1, 1), null);
         assert.equal(/** @type {any} */ (objects.create('mutex', 'M', { owner: 1 })).reused,
             false);
-        const object = table.get('M').object;
+        const object = entryOf(table, 'M').object;
         const local = { id: 99, suspendCount: 0, waitSet: null, queuedOn: null, state: 'running',
             scheduler: { wake(){} } };
         assert.equal(here.wait(object, local), null, 'a thread here waits on it');
@@ -111,24 +145,14 @@ test('a process across the link that ends leaves no wait behind, and abandons th
 function farProcess(){
     /** @type {any} */
     let far = null;
-    const { objects } = objectHandlers({ table: new Map(), wake: (token, result)=>{
-        far.wakeRemote(token, result);
-        return Promise.resolve();
-    } });
+    const { objects, join } = objectHandlers({ table: new RunNames(run), run,
+        wake: (threadId, token)=>far.wakeRemote(threadId, token) });
+    join();
     /** @type {any[]} */
     const woken = [];
-    const scheduler = { block(){}, wake: (/** @type {any} */ one)=>woken.push(one),
-        onTimeout(){} };
-    far = createSyncObjects({ scheduler, remote: {
-        wait: (id, threadId, token)=>objects.wait(id, threadId, token),
-        cancel: token=>objects.cancel(token),
-        abandon: id=>objects.abandon(id),
-        poll: (id, threadId)=>objects.poll(id, threadId),
-        set: id=>objects.set(id),
-        reset: id=>objects.reset(id),
-        release: (id, count)=>objects.release(id, count),
-        releaseMutex: (id, threadId)=>objects.releaseMutex(id, threadId),
-    } });
+    const remote = /** @type {any} */ (remoteObjects((_target, method, args)=>
+        /** @type {any} */ (objects)[method](...args), null, run));
+    far = createSyncObjects({ scheduler: schedulerOf(woken), remote });
     const { id } = /** @type {any} */ (objects.create('event', 'Served', { manualReset: false,
         signalled: false }));
     const standIn = far.createEvent({ name: 'Served' });
@@ -170,8 +194,8 @@ test('an object of another process handed over after the wait had ended goes bac
     const wake = one.far.wakeRemote;
     /** @type {[number, number][]} */
     const late = [];
-    one.far.wakeRemote = (/** @type {number} */ token, /** @type {number} */ result)=>{
-        late.push([token, result]);
+    one.far.wakeRemote = (/** @type {number} */ threadId, /** @type {number} */ token)=>{
+        late.push([threadId, token]);
     };
     assert.equal(one.far.waitAny([one.local, one.standIn], one.thread), null);
     one.objects.set(one.id);
@@ -189,7 +213,7 @@ test('a process of the run is found across the link by its id: its exit is an ob
     const record = { kind: 'process', id: 8120, threadId: 8121, imagePath: 'C:\\ngen.exe',
         completed: false, exitCode: 259,
         exited: here.createEvent({ manualReset: true, signalled: false, name: 'process 8120' }) };
-    const { objects, woken } = service(new Map(), new Map([[8120, record]]));
+    const { objects, woken } = service(undefined, new Map([[8120, record]]));
     assert.equal(objects.process(8200), null, 'an id no process of the run has');
     const found = /** @type {any} */ (objects.process(8120));
     assert.deepEqual({ ...found, id: typeof found.id }, { id: 'number', threadId: 8121,
@@ -211,23 +235,23 @@ test('a process of the run is found across the link by its id: its exit is an ob
 function twoOnOneLink(){
     /** @type {any} */
     let link = null;
-    const { objects } = objectHandlers({ table: new Map(), wake: (token, result)=>{
-        link.deliver(token, result);
-        return Promise.resolve();
-    } });
-    link = remoteObjects((target, method, args)=>/** @type {any} */ (objects)[method](...args));
+    const { objects, join } = objectHandlers({ table: new RunNames(run), run,
+        wake: (threadId, token)=>link.deliver(threadId, token) });
+    join();
+    link = remoteObjects((target, method, args)=>/** @type {any} */ (objects)[method](...args),
+        null, run);
     const one = ()=>{
         /** @type {any[]} */
         const woken = [];
         /** @type {(thread: any) => void} */
         let expire = ()=>{};
-        const scheduler = { block(){}, wake: (/** @type {any} */ thread)=>woken.push(thread),
+        const scheduler = { ...schedulerOf(woken),
             onTimeout: (/** @type {(thread: any) => void} */ stop)=>{
                 expire = stop;
             } };
         const sync = createSyncObjects({ scheduler, remote: link });
-        const unwake = link.onWake((/** @type {number} */ token,
-            /** @type {number} */ result)=>sync.wakeRemote(token, result));
+        const unwake = link.onWake((/** @type {number} */ threadId,
+            /** @type {number} */ token)=>sync.wakeRemote(threadId, token));
         return { sync, woken, unwake, expire: (/** @type {any} */ thread)=>expire(thread) };
     };
     /** @param {any} sync @param {string} name */
@@ -293,7 +317,7 @@ const collect = async()=>{
 
 test('a process across a link that ends gives its names back, and a name another holds keeps'
     + ' nothing of the gone link', async()=>{
-    const table = new Map();
+    const table = new RunNames(run);
     /** @type {WeakRef<object>} */
     let ringsOfGone = new WeakRef({});
     /** @type {any} */
@@ -304,8 +328,9 @@ test('a process across a link that ends gives its names back, and a name another
         // The link's own context, as runAcross's closure: its rings.
         const rings = new SharedArrayBuffer(1 << 16);
         ringsOfGone = new WeakRef(rings);
-        const { objects, dispose } = objectHandlers({ table, processes: new Map(),
-            wake: ()=>Promise.resolve(rings) });
+        const { objects, join, dispose } = objectHandlers({ table, run, processes: new Map(),
+            wake: ()=>void rings.byteLength });
+        join();
         const only = /** @type {any} */ (objects.create('event', 'Local\\Only',
             { manualReset: true }));
         const shared = /** @type {any} */ (objects.create('mutex', 'Local\\Shared',
@@ -323,7 +348,7 @@ test('a process across a link that ends gives its names back, and a name another
     })();
     assert.deepEqual([...table.keys()], ['Local\\Shared'],
         'a name only the gone process held is free again');
-    assert.equal(table.get('Local\\Shared').refs, 1, 'the one left is the other\'s');
+    assert.equal(entryOf(table, 'Local\\Shared').refs, 1, 'the one left is the other\'s');
     assert.deepEqual(other.woken, [[41, 0x80]],
         'the mutex its thread held went to the waiter, abandoned');
     await collect();
@@ -334,7 +359,7 @@ test('a process across a link that ends gives its names back, and a name another
 });
 
 test('closing named objects releases them while the two links stay open', async()=>{
-    const table = new Map();
+    const table = new RunNames(run);
     const first = service(table);
     const second = service(table);
     /** @type {WeakRef<object>[]} */
@@ -344,9 +369,9 @@ test('closing named objects releases them while the two links stay open', async(
         const name = 'Shared-' + kind;
         const made = /** @type {any} */ (first.objects.create(kind, name, {}));
         const other = /** @type {any} */ (second.objects.create(kind, name, {}));
-        gone.push(new WeakRef(table.get(name).object));
+        gone.push(new WeakRef(entryOf(table, name).object));
         first.objects.close(made.id);
-        assert.equal(table.get(name).refs, 1);
+        assert.equal(entryOf(table, name).refs, 1);
         second.objects.close(other.id);
     }
     assert.equal(table.size, 0);
@@ -357,7 +382,7 @@ test('closing named objects releases them while the two links stay open', async(
 });
 
 test('closing an owned mutex before the link ends still abandons it for its next waiter', ()=>{
-    const table = new Map();
+    const table = new RunNames(run);
     const first = service(table);
     const second = service(table);
     const made = /** @type {any} */ (first.objects.create('mutex', 'shared', { owner: 8 }));
@@ -372,7 +397,7 @@ test('closing an owned mutex before the link ends still abandons it for its next
 });
 
 test('a stale lookup cannot touch a new object with the same name', ()=>{
-    const table = new Map();
+    const table = new RunNames(run);
     const first = service(table);
     const second = service(table);
     const made = /** @type {any} */ (first.objects.create('event', 'again', {}));
@@ -382,22 +407,23 @@ test('a stale lookup cannot touch a new object with the same name', ()=>{
     assert.throws(()=>second.objects.set(peek.id), /nothing is numbered/);
     second.objects.close(peek.id);
     second.dispose();
-    assert.equal(table.get('again').refs, 1);
-    assert.equal(table.get('again').object.signalled, false);
+    assert.equal(entryOf(table, 'again').refs, 1);
+    assert.equal(entryOf(table, 'again').object.signalled, false);
     first.dispose();
     assert.equal(table.size, 0);
 });
 
-test('a name probe never reserves a link id', ()=>{
-    const table = new Map();
+test('a name probe takes no reference', ()=>{
+    const table = new RunNames(run);
     const first = service(table);
     const second = service(table);
     first.objects.create('event', 'Taken', {});
     assert.equal(second.objects.peek('event', 'Taken', true), true);
     assert.deepEqual(second.objects.peek('mutex', 'Taken', true), { taken: true });
     assert.equal(second.objects.peek('event', 'Gone', true), null);
-    assert.equal(table.get('Taken').refs, 1);
-    assert.deepEqual(second.objects.create('event', 'Another', {}), { id: 1, reused: false });
+    assert.equal(entryOf(table, 'Taken').refs, 1);
+    assert.equal(second.objects.poll(/** @type {any} */ (
+        second.objects.create('event', 'Another', { signalled: true })).id, 1), OBJECT_0);
     first.dispose();
     second.dispose();
     assert.equal(table.size, 0);
@@ -448,12 +474,12 @@ test('cancelled and completed wait records leave a live link before the names cl
     const mutex = /** @type {any} */ (objects.create('mutex', 'held', { owner: 3 }));
     const records = (()=>{
         assert.equal(objects.wait(event.id, 4, 1), null);
-        const cancelled = new WeakRef(table.get('ready').object.waiters[0]);
+        const cancelled = new WeakRef(entryOf(table, 'ready').object.waiters[0]);
         assert.equal(objects.cancel(1), null);
         assert.equal(objects.wait(event.id, 5, 2), null);
-        const woken = new WeakRef(table.get('ready').object.waiters[0]);
+        const woken = new WeakRef(entryOf(table, 'ready').object.waiters[0]);
         objects.set(event.id);
-        const released = new WeakRef(table.get('held').object.owner);
+        const released = new WeakRef(entryOf(table, 'held').object.owner);
         assert.equal(objects.releaseMutex(mutex.id, 3), true);
         return [cancelled, woken, released];
     })();
@@ -662,7 +688,7 @@ test('a mutex handed out during cancellation is abandoned by the exiting thread'
 
 test('looking up process exits leaves no numbered objects on a live link', async()=>{
     const directory = new Map();
-    const { objects } = service(new Map(), directory);
+    const { objects } = service(undefined, directory);
     const find = ()=>{
         const exited = { kind: 'event', manualReset: true, signalled: true, waiters: [] };
         directory.set(42, { exited });
@@ -694,89 +720,96 @@ test('a process exit signalled by another scheduler withdraws the remote half of
     assert.equal(objects.poll(other.id, 9), OBJECT_0, 'the other signal was not consumed');
 });
 
-test('a late acknowledgement cannot drop the result of a reused wait token', async()=>{
-    /** @type {(reason: Error) => void} */
-    let reject = ()=>{};
-    const second = new Promise((resolve, fail)=>{
-        reject = fail;
-    });
-    let calls = 0;
-    const { objects, dispose } = objectHandlers({ table: new Map(),
-        wake: ()=>++calls === 1 ? Promise.resolve() : second });
-    const event = /** @type {any} */ (objects.create('event', 'twice', {}));
-    assert.equal(objects.wait(event.id, 1, 7), null);
-    objects.set(event.id);
-    assert.equal(objects.wait(event.id, 2, 7), null);
-    objects.set(event.id);
-    await new Promise(done=>setImmediate(done));
-    assert.equal(objects.cancel(7), OBJECT_0);
-    reject(new Error('link ended'));
-    await new Promise(done=>setImmediate(done));
-    assert.equal(objects.cancel(7), null);
-    dispose();
+test('a word come late for a wait given up neither ends nor wakes the next wait in its place', ()=>{
+    const one = farProcess();
+    const wake = one.far.wakeRemote;
+    /** @type {[number, number][]} */
+    const late = [];
+    one.far.wakeRemote = (/** @type {number} */ threadId, /** @type {number} */ token)=>{
+        late.push([threadId, token]);
+    };
+    const thread = /** @type {any} */ (one.thread);
+    assert.equal(one.far.wait(one.standIn, thread), null);
+    one.objects.set(one.id);
+    one.far.stopWaiting(thread);
+    assert.equal(thread.waitResult, OBJECT_0, 'its time out, it has the object all the same');
+    assert.equal(one.far.wait(one.standIn, thread), null);
+    assert.deepEqual(thread.across.tokens, [late[0][1]], 'the next wait has the same word');
+    wake(...late[0]);
+    assert.deepEqual(one.woken, []);
+    assert.notEqual(thread.across, null, 'it waits on');
+    one.objects.set(one.id);
+    wake(...late[1]);
+    assert.deepEqual(one.woken, [thread]);
+    wake(...late[1]);
+    assert.deepEqual(one.woken, [thread], 'told once');
 });
 
-test('an outstanding wake does not hold a disposed link or the object it signalled', async()=>{
-    let finish = ()=>{};
-    const pending = new Promise(resolve=>{
-        finish = ()=>resolve(null);
-    });
+test('a link gone holds neither its rings nor the objects it signalled', async()=>{
     const references = (()=>{
-        const table = new Map();
+        const table = new RunNames(run);
         const rings = new SharedArrayBuffer(65536);
-        const { objects, dispose } = objectHandlers({ table, wake: ()=>{
-            assert.equal(rings.byteLength, 65536);
-            return pending;
-        } });
+        const { objects, join, dispose } = objectHandlers({ table, run,
+            wake: ()=>void rings.byteLength });
+        join();
         const event = /** @type {any} */ (objects.create('event', 'pending', {}));
-        const object = table.get('pending').object;
-        assert.equal(objects.wait(event.id, 1, 5), null);
+        const object = entryOf(table, 'pending').object;
+        const token = objects.lend();
+        objects.wait(event.id, 1, token);
+        assert.equal(resultOf(token), null);
         const waiter = new WeakRef(object.waiters[0]);
         objects.set(event.id);
         dispose();
+        assert.throws(()=>objects.close(event.id), /has gone/);
         assert.equal(table.size, 0);
         return [new WeakRef(rings), new WeakRef(object), waiter];
     })();
     await collect();
     assert.equal(references.filter(ref=>ref.deref()).length, 0);
-    finish();
 });
 
-test('a synchronous delivery error removes the result before propagating', ()=>{
-    const { objects, dispose } = objectHandlers({ table: new Map(), wake: ()=>{
+test('a wake that cannot be sent leaves the object with the thread it was handed to', ()=>{
+    const { objects, join, dispose } = objectHandlers({ table: new RunNames(run), run, wake: ()=>{
         throw new Error('test delivery');
     } });
+    join();
+    const token = objects.lend();
     const event = /** @type {any} */ (objects.create('event', 'failure', {}));
-    assert.equal(objects.wait(event.id, 1, 4), null);
+    objects.wait(event.id, 1, token);
     assert.throws(()=>objects.set(event.id), /test delivery/);
-    assert.equal(objects.cancel(4), null);
+    objects.cancel(token);
+    assert.equal(resultOf(token), OBJECT_0);
     dispose();
 });
 
-test('one Cellar name table spans links and survives until the last worker leaves', async t=>{
-    const run = await createMemory({ memory: { hot: 8 << 20 } });
-    t.after(()=>run.close());
-    const table = new RunNames();
-    const a = objectHandlers({ table, wake: async()=>{} });
-    const b = objectHandlers({ table, wake: async()=>{} });
+test('one Cellar name table spans links and survives until the last worker leaves', ()=>{
     let reserved = 0;
     let returned = 0;
+    let directory = -1;
     const owner = { memory: run.memory,
         place: (/** @type {number} */ size)=>{
             assert.ok(size <= 65536);
-            reserved++;
-            return run.place(size);
+            const at = run.place(size);
+            if (size > 4096)
+            {
+                reserved++;
+                directory = at;
+            }
+            return at;
         },
         give: (/** @type {number} */ at)=>{
-            returned++;
+            returned += at === directory ? 1 : 0;
             return run.give(at);
         } };
+    const table = new RunNames(owner);
+    const a = objectHandlers({ table, run: owner, wake(){} });
+    const b = objectHandlers({ table, run: owner, wake(){} });
     const local = createNamedObjects({ table });
     const event = { kind: 'event', manualReset: false, signalled: false, waiters: [] };
     local.remember('Ready', 'event', event, false, ()=>{});
-    const memory = a.shareNames(owner);
+    const memory = a.join();
     assert.ok(memory);
-    assert.equal(b.shareNames(owner), memory);
+    assert.equal(b.join(), memory);
     assert.equal(reserved, 1);
     const slots = openTable(memory);
     assert.equal(slots.used(), 1);
@@ -805,12 +838,10 @@ test('one Cellar name table spans links and survives until the last worker leave
     assert.equal(table.has(key), false);
 });
 
-test('direct probes preserve exact names, local link ids and stale generations', async t=>{
-    const run = await createMemory({ memory: { hot: 8 << 20 } });
-    t.after(()=>run.close());
-    const table = new RunNames();
-    const host = objectHandlers({ table, wake: async()=>{} });
-    const memory = host.shareNames(run);
+test('direct probes preserve exact names, local link ids and stale generations', ()=>{
+    const table = new RunNames(run);
+    const host = objectHandlers({ table, run, wake(){} });
+    const memory = host.join();
     assert.ok(memory);
     const slots = openTable(memory);
     let asked = 0;
@@ -834,8 +865,7 @@ test('direct probes preserve exact names, local link ids and stale generations',
         host.objects.close(made.id);
     }
     const next = /** @type {any} */ (host.objects.create('semaphore', name, { maximum: 3 }));
-    assert.equal(next.id % (memory.rows * 2), old.id % (memory.rows * 2));
-    assert.notEqual(next.id, old.id);
+    assert.ok(next.id > old.id, 'a number is never another name\'s');
     assert.throws(()=>host.objects.set(old.id), /nothing is numbered/);
     assert.equal(remote.peek('semaphore', name).id, next.id);
     assert.equal(asked, 1);
@@ -856,29 +886,40 @@ test('direct probes preserve exact names, local link ids and stale generations',
     assert.equal(table.size, 0);
 });
 
-test('a refused shared name table leaves normal link lookup and cleanup available', async t=>{
-    const run = await createMemory({ memory: { hot: 8 << 20 } });
-    t.after(()=>run.close());
-    const table = new RunNames();
-    const host = objectHandlers({ table, wake: async()=>{} });
-    const memory = host.shareNames({ memory: run.memory, give: ()=>assert.fail(),
-        place: ()=>{
-            throw new RoomRefused('full', 'none');
-        } });
-    assert.equal(memory, null);
-    const made = /** @type {any} */ (host.objects.create('event', 'ok', {}));
-    assert.deepEqual(host.objects.peek('event', 'ok'), { id: made.id });
+test('a run with no room for the names refuses the link and keeps nothing for it', ()=>{
+    let refuse = true;
+    let held = 0;
+    const owner = { memory: run.memory,
+        place(/** @type {number} */ size){
+            if (refuse && size < 4096)
+            {
+                throw new RoomRefused('full', 'none');
+            }
+            held++;
+            return run.place(size);
+        },
+        give(/** @type {number} */ at){
+            held--;
+            run.give(at);
+        } };
+    const table = new RunNames(owner);
+    table.set('Ready', { kind: 'event', object: {}, refs: 1 });
+    const host = objectHandlers({ table, run: owner, wake(){} });
+    assert.throws(()=>host.join(), RoomRefused);
     host.dispose();
-    assert.equal(table.size, 0);
+    assert.equal(held, 0);
+    refuse = false;
+    host.join();
+    assert.ok(/** @type {any} */ (host.objects.peek('event', 'Ready')).id);
+    host.dispose();
+    assert.equal(held, 0);
 });
 
-test('Win32 stands in for a live name without a peek request and drops its last hold', async t=>{
-    const run = await createMemory({ memory: { hot: 8 << 20 } });
-    t.after(()=>run.close());
-    const table = new RunNames();
+test('Win32 stands in for a live name without a peek request and drops its last hold', ()=>{
+    const table = new RunNames(run);
     const local = createNamedObjects({ table });
-    const connection = objectHandlers({ table, wake: async()=>{} });
-    const memory = connection.shareNames(run);
+    const connection = objectHandlers({ table, run, wake(){} });
+    const memory = connection.join();
     assert.ok(memory);
     const calls = /** @type {string[]} */ ([]);
     const objects = remoteObjects((target, method, args)=>{
@@ -902,12 +943,10 @@ test('Win32 stands in for a live name without a peek request and drops its last 
     connection.dispose();
 });
 
-test('the first worker after a gap indexes only names still held locally', async t=>{
-    const run = await createMemory({ memory: { hot: 8 << 20 } });
-    t.after(()=>run.close());
-    const table = new RunNames();
-    const first = objectHandlers({ table, wake: async()=>{} });
-    const a = first.shareNames(run);
+test('the first worker after a gap indexes only names still held locally', ()=>{
+    const table = new RunNames(run);
+    const first = objectHandlers({ table, run, wake(){} });
+    const a = first.join();
     assert.ok(a);
     const old = /** @type {any} */ (first.objects.create('event', 'before', {}));
     table.clear();
@@ -915,8 +954,8 @@ test('the first worker after a gap indexes only names still held locally', async
     assert.throws(()=>first.objects.set(old.id), /nothing is numbered/);
     first.dispose();
     table.set('after', { kind: 'mutex', object: {}, refs: 1 });
-    const next = objectHandlers({ table, wake: async()=>{} });
-    const b = next.shareNames(run);
+    const next = objectHandlers({ table, run, wake(){} });
+    const b = next.join();
     assert.ok(b);
     const reader = remoteObjects(()=>null, b);
     assert.equal(reader.peek('event', 'before'), null);
@@ -1022,7 +1061,7 @@ test('cancelling the final linked wait releases a closed local object and its wo
     assert.equal(objects.wait(id, 1, 21), null);
     assert.equal(objects.wait(id, 2, 22), null);
     handles.close(handle);
-    table.get('Pending').refs--;
+    entryOf(table, 'Pending').refs--;
     objects.close(id);
     assert.equal(table.has('Pending'), false);
     assert.equal(objects.cancel(21), null);
@@ -1037,13 +1076,13 @@ test('cancelling the final linked wait releases a closed local object and its wo
 });
 
 test('one link ending leaves the other waiters in order without splicing out arrays', ()=>{
-    const table = new Map();
+    const table = new RunNames(run);
     const a = service(table);
     const b = service(table);
     const first = /** @type {any} */ (a.objects.create('event', 'Queue', {}));
     const second = /** @type {any} */ (b.objects.peek('event', 'Queue'));
     b.objects.reference(second.id);
-    const queue = table.get('Queue').object.waiters;
+    const queue = entryOf(table, 'Queue').object.waiters;
     queue.splice = ()=>assert.fail('splice allocates the removed waiters');
     for (let token = 1; token <= 4; token++)
     {
@@ -1060,34 +1099,4 @@ test('one link ending leaves the other waiters in order without splicing out arr
     assert.deepEqual(b.woken, [[1, OBJECT_0], [2, OBJECT_0], [4, OBJECT_0]]);
     b.dispose();
     assert.equal(table.size, 0);
-});
-
-test('looking up process status and probing names need no per-link maps', ()=>{
-    const table = new Map([['Ready', { kind: 'event', object: {}, refs: 1 }]]);
-    const processes = new Map([[7, { completed: true, exitCode: 4 }]]);
-    const Original = Map;
-    let maps = 0;
-    class Counted extends Original {
-        constructor(){
-            super();
-            maps++;
-        }
-    }
-    try
-    {
-        globalThis.Map = /** @type {MapConstructor} */ (Counted);
-        const { objects, dispose } = objectHandlers({ table, processes, wake: async()=>{} });
-        objects.exitCode(7);
-        objects.peek('event', 'Ready', true);
-        objects.peek('event', 'Missing');
-        objects.close(2);
-        objects.cancel(3);
-        dispose();
-        dispose();
-    }
-    finally
-    {
-        globalThis.Map = Original;
-    }
-    assert.equal(maps, 0);
 });

@@ -72,8 +72,11 @@ const WAIT_KINDS = Object.values(SyncKind).sort();
  * operations of `system-objects.js`, each a blocking call.
  *
  * @typedef {Object} RemoteObjects
- * @property {(id: number, threadId: number, token: number) => number | null} wait
- * @property {(token: number) => number | null} cancel
+ * @property {() => number} newWait  a wait's token (`wait-words.js`)
+ * @property {(token: number) => void} endWait
+ * @property {(token: number) => number | null} resultOf  null while it is queued there
+ * @property {(id: number, threadId: number, token: number) => void} wait
+ * @property {(token: number) => void} cancel
  * @property {(threadId: number) => void} abandon
  * @property {(id: number, threadId: number) => number | null} poll
  * @property {(id: number) => void} set
@@ -83,9 +86,6 @@ const WAIT_KINDS = Object.values(SyncKind).sort();
  * @property {(processId: number) => ({ id: number, threadId: number, imagePath: string,
  *     exitCode: number | null } | null)} [process]  a process of the run by id: the
  *     number of the event its exit sets, and its code once it has one
- * @property {() => number} [token]  the number the next wait is named by, unique on
- *     the link: the run keeps a link's queued waits by it, and every process on
- *     that link - a child beside its parent in one worker - hears every wake
  */
 
 /**
@@ -198,47 +198,15 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
     // Only the queues it stood in are searched: a thread remembers them when
     // it is queued, and a scan of every object for every expiry was a cost
     // paid tens of thousands of times a second by a program that polls.
-    /** Waits on another process's object, queued there, by their token. @type {Map<number, any>} */
-    const remoteWaits = new Map();
-    let nextToken = 1;
-    /** A new wait's token: the link's own count where it keeps one, shared by
-     * every process that waits across it. */
-    const newToken = ()=>remote?.token?.() ?? nextToken++;
-    /**
-     * The wait being asked for across the link now, and the word that it
-     * ended if that came first: the link answers what it is asked while it
-     * waits for an answer of its own, so the wake can arrive before the
-     * answer that the wait was queued.
-     *
-     * @type {{ token: number, result: number | null } | null}
-     */
-    let asking = null;
     /** What a wait on an object is said to be, made once for each. @param {any} object */
     const labelOf = object=>(object.label ??= `${object.kind} "${object.name}"`);
     /** @param {any} thread */
     const stopWaiting = thread=>{
-        if (thread.remoteSet && remote)
+        // One handed its object already has it, whatever its clock said.
+        const granted = thread.across?.withdraw(thread, null);
+        if (granted)
         {
-            // Every wait across the link taken back; one that was handed its
-            // object already ends the wait with it, as a single wait's does.
-            const granted = withdrawSet(thread, null);
-            if (granted !== null)
-            {
-                thread.waitResult = (granted.result + granted.index) >>> 0;
-            }
-        }
-        if (thread.remoteWait && remote)
-        {
-            // Taken off the queue there -- unless it was handed the object
-            // already, in which case it has it, whatever its clock said.
-            const token = thread.remoteWait;
-            remoteWaits.delete(token);
-            thread.remoteWait = null;
-            const granted = remote.cancel(token);
-            if (granted !== null)
-            {
-                thread.waitResult = granted;
-            }
+            thread.waitResult = (granted.result + granted.index) >>> 0;
         }
         leaveQueues(thread);
         words?.settle();
@@ -496,7 +464,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
         const set = thread.waitSet;
         // A directory event may be set by another machine. Only the
         // waiting machine has the tokens and the link that registered them.
-        thread.remoteSet?.withdraw(thread, -1);
+        thread.across?.withdraw(thread, -1);
         leaveQueues(thread, object);
         if (set?.all === true)
         {
@@ -574,79 +542,60 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
     };
 
     /**
-     * @typedef {{ objects: any[], all: false, active: boolean, granted: boolean,
-     *     withdraw: (thread: any, keep: number) => void,
-     *     tokens: (number | { grant: number })[] }} RemoteSet
+     * A thread's wait with objects of other processes in it: for each of
+     * those asked there its token, 0 for an object of this process.
+     *
+     * @typedef {{ objects: any[], all: false, tokens: number[],
+     *     withdraw: (thread: any, keep: number | null) => Granted | null }} Across
+     * @typedef {{ index: number, result: number }} Granted
      */
+    const across = /** @type {RemoteObjects} */ (remote);
 
     /**
-     * Takes back a set wait's waits on other processes' objects, all but
-     * `keep`'s. Each one that was handed its object meanwhile is given back,
-     * except the first in the set's order when nothing has ended the wait
-     * yet (`keep` null): that one ends it, and its answer is returned.
+     * Takes back a wait's places in other processes' queues, all but
+     * `keep`'s. Each object handed over meanwhile is given back, except the
+     * first in the set's order when nothing has ended the wait yet (`keep`
+     * null): that one ends it, and its answer is returned.
      *
-     * @param {any} thread @param {number | null} keep
-     * @returns {{ index: number, result: number } | null}
+     * @param {any} thread @param {Across} wait @param {number | null} keep
+     * @returns {Granted | null}
      */
-    const withdrawSet = (thread, keep)=>{
-        const set = /** @type {RemoteSet} */ (thread.remoteSet);
-        // Link calls can deliver another signal during cancellation.
-        // Leave the slots visible, but only the original wake may run.
-        set.active = false;
-        const { tokens } = set;
+    const takeBack = (thread, wait, keep)=>{
+        // Link calls can deliver another signal during cancellation: the
+        // word says so, and the thread is woken by none of them.
+        thread.across = null;
+        /** @type {Granted | null} */
         let answer = null;
-        try
+        for (let index = 0; index < wait.tokens.length; index++)
         {
-            for (let index = 0; index < tokens.length; index++)
+            const token = wait.tokens[index];
+            if (token === 0)
             {
-                const slot = tokens[index];
-                if (slot === undefined || slot === keep)
-                {
-                    continue;
-                }
-                let granted;
-                if (typeof slot === 'number')
-                {
-                    const result = /** @type {RemoteObjects} */ (remote).cancel(slot);
-                    remoteWaits.delete(slot);
-                    const after = tokens[index];
-                    granted = typeof after === 'number' ? result : after.grant;
-                }
-                else
-                {
-                    granted = slot.grant;
-                }
-                if (granted !== null)
-                {
-                    if (keep === null && answer === null)
-                    {
-                        answer = { index, result: granted };
-                    }
-                    else
-                    {
-                        giveBack(set.objects[index], thread);
-                    }
-                }
+                continue;
             }
-        }
-        catch (e){
-            // A broken link can refuse cancellation. No late delivery may
-            // still reach this thread as a different, single-object wait.
-            for (const slot of tokens)
+            if (across.resultOf(token) === null)
             {
-                if (typeof slot === 'number')
-                {
-                    remoteWaits.delete(slot);
-                }
+                across.cancel(token);
             }
-            throw e;
-        }
-        finally
-        {
-            thread.remoteSet = null;
+            const result = across.resultOf(token);
+            across.endWait(token);
+            if (result === null)
+            {
+                continue;
+            }
+            if (index === keep || (keep === null && answer === null))
+            {
+                answer = { index, result };
+            }
+            else
+            {
+                giveBack(wait.objects[index], thread);
+            }
         }
         return answer;
     };
+    /** @param {any} thread @param {number | null} keep */
+    const withdraw = (thread, keep)=>takeBack(thread, thread.across, keep);
 
     /**
      * A wait for any of a set one of whose objects another process holds:
@@ -654,54 +603,40 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
      * to come ends the wait; the others are taken back, and an object of
      * another process handed over meanwhile is given back.
      *
-     * @param {any[]} objects_ @param {any} thread @param {any} timed
-     * @returns {{ index: number, result: number } | null}
+     * @param {any[]} objects_ @param {any} thread @param {string} label @param {any} timed
+     * @returns {Granted | null}
      */
-    const waitAnyAcross = (objects_, thread, timed)=>{
-        const ready = api.pollAny(objects_, thread);
-        if (ready !== null)
+    const waitAcross = (objects_, thread, label, timed)=>{
+        /** @type {Across} */
+        const wait = { objects: objects_, all: false, tokens: [], withdraw };
+        try
         {
-            countWait(setKind('any', objects_), 'taken');
-            return ready;
-        }
-        countWait(setKind('any', objects_), 'blocked');
-        // Publish each slot before asking. A signal for this or an
-        // earlier slot can arrive while the call is still on the stack.
-        /** @type {RemoteSet} */
-        const set = { objects: objects_, all: false, tokens: [], active: false, granted: false,
-            withdraw: withdrawSet };
-        thread.remoteSet = set;
-        for (let index = 0; index < objects_.length; index++)
-        {
-            const object = objects_[index];
-            if (!object.remote)
+            for (const { remote: id } of objects_)
             {
-                continue;
-            }
-            const token = newToken();
-            set.tokens[index] = token;
-            remoteWaits.set(token, thread);
-            let now;
-            try
-            {
-                now = /** @type {RemoteObjects} */ (remote).wait(object.remote, thread.id, token);
-            }
-            catch (e){
-                withdrawSet(thread, -1);
-                throw e;
-            }
-            if (now !== null)
-            {
-                remoteWaits.delete(token);
-                set.tokens[index] = { grant: now };
-            }
-            if (now !== null || set.granted)
-            {
-                return withdrawSet(thread, null);
+                const token = id ? across.newWait() : 0;
+                wait.tokens.push(token);
+                if (id)
+                {
+                    across.wait(id, thread.id, token);
+                    if (across.resultOf(token) !== null)
+                    {
+                        break;
+                    }
+                }
             }
         }
-        set.active = true;
-        thread.waitSet = set;
+        catch (e){
+            takeBack(thread, wait, -1);
+            throw e;
+        }
+        // A signal for any of them can have arrived while they were asked.
+        if (wait.tokens.some(token=>token !== 0 && across.resultOf(token) !== null))
+        {
+            return takeBack(thread, wait, null);
+        }
+        thread.across = wait;
+        thread.queuedOn = null;
+        thread.waitSet = wait;
         for (const object of objects_)
         {
             if (!object.remote)
@@ -709,7 +644,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
                 object.waiters.push(thread);
             }
         }
-        scheduler.block(thread, `any of ${describeSet(objects_)}`, timed);
+        scheduler.block(thread, label, timed);
         return null;
     };
 
@@ -734,43 +669,21 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
     const api = {
         /**
          * One of this process's waits on another process's object ended
-         * there: the thread has the object, and runs on with the result.
+         * there: the thread has the object, and runs on with the result its
+         * word says. A word come late finds no such wait, or it unended.
          *
-         * @param {number} token @param {number} result
+         * @param {number} threadId @param {number} token
          */
-        wakeRemote(token, result){
-            const thread = remoteWaits.get(token);
-            if (!thread)
+        wakeRemote(threadId, token){
+            const thread = scheduler.liveThread(threadId);
+            const index = thread?.across?.tokens.indexOf(token) ?? -1;
+            if (index < 0 || across.resultOf(token) === null)
             {
-                if (asking?.token === token)
-                {
-                    asking.result = result;
-                }
                 return;
             }
-            if (thread.remoteSet)
-            {
-                // One of a set's objects came: the set's other waits go back,
-                // and the thread leaves the queues of its objects here.
-                const set = /** @type {RemoteSet} */ (thread.remoteSet);
-                const index = set.tokens.indexOf(token);
-                remoteWaits.delete(token);
-                if (!set.active)
-                {
-                    set.tokens[index] = { grant: result };
-                    set.granted = true;
-                    return;
-                }
-                withdrawSet(thread, token);
-                leaveQueues(thread, null);
-                thread.waitResult = (result + index) >>> 0;
-                (thread.scheduler ?? scheduler).wake(thread);
-                return;
-            }
-            remoteWaits.delete(token);
-            thread.remoteWait = null;
-            thread.queuedOn = null;
-            thread.waitResult = result;
+            const { result } = /** @type {Granted} */ (withdraw(thread, index));
+            leaveQueues(thread, null);
+            thread.waitResult = (result + index) >>> 0;
             (thread.scheduler ?? scheduler).wake(thread);
         },
 
@@ -1030,27 +943,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
             if (object.remote && remote)
             {
                 noteMutex(object, thread);
-                const token = newToken();
-                asking = { token, result: null };
-                let now;
-                try
-                {
-                    now = remote.wait(object.remote, thread.id, token) ?? asking.result;
-                }
-                finally
-                {
-                    asking = null;
-                }
-                if (now !== null)
-                {
-                    return now;
-                }
-                thread.waitSet = null;
-                thread.queuedOn = null;
-                thread.remoteWait = token;
-                remoteWaits.set(token, thread);
-                scheduler.block(thread, labelOf(object), timed);
-                return null;
+                return waitAcross([object], thread, labelOf(object), timed)?.result ?? null;
             }
             // A thread that already owns a mutex takes it again without waiting;
             // a recursive acquisition is not a deadlock, it is a counter.
@@ -1182,7 +1075,10 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
         waitAny(objects_, thread, timed){
             if (remote && objects_.some(object=>object.remote))
             {
-                return waitAnyAcross(objects_, thread, timed);
+                const ready = api.pollAny(objects_, thread);
+                countWait(setKind('any', objects_), ready ? 'taken' : 'blocked');
+                return ready ?? waitAcross(objects_, thread, `any of ${describeSet(objects_)}`,
+                    timed);
             }
             for (let i = 0; i < objects_.length; i++)
             {
@@ -1316,9 +1212,12 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
         settleAll(ours, threads){
             // Other machines can outlive this one on the same link. Drop
             // all its waits first so no dying thread inherits a mutex.
-            for (const thread of remoteWaits.values())
+            for (const thread of threads)
             {
-                stopWaiting(thread);
+                if (thread.across)
+                {
+                    stopWaiting(thread);
+                }
             }
             words?.detach?.();
             for (const thread of threads)

@@ -280,13 +280,13 @@ export async function serveProcess(start, here, handlers, link, built, loans){
     const volumeKept = volume ? { revisions: volume.revisions, sharing: volume.sharing,
         identity: here.identity, chunks: cacheSpace(cacheReader, 'volume') } : null;
     const system = { ...remoteSystem(ask, handlers, link, volumeKept, windowCells,
-        start.objectNames),
+        start.objectNames, here),
     // Views of one section or file agree among the processes on this thread.
     sharedViews: createSharedViews(here) };
     // A wait on another process's object ended there: its word comes in
     // with whatever else the link carries, at a turn's end or while idle.
-    handlers.kernel = { wake: (/** @type {number} */ token, /** @type {number} */ result)=>
-        system.objects.deliver(token, result) };
+    handlers.kernel = { wake: (/** @type {number} */ threadId, /** @type {number} */ token)=>
+        system.objects.deliver(threadId, token) };
     /** What the translator raises with each batch it posts. */
     const postedAt = here.place(4);
     const posted = { index: postedAt / 4,

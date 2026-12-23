@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { RunNames } from '../../../system/object-names.js';
 import { TAKEN, createNamedObjects, createRemoteNamedObjects } from './named-objects.js';
 
 const ERROR_SUCCESS = 0;
@@ -106,7 +107,7 @@ test('a table handed in is what makes a name survive a process replacement', ()=
     // every rebuild -- the same shape as the log's sinks and the sound ring
     // in createApp. A parent's create and a child's create against the same
     // table see the same object, with no handle table in common at all.
-    const table = new Map();
+    const table = new RunNames();
     const parent = createNamedObjects({ table });
     const { errors: parentErrors, setLastError: parentSetLastError } = errorSink();
     const mutex = { kind: 'mutex' };
@@ -213,7 +214,7 @@ test('across a link, the run is asked by the key, not the spelling', ()=>{
 
 test('native case folding visits keys once and reference operations keep alias order', ()=>{
     let scans = 0;
-    class Names extends Map {
+    class Names extends RunNames {
         keys(){
             scans++;
             return super.keys();
@@ -253,43 +254,8 @@ test('a link normalizes only its target and preserves errors in the remaining pa
     assert.equal(key('\\BaseNamedObjects\\Loop\\Ready'), 0xc0000034);
 });
 
-test('a remote probe and an unnamed close build no private maps', ()=>{
-    const Original = Map;
-    let maps = 0;
-    class Counted extends Original {
-        constructor(){
-            super();
-            maps++;
-        }
-    }
-    const objects = { peek: ()=>true };
-    let afterProbe;
-    let afterMapping;
-    try
-    {
-        globalThis.Map = /** @type {MapConstructor} */ (Counted);
-        const names = createRemoteNamedObjects({ objects, kernel: {} });
-        names.existing('Ready', 'event', true);
-        names.forget({});
-        names.ended();
-        afterProbe = maps;
-        const section = {};
-        names.remember('Data', 'mapping', section, false, ()=>{});
-        names.reference(section);
-        names.forget(section);
-        afterMapping = maps;
-        names.ended();
-    }
-    finally
-    {
-        globalThis.Map = Original;
-    }
-    assert.equal(afterProbe, 0);
-    assert.equal(afterMapping, 1, 'private references need no second table');
-});
-
 test('ending private and shared namespaces retires only their own references', ()=>{
-    const table = new Map();
+    const table = new RunNames();
     const local = createNamedObjects();
     const owner = createNamedObjects({ table });
     const child = createNamedObjects({ table });

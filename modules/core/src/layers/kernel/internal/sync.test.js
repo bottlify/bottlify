@@ -462,22 +462,26 @@ test('a wait on another process\'s object that ends while it is being asked for 
         // The link answers what it is asked while it waits for an answer of
         // its own, so the word that the wait ended can come in before the
         // wait's own answer -- that it was queued -- has been taken.
-        const scheduler = fakeScheduler();
+        const waiter = /** @type {any} */ ({ ...thread('child'), id: 2 });
+        const scheduler = { ...fakeScheduler(), liveThread: ()=>waiter };
         /** @type {ReturnType<typeof createSyncObjects>} */
         let sync;
-        /** @param {number} _id @param {number} _thread @param {number} token */
-        const wait = (_id, _thread, token)=>{
-            sync.wakeRemote(token, WaitResult.OBJECT_0);
-            return null;
-        };
+        /** @type {number | null} */
+        let result = null;
         const remote = /** @type {any} */ ({
-            wait,
-            cancel: ()=>null,
+            newWait: ()=>9,
+            endWait(){},
+            resultOf: ()=>result,
+            /** @param {number} _id @param {number} threadId @param {number} token */
+            wait(_id, threadId, token){
+                result = WaitResult.OBJECT_0;
+                sync.wakeRemote(threadId, token);
+            },
+            cancel: ()=>assert.fail('it had ended'),
         });
         sync = createSyncObjects({ scheduler, remote });
         const event = sync.createEvent({ manualReset: false, signalled: false, name: 'Go' });
         /** @type {any} */ (event).remote = 1;
-        const waiter = /** @type {any} */ ({ ...thread('child'), id: 2 });
         assert.equal(sync.wait(event, waiter), WaitResult.OBJECT_0,
             'answered at once: the object is the thread\'s');
         assert.deepEqual(scheduler.log, [], 'never blocked, so nothing to wake');
