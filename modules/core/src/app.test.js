@@ -2626,6 +2626,7 @@ test('a host answer wakes the machine without waking the page reader', async()=>
     closed = true;
     await pacing.wait(idle);
     assert.equal(turns, 2, 'a page post or close takes a turn without sleeping');
+    assert.equal(pacing.counts().slept, 1, 'a report says that the machine slept');
 });
 
 test('page link waits observe the guest deadline and the limit for other devices', async()=>{

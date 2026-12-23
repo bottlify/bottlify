@@ -346,8 +346,12 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
             {
                 // Take a post already here. A later one runs on the event loop
                 // after this thread has begun waiting.
-                return inbound?.closed?.() || inbound?.pump?.()
-                    ? macrotask() : nap(limit);
+                if (inbound?.closed?.() || inbound?.pump?.())
+                {
+                    return macrotask();
+                }
+                counts.slept = (counts.slept ?? 0) + 1;
+                return nap(limit);
             }
             // The link samples the bell before pumping. Input either reaches
             // this turn or wakes it, including a post while the pump is busy.
