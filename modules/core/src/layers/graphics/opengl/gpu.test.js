@@ -42,8 +42,9 @@ function uniformBlocks(r){
 
 /** @param {{ gpu: any }} r */
 function lastFixedBlock(r){
-    const block = uniformBlocks(r).findLast(one=>one.size === UNIFORM.floats * 4);
-    assert.ok(block);
+    const blocks = uniformBlocks(r);
+    const block = blocks[blocks.length - 1];
+    assert.equal(block.size, UNIFORM.floats * 4);
     return new Float32Array(block.bytes.buffer, block.bytes.byteOffset, UNIFORM.floats);
 }
 
