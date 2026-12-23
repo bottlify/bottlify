@@ -85,9 +85,9 @@ function symbolsOf({ name, uuid }, dir){
     {
         return { file: own && existsSync(own) ? own : null, name };
     }
-    for (const lib of readdirSync(dir))
+    for (const lib of foldersIn(dir))
     {
-        for (const number of readdirSync(join(dir, lib)))
+        for (const number of foldersIn(join(dir, lib)))
         {
             const file = join(dir, lib, number, `${lib}.sym`);
             const build = existsSync(file)
@@ -100,6 +100,10 @@ function symbolsOf({ name, uuid }, dir){
     }
     return { file: null, name };
 }
+
+/** The folders in one, whatever files lie beside them. @param {string} dir */
+const foldersIn = dir=>readdirSync(dir, { withFileTypes: true })
+    .filter(entry=>entry.isDirectory()).map(entry=>entry.name);
 
 /** A file's first bytes, as text. @param {string} file */
 function head(file){

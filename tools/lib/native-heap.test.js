@@ -64,6 +64,9 @@ test('a Linux module, named by its command line and numbered by its build, is fo
             writeFileSync(join(dir, 'shell', 'SYMBOLS0', 'shell.sym'), [
                 'MODULE Linux x86_64 SYMBOLS0 shell', 'INFO CODE_ID ABCDEF12',
                 'FUNC 200 40 0 v8::Something(int)'].join('\n'));
+            // Files beside the libraries' folders and beside a library's numbers are passed over.
+            writeFileSync(join(dir, '.DS_Store'), '');
+            writeFileSync(join(dir, 'shell', 'archive.zip'), '');
             const named = await nameNativeHeap({ profile: {
                 modules: [{ name: 'app --type=renderer (x)', uuid: 'ABCDEF120',
                     baseAddress: '0x10000', size: 0x1000 }],
