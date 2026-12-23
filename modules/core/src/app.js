@@ -369,6 +369,8 @@ export function virtualPacing({ macrotask, clock }){
     const paced = pacedYield({ macrotask, now: clock.now, intervalMs: PAGE_YIELD_MS });
     /** In the order asked, and so due. @type {{ due: number, land: () => Promise<void> }[]} */
     const coming = [];
+    /** The time the last wait began at. */
+    let stood = -1;
     const landed = async()=>{
         while (coming.length > 0 && coming[0].due <= clock.now())
         {
@@ -387,8 +389,14 @@ export function virtualPacing({ macrotask, clock }){
             : paced.yield(pending)),
         resumed: paced.resumed,
         async wait({ deadlineMs }){
-            const fetch = coming.length > 0 ? Math.max(0, coming[0].due - clock.now()) : Infinity;
-            clock.leap(Math.min(deadlineMs ?? IDLE_LOOK_MS, IDLE_LOOK_MS, fetch));
+            const at = clock.now();
+            const fetch = coming.length > 0 ? Math.max(0, coming[0].due - at) : Infinity;
+            // A deadline due that no thread took since the wait before is no reason to stand:
+            // a window's timer, its thread parked on a fetch, which then never came due.
+            const passed = deadlineMs !== null && deadlineMs <= 0 && at === stood;
+            stood = at;
+            clock.leap(Math.min(passed ? IDLE_LOOK_MS : deadlineMs ?? IDLE_LOOK_MS,
+                IDLE_LOOK_MS, fetch));
             await landed();
         },
     };
