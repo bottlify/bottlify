@@ -34,7 +34,7 @@
  * hear nothing from would not be handled at all.
  */
 
-import { keepWave } from './wave.js';
+import { keepWave, WAVE_FORMAT_ALAW, WAVE_FORMAT_MULAW } from './wave.js';
 import { MAX_PERIOD } from './timers.js';
 import { SOUND_ADAPTER_NAME, SOUND_DEVICE_INTERFACE } from '../devices.js';
 import { createMciVideo } from './mci-video.js';
@@ -439,8 +439,6 @@ const MM_WOM_DONE = 0x03bd;
 const WAVERR_BADFORMAT = 32;
 const WAVE_FORMAT_PCM = 1;
 const WAVE_FORMAT_IEEE_FLOAT = 3;
-const WAVE_FORMAT_ALAW = 6;
-const WAVE_FORMAT_MULAW = 7;
 /** waveOutOpen's flags: only asked whether it would open; no conversion through the mapper. */
 const WAVE_FORMAT_QUERY = 0x0001;
 const WAVE_FORMAT_DIRECT = 0x0008;
@@ -543,8 +541,13 @@ export function judgeWaveFormat(header, direct){
 const SND_ASYNC = 0x0001;
 const SND_MEMORY = 0x0004;
 const SND_LOOP = 0x0008;
+const SND_NOSTOP = 0x0010;
 const SND_FILENAME = 0x00020000;
 const SND_RESOURCE = 0x00040004;
+/** SND_ALIAS with the bit that says the name is a predefined id. */
+const SND_ALIAS_ID = 0x00110000;
+/** The characters of a name read: a path's. */
+const SOUND_NAME = 260;
 
 /** MMTIME's wType values. Milliseconds is 1, not 0 -- zero is no unit at all. */
 const TIME_MS = 0x0001;
@@ -587,7 +590,7 @@ const MMTIME_SIZE = 12;
  * @property {() => any} [openOutput]
  *           The sound output made where it does not stand yet, at the program's
  *           first device: null where there is none (MMSYSERR_NODRIVER).
- * @property {(api: string, detail: string) => void} [divergence]
+ * @property {(api: string, detail: string, kind?: 'loss') => void} [divergence]
  *           Where a call that answers differently from Windows says so.
  * @property {ReturnType<typeof import('./timers.js').createTimerService>} [timers]
  *           The multimedia timer service (`timers.js`). Absent in a build
@@ -601,6 +604,12 @@ const MMTIME_SIZE = 12;
  * @property {(bytes: number) => number} [allocate]  the process heap, where a sound
  *           PlaySound plays is kept while it plays
  * @property {(address: number) => void} [free]
+ * @property {(name: string) => Promise<{ at: number, size: number } | symbol | null>} [readFile]
+ *           A file found as mmioOpen finds one, read whole into a block of that heap the
+ *           caller then owns: null for none, a symbol where the heap has no room.
+ * @property {(module: number, name: number | string, type: string) =>
+ *     { at: number, size: number } | null} [resource]
+ *           Where a resource of a loaded module lies, the program's own for 0.
  */
 
 
@@ -1148,9 +1157,10 @@ export function createWinmmFunctions(host){
     const noDevices = argBytes=>({ argBytes, handler: ()=>0 });
 
     /**
-     * The one sound PlaySound plays at a time: starting another stops it.
+     * The one sound PlaySound plays at a time: starting another stops it, and
+     * `over` tells the call that waits for it.
      *
-     * @type {{ clip: import('./player.js').Clip, at: number } | null}
+     * @type {{ clip: import('./player.js').Clip, block: number, over: () => void } | null}
      */
     let playing = null;
 
@@ -1163,45 +1173,28 @@ export function createWinmmFunctions(host){
         }
         finally
         {
-            if (sound?.at)
+            if (sound)
             {
-                host.free?.(sound.at);
+                host.free?.(sound.block);
+                sound.over();
             }
         }
     };
 
     /**
-     * PlaySound's body, shared with sndPlaySound: null stops what is playing,
-     * a WAVE image in memory replaces it. Waiting for the sound to finish --
-     * what a call without SND_ASYNC does -- is not done, and is reported.
+     * Plays a WAVE image in PlaySound's place for one: with SND_ASYNC the call
+     * returns, without it the call lasts the sound.
      *
-     * @param {number} sound @param {number} flags
+     * @param {number} at @param {number} size @param {number} flags @param {boolean} [owned]
+     * @returns {number | Promise<number>}
      */
-    const playSound = (sound, flags)=>{
-        if (!sound)
-        {
-            stopSound();
-            return 1;
-        }
-        // SND_RESOURCE includes the SND_MEMORY bit, so it is told apart first.
-        if ((flags & SND_RESOURCE) === SND_RESOURCE || (flags & SND_MEMORY) === 0)
-        {
-            host.divergence?.('PlaySound', (flags & SND_RESOURCE) === SND_RESOURCE
-                ? 'a resource is not played'
-                : (flags & SND_FILENAME) !== 0 ? 'a file is not played'
-                    : 'a registry alias is not played');
-            return 0;
-        }
-        // The RIFF header carries the image's own length, so the whole of it
-        // can be read without the caller saying how much there is.
-        if (!host.allocate || !host.free)
-        {
-            return 0;
-        }
-        const wave = keepWave(guest, { allocate: host.allocate, free: host.free },
-            sound, 8 + guest.u32(sound + 4));
+    const startSound = (at, size, flags, owned = false)=>{
+        const { allocate, free } = host;
+        const wave = allocate && free ? keepWave(guest, { allocate, free }, at, size, owned) : null;
         if (!wave)
         {
+            host.divergence?.('PlaySound', 'a sound that is no WAVE image, is in an encoding no'
+                + ' built-in codec reads or finds no room in the heap is not played');
             return 0;
         }
         let kept = false;
@@ -1212,23 +1205,94 @@ export function createWinmmFunctions(host){
                 return 0;
             }
             stopSound();
-            if ((flags & SND_ASYNC) === 0)
-            {
-                host.divergence?.('PlaySound', 'a synchronous call does not wait for the sound');
-            }
-            playing = { at: wave.at,
-                clip: player.start(wave, 0, wave.length, (flags & SND_LOOP) !== 0) };
+            const waits = (flags & SND_ASYNC) === 0;
+            const clip = player.start(wave, 0, wave.length, !waits && (flags & SND_LOOP) !== 0);
             kept = true;
-            return 1;
+            const sound = playing = { clip, block: wave.block, over: ()=>{} };
+            return waits ? new Promise(done=>{
+                sound.over = ()=>done(1);
+            }) : 1;
         }
         finally
         {
             if (!kept)
             {
-                host.free(wave.at);
+                free?.(wave.block);
             }
         }
     };
+
+    /**
+     * A sound file by its name, a name with no extension also as a `.wav`; one
+     * ending in a dot has an empty extension and is given none.
+     *
+     * @param {string} name @param {number} flags
+     */
+    const playFile = async(name, flags)=>{
+        const read = host.readFile ?? (async()=>null);
+        const bare = !name.slice(Math.max(name.lastIndexOf('\\'), name.lastIndexOf('/')) + 1)
+            .includes('.');
+        const file = await read(name) ?? (bare ? await read(`${name}.wav`) : null);
+        if (typeof file === 'symbol')
+        {
+            host.divergence?.('PlaySound', `no room for ${name}`, 'loss');
+            return 0;
+        }
+        return file ? startSound(file.at, file.size, flags, true) : 0;
+    };
+
+    /**
+     * PlaySound's body, shared with sndPlaySound: null stops what is playing;
+     * SND_RESOURCE plays a WAVE resource of `module`, SND_MEMORY an image in
+     * memory, SND_FILENAME a file. A name with none of them is a system sound's
+     * first and a file's after; no system sound is defined here, the default one
+     * that stands in for a sound not found included.
+     *
+     * @param {number} sound @param {number} module @param {number} flags @param {boolean} wide
+     * @returns {number | Promise<number>}
+     */
+    const playSound = (sound, module, flags, wide)=>{
+        if (!sound)
+        {
+            stopSound();
+            return 1;
+        }
+        if ((flags & SND_NOSTOP) !== 0 && playing)
+        {
+            return 0;
+        }
+        // SND_RESOURCE includes the SND_MEMORY bit, so it is told apart first.
+        if ((flags & SND_RESOURCE) === SND_RESOURCE)
+        {
+            const found = host.resource?.(module, sound < 0x10000 ? sound
+                : guest.text(sound, wide, SOUND_NAME * 2), 'WAVE');
+            return found ? startSound(found.at, found.size, flags) : 0;
+        }
+        if ((flags & SND_MEMORY) !== 0)
+        {
+            // The RIFF header carries the image's own length, so the whole of it
+            // can be read without the caller saying how much there is.
+            return startSound(sound, 8 + guest.u32(sound + 4), flags);
+        }
+        if ((flags & SND_ALIAS_ID) === SND_ALIAS_ID)
+        {
+            host.divergence?.('PlaySound', 'a system sound named by its id is not played');
+            return 0;
+        }
+        if ((flags & SND_FILENAME) === 0)
+        {
+            host.divergence?.('PlaySound', 'a name is not looked up among the system sounds, '
+                + 'and is played as a file');
+        }
+        return playFile(guest.text(sound, wide, SOUND_NAME * 2), flags);
+    };
+
+    /** @param {string} sig @param {boolean} wide */
+    const soundCall = (sig, wide)=>({
+        sig,
+        /** @param {number[]} args */
+        handler: ([sound, module, flags])=>playSound(sound, module, flags >>> 0, wide),
+    });
 
     /**
      * How often each period under the system's tick is held, its index: Windows grants one
@@ -1726,37 +1790,22 @@ export function createWinmmFunctions(host){
                 return MMSYSERR_NOERROR;
             })),
 
-        PlaySoundA: {
-            sig: 'BOOL PlaySoundA(LPCSTR pszSound, HMODULE hmod, DWORD fdwSound)',
-            /** @param {number[]} args */
-            handler: ([sound, , flags])=>playSound(sound, flags >>> 0),
-        },
+        PlaySoundA: soundCall('BOOL PlaySoundA(LPCSTR pszSound, HMODULE hmod, DWORD fdwSound)',
+            false),
+        PlaySoundW: soundCall('BOOL PlaySoundW(LPCWSTR pszSound, HMODULE hmod, DWORD fdwSound)',
+            true),
+        /** PlaySoundA under the name it had first. */
+        PlaySound: soundCall('BOOL PlaySound(LPCSTR pszSound, HMODULE hmod, DWORD fdwSound)',
+            false),
         sndPlaySoundA: {
             sig: 'BOOL sndPlaySoundA(LPCSTR pszSound, UINT fuSound)',
             /** @param {number[]} args */
-            handler: ([sound, flags])=>playSound(sound, flags >>> 0),
-        },
-        /** PlaySoundA under the name it had first. */
-        PlaySound: {
-            sig: 'BOOL PlaySound(LPCSTR, HMODULE, DWORD)',
-            /** @param {number[]} args */
-            handler: ([sound, , flags])=>playSound(sound, flags >>> 0),
-        },
-
-        /**
-         * BOOL PlaySoundW(LPCWSTR, HMODULE, DWORD) and
-         * The same calls: a sound is played only from a WAVE image in
-         * memory, and no name -- the one thing the width is about -- is read.
-         */
-        PlaySoundW: {
-            sig: 'BOOL PlaySound(LPCSTR, HMODULE, DWORD)',
-            /** @param {number[]} args */
-            handler: ([sound, , flags])=>playSound(sound, flags >>> 0),
+            handler: ([sound, flags])=>playSound(sound, 0, flags >>> 0, false),
         },
         sndPlaySoundW: {
-            sig: 'BOOL sndPlaySoundW(LPCWSTR, UINT)',
+            sig: 'BOOL sndPlaySoundW(LPCWSTR pszSound, UINT fuSound)',
             /** @param {number[]} args */
-            handler: ([sound, flags])=>playSound(sound, flags >>> 0),
+            handler: ([sound, flags])=>playSound(sound, 0, flags >>> 0, true),
         },
 
         /**
@@ -1964,7 +2013,12 @@ export function createWinmmFunctions(host){
             }
             if (playing)
             {
-                player.tick(playing.clip);
+                const { clip } = playing;
+                player.tick(clip);
+                if (!clip.loop && player.position(clip) >= clip.piece.length)
+                {
+                    stopSound();
+                }
             }
         },
 

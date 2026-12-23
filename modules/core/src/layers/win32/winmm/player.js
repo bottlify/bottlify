@@ -13,9 +13,7 @@
 
 import { guestFields, verifyGuestRange, writeMade } from '../../../system/port.js';
 import { withGuestBytes } from '../common/guest.js';
-import { expandG711 } from './wave.js';
-
-const WAVE_FORMAT_ALAW = 6;
+import { expandG711, WAVE_FORMAT_ALAW } from './wave.js';
 
 /**
  * Bytes in guest memory on their way to a track: `fed` of `length` given.

@@ -2578,6 +2578,12 @@ export function createWin32Module(){
                 guest,
                 allocate: bytes=>heap.allocate(bytes),
                 free: address=>heap.free(address),
+                readFile: name=>readIntoHeap(volume, { heap, guest }, locateFile(name, true)),
+                resource: (module, name, type)=>{
+                    const entry = modules.findResource?.(module, type, name) ?? null;
+                    return entry && { at: (modules.moduleBase?.(module) ?? module) + entry.rva,
+                        size: entry.size };
+                },
                 // A film MCI opens is played as a filter graph plays one: the
                 // same decoder, clock, window and presenter.
                 film: ()=>arrived('quartz.dll', ()=>quartz.film()),
