@@ -16,7 +16,7 @@
 
 import { FRAME_SEAM, frameBits } from '@bottlify/cellar';
 import { planRegion, seamStop } from '../emit/memory.js';
-import { FrameFallback } from '../emit/region.js';
+import { FrameFallback, regionMark } from '../emit/region.js';
 import { recorded } from '../region.js';
 import { keyOf } from './entries.js';
 import { flatAddressing, frameTableOf } from './layout.js';
@@ -479,17 +479,19 @@ export function createVariants(state, onStackChecks, onFramesMapped){
     /**
      * The interpreter made an access at `eip` a flat region left, finding nothing where the
      * space's run would have it (`inRun`): a region that keeps missing goes, to be formed again
-     * reading the frame table, the rest of the process flat as it was. Within a span, so that
-     * a miss an hour never adds up.
+     * reading the frame table, the rest of the process flat as it was. The one that left, by
+     * the mark in its code (`regionMark`): a small routine's instruction lies in each of its
+     * callers' regions. Within a span, so that a miss an hour never adds up.
      *
-     * @param {number} eip
-     * @returns {RegionRecord[]}  those that went
+     * @param {number} eip @param {number} mark
+     * @returns {RegionRecord[]}  those that went, one a top it is entered at
      */
-    const runMissed = eip=>{
+    const runMissed = (eip, mark)=>{
         const span = Math.floor(rt.corkRetired / HELD_SPAN);
         counts.runMisses++;
         const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>{
-            if (!record.flat || (record.frameFallback ?? 0) & FrameFallback.TABLE
+            if (!record.flat || regionMark(record.entry) !== mark
+                || (record.frameFallback ?? 0) & FrameFallback.TABLE
                 || !rt.facts.holds(record.facts, eip))
             {
                 return false;

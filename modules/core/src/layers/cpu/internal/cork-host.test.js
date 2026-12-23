@@ -1595,6 +1595,53 @@ test('a loop over memory off the run reads the frame table, the process flat', a
     assert.deepEqual([framesMapped, runLeft, tabled], [false, null, 1]);
 });
 
+test('of a routine\'s callers the one that misses the run goes to the table, the others stay flat',
+    async()=>{
+        // Eight of L: call R; dec ecx; jnz L; hlt, and R: add eax, [ebx]; ret, formed into each.
+        const code = new Uint8Array(0x1000).fill(0xcc);
+        code.set([0x90, 0xf4]);
+        for (let k = 1; k <= 8; k++)
+        {
+            code.set([0xe8, ...[0, 8, 16, 24].map(by=>0x800 - k * 0x40 - 5 >> by & 255),
+                0x49, 0x75, 0xf8, 0xf4], k * 0x40);
+        }
+        code.set([0x03, 0x03, 0xc3], 0x800);
+        const { h } = await flatHost([...code], { clock: 'virtual' });
+        assert.ok(h.back(0x500000, 0x510000));
+        const own = h.shareFrames(0x400000, 0x10000);
+        assert.ok(own !== null && h.shareFrames(0x410000, 0x10000, own) !== null);
+        h.writeU32Data(0x400000, 1);
+        /** @param {number} k @param {number} address */
+        const loop = async(k, address)=>{
+            for (const [name, value] of Object.entries({ eax: 0, ebx: address, ecx: 50_000,
+                esp: 0x508000, eip: 0x20000 + k * 0x40 }))
+            {
+                h.writeReg32(/** @type {'eax'} */ (name), value);
+            }
+            while (h.readReg32('ecx') !== 0)
+            {
+                h.runSlice(10_000);
+                h.cork().noteHot(0x20000 + k * 0x40, 0);
+                await h.cork().translatePending();
+            }
+            assert.equal(h.readReg32('eax'), 50_000);
+        };
+        for (let k = 1; k <= 8; k++)
+        {
+            await loop(k, 0x400000);
+        }
+        assert.equal(h.corkDiagnostics().tabled, 0);
+        await loop(3, 0x410000);
+        // That caller, and the routine's own region where it was called from the interpreter.
+        const gone = h.corkDiagnostics().tabled;
+        assert.ok(gone === 1 || gone === 2, `${gone} regions`);
+        for (let k = 1; k <= 8; k++)
+        {
+            await loop(k, 0x400000);
+        }
+        assert.equal(h.corkDiagnostics().tabled, gone);
+    });
+
 test('a loop over a frame another keeps from its home reads the table, and finds it there',
     async()=>{
         // L: add eax, [ebx]; dec ecx; jnz L; hlt - by a clock of instructions: within a second.

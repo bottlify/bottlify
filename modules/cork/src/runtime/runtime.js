@@ -26,7 +26,7 @@
  * publishes code for bytes that changed while it was being compiled.
  */
 
-import { TIER_SLOT, enterRegion } from '../emit/region.js';
+import { MARK_SHIFT, TIER_SLOT, enterRegion } from '../emit/region.js';
 import { RANGE, SHAPE } from '../emit/x87.js';
 import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } from '../emit/memory.js';
 import { trimBodyBuffers } from '../wasm/encoder.js';
@@ -163,6 +163,8 @@ export function createCorkRuntime(env){
     let tierEntered = null;
     // Where the last run left held, -1 for none, and the stores into code told of by then.
     let heldAt = -1;
+    /** The mark of the flat region the last run left by at an access (`regionMark`), or 0. */
+    let missedBy = 0;
     let heldStores = 0;
     let missesInserted = 0;
     /** @type {Record<number, keyof typeof untranslatedBy>} */
@@ -246,7 +248,9 @@ export function createCorkRuntime(env){
                 // interpreter, or by translated code, which left at once.
                 stackCodeSeen('stackFar', 'a stack past 4 GiB');
             }
-            const code = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
+            const answer = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
+            missedBy = answer >>> MARK_SHIFT;
+            const code = answer & (1 << MARK_SHIFT) - 1;
             const retired = (counterWord() - before) >>> 0;
             translated.retired += tierEntered === null ? retired
                 : retired - ((tierEntered() - tierBefore) >>> 0);
@@ -487,10 +491,15 @@ export function createCorkRuntime(env){
         /** The host's interpreter made the access a region left before at `at`, which its run
          * does not have: a region that keeps missing reads the frame table (`runMissed`). */
         runMissed(at){
-            for (const record of rt.runMissed(at))
+            if (missedBy === 0)
+            {
+                return;
+            }
+            for (const record of rt.runMissed(at, missedBy))
             {
                 this.noteHot(record.entry, record.entryTop, 256);
             }
+            missedBy = 0;
         },
         runTop,
         /** Whether translated reads test their pages now. */

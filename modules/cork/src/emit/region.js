@@ -138,6 +138,17 @@ export function enterRegion(fn, label, budget, view, layout, range = undefined){
         view.getInt32(regs + 8, true), range ?? view.getInt32(regs + 12, true));
 }
 
+/**
+ * A region's mark in the code a way out answers, above its kind and its vector of 8 bits: its
+ * entry folded to 15 bits, never 0. Two entries alike in it are told apart by the instruction
+ * they left at.
+ *
+ * @param {number} entry
+ */
+export const regionMark = entry=>((entry ^ entry >>> 15) & 0x7fff) || 1;
+/** Where the mark begins. */
+export const MARK_SHIFT = 16;
+
 /** The import object entries for `MATH_IMPORTS`. */
 export function mathImports(){
     return {
