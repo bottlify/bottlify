@@ -16,8 +16,10 @@ import assert from 'node:assert/strict';
 import { GuestSpan } from '../internal/guest-span.js';
 import { GL } from './constants.js';
 import { createGlContext } from './context.js';
+import { createScratches } from '../../cache/scratch.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { createOpenglRoot } from './root.js';
 import { glRun } from './run.fixture.js';
 
 /** @returns {{ gl: any, bytes: Uint8Array, held: Set<number> }} */
@@ -442,4 +444,35 @@ test('a store made anew at about its size keeps its room, holds what was given o
     gl.glBufferDataARB(GL.ARRAY_BUFFER, 50, null, GL.STATIC_DRAW);
     assert.equal(asked, 3, 'two small stores give back the large room');
     gl.glDeleteBuffersARB([name]);
+});
+
+test('a stream defined small between its large stores asks the cache for no room after its first'
+    + ' frame', ()=>{
+    const rooms = createScratches(roomy.api.hold);
+    const root = createOpenglRoot({ run: glRun, model: true, holds: rooms.hold });
+    const gl = /** @type {any} */ (root.CreateContext({}));
+    gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
+    const target = GL.ARRAY_BUFFER;
+    gl.glBindBufferARB(target, 1);
+    let first = 0;
+    for (let frame = 0; frame < 5; frame++)
+    {
+        root.Swap(gl);
+        for (const size of [8192, 0, 32, 16, 4])
+        {
+            gl.glBufferDataARB(target, size, null, GL.DYNAMIC_DRAW);
+            assert.equal(gl.glGetBufferParameterivARB(target, GL.BUFFER_SIZE)[0], size);
+            assert.deepEqual([...gl.glGetBufferSubDataARB(target, 0, Math.min(size, 4))],
+                new Array(Math.min(size, 4)).fill(0), 'what the store before held is not seen');
+            size > 0 && gl.glBufferSubDataARB(target, 0, 4, Uint8Array.of(1, 2, 3, 4));
+        }
+        const { taken } = rooms.figures().spare;
+        const all = Object.values(taken).reduce((sum, count)=>sum + count, 0);
+        first ||= all;
+        assert.equal(all, first);
+    }
+    assert.ok(first > 0);
+    gl.glDeleteBuffersARB([1]);
+    root.close();
+    rooms.releaseAll();
 });
