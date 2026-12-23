@@ -51,6 +51,8 @@ async function run(executable, seed, drive, executors = 1){
         imagePath: 'C:\\App\\effect.exe',
         commandLine: `effect.exe ${seed}`,
         driveGuestCalls: drive,
+        // The turns are counted: by instructions, not by the time a loaded machine takes.
+        quantum: 100_000,
         // Every executor open from the first instruction: opened as threads
         // want them, a run this short is over before the second one is.
         ...(executors > 1 ? { cpu: { cores: executors } } : {}),

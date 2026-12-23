@@ -1440,8 +1440,12 @@ short there: waveOut's three buffers of 20 ms on every Windows, WASAPI's 20 ms b
 blocks a second. So `playedBytes` of every queue track runs `DEVICE_LEAD_MS` (80 ms,
 `audio/output/mix.js`) ahead of the audio thread, never past what was written and not while the
 track is held (a stream before its Start); `played()`, by which films are timed, stays what was
-heard. The sound comes that much later than it was written. A DirectSound voice is read straight
-from its copy and keeps its own cursor (its write cursor 30 ms ahead).
+heard. The sound comes that much later than it was written: what comes to an empty track waits
+until 80 ms are behind it, or 80 ms from when it came, so a longer sound written at once starts
+at once, and so does one at hand whole (PlaySound, a DirectMusic wave). Until 2026-12-22 the first chunk played as it came and the lead was only told: a WASAPI
+stream started with the program had a gap 10 ms into its sound, or soon after, in 22 of 48 runs,
+one over 15 ms in 7; none in 12 since. A DirectSound voice is read straight from its copy and
+keeps its own cursor (its write cursor 30 ms ahead).
 *2026-11-20.*
 
 ### A0 (ONE2). The bottle is the RAM: the run account's limit and the commit limit
@@ -1602,7 +1606,7 @@ the guest's share, 1,877 decodes of a map load costing 1.9 s of host time total.
 **A ready thread's turn is chosen by priority the way Windows composes it for a normal-class
 process** (base 8, moved by the seven values a normal process may set, `IDLE`→1, `TIME_CRITICAL`→
 15; equal-priority threads round-robin as before), **with starvation control (four seconds of
-guest time unserved outranks everything for one turn) and no wake boost.** `SetThreadPriority` had
+guest time unserved outranks everything; for how long is A305) and no wake boost.** `SetThreadPriority` had
 been accepted and silently ignored. Measured: a title's own streaming thread raises itself to
 `TIME_CRITICAL` when its sound library comes up; with priority honoured, the burst of stale
 (re-played) audio bytes right at the menu's first draws fell from 158–168 KB to 8.5–24 KB per cold
@@ -1788,7 +1792,11 @@ Call of Duty 4 run on an M4 with the trade made and held had frames of 34 ms at 
 second in its heaviest scene (the owner's observation, not a controlled A/B). The free host has
 been the default since 2026-10-21; the placement on gains, the trade and `cpu.freeHost: false`,
 the one way into them, are gone. `cpu.placement: 'concentrate'`, every thread taking turns on the
-process's executor, stays as a debugging switch. *2026-10-31.*
+process's executor, stays as a debugging switch. *2026-10-31.* A thread at home on the process's
+executor is not sent away for a visitor there that mostly runs under 2 ms between two waits
+(`VISIT_MS`, chosen): a sound thread's few microseconds sent a game's main thread to another
+executor for the whole run, each of its calls crossing back. It waits the visitor out; nothing is
+moved on a reckoned gain. *2026-12-22.*
 
 **Visual C++ 7.1's to 10's x87 transcendentals are the host's functions, not the runtime's SSE2
 code.** A call to `_CIsin`, `_CIcos`, `_CItan`, `_CIatan`, `_CIasin`, `_CIacos`, `_CIlog`,
@@ -3056,6 +3064,57 @@ of every Windows but XP, where the turn goes to a thread of equal priority alone
 on one executor, a program that spins on Sleep(0) for a worker below it ran its whole turns out
 while the worker stood ready: Call of Duty 4's main thread 5.8 million times in 170 s. Which thread
 runs next is nothing a program can count on, so the later rule breaks none of XP's. *2026-12-22.*
+
+**A305. A starved thread is raised for 62.5 ms of the processor, not for one turn.** A thread ready
+for four seconds of guest time and passed over outranks everything for its next turn, then stays
+level with time-critical threads until it waits or the 62.5 ms are used; one thread at a time. One
+turn is a quarter of a millisecond, so a thread that held a lock the main thread polled with
+`Sleep(0)`, a priority above it, did not finish 16 million instructions in 50 s; now it does in
+4.1 s, 147 million in 8.1 s. Microsoft's
+[Priority Boosts](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts) says
+only that priorities are raised so that no thread is starved. The rest is from course slides on
+Windows 2000 to Server 2003
+([HPI](https://osm.hpi.de/bs/2007/Slides/Unit04/4.5_AdvancedScheduling.pdf)): four seconds, a
+quantum doubled, and a client's quantum of two clock ticks, here of 15.625 ms. A present Windows
+may differ. The price: a thread that never waits, beside a lower one that computes, stops for 65 to
+70 ms every four seconds (6 stops in 26 s, one executor, two runs; none before), as it would on one
+processor there. A renderer waits in Present, and its lower thread does not starve. Among equals a
+turn is a quarter of a millisecond of time, whatever it calls: on one executor a renderer beside a
+computing thread of its priority gets half the processor, as on one processor of Windows, where
+turns counted in instructions left that thread some 4 % (a frame of 8000 host calls 8.4 -> 17.4 ms,
+the thread done in 8.0 s and not in 14; medians of five runs). On two executors or three neither
+changes: 11.3 and 11.4 ms. *2026-12-22.*
+
+**A311. A thread keeps its place among its equals for 5 ms of the processor, however many turns
+that is.** The host looks every quarter of a millisecond, and that is its own business: on Windows a
+thread runs until its quantum is used, it waits or it gives its turn away. Losing its place at each
+look, a thread was cut in half between two calls that belong together, a file's seek and its read.
+What it used is one figure, kept through its waits. A thread whose wait ends goes before its equals,
+behind those woken earlier, unless its quantum is used; `Sleep(0)` and `SwitchToThread` put it
+behind them. A305's raise is above all this. The 5 ms are chosen, not Windows' (some 30 ms there):
+at 20 ms a renderer beside a computing thread had 72 to 84 frames of 600 over 25 ms. Medians of five
+runs, the lookups of three, Node 24.24.0, 4 cores:
+
+| | instruction turns | 0.25 ms turns | with the 5 ms |
+| --- | --- | --- | --- |
+| lookups cut in half, worst of four programs, of 3000 (3 executors) | 21 | 427 | 23 |
+| frame beside a computing thread, 1 executor | 7.7 ms | 13.4 ms | 11.9 ms |
+| that thread, 1 executor | not done in 14 s, 0.7 s of it had | done in 7.8 s | done in 7.2 s |
+| the frame on 2 and on 3 executors | 9.9, 9.8 ms | 9.0, 10.1 ms | 9.1, 9.3 ms |
+| calls of a `Sleep(0)` loop beside an equal, a run (3 runs) | 2172 | 2150 | 330 |
+
+The first column never lets the computing thread finish: that is why the short turn exists. The
+price: on one executor one run of five had 42 frames of 450 over 25 ms, the others 2 to 6.
+*2026-12-22.*
+
+**A309. An object's value in a D3DX effect is a pointer of the process, a structure's members follow
+one another unpadded (`d3dx9/effect-model.js`).** A texture, a string or a shader takes four bytes of a
+parameter's data at 32 bits and eight at 64, which `D3DXPARAMETER_DESC.Bytes`, GetValue and SetValue
+count, and a structure of a FLOAT and a texture holds the pointer at its fourth byte. That is how
+Wine's d3dx9 lays them out (`sizeof(void *)`, each member after the last); it was not measured on
+Windows, whose documentation gives no 64-bit layout. A 64-bit program that reads or sets such a
+structure whole and finds the pointer elsewhere, or a call refused for its Bytes, would show it
+wrong. *2026-12-22.*
 
 ## Graphics replies under pressure (2026-12-15)
 

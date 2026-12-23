@@ -84,31 +84,45 @@ export function readDrawItem(guest, at){
 }
 
 /**
- * Asks `to` how tall an item is, starting at the height the control would give it, which stands
- * with nobody to ask or no memory.
+ * Asks `to` how large an item is, starting at what the control would give it, which stands with
+ * nobody to ask or no memory.
+ *
+ * @param {DrawingHost} host @param {number} to @param {{ id: number }} record
+ * @param {{ type: number, item: number, width?: number, height: number, data?: number }} what
+ *     `type`: ODT_*. @param {unknown} [thread]
+ * @returns {{ width: number, height: number } | Promise<{ width: number, height: number }>}
+ */
+export function measureItem(host, to, record, what, thread){
+    const { guest } = host;
+    const { type, item, width = 0, height, data = 0 } = what;
+    const M = MEASUREITEMSTRUCT.at(guest.pointerSize);
+    const at = to !== 0 ? host.allocate?.(M.SIZE) ?? 0 : 0;
+    if (at === 0)
+    {
+        return { width, height };
+    }
+    guest.fill(at, 0, M.SIZE);
+    Object.entries({ CtlType: type, CtlID: record.id, itemID: item, itemWidth: width,
+        itemHeight: height, itemData: data })
+        .forEach(([name, value])=>write(guest, at, M, name, value));
+    return after(host.send(to, WM_MEASUREITEM, record.id, at, thread), ()=>{
+        const measured = { width: guest.u32(at + M.itemWidth), height: measuredHeight(guest, at) };
+        host.release?.(at);
+        return measured;
+    });
+}
+
+/**
+ * `measureItem` for a control that takes an item's height alone.
  *
  * @param {DrawingHost} host @param {number} to
  * @param {{ id: number }} record @param {number} type  ODT_*.
  * @param {number} item @param {number} height @param {unknown} [thread]
  * @returns {number | Promise<number>}
  */
-export function sendMeasureItem(host, to, record, type, item, height, thread){
-    const { guest } = host;
-    const M = MEASUREITEMSTRUCT.at(guest.pointerSize);
-    const at = to !== 0 ? host.allocate?.(M.SIZE) ?? 0 : 0;
-    if (at === 0)
-    {
-        return height;
-    }
-    guest.fill(at, 0, M.SIZE);
-    Object.entries({ CtlType: type, CtlID: record.id, itemID: item, itemHeight: height })
-        .forEach(([name, value])=>write(guest, at, M, name, value));
-    return after(host.send(to, WM_MEASUREITEM, record.id, at, thread), ()=>{
-        const measured = measuredHeight(guest, at);
-        host.release?.(at);
-        return measured;
-    });
-}
+export const sendMeasureItem = (host, to, record, type, item, height, thread)=>
+    after(measureItem(host, to, record, { type, item, height }, thread),
+        measured=>measured.height);
 
 /** @param {import('../../../system/port.js').Port} guest @param {number} at */
 export const measuredHeight = (guest, at)=>

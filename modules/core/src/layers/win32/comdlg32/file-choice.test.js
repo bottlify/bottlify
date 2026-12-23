@@ -118,6 +118,18 @@ test('what the options forbid is refused, and what they ask about is asked', ()=
     }
 });
 
+test('a folder is chosen by its name, or the one shown by none', ()=>{
+    /** @param {string} typed */
+    const folder = typed=>say(typed, { kind: 'folder' });
+    assert.deepEqual(folder(''), { paths: ['C:\\Docs'] });
+    assert.deepEqual(folder('"Old"'), { paths: ['C:\\Docs\\Old'] });
+    assert.deepEqual(folder('..'), { paths: ['C:\\'] });
+    for (const name of ['a.txt', 'None'])
+    {
+        assert.deepEqual(folder(name), { refused: 'missing-path', name: `C:\\Docs\\${name}` });
+    }
+});
+
 test('several quoted names are several files, all of one folder', ()=>{
     const many = { multiple: true, fileMustExist: true };
     assert.deepEqual(say('"a.txt" "two words.txt"', many),

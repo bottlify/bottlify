@@ -24,7 +24,7 @@ const nameable = name=>name !== '' && ![...name].some(unit=>'<>:"/\\|?*'.include
  * and `overwritePrompt` ask before a file is made or written over; `writable` refuses a
  * read-only file or disc; `anyName` leaves the name for the program to judge.
  *
- * @typedef {{ kind: 'open' | 'save', defaultExtension?: string, multiple?: boolean,
+ * @typedef {{ kind: 'open' | 'save' | 'folder', defaultExtension?: string, multiple?: boolean,
  *     pathMustExist?: boolean, fileMustExist?: boolean, createPrompt?: boolean,
  *     overwritePrompt?: boolean, writable?: boolean, anyName?: boolean }} FileRequest
  */
@@ -104,6 +104,12 @@ const checked = (files, request, folder, typed, exact)=>{
  */
 export function understood(files, request, folder, text){
     const typed = text.trim();
+    if (request.kind === 'folder')
+    {
+        // The folder shown is the answer where none is named.
+        const path = typed === '' ? folder : within(files, folder, typed.replace(/"/g, ''));
+        return isFolder(files, path) ? { paths: [path] } : { refused: 'missing-path', name: path };
+    }
     if (typed === '')
     {
         return {};

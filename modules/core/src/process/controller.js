@@ -18,7 +18,7 @@ import { buffersTable } from '../system/buffers.js';
 import { toBase64 } from '../system/base64.js';
 import { captureTrace, formatTrace } from '../trace.js';
 import {
-    HOST_ANSWER_TICKS, IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait,
+    IDLE_LOOK_MS, SOUND_PUMP_MS, answerSoon, answeringWhile, idleWait,
 } from './run-waits.js';
 
 /**
@@ -516,13 +516,9 @@ export function processController(deps){
                     // thread had nothing to do.
                     if (step.ran?.awaitingHost)
                     {
-                        let tick = 0;
-                        while (tick < HOST_ANSWER_TICKS && step.ran.awaitingHost)
-                        {
-                            await SETTLED;
-                            tick++;
-                        }
-                        kernel.noteHostAnswer?.(tick, !step.ran.awaitingHost);
+                        const { ran } = step;
+                        const ticks = await answerSoon(ran, bridge);
+                        kernel.noteHostAnswer?.(ticks, !ran.awaitingHost);
                     }
 
                     // A turn spent waiting on the process's other executors is

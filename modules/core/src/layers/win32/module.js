@@ -115,8 +115,9 @@ import { createCommonControls } from './comctl32/controls.js';
 import { createImageLists } from './comctl32/imagelist.js';
 import { registerShellLinkClasses } from './shell32/shelllink.js';
 import { registerDragDropHelperClass } from './shell32/dragdrop.js';
+import { ITEMS_OF_PATHS } from './shell32/shellitem.js';
 import { registerTaskbarListClass } from './shell32/taskbar.js';
-import { registerFileDialogClasses } from './comdlg32/itemdialog.js';
+import { ITEM_DIALOGS, registerFileDialogClasses } from './comdlg32/itemdialog.js';
 import { registerInternetShortcutClass } from './shell32/internet-shortcut.js';
 import { registerMsxmlClasses } from './msxml/dom.js';
 import { browserClasses } from './ieframe/classes.js';
@@ -2954,9 +2955,11 @@ export function createWin32Module(){
             registerDragDropHelperClass(com);
             registerTaskbarListClass(com);
             registerFileDialogClasses(com, { ...shortcutHost, publish: comVtables.publish,
-                callMethod: (object, slot, args)=>bridge.callGuest({
-                    entry: guest.method(object, slot), args: [object, ...args],
-                    thread: bridge.callerThread() }) });
+                callerThread: ()=>bridge.callerThread(),
+                behind: use=>arrived('COMDLG32.dll', comdlg32=>use(comdlg32[ITEM_DIALOGS])),
+                callMethod: (object, slot, args, thread = bridge.callerThread())=>
+                    bridge.callGuest({ entry: guest.method(object, slot),
+                        args: [object, ...args], thread }) });
             // The `.url` beside it: a setup's link to its publisher's site.
             registerInternetShortcutClass(com, /** @type {any} */ (shortcutHost));
 
@@ -4056,22 +4059,14 @@ export function createWin32Module(){
                         readyWord: (/** @type {number} */ address)=>kernel.mirrorReady(address),
                         yieldTurn: ()=>{
                             const self = kernel.currentThread();
-                            if (!self)
+                            if (!self || kernel.readyNow() === 0)
                             {
                                 return false;
                             }
-                            for (const thread of kernel.threads('walk'))
-                            {
-                                if (thread !== self && thread.state === 'ready'
-                                    && !thread.awaitingHost)
-                                {
-                                    kernel.block(self, 'Sleep', {
-                                        deadline: kernel.timeNow() + SLEEP_ZERO_ASIDE_MS,
-                                        result: 0 });
-                                    return true;
-                                }
-                            }
-                            return false;
+                            kernel.block(self, 'Sleep', {
+                                deadline: kernel.timeNow() + SLEEP_ZERO_ASIDE_MS,
+                                result: 0, yields: true });
+                            return true;
                         },
                         // Where the running thread keeps its TLS slots: TlsSlots in
                         // its own block, where the guest reaches them through FS.
@@ -4964,6 +4959,12 @@ export function createWin32Module(){
                         release: address=>heap.free(address),
                         procedure: (name, handler)=>bridge.register(`<${name}>`,
                             { argBytes: 16, handler }),
+                    },
+                    // The item dialogs' shell items, and the program's objects they call.
+                    items: {
+                        items: ()=>arrived('SHELL32.dll', shell32=>shell32[ITEMS_OF_PATHS]),
+                        callMethod: (object, slot, args, thread)=>bridge.callGuest({
+                            entry: guest.method(object, slot), args: [object, ...args], thread }),
                     },
                 }),
 

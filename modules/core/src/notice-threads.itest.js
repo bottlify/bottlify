@@ -7,8 +7,7 @@
 /**
  * The threads the engine makes to call a program's routines from, in a program of each width:
  * a wave device's, multimedia timers', Media Foundation's, a filter graph's and a D3DX thread
- * pump's. A 64-bit one runs a second time with its routines and its objects past 4 GiB,
- * without the last two: a COM method takes a program's object by its low dword.
+ * pump's. A 64-bit one runs a second time with its routines and its objects past 4 GiB.
  */
 
 import { test } from 'node:test';
@@ -36,8 +35,7 @@ const guid = text=>{
         ...Buffer.from(d + e, 'hex')];
 };
 
-/** @param {32 | 64} bits @param {number} [imageBase]  past 4 GiB, for the program with no
- *     graph and no pump */
+/** @param {32 | 64} bits @param {number} [imageBase] */
 const noticeProgram = (bits, imageBase)=>callProgram({
     bits,
     imageBase,
@@ -94,11 +92,6 @@ const noticeProgram = (bits, imageBase)=>callProgram({
         p.call('timeSetEvent', 10, 0, p.routine('timer'), p.parameter(0x4000), 0);
         p.call('MFStartup', MF_VERSION, 0);
         p.call('MFPutWorkItem', MFASYNC_CALLBACK_QUEUE_STANDARD, p.at('callback'), 0);
-        if (imageBase !== undefined)
-        {
-            p.call('Sleep', 500);
-            return;
-        }
         // JoinFilterGraph as the filter is added, on this thread, and as the graph goes, on
         // the graph's own.
         p.call('CoInitialize', 0);
@@ -113,15 +106,15 @@ const noticeProgram = (bits, imageBase)=>callProgram({
 });
 
 /** What each routine is due: the wave's twice, as the device opens and as its buffer is done. */
-const EXPORTS = WOM_OPEN + WOM_DONE + 2 * 0x1000 + 0x4000 + 0x10000;
-const METHODS = 2 * 0x20000 + 0x100000 + 0x200000;
+const DUE = WOM_OPEN + WOM_DONE + 2 * 0x1000 + 0x4000 + 0x10000 + 2 * 0x20000 + 0x100000
+    + 0x200000;
 /** One parameter with a high half, as the exit code counts it. */
 const HIGH = 2 ** 24;
 
 for (const [name, executable, expected] of /** @type {const} */ ([
-    ['32-bit', noticeProgram(32), EXPORTS + METHODS],
-    ['64-bit', noticeProgram(64), EXPORTS + 4 * HIGH + METHODS + 4 * HIGH],
-    ['64-bit past 4 GiB', fixedPastFourGiB(noticeProgram(64, 0x140000000)), EXPORTS + 4 * HIGH],
+    ['32-bit', noticeProgram(32), DUE],
+    ['64-bit', noticeProgram(64), DUE + 8 * HIGH],
+    ['64-bit past 4 GiB', fixedPastFourGiB(noticeProgram(64, 0x140000000)), DUE + 8 * HIGH],
 ]))
 {
     test(`every notice thread calls the program's routines, ${name}`, { timeout: 120_000 },

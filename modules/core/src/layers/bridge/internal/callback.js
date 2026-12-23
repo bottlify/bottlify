@@ -156,6 +156,22 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
     };
 
     /**
+     * The host calls, by name, whose answer came from outside this thread when they were last
+     * waited for - a frame the graphics worker holds, a file read - and not by running guest
+     * code: their answer cannot come in microtasks, and looked for there it cost 64 a frame.
+     * One that runs guest code is taken off as it does, and one that answers in the short look
+     * it is still given (`answerSoon`): a file read served at once after one that was not.
+     *
+     * @type {Set<string>}
+     */
+    const outside = new Set();
+    /** The call `thread` is in, by name. @param {any} thread */
+    const innermost = thread=>{
+        const suspended = hostCalls(thread);
+        return suspended.length > 0 ? suspended[suspended.length - 1].name : '';
+    };
+
+    /**
      * Where a thread's stack is while it is stopped: the lower of where its
      * innermost callback frame began and where its innermost suspended host
      * call left the stack.
@@ -435,6 +451,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
         frames.push({ frameBase, extent, settle, epoch, now, entry, by,
             since: Date.now() });
         // Off to run guest code, whatever it was doing before.
+        outside.delete(innermost(thread));
         awaitHost(thread, false);
         return start;
     }
@@ -748,14 +765,18 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
             }
             // The call returns where it was always going to, with the value it
             // gives: neither is the answer's to move.
-            const rest = Object.fromEntries(Object.entries(registers ?? {})
-                .filter(([name])=>name !== 'eip' && name !== 'esp' && name !== 'eax'));
-            kernel.scheduleResume(thread, {
-                eip: call.hostReturn,
-                esp: call.restingStack,
-                returnValue,
-                ...Object.keys(rest).length > 0 ? { registers: rest } : {},
-            });
+            /** @type {{ eip: number, esp: number, returnValue: number | bigint,
+             *     registers?: Record<string, number> }} */
+            const where = { eip: call.hostReturn, esp: call.restingStack, returnValue };
+            for (const name in registers)
+            {
+                if (name !== 'eip' && name !== 'esp' && name !== 'eax')
+                {
+                    where.registers ??= {};
+                    where.registers[name] = registers[name];
+                }
+            }
+            kernel.scheduleResume(thread, where);
         },
 
         /**
@@ -895,6 +916,24 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
 
         /** The host call that suspended last, or '' when none has. */
         lastSuspended: ()=>lastSuspended,
+
+        /** The host call `thread` is in, by name, or '' for none. @param {any} thread */
+        hostCallOf: innermost,
+
+        /** Whether `call` was last answered from outside this thread. @param {string} call */
+        answeredOutside: call=>outside.has(call),
+
+        /** Where `call` was answered from. @param {string} call @param {boolean} fromOutside */
+        noteAnswer(call, fromOutside){
+            if (fromOutside)
+            {
+                outside.add(call);
+            }
+            else
+            {
+                outside.delete(call);
+            }
+        },
 
 
         /**

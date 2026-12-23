@@ -58,16 +58,15 @@ function listen(app, seconds){
     const device = connectSound(app.soundOutput());
     const worker = new Worker(`
         const { workerData } = require('node:worker_threads');
-        const vm = require('node:vm');
         let registered = null;
         class AudioWorkletProcessor {
             constructor(){ this.port = { onmessage: null, postMessage(){} }; }
         }
-        const context = vm.createContext({ AudioWorkletProcessor,
-            registerProcessor: (name, cls)=>{ registered = cls; },
-            Atomics, Math, Float32Array, Int32Array, Uint8Array, ArrayBuffer, SharedArrayBuffer,
-            sampleRate: ${RATE} });
-        vm.runInContext(workerData.worklet, context);
+        // In this thread's own realm, as an audio worklet is alone in its own: in a vm context
+        // the buffer of a memory another thread grew was the context's, no SharedArrayBuffer
+        // of this realm, and the table would not open.
+        new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate',
+            workerData.worklet)(AudioWorkletProcessor, (name, cls)=>{ registered = cls; }, ${RATE});
         const processor = new registered({
             processorOptions: { output: workerData.output, channels: 2 } });
         const heard = new Float32Array(workerData.heard);

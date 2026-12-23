@@ -1,10 +1,7 @@
 # Menus a person can use
 
-Status: plan; the class's menu and the bar are in the code, the rest is not. 2026-12-22. What is
-said of the engine was read in the code or seen in a trace; nothing here was timed.
-
-A window's menu bar is drawn, and nothing opens it: a popup menu is dismissed before it is shown.
-No program with a menu looks or works right without them, at either width.
+Status: a person can use menus by the mouse, and by the keys once one is open; what is left is a
+plan. 2026-12-22. Nothing here was timed.
 
 ## What there is now
 
@@ -15,33 +12,20 @@ No program with a menu looks or works right without them, at either width.
   right-hand items; text with its letter underlined, a bitmap, highlighted, grayed. The frame's
   height, the hit test, `GetMenuItemRect` and `GetMenuBarInfo` answer from it. An owner-drawn item
   of a bar is drawn as its text.
-- **Nothing opens a menu.** `WM_NCHITTEST` answers `HTMENU`, but `WM_NCLBUTTONDOWN` there does
-  nothing, F10 and Alt send no `SC_KEYMENU`, and `TrackPopupMenu` answers 0 at once.
+- **A popup is a window** of the class `#32768`, laid out and painted by `user32/menu-popup.js`:
+  shortcuts, check marks, bitmaps, separators, columns, the program's own items.
+- **One loop follows a menu** (`user32/menu-track.js`), for a press on the bar and for
+  `TrackPopupMenu`: the mouse, the arrows, Enter, Escape and the underlined letters; the owner is
+  told of each step, the message filter hooks hear the input.
 
 ## What it would take
 
-1. **The class's and the template's menu, loaded** where a window is made without one: done.
-2. **The popup's layout**, beside the bar's: the shortcut after the tab, the check mark, the bitmap,
-   the separator, columns.
-3. **The popup's painter**, over it; an owner-drawn item of either sent as `WM_MEASUREITEM` and
-   `WM_DRAWITEM` through `owner-draw.js`.
-4. **A popup is a window** of the class `#32768`, made as a combo box's list is
-   (`controlHost.popup`): topmost, never active, inside the screen. `MN_GETHMENU` names its menu.
-5. **One loop that tracks**, on the caller's thread, built as the dialogs' modal loop is. The
-   messages, in Windows' order: `WM_ENTERMENULOOP`, `WM_INITMENU`, `WM_INITMENUPOPUP`,
-   `WM_MENUSELECT`, `WM_UNINITMENUPOPUP`, `WM_EXITMENULOOP`, then `WM_COMMAND`, `WM_SYSCOMMAND` or
-   `WM_MENUCOMMAND`. A `WH_MSGFILTER` hook hears each input message. A press outside, a lost
-   capture and `EndMenu` end it. Test: the sequences of Wine's menu tests, by message.
-6. **Three ways in, all to that loop**: a press on `HTMENU` (`SC_MOUSEMENU`); F10, Alt let go and
-   Alt with a letter (`SC_KEYMENU`, `WM_MENUCHAR` for a letter no item has); `TrackPopupMenu`, whose
-   alignment, `TPM_RETURNCMD` and `TPM_NONOTIFY` are its own.
-7. **What hangs on it**: the system menu by Alt+Space and by the caption, and the buttons of a
+1. **The keys that open one**: F10, Alt let go and Alt with a letter (`SC_KEYMENU`).
+2. **What hangs on it**: the system menu by Alt+Space and by the caption, and the buttons of a
    maximized MDI child in its frame's bar.
-
-## Order
-
-The bar is done. Next 2 to 5 with the mouse, then the keys, then `TrackPopupMenu`, then 7.
-Each step lands with its test at both widths, and is looked at in Notepad++ and 7-Zip.
+3. **The rest of the look**: a menu taller than the screen scrolls on Windows, here it goes on in
+   another column; a submenu opens at once, where Windows waits a moment; `HBMMENU_*` pictures;
+   the area `TrackPopupMenuEx` is told to keep clear of; `MENUINFO`'s brush and height.
 
 ## To watch
 
@@ -50,7 +34,29 @@ Each step lands with its test at both widths, and is looked at in Notepad++ and 
 - **Alt opens the menu**, as on Windows, of a window that has one and leaves `WM_SYSKEYDOWN` and
   `SC_KEYMENU` to `DefWindowProc`. What Alt does in a window without a menu, and in one with no
   frame, as a full-screen game's, is an entry in `decisions.md` before the keys land.
-- **An unattended run has nobody to choose.** There a menu stays dismissed at once, as now, and says
+- **An unattended run has nobody to choose.** There a menu is dismissed at once, and says
   so; else a test program that opens one waits for ever.
-- `user32/windows.js` and `objects.js` are large already: the layout, the painter and the loop go
-  into a file of their own, handed the window manager as `dialogs.js` is.
+
+## What Wine's tests say of the next step
+
+`node tools/run/wine-tests.mjs user32:menu user32:msg` (build 8233e7e4, 2026-12-22). `user32:menu`
+stops in `test_menu_input`, which presses Alt and F10 and waits: its table `menu_tests` is the list
+of what opens and closes a menu. What it and the sequences of `msg.c` (`WmAltPressRelease`,
+`WmVkF10Seq`, `wm_popup_menu_1` to `_3`, `wm_single_menu_item`) ask, and is not done:
+
+- `DefWindowProc` remembers Alt or F10 going down, forgets it at another key, and when it comes up
+  sends `WM_SYSCOMMAND` with `SC_KEYMENU`; `WM_SYSCHAR` sends it with the letter. Shift and F10 is
+  `WM_CONTEXTMENU`.
+- A letter that no item of the bar has asks `WM_MENUCHAR` and ends the menu. A letter of a disabled
+  item ends it too, a click on one does not. `MF_DISABLED` alone is not looked at yet, only
+  `MF_GRAYED`.
+- The item chosen has `MF_HILITE`, and `GetMenuBarInfo` says that the bar is followed, which item
+  has the focus, and the window of its popup.
+- The capture goes before the popups close and `WM_CAPTURECHANGED` is sent, where ours is posted. An
+  empty popup hears `WM_UNINITMENUPOPUP` after `WM_EXITMENULOOP`.
+- A bar whose menu was rebuilt with the same items has no layout until it is asked for: ours finds
+  the old one by its inputs (`objects.js`, `sameInputs`).
+
+`user32:msg` ends early: `GetScrollRange` of `SB_CTL` sends no `SBM_GETRANGE`, and the test reads a
+record that is not there (`msg.c:5074`). Behind it are the sequences above. It also says that a
+timer looked at with `PM_NOREMOVE` stays in the queue in its place (`msg.c`, "PeekMessage3").

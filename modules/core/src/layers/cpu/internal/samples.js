@@ -27,6 +27,8 @@ export const BUCKET_CAP = 16384;
 
 /** The columns of the published table (`cpu.samples`): one row a bucket, in the order made. */
 export const SAMPLE_COLUMNS = ['address', 'instructions'];
+/** Of them, what is only added to: a slice's credit set there went by a BigInt, an object. */
+export const SAMPLE_COUNTING = ['instructions'];
 
 /**
  * @typedef {{ instructions: number, samples: number, eip: number, noted: number,
@@ -36,7 +38,7 @@ export const SAMPLE_COLUMNS = ['address', 'instructions'];
 /**
  * A fresh, empty sample table.
  *
- * With `published` (a log table of `BUCKET_CAP` rows over `SAMPLE_COLUMNS`),
+ * With `published` (a new log table of `BUCKET_CAP` rows over `SAMPLE_COLUMNS`),
  * every credit also stores its bucket's count there, where it is made: a
  * reader on another thread -- the log keeper -- ranks the buckets itself,
  * and nothing here sorts or copies on anyone's request.
@@ -81,7 +83,7 @@ export function creditSample(table, eip, instructions, hot = Infinity){
         bucket.eip = eip >>> 0;
         if (table.published)
         {
-            table.published.set(bucket.row, 1, bucket.instructions);
+            table.published.add(bucket.row, 1, instructions);
         }
     }
     else if (table.buckets.size >= BUCKET_CAP)
@@ -99,7 +101,7 @@ export function creditSample(table, eip, instructions, hot = Infinity){
         if (table.published)
         {
             table.published.set(bucket.row, 0, key * (1 << BUCKET_SHIFT));
-            table.published.set(bucket.row, 1, instructions);
+            table.published.add(bucket.row, 1, instructions);
             table.published.use(table.buckets.size);
         }
     }

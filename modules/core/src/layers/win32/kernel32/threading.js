@@ -1263,6 +1263,7 @@ export function createThreadingFunctions(host){
                 kernel.block(self, 'SwitchToThread', {
                     deadline: kernel.timeNow() + (lowerOnly ? SWITCH_ASIDE_MS : 0),
                     result: 1,
+                    yields: true,
                 });
                 return host.park();
             },

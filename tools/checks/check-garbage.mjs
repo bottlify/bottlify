@@ -12,20 +12,30 @@
  * thread allocated a step is held to `garbage-baseline.json`, the sites still to go:
  *
  * - objects by the function that made them, run without inlining so that the function is
- *   the same in every run; one that is not listed fails, and so does one listed that makes
- *   none now, until `--write` takes it off;
+ *   the same in every run. One that is not listed fails; one listed, past four times its
+ *   bytes where the growth is more than 2 % of its thread's listed bytes; and one listed
+ *   that makes none now, until `--write` takes it off;
  * - boxed numbers by thread, run as V8 compiles for production, since a number is boxed or
- *   not by what was inlined. JavaScriptCore boxes none.
+ *   not by what was inlined; they fail past a quarter over the listed and 100 bytes, in each
+ *   of four runs. JavaScriptCore boxes none.
  *
- * The list only shrinks: `--write` lowers a site or takes it off, and never adds one.
+ * The engine's thread also makes garbage on purpose: a run that does not find it under its
+ * maker's name says it could not measure.
+ *
+ * A small site shows in some windows and not in others, by V8's sampling: what eight of ten
+ * runs had is on the list, so that a rare steady reading of it accuses nobody.
+ *
+ * The list only shrinks: `--write` lowers a site or takes it off, by the median of five runs,
+ * and never adds one. `--anew` makes it anew by five runs, for a merge of others' code.
  * The amounts are held loosely, as the turns a machine idles through a step vary, and what a
  * run is accused of has to stand in a second one.
  *
- *     node tools/checks/check-garbage.mjs [scenario...] [--write] [--list]
+ *     node tools/checks/check-garbage.mjs [scenario...] [--write | --anew] [--list]
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { REPO_ROOT, isMain } from '../lib/common.mjs';
@@ -40,6 +50,21 @@ const RUN = fileURLToPath(new URL('./garbage-run.mjs', import.meta.url));
 const GROWN = 4;
 /** And the share of its thread's listed bytes a site's growth has to be. */
 const WEIGHS = 0.02;
+/** Runs `--write` takes the median of. */
+const WRITTEN_BY = 5;
+/** The share of them that have a site for `--anew` to list it. */
+const MOST = 0.8;
+/**
+ * How far past its listed boxed numbers a thread may read: a quarter, and these bytes more, for
+ * a program whose step is one host call. A doubling passed under a site's four times.
+ */
+const NUMBERS_GROWN = 1.25;
+const NUMBERS_FLOOR = 100;
+/**
+ * Runs that have to agree on grown numbers. Two are not enough: a program of threads read up to
+ * 1.8 times its median in one run of five, one of sound 1.4, and what grew is in every run.
+ */
+const NUMBERS_AGREED = 4;
 /** Samples in every window for a site to be a step's: fewer is chance. */
 const STEADY = 4;
 /**
@@ -47,8 +72,20 @@ const STEADY = 4;
  * a small object in one run and does without it in the next, by how it optimised.
  */
 const GONE = 100;
+/** What an accusation of boxed numbers calls them. */
+const NUMBERS = 'bytes of boxed numbers';
+/** Bytes of one of the objects a run makes on purpose: three words of its own and four fields. */
+const KNOWN_BYTES = 56;
 /** Bytes between two samples, at which a boxed number is told from an object. */
 export const INTERVAL = 1064;
+
+/**
+ * Whether a window found what was made in it on purpose, to within a half: read under another
+ * name - its maker inlined - or not at all, no site of the window can be trusted.
+ * @param {number} seen  bytes under the maker's name @param {number} made  objects
+ */
+export const seesWhatItMade = (seen, made)=>made > 0
+    && Math.abs(seen / (made * KNOWN_BYTES) - 1) < 0.5;
 
 /**
  * @typedef {{ sites: Record<string, number>, numbers: number }} Listed  bytes a step
@@ -97,11 +134,12 @@ export function settled(windows){
 }
 
 /**
- * Whether a listed site makes nothing now, by a run long enough to have seen it.
+ * Whether a listed site makes nothing now: no window has it, by a run long enough to have
+ * seen it. One a window has is not gone, whatever the median window's bytes.
  * @param {string} site @param {number} bytes  listed
  * @param {Map<string, Made>} sites @param {number} grain
  */
-const gone = (site, bytes, sites, grain)=>!sites.get(site)?.bytes && bytes > GONE * grain;
+const gone = (site, bytes, sites, grain)=>!sites.has(site) && bytes > GONE * grain;
 
 const shown = (/** @type {number} */ bytes)=>String(Number(bytes.toPrecision(3)));
 
@@ -143,9 +181,9 @@ export function judge(measured, listed){
                     + ' none: take it off (--write)');
             }
         }
-        if (numbers > GROWN * list.numbers)
+        if (numbers > NUMBERS_GROWN * list.numbers + NUMBERS_FLOOR)
         {
-            found.push(`${thread}: ${shown(numbers)} bytes of boxed numbers a step, `
+            found.push(`${thread}: ${shown(numbers)} ${NUMBERS} a step, `
                 + `${list.numbers} listed`);
         }
     }
@@ -160,8 +198,9 @@ export function judge(measured, listed){
 }
 
 /**
- * Two runs of a scenario as one that has only what both have, the less of each: how often a
- * thread slept in a step is the machine's, and makes a wait's site read several times over.
+ * Two runs of a scenario as one that has only what both have, the less of each, and lacks
+ * only what both lack. How often a thread slept in a step is the machine's, and makes a wait's
+ * site read several times over; a frame's GPU times are asked for in one run and not the next.
  * @param {Record<string, Measured>} one @param {Record<string, Measured>} other
  * @returns {Record<string, Measured>}
  */
@@ -178,6 +217,30 @@ export const agreed = (one, other)=>Object.fromEntries(Object.entries(one)
     }));
 
 /**
+ * Several runs of a scenario as one: each site and each thread's numbers at the runs' median, a
+ * run without a site counted as none. One run is no measure to write: ten entries set by a low
+ * reading each accused an ordinary run later.
+ * @param {Record<string, Measured>[]} runs @returns {Record<string, Measured>}
+ */
+export function medianOf(runs){
+    const middle = (/** @type {number[]} */ values)=>values.sort((a, b)=>a - b)[
+        values.length >> 1];
+    return Object.fromEntries(Object.keys(runs[0]).filter(thread=>runs.every(run=>run[thread]))
+        .map(thread=>{
+            const of = runs.map(run=>run[thread]);
+            const names = new Set(of.flatMap(({ sites })=>[...sites.keys()]));
+            return [thread, { numbers: middle(of.map(({ numbers })=>numbers)),
+                grain: of.reduce((sum, { grain })=>sum + grain, 0) / of.length ** 2,
+                sites: new Map([...names].map(site=>{
+                    const made = of.map(({ sites })=>sites.get(site));
+                    return [site, { line: /** @type {Made} */ (made.find(Boolean)).line,
+                        bytes: middle(made.map(one=>one?.bytes ?? 0)),
+                        steady: made.every(one=>one?.steady) }];
+                })) }];
+        }));
+}
+
+/**
  * The list with what is gone taken off and what fell lowered; nothing added, nothing raised.
  * @param {Record<string, Measured>} measured @param {Record<string, Listed>} listed
  * @returns {Record<string, Listed>}
@@ -191,14 +254,45 @@ export function shrink(measured, listed){
                 .map(([site, bytes])=>{
                     const made = now.sites.get(site);
                     // Within what a run varies by, the larger stays: the least of many
-                    // runs would accuse the next one.
-                    return [site, made && bytes > Math.max(GROWN * made.bytes, GONE * now.grain)
+                    // runs would accuse the next one, and so would none for a site seen
+                    // now and then.
+                    return [site, made?.bytes && bytes >
+                        Math.max(GROWN * made.bytes, GONE * now.grain)
                         ? Number(shown(made.bytes)) : bytes];
                 })),
             numbers: list.numbers > GROWN * now.numbers ? Number(shown(now.numbers))
                 : list.numbers }];
     }));
 }
+
+/**
+ * The list made anew (`--anew`): what most of several runs have, a site at the median of those
+ * that have it. A merge brings others' code, whose garbage was no part of the list before;
+ * from the new one on it only shrinks again.
+ * @param {Record<string, Measured>[]} runs @returns {Record<string, Listed>}
+ */
+export function anew(runs){
+    return Object.fromEntries(Object.entries(medianOf(runs)).map(([thread, { sites, numbers }])=>{
+        const kept = [...sites.keys()].map(site=>{
+            const seen = runs.filter(run=>run[thread].sites.has(site));
+            const read = seen.map(run=>/** @type {Made} */ (run[thread].sites.get(site)).bytes)
+                .filter(bytes=>bytes > 0).sort((a, b)=>a - b);
+            return { site, often: seen.length >= runs.length * MOST,
+                bytes: read[read.length >> 1] ?? 0 };
+        }).filter(({ often, bytes })=>often && bytes > 0)
+            .sort((a, b)=>(a.site < b.site ? -1 : 1));
+        return [thread, { sites: Object.fromEntries(kept.map(({ site, bytes })=>
+            [site, Number(shown(bytes))])), numbers: Number(shown(numbers)) }];
+    }));
+}
+
+/**
+ * Whether a run died in Node's own timer queue, no frame of ours on the stack: a list in it
+ * is undefined, once in some thirty runs. That run measured nothing; any other death fails.
+ * @param {{ stderr?: string }} error
+ */
+export const nodesOwn = ({ stderr = '' })=>/reading 'expiry'/.test(stderr)
+    && !stderr.split('\n').some(line=>/^\s+at /.test(line) && !line.includes('(node:'));
 
 /**
  * V8's flags of the pass that names an object's function: nothing inlined into another, and
@@ -214,9 +308,18 @@ const NAMED = ['--no-turbo-inlining', '--no-maglev-inlining', '--invocation-coun
  * @param {string} scenario @returns {Promise<Record<string, Measured>>}
  */
 export async function measure(scenario){
-    const pass = async(/** @type {string[]} */ flags, /** @type {string} */ what)=>
+    const once = async(/** @type {string[]} */ flags, /** @type {string} */ what)=>
         JSON.parse((await promisify(execFile)(process.execPath,
             [...flags, RUN, scenario, what], { cwd: REPO_ROOT, maxBuffer: 1 << 28 })).stdout);
+    const pass = (/** @type {string[]} */ flags, /** @type {string} */ what)=>
+        once(flags, what).catch(error=>{
+            if (!nodesOwn(error))
+            {
+                throw error;
+            }
+            console.warn(`${scenario} ${what}: node lost its own timer queue; run again`);
+            return once(flags, what);
+        });
     const objects = await pass(NAMED, 'objects');
     const numbers = await pass([], 'numbers');
     return Object.fromEntries(Object.keys(objects).map(thread=>[thread, {
@@ -237,17 +340,55 @@ export async function check(scenario, listed){
     {
         return { measured, found: [] };
     }
-    const both = agreed(measured, await measure(scenario));
-    return { measured: both, found: judge(both, listed) };
+    let both = agreed(measured, await measure(scenario));
+    let found = judge(both, listed);
+    for (let runs = 2; runs < NUMBERS_AGREED && found.length > 0
+        && found.every(line=>line.includes(NUMBERS)); runs++)
+    {
+        both = agreed(both, await measure(scenario));
+        found = judge(both, listed);
+    }
+    return { measured: both, found };
+}
+
+/** What `--write` goes by. @param {string} scenario */
+async function rewritten(scenario){
+    /** @type {Record<string, Measured>[]} */
+    const runs = [];
+    for (let run = 0; run < WRITTEN_BY; run++)
+    {
+        runs.push(await measure(scenario));
+    }
+    return { measured: medianOf(runs), runs, found: /** @type {string[]} */ ([]) };
 }
 
 /** @returns {Record<string, Record<string, Listed>>} */
-export const baseline = ()=>JSON.parse(readFileSync(BASELINE, 'utf8'));
+export const baseline = ()=>JSON.parse(readFileSync(BASELINE, 'utf8')).scenarios;
+
+/**
+ * What the list is written on: the waits in it are Cellar's, and its version says less than the
+ * commit of the tree linked in, where it is one.
+ */
+function madeOn(){
+    const at = dirname(fileURLToPath(import.meta.resolve('@bottlify/cellar')));
+    const { version } = JSON.parse(readFileSync(join(at, '../package.json'), 'utf8'));
+    let commit = 'not recorded';
+    try
+    {
+        commit = execFileSync('git', ['-C', at, 'rev-parse', '--short=9', 'HEAD'],
+            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    }
+    catch {
+        // Installed from npm: the version is its name.
+    }
+    return { cellar: version, commit, node: process.version };
+}
 
 if (isMain(import.meta.url))
 {
     const argv = process.argv.slice(2);
     const listed = baseline();
+    const writes = argv.includes('--write') || argv.includes('--anew');
     const named = argv.filter(arg=>!arg.startsWith('--'));
     for (const scenario of named.length > 0 ? named : Object.keys(listed))
     {
@@ -255,11 +396,14 @@ if (isMain(import.meta.url))
         {
             throw new Error(`no scenario ${scenario}: one of ${Object.keys(listed).join(', ')}`);
         }
-        const { measured, found } = await check(scenario, listed[scenario]);
-        if (argv.includes('--write'))
+        const { measured, runs, found: accused } = writes ? await rewritten(scenario)
+            : { runs: [], ...await check(scenario, listed[scenario]) };
+        if (writes)
         {
-            listed[scenario] = shrink(measured, listed[scenario]);
+            listed[scenario] = argv.includes('--anew') ? anew(runs)
+                : shrink(measured, listed[scenario]);
         }
+        const found = writes ? judge(measured, listed[scenario]) : accused;
         process.exitCode = found.length > 0 ? 1 : process.exitCode;
         const sums = Object.entries(measured).map(([thread, { sites, numbers }])=>`${thread} ${
             shown([...sites.values()].reduce((sum, { bytes })=>sum + bytes, 0))} + ${
@@ -282,8 +426,9 @@ if (isMain(import.meta.url))
             console.error(`  ${line}`);
         }
     }
-    if (argv.includes('--write'))
+    if (writes)
     {
-        writeFileSync(BASELINE, `${JSON.stringify(listed, null, 1)}\n`);
+        const list = { on: madeOn(), scenarios: listed };
+        writeFileSync(BASELINE, `${JSON.stringify(list, null, 1)}\n`);
     }
 }

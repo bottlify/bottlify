@@ -791,6 +791,9 @@
   "src/layers/win32/comdlg32/functions.js": {
    "guest -> host, string": 2
   },
+  "src/layers/win32/comdlg32/item-dialog.js": {
+   "guest -> host, string": 1
+  },
   "src/layers/win32/comdlg32/itemdialog.js": {
    "guest -> host, string": 12
   },
@@ -900,11 +903,10 @@
   "src/layers/win32/d3dx9/effect.js": {
    "block copied (.slice)": 1,
    "block into a JS array ([...])": 1,
-   "block into block (.set)": 2,
    "guest -> host (readMemory)": 1,
    "guest -> host, string": 2,
    "guest read use": 1,
-   "host -> guest (writeMemory)": 16
+   "host -> guest (writeMemory)": 14
   },
   "src/layers/win32/d3dx9/font.js": {
    "host -> guest (writeMemory)": 2

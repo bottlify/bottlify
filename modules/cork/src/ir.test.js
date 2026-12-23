@@ -732,3 +732,9 @@ for (const [kind, code] of Object.entries({
         assert.ok(bytes < 40 * instructions.length, `${bytes.toFixed(1)} bytes a sequence`);
     });
 }
+
+test('a fault that nobody answers says what it was and where, by itself', ()=>{
+    const fault = new Fault(13, 0x401166);
+    assert.equal(String(fault), 'fault #13 at 0x401166');
+    assert.equal(`${fault.name}: ${fault.message}`, 'Fault: fault #13 at 0x401166');
+});

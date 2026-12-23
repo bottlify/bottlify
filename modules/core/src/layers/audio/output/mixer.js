@@ -14,6 +14,7 @@ import {
     ARENA_BYTES, TABLE_BYTES, DEVICE_LEAD_MS, STATE_OPEN, STATE_CLOSED, GAIN_SCALE,
     BLOCKS, STARVED_BLOCKS, STARVED_FRAMES,
     FLOAT_SAMPLES, pcmSample, sampleBytes, tableViews, createTable, wordsOf, writerOf,
+    WHOLE,
 } from './mix.js';
 
 /**
@@ -51,6 +52,8 @@ export const outputFormat = (sampleRate = OUTPUT_RATE_DEFAULT)=>({ sampleRate,
  * @property {number} channels
  * @property {number} bitsPerSample  8 (unsigned), or 16, 24 or 32 (signed), as Win32 has it.
  * @property {boolean} [float]  32-bit IEEE floats rather than integers (WAVE_FORMAT_IEEE_FLOAT).
+ * @property {boolean} [whole]  The whole sound is at hand, so it starts at once and waits for no
+ *     lead (`WHOLE`).
  */
 
 /**
@@ -822,6 +825,7 @@ function createSharedMixer(options){
         words[RATE] = format.sampleRate;
         words[CHANNELS] = format.channels;
         words[BITS] = sampleCodeOf(format);
+        words[WHOLE] = format.whole ? 1 : 0;
         writer.publish();
 
         // What played() and playedBytes() report starts at the open and again

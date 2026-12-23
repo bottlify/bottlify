@@ -1547,10 +1547,14 @@ test('HiliteMenuItem marks the item, and a menu carries a help id of its own', (
     assert.equal(fns.GetMenuContextHelpId.handler([0x9999]), 0);
 });
 
-test('TrackPopupMenuEx is dismissed as TrackPopupMenu is, and refuses what is no menu', ()=>{
+test('an unattended run has a popup menu dismissed, and what is no menu refused', ()=>{
+    /** @type {string[]} */
+    const said = [];
     /** @type {number[]} */
     const errors = [];
-    const { memory, fns } = setup({ setLastError: (/** @type {number} */ code)=>errors.push(code) });
+    const { memory, fns } = setup({ unattended: true,
+        divergence: (/** @type {string} */ api)=>said.push(api),
+        setLastError: (/** @type {number} */ code)=>errors.push(code) });
     const hwnd = makeWindow(memory, fns);
     const menu = popupOf(fns, memory, [1]);
     const TPM_RETURNCMD = 0x0100;
@@ -1560,6 +1564,7 @@ test('TrackPopupMenuEx is dismissed as TrackPopupMenu is, and refuses what is no
     assert.equal(fns.TrackPopupMenuEx.handler([0x9999, 0, 0, 0, hwnd, 0]), 0);
     assert.equal(fns.TrackPopupMenu.handler([0x9999, 0, 0, 0, 0, hwnd, 0]), 0);
     assert.deepEqual(errors, [ERROR_INVALID_MENU_HANDLE, ERROR_INVALID_MENU_HANDLE]);
+    assert.deepEqual(said, ['TrackPopupMenu'], 'said once, for the menu that is one');
 });
 
 // --- menus out of templates in memory ---
