@@ -76,7 +76,7 @@ test('the compilation counter passes options through to the engine', async()=>{
     };
     await Promise.all([
         assert.rejects(runOnce(32, 1, { settings }), /invalid settings/),
-        assert.rejects(WebAssembly.compile(empty, options), /compile options reached/),
+        assert.rejects(/** @type {any} */ (WebAssembly).compile(empty, options), /compile options reached/),
     ]);
 });
 

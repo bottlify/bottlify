@@ -44,7 +44,7 @@ export const CATEGORIES = {
 };
 
 /** Files tools/ itself holds. */
-const TOP = ['tools/README.md', 'tools/catalog.json'];
+const TOP = ['tools/README.md', 'tools/catalog.json', 'tools/jsconfig.json'];
 
 /**
  * @typedef {Object} Entry
