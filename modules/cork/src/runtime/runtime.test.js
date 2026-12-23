@@ -5034,11 +5034,11 @@ test('a rep movs over several pages of translated code drops every page\'s regio
     }
 });
 
-test('a rep stos that stored into code and runs out of budget on a later page in bulk still '
-    + 'drops the code it wrote, the runtime looking at the note at that exit', async()=>{
+test('a rep stos that stored into code and faults on a later page still drops the code it wrote,'
+    + ' the runtime looking at the note at that exit', async()=>{
     const m = machine();
-    // A countdown loop translated at 0x10100; the copy starts on it and goes on through
-    // three plain pages, where it runs in bulk.
+    // A countdown loop translated at 0x10100; the fill starts on it and goes on
+    // through plain pages, where it runs in bulk, to one that is closed.
     m.write(0x10100, COUNTDOWN);
     m.runtime.noteHot(0x10100);
     // mov edi, 0x10100; mov ecx, 0xfc0; xor eax, eax; cld; rep stosd; hlt
@@ -5049,20 +5049,10 @@ test('a rep stos that stored into code and runs out of budget on a later page in
     await m.runtime.translatePending();
     assert.notEqual(m.runtime.entryOf(0x10100), -1);
     new DataView(m.memory.buffer).setUint32(m.layout.eip, copier, true);
-    // Enough for the elements on the loop's page one at a time, not for the bulk after.
-    const first = m.runtime.run(m.runtime.entryOf(copier), 960 + 40);
-    assert.equal(first.kind, 'budget', 'the budget ran out in the bulk part');
-    assert.ok(m.reg(1) > 0 && m.reg(7) > 0x11000, 'past the loop\'s page, the copy not done');
-    for (let turn = 0; turn < 8 && m.reg(1) !== 0; turn++)
-    {
-        if (m.runtime.entryOf(m.eip()) < 0)
-        {
-            m.runtime.noteHot(m.eip());
-            await m.runtime.translatePending();
-        }
-        m.runtime.run(m.runtime.entryOf(m.eip()), 1_000_000);
-    }
-    assert.equal(m.reg(1), 0, 'the copy finished');
+    m.runtime.pages.markRange(0x13000, 0x1000, PageFlag.INACCESSIBLE);
+    const first = m.runtime.run(m.runtime.entryOf(copier), 1_000_000);
+    assert.equal(first.kind, 'fault');
+    assert.equal(m.reg(7), 0x13000, 'the fill stands at the closed page');
     assert.equal(m.runtime.entryOf(0x10100), -1, 'the loop it overwrote is dropped');
 });
 

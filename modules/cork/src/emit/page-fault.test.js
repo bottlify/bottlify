@@ -131,7 +131,7 @@ test('a rep movsb faults into an inaccessible page with ecx, esi and edi as far 
     assert.equal(r.machine.reg('ecx'), 4, 'four of eight moved');
     assert.equal(r.machine.reg('edi'), 0x5000, 'the destination stands in the bad page');
     assert.equal(r.machine.reg('esi'), 0x2004);
-    assert.equal(r.exit.retired, 3 + 1, 'the completed iterations are counted, four bytes in bulk');
+    assert.equal(r.exit.retired, 3, 'the rep, to be begun again, is not counted');
     agree(r);
     sameBytes(r, 0x4ffc, 4);
 });
@@ -303,99 +303,43 @@ test('a rep stosd of a word across a page, of zero, and of bytes into code', ()=
     assert.deepEqual([...code.machine.read(0x5ff0, 64)], Array(64).fill(0x90));
 });
 
-test('a bulk rep is charged a unit of the budget for every sixteen bytes, and stops on it with '
-    + 'the count and the pointers of the elements it ran', ()=>{
-    const m = createTestMachine();
-    m.write(CODE, [
-        0x31, 0xc0,                         // xor eax, eax
-        0xbf, 0x00, 0x20, 0, 0,             // mov edi, 0x2000
-        0xb9, 0xe8, 0x03, 0, 0,             // mov ecx, 1000
-        0xf3, 0xab, 0xf4,                   // rep stosd; hlt
+test('a rep counts one and runs whole whatever its count, its budget and its executor', ()=>{
+    /** A program over pages 4 and 6, and how many instructions it is to its hlt. */
+    const programs = /** @type {[string, number[], number][]} */ ([
+        ['rep stosd, three pages', [0x31, 0xc0, 0xbf, ...le(0x4000), 0xb9, ...le(0xc00),
+            0xf3, 0xab, 0xf4], 5],
+        ['rep stosb of a count the block set', [0xbf, ...le(0x4000), 0xb9, ...le(17),
+            0xf3, 0xaa, 0xf4], 4],
+        ['rep movsb going down', [0xfd, 0xbe, ...le(0x4fff), 0xbf, ...le(0x6fff), 0xb9,
+            ...le(0x1000), 0xf3, 0xa4, 0xf4], 6],
+        ['rep movsd an element at a time, over its own source', [0xbe, ...le(0x4000), 0xbf,
+            ...le(0x4004), 0xb9, ...le(300), 0xf3, 0xa5, 0xf4], 5],
+        ['rep lodsb', [0xbe, ...le(0x4000), 0xb9, ...le(300), 0xf3, 0xac, 0xf4], 4],
+        ['repne scasb to its stop', [0xb0, 0x07, 0xbf, ...le(0x4000), 0xb9, ...le(-1),
+            0xf2, 0xae, 0xf4], 5],
+        ['repe cmpsd of equal runs', [0xbe, ...le(0x4000), 0xbf, ...le(0x6000), 0xb9,
+            ...le(1000), 0xf3, 0xa7, 0xf4], 5],
+        ['a rep of none', [0x31, 0xc9, 0xf3, 0xab, 0xf4], 3],
     ]);
-    m.setReg('esp', STACK);
-    const exit = m.runProgram(CODE, { budget: 100 });
-    assert.equal(exit.kind, Exit.BUDGET);
-    assert.equal(exit.eip, CODE + 12, 'on the rep');
-    // The block's own instructions are charged at its end: the rep has the
-    // whole budget, a unit for every sixteen bytes.
-    assert.equal(exit.retired, 3 + 100, 'the block\'s three and the rep\'s hundred units');
-    assert.equal(m.reg('ecx'), 1000 - 400, 'four hundred elements');
-    assert.equal(m.reg('edi'), 0x2000 + 400 * 4);
-    // A byte's rep is charged by its bytes too, a begun unit whole: mov, mov,
-    // the rep itself and the hlt, and the units.
-    for (const [count, units] of [[3, 1], [16, 1], [17, 2], [0x1000, 256]])
+    for (const [name, code, count] of programs)
     {
-        const bytes = createTestMachine();
-        bytes.write(CODE, [
-            0xbf, 0x00, 0x40, 0, 0,         // mov edi, 0x4000
-            0xb9, ...le(count),             // mov ecx, count
-            0xf3, 0xaa, 0xf4,               // rep stosb; hlt
-        ]);
-        bytes.setReg('esp', STACK);
-        const done = bytes.runProgram(CODE);
-        assert.equal(done.kind, Exit.HALT);
-        assert.equal(done.retired, 4 + units, `${count} bytes`);
+        const r = both(code, { memory: [[0x4fff, [7]], [0x6fff, [7]]] });
+        assert.equal(r.fault, null, name);
+        assert.equal(r.exit.kind, Exit.HALT, name);
+        assert.equal(r.exit.retired, count, name);
+        assert.equal(r.state.retired, count, `${name}, interpreted`);
+        for (let i = 0; i < 8; i++)
+        {
+            assert.equal(r.machine.reg(REGISTERS[i]), r.state.reg[i], `${name}: ${REGISTERS[i]}`);
+        }
+        sameBytes(r, 0x4000, 0x4000);
+        const short = createTestMachine();
+        short.write(CODE, code);
+        short.setReg('esp', STACK);
+        short.write(0x4fff, [7]);
+        short.write(0x6fff, [7]);
+        assert.equal(short.runProgram(CODE, { budget: 1 }).retired, count, `${name}, budget 1`);
     }
-    // Going down the same: std, mov, mov, the rep and the hlt.
-    const down = createTestMachine();
-    down.write(CODE, [
-        0xfd,                               // std
-        0xbf, 0xff, 0x4f, 0, 0,             // mov edi, 0x4fff
-        0xb9, 0x00, 0x10, 0, 0,             // mov ecx, 0x1000
-        0xf3, 0xaa, 0xf4,                   // rep stosb; hlt
-    ]);
-    down.setReg('esp', STACK);
-    const fill = down.runProgram(CODE);
-    assert.equal(fill.kind, Exit.HALT);
-    assert.equal(fill.retired, 5 + 256, 'a page of bytes going down');
-    assert.equal(down.reg('edi'), 0x3fff);
-});
-
-test('a repe or repne cmps or scas passed over in bulk is charged by its bytes, the element '
-    + 'after them as one, and stops on the budget with the flags of the element it ran last', ()=>{
-    // repne scasb for a zero over a page of 0x41 with the zero last: the
-    // first 4095 bytes are passed over in bulk (256 units), the zero is the
-    // element's own (1).
-    const whole = createTestMachine();
-    whole.write(0x4000, [...Array(0xfff).fill(0x41), 0]);
-    whole.write(CODE, [
-        0x31, 0xc0,                         // xor eax, eax
-        0xbf, 0x00, 0x40, 0, 0,             // mov edi, 0x4000
-        0xb9, 0xff, 0xff, 0xff, 0xff,       // mov ecx, -1
-        0xf2, 0xae, 0xf4,                   // repne scasb; hlt
-    ]);
-    whole.setReg('esp', STACK);
-    const found = whole.runProgram(CODE);
-    assert.equal(found.kind, Exit.HALT);
-    assert.equal(found.retired, 5 + 256 + 1,
-        'xor, mov, mov, the rep and the hlt, the bytes and the zero');
-    assert.equal(whole.reg('edi'), 0x5000, 'past the zero');
-    assert.equal(whole.reg('ecx'), (-1 - 0x1000) >>> 0);
-    assert.equal(whole.eflags() >>> 6 & 1, 1, 'ZF: the zero found');
-    // repe cmpsd of two equal runs of a thousand dwords, stopped by a budget
-    // of 100: 1600 bytes' worth passed over, all but the last dword of them
-    // in bulk, which is the element's own and sets ZF (clear before it).
-    const cut = createTestMachine();
-    cut.write(CODE, [
-        0x31, 0xc0, 0x40,                   // xor eax, eax; inc eax -- ZF clear
-        0xbe, 0x00, 0x20, 0, 0,             // mov esi, 0x2000
-        0xbf, 0x00, 0x60, 0, 0,             // mov edi, 0x6000
-        0xb9, 0xe8, 0x03, 0, 0,             // mov ecx, 1000
-        0xf3, 0xa7, 0xf4,                   // repe cmpsd; hlt
-    ]);
-    cut.setReg('esp', STACK);
-    const exit = cut.runProgram(CODE, { budget: 100 });
-    assert.equal(exit.kind, Exit.BUDGET);
-    assert.equal(exit.eip, CODE + 18, 'on the rep');
-    assert.equal(exit.retired, 5 + 100 + 1, 'the block\'s five, a hundred units and the element');
-    assert.equal(cut.reg('ecx'), 1000 - 400);
-    assert.equal(cut.reg('esi'), 0x2000 + 400 * 4);
-    assert.equal(cut.reg('edi'), 0x6000 + 400 * 4);
-    assert.equal(cut.eflags() >>> 6 & 1, 1, 'ZF from the four hundredth dword\'s compare');
-    const rest = cut.runProgram(exit.eip);
-    assert.equal(rest.kind, Exit.HALT);
-    assert.equal(cut.reg('ecx'), 0);
-    assert.equal(cut.reg('edi'), 0x6000 + 4000);
 });
 
 test('loops whose pointers move by fixed strides agree with the interpreter by pages clean, '

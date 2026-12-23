@@ -3107,6 +3107,19 @@ on one executor, a program that spins on Sleep(0) for a worker below it ran its 
 while the worker stood ready: Call of Duty 4's main thread 5.8 million times in 170 s. Which thread
 runs next is nothing a program can count on, so the later rule breaks none of XP's. *2026-12-22.*
 
+**A315. A `rep` counts as one instruction and runs whole, at both widths and on every tier; a
+known routine counts as one where it runs as one.** A processor's counter of retired instructions
+says the same of a `rep`; long mode and both interpreters did it already, and 32-bit translated
+code counted N + 1 and could end a slice inside. The budget and the virtual clock follow: every
+`rep` of a turn costs it 1, whatever its size, so a first turn may run long until the kernel has
+measured the rate, and a figure of instructions a second taken before is not comparable where a
+program copies much. A fault in the middle leaves ecx, esi and edi as far as the elements went,
+the instruction uncounted. One of 64 MB holds its thread 9 to 17 ms as a fill or a copy, 23 as a
+`scasb`, 58 as a `lodsb` and 340 as a `movsb` onto its own next byte, which goes by the element
+(node 24.24, x64, the worst of three runs). A routine told by its code is one instruction
+translated (`helpers.js`), or a unit for every 16 bytes where it copies, fills or reads
+(`crt.js`), about what its own loop takes; interpreted it is its own. *2026-12-23.*
+
 **A305. A starved thread is raised for 62.5 ms of the processor, not for one turn.** A thread ready
 for four seconds of guest time and passed over outranks everything for its next turn, then stays
 level with time-critical threads until it waits or the 62.5 ms are used; one thread at a time. One
