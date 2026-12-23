@@ -411,7 +411,7 @@ function numbers(seed){
  */
 function beside(pick, looped){
     const s = slot();
-    const code = [8, 16, 24, 32, 32 | FLOAT_SAMPLES][pick(5)];
+    const code = [8, 16, 24, 32, 40, 64, 32 | FLOAT_SAMPLES][pick(7)];
     const channels = 1 + pick(8);
     const width = sampleBytes(code);
     const stride = width * channels;
