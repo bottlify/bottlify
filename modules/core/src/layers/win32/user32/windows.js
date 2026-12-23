@@ -942,6 +942,9 @@ const MAX_WINDOW_TEXT = 1 << 16;
  *           A bitmap for the display made from a packed DIB in guest memory
  *           (its header and colours at `info`, its pixels at `bits`), as
  *           CreateDIBitmap on a screen context makes one; zero when it cannot.
+ * @property {(info: number, bits: number) => number} [sectionFromDib]
+ *           The same DIB as a section of its own depth and colours, as LoadImage
+ *           with LR_CREATEDIBSECTION makes one.
  * @property {(handle: number) => { width: number, height: number } | null} [bitmapSize]
  *           A GDI bitmap's size, or null for a handle that is no bitmap: the
  *           size a bitmap caret and an icon made from bitmaps take.

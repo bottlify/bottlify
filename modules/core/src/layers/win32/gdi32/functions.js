@@ -2334,6 +2334,42 @@ export function createGdiFunctions(host){
     };
 
     /**
+     * A DIB section over zeroed bytes, 0 where 32 bits cannot count them (Wine's test_dib_formats)
+     * or the arena has no room: a section just deleted leaves its pixels in the block the next is
+     * given. A negative height means rows from the top down, which no blitter can guess.
+     *
+     * @param {{ width: number, height: number, bitCount: number, compression: number,
+     *     xPelsPerMeter?: number, yPelsPerMeter?: number }} header  GetObject's answers
+     * @param {number[] | undefined} palette
+     * @param {Record<string, any>} [rest]  attributes of the caller's own
+     */
+    const dibSection = (header, palette, rest = {})=>{
+        const bytes = dibSize(header.width, header.height, header.bitCount);
+        const address = bytes > 0xffffffff ? 0 : host.surfaces.allocate(bytes);
+        if (address === 0)
+        {
+            return 0;
+        }
+        guest.fill(address, 0, bytes);
+        return objects.create('bitmap', {
+            width: header.width, height: Math.abs(header.height), planes: 1,
+            bitCount: header.bitCount, topDown: header.height < 0, usage: 0,
+            bits: address, section: address, palette, compression: header.compression,
+            bitfields: [0, 0, 0],
+            pelsPerMeter: [header.xPelsPerMeter ?? 0, header.yPelsPerMeter ?? 0], ...rest,
+        });
+    };
+
+    /**
+     * BI_BITFIELDS' masks, right after the original forty bytes of the header:
+     * inside a V4 or V5 one rather than after it.
+     *
+     * @param {{ compression: number }} header @param {number} info
+     */
+    const bitfieldsOf = (header, info)=>(header.compression === BI_BITFIELDS
+        ? [0, 4, 8].map(at=>guest.u32(info + BITMAPINFOHEADER.SIZE + at)) : [0, 0, 0]);
+
+    /**
      * A device-dependent bitmap's attributes, its bits among them: rows
      * top-down and WORD-padded, the layout CreateBitmap's lpBits and
      * GetBitmapBits' buffer are in, zeroed. Windows keeps these bits where
@@ -3780,23 +3816,6 @@ export function createGdiFunctions(host){
                     // back memory that is not the file.
                     return 0;
                 }
-                // An image whose bytes 32 bits cannot count is refused (Wine's
-                // test_dib_formats), and so is one the arena has no room for.
-                const bytes = dibSize(header.width, header.height, header.bitCount);
-                const address = bytes > 0xffffffff ? 0 : host.surfaces.allocate(bytes);
-                if (address === 0)
-                {
-                    return 0;
-                }
-                // Fresh pages on Windows, so zeroes: the block a section just
-                // deleted comes back from the allocator with its pixels, and a
-                // program that draws text into a new section to read its glyphs
-                // read the last one's text under its own.
-                guest.fill(address, 0, bytes);
-                if (wholeAddress(bitsOut) !== 0)
-                {
-                    guest.setPtr(bitsOut, address);
-                }
                 const dc = dcOf(hdc);
                 const size = header.bitCount <= 8 ? colorTableSize(header.bitCount) : 0;
                 const selected = size && (usage >>> 0) === DIB_PAL_COLORS
@@ -3808,30 +3827,16 @@ export function createGdiFunctions(host){
                     ? readColorTable(info + header.size, Math.min(header.clrUsed || size, size),
                         usage >>> 0, dc, colorEntryBytes(header), paletteLink, size)
                     : undefined;
-                const bitmap = objects.create('bitmap', {
+                const bitmap = dibSection(header, palette, {
                     paletteLink,
                     free: paletteLink ? unlinkPalette : undefined,
-                    width: header.width,
-                    height: Math.abs(header.height),
-                    planes: 1,
-                    bitCount: header.bitCount,
-                    // A negative height means the rows run top-down, which is the
-                    // one thing about a DIB that a blitter cannot guess.
-                    topDown: header.height < 0,
                     usage: usage >>> 0,
-                    bits: address,
-                    section: address,
-                    palette,
-                    // What GetObject hands back of the header the section was
-                    // made from. BI_BITFIELDS' masks sit right after the
-                    // original forty bytes, which in a V4 or V5 header is
-                    // inside the header rather than after it.
-                    compression: header.compression,
-                    bitfields: header.compression === BI_BITFIELDS
-                        ? [0, 4, 8].map(at=>guest.u32(info + BITMAPINFOHEADER.SIZE + at))
-                        : [0, 0, 0],
-                    pelsPerMeter: [header.xPelsPerMeter ?? 0, header.yPelsPerMeter ?? 0],
+                    bitfields: bitfieldsOf(header, info),
                 });
+                if (bitmap && wholeAddress(bitsOut) !== 0)
+                {
+                    guest.setPtr(bitsOut, objects.get(bitmap)?.attributes.section);
+                }
                 if (bitmap && paletteLink && selected)
                 {
                     const links = selected.attributes.dependents ??= [];
@@ -5650,6 +5655,47 @@ export function createGdiFunctions(host){
         },
 
         /**
+         * A packed DIB as LoadImage with LR_CREATEDIBSECTION loads one: a section of the image's
+         * own depth and colours, not the display's; a run-length one's pixels unpacked.
+         *
+         * @param {number} info  its header and colours @param {number} bits  its pixels
+         * @returns {number} the bitmap, or 0 for a DIB that is none
+         */
+        sectionFromDib(info, bits){
+            const header = readBitmapInfoHeader(guest, info);
+            if (!isDibHeaderSize(header.size) || IMAGE_COMPRESSIONS.has(header.compression)
+                || !BIT_COUNTS.includes(header.bitCount) || header.width <= 0
+                || header.height === 0)
+            {
+                return 0;
+            }
+            const size = header.bitCount <= 8 ? colorTableSize(header.bitCount) : 0;
+            const palette = size ? readColorTable(info + header.size,
+                Math.min(header.clrUsed || size, size), 0, null, colorEntryBytes(header),
+                undefined, size) : undefined;
+            const compression = header.compression === BI_BITFIELDS ? BI_BITFIELDS : BI_RGB;
+            const bitmap = dibSection({ ...header, compression }, palette,
+                { bitfields: bitfieldsOf(header, info) });
+            if (bitmap === 0)
+            {
+                return 0;
+            }
+            if (header.compression === compression)
+            {
+                // The same rows in the same order: its indices and its spare bytes as they are.
+                guest.copy(objects.get(bitmap)?.attributes.section, bits,
+                    dibSize(header.width, header.height, header.bitCount));
+                return bitmap;
+            }
+            if (drawing.setDIBits(bitmap, 0, Math.abs(header.height), bits, info, 0, null) === 0)
+            {
+                objects.remove(bitmap);
+                return 0;
+            }
+            return bitmap;
+        },
+
+        /**
          * CopyImage of a bitmap: a new one, stretched to the size asked for
          * (zero keeps the side), drawn through StretchBlt as Windows copies
          * it. LR_CREATEDIBSECTION makes a DIB section of the original's depth
@@ -5683,23 +5729,13 @@ export function createGdiFunctions(host){
             let copy;
             if ((flags & LR_CREATEDIBSECTION) !== 0)
             {
-                const bytes = dibSize(across, down, source.bitCount);
-                const address = bytes > 0xffffffff ? 0 : host.surfaces.allocate(bytes);
-                if (address === 0)
-                {
-                    return 0;
-                }
-                guest.fill(address, 0, bytes);
                 // A device bitmap's colours are the display's: black and white
                 // for a monochrome one, none to copy for a deeper one.
                 const palette = source.palette ? [...source.palette]
                     : source.bitCount === 1 ? [0x000000, 0xffffff] : undefined;
-                copy = objects.create('bitmap', {
-                    width: across, height: down, planes: 1, bitCount: source.bitCount,
-                    topDown: false, usage: 0, bits: address, section: address, palette,
-                    compression: source.compression ?? 0,
-                    bitfields: [...(source.bitfields ?? [0, 0, 0])], pelsPerMeter: [0, 0],
-                });
+                copy = dibSection({ width: across, height: down, bitCount: source.bitCount,
+                    compression: source.compression ?? BI_RGB }, palette,
+                { bitfields: [...(source.bitfields ?? [0, 0, 0])] });
             }
             else
             {

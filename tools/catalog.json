@@ -2180,6 +2180,8 @@
    "browser": false,
    "question": "Build a seeded program of either width whose every answer folds, in order, into its exit code, and run it counting the calls that crossed (`call-program.mjs` is for what the system hands a program's own routines)",
    "command": "",
+   "tests": []
+  },
   {
    "path": "tools/fixtures/tone-program.mjs",
    "category": "fixtures",
