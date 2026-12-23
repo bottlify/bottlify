@@ -64,6 +64,9 @@ export function D3DXVec2Normalize({ f32, setF32 }, out, v){ ... }
   `mov eax, fs:[0x18]` in the i386, `mov rax, gs:[0x30]` in the x86-64, the block of the thread
   whose call is answered in the handler (`teb` of the host given). A field is a load at the
   offset `pointerBytes` chooses.
+- **The time-stamp counter**: `tscLow()` is the low dword `rdtsc` reads, for a time since a
+  moment kept: a difference of two, taken `>>> 0`, holds across the wrap. A case of the gate
+  gives the count (`tsc`) to the code and the JavaScript alike.
 - **Guest memory**: through the helpers taken from the first parameter: the loads `u8` `i8`
   `u16` `i16` `u32` `i32` `f32` `f64`, the stores `setU8` `setU16` `setU32` `setF32` `setF64`,
   `copyUp`/`copyDown`/`fill`, `call(fn, ...)` for a cdecl function pointer, and
