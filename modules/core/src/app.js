@@ -4499,7 +4499,8 @@ async function startApp(options, onFailure){
     // on this thread, the system takes those frames to the run's presenter.
     const shownHere = rootAcross && presenter && options.device?.worker && options.device.device
         ? connectGraphicsWorker({ worker: options.device.worker, link: options.device.link,
-            device: options.device.device, presentTo: frame=>presenter.show(frame), run })
+            device: options.device.device, presentTo: frame=>presenter.show(frame),
+            uploadLayer: presenter.uploadLayer, run })
         : null;
     // The first process's journal is the run's: every process built after it,
     // beside it or in its place, writes there, and a reader of the facade's

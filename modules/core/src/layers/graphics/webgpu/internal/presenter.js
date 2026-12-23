@@ -1012,12 +1012,17 @@ export function createPresenter(options = {}){
     };
 
     /**
-     * A copy of a source's frame, as its layer.
+     * The worker can upload straight into the layer. The backend draws
+     * over its own surface again, so that one needs a copy.
      *
      * @param {number} source @param {any} surface
      */
     const keep = (source, surface)=>{
         let layer = layers.get(source);
+        if (layer === surface)
+        {
+            return;
+        }
         if (!layer || layer.width !== surface.width || layer.height !== surface.height
             || layer.format !== surface.format)
         {
@@ -1038,7 +1043,6 @@ export function createPresenter(options = {}){
         // The layer names both the destination texture and the extent of the copy.
         encoder.copyTextureToTexture({ texture: surface.texture }, layer, layer);
         /** @type {any} */ (queue).submit([encoder.finish(LAYER)]);
-        counters.layered++;
     };
 
     /**
@@ -1142,6 +1146,7 @@ export function createPresenter(options = {}){
         }
         const source = frame.source >>> 0;
         keep(source, frame.surface);
+        counters.layered++;
         const windows = options.windows();
         const showing = visibleProcess(windows);
         if (showing === -1)
@@ -1309,6 +1314,31 @@ export function createPresenter(options = {}){
 
         /** The canvas copy, used as the backend's `presentTo`. @param {any} frame */
         show,
+
+        /**
+         * A worker picture belongs to this layer until forget, even if the
+         * connection closes. Undefined leaves the upload to the connection.
+         * A refused picture (null) leaves the last good one in place.
+         * @param {any} device @param {number} source @param {any} frame
+         * @param {(previous: any, frame: any) => any} write
+         */
+        uploadLayer(device, source, frame, write){
+            if (disposed || !options.windows || !gpu || device !== gpu || !queue)
+            {
+                return undefined;
+            }
+            const id = source >>> 0;
+            const previous = layers.get(id);
+            // A layer copied from the local backend need not have the
+            // render attachment usage an external image requires.
+            const surface = write(previous && 'destination' in previous ? previous : null, frame);
+            if (surface && surface !== previous)
+            {
+                previous?.texture.destroy?.();
+                layers.set(id, surface);
+            }
+            return surface;
+        },
 
         /**
          * A process that ended: its picture is let go, and the screen is the

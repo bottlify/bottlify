@@ -595,6 +595,7 @@ export function createGraphicsModule(){
                     link: device?.link ?? config?.clientLink ?? null,
                     device: device?.device,
                     presentTo: device?.presentTo,
+                    uploadLayer: config?.presenter?.uploadLayer,
                     framePlayed: config?.framePlayed,
                     guest: memory.port(config?.pointerSize === 8 ? 8 : 4),
                     pointerSize: config?.pointerSize === 8 ? 8 : 4,
