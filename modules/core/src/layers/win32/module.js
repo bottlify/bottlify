@@ -59,7 +59,7 @@ import {
 import { createAtomFunctions } from './kernel32/atoms.js';
 import { createSeh } from './kernel32/seh.js';
 import { createUnwinder } from './kernel32/unwind.js';
-import { createSeh64, raxOf } from './kernel32/seh64.js';
+import { createSeh64 } from './kernel32/seh64.js';
 import { GUEST_EXCEPTION, accessRefused } from './common/raise.js';
 import { createEntryPointCaller, createGuardedCaller } from './kernel32/dllentry.js';
 import { createThreadCalls, DLL_THREAD_DETACH } from './kernel32/thread-calls.js';
@@ -2738,10 +2738,6 @@ export function createWin32Module(){
                     guest,
                     /** @param {number} address */
                     imageOf: address=>modules.imageOf?.(address) ?? null,
-                    // A JIT's lookup callback, called on the thread whose
-                    // exception is being dispatched.
-                    /** @param {number} entry @param {number[]} args */
-                    callGuest: (entry, args)=>raxOf(bridge.callGuest({ entry, args })),
                 })
                 : null;
             /** @type {ReturnType<typeof createSeh64> | null} */
@@ -2750,11 +2746,9 @@ export function createWin32Module(){
                     guest,
                     unwinder,
                     longState: ()=>cpuRegisters.long(),
+                    drive: steps=>bridge.drive(steps),
                     vectored: seh.vectored,
                     /** @param {any} call */
-                    callFunclet: ({ entry, rcx = 0, rdx = 0, r8 = 0, r9 = 0, stack, thread })=>
-                        raxOf(bridge.callGuest({ entry, args: [rcx, rdx, r8, r9], thread,
-                            stackAtRest: stack })),
                     callGuest: call=>bridge.callGuest(call),
                     stackPointer: thread=>restingStack(thread),
                     callbackFrame: thread=>wholeAddress(thread.callbackFrames.at(-1).frameBase),
@@ -2803,7 +2797,8 @@ export function createWin32Module(){
                     currentThread: ()=>kernel.currentThread(),
                     translatorOf: thread=>/** @type {any} */ (libraries['msvcrt.dll'])[
                         TRANSLATOR_OF](thread),
-                    callGuest: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                    run: steps=>dispatcher.run(steps),
+                    handedOn: (interpreter, found)=>dispatcher.handedOn(interpreter, found),
                     abort: why=>abortProcess(why),
                     park: ()=>bridge.park(),
                     divergence: config?.divergence,

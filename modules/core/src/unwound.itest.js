@@ -39,13 +39,14 @@ const SEEN = [
     // from the fault. By longjmp the same frames are unwound.
     'H0 f1 y0 y1 f2 y2 e2 I0 f3 f2 y3 e2',
     'H1 f1 y0 y1 y2 j6 I1 f3 y3 j6',
+    'f4 e4',
     `F0 ${down('')}c5`,
     // A throw may not leave a destructor an unwind runs: the terminate handler is called.
     'K0 ~0 t0 T0',
 ].join(' ');
 
 for (const [name, driveGuestCalls] of /** @type {[string, boolean][]} */ ([['unwound', true],
-    ['unwound', false], ['unwound64', false]]))
+    ['unwound', false], ['unwound64', true], ['unwound64', false]]))
 {
     test(`an unwind's order and what its destructors see, its calls ${
         driveGuestCalls ? 'in place' : 'a turn each'} (${name})`, { timeout: 120000 }, async t=>{
@@ -62,7 +63,7 @@ for (const [name, driveGuestCalls] of /** @type {[string, boolean][]} */ ([['unw
         // It ends in its terminate handler: the two throws still stand, and at 32 bits the three
         // calls of a frame's handler between them. One more is a call left waiting.
         assert.equal(bridge?.metrics?.suspended, name === 'unwound64' ? 2 : 5);
-        assert.equal(bridge?.metrics?.driveSteps > 100, driveGuestCalls,
+        assert.equal(bridge?.metrics?.driveSteps > 50, driveGuestCalls,
             'the path it says it took');
     });
 }

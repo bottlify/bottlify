@@ -127,11 +127,18 @@ export const stackOf = context=>Number(BigInt.asUintN(64, context.gpr[RSP]));
  *     table: { address: number, size: number } | null } | null} imageOf
  *     The image an address lies in and its exception directory, an RVA and a
  *     size; null outside every image.
- * @property {(entry: number, args: number[]) => Promise<number | bigint>} [callGuest]
- *     Calls a routine of the program's and answers RAX: how a range a program
- *     described with RtlInstallFunctionTableCallback is asked for its entry.
- *     Absent, such a range has none.
  */
+
+/**
+ * How a routine of the program's that finds a range's entry is called, RCX and
+ * RDX given: answers RAX.
+ *
+ * @typedef {(entry: number, rcx: number, rdx: number) => Generator<any, bigint, any>} Ask
+ */
+/** Where the thread's stack rests: for a lookup with nothing laid below it. @type {Ask} */
+const asked = function*(entry, rcx, rdx){
+    return yield { entry, args: [rcx, rdx], wide: true };
+};
 
 /**
  * How many slots an operation takes, its own included.
@@ -289,19 +296,19 @@ export function createUnwinder(host){
      * callback range holding `pc`, which answers a RUNTIME_FUNCTION relative
      * to the range's base or NULL.
      *
-     * @param {number} pc
-     * @returns {Promise<FunctionEntry | null>}
+     * @param {number} pc @param {Ask} [ask]
+     * @returns {Generator<any, FunctionEntry | null, any>}
      */
-    const resolve = async pc=>{
+    const resolve = function*(pc, ask = asked){
         const found = lookup(pc);
         const range = found ? undefined : callbackFor(pc);
-        if (!range || !host.callGuest)
+        if (!range)
         {
             return found;
         }
         // RAX whole: the RUNTIME_FUNCTION may lie past 4 GiB with the code.
-        const answered = await host.callGuest(range.callback, [wholeAddress(pc), range.context]);
-        const entry = Number(BigInt.asUintN(64, BigInt(answered)));
+        const entry = Number(BigInt.asUintN(64,
+            yield* ask(range.callback, wholeAddress(pc), range.context)));
         return entry === 0 ? null : entryAt(range.base, entry);
     };
 

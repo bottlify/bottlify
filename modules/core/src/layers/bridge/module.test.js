@@ -586,6 +586,41 @@ test('steps that call the guest for nothing answer as a plain handler does', asy
     assert.deepEqual(machine.resumed, []);
 });
 
+for (const waits of [false, true])
+{
+    test(`an exception a handler raises is dispatched as steps, ${
+        waits ? 'once it has waited' : 'at once'}`, async()=>{
+        const machine = await bridge();
+        const refused = Object.assign(new Error('refused'), { code: 'GUEST_ACCESS',
+            address: 0x10, length: 4, mode: 'write' });
+        machine.api.onGuestFault(()=>machine.api.drive((/** @returns {import('./internal/drive.js').Steps} */ function*(){
+            return (yield { entry: 0x00402000, args: [5], thread: machine.main }) + 1;
+        })()));
+        machine.api.register('TEST.dll!Refused', { argBytes: 0, handler: ()=>{
+            if (waits)
+            {
+                return Promise.resolve().then(()=>{
+                    throw refused;
+                });
+            }
+            throw refused;
+        } });
+        machine.trap(machine.lastTrap(), machine.main, MAIN.top - 0x100);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(machine.api.failure(), null);
+        // The handler of the program's, entered in the slice or on the thread's resume.
+        const esp = waits ? machine.resumed.at(-1).esp : machine.regs.esp;
+        assert.equal(waits ? machine.resumed.at(-1).eip : machine.regs.eip, 0x00402000);
+        assert.equal(machine.readU32(esp + 4), 5);
+        machine.regs.esp = esp + 4;
+        machine.regs.ecx = 6;
+        machine.trap(/** @type {number} */ (machine.api.sentinelTrap()), machine.main, esp + 4);
+        await new Promise(resolve=>setImmediate(resolve));
+        assert.equal(waits ? machine.resumed.at(-1).returnValue : machine.regs.eax, 7);
+        assert.equal(machine.api.suspended(), 0);
+    });
+}
+
 /**
  * An object with a method answered in place and one that is not, published
  * on a machine with a heap; the slots of each and what the first was called with.

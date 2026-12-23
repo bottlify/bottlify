@@ -27,6 +27,7 @@ __declspec(dllimport) void *__stdcall CreateThread(void *security, __SIZE_TYPE__
 __declspec(dllimport) void *__stdcall CreateEventA(void *security, int manual, int state,
     const char *name);
 __declspec(dllimport) int __stdcall SetEvent(void *event);
+__declspec(dllimport) void __stdcall GetSystemInfo(void *info);
 __declspec(dllimport) unsigned long __stdcall WaitForSingleObject(void *handle, unsigned long ms);
 __declspec(dllimport) void __cdecl qsort(void *base, __SIZE_TYPE__ count, __SIZE_TYPE__ size,
     int(__cdecl *compare)(const void *, const void *));
@@ -303,6 +304,19 @@ __declspec(noinline) static void filterLeft(int byJump)
         note('y', 3);
     }
 }
+/* An exception a system call meets itself: raised at the call, as in its DLL. */
+__declspec(noinline) static void refused(void)
+{
+    __try
+    {
+        GetSystemInfo((void *)16);
+        note('?', 1);
+    }
+    __except (filter(_exception_code() == 0xc0000005 ? 4 : 5, 1))
+    {
+        note('e', 4);
+    }
+}
 __declspec(noinline) static void left(void (*from)(int), int byJump)
 {
     int value = MARK(mark);
@@ -354,6 +368,7 @@ extern "C" int mainCRTStartup(void)
         note('I', byJump);
         left(filterLeft, byJump);
     }
+    refused();
     caught<Nothing>('F');
     /* The last: no C++ exception leaves a destructor an unwind runs. */
     set_terminate(terminated);
