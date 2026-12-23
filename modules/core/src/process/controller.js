@@ -138,7 +138,7 @@ export function processController(deps){
             /** @type {import('../system/run-link.js').Idle & { timer: boolean, sleep: boolean,
              *     deadlineMs: number | null }} */
             const until = { timer: false, sleep: false, deadlineMs: null, wakes };
-            const idle = { ...pending, others: false };
+            const idle = { ...pending, others: false, device: false };
             const guest = { instructions: 0 };
             const looking = lookingForAnswer(bridge);
             const deadlineNote = ()=>`idle-deadline ${kernel.nextDeadlineOn?.() ?? 'timer'}`;
@@ -221,7 +221,9 @@ export function processController(deps){
                     pending.idlers = queued;
                     // A deadline wait already gave the event loop its turn.
                     // Still yield for input or if the interval is up.
-                    pending.spun = slept ? 0 : spun;
+                    const device = onHost > 0 && !queued && !pending.fetching && !!pacing.wake
+                        && !bridge.microtasksPending() && onHost === kernel.threadCount();
+                    pending.spun = slept || device ? 0 : spun;
                     slept = false;
                     const turnYield = pacing.yield(pending);
                     // Top up before a yield can drain the ring. A machine waiting
@@ -341,6 +343,8 @@ export function processController(deps){
                         ? bridge.waitingOnHost() : onHost;
                     idle.spun = spun;
                     idle.others = othersRung !== null;
+                    idle.device = device && idle.suspended === onHost
+                        && !idle.fetching && onHost === kernel.threadCount();
                     const wait = idleWait(idle);
                     // A yield before the pump also serves as the untimed wait
                     // for a host answer. Idlers got their look only after it.
