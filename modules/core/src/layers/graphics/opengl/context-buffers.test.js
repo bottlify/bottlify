@@ -407,12 +407,11 @@ test('the store can change size within one cache grain without another hold', ()
 test('a store made anew at about its size keeps its room, holds what was given or zero, and a '
     + 'larger one asks the cache', ()=>{
     let asked = 0;
-    /** @param {string} name @param {number} length */
-    const holds = (name, length)=>{
+    const rooms = createScratches((key, length)=>{
         asked++;
-        return roomy.api.hold(name, length);
-    };
-    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds }));
+        return roomy.api.hold(key, length);
+    });
+    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds: rooms.hold }));
     gl.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });
     const [name] = gl.glGenBuffersARB(1);
     gl.glBindBufferARB(GL.ARRAY_BUFFER, name);
@@ -444,6 +443,7 @@ test('a store made anew at about its size keeps its room, holds what was given o
     gl.glBufferDataARB(GL.ARRAY_BUFFER, 50, null, GL.STATIC_DRAW);
     assert.equal(asked, 3, 'two small stores give back the large room');
     gl.glDeleteBuffersARB([name]);
+    rooms.releaseAll();
 });
 
 test('a stream defined small between its large stores asks the cache for no room after its first'

@@ -536,7 +536,7 @@ export async function openRunCache(opened = {}){
             placedBytesPeak: most.placedBytes, roundingBytesPeak: most.roundingBytes,
             spacesPeak: most.spaces, spacesPeakAt: most.weighedAt, owners, ownerTails: { ...tails },
             // Owners' channels open, and what serving them took.
-            served: served.size, asked: structuredClone(asked), diskLost, storeLost,
+            served: served.size, asked: askedNow(asked), diskLost, storeLost,
             persistent, saves: { ...saves } };
     };
     /** Whether what the run keeps (`disk: 'kept'`) is the next run's: the store is the disk. */
@@ -821,6 +821,11 @@ const took = (one, since)=>{
  */
 const createAsked = ()=>({ byKind: /** @type {Record<string, Timed>} */ ({}),
     lingered: { ...timed(), paid: 0 } });
+
+/** Those figures as they stand, a reader's own. @param {ReturnType<typeof createAsked>} asked */
+const askedNow = ({ byKind, lingered })=>({
+    byKind: Object.fromEntries(Object.entries(byKind).map(([kind, one])=>[kind, { ...one }])),
+    lingered: { ...lingered } });
 
 /**
  * Serves a worker's channel to the keeper on this thread: on its event loop,
