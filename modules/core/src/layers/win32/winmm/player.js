@@ -21,7 +21,9 @@ const WAVE_FORMAT_ALAW = 6;
  * Bytes in guest memory on their way to a track: `fed` of `length` given.
  *
  * @typedef {{ at: number, length: number, fed: number }} Piece
- *
+ */
+
+/**
  * @typedef {Object} Clip
  * @property {any} track      the mixer's track, null where nothing listens
  * @property {Piece} piece
