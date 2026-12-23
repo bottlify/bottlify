@@ -237,6 +237,7 @@ export function createQueryObject(desc, interfaces, services, owner){
     const endOnly = END_ONLY.has(kind);
     /** @type {'idle' | 'building' | 'issued'} */
     let state = 'idle';
+    let measurement = 0;
     /** @type {DrawTotals | null} */
     let begun = null;
     /** @type {Uint8Array | null} */
@@ -357,6 +358,10 @@ export function createQueryObject(desc, interfaces, services, owner){
 
     return attachCom({
         desc,
+        /** Which measurement it is on, another after each Begin (`remote/counted.js`). */
+        get measurement(){
+            return measurement;
+        },
 
         Begin(){
             if (endOnly)
@@ -368,6 +373,7 @@ export function createQueryObject(desc, interfaces, services, owner){
                 services.occlusion?.end(counter);
             }
             state = 'building';
+            measurement++;
             answer = null;
             begun = services.totals();
             counter = occlusion ? services.occlusion?.begin() ?? null : null;

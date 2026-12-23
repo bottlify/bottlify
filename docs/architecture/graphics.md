@@ -434,7 +434,11 @@ flowchart TB
   An occlusion query's count is asked of the renderer once its end is issued, and the program's
   polls are answered `S_FALSE`, as a driver answers them, until the count comes back; each answer
   brings every other count the renderer already holds, each marked with the `Issue(END)` it
-  belongs to.
+  belongs to, and the renderer sends each count unasked once it has it. Direct3D 10 and 11's
+  occlusion queries and OpenGL's queries go the same way (`graphics/remote/counted.js`): "is it
+  there" is answered on the program's side, and only `GL_QUERY_RESULT` waits. A query polled a
+  second time in vain has what was recorded before it drawn, so a program that polls with no
+  swap is answered.
 - **Shaders.** Direct3D 8/9 shader bytecode is parsed and translated to WGSL
   (`graphics/d3d9/shader.js`, `wgsl.js`), as is Direct3D 10 and 11's shader model 4 and 5
   (`graphics/d3d10/wgsl.js`), whose doubles WGSL lacks: they are IEEE binary64 worked out in

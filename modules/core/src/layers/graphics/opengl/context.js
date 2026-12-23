@@ -309,6 +309,10 @@ const EMPTY_BYTES = new Uint8Array(0);
  *           levels, only their shapes: a context whose twin elsewhere draws
  *           has the data sent there with each call and never reads it again.
  *           Such a context reads a level back (glGetTexImage) as black.
+ * @property {boolean} [twinCounts]
+ *           What a query counts is told by a twin elsewhere (`countTold`).
+ * @property {() => void} [occlusionCounted]
+ *           Told whenever a query's count is known, for a twin elsewhere (`countsKnown`).
  * @property {import('./processor-levels.js').ProcessorLevels} [levels]
  *           Where the processor path hands the levels no draw samples to the texel
  *           store (`processor-levels.js`), shared by the root's contexts; absent,
@@ -883,6 +887,8 @@ export function createGlContext(options = {}){
                 ended: query=>gpu.endCount(context, query),
             }
             : null,
+        twinCounts: options.twinCounts === true,
+        countKnown: options.occlusionCounted ?? null,
         queries: gpu?.beginQuery
             ? {
                 begin: query=>gpu.beginQuery(context, query),
