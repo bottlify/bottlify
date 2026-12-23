@@ -128,9 +128,34 @@ export function createNamedObjects({ table: shared, handles, run } = {}){
         const key = namespace.win32(name);
         return typeof key === 'string' ? key : name;
     };
-    return {
+    const api = {
         runOwned: false,
         win32Key,
+
+        /**
+         * The object a name stands for, `make`'s where it stands for none,
+         * with a reference taken for the handle about to be opened. Found and
+         * held in one: between the two, across a link, another process could
+         * close the last handle to it, or make one of its own.
+         *
+         * @param {string | null} name @param {string} kind
+         * @param {() => any} make  null refuses
+         * @returns {{ object: any, reused: boolean } | typeof TAKEN | null}
+         */
+        create(name, kind, make){
+            const found = api.existing(name, kind);
+            if (found === TAKEN)
+            {
+                return TAKEN;
+            }
+            const object = found ?? make();
+            if (object === null)
+            {
+                return null;
+            }
+            api.remember(name, kind, object, found !== null, ()=>{});
+            return { object, reused: found !== null };
+        },
 
         /**
          * The key a native call's OBJECT_ATTRIBUTES names in the namespace
@@ -253,6 +278,7 @@ export function createNamedObjects({ table: shared, handles, run } = {}){
          * success, not ERROR_ALREADY_EXISTS, which is a create's answer alone.
          *
          * @param {any} object
+         * @returns {boolean} false where the object is gone since it was found
          */
         reference(object){
             const entry = entryOf(object);
@@ -260,6 +286,7 @@ export function createNamedObjects({ table: shared, handles, run } = {}){
             {
                 holds.take(entry);
             }
+            return true;
         },
 
         /**
@@ -302,8 +329,8 @@ export function createNamedObjects({ table: shared, handles, run } = {}){
             }
         },
     };
+    return api;
 }
-
 /**
  * The run's one namespace as a process across a link reaches it
  * (`system-objects.js`): a name it creates is made there, one it opens is
@@ -364,7 +391,40 @@ export function createRemoteNamedObjects({ objects, kernel, handles, run }){
         standIns.set(standIns.add(id, made), REFS, 0);
         return made;
     };
-    return {
+    /**
+     * What this process made, as the run's from now on: made there with the
+     * state it was made in, or its stand-in for one another process made first.
+     *
+     * @param {string} kind @param {string} key @param {any} made
+     * @returns {boolean | typeof TAKEN}  whether another's had the name
+     */
+    const give = (kind, key, made)=>{
+        const answer = objects.create(kind, key, {
+            manualReset: made.manualReset === true, signalled: made.signalled === true,
+            initial: made.count, maximum: made.maximum,
+            owner: made.owner ? made.owner.id : null,
+        });
+        if (answer.taken)
+        {
+            return TAKEN;
+        }
+        made.remote = answer.id;
+        made.name = key;
+        retain(made);
+        // Only the run owns the state now. Keeping the creator here would
+        // keep its scheduler alive after a duplicate.
+        if (kind === 'mutex' && made.owner)
+        {
+            if (!answer.reused)
+            {
+                made.owner.usedRemoteMutex = true;
+            }
+            made.owner = null;
+            made.recursion = 0;
+        }
+        return answer.reused === true;
+    };
+    const api = {
         runOwned: true,
         win32Key: own.win32Key,
         keyOf: own.keyOf,
@@ -390,6 +450,44 @@ export function createRemoteNamedObjects({ objects, kernel, handles, run }){
         },
 
         /**
+         * As the table's own (`createNamedObjects`), but the run's names
+         * change between two calls to it: a name gone since it was found is
+         * looked for again.
+         *
+         * @param {string | null} name @param {string} kind @param {() => any} make
+         * @returns {{ object: any, reused: boolean } | typeof TAKEN | null}
+         */
+        create(name, kind, make){
+            const key = across(kind) ? own.win32Key(name) : null;
+            if (key === null)
+            {
+                return own.create(name, kind, make);
+            }
+            for (;;)
+            {
+                const found = api.existing(name, kind);
+                if (found === TAKEN)
+                {
+                    return TAKEN;
+                }
+                if (found && api.reference(found))
+                {
+                    return { object: found, reused: true };
+                }
+                const object = found ? null : make();
+                if (object)
+                {
+                    const reused = give(kind, key, object);
+                    return reused === TAKEN ? TAKEN : { object, reused };
+                }
+                if (!found)
+                {
+                    return null;
+                }
+            }
+        },
+
+        /**
          * A fresh object made here is made there instead, with the state it
          * was made in, and becomes its stand-in.
          *
@@ -408,31 +506,11 @@ export function createRemoteNamedObjects({ objects, kernel, handles, run }){
             {
                 if (reused)
                 {
-                    objects.reference(made.remote);
-                    retain(made);
+                    api.reference(made);
                 }
                 else
                 {
-                    const answer = objects.create(kind, key, {
-                        manualReset: made.manualReset === true, signalled: made.signalled === true,
-                        initial: made.count, maximum: made.maximum,
-                        owner: made.owner ? made.owner.id : null,
-                    });
-                    made.remote = answer.id;
-                    made.name = key;
-                    retain(made);
-                    reused = answer.reused === true;
-                    // Only the run owns the state now. Keeping the creator
-                    // here would keep its scheduler alive after a duplicate.
-                    if (kind === 'mutex' && made.owner)
-                    {
-                        if (!reused)
-                        {
-                            made.owner.usedRemoteMutex = true;
-                        }
-                        made.owner = null;
-                        made.recursion = 0;
-                    }
+                    reused = give(kind, key, made) === true;
                 }
             }
             setLastError(reused ? ERROR_ALREADY_EXISTS : ERROR_SUCCESS);
@@ -446,13 +524,20 @@ export function createRemoteNamedObjects({ objects, kernel, handles, run }){
 
         /** @param {any} object */
         reference(object){
-            if (object.remote)
+            if (!object.remote)
             {
-                objects.reference(object.remote);
-                retain(object);
-                return;
+                return own.reference(object);
             }
-            own.reference(object);
+            const held = objects.reference(object.remote);
+            if (held)
+            {
+                retain(object);
+            }
+            else
+            {
+                standIns.remove(object.remote);
+            }
+            return held;
         },
 
         /** @param {any} object */
@@ -500,4 +585,5 @@ export function createRemoteNamedObjects({ objects, kernel, handles, run }){
             own.ended(forsake);
         },
     };
+    return api;
 }

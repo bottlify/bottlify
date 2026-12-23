@@ -400,7 +400,7 @@ test('a running worker discovers later creations and replacement by slot without
         const b = /** @type {any} */ (first.objects.create('semaphore', 'ready', { maximum: 3 }));
         worker.postMessage('semaphore');
         assert.deepEqual(await once(worker, 'message'), [[b.id, true]]);
-        assert.throws(()=>second.objects.reference(a.id), /nothing is numbered/);
+        assert.equal(second.objects.reference(a.id), false, 'gone since it was found');
         second.objects.reference(b.id);
         second.objects.release(b.id, 1);
         assert.equal(first.objects.poll(b.id, 1), 0);

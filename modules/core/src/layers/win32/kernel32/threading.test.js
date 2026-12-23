@@ -606,12 +606,10 @@ test('a timed wait carries a deadline, and a zero one is a poll', ()=>{
 test('a mutex created with initial ownership is taken by its creator', ()=>{
     const { kernel, fns, current } = setup();
 
-    fns.CreateMutexA.handler([0, 1, 0]);
-    assert.equal(kernel.state.waits.length, 1, 'the creator acquires it');
-    assert.equal(kernel.state.waits[0].thread, current);
-
-    fns.CreateMutexA.handler([0, 0, 0]);
-    assert.equal(kernel.state.waits.length, 1, 'without initial ownership, nobody takes it');
+    const made = (/** @type {number} */ handle)=>kernel.handles.resolve(handle, 'mutex');
+    assert.equal(made(fns.CreateMutexA.handler([0, 1, 0])).owner, current, 'the creator has it');
+    assert.equal(made(fns.CreateMutexA.handler([0, 0, 0])).owner, null,
+        'without initial ownership, nobody takes it');
 });
 
 test('ExitThread ends the thread and parks it', ()=>{
@@ -719,8 +717,7 @@ test('the Ex creators take their options as flags, and make the same objects', (
 
     const mutex = kernel.handles.resolve(
         fns.CreateMutexExA.handler([0, 0, CREATE_MUTEX_INITIAL_OWNER, ALL_ACCESS]), 'mutex');
-    assert.deepEqual(kernel.state.waits.at(-1).object, mutex);
-    assert.equal(kernel.state.waits.at(-1).thread, current, 'taken by the caller');
+    assert.equal(mutex.owner, current, 'the caller has it');
 
     const semaphore = fns.CreateSemaphoreExW.handler([0, 1, 4, 0, 0, ALL_ACCESS]);
     assert.equal(kernel.handles.resolve(semaphore, 'semaphore').maximum, 4);
@@ -1956,7 +1953,7 @@ test('remote names take no process words and leave no stand-in after the last cl
         close: (/** @type {number} */ id)=>closed.push(id),
         peek: (/** @type {string} */ kind, /** @type {string} */ name)=>
             name === 'Existing' ? { id: 8 } : null,
-        reference(){},
+        reference: ()=>true,
     };
     const names = createRemoteNamedObjects({ objects, kernel: sync });
     const { fns, kernel } = setup({ 8192: 'event', 8200: 'mutex',

@@ -427,8 +427,8 @@ function stopWake(remove, handler){
 }
 
 /** What a process asks of the run's named objects (`system-objects.js`). */
-const OBJECTS = ['create', 'reference', 'close', 'wait', 'cancel', 'poll', 'set', 'reset',
-    'release', 'releaseMutex', 'abandon', 'lend', 'process', 'exitCode'];
+const OBJECTS = ['create', 'reference', 'close', 'wait', 'cancel', 'giveBack', 'poll', 'set',
+    'reset', 'release', 'releaseMutex', 'abandon', 'lend', 'process', 'exitCode'];
 
 /**
  * The run's named objects, asked across a link; and where the word that one

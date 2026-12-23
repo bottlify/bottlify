@@ -224,7 +224,8 @@ names and numbers in the run's memory without asking
 ([`system/object-names.js`](../../modules/core/src/system/object-names.js)). A thread's wait on one
 goes by a word the run lends the link: the run writes the result there and then tells the thread,
 so a wait whose time ran out in that moment still finds it was handed the object
-([`system/wait-words.js`](../../modules/core/src/system/wait-words.js)).
+([`system/wait-words.js`](../../modules/core/src/system/wait-words.js)). A wait on several of the
+run's objects is one wait there, ended for all of them at once by the first to come.
 A name is one key in that table whatever its spelling: kernel32's `Global\X`, `Local\X` and a
 native call's `\BaseNamedObjects\X` take the object namespace's one walk to the same object
 (decisions.md A271).

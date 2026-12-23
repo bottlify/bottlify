@@ -728,6 +728,7 @@ export function createWin32Module(){
             const steamStart = config?.steam ? createSteamStart({ kernel,
                 owns: app=>(config.steam?.apps ?? []).includes(app >>> 0),
                 say: text=>config?.onTrace?.(text) }) : null;
+            /** @type {typeof runObjects} */
             const namedObjects = steamStart ? {
                 ...runObjects,
                 /** @param {string | null} name @param {string} kind @param {boolean} [probe] */
@@ -741,6 +742,11 @@ export function createWin32Module(){
                         runObjects.remember(name, kind, offered, false, ()=>{});
                     }
                     return offered && probe ? true : offered ?? found;
+                },
+                /** @param {string | null} name @param {string} kind @param {() => any} make */
+                create(name, kind, make){
+                    namedObjects.existing(name, kind, true);
+                    return runObjects.create(name, kind, make);
                 },
             } : runObjects;
             const dpi = createDpiState();

@@ -54,7 +54,8 @@ const TIMER_BASIC_SIZE = 12;
  * @property {(given: import('./object-attributes.js').ObjectAttributes, kind: string)
  *     => string | number} keyOf  where a native name is kept, or the status refusing it
  *     (`named-objects.js`)
- * @property {(found: any) => void} reference  a named object's count, for a handle opened on it
+ * @property {(found: any) => boolean} reference  a named object's count, for a handle opened on it;
+ *     false where it is gone since it was found
  * @property {(handle: number, kind?: string) => any} object
  * @property {() => any} currentThread
  * @property {() => any} park  stops the running thread; what its call answers until woken
@@ -147,11 +148,13 @@ export function createSyncNatives(host){
         {
             // Not `make`: a create's own arguments do not apply to an object
             // that already was, and the status says it was.
-            host.reference(found);
-            guest.setPtr(out, kernel.handles.open(kind, found));
-            return STATUS.OBJECT_NAME_EXISTS;
+            if (host.reference(found))
+            {
+                guest.setPtr(out, kernel.handles.open(kind, found));
+                return STATUS.OBJECT_NAME_EXISTS;
+            }
         }
-        if (found)
+        else if (found)
         {
             return STATUS.OBJECT_NAME_COLLISION;
         }
@@ -202,7 +205,10 @@ export function createSyncNatives(host){
         {
             return STATUS.ACCESS_DENIED;
         }
-        host.reference(found);
+        if (!host.reference(found))
+        {
+            return STATUS.OBJECT_NAME_NOT_FOUND;
+        }
         guest.setPtr(out, kernel.handles.open(kind, found, granted.granted));
         return STATUS.SUCCESS;
     };

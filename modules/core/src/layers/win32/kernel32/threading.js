@@ -79,6 +79,8 @@ const ERROR_FILENAME_EXCED_RANGE = 206;
 /** What reading an ANSI name of MAX_PATH characters or more throws, to refuse the call. */
 const TOO_LONG = Symbol('a name too long');
 const ERROR_INVALID_HANDLE = 6;
+const ERROR_SUCCESS = 0;
+const ERROR_ALREADY_EXISTS = 183;
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_NOT_OWNER = 288;
 const ERROR_INVALID_PARAMETER = 87;
@@ -642,11 +644,8 @@ export function createThreadingFunctions(host){
 
     // The table itself is shared with the file-mapping surface and lives
     // outside this call -- see named-objects.js for why one namespace covers
-    // every kind. This closure only needs its two operations.
+    // every kind.
     const { existing, runOwned } = host.namedObjects;
-    /** @param {string | null} name @param {string} kind @param {any} made @param {boolean} reused */
-    const remember = (name, kind, made, reused)=>
-        host.namedObjects.remember(name, kind, made, reused, host.setLastError);
 
     /**
      * What an Open* call reports for a name: no name at all is a bad
@@ -675,7 +674,11 @@ export function createThreadingFunctions(host){
             host.setLastError(access.error);
             return 0;
         }
-        host.namedObjects.reference(found);
+        if (!host.namedObjects.reference(found))
+        {
+            host.setLastError(ERROR_FILE_NOT_FOUND);
+            return 0;
+        }
         return kernel.handles.open(kind, found, access.granted);
     };
 
@@ -716,17 +719,48 @@ export function createThreadingFunctions(host){
      * label set at creation is handed back; one found by its name keeps what
      * it was made with.
      *
-     * @param {number} sd @param {object} made @param {any} found
+     * @param {number} sd @param {object} made @param {boolean} reused
      */
-    const keepDescriptor = (sd, made, found)=>{
-        if (found === null && sd !== 0)
+    const keepDescriptor = (sd, made, reused)=>{
+        if (!reused && sd !== 0)
         {
             host.recordObjectSecurity?.(made, sd);
         }
     };
 
     /**
-     * The creates of the four kinds, each over a name already read: the Win32
+     * A handle onto what a name stands for, made where it stands for none:
+     * the last error says which, or why there is no handle.
+     *
+     * @param {string} kind @param {string | null} name @param {number} sd
+     * @param {boolean} inherit
+     * @param {() => any} make  null where its arguments are refused
+     * @param {number | null} [granted]
+     */
+    const createNamed = (kind, name, sd, inherit, make, granted)=>{
+        const made = host.namedObjects.create(name, kind, make);
+        if (made === null || made === TAKEN)
+        {
+            host.setLastError(made === null ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE);
+            return 0;
+        }
+        const { object: named, reused } = made;
+        keepDescriptor(sd, named, reused);
+        host.setLastError(reused ? ERROR_ALREADY_EXISTS : ERROR_SUCCESS);
+        const handle = inheritIf(kernel.handles.open(kind, named, granted), inherit);
+        // An unnamed object is most of them, and "event" tells a reader
+        // nothing when three threads are blocked on three of them. The
+        // handle is what the trace shows at every other call, so it is
+        // what ties a blocked thread to the code that made the object.
+        if (name === null)
+        {
+            named.name = `#${handle.toString(16)}`;
+        }
+        return handle;
+    };
+
+    /**
+     * The creates of the kinds, each over a name already read: the Win32
      * forms read it from the caller's string, the native ones from an
      * OBJECT_ATTRIBUTES (`sync-natives.js`). Each answers the handle, or 0 with
      * the last error said; a name that held one already is opened again, as
@@ -734,58 +768,17 @@ export function createThreadingFunctions(host){
      */
     const creates = {
         /** @param {string | null} name @param {boolean} owned @param {number} sd @param {boolean} inherit */
-        mutex: (name, owned, sd, inherit)=>{
-            const found = existing(name, 'mutex');
-            if (found === TAKEN)
-            {
-                host.setLastError(ERROR_INVALID_HANDLE);
-                return 0;
-            }
-            const mutex = found ?? kernel.createMutex({ handleOwned: true,
-                name: name ?? 'mutex',
-                runOwned: runOwned && name !== null });
-            if (owned && found === null)
-            {
-                kernel.wait(mutex, host.currentThread());
-            }
-            keepDescriptor(sd, mutex, found);
-            remember(name, 'mutex', mutex, found !== null);
-            const handle = inheritIf(kernel.handles.open('mutex', mutex), inherit);
-            if (name === null)
-            {
-                mutex.name = `#${handle.toString(16)}`;
-            }
-            return handle;
-        },
+        mutex: (name, owned, sd, inherit)=>createNamed('mutex', name, sd, inherit,
+            ()=>kernel.createMutex({ handleOwned: true, name: name ?? 'mutex',
+                runOwned: runOwned && name !== null,
+                owner: owned ? host.currentThread() : null })),
         /**
          * @param {string | null} name @param {boolean} manual @param {boolean} initial
          * @param {number} sd @param {boolean} inherit
          */
-        event: (name, manual, initial, sd, inherit)=>{
-            const found = existing(name, 'event');
-            if (found === TAKEN)
-            {
-                host.setLastError(ERROR_INVALID_HANDLE);
-                return 0;
-            }
-            const event = found ?? kernel.createEvent({ handleOwned: true,
-                manualReset: manual,
-                signalled: initial,
-                name: name ?? 'event', runOwned: runOwned && name !== null,
-            });
-            keepDescriptor(sd, event, found);
-            remember(name, 'event', event, found !== null);
-            const handle = inheritIf(kernel.handles.open('event', event), inherit);
-            // An unnamed object is most of them, and "event" tells a reader
-            // nothing when three threads are blocked on three of them. The
-            // handle is what the trace shows at every other call, so it is
-            // what ties a blocked thread to the code that made the object.
-            if (name === null)
-            {
-                event.name = `#${handle.toString(16)}`;
-            }
-            return handle;
-        },
+        event: (name, manual, initial, sd, inherit)=>createNamed('event', name, sd, inherit,
+            ()=>kernel.createEvent({ handleOwned: true, manualReset: manual, signalled: initial,
+                name: name ?? 'event', runOwned: runOwned && name !== null })),
         /**
          * The counts are signed and both are checked, because the failure they
          * guard against is silent: a maximum of zero or an initial count above
@@ -797,30 +790,10 @@ export function createThreadingFunctions(host){
          * @param {string | null} name @param {number} initial @param {number} maximum
          * @param {number} sd @param {boolean} inherit
          */
-        semaphore: (name, initial, maximum, sd, inherit)=>{
-            const found = existing(name, 'semaphore');
-            if (found === TAKEN)
-            {
-                host.setLastError(ERROR_INVALID_HANDLE);
-                return 0;
-            }
-            if (found === null && (maximum <= 0 || initial < 0 || initial > maximum))
-            {
-                host.setLastError(ERROR_INVALID_PARAMETER);
-                return 0;
-            }
-            const semaphore = found ?? kernel.createSemaphore({ handleOwned: true,
-                initial, maximum, name: name ?? 'semaphore', runOwned: runOwned && name !== null,
-            });
-            keepDescriptor(sd, semaphore, found);
-            remember(name, 'semaphore', semaphore, found !== null);
-            const handle = inheritIf(kernel.handles.open('semaphore', semaphore), inherit);
-            if (name === null)
-            {
-                semaphore.name = `#${handle.toString(16)}`;
-            }
-            return handle;
-        },
+        semaphore: (name, initial, maximum, sd, inherit)=>createNamed('semaphore', name, sd,
+            inherit, ()=>(maximum <= 0 || initial < 0 || initial > maximum ? null
+                : kernel.createSemaphore({ handleOwned: true, initial, maximum,
+                    name: name ?? 'semaphore', runOwned: runOwned && name !== null }))),
         /**
          * A keyed event: always signalled to a wait on its handle, its pairings
          * of waiters and releasers by key kept beside it (`sync-natives.js`).
@@ -828,46 +801,13 @@ export function createThreadingFunctions(host){
          * @param {string | null} name @param {number} sd @param {boolean} inherit
          * @param {number | null} granted
          */
-        keyedEvent: (name, sd, inherit, granted)=>{
-            const found = existing(name, 'keyedevent');
-            if (found === TAKEN)
-            {
-                host.setLastError(ERROR_INVALID_HANDLE);
-                return 0;
-            }
-            const keyed = found ?? Object.assign(kernel.createEvent({ runOwned: true,
-                manualReset: true, signalled: true, name: name ?? 'keyed event',
-            }), { keyed: { waiting: [], releasing: [] } });
-            keepDescriptor(sd, keyed, found);
-            remember(name, 'keyedevent', keyed, found !== null);
-            const handle = inheritIf(kernel.handles.open('keyedevent', keyed, granted), inherit);
-            if (name === null)
-            {
-                keyed.name = `#${handle.toString(16)}`;
-            }
-            return handle;
-        },
+        keyedEvent: (name, sd, inherit, granted)=>createNamed('keyedevent', name, sd, inherit,
+            ()=>Object.assign(kernel.createEvent({ runOwned: true, manualReset: true,
+                signalled: true, name: name ?? 'keyed event' }),
+            { keyed: { waiting: [], releasing: [] } }), granted),
         /** @param {string | null} name @param {boolean} manual @param {number} sd @param {boolean} inherit */
-        timer: (name, manual, sd, inherit)=>{
-            const found = existing(name, 'timer');
-            if (found === TAKEN)
-            {
-                host.setLastError(ERROR_INVALID_HANDLE);
-                return 0;
-            }
-            const timer = found ?? kernel.createTimer({
-                manualReset: manual,
-                name: name ?? 'timer',
-            });
-            keepDescriptor(sd, timer, found);
-            remember(name, 'timer', timer, found !== null);
-            const handle = inheritIf(kernel.handles.open('timer', timer), inherit);
-            if (name === null)
-            {
-                timer.name = `#${handle.toString(16)}`;
-            }
-            return handle;
-        },
+        timer: (name, manual, sd, inherit)=>createNamed('timer', name, sd, inherit,
+            ()=>kernel.createTimer({ manualReset: manual, name: name ?? 'timer' })),
     };
     /**
      * A SECURITY_ATTRIBUTES' lpSecurityDescriptor, or 0: recorded as a fresh

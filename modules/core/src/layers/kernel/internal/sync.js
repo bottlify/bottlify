@@ -75,8 +75,11 @@ const WAIT_KINDS = Object.values(SyncKind).sort();
  * @property {() => number} newWait  a wait's token (`wait-words.js`)
  * @property {(token: number) => void} endWait
  * @property {(token: number) => number | null} resultOf  null while it is queued there
- * @property {(id: number, threadId: number, token: number) => void} wait
+ * @property {(threadId: number, token: number, ...ids: number[]) => void} wait
+ *     for any of the objects, one wait however many they are
  * @property {(token: number) => void} cancel
+ * @property {(id: number, threadId: number, result: number) => void} giveBack
+ *     what a wait was handed after something else had ended it
  * @property {(threadId: number) => void} abandon
  * @property {(id: number, threadId: number) => number | null} poll
  * @property {(id: number) => void} set
@@ -210,7 +213,7 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
     /** @param {any} thread */
     const stopWaiting = thread=>{
         // One handed its object already has it, whatever its clock said.
-        const granted = thread.across?.withdraw(thread, null);
+        const granted = thread.across?.withdraw(thread, true);
         if (granted)
         {
             thread.waitResult = (granted.result + granted.index) >>> 0;
@@ -470,8 +473,8 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
     const hand = (thread, object)=>{
         const set = thread.waitSet;
         // A directory event may be set by another machine. Only the
-        // waiting machine has the tokens and the link that registered them.
-        thread.across?.withdraw(thread, -1);
+        // waiting machine has the token and the link that registered it.
+        thread.across?.withdraw(thread, false);
         leaveQueues(thread, object);
         if (set?.all === true)
         {
@@ -525,121 +528,93 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
     };
 
     /**
-     * Gives back an object another process holds that a wait on a set was
-     * handed after another of its objects had already ended the wait: an
-     * event is set again, a semaphore's count and a mutex returned. Its
-     * waiters there see it a moment later than they would have, which is all.
+     * A thread's wait with objects of other processes in it: the token of its
+     * wait on all of those there.
      *
-     * @param {any} object @param {any} thread
-     */
-    const giveBack = (object, thread)=>{
-        const across = /** @type {RemoteObjects} */ (remote);
-        if (object.kind === SyncKind.EVENT)
-        {
-            across.set(object.remote);
-        }
-        else if (object.kind === SyncKind.SEMAPHORE)
-        {
-            across.release(object.remote, 1);
-        }
-        else if (object.kind === SyncKind.MUTEX)
-        {
-            across.releaseMutex(object.remote, thread.id);
-        }
-    };
-
-    /**
-     * A thread's wait with objects of other processes in it: for each of
-     * those asked there its token, 0 for an object of this process.
-     *
-     * @typedef {{ objects: any[], all: false, tokens: number[],
-     *     withdraw: (thread: any, keep: number | null) => Granted | null }} Across
+     * @typedef {{ objects: any[], all: false, token: number,
+     *     withdraw: (thread: any, keep: boolean) => Granted | null }} Across
      * @typedef {{ index: number, result: number }} Granted
      */
     const across = /** @type {RemoteObjects} */ (remote);
 
     /**
-     * Takes back a wait's places in other processes' queues, all but
-     * `keep`'s. Each object handed over meanwhile is given back, except the
-     * first in the set's order when nothing has ended the wait yet (`keep`
-     * null): that one ends it, and its answer is returned.
+     * What the run answered a wait: the object's place among the set's, those
+     * of this process counted too, and its own answer.
      *
-     * @param {any} thread @param {Across} wait @param {number | null} keep
+     * @param {Across} wait @param {number} word  as the run wrote it
+     * @returns {Granted}
+     */
+    const grantedOf = (wait, word)=>{
+        let left = word & ~WaitResult.ABANDONED;
+        let index = 0;
+        while (!wait.objects[index].remote || left-- > 0)
+        {
+            index++;
+        }
+        return { index, result: word & WaitResult.ABANDONED };
+    };
+
+    /**
+     * Takes a wait back from the other processes' queues. An object handed
+     * over already ends the wait, and is its answer, or goes back where
+     * something here ended it first (`keep` false).
+     *
+     * @param {any} thread @param {Across} wait @param {boolean} keep
      * @returns {Granted | null}
      */
     const takeBack = (thread, wait, keep)=>{
-        // Link calls can deliver another signal during cancellation: the
-        // word says so, and the thread is woken by none of them.
+        // Link calls can deliver a signal during cancellation: the word says
+        // so, and the thread is woken by none of them.
         thread.across = null;
-        /** @type {Granted | null} */
-        let answer = null;
-        for (let index = 0; index < wait.tokens.length; index++)
+        const { token } = wait;
+        if (across.resultOf(token) === null)
         {
-            const token = wait.tokens[index];
-            if (token === 0)
-            {
-                continue;
-            }
-            if (across.resultOf(token) === null)
-            {
-                across.cancel(token);
-            }
-            const result = across.resultOf(token);
-            across.endWait(token);
-            if (result === null)
-            {
-                continue;
-            }
-            if (index === keep || (keep === null && answer === null))
-            {
-                answer = { index, result };
-            }
-            else
-            {
-                giveBack(wait.objects[index], thread);
-            }
+            across.cancel(token);
         }
-        return answer;
+        const word = across.resultOf(token);
+        across.endWait(token);
+        const granted = word === null ? null : grantedOf(wait, word);
+        if (granted && !keep)
+        {
+            across.giveBack(wait.objects[granted.index].remote, thread.id, granted.result);
+            return null;
+        }
+        return granted;
     };
-    /** @param {any} thread @param {number | null} keep */
+    /** @param {any} thread @param {boolean} keep */
     const withdraw = (thread, keep)=>takeBack(thread, thread.across, keep);
 
     /**
-     * A wait for any of a set one of whose objects another process holds:
-     * each such object asked for there, the rest queued on here. The first
-     * to come ends the wait; the others are taken back, and an object of
-     * another process handed over meanwhile is given back.
+     * A wait for any of a set with objects of other processes in it: those
+     * are one wait there, the rest queued on here. The first to come ends it.
      *
      * @param {any[]} objects_ @param {any} thread @param {string} label @param {any} timed
      * @returns {Granted | null}
      */
     const waitAcross = (objects_, thread, label, timed)=>{
         /** @type {Across} */
-        const wait = { objects: objects_, all: false, tokens: [], withdraw };
-        try
+        const wait = { objects: objects_, all: false, token: across.newWait(), withdraw };
+        const ids = [];
+        for (const object of objects_)
         {
-            for (const { remote: id } of objects_)
+            if (object.remote)
             {
-                const token = id ? across.newWait() : 0;
-                wait.tokens.push(token);
-                if (id)
-                {
-                    across.wait(id, thread.id, token);
-                    if (across.resultOf(token) !== null)
-                    {
-                        break;
-                    }
-                }
+                noteMutex(object, thread);
+                ids.push(object.remote);
             }
         }
+        try
+        {
+            across.wait(thread.id, wait.token, ...ids);
+        }
         catch (e){
-            takeBack(thread, wait, -1);
+            takeBack(thread, wait, false);
             throw e;
         }
-        // A signal for any of them can have arrived while they were asked.
-        if (wait.tokens.some(token=>token !== 0 && across.resultOf(token) !== null))
+        // A signal can have arrived while the link was asked.
+        if (across.resultOf(wait.token) !== null)
         {
-            return takeBack(thread, wait, null);
+            return takeBack(thread, wait, true);
         }
         thread.across = wait;
         thread.queuedOn = null;
@@ -683,12 +658,11 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
          */
         wakeRemote(threadId, token){
             const thread = scheduler.liveThread(threadId);
-            const index = thread?.across?.tokens.indexOf(token) ?? -1;
-            if (index < 0 || across.resultOf(token) === null)
+            if (thread?.across?.token !== token || across.resultOf(token) === null)
             {
                 return;
             }
-            const { result } = /** @type {Granted} */ (withdraw(thread, index));
+            const { index, result } = /** @type {Granted} */ (withdraw(thread, true));
             leaveQueues(thread, null);
             thread.waitResult = (result + index) >>> 0;
             (thread.scheduler ?? scheduler).wake(thread);
@@ -949,7 +923,6 @@ export function createSyncObjects({ scheduler, remote = null, words = null }){
         wait(object, thread, timed){
             if (object.remote && remote)
             {
-                noteMutex(object, thread);
                 return waitAcross([object], thread, labelOf(object), timed)?.result ?? null;
             }
             called(object);

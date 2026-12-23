@@ -125,7 +125,7 @@ function setup(named = createNamedObjects()){
         },
         existing: named.existing,
         keyOf: named.keyOf,
-        reference: ()=>{},
+        reference: ()=>true,
         object: (handle, kind)=>{
             const entry = handles.get(handle);
             return entry && (!kind || entry.kind === kind) ? entry.object : null;

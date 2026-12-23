@@ -26,7 +26,7 @@
 import { NameHolds } from './system/object-names.js';
 import { KeyedRows } from './system/keyed-rows.js';
 import { LENT_WORDS, waitEnder } from './system/wait-words.js';
-import { createSyncObjects, unqueue } from './layers/kernel/internal/sync.js';
+import { WaitResult, createSyncObjects } from './layers/kernel/internal/sync.js';
 
 /** What a process may ask for, kind by kind. */
 const KINDS = new Set(['event', 'semaphore', 'mutex']);
@@ -113,7 +113,6 @@ export function objectHandlers({ table, run, wake, processes }){
     const scheduler = {
         wake(/** @type {any} */ woken){
             const { id, token } = woken;
-            woken.object = null;
             ours().waits.remove(token);
             end(token, woken.waitResult);
             wake(id, token);
@@ -178,12 +177,10 @@ export function objectHandlers({ table, run, wake, processes }){
                 return;
             }
             const { holds, waits, lent } = joined;
-            /** @param {any} thread */
-            const leaving = thread=>thread.scheduler === scheduler;
-            waits.forEach(row=>sync().forsake(waits.objects[row].object, leaving));
+            waits.forEach(row=>sync().stopWaiting(waits.objects[row]));
             waits.dispose();
             lent.forEach(at=>run.give(at));
-            abandon(leaving);
+            abandon(thread=>thread.scheduler === scheduler);
             holds.end();
             table.leave();
             local = undefined;
@@ -274,23 +271,30 @@ export function objectHandlers({ table, run, wake, processes }){
             },
 
             /**
-             * Waits on behalf of a thread across the link: ended now, as its
-             * word says, or queued, to be told by `wake`.
+             * Waits on behalf of a thread across the link for any of the
+             * objects: ended now, as its word says - the object's place among
+             * them over its own answer - or queued, to be told by `wake`. One
+             * wait whatever their number, so the one that comes ends it for
+             * all the others at once, as in one process.
              *
-             * @param {number} id @param {number} threadId @param {number} token
+             * @param {number} threadId @param {number} token @param {number[]} ids
              */
-            wait(id, threadId, token){
-                const object = waitable(id);
-                const now = poll(object, threadId);
-                if (now !== null)
+            wait(threadId, token, ...ids){
+                const objects = ids.map(waitable);
+                for (let index = 0; index < objects.length; index++)
                 {
-                    end(token, now);
-                    return;
+                    const now = poll(objects[index], threadId);
+                    if (now !== null)
+                    {
+                        end(token, now + index);
+                        return;
+                    }
                 }
-                const wait = { id: threadId, scheduler, object, token, suspendCount: 0,
-                    waitSet: null, waitResult: null };
+                const wait = { id: threadId, scheduler, token, suspendCount: 0,
+                    queuedOn: objects[0], waitSet: objects.length > 1
+                        ? { objects, all: false } : null, waitResult: null };
                 ours().waits.add(token, wait);
-                object.waiters.push(wait);
+                objects.forEach(object=>object.waiters.push(wait));
             },
 
             /**
@@ -304,7 +308,32 @@ export function objectHandlers({ table, run, wake, processes }){
                 const wait = ours().waits.remove(token);
                 if (wait)
                 {
-                    unqueue(wait, wait.object);
+                    sync().stopWaiting(wait);
+                }
+            },
+
+            /**
+             * An object handed to a wait something in its own process had
+             * ended first: as it was before, for the next waiter. Nobody's
+             * wait where its last handle closed meanwhile.
+             *
+             * @param {number} id @param {number} threadId
+             * @param {number} result  what the hand-over answered
+             */
+            giveBack(id, threadId, result){
+                const object = table.numbered(id)?.object;
+                if (object?.kind === 'event' && !object.manualReset)
+                {
+                    sync().setEvent(object);
+                }
+                else if (object?.kind === 'semaphore' && object.count < object.maximum)
+                {
+                    sync().releaseSemaphore(object);
+                }
+                else if (object?.kind === 'mutex' && oursById(object.owner, threadId))
+                {
+                    object.abandoned = result === WaitResult.ABANDONED;
+                    sync().releaseMutex(object, object.owner);
                 }
             },
 

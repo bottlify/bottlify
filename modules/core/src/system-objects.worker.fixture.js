@@ -41,11 +41,10 @@ const names = createRemoteNamedObjects({ objects: remote, kernel: sync, run: her
 
 /** @param {string} kind @param {string} name @param {any} state */
 const open = (kind, name, state)=>{
-    const found = names.existing(name, kind);
-    const object = found ?? (kind === 'mutex' ? sync.createMutex({ ...state, runOwned: true })
-        : sync.createEvent({ ...state, runOwned: true }));
-    names.remember(name, kind, object, found !== null, ()=>{});
-    return object;
+    const made = names.create(name, kind, ()=>(kind === 'mutex'
+        ? sync.createMutex({ ...state, runOwned: true })
+        : sync.createEvent({ ...state, runOwned: true })));
+    return /** @type {{ object: any }} */ (made).object;
 };
 
 /**
