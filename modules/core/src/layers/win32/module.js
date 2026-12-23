@@ -2690,6 +2690,7 @@ export function createWin32Module(){
                 continueAt: registers=>bridge.continueAt(registers),
                 /** @param {any} call */
                 callGuest: call=>bridge.callGuest(call),
+                drive: steps=>bridge.drive(steps),
                 dispatcherHandler: ()=>(dispatcherFrameTrap ||= bridge.register(
                     '<exception dispatcher frame>', { argBytes: 0, handler: ()=>1 })),
                 currentThread: ()=>kernel.currentThread(),
@@ -4669,12 +4670,11 @@ export function createWin32Module(){
                         registers: ()=>Object.fromEntries(
                             registerNames.map(name=>[name, cpuRegisters.read(name)])),
                         setRegisters,
-                        /** @param {any} call */
-                        callGuest: call=>bridge.callGuest(call),
+                        run: seh.run,
                         continueAt: (registers, options)=>bridge.continueAt(registers, options),
                         currentThread: ()=>kernel.currentThread(),
                         teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
-                        unwind: seh.unwind,
+                        unwindSteps: seh.unwindSteps,
                         divergence: config?.divergence,
                     }).table,
                     // A 64-bit process's marks are its own: the registers whole,
@@ -4813,13 +4813,11 @@ export function createWin32Module(){
                         isMapped,
                         registers: ()=>Object.fromEntries(
                             registerNames.map(name=>[name, cpuRegisters.read(name)])),
-                        /** @param {any} call */
-                        callGuest: call=>bridge.callGuest(call),
+                        run: seh.run,
                         continueAt: (registers, options)=>bridge.continueAt(registers, options),
                         currentThread: ()=>kernel.currentThread(),
-                        raise: what=>seh.raise(what),
-                        unwind: (targetFrame, address, options)=>
-                            seh.unwind(targetFrame, address, options),
+                        raise: what=>seh.raise(what, undefined, ()=>0),
+                        unwindSteps: seh.unwindSteps,
                         abort: abortProcess,
                         park: ()=>bridge.park(),
                         divergence: config?.divergence,

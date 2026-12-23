@@ -673,13 +673,16 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap, regionAt = u
          * @param {(number | bigint)[]} [call.args]  as `callGuest` takes them
          * @param {number} [call.stackAtRest]
          * @param {string} [call.by]
+         * @param {Record<string, number>} [call.registers]  as `call` takes them
          * @param {(value: number) => void} call.onReturn
          */
-        callNow({ thread, entry: given, args = [], stackAtRest, by = 'somewhere', onReturn }){
+        callNow({ thread, entry: given, args = [], stackAtRest, by = 'somewhere', registers,
+            onReturn })
+        {
             const entry = wholeAddress(given);
             const frameBase = enter({ thread, entry, args, stackAtRest, by, settle: onReturn,
                 now: true });
-            const start = startOf(entry);
+            const start = startOf(entry, registers);
             for (const [name, value] of Object.entries(start.registers ?? {}))
             {
                 cpu.writeReg32(name, value);

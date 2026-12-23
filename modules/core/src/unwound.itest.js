@@ -1,0 +1,59 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * An unwind's calls into the program made in the slice it began in, and made a
+ * scheduler turn each: one program (`unwound.cpp`) writes down what it sees of
+ * every one, and the two write the same.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { createApp } from './app.js';
+
+/** Four frames' objects, innermost first, each after what `between` says of one unwound. */
+const down = (/** @type {string} */ between)=>
+    [0, 1, 2].map(depth=>`~${depth} ${between}`).join('') + '~3 ';
+/** What the program sees, as the language and the system order it. */
+const SEEN = [
+    `A0 ${down('')}c5`,
+    // A destructor that throws and catches of its own, one the system calls back in,
+    // one that waits for a thread that throws, one longer than a slice.
+    `B0 ${down('~7 i3 ')}c5`,
+    `C0 ${down('q3 q3 q1 s1 ')}c5`,
+    `D0 ${down('w0 ~8 o6 w1 ')}c5`,
+    `E0 ${down('p0 ')}c5`,
+    // Rethrown: the block's own object goes before the outer block runs.
+    '~1 c5 ~2 r5',
+    // The first raise is gone on from by the outer filter; for the second both are asked
+    // before the first __finally runs.
+    'f1 f2 g0 f1 f2 y0 y1 y2 y3 e1',
+    // Each destructor leaves by longjmp, which unwinds the frames left.
+    `G0 ${down('l0 ')}j4`,
+    `F0 ${down('')}c5`,
+].join(' ');
+
+for (const [name, driveGuestCalls] of /** @type {[string, boolean][]} */ ([['unwound', true],
+    ['unwound', false]]))
+{
+    test(`an unwind's order and what its destructors see, its calls ${
+        driveGuestCalls ? 'in place' : 'a turn each'} (${name})`, { timeout: 120000 }, async t=>{
+        const app = await createApp({ driveGuestCalls, executable: new Uint8Array(
+            await readFile(new URL(`../test/fixtures/${name}.exe`, import.meta.url))) });
+        t.after(()=>app.dispose());
+        let seen = '';
+        app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>{
+            seen += text;
+        });
+        assert.equal(await app.run({ timeoutMs: 60000 }), 0, seen);
+        assert.equal(seen.trim(), SEEN);
+        const bridge = app.diagnostics().find((/** @type {any} */ entry)=>entry.name === 'bridge');
+        assert.equal(bridge?.metrics?.suspended, 0, 'no host call is left waiting');
+        assert.equal(bridge?.metrics?.driveSteps > 100, driveGuestCalls,
+            'the path it says it took');
+    });
+}
