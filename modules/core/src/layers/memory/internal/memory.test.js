@@ -665,6 +665,26 @@ test('a fill covers exactly its range, unaligned and across a page boundary', ()
     assert.equal(raw.bytes[from], 0xa5, 'an empty range writes nothing');
 });
 
+test('a range of no bytes touches no memory: where nothing is mapped, or not for this', ()=>{
+    const raw = machineMemory();
+    const regions = mapWithPages();
+    const accessors = createAccessors({ raw, regions });
+    assert.equal(regions.find(0), undefined);
+    for (const address of [0, 0x7fff0000])
+    {
+        for (const mode of /** @type {const} */ (['read', 'write', 'execute']))
+        {
+            regions.assert(address, 0, mode);
+            assert.throws(()=>regions.assert(address, 1, mode));
+        }
+        assert.equal(accessors.contiguous(address, 0)?.length ?? 0, 0);
+        assert.throws(()=>accessors.contiguous(address, 1));
+        assert.equal(accessors.readBytes(address, 0).length, 0);
+        accessors.writeBytes(address, new Uint8Array(0));
+        accessors.copyBytes(address, address, 0);
+    }
+});
+
 test('a fill is charged once, for the bytes the equivalent write would be', ()=>{
     const raw = machineMemory();
     /** @type {number[]} */
