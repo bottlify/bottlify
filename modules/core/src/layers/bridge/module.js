@@ -11,7 +11,7 @@ import { unsignedAddress } from './internal/arguments.js';
 import { createCallbacks } from './internal/callback.js';
 import { driven, isDriven, stepsThroughPromises } from './internal/drive.js';
 import { createVtables } from './internal/vtable.js';
-import { shapeOf } from '../../system/signature.js';
+import { isDeclared, shapeOf } from '../../system/signature.js';
 
 /**
  * bridge - the boundary a call crosses in either direction.
@@ -465,9 +465,10 @@ export function createBridgeModule(){
                     convention = Convention.STDCALL, handler,
                     preserveResult = false, lastError = true,
                 } = spec;
-                const declared = shapeOf(spec, { thiscall: convention === Convention.THISCALL,
+                const form = { thiscall: convention === Convention.THISCALL,
                     // `library!export`: a C++ export's decorated name is a declaration.
-                    name: name.slice(name.indexOf('!') + 1) });
+                    name: name.slice(name.indexOf('!') + 1) };
+                const declared = shapeOf(spec, form);
                 const { argBytes } = declared;
                 if (argBytes === undefined)
                 {
@@ -490,7 +491,10 @@ export function createBridgeModule(){
                 const { id, address } = cpu.registerTrap(
                     name, calleeCleanup(convention, argBytes), { preserveResult });
                 state.dispatcher.register(id,
-                    { name, convention, handler, lastError, ...declared });
+                    { name, convention, handler, lastError, ...declared,
+                        // The engine's own traps, which no program's name reaches, aside.
+                        undeclared: spec.undeclared
+                            ?? (name.includes('!') && !isDeclared(spec, form)) });
                 state.dispatcher.placed(address, name);
                 return address;
             };

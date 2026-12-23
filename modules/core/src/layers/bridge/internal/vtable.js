@@ -9,7 +9,7 @@ import { argumentArray } from './dispatch.js';
 import { isDriven } from './drive.js';
 import { Convention } from './conventions.js';
 import { formatGuid } from '../../../system/guid.js';
-import { shapeOf as declaredBy } from '../../../system/signature.js';
+import { isDeclared, shapeOf as declaredBy } from '../../../system/signature.js';
 import { wholeAddress } from '../../../system/address.js';
 
 /**
@@ -406,6 +406,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
                 const fn = {
                     convention: Convention.STDCALL,
                     ...declared,
+                    undeclared: !isDeclared(method),
                     // An HRESULT is the whole answer; nothing here sets the
                     // thread's error, so the trace need not read it.
                     lastError: false,

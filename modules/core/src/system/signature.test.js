@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    argBytesOf, declarationOf, kindOf, parametersOf, partsOf, pointersOf, resultKindOf,
+    argBytesOf, declarationOf, isDeclared, kindOf, parametersOf, partsOf, pointersOf, resultKindOf,
     returnsPointer, shapeOf, slotsOf,
 } from './signature.js';
 
@@ -122,4 +122,12 @@ test('a spec names a field beside its sig, and that is its own', ()=>{
     assert.equal(argBytesOf({ argBytes: 4 }), 4);
     assert.equal(argBytesOf({}), undefined);
     assert.deepEqual(shapeOf({ quadwords: [0] }), { quadwords: [0] });
+});
+
+test('a spec is declared by a signature, a decorated name or a field, not by its bytes', ()=>{
+    assert.equal(isDeclared({ sig: 'BOOL Close(HANDLE h)' }), true);
+    assert.equal(isDeclared({ argBytes: 4 }, { name: '??1exception@@UEAA@XZ' }), true);
+    assert.equal(isDeclared(/** @type {any} */ ({ argBytes: 8, addresses: [1] })), true);
+    assert.equal(isDeclared(/** @type {any} */ ({ argBytes: 8 }), { name: 'MsiLoadStringW' }),
+        false);
 });

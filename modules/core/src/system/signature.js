@@ -840,6 +840,15 @@ export const signatureIn = (spec, form)=>spec.sig ?? (form?.name?.startsWith('?'
     ? signatureOfName(form.name, form) ?? undefined : undefined);
 
 /**
+ * Whether a spec says what its arguments are, by a signature or field by field, and not only
+ * how many bytes they fill.
+ *
+ * @param {{ sig?: string }} spec @param {{ thiscall?: boolean, name?: string }} [form]
+ */
+export const isDeclared = (spec, form)=>signatureIn(spec, form) !== undefined
+    || SHAPE_FIELDS.some(field=>field !== 'argBytes' && field in spec);
+
+/**
  * A spec's call: its `sig`'s declaration, each field a spec names beside it
  * taking that field's place (what a signature cannot say, as a variadic's
  * count). A spec with no `sig` has only what it names.

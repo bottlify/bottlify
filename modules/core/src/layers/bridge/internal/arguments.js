@@ -116,7 +116,7 @@ export function argumentPlan(count, declared){
 }
 
 /** The high halves an address can have: user space ends below 2^53 (and Windows' below 2^47). */
-export const ADDRESS_HIGH = 2 ** 21;
+const ADDRESS_HIGH = 2 ** 21;
 
 /**
  * Where an x86-64 call's first four arguments are when the trap reads them:
