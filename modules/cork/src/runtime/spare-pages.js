@@ -39,6 +39,33 @@ export function takeSpare({ pages }, length){
     return taken === null ? null : taken.page * PAGE_BYTES;
 }
 
+/**
+ * `bytes` of the run to keep, no more than a page, where some are to spare; null for none.
+ * Placed, as what is held long has to be: a page only taken is on its way to its place, and a
+ * program's frame whose home it is waits for it until its commit is refused.
+ *
+ * @param {WorkspaceRun} run @param {number} bytes
+ * @returns {number | null}  where they lie, given back by the run's `give`
+ */
+export function placeSpare(run, bytes){
+    if (spareCount(run.pages) === 0)
+    {
+        return null;
+    }
+    try
+    {
+        return run.place(bytes);
+    }
+    catch (e){
+        if (/** @type {any} */ (e)?.name !== 'RoomRefused')
+        {
+            throw e;
+        }
+        // The last of them went to another meanwhile.
+        return null;
+    }
+}
+
 /** @param {WorkspaceRun} run @param {number} at @param {number} bytes */
 export function giveSpare({ pages }, at, bytes){
     for (let page = at / PAGE_BYTES; page < (at + bytes) / PAGE_BYTES; page++)
