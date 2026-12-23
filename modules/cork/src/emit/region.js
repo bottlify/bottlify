@@ -1844,7 +1844,8 @@ export class RegionEmitter {
                     sources: this.sources, edges: this.labels, returns: this.returns,
                     masked: readsWrapped(context),
                     heads: headsOf(this.structure.loops, this.x87Plan?.cut),
-                    long: this.width.bits === 64, frames: context.flat !== true,
+                    long: this.width.bits === 64,
+                    readsTested: context.flat !== true || this.layout.runBase !== undefined,
                     codeBase: this.layout.codeBase ?? 0 });
         // Room for what a region's code comes to, a good sixteen bytes of wasm
         // for each of its bytes, rather than doubling up to it.

@@ -1000,9 +1000,9 @@ const SAVED_RBP = /** @type {import('../decode/decoder.js').Operand} */ ({
  * @typedef {{ base: number, index: number, scale: number, db: number, di: number,
  *     first: number, members: number[], head: number, tail: number, stores: boolean,
  *     lo: number, width: number, origin?: Group,
- *     framesOnly?: boolean }} Group
+ *     readsAlone?: boolean }} Group
  *     Members link path offsets to instructions. Entry tests use the delta
- *     of their origin and framesOnly windows need no page flags.
+ *     of their origin and readsAlone windows need no page flags.
  * @typedef {{ checks: Group[], access: true | null, size: number, store: boolean,
  *     group: Group | null, loose?: boolean, stream?: Stream | null }} Planned
  *     Only accesses to one group or stream can take its frame delta.
@@ -1224,9 +1224,9 @@ export function describeAccesses(blocks, long, known){
  * @param {import('../region.js').Block[]} blocks  in address order
  * @param {{ entry?: number, heads?: Set<number>,
  *     returns?: Map<number, number[]>, reach?: boolean, masked?: boolean,
- *     long?: boolean, frames?: boolean, codeBase?: number,
+ *     long?: boolean, readsTested?: boolean, codeBase?: number,
  *     edges?: BlockEdges, sources?: ReturnType<typeof describeAccesses> }} [options]
- *     Heads start new windows. Only a frame lookup can group masked reads.
+ *     Heads start new windows. Masked reads are grouped where one costs a test (`readsTested`).
  * @returns {RegionPlan}
  */
 export function planRegion(blocks, options = {}){
@@ -1259,7 +1259,7 @@ const MEMBER = 0xffff, CHILD = 16;
 // The displacement and the contributions of the two registers need doubles.
 const FORM = 0, WIDTH = 1, ORIGIN = 2, NEXT = 3, SPAN = 4, LOCAL = 5;
 const LOW = 3, DB = 4, DI = 5, WORDS = 8;
-const FRAMES_ONLY = 1 << 14;
+const READS_ONLY = 1 << 14;
 const ROWS = 32;
 
 /** One cursor per plan. A lookahead for a stack run reads the table
@@ -1372,7 +1372,7 @@ export class WindowPlan extends AccessSlots {
             this.offsets.push(doublesOver(words));
         }
         const form = (base + 1) | (index + 1) << 5 | scale << 10;
-        this.set(id, FORM, form | (origin ? this.get(origin, FORM) & FRAMES_ONLY : 0));
+        this.set(id, FORM, form | (origin ? this.get(origin, FORM) & READS_ONLY : 0));
         this.set(id, ORIGIN, origin || id);
         const row = this.offsets[id >>> 5];
         const at = (id & 31) * (WORDS / 2);
@@ -1514,7 +1514,7 @@ export class WindowPlan extends AccessSlots {
             groups[id] = { base: (form & 31) - 1, index: (form >> 5 & 31) - 1,
                 scale: form >> 10 & 15, lo: this.offset(id, LOW), width: this.get(id, WIDTH),
                 db: this.offset(id, DB), di: this.offset(id, DI), stores: !!this.get(id, SPAN),
-                framesOnly: !!(form & FRAMES_ONLY), origin: groups[origin],
+                readsAlone: !!(form & READS_ONLY), origin: groups[origin],
                 members: list, head: 0, tail: list.length - 4, first: list[1] };
         }
         /** @type {Map<number, Planned>[]} */
@@ -1617,7 +1617,7 @@ function newPlanner(){
     let members;
     let masked = false;
     let long = false;
-    let frames = false;
+    let readsTested = false;
     let codeBase = 0;
     /** @type {4 | 8} */
     let word = 4;
@@ -1841,7 +1841,7 @@ function newPlanner(){
                 // the function's, checked where it is loaded (`armFixed`).
                 const fixed = b < 0 && j < 0 && (!long || off >= 0 && off < 2 ** 32)
                     && (off & 0xffff) <= 0x10000 - size;
-                if (!id && (masked && store || !fresh && (!masked || frames && !fixed)))
+                if (!id && (masked && store || !fresh && (!masked || readsTested && !fixed)))
                 {
                     const form = get(g, ADDRESS);
                     const row = offsets[g >>> 5];
@@ -2096,7 +2096,7 @@ function newPlanner(){
         descriptors = accesses;
         members = answer;
         const { entry = blocks[0]?.start ?? 0, heads, returns, reach = true } = options;
-        ({ masked = false, long = false, frames = false, codeBase = 0 } = options);
+        ({ masked = false, long = false, readsTested = false, codeBase = 0 } = options);
         word = long ? 8 : 4;
         regs = long ? 16 : 8;
         const count = blocks.length;
@@ -2186,7 +2186,7 @@ function newPlanner(){
         {
             if (masked && !plan.get(g, SPAN))
             {
-                plan.set(g, FORM, plan.get(g, FORM) | FRAMES_ONLY);
+                plan.set(g, FORM, plan.get(g, FORM) | READS_ONLY);
             }
         }
         // The shallowest origin below each block tells every entry which
@@ -2305,7 +2305,7 @@ function newPlanner(){
                         checks++;
                     }
                     flags |= joined & STORED ? WRITE : 0;
-                    flags |= g && plan.get(g, FORM) & FRAMES_ONLY ? LOOSE : 0;
+                    flags |= g && plan.get(g, FORM) & READS_ONLY ? LOOSE : 0;
                 }
                 if (all)
                 {
@@ -3036,7 +3036,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
         const base = (form & 31) - 1;
         const index = (form >> 5 & 31) - 1;
         const scale = form >> 10 & 15;
-        const framesOnly = !!(form & FRAMES_ONLY);
+        const readsAlone = !!(form & READS_ONLY);
         const width = plan.get(id, WIDTH);
         const lo = plan.offset(id, LOW);
         const start = lo - plan.offset(id, DB) - plan.offset(id, DI) * scale;
@@ -3084,7 +3084,13 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
             }
             b.localSet(Local.addr);
         }
-        if (e.frames !== null && framesOnly)
+        if (e.frames === null && readsAlone)
+        {
+            pastRun(e, width);
+            leaveWindowIf(e, at, shared, 'run');
+            continue;
+        }
+        if (e.frames !== null && readsAlone)
         {
             if (e.width.bits === 64)
             {
@@ -3121,7 +3127,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
             // elsewhere in its frame; one of reads alone tests them with its frame.
             // Taken where it is found, in the branch for an entry with a bit: merged with
             // the common way's 0 it was hinted twice.
-            openWindow(e, width, first, true, framesOnly ? 'test' : 'tested', EMPTY);
+            openWindow(e, width, first, true, readsAlone ? 'test' : 'tested', EMPTY);
             leaveWindowIf(e, at, shared, 'frames');
             closeWindow(e, first, true);
             if (first !== delta)
@@ -3130,7 +3136,7 @@ export function emitGroupChecks(e, plan, block = -1, at = -1){
                 leaveWindowIf(e, at, shared, 'runs');
             }
             previous = delta;
-            if (framesOnly)
+            if (readsAlone)
             {
                 continue;
             }
@@ -3701,8 +3707,9 @@ function planned(e, size, store){
         e.frames.armed = planDelta(e, plan);
     }
     // A read a group that tests no flags took: wrapped into RAM as an untested read
-    // is (`checkAccess`), with the group's delta where the instruction has one.
-    return store || plan.loose !== true;
+    // is (`checkAccess`), with the group's delta where the instruction has one. Flat,
+    // the group's look at the run's ends was all of its test.
+    return store || plan.loose !== true || e.frames === null;
 }
 
 /**

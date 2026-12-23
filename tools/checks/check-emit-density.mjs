@@ -6,7 +6,8 @@
 
 /**
  * The wasm bytes a guest byte takes, at both widths, over the emit corpus with its accesses
- * through the frame table (a run's placed layout is not in it: `emit-bytes.mjs --space`). A
+ * through the frame table, and at 32 bits flat over a run of the space's frames too (a run's
+ * placed layout is not in it: `emit-bytes.mjs --space`). A
  * tab holds each module's bytes and its compiled code, so a translation that grows is memory
  * in every program. Fewer wasm bytes are not always less machine code (a helper's call spills
  * what is live around it): weigh a change by V8's code size too before writing its density.
@@ -30,17 +31,25 @@ export const SLACK = 0.002;
 /** Regions formed from each image: enough for the figure to hold to a per cent. */
 const REGIONS = 40;
 
+/** What is emitted: the code's width, and how it addresses the guest's memory. */
+const FORMS = /** @type {const} */ ({
+    32: { bits: 32 },
+    64: { bits: 64, space: 8 * 2 ** 30 },
+    'flat 32': { bits: 32, run: { at: 128 << 20, bytes: 2 ** 31 - (128 << 20) } },
+});
+
 /**
- * @param {32 | 64} bits
+ * @param {keyof typeof FORMS} name
  * @returns {{ wasm: number, guest: number, density: number }}
  */
-function densityOf(bits){
+function densityOf(name){
+    const form = FORMS[name];
     let wasm = 0;
     let guest = 0;
-    for (const { code, at, entry } of corpus(bits, REGIONS, 0))
+    for (const { code, at, entry } of corpus(form.bits, REGIONS, 0))
     {
-        const made = regionModule({ code, at, entry, bits, hash: true, callReturn: true,
-            looseStacks: true, hostFeatures: HOST, ...bits === 64 ? { space: 8 * 2 ** 30 } : {} });
+        const made = regionModule({ code, at, entry, hash: true, callReturn: true,
+            looseStacks: true, hostFeatures: HOST, ...form });
         wasm += made.wasm.length;
         guest += made.bytes;
     }
@@ -69,8 +78,8 @@ export function verdict(bits, found, kept){
 if (isMain(import.meta.url))
 {
     await placeTestWorkspace();
-    const found = Object.fromEntries(/** @type {const} */ ([32, 64])
-        .map(bits=>[bits, densityOf(bits)]));
+    const found = Object.fromEntries(/** @type {(keyof typeof FORMS)[]} */ (Object.keys(FORMS))
+        .map(name=>[name, densityOf(name)]));
     for (const [bits, { wasm, guest, density }] of Object.entries(found))
     {
         console.log(`emit density ${bits}-bit: ${density} (${wasm} wasm bytes, ${guest} guest)`);

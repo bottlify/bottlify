@@ -420,7 +420,7 @@ export function createVariants(state, onStackChecks, onFramesMapped){
             return;
         }
         const long = layout.bits === 64;
-        const plan = planRegion([block], { reach: false, frames: true, long,
+        const plan = planRegion([block], { reach: false, readsTested: true, long,
             masked: record.wrapped, codeBase: layout.codeBase ?? 0 });
         const first = plan.blocks[0].get(0);
         if (!first)
