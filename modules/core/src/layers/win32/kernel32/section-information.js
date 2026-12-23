@@ -43,9 +43,10 @@ export const COM_DESCRIPTOR = 14;
 export function writeImageInformation(guest, base, laid){
     const { size: fileSize, image } = laid;
     const header = 'mappedAt' in laid
-        ? guestFields(guest, laid.mappedAt, Math.min(image.sizeOfHeaders, image.sizeOfImage))
+        ? guestFields(guest, laid.mappedAt,
+            Math.min(Math.max(image.sizeOfHeaders, PAGE_SIZE), image.sizeOfImage))
         : new DataView(laid.headers.buffer, laid.headers.byteOffset, laid.headers.byteLength);
-    const coff = header.getUint32(0x3c, true) + 4;
+    const coff = image.peOffset + 4;
     const optional = coff + 20;
     const fileU16 = (/** @type {number} */ at)=>at + 2 <= header.byteLength
         ? header.getUint16(at, true) : 0;

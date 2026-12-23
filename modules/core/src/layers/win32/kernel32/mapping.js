@@ -201,7 +201,8 @@ function imageSection(parts, size, image, layout, capture, place){
     const laidAt = base=>(base === image.imageBase || !image.relocatable ? layout
         : { ...layout, base, delta: base - image.imageBase });
     return {
-        image, size, headers: parts[0].bytes.subarray(0, image.sizeOfHeaders),
+        // As parsed: SizeOfHeaders is the file's word and may end inside them.
+        image, size, headers: parts[0].bytes,
         dispose: ()=>releaseParts(parts),
         capture,
         /** @param {number} rva @param {number} count */
