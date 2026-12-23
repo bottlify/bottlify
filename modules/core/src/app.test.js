@@ -2076,14 +2076,13 @@ test('cores the caller names open before the program starts, automatic ones as t
             .cpu?.eager, false, 'BOTTLIFY_CORES is the suite\'s choice, not the caller\'s');
     });
 
-test('a run that names no cores gets one fewer than a browser host\'s processors, at most eight;'
-    + ' in node the cores BOTTLIFY_CORES names',
+test('a run that names no cores gets two fewer than a browser host\'s processors, which the'
+    + ' graphics worker and the browser take, at most eight; in node the cores BOTTLIFY_CORES names',
 ()=>{
     const browser = { node: false, processors: 4 };
-    assert.equal(withCpuSetup({}, browser).cpu?.cores, 3, 'four processors: three cores');
-    assert.equal(withCpuSetup({}, { ...browser, processors: 16 }).cpu?.cores, 8, 'at most eight');
-    assert.equal(withCpuSetup({}, { ...browser, processors: 2 }).cpu?.cores, 1);
-    assert.equal(withCpuSetup({}, { ...browser, processors: 1 }).cpu?.cores, undefined, 'one');
+    /** @param {number} processors */
+    const coresOf = processors=>withCpuSetup({}, { ...browser, processors }).cpu?.cores;
+    assert.deepEqual([1, 2, 3, 4, 8, 10, 32].map(coresOf), [undefined, undefined, 1, 2, 6, 8, 8]);
     assert.equal(withCpuSetup({}, { ...browser, processors: undefined }).cpu?.cores, undefined,
         'a host that does not say: one');
     assert.equal(withCpuSetup({ cpu: { cores: 1 } }, browser).cpu?.cores, 1, 'named, as named');
@@ -2263,9 +2262,7 @@ test('an iPhone translates without wasm tail calls; phones and Safari run on one
     assert.equal(withoutFaultingTailCalls(options, false), options);
 
     const browser = { node: false, processors: 8 };
-    assert.deepEqual([2, 3, 4, 8, 10, 32].map(processors=>automaticCores({ ...browser,
-        processors })), [undefined, 1, 2, 6, 8, 8],
-    'two of the host\'s left to the graphics worker and the browser');
+    assert.equal(automaticCores(browser), 6);
     assert.equal(automaticCores({ ...browser, oneCore: true }), undefined, 'one core');
     assert.equal(withCpuSetup({ cpu: { cores: 3 } }, { ...browser, oneCore: true }).cpu?.cores, 3,
         'cores asked for by name are given');
