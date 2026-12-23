@@ -36,17 +36,14 @@ import { SpanWords } from '../internal/span-words.js';
 const ARGS = 2;
 
 /**
- * The bits of a record's copy seen as dwords, floats and integers, through
- * one buffer made once: a typed array made per record, or asked for its
- * buffer, is an allocation outside the heap, which costs more than the call
- * it carries. What a method keeps is a copy of its own, small enough to stay
- * on the heap.
+ * A record's vector is read once as words. The method sees them at its
+ * own numeric width and copies only what it keeps.
  */
 const scratch = new ArrayBuffer(4 * 4 * 256);
 const words = new Uint32Array(scratch);
 const floats = new Float32Array(scratch);
 const ints = new Int32Array(scratch);
-const kinds = { words, floats, ints };
+const kinds = { words, floats, ints, doubles: new Float64Array(scratch) };
 
 /**
  * The scratch's first `length` elements of a kind, a view made once for each
@@ -54,11 +51,11 @@ const kinds = { words, floats, ints };
  * slice per record was most of what the engine allocated while a game ran.
  * Every device copies what it keeps of such an array before it returns.
  *
- * @type {Record<'words' | 'floats' | 'ints', (Uint32Array | Float32Array | Int32Array)[]>}
+ * @type {Record<keyof typeof kinds, (typeof kinds)[keyof typeof kinds][]>}
  */
-const firsts = { words: [], floats: [], ints: [] };
+const firsts = { words: [], floats: [], ints: [], doubles: [] };
 /**
- * @template {'words' | 'floats' | 'ints'} K
+ * @template {keyof typeof kinds} K
  * @param {K} kind @param {number} length
  * @returns {(typeof kinds)[K]}
  */
@@ -73,7 +70,7 @@ const first = (kind, length)=>{
 
 /**
  * What a method's call is made of: `arg(i)` its arguments as dwords, `object()`
- * the next object argument, and the copy as `words`, `floats` and `ints`.
+ * the next object argument, and the vector as words, floats or integers.
  *
  * @typedef {Object} CommandArgs
  * @property {(index: number) => number} arg
@@ -84,7 +81,7 @@ const first = (kind, length)=>{
  * @property {Uint32Array} words
  * @property {Float32Array} floats
  * @property {Int32Array} ints
- * @property {<K extends 'words' | 'floats' | 'ints'>(kind: K, length: number)
+ * @property {<K extends keyof typeof kinds>(kind: K, length: number)
  *     => (typeof kinds)[K]} first  the first `length` of the copy as that kind, in a view
  *     reused by the next record
  * @property {(bytes: number, from?: number) => ByteSource} view  the copied bytes in place,
@@ -105,6 +102,7 @@ const first = (kind, length)=>{
  *
  * @typedef {Object} CommandEntry
  * @property {number} args
+ * @property {number} [inline] trailing argument words read as the vector a pointer would name
  * @property {readonly number[]} [objects]
  * @property {number} [pointer]
  * @property {number} [bytes]
@@ -495,12 +493,14 @@ export function commandSet(slots, table){
                 refused('commands', 0);
                 break;
             }
-            const data = at + ARGS + entry.args;
-            const copied = length - ARGS - entry.args;
+            // An inline vector and a copied one go to the same words, read once.
+            const head = entry.args - (entry.inline ?? 0);
+            const data = at + ARGS + head;
+            const copied = length - ARGS - head;
             const end = entry.kept ? 0 : Math.min(copied, words.length);
             if (all instanceof SpanWords)
             {
-                all.copy(at + ARGS, entry.args, run.argWords);
+                all.copy(at + ARGS, head, run.argWords);
                 all.copy(data, end, words);
             }
             else
@@ -508,7 +508,7 @@ export function commandSet(slots, table){
                 // Word by word: a view of the run made per record costs more
                 // than the copy.
                 const own = /** @type {Uint32Array} */ (all);
-                for (let i = 0; i < entry.args; i++)
+                for (let i = 0; i < head; i++)
                 {
                     run.argWords[i] = own[at + ARGS + i];
                 }
@@ -524,7 +524,8 @@ export function commandSet(slots, table){
             made++;
             if (traced.limit > 0)
             {
-                trace(names.get(entry), all, at, data, copied, hr);
+                trace(names.get(entry), all, at, at + ARGS + entry.args,
+                    length - ARGS - entry.args, hr);
             }
             if ((hr ?? 0) !== 0)
             {

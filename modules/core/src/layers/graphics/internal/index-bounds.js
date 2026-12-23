@@ -87,11 +87,11 @@ const byWords = (words, first, count, into)=>{
     into.max = max;
 };
 
-/** What a fold of guest memory widens: one at a time, as its runs come in order. */
-const FOLD = { size: 0, into: /** @type {Bounds} */ ({ min: -1, max: 0 }) };
+// Keep only the numbers between runs. The caller's draw or range can own guest memory.
+const FOLD = { size: 0, min: -1, max: 0 };
 /** @param {Uint8Array} part @param {number} at @param {number} length */
 const widenByRun = (part, at, length)=>widenBounds(part, at, FOLD.size, length / FOLD.size,
-    FOLD.into);
+    FOLD);
 
 /**
  * `widenBounds` for indices in guest memory, read where they lie.
@@ -101,6 +101,9 @@ const widenByRun = (part, at, length)=>widenBounds(part, at, FOLD.size, length /
  */
 export function widenGuestBounds(guest, address, size, count, into){
     FOLD.size = size;
-    FOLD.into = into;
+    FOLD.min = into.min;
+    FOLD.max = into.max;
     visitRecordRanges(guest.foldRuns, address, count, size, widenByRun);
+    into.min = FOLD.min;
+    into.max = FOLD.max;
 }

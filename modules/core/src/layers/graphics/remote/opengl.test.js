@@ -53,7 +53,7 @@ async function framesThrough(remote){
     const bytes = shared.ram;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let next = 0x20000;
-    /** Every swap's replay, as the renderer queued it. @type {PromiseLike<unknown>[]} */
+    /** Every swap's replay, as the renderer queued it. @type {(PromiseLike<unknown> | null)[]} */
     const queued = [];
     const opengl = createOpengl({
         run: glRun,
@@ -66,15 +66,12 @@ async function framesThrough(remote){
         } },
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
-        presenter: ()=>({ claim: ()=>{} }),
         backend: ()=>backend,
         createSampler: descriptor=>({ kind: 'sampler',
             id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
         frameQueued: settled=>{
-            if (settled)
-            {
-                queued.push(settled);
-            }
+            // An immediate replay is on the queue already.
+            queued.push(settled ?? null);
             return null;
         },
         remote: remote && remote(shared),
@@ -182,7 +179,7 @@ async function framesThrough(remote){
         gl('glVertex2f', floatBits(8), floatBits(16));
         gl('glEnd');
 
-        await gl('wglSwapBuffers', current.hdc);
+        assert.equal(await gl('wglSwapBuffers', current.hdc), 1);
         // A renderer elsewhere queues the frame once the swap reaches it.
         while (queued.length <= frame)
         {
@@ -258,7 +255,6 @@ async function readThrough(remote){
         scratch: { allocate: ()=>0x8000 },
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
-        presenter: ()=>({ claim: ()=>{} }),
         backend: ()=>backend,
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
@@ -316,7 +312,6 @@ async function queryThrough(remote){
         scratch: { allocate: ()=>0x8000 },
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
-        presenter: ()=>({ claim: ()=>{} }),
         backend: ()=>backend,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
@@ -398,7 +393,6 @@ async function texelsThrough(remote){
         scratch: { allocate: ()=>0x8000 },
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},
-        presenter: ()=>({ claim: ()=>{} }),
         backend: ()=>backend,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,

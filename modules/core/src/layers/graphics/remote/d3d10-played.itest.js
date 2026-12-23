@@ -37,6 +37,25 @@ import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import { constantPixelShader, guestMemory, random } from './played-fixtures.js';
 
+test('a refused allocation leaves the next address for the same request on both devices', async()=>{
+    const guest = await guestMemory();
+    /** @type {number[]} */
+    const seen = [];
+    /** @param {import('../d3d10/device.js').DeviceOptions} options */
+    const factory = options=>({
+        Make(){
+            seen.push(options.guest?.allocate(8) ?? -1, options.guest?.allocate(16) ?? -1);
+        },
+    });
+    const played = playedDirect3D10(factory, { ...deviceRooms(), borrower: guest.shared.borrower,
+        writeBack: guest.shared.raw.setBytes });
+    const root = recordedDirect3D10(factory, { ...deviceRooms(), guest: { ...guest.storage,
+        allocate: size=>size === 8 ? 0 : 0x10000 }, holdPages: guest.shared.holdPages },
+    playedAtOnce(played, guest.shared));
+    root.Make();
+    assert.deepEqual(seen, [0, 0x10000, 0, 0x10000]);
+});
+
 const STRIDE = 32;
 const VERTICES = 128;
 const BUFFER_BYTES = VERTICES * STRIDE;

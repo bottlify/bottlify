@@ -24,7 +24,8 @@
  */
 
 import { GuestSpan } from '../internal/guest-span.js';
-import { OP, SECTION, SERVICE_REF, WAIT, createReader, createSite, eachLend } from './wire.js';
+import { OP, SECTION, SERVICE_REF, WAIT, allocationAt, createReader, createSite, eachLend }
+    from './wire.js';
 import { WRITTEN_SPANS, pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
 import { createDrawCheck } from './draw-check.js';
 import { NumberList } from '../internal/number-list.js';
@@ -494,7 +495,7 @@ const ORIGIN = performance.timeOrigin;
  *     lends (`Transport.lender`): the memory layer's hold of pages from the program's
  *     stores. Everything a call hands the played side is then lent where it lies and held
  *     until the played side has read it
- * @returns {{ root: any, allocated: (address: number, bytes: number) => void,
+ * @returns {{ root: any, allocated: (address: number, bytes?: number) => void,
  *     freed: (address: number) => void,
  *     writing: (address: number, length: number) => void,
  *     settled: () => Promise<void> | null,
@@ -504,11 +505,11 @@ const ORIGIN = performance.timeOrigin;
  *     playedFirst: () => void,
  *     moved: (buffer: any) => void,
  *     claim: (address: number, length: number) => void,
- *     twin: (work: () => void) => void,
  *     adopt: (object: object) => void }}
- *     `allocated` and `freed` are told every allocation the recorded device
- *     makes and gives back, `writing` every write it is about to make into guest
- *     memory and `wrote` every one it made, by address and length (the
+ *     `allocated` records each allocation answer, including zero. For storage
+ *     the device can lock, pass its byte count and call `freed` on release.
+ *     `writing` sees every write about to be made into guest memory and
+ *     `wrote` every one made, by address and length (the
  *     recording reads the bytes itself, so an access through a port it
  *     observes makes nothing); `settled` is when every answer
  *     asked for so far has come, null when none is outstanding;
@@ -518,8 +519,6 @@ const ORIGIN = performance.timeOrigin;
  *     return only once it is played; `drawsFrom` the bytes of a dynamic
  *     buffer a draw reads, of which what the program wrote since they were
  *     last sent goes ahead of the call; `moved` a buffer put on another of its storages;
- *     `twin` runs `work`, writes the call makes that its played twin makes in its own
- *     memory the same, and sends none of them;
  *     `outward` is a value of the device's
  *     as the caller is given it; `adopt` numbers an object of another model,
  *     unwrapped, as the next the played side binds -- what the call just
@@ -709,8 +708,6 @@ export function createRecording(options){
         }
         return reply;
     };
-    /** Writes the played call makes the same in its own memory: none is sent while above 0. */
-    let twinned = 0;
     /** @type {WeakMap<object, number>} */
     const numbers = new WeakMap([[root, 0]]);
     let next = 1;
@@ -2564,13 +2561,17 @@ export function createRecording(options){
             {
                 allocs.push(address);
             }
+            if (!address || bytes === undefined)
+            {
+                return;
+            }
             let at = blocks.starts.length;
             while (at > 0 && blocks.starts[at - 1] > address)
             {
                 at--;
             }
             blocks.starts.splice(at, 0, address);
-            blocks.ends.splice(at, 0, address + bytes);
+            blocks.ends.splice(at, 0, address + Math.max(bytes, 1));
         },
         freed(address){
             const found = blockAt(address);
@@ -2588,22 +2589,7 @@ export function createRecording(options){
             return unanswered.size === 0 ? null
                 : Promise.allSettled([...unanswered]).then(()=>{});
         },
-        twin(work){
-            twinned++;
-            try
-            {
-                work();
-            }
-            finally
-            {
-                twinned--;
-            }
-        },
         wrote(address, length){
-            if (depth > 0 && twinned > 0)
-            {
-                return;
-            }
             if (depth > 0)
             {
                 // Shipped when the call ends, before anything else runs: the bytes where they lie.
@@ -2863,16 +2849,11 @@ export function createPlayer({ root, lend }){
     };
     /** @type {WeakSet<object>} */
     const known = new WeakSet([root]);
-    /**
-     * The guest addresses the recorded call's allocations got, and how many
-     * of them the played call has taken (`allocate`).
-     *
-     * @type {readonly unknown[]}
-     */
-    let allocs = NOTHING;
+    /** The device takes its addresses and service replies during this call.
+     * @type {import('./wire.js').ReadCall | undefined} */
+    let active;
     let allocated = 0;
-    /** The call being played, for what a failure says. @type {string} */
-    let playing = '';
+    let replied = 0;
     /**
      * The ENDs played on each occlusion query, by its number: what a count
      * sent beside another query's answer is said to be of.
@@ -2915,15 +2896,12 @@ export function createPlayer({ root, lend }){
      * @type {Map<number, number>}
      */
     const sentCounts = new Map();
-    /** What the caller's services answered in the recorded call, and how many were asked. */
-    let replies = NOTHING;
-    let replied = 0;
     /**
      * Every service of the caller's, played: whatever is asked of it, the
      * answer the caller's gave in the recorded call.
      */
     const standIn = new Proxy({}, {
-        get: (_, key)=>(typeof key === 'string' ? ()=>replies[replied++] : undefined),
+        get: (_, key)=>(typeof key === 'string' ? ()=>active?.replies?.[replied++] : undefined),
     });
     const reader = createReader({ ref: objectAt, service: ()=>standIn });
 
@@ -3003,11 +2981,7 @@ export function createPlayer({ root, lend }){
             {
                 return undefined;
             }
-            allocs = call.allocs ?? NOTHING;
-            allocated = 0;
-            replies = call.replies ?? NOTHING;
-            replied = 0;
-            playing = /** @type {string} */ (call.m);
+            const playing = /** @type {string} */ (call.m);
             if (playing === 'Present')
             {
                 presentedSinceSweep = true;
@@ -3032,10 +3006,7 @@ export function createPlayer({ root, lend }){
                 holdAsCounted(call.t, target);
                 return counted;
             }
-            // A Reset the recording answered is played as answered: what the
-            // program holds is the recording's count, not this side's.
-            // What the call was lent it reads where it lies, each lend done once it is played:
-            // the program may write there.
+            // Once the call has read its lends the program may write there.
             const lentCount = call.lentCount;
             if (lentCount > 0 && !lend)
             {
@@ -3046,8 +3017,27 @@ export function createPlayer({ root, lend }){
             {
                 eachLend(call, takeLend);
             }
-            const answer = playing === 'Reset' ? target.Reset(...args, allocs.length > 0)
-                : target[playing](...args);
+            // A call can read a nested batch. Resume the outer call at its next address and reply.
+            const outer = active;
+            const outerAllocated = allocated;
+            const outerReplied = replied;
+            active = call;
+            allocated = replied = 0;
+            let answer;
+            let remaining;
+            try
+            {
+                // A Reset follows the recording's count of the objects the program holds.
+                answer = playing === 'Reset' ? target.Reset(...args, call.allocCount > 0)
+                    : target[playing](...args);
+                remaining = call.allocCount - allocated;
+            }
+            finally
+            {
+                active = outer;
+                allocated = outerAllocated;
+                replied = outerReplied;
+            }
             if (!countKnown[call.t])
             {
                 holdAsCounted(call.t, target);
@@ -3062,7 +3052,7 @@ export function createPlayer({ root, lend }){
             /** Whether an answer goes with the other occlusion counts held beside it. */
             const beside = occlusion && playing === 'GetData' && call.wait === WAIT.ANSWER;
             const asked = call.t;
-            if (allocated < allocs.length)
+            if (remaining)
             {
                 // What the played device answered says which way it went: a
                 // refusal (a Reset the device took as lost, with resources it
@@ -3070,7 +3060,7 @@ export function createPlayer({ root, lend }){
                 const said = typeof answer === 'number' ? `0x${(answer >>> 0).toString(16)}`
                     : answer instanceof Promise ? 'a promise' : typeof answer;
                 throw new Error(`remote: ${playing} allocated less on the played device: it`
-                    + ` answered ${said}, ${allocs.length - allocated} of the recording's objects`
+                    + ` answered ${said}, ${remaining} of the recording's objects`
                     + ' not made');
             }
             if (answer instanceof Promise)
@@ -3111,12 +3101,12 @@ export function createPlayer({ root, lend }){
             return fresh;
         },
         allocate(){
-            if (allocated >= allocs.length)
+            if (!active || allocated >= active.allocCount)
             {
                 throw new Error('remote: the played device allocated more than the recorded one'
-                    + ` in ${playing}`);
+                    + ` in ${active?.m}`);
             }
-            return /** @type {number} */ (allocs[allocated++]);
+            return allocationAt(active, allocated++);
         },
         /**
          * Gives a batch's buffer back once nothing played from it needs it:
@@ -3137,6 +3127,7 @@ export function createPlayer({ root, lend }){
             }
         },
         read: (buffer, each, length = undefined, start = 0)=>{
+            const outer = reading;
             reading = buffer;
             try
             {
@@ -3144,7 +3135,7 @@ export function createPlayer({ root, lend }){
             }
             finally
             {
-                reading = null;
+                reading = outer;
             }
             // Looked at once a frame, or every so many batches for a program
             // that is not presenting: what it decides is only when a

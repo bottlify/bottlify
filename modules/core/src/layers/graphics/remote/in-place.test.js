@@ -100,6 +100,15 @@ test('the device\'s own writes outside a call are handed on and watched; during 
     assert.equal(forwarded.length, 2, 'nothing handed on during a call');
     assert.deepEqual([...ram.subarray(0x100, 0x104)], [0, 0, 0, 0], 'nor written');
     assert.deepEqual(watch.take(base, 0x2000), [base / 4096], 'but watched, as written');
+    const room = new Uint8Array(8192);
+    room[17] = 9;
+    memory.playing(true);
+    port.setBytes(base + 0xfff, room, 17, 1);
+    memory.playing(false);
+    assert.deepEqual(watch.take(base, 0x2000), [base / 4096], 'only the mapped byte');
+    assert.equal(forwarded.length, 2);
+    port.setBytes(base + 0xfff, room, 17, 1);
+    assert.deepEqual(forwarded.at(-1), [base + 0xfff, [9]]);
 });
 
 test('a range a call is lent or reads in place, fenced, is watched as written: the device keeps'
@@ -693,6 +702,58 @@ test('a call read in place and asked whether it was handed its range makes nothi
         const bytes = await bytesMadeIn('remote/in-place.js', calls, { windows: 5 });
         assert.ok(bytes < 8192, `${bytes} bytes for 2000 calls`);
     });
+
+test('reading a newer lend also retires a lend made ahead beneath it', async()=>{
+    const { ram, memory, lender } = await inPlaceOver(0);
+    ram.fill(8, 0x100, 0x110);
+    const earlier = lender.lend(0x100, 16);
+    memory.ahead(earlier, 0x100, 16);
+    lender.claim(0x100, 16);
+    ram.fill(9, 0x100, 0x110);
+    memory.take(lender.lend(0x100, 16), 0x100, 16);
+    const into = new Uint8Array(16);
+    memory.readInto(0x100, 16, into, 0);
+    assert.ok(into.every(byte=>byte === 9));
+    memory.unlend();
+    assert.ok(lender.settled(earlier));
+    assert.equal(memory.readU8(0x100), 9);
+});
+
+test('a mapped store reads only the gaps between the lends it was given', async t=>{
+    const { ram, memory, lender, borrower } = await inPlaceOver(0);
+    ram.fill(8, 0x100, 0x110);
+    memory.take(lender.lend(0x102, 8), 0x102, 8);
+    lender.claim(0x102, 8);
+    ram.fill(9, 0x100, 0x110);
+    memory.take(lender.lend(0x106, 6), 0x106, 6);
+    const reads = t.mock.method(borrower.lends, 'readInto');
+    const into = new Uint8Array(18).fill(1);
+    memory.readInto(0x100, 16, into, 1);
+    assert.deepEqual([...into], [1, 9, 9, 8, 8, 8, 8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 1]);
+    assert.deepEqual(reads.mock.calls.map(call=>call.arguments[1]), [2, 4]);
+    memory.unlend();
+});
+
+test('a mapped range goes straight from its lend into the store', async()=>{
+    const { ram, memory, lender } = await inPlaceOver(0);
+    ram.fill(19, 0x100, 0x140);
+    const into = new Uint8Array(80).fill(91);
+    const copy = ()=>{
+        for (let n = 0; n < 2000; n++)
+        {
+            memory.take(lender.lend(0x100, 64), 0x100, 64);
+            memory.readInto(0x108, 48, into, 8);
+            memory.unlend();
+        }
+    };
+    copy();
+    copy();
+    const bytes = await bytesMadeIn('remote/in-place.js', copy, { windows: 5 });
+    assert.equal(into[7], 91);
+    assert.ok(into.subarray(8, 56).every(value=>value === 19));
+    assert.equal(into[56], 91);
+    assert.ok(bytes < 16384, `${bytes} bytes for 2000 reads`);
+});
 
 test('a call given lends read in place reads a range they reach in part as the memory, with no'
     + ' record or copy made', async()=>{

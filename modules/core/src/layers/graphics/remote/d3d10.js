@@ -99,10 +99,7 @@ export function recordedDirect3D10(factory, options, transport){
             allocate: (/** @type {number} */ bytes)=>{
                 // A refusal too: the played device is given the same answer.
                 const address = guest.allocate(bytes);
-                if (address)
-                {
-                    recording?.allocated(address, Math.max(bytes, 1));
-                }
+                recording?.allocated(address, bytes);
                 return address;
             },
             free: (/** @type {number} */ address)=>{

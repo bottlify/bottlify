@@ -535,6 +535,12 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
     const writer = {
         u8: emit8,
         u32: emit32,
+        /** @param {number} number */
+        f64(number){
+            room(8);
+            view.setFloat64(at, number, true);
+            at += 8;
+        },
         /**
          * A guest address, whole as two dwords: a 64-bit process's memory,
          * shared memory in a space too, lies past 4 GiB.
@@ -638,9 +644,10 @@ export function createWriter(sink, { strings: most = Infinity } = {}){
  * @property {string} [m]          the method, or the property got or set
  * @property {any[]} [a]           its arguments
  * @property {any} [v]             the value set
- * @property {number[]} [allocs]
  * @property {any[]} [replies]
- * @property {DataView} [lent]  the current batch, borrowed only inside the reader's callback
+ * @property {DataView} [batch]  borrowed only inside the reader's callback
+ * @property {number} allocAt  byte of the first allocation address, zero without a section
+ * @property {number} allocCount  number of recorded allocation answers
  * @property {number} lentAt  byte of the first lend in that batch
  * @property {number} lentCount  how many successive lends to read
  * @property {number} [wait]       one of `WAIT`
@@ -653,6 +660,18 @@ const LEND_BYTES = 8 + 4 + 8;
 
 /** @param {DataView} view @param {number} at */
 const wholeAt = (view, at)=>view.getUint32(at, true) + view.getUint32(at + 4, true) * 2 ** 32;
+
+/**
+ * The device asks for each address while the recorded call is still on the ring.
+ * @param {ReadCall} call @param {number} index
+ */
+export function allocationAt(call, index){
+    if (!call.batch || index < 0 || index >= call.allocCount)
+    {
+        throw new RangeError('remote: allocation outside its batch');
+    }
+    return wholeAt(call.batch, call.allocAt + index * 8);
+}
 
 /**
  * Borrow a read-back until the synchronous guest write finishes.
@@ -675,7 +694,7 @@ export function readWriteBack(buffer, start, length, write){
  * @param {(slot: number, address: number, length: number) => void} take
  */
 export function eachLend(call, take){
-    const view = call.lent;
+    const view = call.batch;
     if (!view)
     {
         if (call.lentCount)
@@ -795,8 +814,6 @@ export function createReader({ ref, service, owned = false }){
         at += 4;
         return value;
     };
-    /** An address the writer's `address` wrote. */
-    const wholeOf = ()=>emit32() + emit32() * 2 ** 32;
     /** @param {number} length */
     const textAt = length=>{
         need(length);
@@ -1012,7 +1029,7 @@ export function createReader({ ref, service, owned = false }){
     };
     /** @returns {ReadCall} */
     const freshCall = ()=>({ op: 0, t: 0, m: undefined, a: undefined, v: undefined,
-        allocs: undefined, replies: undefined, lent: undefined,
+        replies: undefined, batch: undefined, allocAt: 0, allocCount: 0,
         lentAt: 0, lentCount: 0, wait: undefined, serial: undefined });
     /**
      * The call each depth of reading reads into, and its argument lists by count: a reading
@@ -1030,7 +1047,6 @@ export function createReader({ ref, service, owned = false }){
         {
             throw new RangeError('remote: lends extend past their batch');
         }
-        call.lent = view;
         call.lentAt = at;
         call.lentCount = count;
         at += length;
@@ -1049,9 +1065,10 @@ export function createReader({ ref, service, owned = false }){
         call.m = undefined;
         call.a = undefined;
         call.v = undefined;
-        call.allocs = undefined;
         call.replies = undefined;
-        call.lent = undefined;
+        call.batch = view;
+        call.allocAt = 0;
+        call.allocCount = 0;
         call.lentAt = 0;
         call.lentCount = 0;
         call.wait = undefined;
@@ -1109,11 +1126,10 @@ export function createReader({ ref, service, owned = false }){
         const sections = bytes[at++];
         if (sections & SECTION.ALLOCS)
         {
-            const allocs = call.allocs = new Array(emit32());
-            for (let index = 0; index < allocs.length; index++)
-            {
-                allocs[index] = wholeOf();
-            }
+            call.allocCount = emit32();
+            need(call.allocCount * 8);
+            call.allocAt = at;
+            at += call.allocCount * 8;
         }
         if (sections & SECTION.REPLIES)
         {
@@ -1173,7 +1189,8 @@ export function createReader({ ref, service, owned = false }){
             {
                 depth--;
                 backTo(outer, outerAt, outerBase, outerEnd);
-                call.lent = undefined;
+                call.batch = undefined;
+                call.replies = undefined;
                 call.a = undefined;
                 reading.pieces.records = reading.pieces.marks = NO_BYTES;
                 reading.pieces.cuts = NO_CUTS;

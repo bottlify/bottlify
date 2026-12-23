@@ -197,7 +197,7 @@ test('a bottle with one graphics API has that API\'s libraries and builds no oth
     // gdi32's half of OpenGL answers as a machine with no OpenGL driver does.
     assert.equal(directDraw.opengl.pixelFormat.choose(new Uint8Array(40)), 0);
     assert.equal(directDraw.opengl.pixelFormat.set(0x10, 1), false);
-    assert.equal(directDraw.opengl.swapBuffers(0x10), false);
+    assert.equal(directDraw.opengl.swapBuffers(0x10), 0);
     assert.equal(directDraw.diagnostics().device, null);
     assert.equal(directDraw.shadow(), null);
     assert.deepEqual(made, [], 'no API made by the building alone');

@@ -109,7 +109,6 @@ async function harness({ remote = true, holdsWait = true, apart = -1, watch = fa
         } },
         screen: ()=>({ width: 64, height: 64 }),
         present: ()=>{},
-        presenter: ()=>({ claim: ()=>{} }),
         backend: ()=>backend,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,

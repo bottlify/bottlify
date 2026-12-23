@@ -112,7 +112,7 @@ export function recordedDirect3D(factory, services, transport){
         renderedElsewhere: true,
         allocate: (/** @type {number} */ bytes)=>{
             const address = guest(Math.max(bytes, 1));
-            recording?.allocated(address, Math.max(bytes, 1));
+            recording?.allocated(address, bytes);
             return address;
         },
         free: (/** @type {number} */ address)=>{

@@ -7,6 +7,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, roomy, testScratch } from '../../cache/testing.fixture.js';
+import { bytesMadeIn } from '../opengl/allocation-by-file.fixture.js';
 import { reportedBufferTotals } from '../buffer-totals.js';
 import { createBackend } from '../webgpu/backend.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
@@ -237,6 +238,36 @@ async function clientOf(linking, id){
     };
 }
 
+test('a device with timestamps opens before the backend has a cache', async()=>{
+    const gpu = createFakeDevice();
+    const features = new Set(['timestamp-query']);
+    Object.assign(gpu.device, { queue: gpu.queue, features, createQuerySet(){} });
+    const linking = linked();
+    const run = await linking.run;
+    let history = -1;
+    let released = -1;
+    run.place = (/** @type {number} */ bytes)=>history = lent.borrowing.place(bytes);
+    run.give = (/** @type {number} */ at)=>{
+        released = at;
+        lent.borrowing.give(at);
+    };
+    const served = serveGraphics({ postMessage(){} }, { run: linking.run,
+        handlers: linking.handlers, gpu: { requestAdapter: async()=>({ features,
+            requestDevice: async()=>gpu.device }) } });
+    try
+    {
+        await served.open({ frames: 'count' });
+        assert.ok(history >= 0, 'the timer opened in the run');
+        assert.equal(released, -1);
+    }
+    finally
+    {
+        served.close();
+    }
+    await Promise.resolve();
+    assert.equal(released, history);
+});
+
 test('a linked root draws and releases its rings and lending in the run', async t=>{
     const { linking, posted, served } = await openedWorker();
     t.after(()=>linking.close());
@@ -299,17 +330,23 @@ test('the worker sends one frame at a time, the newest, and counts those replace
             assert.equal(frames().length, 1, 'one sent while it is not yet shown');
             const [first] = frames();
             assert.equal(first.serial, 1, 'numbered, for its answer to name');
-            assert.equal(typeof first.sentAt, 'number', 'it says when it went');
-            assert.ok(first.waitedMs >= 0 && first.waitedMs <= sharedNow() - first.sentAt + 1e3);
-            assert.deepEqual(first.back, { count: 0, ms: 0, maxMs: 0, early: 0 }, 'none taken yet');
+            assert.equal('sentAt' in first, false, 'the message carries no timing fields');
+            assert.equal('back' in first, false);
+            const start = linking.timing(first.serial);
+            assert.ok(start);
+            assert.ok(start.waitedMs >= 0 && start.waitedMs <= sharedNow() - start.sentAt + 1e3);
+            assert.deepEqual(start.back, { count: 0, ms: 0, maxMs: 0, early: 0 });
             take(first.serial, sharedNow() - 5);
             await settle();
             assert.equal(frames().length, 2, 'the next once it was');
             assert.equal(frames()[1].frameIndex > frames()[0].frameIndex + 1, true,
                 'the newest of those presented meanwhile');
             assert.equal(frames()[1].dropped, 1, 'the one it replaced counted');
-            assert.equal(frames()[1].back.count, 1, 'the taking timed on its way back');
-            assert.ok(frames()[1].back.ms >= 5 && frames()[1].back.maxMs === frames()[1].back.ms);
+            assert.equal(linking.timing(first.serial), null, 'the first timing has expired');
+            const second = linking.timing(frames()[1].serial);
+            assert.ok(second);
+            assert.equal(second.back.count, 1, 'the taking timed on its way back');
+            assert.ok(second.back.ms >= 5 && second.back.maxMs === second.back.ms);
             take(frames()[1].serial);
             await settle();
             assert.equal(frames().length, 2, 'and nothing more until another is presented');
@@ -356,6 +393,7 @@ async function presentingWorker(){
     return {
         scope,
         take,
+        timing: linking.timing,
         frames: ()=>posted.filter(message=>message.type === 'frame'),
         present: async()=>{
             out.device.BeginScene();
@@ -387,7 +425,7 @@ test('a frame said taken lets the newest presented meanwhile go, at once and wit
             const second = worker.frames()[1];
             assert.equal(second.serial, 2);
             assert.equal(second.dropped, 0, 'the one presented meanwhile');
-            assert.equal(second.back.count, 1, 'its taking timed');
+            assert.equal(worker.timing(second.serial)?.back.count, 1, 'its taking timed');
             await worker.present();
             assert.equal(worker.frames().length, 2, 'none while the second is not taken');
             worker.take(2);
@@ -831,7 +869,8 @@ test('a client link takes roots as the worker does, and is told when the GPU goe
         const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
             onmessage: null };
         const linking = linked();
-        serveGraphics(scope, { hold: roomyHold, run: linking.run, handlers: linking.handlers,
+        const served = serveGraphics(scope, { hold: roomyHold, run: linking.run,
+            handlers: linking.handlers,
             gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
                 requestDevice: async()=>gpu.device }) },
             canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -862,6 +901,10 @@ test('a client link takes roots as the worker does, and is told when the GPU goe
             await out.device.Present();
             await out.device.idle();
             await settle();
+            assert.equal(posted.filter(message=>message.type === 'frame').length, 0,
+                'the display has not connected yet');
+            linking.showing();
+            await settle();
             assert.equal(posted.filter(message=>message.type === 'frame').length, 1,
                 'its frames come back to the thread that shows them, as every root\'s do');
             loseDevice({ reason: 'unknown', message: 'the adapter went away' });
@@ -878,6 +921,7 @@ test('a client link takes roots as the worker does, and is told when the GPU goe
         finally
         {
             sender.close();
+            served.close();
             await client.close();
             await linking.close();
         }
@@ -1056,6 +1100,7 @@ test('a client\'s process gone however it went takes every root made through it 
         });
         scope.onmessage({ data: { type: 'open', frames: 'bitmap' } });
         await settle();
+        linking.showing();
         const before = lent.run.figures().places;
         const client = await clientOf(linking, 0x2010);
         const sender = client.sender();
@@ -1081,6 +1126,7 @@ test('a client\'s process gone however it went takes every root made through it 
         await linking.bridge.link.call('graphics', 'forget', [0x3000]);
         await client.close();
         assert.deepEqual(lent.run.figures().places, before);
+        served.close();
         await linking.close();
     });
 
@@ -1450,3 +1496,27 @@ test('closing the graphics link returns its place and the frame bell once both s
         assert.throws(()=>linking.showing(), /link closed/);
         assert.deepEqual(lent.run.figures().places, before);
     });
+
+test('the display bell releases successive bitmaps without a new watcher', async()=>{
+    const worker = await presentingWorker();
+    try
+    {
+        let serial = 0;
+        const show = async()=>{
+            for (let k = 0; k < 12; k++)
+            {
+                await worker.present();
+                worker.take(++serial);
+                await settle();
+            }
+        };
+        await show();
+        const bytes = await bytesMadeIn('remote/worker.js', show, { windows: 5, interval: 64 });
+        assert.equal(worker.frames().length, serial);
+        assert.ok(bytes / 12 < 1750, `${bytes / 12} bytes a bitmap`);
+    }
+    finally
+    {
+        await worker.close();
+    }
+});

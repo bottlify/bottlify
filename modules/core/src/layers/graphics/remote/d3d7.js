@@ -212,8 +212,12 @@ export function recordedDirect3D7(ddraw, services, transport){
     const seen = Object.create(ddraw);
     seen.allocateStorage = (/** @type {number} */ bytes)=>{
         const address = ddraw.allocateStorage(bytes);
-        recording?.allocated(address, Math.max(bytes, 1));
+        recording?.allocated(address, bytes);
         return address;
+    };
+    seen.freeStorage = (/** @type {number} */ address)=>{
+        recording?.freed(address);
+        ddraw.freeStorage(address);
     };
     const root = direct3D7Root(seen, { guest });
     recording = createRecording({

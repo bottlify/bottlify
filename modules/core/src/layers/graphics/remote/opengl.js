@@ -74,16 +74,15 @@ export function recordedOpengl(factory, services, transport, holdPages){
             read: (address, length)=>recording?.read(address, length),
             wrote: (address, length)=>recording?.wrote(address, length),
         }), guest.pointerSize),
-        // What the played context writes in its own memory the same: a map's
-        // bytes, the store's, which the played map writes there too.
-        twin: (/** @type {() => void} */ work)=>(recording ? recording.twin(work) : work()),
+        // Both contexts know the buffer's contents. Only the guest needs the initial bytes.
+        fillMap: guest?.setBytes,
         // The client ranges a draw reads, lent once until written.
         keep: guest && recordedKeep(guest, services.watchWrites,
             (address, length)=>recording?.read(address, length)),
         allocate: allocate && ((/** @type {number} */ bytes)=>{
-            // A refusal too: the played context is given the same answer.
+            // GL lends the exact mapped range on flush or unmap. No lock needs its block.
             const address = allocate(bytes);
-            recording?.allocated(address, Math.max(bytes, 1));
+            recording?.allocated(address);
             return address;
         }),
     });

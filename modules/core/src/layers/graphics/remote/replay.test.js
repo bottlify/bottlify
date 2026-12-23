@@ -1634,6 +1634,10 @@ test('a played call takes the recorded call\'s addresses and its services\' answ
             for (let index = 0; index < count; index++)
             {
                 taken.push(player.allocate());
+                if (count === 3 && index === 0)
+                {
+                    make(1, [0x8000], [42]);
+                }
             }
             seen.push({ taken, answers: [service.ask(), service.ask(), service.ask()] });
             return 0;
@@ -1675,6 +1679,11 @@ test('a played call takes the recorded call\'s addresses and its services\' answ
         { taken: [0x1000, 0x2000], answers: [7, 'eight', undefined] },
         { taken: [], answers: [undefined, undefined, undefined] },
     ], 'each call its own, from the first');
+    make(3, [0x5000, 0x6000, 0x7000], [11]);
+    assert.deepEqual(seen.slice(2), [
+        { taken: [0x8000], answers: [42, undefined, undefined] },
+        { taken: [0x5000, 0x6000, 0x7000], answers: [11, undefined, undefined] },
+    ], 'a nested batch leaves the outer allocations and replies in place');
     assert.throws(()=>make(2, [0x3000], []), /allocated more than the recorded one in Make/);
     assert.throws(()=>make(1, [0x4000, 0x5000, 0x6000], []),
         /Make allocated less on the played device: it answered 0x0, 2 of the recording's objects/);
