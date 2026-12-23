@@ -734,10 +734,12 @@ const NO_CUTS = new Uint32Array(0);
  * @param {Object} options
  * @param {(number: number) => any} options.ref      a device object by its number
  * @param {() => any} options.service                 what stands in for a caller's service
+ * @param {string} [options.run]  A synchronous method taking records and objects.
+ *     For byte records it accepts the batch bytes and two trailing bounds.
  * @param {boolean} [options.owned]  bytes are copied out of the batch rather than
  *     viewed where they lie: for values kept past the reading, as answers are
  */
-export function createReader({ ref, service, owned = false }){
+export function createReader({ ref, service, owned = false, run }){
     /** @type {string[]} */
     const strings = [];
     /**
@@ -835,12 +837,20 @@ export function createReader({ ref, service, owned = false }){
         strings.push(text);
         return text;
     };
-    const typed = ()=>{
+    /** @param {any[]} [bounds]  The command reader takes its range in bytes. */
+    const typed = bounds=>{
         need(5);
         const kind = bytes[at];
         const length = view.getUint32(at + 1, true);
         at = aligned(at + 5);
         need(length);
+        if (bounds)
+        {
+            bounds[2] = at;
+            at += length;
+            bounds[3] = at;
+            return bytes;
+        }
         const type = ARRAYS[kind];
         const array = new type(/** @type {ArrayBuffer} */ (buffer), at,
             length / type.BYTES_PER_ELEMENT);
@@ -1108,8 +1118,16 @@ export function createReader({ ref, service, owned = false }){
         need(1);
         const count = bytes[at++];
         const lists = depths[depth - 1].lists;
-        const args = call.a = lists[count] ??= new Array(count);
-        for (let index = 0; index < count; index++)
+        const range = run !== undefined && call.m === run && count === 2 && !owned
+            && at + 2 <= end && bytes[at] === TAG.BYTES && bytes[at + 1] === BYTE_KIND;
+        const size = range ? 4 : count;
+        const args = call.a = lists[size] ??= new Array(size);
+        if (range)
+        {
+            at++;
+            args[0] = typed(args);
+        }
+        for (let index = range ? 1 : 0; index < count; index++)
         {
             if (bytes[at] === TAG.INT)
             {
@@ -1145,6 +1163,10 @@ export function createReader({ ref, service, owned = false }){
         }
         need(1);
         const wait = call.wait = bytes[at++];
+        if (range && wait !== WAIT.NONE)
+        {
+            throw new TypeError('remote: a command run cannot keep its batch for an answer');
+        }
         if (wait === WAIT.ANSWER)
         {
             call.serial = emit32();

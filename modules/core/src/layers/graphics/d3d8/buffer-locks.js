@@ -36,6 +36,15 @@ export function createBufferLocks({ length, lock, unlock }){
             return count;
         },
 
+        // The recorder lends the same span the renderer will read, only
+        // when this unlock will release it. Read locks have no such span.
+        get writtenFrom(){
+            return count === 1 && writes ? from : 0;
+        },
+        get writtenTo(){
+            return count === 1 && writes ? to : 0;
+        },
+
         /**
          * A lock of `size` bytes from `offset`, zero meaning to the end.
          *

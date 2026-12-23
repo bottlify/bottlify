@@ -596,7 +596,9 @@ export function createGraphicsModule(){
                     link: device?.link ?? config?.clientLink ?? null,
                     device: device?.device,
                     presentTo: device?.presentTo,
+                    uploadLayer: config?.presenter?.uploadLayer,
                     framePlayed: config?.framePlayed,
+                    holdAnswer: bridge.holdAnswer,
                     guest: memory.port(config?.pointerSize === 8 ? 8 : 4),
                     pointerSize: config?.pointerSize === 8 ? 8 : 4,
                     // Where the memory is shared the worker writes what it reads
@@ -1486,6 +1488,7 @@ export function createGraphicsModule(){
                 // asked for as zero by zero takes. Only the layer that owns the
                 // windows can measure one, and only here is it asked for.
                 windowClientSize: config?.windowClientSize,
+                windowExists: win32.windowExists,
                 // Whether a window shows what is presented into it. A build
                 // with no windows behind it shows every present.
                 windowShown: win32.windowShown

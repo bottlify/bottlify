@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { ringStateOf } from '../seam/ring-state.fixture.js';
 import { test } from 'node:test';
 import { GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -19,7 +20,7 @@ import { carriedTo, nothingWrittenBack } from './ring-fixtures.js';
 import { writerOverRing } from './wire.fixture.js';
 import { sharedGuest } from './lending.fixture.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK } from '../d3d9/constants.js';
-import { D3DCLEAR, D3DFMT_INDEX, D3DPT, D3DRS, D3DSBT, D3DTS } from '../d3d8/constants.js';
+import { D3DCLEAR, D3DFMT_INDEX, D3DLOCK, D3DPT, D3DRS, D3DSBT, D3DTS } from '../d3d8/constants.js';
 import { D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
 import { createDirect3D8 } from '../d3d8/device.js';
 import { commandSlot } from '../d3d9/commands.js';
@@ -41,6 +42,7 @@ const RAM_BASE = 0x40000000;
  * @param {(services: any) => any} factory  the recorded side's
  * @param {Object} [options]
  * @param {(services: any) => any} [options.played]  the played side's factory
+ * @param {boolean} [options.held]  Hold the calls until pump.
  * @param {object} [options.services]  what the recorded root is given besides
  * @param {(played: any) => any} [options.wrap]  the played root as the rings see it
  */
@@ -54,11 +56,11 @@ async function carried(factory, options = {}){
     } };
     const played = playedDirect3D(options.played ?? factory, { ...deviceRooms(), ...memory,
         writeBack: nothingWrittenBack, borrower: shared.borrower });
-    const { sender } = carriedTo(options.wrap ? options.wrap(played) : played,
-        { lending: shared.lent });
+    const { sender, pump } = carriedTo(options.wrap ? options.wrap(played) : played,
+        { lending: shared.lent, held: options.held });
     const d3d = recordedDirect3D(factory, { ...deviceRooms(), ...memory, ...options.services,
         holdPages: shared.holdPages }, sender);
-    return { d3d, sender, shared, ram: shared.ram };
+    return { d3d, sender, shared, ram: shared.ram, pump };
 }
 
 /**
@@ -1138,6 +1140,51 @@ test('a texture written after its unlock, before a draw samples it, is drawn as 
         `frame ${index} asked the same`));
 });
 
+for (const factory of [createDirect3D8, createDirect3D9])
+{
+    test(`${factory.name} lends a buffer's writable span only on its last valid unlock`, async()=>{
+        const { d3d, sender, pump } = await carried(factory, { held: true });
+        /** @type {any} */
+        const out = {};
+        assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+            backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out),
+        D3D_OK);
+        /** @type {{ buffer?: any }} */
+        const made = {};
+        assert.equal(out.device.CreateVertexBuffer(4096, 0x200, 0, D3DPOOL.DEFAULT, made),
+            D3D_OK);
+        const { buffer } = made;
+        const lent = ()=>sender.lentBy().unlocked ?? 0;
+        const before = lent();
+        const bits = {};
+        assert.equal(buffer.Lock(0, 0, bits, D3DLOCK.READONLY), D3D_OK);
+        assert.equal(buffer.Lock(11, 3, bits, 0), D3D_OK);
+        assert.equal(buffer.Lock(19, 2, bits, D3DLOCK.NOOVERWRITE), D3D_OK);
+        assert.equal(buffer.Unlock(), D3D_OK);
+        assert.equal(buffer.Unlock(), D3D_OK);
+        assert.equal(lent(), before);
+        assert.equal(buffer.Unlock(), D3D_OK);
+        assert.equal(lent() - before, 16, 'words covering bytes 11 through 20');
+        assert.equal(buffer.Lock(1, 0, bits, D3DLOCK.READONLY), D3D_OK);
+        assert.equal(buffer.Unlock(), D3D_OK);
+        assert.equal(lent() - before, 16, 'no bytes written');
+        assert.notEqual(buffer.Lock(5000, 2, bits, 0), D3D_OK);
+        assert.notEqual(buffer.Unlock(), D3D_OK);
+        assert.equal(lent() - before, 16, 'the failed lock left old bits in its out argument');
+        assert.notEqual(buffer.Unlock(), D3D_OK);
+        assert.equal(lent() - before, 16, 'no lock to release');
+
+        // A replay of the guest's own lock has no pointer to hand back.
+        const stashed = sender.lender?.diagnostics().stashed ?? 0;
+        assert.equal(buffer.Lock(12, 4, null, D3DLOCK.NOOVERWRITE), D3D_OK);
+        assert.equal(sender.lender?.diagnostics().stashed, stashed + 1,
+            'the previous lend still needs the bytes about to be written');
+        assert.equal(buffer.Unlock(), D3D_OK);
+        assert.equal(lent() - before, 20);
+        pump();
+    });
+}
+
 test('a buffer locked a few bytes at a time lends those bytes at each unlock, not the rest of it',
     async()=>{
         // A dynamic vertex buffer a program fills a draw's worth at a time: an
@@ -1229,7 +1276,7 @@ test('the recorder visits D3D8 blocks locally and returns the recorded target', 
     const target = {};
     assert.equal(device.GetRenderTarget(target), D3D_OK);
     const before = sender.sent().bytes;
-    const state = device.ringState();
+    const state = ringStateOf(device);
     /** @type {number[]} */
     const tokens = [];
     state.visitStateBlocks((/** @type {number} */ token)=>tokens.push(token));
@@ -1266,7 +1313,7 @@ test('a getter of plain state answers on the program\'s side and sends nothing',
     const matrix = {};
     assert.equal(device.GetTransform(D3DTS.WORLD, matrix), D3D_OK);
     // What the shadow block mirrors after every entry of the host's.
-    assert.equal(typeof device.ringState().drawable, 'number');
+    assert.equal(typeof ringStateOf(device).drawable, 'number');
     assert.equal(sentBytes(), before, 'nothing sent for the reads');
     assert.equal(device.SetRenderState(D3DRS.LIGHTING, 1), D3D_OK);
     assert.ok(sentBytes() > before, 'a set still is');
@@ -1332,6 +1379,12 @@ test('a run of the command ring is one call recorded, and the played device make
             read: (/** @type {any} */ buffer, /** @type {any} */ each,
                 /** @type {number} */ length, /** @type {number} */ start)=>played.read(buffer,
                 (/** @type {any} */ call)=>{
+                    if (call.m === 'commands')
+                    {
+                        const [bytes, , from, to] = call.a;
+                        assert.equal(bytes.byteOffset, 0);
+                        assert.equal(to - from, records.byteLength);
+                    }
                     names.push(String(call.m));
                     return each(call);
                 }, length, start) }) });
@@ -1346,7 +1399,7 @@ test('a run of the command ring is one call recorded, and the played device make
             commandSlot('LightEnable'), 16, 3, 1,
         ]);
         names.length = 0;
-        assert.equal(out.device.commands(new Uint8Array(records.buffer)), 2);
+        assert.equal(out.device.commands(new Uint8Array(records.buffer), []), 2);
         out.device.BeginScene();
         /** @type {{ viewport?: any }} */
         const viewport = {};

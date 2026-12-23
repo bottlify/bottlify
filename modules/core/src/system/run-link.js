@@ -19,6 +19,9 @@ const gaveUp = e=>e instanceof LinkRecordRefused || e instanceof LinkAnswersNotS
 /**
  * @typedef {Pick<import('@bottlify/cellar').MemoryHandle, 'place' | 'memory' | 'arena'>} PlacingRun
  * @typedef {Record<string, Record<string, (...args: any[]) => any>>} Handlers
+ * @typedef {import('@bottlify/cellar').Link} Link
+ * @typedef {(error: unknown, ...args: Parameters<Link['idleAsync']>) =>
+ *     ReturnType<Link['idleAsync']>} Retry
  */
 
 /**
@@ -33,8 +36,8 @@ export function linkSide({ handlers, lost }){
     /**
      * Passes over what Cellar met sending a record it gave up (`gaveUp`), said as a loss, for
      * the call that met it to be made again; anything else is thrown, and so is the same
-     * error met twice. A loop at each call, not one handed a closure: the engine waits here
-     * at every idle turn.
+     * error met twice. Await idleAsync directly and enter retryIdle only on rejection:
+     * wrapping a successful wait would make a promise for every idle turn.
      *
      * @param {unknown} e @param {unknown} last  what the call met before @returns {unknown}
      */
@@ -51,7 +54,7 @@ export function linkSide({ handlers, lost }){
         /** What the side answers with: hand it to the opening (`openLink`, `attach`, `joined`). */
         handlers,
         /** @param {import('@bottlify/cellar').Link} link
-         * @returns {import('@bottlify/cellar').Link} */
+         * @returns {Link & { retryIdle: Retry }} */
         open(link){
             raw = link;
             return Object.assign(Object.create(link), {
@@ -93,9 +96,12 @@ export function linkSide({ handlers, lost }){
                         }
                     }
                 },
-                /** @type {import('@bottlify/cellar').Link['idleAsync']} */
-                async idleAsync(timeoutMs, ready, wakes){
-                    for (let last = /** @type {unknown} */ (null); ;)
+                /**
+                 * @param {unknown} error @param {number} [timeoutMs]
+                 * @param {() => boolean} [ready] @param {readonly Promise<unknown>[]} [wakes]
+                 */
+                async retryIdle(error, timeoutMs, ready, wakes){
+                    for (let last = passed(error, null); ;)
                     {
                         try
                         {
@@ -109,4 +115,32 @@ export function linkSide({ handlers, lost }){
             });
         },
     };
+}
+
+/**
+ * The scheduler already keeps what it is waiting for across the await. Keep the
+ * link's arguments there too so a failed pump can be retried with the same wakes.
+ * @typedef {{ wakes: Promise<unknown>[], retry?: Retry, limit?: number,
+ *     ready?: () => boolean }} Idle
+ */
+
+/**
+ * @param {Idle} until
+ * @param {Pick<Link, 'idleAsync'> & { retryIdle?: Retry }} link
+ * @param {number} limit @param {() => boolean} [ready]
+ */
+export function idleOn(until, link, limit, ready){
+    until.retry = link.retryIdle;
+    until.limit = limit;
+    until.ready = ready;
+    return link.idleAsync(limit, ready, until.wakes);
+}
+
+/** @param {Idle} until @param {unknown} error */
+export function retryWait(until, error){
+    if (!until.retry)
+    {
+        throw error;
+    }
+    return until.retry(error, until.limit, until.ready, until.wakes);
 }

@@ -32,10 +32,7 @@
  *     & { last: () => ({ window: number, fullscreen: boolean } | null) }}
  */
 export function createPresentWindows({ api, windowShown, divergence, shownIn }){
-    /** The window the last picture shown went into. */
-    let last = 0;
-    /** @type {{ window: number, fullscreen: boolean } | null} */
-    let lastShown = null;
+    const picture = createPresentedWindow(shownIn);
     /** @param {number} window @param {boolean} fullscreen */
     const decide = (window, fullscreen)=>{
         const into = window >>> 0;
@@ -44,15 +41,34 @@ export function createPresentWindows({ api, windowShown, divergence, shownIn }){
         {
             return false;
         }
+        const last = picture.window();
         if (!fullscreen && last !== 0 && last !== into && windowShown?.(last))
         {
             divergence?.(api, 'pictures presented into two shown windows take the screen in'
                 + ' turn, each whole, not each in its own window');
         }
-        last = into;
-        lastShown = { window: into, fullscreen };
-        shownIn?.(into, fullscreen);
+        picture.shownIn(into, fullscreen);
         return true;
     };
-    return Object.assign(decide, { last: ()=>lastShown });
+    return Object.assign(decide, { last: picture.read });
+}
+
+/**
+ * Present needs the previous handle. Only a reader of the desktop
+ * needs a snapshot it can keep across the next present.
+ * @param {(window: number, fullscreen: boolean) => void} [tell]
+ */
+export function createPresentedWindow(tell){
+    let window = -1;
+    let fullscreen = false;
+    return {
+        /** @param {number} hwnd @param {boolean} full */
+        shownIn(hwnd, full){
+            window = hwnd >>> 0;
+            fullscreen = full;
+            tell?.(window, full);
+        },
+        window: ()=>window < 0 ? 0 : window,
+        read: ()=>window < 0 ? null : { window, fullscreen },
+    };
 }

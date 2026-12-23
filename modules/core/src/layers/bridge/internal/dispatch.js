@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { HostWait } from '../../../system/host-wait.js';
 import { calleeCleanup, registerArgumentCount } from './conventions.js';
 import {
     ADDRESS_HIGH, ArgumentKind, argumentPlan, longAnswer, readLongArguments, zeroExtendsOf,
@@ -173,6 +174,7 @@ import { isDriven } from './drive.js';
  * @property {number} at           When the call suspended, for diagnostics.
  * @property {boolean} zeroExtends  A 64-bit caller of a function that answers an address:
  *     an answer that comes after a wait goes into RAX zero-extended, as one in place does.
+ * @property {boolean} released    A parked handler gave the call frame back.
  * @property {any} thread           Whose call this is: parking stamps it as the call begins.
  */
 
@@ -431,7 +433,7 @@ const NO_ERROR = ()=>0;
  * @param {any} deps.cpu       For the registers a call frame is read from.
  * @param {any} deps.memory    For the stack itself, so a wild ESP is caught here.
  * @param {any} deps.parking   Brackets each handler and issues the parked token.
- * @param {(answer: Promise<number> | import('./drive.js').Driven, frame: any) => void}
+ * @param {(answer: Promise<number> | HostWait | import('./drive.js').Driven, frame: any) => void}
  *     [deps.suspend]
  * @param {() => number} [deps.now]  The dispatcher's clock: call rates and each
  *        timed call's host time; performance.now unless a test keeps its own.
@@ -550,9 +552,9 @@ class Dispatcher {
         this.cutWatch = null;
 
         /** The clock the call rates are measured by (`chatty`). */
-        this.now = deps.now ?? (()=>performance.now());
+        this.rateClock = deps.now ? { now: deps.now } : performance;
         /** When the current rate window began. */
-        this.windowStart = this.now();
+        this.windowStart = this.rateClock.now();
         /**
          * The functions over the chatty thresholds in the last whole window,
          * as report lines, the heaviest host time first.
@@ -821,6 +823,7 @@ class Dispatcher {
     frameChain(ebp){
         this.chainFirst = 0;
         this.chainSecond = 0;
+        const words = this.reader ?? this.memory;
         let frame = ebp >>> 0;
         for (let depth = 0; depth < 2 && frame !== 0; depth++)
         {
@@ -829,16 +832,16 @@ class Dispatcher {
             {
                 break;
             }
-            const returnTo = this.memory.readU32(frame + 4) >>> 0;
+            const returnTo = words.readU32(frame + 4) >>> 0;
             if (depth === 0)
             {
                 this.chainFirst = returnTo;
+                frame = words.readU32(frame) >>> 0;
             }
             else
             {
                 this.chainSecond = returnTo;
             }
-            frame = this.memory.readU32(frame) >>> 0;
         }
     }
 
@@ -1005,8 +1008,8 @@ class Dispatcher {
 
     /**
      * A call's arguments into its entry's own array, which the handler reads
-     * and this layer writes over on the next call -- a handler that answers
-     * later than it returns keeps the array (see `settleLate`).
+     * and this layer writes over on the next call. A handler with work
+     * left after it returns keeps the array (see `settleLate`).
      *
      * @param {Entry} entry @param {Int32Array | null} regs
      * @param {number} pushed @param {number} esp
@@ -1298,14 +1301,18 @@ class Dispatcher {
      * @param {any} result @param {CallFrame} frame
      */
     settleLate(entry, args, at, result, frame){
-        // The handler can still read its arguments and frame after another
-        // thread has entered the same function.
-        entry.args = argumentArray(args.length);
-        this.frames[this.depth] = undefined;
+        // A scheduler wait can give the frame back as soon as the handler
+        // returns. Other parked handlers may still be reading their arguments.
+        const parked = this.kinds[at] === PARKED_KIND;
+        if (!(result instanceof HostWait) && !(parked && frame.released))
+        {
+            entry.args = argumentArray(args.length);
+            this.frames[this.depth] = undefined;
+        }
         // A parked call's EAX belongs to whatever wakes the thread, and it
         // carries the wait's own result. Writing a placeholder here would
         // overwrite the answer before the guest ever sees it.
-        if (this.kinds[at] === PARKED_KIND)
+        if (parked)
         {
             return;
         }
@@ -1340,11 +1347,18 @@ class Dispatcher {
             result.onDone = answered;
             return;
         }
-        result.then(answered, ()=>{
+        const threw = ()=>{
             asked.kind = 'threw';
             asked.result = 'threw (was waiting)';
             onCall(asked);
-        });
+        };
+        if (result instanceof HostWait)
+        {
+            result.onDone = answered;
+            result.onThrow = threw;
+            return;
+        }
+        result.then(answered, threw);
     }
 
     /**
@@ -1434,7 +1448,7 @@ class Dispatcher {
         const depth = this.depth;
         const frame = this.frames[depth] ??= {
             name: '', freeStack: 0, callerStack: 0, restingStack: 0, hostReturn: 0,
-            zeroExtends: false, thread: null, at: 0,
+            zeroExtends: false, thread: null, at: 0, released: false,
         };
         frame.name = entry.name;
         frame.freeStack = pushed;
@@ -1626,6 +1640,11 @@ class Dispatcher {
                     kinds[at] = WAITING;
                     late = true;
                 }
+            }
+            else if (result instanceof HostWait)
+            {
+                kinds[at] = WAITING;
+                late = true;
             }
             else if (typeof (/** @type {any} */ (result))?.then === 'function')
             {
@@ -2040,7 +2059,7 @@ class Dispatcher {
         {
             this.innerWeight = TRAP_SAMPLE;
         }
-        const began = this.now();
+        const began = this.rateClock.now();
         try
         {
             this.cross(id);
@@ -2050,7 +2069,7 @@ class Dispatcher {
             const entry = this.functions[id];
             if (entry !== undefined)
             {
-                entry.sampledMs += this.now() - began;
+                entry.sampledMs += this.rateClock.now() - began;
                 entry.sampledCalls++;
             }
             this.innerWeight = outer;
@@ -2104,7 +2123,7 @@ class Dispatcher {
      * thresholds kept for the report.
      */
     measureRates(){
-        const now = this.now();
+        const now = this.rateClock.now();
         const elapsed = now - this.windowStart;
         if (elapsed < RATE_WINDOW_MS)
         {

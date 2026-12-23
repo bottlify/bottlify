@@ -10,6 +10,7 @@
  * worker.
  */
 
+import { idleOn } from '../system/run-link.js';
 import { pacedYield } from '../app.js';
 
 /**
@@ -93,7 +94,8 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
             return paced.yield(pending);
         },
         resumed: paced.resumed,
-        wait({ sleep: idle, deadlineMs, wakes }){
+        wait(until){
+            const { sleep: idle, deadlineMs, wakes } = until;
             // A short deadline may skip idle entirely. Sample before the first
             // pump so a ring during that pump still wakes the final spin.
             if (inbound.closed())
@@ -129,7 +131,7 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
                 const limitMs = Math.min(deadlineMs ?? IDLE_SLEEP_MS, IDLE_SLEEP_MS);
                 counts.yields++;
                 paced.waited();
-                return inbound.idleAsync(limitMs, waitingPost, wakes);
+                return idleOn(until, inbound, limitMs, waitingPost);
             }
             const limit = Math.max(0, Math.min(deadlineMs ?? IDLE_SLEEP_MS, IDLE_SLEEP_MS));
             const started = now();
