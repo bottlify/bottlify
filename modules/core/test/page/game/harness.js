@@ -23,8 +23,8 @@
  * the engine says about itself and leaves the judgement to whoever is driving.
  */
 
-import { createApp } from '../../../src/app.js';
-import { placeHooks, watchFrom } from '../../../src/host/serve.js';
+import { createApp, pagePacing } from '../../../src/app.js';
+import { WORKER_YIELD_MS, placeHooks, watchFrom } from '../../../src/host/serve.js';
 import { rangeFetcher } from '../../../src/bundle-fetch.js';
 import { requireGraphicsWorker } from '../../../src/host/graphics-worker.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../../../src/layers/graphics/webgpu/features.js';
@@ -1898,6 +1898,14 @@ export function createHarness(canvas, how = {}){
                     ...request.cpu } }
                 : {},
             sample: request.profile || request.quantum ? recordSample : undefined,
+            // In a worker the loop goes to its event loop as often as the engine's own worker
+            // does (`serve.js`): on the page's interval a run measured trips no player makes.
+            onRunMemory: typeof window === 'undefined'
+                ? (/** @type {unknown} */ _run, /** @type {() => Promise<void>} */ macrotask,
+                    /** @type {import('../../../src/app-options.js').Nap} */ nap)=>({
+                    pacing: pagePacing({ macrotask, hidden: ()=>false, nap,
+                        yieldMs: WORKER_YIELD_MS }) })
+                : undefined,
             device: {
                 device: handle.device,
                 queue: handle.device.queue,
