@@ -495,65 +495,69 @@ test('the compiled modules a run keeps are paid as they are kept, not their cap 
     });
 
 // Hold the free pages while the child starts, then return them to the parent.
-for (const phase of ['local', 'attach', 'worker'])
+for (const [phase, flat] of /** @type {[string, boolean][]} */ ([['local', false],
+    ['attach', false], ['worker', false], ['worker', true]]))
 {
-    test(`a child whose start finds no pages reports STATUS_NO_MEMORY (${phase})`,
-        { timeout: 120_000 }, async t=>{
-            const concurrency = phase === 'local' ? 1 : 2;
-            /** @type {any} */
-            let run = null;
+    test(`a child whose start finds no pages reports STATUS_NO_MEMORY (${phase}`
+        + `${flat ? ', its parent in one run' : ''})`,
+    { timeout: 120_000 }, async t=>{
+        const concurrency = phase === 'local' ? 1 : 2;
+        /** @type {any} */
+        let run = null;
+        /** @type {number[]} */
+        const held = [];
+        const app = await createApp({ executable: parentOf(1, 1),
+            imagePath: 'C:\\App\\parent.exe', memorySize: (flat ? 1024 : 128) * MiB,
+            cork: { config: { flatSpace: flat } },
+            concurrency, cpu: { cores: 1 }, cache: { budget: 32 * MiB },
+            onRunMemory: (/** @type {any} */ memory)=>{
+                run = memory;
+            },
+            storage: { load: async()=>({ files: [{ path: 'C:\\App\\child.exe',
+                bytes: child }] }) } });
+        try
+        {
             /** @type {number[]} */
-            const held = [];
-            const app = await createApp({ executable: parentOf(1, 1),
-                imagePath: 'C:\\App\\parent.exe', memorySize: 128 * MiB,
-                concurrency, cpu: { cores: 1 }, cache: { budget: 32 * MiB },
-                onRunMemory: (/** @type {any} */ memory)=>{
-                    run = memory;
-                },
-                storage: { load: async()=>({ files: [{ path: 'C:\\App\\child.exe',
-                    bytes: child }] }) } });
-            try
-            {
-                /** @type {number[]} */
-                const codes = [];
-                /** @type {string[]} */
-                const errors = [];
-                app.on('error', (/** @type {any} */ event)=>errors.push(String(event.error)));
-                const attach = t.mock.method(run, 'attach');
-                const beginning = concurrency === 1 ? 'process-child' : 'process-started';
-                app.on(beginning, (/** @type {any} */ event)=>{
-                    if (!/child[.]exe$/i.test(event.image))
-                    {
-                        return;
-                    }
-                    for (let page = run.pages.take(); page !== null; page = run.pages.take())
-                    {
-                        held.push(page.page);
-                    }
-                    if (phase === 'worker')
-                    {
-                        // Leave just enough for the link to the new worker.
-                        const count = Math.ceil(linkBytes(CACHE_CALLS) / PAGE_BYTES);
-                        held.splice(-count).forEach(page=>run.pages.give(page));
-                    }
-                });
-                app.on('process-resumed', (/** @type {any} */ event)=>{
-                    codes.push(event.code >>> 0);
-                    held.splice(0).forEach(page=>run.pages.give(page));
-                });
-                assert.equal(await app.run({ timeoutMs: 60_000 }), 0);
-                assert.ok(held.length === 0 && codes.length === 1, `${codes}`);
-                assert.equal(codes[0], NO_MEMORY, `the child's code: ${codes[0]}, ${errors}`);
-                assert.deepEqual(errors, []);
+            const codes = [];
+            /** @type {string[]} */
+            const errors = [];
+            app.on('error', (/** @type {any} */ event)=>errors.push(String(event.error)));
+            const attach = t.mock.method(run, 'attach');
+            const beginning = concurrency === 1 ? 'process-child' : 'process-started';
+            app.on(beginning, (/** @type {any} */ event)=>{
+                if (!/child[.]exe$/i.test(event.image))
+                {
+                    return;
+                }
+                for (let page = run.pages.take(); page !== null; page = run.pages.take())
+                {
+                    held.push(page.page);
+                }
                 if (phase === 'worker')
                 {
-                    assert.ok(await attach.mock.calls.at(-1)?.result, 'the child joined');
+                    // Leave just enough for the link to the new worker, a run of pages: the
+                    // last ones taken need not be neighbours.
+                    const count = Math.ceil(linkBytes(CACHE_CALLS) / PAGE_BYTES);
+                    held.sort((a, b)=>a - b).splice(-count).forEach(page=>run.pages.give(page));
                 }
-            }
-            finally
-            {
+            });
+            app.on('process-resumed', (/** @type {any} */ event)=>{
+                codes.push(event.code >>> 0);
                 held.splice(0).forEach(page=>run.pages.give(page));
-                await app.dispose();
+            });
+            assert.equal(await app.run({ timeoutMs: 60_000 }), 0);
+            assert.ok(held.length === 0 && codes.length === 1, `${codes}`);
+            assert.equal(codes[0], NO_MEMORY, `the child's code: ${codes[0]}, ${errors}`);
+            assert.deepEqual(errors, []);
+            if (phase === 'worker')
+            {
+                assert.ok(await attach.mock.calls.at(-1)?.result, 'the child joined');
             }
-        });
+        }
+        finally
+        {
+            held.splice(0).forEach(page=>run.pages.give(page));
+            await app.dispose();
+        }
+    });
 }
