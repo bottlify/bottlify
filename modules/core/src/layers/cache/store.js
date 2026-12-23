@@ -13,7 +13,7 @@
  * keeper to let go of (`forgetLater`), as only a keeper writes the index.
  */
 
-import { INDEX_FILES, packFile, readSaved } from '@bottlify/cellar/advanced';
+import { INDEX_FILES, packFile, readSaved, savedBodyWhole } from '@bottlify/cellar/advanced';
 import { utf8 } from '../../system/text.js';
 
 const STORE_NAME = 'bottlify-cache';
@@ -54,17 +54,19 @@ const fileOf = (directory, file)=>directory.getFileHandle(file)
     .then((/** @type {any} */ handle)=>handle.getFile()).catch(notFound);
 
 /**
- * @typedef {{ pack: number, offset: number, length: number }} SavedPlace
+ * @typedef {{ pack: number, offset: number, length: number, sum: number | null }} SavedPlace
+ *     `sum`: what its bytes are held against, null where the disk was sure to hold them
  * @typedef {{ bodies: Map<string, SavedPlace>, modified: number,
- *     slice: (body: SavedPlace) => Blob }} SavedStore
+ *     slice: (body: SavedPlace) => Blob,
+ *     whole: (body: SavedPlace) => Promise<boolean> }} SavedStore
  */
 
 /**
- * The bodies the store holds as its last saved index names them, read without
- * opening anything for writing (a page asking, the engine elsewhere): each
- * body's pack and place, by name, those past their pack's end left out, and
- * when the index was last written (`modified`). Null where there is no store
- * or no index; an error of the origin's other than a file not found rejects.
+ * The bodies the store holds as its last saved index names them, nothing
+ * opened for writing (a page asking, the engine elsewhere): each one's place,
+ * by name, those past their pack's end left out; whether its bytes there are
+ * its own (`whole`, asked before they are used); and when the index was
+ * written. Null with no store or no index; the origin's other errors reject.
  *
  * @param {any} root  the origin's file system
  * @returns {Promise<SavedStore | null>}
@@ -107,8 +109,14 @@ export async function readStore(root){
             bodies.set(body, place);
         }
     }
-    return { bodies, modified, slice: ({ pack, offset, length })=>/** @type {Blob} */ (
-        packs.get(pack)).slice(offset, offset + length) };
+    /** @param {SavedPlace} body */
+    const slice = ({ pack, offset, length })=>/** @type {Blob} */ (packs.get(pack))
+        .slice(offset, offset + length);
+    // The store's packs are not flushed while a run goes on: a power cut may have lost bytes
+    // the index names. Read only where the disk was not sure to hold them.
+    const whole = async(/** @type {SavedPlace} */ body)=>body.sum === null
+        || savedBodyWhole(body, new Uint8Array(await slice(body).arrayBuffer()));
+    return { bodies, modified, slice, whole };
 }
 
 /**
