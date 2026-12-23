@@ -1277,6 +1277,7 @@ export function createMsiFunctions(host){
             const db = await openDatabase(await openCompound({
                 size: stat.size,
                 read: (offset, length)=>host.files.read(node, offset, length),
+                readInto: (offset, length, put)=>host.files.readInto(node, offset, length, put),
             }));
             // Read where it lies, the file stays open until a commit replaces it.
             readers.set(db, node);
@@ -1305,7 +1306,8 @@ export function createMsiFunctions(host){
             return ERROR_PATCH_PACKAGE_OPEN_FAILED;
         }
         const patch = await openPatch({ size: stat.size,
-            read: (offset, length)=>host.files.read(node, offset, length) });
+            read: (offset, length)=>host.files.read(node, offset, length),
+            readInto: (offset, length, put)=>host.files.readInto(node, offset, length, put) });
         if (typeof patch === 'number')
         {
             host.files.close(node);

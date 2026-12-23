@@ -7,15 +7,12 @@
 import { allocationPerAwait } from '../../../../../../tools/fixtures/allocation.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE, UNDER_WAY, answerStoreAsks, storeClient }
+import { STORE_SPACE, UNDER_WAY, answerStoreAsks, storeClient }
     from './store-relay.js';
 import { testCache } from '../../cache/testing.fixture.js';
 import { createCacheTranslationStore, sharedRecords } from './translation-store.js';
-import { createLinkMemory, createMemory, createReader, linkBytes, openKeeper, openLink }
+import { createLinkMemory, createMemory, linkBytes, openLink }
     from '@bottlify/cellar';
-import { cacheSpace } from '../../cache/module.js';
-import { opfsDisk } from '../../filesystem/internal/opfs-disk.js';
-import { fakeOpfs } from '../../filesystem/internal/opfs.fixture.js';
 import { LINK_BYTES } from './executor-channel.js';
 import { frame, framing } from '../../../../../cork/src/runtime/record-frame.js';
 import { linkSide } from '../../../system/run-link.js';
@@ -47,8 +44,7 @@ function linked(answerer, frames = recordFrames){
     links.push(process, executor);
     process.serve().catch(()=>{});
     executor.serve().catch(()=>{});
-    const client = storeClient({ ask: (method, args)=>executor.ask('store', method, args, 5000),
-        call: (method, args)=>executor.call('store', method, args),
+    const client = storeClient({ call: (method, args)=>executor.call('store', method, args),
         tell: (method, args)=>executor.tell('store', method, args) }, frames);
     return { client, crossed };
 }
@@ -187,13 +183,12 @@ test('a relay that lays records for its executors over a store or a space that c
     answerStoreAsks({ store: copying, failed });
 });
 
-test('a put, an addition, a touch and a function kept reach the process across the link',
+test('a put, an addition and a touch reach the process across the link',
     async()=>{
         /** @type {any[]} */
         const reached = [];
         const made = await testCache();
-        const kept = made.space(KEPT_SPACE, KEPT_OPTIONS);
-        const answerer = answerStoreAsks({ failed: detail=>assert.fail(detail), kept,
+        const answerer = answerStoreAsks({ failed: detail=>assert.fail(detail),
             store: { get: async()=>null,
                 put: async(key, bytes, options)=>{
                     reached.push(['put', key, [...bytes], options]);
@@ -209,53 +204,13 @@ test('a put, an addition, a touch and a function kept reach the process across t
         client.store.put('r/1', Uint8Array.of(1, 2, 3), { needs: 'sse2' });
         client.store.append?.('blocks', new Uint8Array(8).subarray(2, 4).fill(5));
         client.store.touch?.('r/1');
-        client.kept()?.space.put('f1', Uint8Array.of(9));
-        for (let turn = 0; turn < 50 && kept.look('f1') !== 'hot'; turn++)
+        for (let turn = 0; turn < 50 && reached.length < 3; turn++)
         {
             await new Promise(resolve=>setTimeout(resolve, 1));
         }
-        assert.equal(kept.with('f1', body=>body[0]), 9);
         assert.deepEqual(reached, [['put', 'r/1', [1, 2, 3], { needs: 'sse2' }],
             ['append', 'blocks', [5, 5]], ['touch', 'r/1']]);
     });
-
-test('the translator\'s functions stay in the run\'s cache however long idle; others go', async()=>{
-    const made = await testCache({ coldAfterMs: 1000 });
-    const kept = made.space(KEPT_SPACE, KEPT_OPTIONS);
-    const other = made.space('reads');
-    assert.equal(kept.put('f', new Uint8Array(64).fill(7)), true);
-    assert.equal(other.put('r', new Uint8Array(64).fill(8)), true);
-    made.idle(5000);
-    assert.equal(other.look('r'), null, 'a body of another space idle past coldAfterMs: gone');
-    assert.equal(kept.with('f', body=>body[0]), 7, 'a function idle as long: still there');
-});
-
-test('an executor reads and writes functions in place and joins its translation workers', async()=>{
-    const made = await testCache();
-    const keeper = /** @type {any} */ (made.keeper);
-    /** @type {any[]} */
-    const sent = [];
-    const client = storeClient({ ask: (method, args)=>{
-        sent.push({ method, args });
-        return made.reader.reserve('scratch', 2)?.byteOffset ?? -1;
-    }, call: async()=>null, tell: (method, args)=>{
-        sent.push({ method, args });
-    } }, recordFrames);
-    assert.equal(client.kept(), null, 'none before the executor is joined');
-    client.join({ shared: keeper.shared });
-    const kept = /** @type {import('../engine.js').KeptStore} */ (client.kept());
-    assert.equal(kept.prefix, `${KEPT_SPACE}/`);
-    made.space(KEPT_SPACE, KEPT_OPTIONS).put('f1', Uint8Array.of(1, 2, 3));
-    assert.deepEqual(kept.space.with('f1', body=>[...body]), [1, 2, 3], 'read in place');
-    const bytes = Uint8Array.of(9, 9);
-    assert.equal(kept.space.put('f2', bytes), true);
-    made.reader.abandon('scratch');
-    assert.deepEqual(sent, [{ method: 'keepRoom', args: ['f2', 2] },
-        { method: 'kept', args: ['f2', true] }]);
-    // A worker joined through the executor is handed the cache the executor was.
-    const joined = /** @type {any} */ (kept.join?.());
-    assert.ok(joined.shared.memory instanceof WebAssembly.Memory);
-});
 
 test('a record the store did not write or read is said, and a read that failed is answered as none',
     async()=>{
@@ -312,8 +267,7 @@ function linkedInRun(options, run = inRun){
     links.push(process, executor);
     process.serve().catch(()=>{});
     executor.serve().catch(()=>{});
-    return storeClient({ ask: (method, args)=>executor.ask('store', method, args, 5000),
-        call: (method, args)=>executor.call('store', method, args),
+    return storeClient({ call: (method, args)=>executor.call('store', method, args),
         tell: (method, args)=>executor.tell('store', method, args) }, recordFrames);
 }
 
@@ -323,13 +277,12 @@ function linkedInRun(options, run = inRun){
 for (const length of [300 << 10, 3 << 20])
 {
     test(`a record of ${length} bytes crosses the executor's link whole both ways: asked,`
-        + ' put, added to and kept', async()=>{
+        + ' put and added to', async()=>{
         const record = new Uint8Array(length).map((_, i)=>(i * 31) ^ (i >>> 8));
         /** @type {[string, string, number][]} */
         const reached = [];
         const made = await testCache();
-        const kept = made.space(KEPT_SPACE, KEPT_OPTIONS);
-        const client = linkedInRun({ failed: detail=>assert.fail(detail), kept,
+        const client = linkedInRun({ failed: detail=>assert.fail(detail),
             store: {
                 get: async key=>(key === 'r/1' ? record.slice() : null),
                 put: async(key, bytes)=>{
@@ -347,13 +300,11 @@ for (const length of [300 << 10, 3 << 20])
         client.join(made.join());
         client.store.put('r/2', record);
         client.store.append?.('blocks', record);
-        client.kept()?.space.put('f1', record);
-        for (let turn = 0; turn < 200 && kept.look('f1') !== 'hot'; turn++)
+        for (let turn = 0; turn < 200 && reached.length < 2; turn++)
         {
             await new Promise(resolve=>setTimeout(resolve, 1));
         }
         assert.deepEqual(reached, [['put', 'r/2', length], ['append', 'blocks', length]]);
-        assert.equal(kept.with('f1', body=>body.length), length);
         const now = inRun.figures().places;
         assert.equal(now.small.used + now.runBytes, small.used + runBytes,
             'every place given back');
@@ -612,7 +563,7 @@ test('a record asked for as the link closes is a miss, compressed or not there',
     await store.put('compressed', new Uint8Array(4096).fill(17));
     /** @type {string[]} */
     const asked = [];
-    const client = storeClient({ ask: ()=>assert.fail(), call(method){
+    const client = storeClient({ call(method){
         asked.push(method);
         return Promise.reject(new Error('closed'));
     }, tell: ()=>assert.fail('nothing was laid to release') }, recordFrames);
@@ -643,7 +594,7 @@ test('allocation for requesting an inflation room', async t=>{
         last = args[1];
         return refused;
     };
-    const client = storeClient({ ask: ()=>assert.fail(), call, tell: ()=>assert.fail() },
+    const client = storeClient({ call, tell: ()=>assert.fail() },
         recordFrames);
     const joined = made.join();
     client.join(joined, sharedRecords(store, joined));
@@ -661,123 +612,3 @@ test('allocation for requesting an inflation room', async t=>{
     assert.ok(heap < 720, `${heap} B/request`);
 });
 
-test('a kept function crosses a full link arena through its final cache body', async t=>{
-    const made = await testCache();
-    const kept = made.space(KEPT_SPACE, KEPT_OPTIONS);
-    const shape = { capacity: LINK_BYTES, words: 2 };
-    const memory = createLinkMemory({ ...shape, memory: inRun.memory,
-        at: inRun.place(linkBytes(shape)) });
-    const losses = /** @type {string[]} */ ([]);
-    const answer = answerStoreAsks({ store: null, failed: detail=>losses.push(detail), kept });
-    const receiver = openLink(memory.a, { store: answer.handlers });
-    const sender = openLink(memory.b, {}, { arena: { memory: inRun.memory,
-        take: ()=>-1, give: ()=>assert.fail() } });
-    t.after(()=>{
-        sender.close();
-        receiver.close();
-    });
-    const client = storeClient({ call: async()=>assert.fail(),
-        ask: (method, args)=>sender.ask('store', method, args, 5000),
-        tell: (method, args)=>sender.tell('store', method, args) }, recordFrames);
-    client.join(made.join());
-    const space = client.kept()?.space;
-    assert.ok(space);
-    for (const length of [31, 143564, 65536, 274704, 3 << 20])
-    {
-        const bytes = Uint8Array.from({ length }, (_, i)=>i ^ (i >>> 8));
-        const name = 'fn' + length;
-        const sent = space.put(name, bytes);
-        receiver.pump();
-        assert.deepEqual(losses, []);
-        assert.ok(sent);
-        assert.equal(space.with(name, body=>body.every((byte, i)=>bytes[i] === byte)
-            && body.length === length), true);
-    }
-});
-
-test('a kept function on the run\'s disk comes back for an executor that looks for it, asked for'
-    + ' once until the process has answered', async t=>{
-    const keeper = await openKeeper({ budget: 2 << 20, segmentBytes: 1 << 20,
-        disk: opfsDisk(fakeOpfs().root) });
-    await keeper.ready();
-    t.after(()=>keeper.close());
-    let raised = 0;
-    const reader = createReader({ shared: keeper.shared, keeper: { ownThread: true,
-        reserve: keeper.reserve, raise: name=>keeper.raise(name),
-        raiseLater: name=>{
-            raised++;
-            keeper.raise(name);
-        },
-        drop: name=>{
-            keeper.drop(name);
-        } } });
-    const kept = cacheSpace(reader, KEPT_SPACE, KEPT_OPTIONS);
-    const answer = answerStoreAsks({ store: null, kept, failed: detail=>assert.fail(detail) });
-    const { client } = linked(answer);
-    client.join({ shared: keeper.shared });
-    const space = client.kept()?.space;
-    assert.ok(space);
-    assert.ok(kept.put('function', Uint8Array.of(9, 8, 7)));
-    // Other bodies of the run take the room: the function goes to the disk.
-    const other = cacheSpace(reader, 'other');
-    for (let n = 0; n < 16; n++)
-    {
-        assert.ok(other.put(`b${n}`, new Uint8Array(256 << 10).fill(n)));
-    }
-    assert.equal(space.look?.('function'), 'cold');
-    assert.equal(space.with('absent', ()=>true), undefined);
-    for (let look = 0; look < 100; look++)
-    {
-        assert.equal(space.with('function', ()=>true), undefined, 'not waited for');
-    }
-    for (let turn = 0; turn < 100 && space.with('function', ()=>true) === undefined; turn++)
-    {
-        await new Promise(resolve=>setImmediate(resolve));
-    }
-    assert.deepEqual(space.with('function', body=>[...body]), [9, 8, 7]);
-    assert.ok(raised >= 1 && raised < 10, `${raised} times brought back`);
-});
-
-test('a function has one writer until it commits, fails or its executor ends', async()=>{
-    const made = await testCache();
-    const local = made.space(KEPT_SPACE, KEPT_OPTIONS);
-    const open = ()=>answerStoreAsks({ store: null, kept: made.space(KEPT_SPACE, KEPT_OPTIONS),
-        failed: detail=>assert.fail(detail) });
-    const first = open();
-    const second = open();
-    const key = 'function';
-    const data = Uint8Array.of(9, 8, 7);
-    assert.ok(first.handlers.keepRoom(key, 3) >= 0);
-    assert.equal(second.handlers.keepRoom(key, 3), UNDER_WAY);
-    assert.equal(local.put(key, data), false);
-    assert.equal(local.fill(key, 3, ()=>assert.fail()), false);
-    first.end();
-    assert.ok(second.handlers.keepRoom(key, 3) >= 0);
-    second.handlers.kept(key, false);
-    assert.equal(local.look(key), null);
-    const at = second.handlers.keepRoom(key, 3);
-    assert.ok(at >= 0);
-    new Uint8Array(made.keeper.shared.memory.buffer, at, 3).set(data);
-    first.handlers.kept(key, true);
-    assert.equal(local.with(key, ()=>true), undefined);
-    second.handlers.kept(key, true);
-    assert.deepEqual(local.with(key, body=>[...body]), [...data]);
-});
-
-test('a failed function fill gives back its room and a cache refusal is reported once', async()=>{
-    const made = await testCache({ budget: 1 << 20, segmentBytes: 1 << 20 });
-    const losses = /** @type {string[]} */ ([]);
-    const kept = made.space(KEPT_SPACE, KEPT_OPTIONS);
-    const { client } = linked(answerStoreAsks({ store: null, kept,
-        failed: detail=>losses.push(detail) }));
-    client.join(made.join());
-    const space = client.kept()?.space;
-    assert.ok(space?.fill);
-    assert.throws(()=>space.fill?.('f', 32, ()=>{ throw new Error('incomplete'); }), /incomplete/);
-    assert.equal(space.fill('f', 32, into=>into.fill(7)), true);
-    assert.equal(space.fill('big', 2 << 20, ()=>assert.fail()), false);
-    assert.equal(kept.with('f', body=>body[0]), 7);
-    assert.equal(client.counts.refused, 1);
-    assert.equal(losses.length, 1);
-    assert.match(losses[0], /did not write big: no room/);
-});

@@ -23,7 +23,7 @@ import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
 import { playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
 import { guestMemory } from './played-fixtures.js';
-import { placeRings } from './ring.js';
+import { SAMPLE_WORDS, placeRings } from './ring.js';
 
 /**
  * @param {string} api @param {Awaited<ReturnType<typeof guestMemory>>} memory
@@ -120,6 +120,8 @@ async function reports(t, api, large){
             gathered = size;
             return run.place(size);
         } } });
+    assert.equal(gathered, 8 * SAMPLE_WORDS, 'only the figures at open');
+    gathered = 0;
     const textures = large ? 64 : 0;
     const { played, device, present } = program(api, memory, sender, textures);
     /** @type {any} */

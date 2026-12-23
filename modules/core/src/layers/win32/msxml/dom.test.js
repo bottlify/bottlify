@@ -302,3 +302,38 @@ test('past 4 GiB the DOM answers its interfaces, strings and VARIANTs whole', ()
     h.call(h.ptr(list), 'get_length', length);
     assert.equal(h.u32(length), 2);
 });
+
+for (const [pointerSize, base] of /** @type {[4 | 8, number][]} */ ([[4, 0], [8, 2 ** 33]]))
+{
+    test(`a VARIANT given by value holds its string's or node's whole address, ${pointerSize * 8}`
+        + '-bit', ()=>{
+        const h = harness({ pointerSize, base });
+        // Four dwords, the value's high one whatever the caller's stack held in 32-bit code.
+        const given = (/** @type {number} */ vt, /** @type {number} */ address)=>
+            [vt, 0, address | 0, pointerSize === 8 ? Math.floor(address / 2 ** 32) : -1];
+        const [VT_BYREF, VT_VARIANT, VT_DISPATCH] = [0x4000, 12, 9];
+        h.call(h.document, 'loadXML', h.bstr('<root><old/></root>'), h.out());
+        const element = h.out();
+        h.call(h.document, 'get_documentElement', element);
+        const root = h.ptr(element);
+        assert.equal(h.call(root, 'setAttribute', h.bstr('a'), ...given(VT_BSTR, h.bstr('one'))),
+            0);
+        // A script's variable: a VARIANT that points at a VARIANT that holds the string.
+        const cell = h.out();
+        h.out();
+        h.guest.set16(cell, VT_BSTR);
+        h.guest.setPtr(cell + 8, h.bstr('two'));
+        assert.equal(h.call(root, 'setAttribute', h.bstr('b'),
+            ...given(VT_BYREF | VT_VARIANT, cell)), 0);
+        const [old, made] = [h.out(), h.out()];
+        h.call(root, 'get_firstChild', old);
+        const NODE_ELEMENT = h.bstr('element');
+        assert.equal(h.call(h.document, 'createNode', ...given(VT_BSTR, NODE_ELEMENT),
+            h.bstr('new'), 0, made), 0);
+        assert.equal(h.call(root, 'insertBefore', h.ptr(made), ...given(VT_DISPATCH, h.ptr(old)),
+            0), 0);
+        const xml = h.out();
+        h.call(root, 'get_xml', xml);
+        assert.equal(h.readBstr(h.ptr(xml)), '<root a="one" b="two"><new/><old/></root>');
+    });
+}

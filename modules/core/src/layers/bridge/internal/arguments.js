@@ -34,6 +34,10 @@ export const ArgumentKind = Object.freeze({
     F64: 5,
     /** A structure wider than eight bytes: the slot points at the caller's copy. */
     STRUCT: 6,
+    /** A signed pointer-sized integer, whole. */
+    IPTR: 7,
+    /** An unsigned one. */
+    UPTR: 8,
 });
 
 /**
@@ -50,7 +54,7 @@ export const ArgumentKind = Object.freeze({
  *
  * @typedef {{ quadwords?: number[] | null, floats?: Record<number, 'f32' | 'f64'> | null,
  *     structs?: Record<number, number> | null, addresses?: number[] | null,
- *     sizes?: number[] | null }} Declared
+ *     sizes?: number[] | null, numbers?: Record<number, 'iptr' | 'uptr'> | null }} Declared
  */
 
 /**
@@ -62,7 +66,7 @@ export const ArgumentKind = Object.freeze({
  * @returns {ArgumentPlan}
  */
 export function argumentPlan(count, declared){
-    const { quadwords, floats, structs, addresses, sizes } = declared;
+    const { quadwords, floats, structs, addresses, sizes, numbers } = declared;
     /** @type {number[][]} */
     const slots = [];
     for (let word = 0; word < count;)
@@ -75,7 +79,9 @@ export function argumentPlan(count, declared){
                     : quadwords?.includes(word) ? [ArgumentKind.QUAD, 2]
                         : addresses?.includes(word) ? [ArgumentKind.PTR, 1]
                             : sizes?.includes(word) ? [ArgumentKind.SIZE, 1]
-                                : [ArgumentKind.WORD, 1];
+                                : numbers?.[word] === 'iptr' ? [ArgumentKind.IPTR, 1]
+                                    : numbers?.[word] === 'uptr' ? [ArgumentKind.UPTR, 1]
+                                        : [ArgumentKind.WORD, 1];
         slots.push([kind, word, words]);
         word += words;
     }
@@ -115,6 +121,18 @@ const addressOf = (low, high)=>(high !== 0 && high < ADDRESS_HIGH
 const pointerOf = (low, high)=>(high !== 0 && high < ADDRESS_HIGH ? high * 2 ** 32 + low : low);
 
 /**
+ * A pointer-sized integer as a slot holds it: a number, or a bigint where a number would drop
+ * its low bits (as system/layout.js reads such a field).
+ *
+ * @param {number} low @param {number} high @param {boolean} signed
+ */
+const numberOf = (low, high, signed)=>{
+    const value = (signed ? high | 0 : high >>> 0) * 2 ** 32 + (low >>> 0);
+    return Number.isSafeInteger(value) ? value
+        : BigInt(signed ? high | 0 : high >>> 0) << 32n | BigInt(low >>> 0);
+};
+
+/**
  * Reads an x86-64 call's arguments as the x64 convention passes them - the
  * first four slots in RCX, RDX (kept in R11), R8 and R9, a float among them in
  * its XMM register, the rest on the stack past the return address and the 32
@@ -126,7 +144,7 @@ const pointerOf = (low, high)=>(high !== 0 && high < ADDRESS_HIGH ? high * 2 ** 
  * @param {{ readReg64(name: string): bigint, readXmm(index: number): ArrayLike<number> }} cpu
  * @param {{ readU32(address: number): number }} memory
  * @param {number} rsp  the trap's RSP, its return address there
- * @param {number[]} args @param {number[]} high
+ * @param {(number | bigint)[]} args @param {number[]} high
  */
 export function readLongArguments(plan, cpu, memory, rsp, args, high){
     const { kinds, word: first, words: sizes, count } = plan;
@@ -177,7 +195,9 @@ export function readLongArguments(plan, cpu, memory, rsp, args, high){
         high[word] = upper;
         args[word] = kind === ArgumentKind.PTR ? addressOf(low, upper)
             // A size past a dword is the largest one: a handler clamps, never wraps.
-            : kind === ArgumentKind.SIZE && upper !== 0 ? -1 : low;
+            : kind === ArgumentKind.SIZE && upper !== 0 ? -1
+                : kind === ArgumentKind.IPTR || kind === ArgumentKind.UPTR
+                    ? numberOf(low, upper, kind === ArgumentKind.IPTR) : low;
         if (words === 2 && word + 1 < count)
         {
             args[word + 1] = upper | 0;
@@ -200,6 +220,19 @@ export const wholeAddresses = (addresses, args, high)=>{
         {
             args[at] = upper * 2 ** 32 + (args[at] >>> 0);
         }
+    }
+};
+
+/**
+ * The same of each declared pointer-sized integer: the number the slot holds, by its sign.
+ *
+ * @param {Record<number, 'iptr' | 'uptr'> | null | undefined} numbers
+ * @param {any[]} args @param {number[]} high
+ */
+export const wholeNumbers = (numbers, args, high)=>{
+    for (const [at, kind] of Object.entries(numbers ?? {}))
+    {
+        args[+at] = numberOf(args[+at], high[+at], kind === 'iptr');
     }
 };
 
@@ -244,7 +277,7 @@ export function zeroExtendsOf(fn){
  * it (`zeroExtendsOf`): a bigint whole; a quadword answered the 32-bit way,
  * its high half for EDX (`high`), the two halves whole; a zero-extended kind
  * by its low dword, or whole where the handler answered an address past
- * 4 GiB; any other dword sign-extended.
+ * 4 GiB; any other sign-extended, a LONG_PTR past a dword whole.
  *
  * @param {number | bigint} result @param {number | null} high @param {boolean} zeroExtends
  * @returns {bigint}
@@ -258,8 +291,18 @@ export function longAnswer(result, high, zeroExtends){
     {
         return BigInt(high) << 32n | BigInt(result >>> 0);
     }
-    return zeroExtends ? BigInt(unsignedAddress(result)) : BigInt.asUintN(64, BigInt(result | 0));
+    return zeroExtends ? BigInt(unsignedAddress(result))
+        : BigInt.asUintN(64, BigInt(signedAnswer(result)));
 }
+
+/**
+ * An answer of any other kind as RAX takes it: a dword by its sign, a pointer-sized integer past
+ * one as the handler answered it.
+ *
+ * @param {number} result
+ */
+export const signedAnswer = result=>(Math.abs(result) >= 2 ** 32 && Number.isSafeInteger(result)
+    ? result : result | 0);
 
 /**
  * An answer of a zero-extended kind as a number RAX takes: a dword by its low

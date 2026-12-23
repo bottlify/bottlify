@@ -20,9 +20,10 @@ import { imagePlace } from './controls.js';
 import { PBM_SETRANGE, PBM_SETPOS } from '../comctl32/progress.js';
 import {
     TVM_INSERTITEMA, TVM_EXPAND, TVM_SELECTITEM, TVS_HASBUTTONS, TVS_HASLINES,
-    TVS_LINESATROOT, TVS_CHECKBOXES, TVS_SHOWSELALWAYS, TVITEM, TVINSERTSTRUCT,
+    TVS_LINESATROOT, TVS_CHECKBOXES, TVS_SHOWSELALWAYS,
     TVIF_TEXT, TVIF_STATE, TVIF_CHILDREN, TVIS_STATEIMAGEMASK,
 } from '../comctl32/treeview.js';
+import * as structs from '../comctl32/structs.js';
 import { decodePng, encodePng } from './png.fixture.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
@@ -586,6 +587,7 @@ test('byte-exact: a dialog with a push button, a static and a check box paints a
         assert.notEqual(tree, 0);
         /** @param {number} parent @param {string} text @param {any} [opts] */
         const insertTree = (parent, text, opts = {})=>{
+            const [TVITEM, TVINSERTSTRUCT] = [structs.TVITEM.at(4), structs.TVINSERTSTRUCT.at(4)];
             put32(INS2 + TVINSERTSTRUCT.hParent, parent);
             put32(INS2 + TVINSERTSTRUCT.hInsertAfter, 0xffff0002);
             const item = INS2 + TVINSERTSTRUCT.item;
@@ -2212,15 +2214,11 @@ test('the thumb of a window\'s own scroll bar is dragged, and the window scrolls
         await context.pump(dialog);
         context.fns.GetWindowRect.handler([edit, OUT]);
         const [top, right] = [4, 8].map(at=>context.memory.u32(OUT + at));
-        // The press on the thumb, at the top of the track inside the edge;
-        // then what the pointer does while the edit holds the mouse, in its
-        // client coordinates, as the input layer hands it on.
+        // The press on the thumb, at the top of the track inside the edge; then the pointer at
+        // the foot of the text, which is past the track's end for the thumb, and let go there.
         context.mouse(WM_LBUTTONDOWN, right - 10, top + 2 + 16 + 2);
-        for (const [message, y] of [[WM_MOUSEMOVE, 400], [WM_LBUTTONUP, 400]])
-        {
-            context.queue.post({ hwnd: edit, message, wParam: 0, lParam: (y << 16 | 100) >>> 0,
-                time: 0 });
-        }
+        context.mouse(WM_MOUSEMOVE, right - 100, top + 76);
+        context.mouse(WM_LBUTTONUP, right - 100, top + 76);
         await context.pump(dialog);
         const first = context.fns.SendMessageA.handler([edit, EM_GETFIRSTVISIBLELINE, 0, 0]);
         const lines = context.fns.SendMessageA.handler([edit, EM_GETLINECOUNT, 0, 0]);

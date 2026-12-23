@@ -22,8 +22,9 @@
  */
 
 import { readText } from './unicode.js';
-import { after } from './controls.js';
+import { after } from '../common/after.js';
 import { isFatalBox } from './fatal.js';
+import { TEMPLATE_CLASS, dialogTemplate } from '../common/dialog-template.js';
 import { wholeAddress } from '../common/pointers.js';
 
 const WM_INITDIALOG = 0x0110;
@@ -31,7 +32,6 @@ const WM_COMMAND = 0x0111;
 const BN_CLICKED = 0;
 
 const WS_POPUP = 0x80000000;
-const WS_CHILD = 0x40000000;
 const WS_VISIBLE = 0x10000000;
 const WS_CAPTION = 0x00c00000;
 const WS_SYSMENU = 0x00080000;
@@ -40,7 +40,6 @@ const WS_TABSTOP = 0x00010000;
 const WS_EX_TOPMOST = 0x00000008;
 const DS_MODALFRAME = 0x0080;
 const DS_SYSMODAL = 0x0002;
-const DS_SETFONT = 0x0040;
 const DS_NOIDLEMSG = 0x0100;
 const BS_PUSHBUTTON = 0;
 const BS_DEFPUSHBUTTON = 1;
@@ -58,9 +57,6 @@ const MB_TASKMODAL = 0x2000;
 const MB_TOPMOST = 0x40000;
 const MB_RIGHT = 0x80000;
 
-/** The template's class atoms for the two system classes it names. */
-const BUTTON_ATOM = 0x0080;
-const STATIC_ATOM = 0x0082;
 
 /** The message text's control, as Windows' own template numbers it. */
 const TEXT_ID = 0xffff;
@@ -309,69 +305,26 @@ export function createMessageBoxFunctions({ host, call, procedure, measure, fram
      * @param {{ id: number, label: string }[]} buttons
      */
     const template = (text, caption, type, buttons)=>{
-        /** @type {number[]} */
-        const bytes = [];
-        const emit16 = (/** @type {number} */ value)=>bytes.push(value & 0xff, value >>> 8 & 0xff);
-        const emit32 = (/** @type {number} */ value)=>{
-            emit16(value & 0xffff);
-            emit16(value >>> 16);
-        };
-        const emitWide = (/** @type {string} */ value)=>{
-            for (let index = 0; index < value.length; index++)
-            {
-                emit16(value.charCodeAt(index));
-            }
-            emit16(0);
-        };
-        const align = ()=>{
-            while (bytes.length % 4 !== 0)
-            {
-                bytes.push(0);
-            }
-        };
         // A system-modal box - MB_SYSTEMMODAL without MB_TASKMODAL, which
         // overrides it - is a DS_SYSMODAL dialog: topmost, and without the
         // modal frame's WS_EX_DLGMODALFRAME every other box has.
         const systemModal = (type & (MB_SYSTEMMODAL | MB_TASKMODAL)) === MB_SYSTEMMODAL;
         const topmost = systemModal || (type & MB_TOPMOST) !== 0;
-        emit32(WS_POPUP | WS_CAPTION | WS_SYSMENU | (systemModal ? DS_SYSMODAL : DS_MODALFRAME)
-            | DS_SETFONT | DS_NOIDLEMSG);
-        emit32(topmost ? WS_EX_TOPMOST : 0);
-        emit16(1 + buttons.length);
-        for (let index = 0; index < 4; index++)
-        {
-            emit16(0);
-        }
-        emit16(0);
-        emit16(0);
-        emitWide(caption);
-        emit16(8);
-        emitWide('MS Shell Dlg');
-        /** @param {number} style @param {number} id @param {number} atom @param {string} title */
-        const item = (style, id, atom, title)=>{
-            align();
-            emit32((WS_CHILD | WS_VISIBLE | style) >>> 0);
-            emit32(0);
-            for (let index = 0; index < 4; index++)
-            {
-                emit16(0);
-            }
-            emit16(id);
-            emit16(0xffff);
-            emit16(atom);
-            emitWide(title);
-            emit16(0);
-        };
-        item(WS_GROUP | SS_NOPREFIX | ((type & MB_RIGHT) !== 0 ? SS_RIGHT : SS_LEFT), TEXT_ID,
-            STATIC_ATOM, text);
         const pressed = messageBoxDefault(type);
-        for (const [index, button] of buttons.entries())
-        {
-            item(WS_TABSTOP | (index === 0 ? WS_GROUP : 0)
-                | (button.id === pressed ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON),
-            button.id, BUTTON_ATOM, button.label);
-        }
-        return Uint8Array.from(bytes);
+        return dialogTemplate({
+            style: WS_POPUP | WS_CAPTION | WS_SYSMENU | (systemModal ? DS_SYSMODAL : DS_MODALFRAME)
+                | DS_NOIDLEMSG,
+            exStyle: topmost ? WS_EX_TOPMOST : 0,
+            title: caption,
+            font: { points: 8, face: 'MS Shell Dlg' },
+            items: [
+                { id: TEXT_ID, type: TEMPLATE_CLASS.static, text, style: WS_VISIBLE | WS_GROUP
+                    | SS_NOPREFIX | ((type & MB_RIGHT) !== 0 ? SS_RIGHT : SS_LEFT) },
+                ...buttons.map(({ id, label }, index)=>({ id, type: TEMPLATE_CLASS.button,
+                    text: label, style: WS_VISIBLE | WS_TABSTOP | (index === 0 ? WS_GROUP : 0)
+                        | (id === pressed ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON) })),
+            ],
+        });
     };
 
     /**

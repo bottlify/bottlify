@@ -981,7 +981,8 @@ test('a distant access on one branch leaves the parent window open for its sibli
 test('reads at addresses the code fixes take the function\'s delta, not a window', ()=>{
     /** The windows checked in one block's code. @param {number[]} bytes */
     const windows = bytes=>[...planRegion(regionOf([...bytes, 0xf4]).blocks,
-        { masked: true, frames: true }).blocks[0].values()].flatMap(one=>one.checks ?? []).length;
+        { masked: true, readsTested: true }).blocks[0].values()]
+        .flatMap(one=>one.checks ?? []).length;
     /** mov eax, [address] @param {number} address */
     const read = address=>[0xa1, ...new Uint8Array(Uint32Array.of(address).buffer)];
     /** mov [address], eax @param {number} address */

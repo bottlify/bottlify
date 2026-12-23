@@ -23,7 +23,9 @@ const COMPILED = compiled;
 import * as sources from './d3d10-inguest.js';
 import { DATA, equivalence, random } from '../../../../scripts/guest-code/equivalence.mjs';
 import { FLAG_SLOW_PATH, SHADOW } from './block.js';
-import { ID3D10DEVICE_SLOTS } from './d3d10.js';
+import { ID3D10BUFFER_SLOTS, ID3D10DEVICE_SLOTS } from './d3d10.js';
+import { ID3D11DEVICECONTEXT_SLOTS } from './d3d11.js';
+import { parametersOf, partsOf } from '../../../system/signature.js';
 import { BUFFER10 } from './d3d10-ring.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
 
@@ -44,6 +46,33 @@ const BLOCK = DATA + 0x100;
 const RING = BLOCK + 0x1800;
 const RING_BYTES = 0x400;
 const ARRAYS = RING + RING_BYTES;
+
+test('a routine takes each address of its method\'s signature whole, past 4 GiB too', ()=>{
+    // An interface lies where the engine published it, below 4 GiB, and the instances are
+    // the host's: neither is read through its high half.
+    const below = /^(?:const )?ID3D1[01]\w+ \*\w+$|ClassInstance/;
+    /** The routines no method's slot holds: what the others call. @type {string[]} */
+    const shared = [];
+    for (const [name, { params }] of Object.entries(COMPILED))
+    {
+        const [slots, method] = name.startsWith('Context')
+            ? [ID3D11DEVICECONTEXT_SLOTS, name.slice(7)]
+            : name.startsWith('Buffer') ? [ID3D10BUFFER_SLOTS, name.slice(6)]
+                : [ID3D10DEVICE_SLOTS, name];
+        const sig = slots.find(([entry])=>entry === method)?.[2];
+        if (sig === undefined)
+        {
+            shared.push(name);
+            continue;
+        }
+        const wrong = parametersOf(partsOf(sig).params).filter(({ kind, written }, index)=>
+            kind === 'ptr' && !below.test(written) && params[index + 1] !== 'ptr');
+        assert.deepEqual(wrong, [], name);
+        assert.equal(params[0], 'ptr', `${name}: the interface`);
+    }
+    assert.deepEqual(shared.sort(), ['counted', 'letGo', 'mapStorage', 'one', 'publish',
+        'reserve', 'slots', 'unmapStorage', 'updateBuffer']);
+});
 
 test('the offsets and slots the guest code reads are the block\'s and the device\'s', async()=>{
     const text = await readFile(new URL('./d3d10-inguest.js', import.meta.url), 'utf8');

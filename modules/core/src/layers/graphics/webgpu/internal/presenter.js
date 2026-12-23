@@ -6,7 +6,7 @@
 
 import { createPacer } from './pacer.js';
 import { createFrameLatency } from './latency.js';
-import { baseOf, compositionPlan, needsComposing } from './compose.js';
+import { baseOf, compositionPlan, visibleProcess } from './compose.js';
 import { writeTextureFrom } from './uploadable.js';
 
 /**
@@ -60,6 +60,7 @@ import { writeTextureFrom } from './uploadable.js';
 
 /** The format every presented texture has; the same one the drawing APIs render to. */
 const FORMAT = 'bgra8unorm';
+const LAYER = { label: 'layer' };
 
 /** `GPUTextureUsage` bits, as numbers: this file reads no global. */
 const TEXTURE_USAGE = { COPY_SRC: 0x01, COPY_DST: 0x02, TEXTURE_BINDING: 0x04,
@@ -151,6 +152,12 @@ const five = value=>(value << 3) | (value >>> 2);
 const six = value=>(value << 2) | (value >>> 4);
 
 /**
+ * A surface in the guest or the handle of a frame already queued on a device.
+ * A handle names no guest bytes, even when it equals a surface address.
+ * @typedef {PresentableSurface | number} Picture
+ */
+
+/**
  * @typedef {Object} PresentableSurface
  * @property {number} buffer    Guest address of row zero.
  * @property {number} width
@@ -227,7 +234,7 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
     if (views.outOf !== out.buffer)
     {
         views.outOf = out.buffer;
-        views.out = new Uint32Array(out.buffer, 0, out.buffer.byteLength >>> 2);
+        views.out = new Uint32Array(out.buffer, 0, Math.floor(out.buffer.byteLength / 4));
     }
     const target = views.out;
     if (bitCount === 32)
@@ -235,7 +242,7 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
         if (views.in32Of !== row.buffer)
         {
             views.in32Of = row.buffer;
-            views.in32 = new Uint32Array(row.buffer, 0, row.buffer.byteLength >>> 2);
+            views.in32 = new Uint32Array(row.buffer, 0, Math.floor(row.buffer.byteLength / 4));
         }
         const source = views.in32;
         const from = inAt >>> 2;
@@ -259,7 +266,7 @@ function expandWords(row, width, bitCount, palette, out, inAt, toAt){
         if (views.in16Of !== row.buffer)
         {
             views.in16Of = row.buffer;
-            views.in16 = new Uint16Array(row.buffer, 0, row.buffer.byteLength >>> 1);
+            views.in16 = new Uint16Array(row.buffer, 0, Math.floor(row.buffer.byteLength / 2));
         }
         const source = views.in16;
         const from = inAt >>> 1;
@@ -380,7 +387,7 @@ export function expandRow(row, width, bitCount, palette, out, rowAt = 0, outAt =
  *        The frames the device may still be working on when a presenting call
  *        answers; three by default, zero for no bound (see `latency.js`). One
  *        count for the run, as there is one queue.
- * @param {() => import('./compose.js').PlacedWindow[]} [options.windows]
+ * @param {() => import('./compose.js').WindowOrder} [options.windows]
  *        The run's top-level windows, the topmost first, each with its process
  *        (`user32/manager.js`): with them, the newest frame of each process is
  *        kept, and while more than one process has a window showing the screen
@@ -473,8 +480,10 @@ export function createPresenter(options = {}){
     let texture = null;
     /** What the texture holds: the label of the guest surface last uploaded into it. */
     let uploadedLabel = 'guest bytes';
-    /** @type {{ surface: PresentableSurface, from: Attachment } | null} what to show at the next flush */
+    /** @type {Picture | null} What to show at the next flush. */
     let pending = null;
+    /** @type {Attachment | null} Whose addresses the picture names. */
+    let pendingFrom = null;
     /**
      * Settled when the pending burst's frame is on the queue, for a flip that
      * counts it as a frame queued; made only when one asks.
@@ -698,18 +707,24 @@ export function createPresenter(options = {}){
      *     is not yet: the promise an owner answers with
      */
     const flushPending = ()=>{
-        const held = pending;
+        const surface = pending;
+        const from = pendingFrom;
         pending = null;
-        if (!held)
+        pendingFrom = null;
+        if (surface === null || !from)
         {
             return undefined;
         }
-        const { surface, from } = held;
         if (!from.live)
         {
             // Presented by a machine that has gone since: the address named a
             // place in its address space, which went with it.
             counters.dropped++;
+            return undefined;
+        }
+        if (typeof surface === 'number')
+        {
+            counters.shownByOwner++;
             return undefined;
         }
         surface.prepare?.();
@@ -1019,17 +1034,17 @@ export function createPresenter(options = {}){
             };
             layers.set(source, layer);
         }
-        const encoder = /** @type {any} */ (gpu).createCommandEncoder({ label: 'layer' });
-        encoder.copyTextureToTexture({ texture: surface.texture }, { texture: layer.texture },
-            { width: surface.width, height: surface.height, depthOrArrayLayers: 1 });
-        /** @type {any} */ (queue).submit([encoder.finish()]);
+        const encoder = /** @type {any} */ (gpu).createCommandEncoder(LAYER);
+        // The layer names both the destination texture and the extent of the copy.
+        encoder.copyTextureToTexture({ texture: surface.texture }, layer, layer);
+        /** @type {any} */ (queue).submit([encoder.finish(LAYER)]);
         counters.layered++;
     };
 
     /**
      * The screen of every process's picture, by the run's windows, shown.
      *
-     * @param {import('./compose.js').PlacedWindow[]} windows @param {any} frame
+     * @param {import('./compose.js').WindowOrder} windows @param {any} frame
      */
     const compose = (windows, frame)=>{
         const base = baseOf(windows, layers, options.foreground?.() ?? null);
@@ -1091,7 +1106,7 @@ export function createPresenter(options = {}){
         }
         const windows = options.windows();
         const frame = { frameIndex: -1 };
-        if (needsComposing(windows))
+        if (visibleProcess(windows) === -1)
         {
             compose(windows, frame);
             return;
@@ -1128,16 +1143,14 @@ export function createPresenter(options = {}){
         const source = frame.source >>> 0;
         keep(source, frame.surface);
         const windows = options.windows();
-        if (needsComposing(windows))
+        const showing = visibleProcess(windows);
+        if (showing === -1)
         {
             compose(windows, frame);
             return;
         }
-        // One process has windows showing: the screen is its picture, and a
-        // frame of a process with none showing is kept, not shown over it.
-        const showing = windows.find(window=>window.visible && (window.parent ?? 0) === 0
-            && layers.has(window.processId));
-        if (showing && showing.processId !== source)
+        // Keep a background process's frame until its windows show.
+        if (showing !== null && showing !== source && layers.has(showing))
         {
             counters.unshown++;
             return;
@@ -1152,20 +1165,21 @@ export function createPresenter(options = {}){
      * What one machine does with the presenter: present a surface of its own
      * address space, and say which of its addresses its GPU owns.
      *
-     * @param {Attachment} from
+     * @param {Attachment} [machine]  Without one, follow the newest attachment.
      */
-    const machineView = from=>({
+    const machineView = machine=>({
         /**
          * The primary surface may have changed. Nothing travels yet: the
          * burst this call is part of is flushed once, afterwards.
          *
-         * @param {PresentableSurface} surface
+         * @param {Picture} surface
          */
         present(surface){
             counters.presents++;
-            lastBuffer = surface.buffer;
+            lastBuffer = typeof surface === 'number' ? surface : surface.buffer;
             const first = pending === null;
-            pending = { surface, from };
+            pending = surface;
+            pendingFrom = machine ?? newest();
             if (first)
             {
                 schedule(flush);
@@ -1191,16 +1205,16 @@ export function createPresenter(options = {}){
          * @param {number} buffer @param {() => unknown} owner
          */
         claim(buffer, owner){
-            from.claims.set(buffer >>> 0, owner);
+            (machine ?? newest()).claims.set(buffer >>> 0, owner);
         },
 
         /** @param {number} buffer */
         release(buffer){
-            from.claims.delete(buffer >>> 0);
+            (machine ?? newest()).claims.delete(buffer >>> 0);
         },
 
         /** Whether a GPU owns the picture at this address. @param {number} buffer */
-        isClaimed: (/** @type {number} */ buffer)=>from.claims.has(buffer >>> 0),
+        isClaimed: (/** @type {number} */ buffer)=>(machine ?? newest()).claims.has(buffer >>> 0),
 
         /**
          * This machine's windows over its own picture while a GPU's frame of
@@ -1212,15 +1226,16 @@ export function createPresenter(options = {}){
          * it on.
          *
          * @param {PresentableSurface | null} desktop
-         * @param {{ left: number, top: number, right: number, bottom: number }[]} rects
+         * @param {{ left: number, top: number, right: number, bottom: number }[]} [rects]
          */
         overlay(desktop, rects){
+            const from = machine ?? newest();
             if (from.source === undefined || !gpu || !queue)
             {
                 return;
             }
             const source = from.source >>> 0;
-            if (!desktop || rects.length === 0)
+            if (!desktop || !rects?.length)
             {
                 if (veils.has(source))
                 {
@@ -1290,16 +1305,7 @@ export function createPresenter(options = {}){
             };
         },
 
-        // The same, for whoever attached last: a build that made this
-        // presenter for itself and holds nothing else.
-        present: (/** @type {PresentableSurface} */ surface)=>machineView(newest()).present(surface),
-        flush,
-        flushed,
-        queued: latency.queued,
-        claim: (/** @type {number} */ buffer, /** @type {() => unknown} */ owner)=>
-            machineView(newest()).claim(buffer, owner),
-        release: (/** @type {number} */ buffer)=>machineView(newest()).release(buffer),
-        isClaimed: (/** @type {number} */ buffer)=>machineView(newest()).isClaimed(buffer),
+        ...machineView(),
 
         /** The canvas copy, used as the backend's `presentTo`. @param {any} frame */
         show,
@@ -1424,6 +1430,7 @@ export function createPresenter(options = {}){
             texture = null;
             converted?.release();
             pending = null;
+            pendingFrom = null;
             burst?.settle(undefined);
             burst = null;
             latency.close();

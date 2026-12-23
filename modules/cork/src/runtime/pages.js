@@ -16,7 +16,7 @@
  * Windows process has it closed): the runtime marks nothing there itself.
  */
 
-import { Tables, codeRangesAt, mmuAt, pageFlagsAt } from './layout.js';
+import { Tables, codeRangesAt, laysTables, mmuAt, pageFlagsAt } from './layout.js';
 import { FRAME_CHECK, deltaOf } from '@bottlify/cellar';
 
 /**
@@ -43,8 +43,18 @@ import { FRAME_CHECK, deltaOf } from '@bottlify/cellar';
  */
 export const PageFlag = Object.freeze({
     INACCESSIBLE: 1, HAS_CODE: 2, WATCH: 4, CLOSED: 8, NO_EXECUTE: 16, VOLATILE: 32,
-    WRITTEN: 64,
+    WRITTEN: 64, AWAY: 128,
 });
+
+/**
+ * What closes a page to translated code: INACCESSIBLE, and to code flat over a space's run
+ * (`flatLayout`) AWAY too. A frame with no page, or with one outside the run, is told framed
+ * code by its entry and flat code by this flag alone; the interpreters read the entry.
+ *
+ * @param {{ runBase?: number }} layout @param {boolean} flat
+ */
+export const shutTo = (layout, flat)=>(flat && layout.runBase !== undefined
+    ? PageFlag.INACCESSIBLE | PageFlag.AWAY : PageFlag.INACCESSIBLE);
 
 /**
  * What a store tests its page for past INACCESSIBLE: translated code there, or
@@ -109,6 +119,16 @@ export function readableFrameOffset(memory, layout, address, size){
 /** Bytes in a guest page. */
 export const GUEST_PAGE = 4096;
 
+const LOW_END = 2 ** 32;
+/**
+ * The page an address lies on: below 4 GiB, which may be given signed, by a shift, as a
+ * fraction on the way is an object to V8 until the code is optimised.
+ *
+ * @param {number} address
+ */
+export const pageOf = address=>(address < LOW_END ? address >>> 12
+    : Math.floor(address / GUEST_PAGE));
+
 /**
  * @typedef {Object} PageTable
  * @property {(page: number, flag: number) => void} set
@@ -153,7 +173,7 @@ export function createPageTable(memory, layout, shared = null){
     let rangePairs = new Uint16Array(0);
     let words = new DataView(new ArrayBuffer(0));
     // A space's tables cover it whole (`spaceLayout`).
-    const spacePages = (layout.space ?? 2 ** 32) / GUEST_PAGE;
+    const spacePages = Math.floor((layout.space ?? 2 ** 32) / GUEST_PAGE);
     // Page flags span the space. The executors' holder bitmap covers just
     // their 4 GiB translation block, wherever it starts.
     const firstCodePage = (layout.codeBase ?? 0) / GUEST_PAGE;
@@ -196,17 +216,16 @@ export function createPageTable(memory, layout, shared = null){
     };
     const GRANULE = Tables.CODE_GRANULE_SHIFT;
     const ramPages = Math.ceil(layout.ramSize / GUEST_PAGE);
-    flags().fill(PageFlag.INACCESSIBLE, ramPages);
-    // A space's addresses run past 32 bits.
+    if (laysTables(layout))
+    {
+        flags().fill(PageFlag.INACCESSIBLE, ramPages);
+    }
+    // Without a space an address wraps at 32 bits.
     /** @type {(address: number) => number} */
-    const pageOf = layout.space === undefined ? address=>address >>> 12
-        : address=>Math.floor(address / GUEST_PAGE);
-    /** @param {number} address @param {number} length */
-    const pagesOf = (address, length)=>{
-        const first = pageOf(address);
-        const last = length > 0 ? pageOf(address + length - 1) : first;
-        return [first, last];
-    };
+    const flagOf = layout.space === undefined ? address=>address >>> 12 : pageOf;
+    /** The last page of a range, its first where it has no length.
+     * @param {number} address @param {number} length */
+    const lastOf = (address, length)=>flagOf(length > 0 ? address + length - 1 : address);
     return {
         set(page, flag){
             Atomics.or(flags(), page, flag);
@@ -233,9 +252,8 @@ export function createPageTable(memory, layout, shared = null){
             // The valid prefix can end at the last byte of the space. The tail
             // has no flag and must never wrap around to a low page.
             const start = address < 0 ? address >>> 0 : address;
-            const first = Math.floor(start / GUEST_PAGE);
-            const last = Math.min(spacePages - 1,
-                Math.floor((start + Math.max(length, 1) - 1) / GUEST_PAGE));
+            const first = pageOf(start);
+            const last = Math.min(spacePages - 1, pageOf(start + Math.max(length, 1) - 1));
             for (let page = first; page <= last; page++)
             {
                 if ((table[page] & PageFlag.WATCH) !== 0)
@@ -257,7 +275,8 @@ export function createPageTable(memory, layout, shared = null){
          * @param {number} address @param {number} length
          */
         markCode(address, length){
-            const [first, last] = pagesOf(address, length);
+            const first = flagOf(address);
+            const last = lastOf(address, length);
             checkCode(first, last);
             const table = flags();
             const range = pairs();
@@ -302,7 +321,8 @@ export function createPageTable(memory, layout, shared = null){
             return [pair & 0xff, pair >>> 8];
         },
         markRange(address, length, flag){
-            const [first, last] = pagesOf(address, length);
+            const first = flagOf(address);
+            const last = lastOf(address, length);
             const table = flags();
             for (let page = first; page <= last; page++)
             {
@@ -310,7 +330,8 @@ export function createPageTable(memory, layout, shared = null){
             }
         },
         clearRange(address, length, flag){
-            const [first, last] = pagesOf(address, length);
+            const first = flagOf(address);
+            const last = lastOf(address, length);
             const table = flags();
             for (let page = first; page <= last; page++)
             {

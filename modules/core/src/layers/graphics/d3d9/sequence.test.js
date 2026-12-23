@@ -5,17 +5,9 @@
  */
 
 /**
- * Recorded commands, held whole: Direct3D 9 frames of lit fixed-function
- * draws and of draws through a shader pair, with the world, lights, texture,
- * constants and render states changed between them as a program's frame
- * changes them, and every call the renderer made on the recording GPU for
- * them -- each uniform and constant block's bytes, each pipeline and shader,
- * each binding and draw -- reduced to one digest per frame.
- *
- * The digests were taken from the device and renderer before the work that
- * keeps a light set again, a world written again and a shader draw's pieces
- * from being made again: that work may change what a draw costs, never what
- * it asks of the GPU.
+ * The recording GPU sees every binding and draw of these lit and shader draws,
+ * including the shader and uniform bytes. Each digest covers one frame's
+ * calls in order and its lighting tallies.
  */
 
 import { test } from 'node:test';
@@ -313,8 +305,6 @@ test('recorded: Direct3D 9 frames of lit and shader draws ask the same of the GP
         assert.deepEqual(frames, EXPECTED);
     });
 
-// A shader draw's integer and boolean blocks are laid once while they hold
-// still: the offsets bound and the bytes written moved, the bytes each draw
-// reads did not (d3d9/constant-blocks.itest.js; with `keepConstantBlocks: false`
-// these frames are 6015eaf9, fc294022, 1710935d as before).
+// A shader draw keeps the integer and boolean blocks while they hold still.
+// constant-blocks.itest.js checks the bytes each draw reads at its offsets.
 const EXPECTED = ['acdf54dc', '58f82fb4', 'd4e63050'];

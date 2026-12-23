@@ -188,7 +188,7 @@ const EMITTED = {
     190: 'fcad0097bd257155',
     191: 'fcad0097bd257155',
     // The same code: 192 is for a process's range made at 0 and moved as it is loaded
-    // (`placedLayout`), and a kept function's places.
+    // (`placedLayout`).
     192: 'fcad0097bd257155',
     // A loop that only reads is cleared by its window test no further than a frame.
     193: 'bca6c16def9e51e2',
@@ -251,6 +251,28 @@ const EMITTED = {
     220: 'd1328024ab0c8ae0',
     // An access whose frame entry has CHECK or SEAM leaves by inline tests, no call.
     221: 'f3b3851a0b4bf910',
+    // The same code as 221: a region's record holds its summary as words.
+    226: 'f3b3851a0b4bf910',
+    // An access over a frame's end leaves only where the frame has a seam.
+    229: '253fdf3112b87e32',
+    // A loop of more than 32 blocks takes the dispatch: the digest's code has none.
+    231: '253fdf3112b87e32',
+    // A region kept held by a window tests each access by itself.
+    232: 'e9dd876dd714ad18',
+    // A switch's base read from a register leads near its jump.
+    234: 'e9dd876dd714ad18',
+    // rdtsc's import takes what is left of the budget.
+    237: '32ad4a21a523d4d4',
+    // The same code: an x87 operand's page is tested before the stack is.
+    238: '32ad4a21a523d4d4',
+    // A region marks its entered byte beside the marks of earlier windows (`entered.js`).
+    239: '6498a879e6ae2951',
+    // Flat over a run, reads off one register share a look at its ends: the digest has none.
+    240: '6498a879e6ae2951',
+    // And reads off a loose stack at none.
+    241: '6498a879e6ae2951',
+    // A loop with an entry test in it goes two turns a wasm turn as any other.
+    242: '4a692567d6edda63',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
@@ -368,6 +390,29 @@ function digest(){
         finishModule(loopsContext, [atLoop.functionIndex]);
         loops.exportFunction('region', atLoop.functionIndex);
         hash.update(`${name}:`).update(loops.toBytes());
+    }
+    // A row read and written in a loop of one block and in one of several, by windows of the row
+    // and with each access tested by itself (`ownWindows`), as a region kept held by a window
+    // is made again. L: add bl, [esi]; mov [edi], bl; (test cl, 1; jz +2; add edx, ecx;)
+    // add bl, [esi+1]; mov [edi+1], bl; dec ecx; jnz L; hlt
+    const store = [0x02, 0x1e, 0x88, 0x1f, 0x02, 0x5e, 1, 0x88, 0x5f, 1];
+    for (const [name, middle] of /** @type {[string, number[]][]} */ ([['row', []],
+        ['row of blocks', [0xf6, 0xc1, 1, 0x74, 2, 0x01, 0xca]]]))
+    {
+        const row = [...store.slice(0, 4), ...middle, ...store.slice(4), 0x49, 0x75,
+            256 - 13 - middle.length, 0xf4];
+        for (const ownWindows of [false, true])
+        {
+            const loop = formRegion(address=>row[address - 0x1000] ?? 0, 0x1000, {});
+            const rows = new ModuleBuilder();
+            const rowsContext = prepareModule(rows, layout, FEATURES, {}, { hash: true,
+                trapPort: 0xb077, resume: true, callReturn: true });
+            const atRow = emitRegion(rowsContext, loop,
+                { entryTop: 0, checked: false, ownWindows });
+            finishModule(rowsContext, [atRow.functionIndex]);
+            rows.exportFunction('region', atRow.functionIndex);
+            hash.update(`${name}:${ownWindows ? 'own:' : ''}`).update(rows.toBytes());
+        }
     }
     return hash.digest('hex').slice(0, 16);
 }

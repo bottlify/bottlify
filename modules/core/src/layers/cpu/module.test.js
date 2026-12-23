@@ -6,8 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../tools/fixtures/allocation.mjs';
 import { roomy } from '../cache/testing.fixture.js';
-import { CPU_COUNTERS, cpuModule, executorRow } from './module.js';
+import { CPU_COUNTERS, closedRow, cpuModule, executorRow } from './module.js';
 import { openAccount, openTable } from '@bottlify/cellar';
 import { createLogReader } from '../log/reader.js';
 import { testLog } from '../log/testing.fixture.js';
@@ -68,14 +69,17 @@ test('an executor\'s report its link refused is said in its row and counted, and
     const counted = [];
     const instance = { figures: { add: (/** @type {number} */ _, /** @type {number} */ at)=>{
         counted.push(at);
-    } }, remoteFigures: new Map(), remoteUnanswered: new Map() };
+    } }, remoteFigures: new Map(), remoteUnanswered: new Map(),
+    remoteAsked: new Map() };
     const settled = ()=>new Promise(resolve=>setTimeout(resolve, 0));
     const asked = CPU_COUNTERS.indexOf('executorReports');
     const refused = CPU_COUNTERS.indexOf('executorReportsRefused');
 
-    assert.equal(executorRow(instance, remote).answer, 'not answered yet');
+    assert.equal(executorRow(instance, remote).answer,
+        'not answered yet: asked now, for the first time, no slice out on it');
     await settled();
     const unanswered = executorRow(instance, remote);
+    assert.equal(unanswered.waiting, false, 'refused is answered');
     assert.equal(unanswered.answer, `not answered: ${refusal.name}: ${refusal.message}`);
     assert.equal(unanswered.instructions, 9, 'what it retired is the process\'s to say');
     await settled();
@@ -89,6 +93,30 @@ test('an executor\'s report its link refused is said in its row and counted, and
     assert.deepEqual(counted, [asked, refused, asked, asked, refused, asked]);
 });
 
+test('an executor that does not answer says since when and what it does, and one closed leaves its'
+    + ' row', async()=>{
+    const instance = { figures: null, remoteFigures: new Map(), remoteUnanswered: new Map(),
+        remoteAsked: new Map() };
+    /** @type {((value: any) => void)[]} */
+    const answers = [];
+    const remote = { index: 2, retired: ()=>40, busy: ()=>true,
+        diagnostics: ()=>new Promise(resolve=>answers.push(resolve)) };
+    assert.equal(executorRow(instance, remote).waiting, true);
+    await new Promise(resolve=>setTimeout(resolve, 30));
+    const [, ms] = /^not answered yet: asked (\d+) ms ago, a slice out on it$/.exec(
+        String(executorRow(instance, remote).answer)) ?? [];
+    assert.ok(Number(ms) >= 20, `since the first asked: ${ms} ms`);
+    assert.deepEqual(closedRow(instance, remote), { index: 2, closed: true, instructions: 40,
+        said: null, answer: 'closed, no thread on it any more; never answered a report' });
+    assert.match(closedRow(instance, remote, 'its worker went (memory)').answer,
+        /^its worker went \(memory\); never answered a report$/);
+    answers.forEach(answer=>answer({ retired: 30, spent: { traps: 1 } }));
+    await new Promise(resolve=>setTimeout(resolve, 0));
+    const row = closedRow(instance, remote);
+    assert.deepEqual([row.retired, row.spent.traps, row.unanswered], [30, 1,
+        'closed, no thread on it any more; its last report is from before']);
+});
+
 /** A cpu instance over a log of its own, for tests that never boot the machine. */
 async function open(){
     const log = await testLog();
@@ -97,6 +125,34 @@ async function open(){
         provide: ()=>{},
     }));
 }
+
+test('a thread finds its executor by number without making a search predicate', async t=>{
+    const cpu = await open();
+    const remotes = cpu.executors();
+    let seen = 0;
+    let calls = 0;
+    const ran = ()=>calls++;
+    for (const index of [1, 3])
+    {
+        remotes.push({ index, onBlock: (/** @type {() => void} */ work)=>{
+            seen = index;
+            work();
+        } });
+    }
+    t.after(()=>{
+        remotes.length = 0;
+        return cpuModule.dispose();
+    });
+    let count = 0;
+    const made = await bytesPerCall(()=>{
+        count++;
+        cpu.onExecutor(3, ran);
+    });
+    assert.equal(calls, count);
+    assert.equal(seen, 3);
+    assert.throws(()=>cpu.onExecutor(2, ran), /no executor 2/);
+    assert.ok(made < 24, `${made} bytes an executor selection`);
+});
 
 test('a second instance in one realm does not take the first one\'s state', async()=>{
     // Booting a real machine is an integration concern (module.itest.js has

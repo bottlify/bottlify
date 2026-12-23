@@ -204,6 +204,23 @@ export function createWriteClock({ take, epochs }){
             // watch of the page has not taken yet.
             return new Watch(clock, first, last, look(first, last));
         },
+        /**
+         * A reader of the whole range only needs the latest write across its pages.
+         * Ticks increase across all pages, including those another watch armed.
+         * @param {number} address @param {number} length
+         */
+        lastWrite(address, length){
+            const start = wholeAddress(address);
+            const first = Math.floor(start / PAGE);
+            const last = Math.floor((start + Math.max(length, 1) - 1) / PAGE);
+            look(first, last);
+            let latest = 0;
+            for (let page = first; page <= last; page++)
+            {
+                latest = Math.max(latest, writtenAt.get(page) ?? 0);
+            }
+            return latest;
+        },
         /** Pages whose last arming may still be crossed by a store in flight. */
         unsettled: ()=>unsettledCount,
     };

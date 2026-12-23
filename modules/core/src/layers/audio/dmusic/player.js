@@ -89,6 +89,7 @@ export function createPlayer({ now, output, onVoice }){
             sampleRate: item.sampleRate,
             channels: item.channels,
             bitsPerSample: 16,
+            whole: true,
         });
         track.gain = item.gain * volume;
         track.dmusicFeed = { samples: item.samples, at: 0, stride: item.channels * 2 };

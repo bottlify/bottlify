@@ -66,10 +66,11 @@ import { LONG_SCRATCH, WIDTH_32, registerLocal, shiftCountMask, widthOf } from '
 import { atState, atTables, baseOf, importBases, intoState, intoTables, memory64Of, mmuAt,
     offsetPast, helperMemory, deltaType,
     pageFlagsAt, usedAt } from './bases.js';
-import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, hashSlotsOf, mechanismAt,
-    mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
+import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, flatLayout, hashSlotsOf,
+    mechanismAt,
+    ENTERED_NOW, mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
-import { PageFlag } from '../runtime/pages.js';
+import { shutTo } from '../runtime/pages.js';
 import { closeTables, f64Table, i32Table, lastingI32Table, LastingWords, openTables,
     optionalTables, u8Table, u16Table, workspaceBound } from './workspace.js';
 import { FRAME_ENTRY_BITS } from '@bottlify/cellar';
@@ -87,7 +88,7 @@ const I32_REINTERPRET_F32 = 0xbc;
 const I32_EXTEND16_S = 0xc1;
 const I64_REINTERPRET_F64 = 0xbd;
 import { BlockEdges, CARRY, FLAGS, JUMP, TEST } from './edges.js';
-import { SITE, callsOut, guestOf, inlineReturns, sited } from '../region.js';
+import { SITE, callsOut, guestOf, inlineReturns, sited, withBlocks } from '../region.js';
 import {
     analyseX87, floatCondition, prepareX87, sameState, x87BlockEnd, x87BlockStart,
     x87Edge, x87EntryCheck, x87Epilogue, x87LoadRegisters, x87Normalise,
@@ -323,7 +324,7 @@ const EXIT_KINDS = 8;
 const LOCAL_USES = { scratch: 0, second: 5, whole: 10, address: 11, to: 12, from: 13,
     runAt: 14, runEnd: 15, runDelta: 16, stackLimit: 17, stackMissed: 18, frameEntry: 19,
     fixedBits: 20, frameMiss: 21, frameWhy: 22, pageLow: 23, pageHigh: 24, openPage: 25,
-    pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30 };
+    pagesShut: 26, runAway: 27, crtSize: 28, stackFrom: 29, stackRoom: 30, runTop: 31 };
 
 /** The mark of the region's end, before its epilogue (`markBlock`). */
 export const BLOCK_MARK_END = 0xfff;
@@ -532,6 +533,7 @@ const NO_BLOCKS = [];
  * @property {boolean} [atomic]  locked instructions as wasm atomics (`locked.js`)
  * @property {boolean} [watchWrites]  Test each store at its own EIP.
  * @property {boolean} [checkReads]  an instruction that only reads tests its pages too
+ * @property {number} shut  the page flags that close a page to this code (`shutTo`)
  * @property {boolean} [flat]  guest memory addressed flat, the address its place in the RAM
  *     with no frame table read (`Body.frames` null): while the table is the identity
  * @property {boolean} [precise]  every relaxation off (the runtime's `precise`): the x87
@@ -601,7 +603,7 @@ function declareImports(layout, width, min, max, shared, hashed, hasTrap){
             m.type({ params: [ValType.i32], results: [ValType.i32] }));
     // A double carries the host clock exactly below 2^53 and avoids a BigInt per read.
     const rdtsc = m.importFunction('env', 'rdtsc',
-        m.type({ params: [], results: [ValType.f64] }));
+        m.type({ params: [ValType.i32], results: [ValType.f64] }));
     // The transcendentals wasm has no operation for, as the host's Math.
     const unary = m.type({ params: [ValType.f64], results: [ValType.f64] });
     /** @type {Record<string, number>} the others' types, by name */
@@ -633,7 +635,7 @@ function declareImports(layout, width, min, max, shared, hashed, hasTrap){
  * helper, the region function type.
  *
  * @param {import('../wasm/encoder.js').ModuleBuilder} m
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} given  the process's
  * @param {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
  *     armHost?: boolean }} features
  * @param {{ shared?: boolean, maxPages?: number }} [memory]
@@ -669,7 +671,7 @@ function declareImports(layout, width, min, max, shared, hashed, hasTrap){
  *     module (all of them where it is not placed) leaving for the host's loop
  * @returns {ModuleContext}
  */
-export function prepareModule(m, layout, features, memory = {},
+export function prepareModule(m, given, features, memory = {},
     { undoLog = false, hash = false, trapPort, leaveOut = new Set(), countTransfers = false,
         wide = false, narrow = false, blockProfile = false, precise = false,
         place = 0, profileCalls = false, resume = false, callReturn = false,
@@ -677,6 +679,7 @@ export function prepareModule(m, layout, features, memory = {},
         checkReads = false, watchWrites = false, flat = false, expansion = null,
         markBlocks = false, crossTailCalls = true, checkTransfers = false } = {})
 {
+    const layout = flat ? flatLayout(given) : given;
     const width = widthOf(layout, features);
     // A region keeps the record between regions and takes the registers a
     // transfer carries as parameters: a layout with no place for the record
@@ -730,6 +733,7 @@ export function prepareModule(m, layout, features, memory = {},
     m.exportGlobal('entered', entered);
     /** @type {ModuleContext} */
     const context = {
+        shut: shutTo(layout, flat),
         m, width, regionType, entered, layout, features, math, hash: hashed, rdtsc,
         leaveOut, ...bases, ...helpers,
     };
@@ -1153,7 +1157,7 @@ function emptyReturn(context, b, slotAt, code){
     b.i32const(12).op(I32.shrU).loadAt('i32_8u', flags);
     b.localGet(esp).i32const(3).op(I32.add).i32const(12).op(I32.shrU)
         .loadAt('i32_8u', flags);
-    b.op(I32.or).i32const(PageFlag.INACCESSIBLE).op(I32.and).op(I32.eqz);
+    b.op(I32.or).i32const(context.shut).op(I32.and).op(I32.eqz);
     // A return address spanning two frames needs the ordinary return path.
     b.localGet(esp).i32const(0xffff).op(I32.and).i32const(0xfffc).op(I32.leU)
         .op(I32.and);
@@ -1161,7 +1165,11 @@ function emptyReturn(context, b, slotAt, code){
     b.localGet(depth).i32const(2).op(I32.shl);
     intoState(context, b).loadAt('i32', layout.regs + CallStack.STACK - 4);
     // Both pages were checked above, including the readable page of a mixed frame.
-    if (layout.entryBytes === 8)
+    if (context.flat === true)
+    {
+        b.localGet(esp).loadAt('i32', layout.ramBase);
+    }
+    else if (layout.entryBytes === 8)
     {
         // A memory64's place: esp widened, its frame's 8-byte delta added.
         b.localGet(esp).op(I64_EXTEND_U).localGet(esp).i32const(16).op(I32.shrU).i32const(3)
@@ -1437,7 +1445,8 @@ const INDEXED_NAMES = new Map();
 
 /**
  * The control name of `prefix` and `index` (`b` a block, `c` its copy, `p` and `q` past
- * their entry tests, `d` a pair's second turn, `L` a loop, `self` a block's own loop...).
+ * their entry tests, `d` and `e` those of a pair's second turn, `L` a loop, `self` a block's
+ * own loop...).
  *
  * @param {string} prefix @param {number} index
  * @returns {string}
@@ -1818,8 +1827,8 @@ export class RegionEmitter {
         // A structured region's blocks in the order they are emitted, which
         // is their labels' order too.
         this.region = planned?.region ?? (!this.structure.reordered
-            ? region : { ...region,
-                blocks: region.blocks.map((_, i)=>region.blocks[this.structure.order[i]]) });
+            ? region : withBlocks(region,
+                region.blocks.map((_, i)=>region.blocks[this.structure.order[i]])));
         /** The planning of the region's x87 (`analyseX87`). */
         this.x87Plan = planned !== null ? planned.x87
             : analyseX87(this.region, context.leaveOut, entryTop, checked, this.callReturn,
@@ -1828,13 +1837,17 @@ export class RegionEmitter {
         this.labels = this.structure.edges;
         this.sources = planned?.sources
             ?? describeAccesses(this.region.blocks, this.width.bits === 64);
-        // A grouped test can leave several instructions before the store.
-        this.memoryPlan = context.watchWrites ? null : planned !== null ? planned.memoryPlan
-            : planInTables(this.region.blocks, { entry: this.region.entry, sources: this.sources,
-                edges: this.labels, returns: this.returns, masked: readsWrapped(context),
-                heads: headsOf(this.structure.loops, this.x87Plan?.cut),
-                long: this.width.bits === 64, reach: !ownWindows,
-                frames: context.flat !== true, codeBase: this.layout.codeBase ?? 0 });
+        // A grouped test can leave several instructions before the store, and at a seam of the
+        // frames leaves for accesses that lie on either side of it.
+        this.memoryPlan = context.watchWrites || ownWindows ? null
+            : planned !== null ? planned.memoryPlan
+                : planInTables(this.region.blocks, { entry: this.region.entry,
+                    sources: this.sources, edges: this.labels, returns: this.returns,
+                    masked: readsWrapped(context),
+                    heads: headsOf(this.structure.loops, this.x87Plan?.cut),
+                    long: this.width.bits === 64,
+                    readsTested: context.flat !== true || this.layout.runBase !== undefined,
+                    codeBase: this.layout.codeBase ?? 0 });
         // Room for what a region's code comes to, a good sixteen bytes of wasm
         // for each of its bytes, rather than doubling up to it.
         this.b = context.m.draft(Math.min(1 << 16, 2 ** Math.ceil(Math.log2(Math.max(64,
@@ -1877,7 +1890,7 @@ export class RegionEmitter {
         this.fixedFrames = spareMap();
         /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
         this.fixedPages = spareMap();
-        this.lazyLocals = i32Table(LOCAL_USES.stackRoom + 1).fill(-1);
+        this.lazyLocals = i32Table(LOCAL_USES.runTop + 1).fill(-1);
         this.hasFixedOperands = this.frames !== null && !(frameFallback & 2)
             && this.use.fixed;
         this.stackLowOffset = 0;
@@ -2748,12 +2761,15 @@ export class RegionEmitter {
 
     prologue(){
         // The region entered: the store keeps only the regions a run entered
-        // (`Tables.USED`). Read first, so a hot entry writes nothing.
+        // (`Tables.USED`), and lets go what none enters (`entered.js`). Read first, so a hot
+        // entry writes once a window.
         const used = offsetPast(usedAt(this.layout), usedSlot(this.region.entry));
         const { b } = this;
-        b.loadAt('i32_8u', baseOf(b, used)).op(0x45 /* i32.eqz */).if(EMPTY);
+        b.loadAt('i32_8u', baseOf(b, used)).i32const(ENTERED_NOW).op(0x71 /* i32.and */)
+            .op(0x45 /* i32.eqz */).if(EMPTY);
         const at = baseOf(b, used);
-        b.i32const(1).storeAt('i32_8', at).end();
+        b.loadAt('i32_8u', baseOf(b, used)).i32const(ENTERED_NOW).op(0x72 /* i32.or */)
+            .storeAt('i32_8', at).end();
         this.b.i32const(1).globalSet(this.context.entered);
         this.loadState(true);
         this.resetRun(true);
@@ -3377,6 +3393,12 @@ export class RegionEmitter {
                     this.fillStackDelta();
                     break;
                 case FIX_OPEN:
+                    if (this.lazyLocals[LOCAL_USES.runTop] >= 0)
+                    {
+                        atState(this.context, b).loadAt('i32',
+                            /** @type {number} */ (this.layout.runTop));
+                        b.localSet(this.lazyLocal(ValType.i32, 'runTop'));
+                    }
                     // Raw: the blocks open before `$out`, a tail's and one a kind of
                     // way out but the first, and close after it: each kind's stores
                     // after its block's end, then on to the tail (`fillKinds`).
@@ -5259,15 +5281,16 @@ export class RegionEmitter {
 
     /**
      * Whether the loop of blocks `lo` to `hi` runs two turns a wasm turn
-     * (`emitPairedRange`): a loop of plain blocks -- none a loop of its own,
-     * none with an entry test, each leaving by a jump, a branch or falling
-     * through, none jumping back but to the head -- of no more than
-     * `PAIRED_MAX` instructions, in the region's own function.
+     * (`emitPairedRange`): a loop of plain blocks - none a loop of its own,
+     * each leaving by a jump, a branch or falling through, none jumping back
+     * but to the head, which has no entry test - of no more than `PAIRED_MAX`
+     * instructions, in the region's own function.
      *
      * @param {number} lo @param {number} hi
      */
     pairs(lo, hi){
-        if (this.copyFunction || this.copying || hi <= lo || this.copyIndex[lo] === ENTERED)
+        if (this.copyFunction || this.copying || hi <= lo || this.copyIndex[lo] === ENTERED
+            || this.entryTested(lo))
         {
             return false;
         }
@@ -5276,7 +5299,7 @@ export class RegionEmitter {
         {
             const block = this.region.blocks[i];
             instructions += block.instructions.length;
-            if (i > lo && this.loopEnds.has(i) || this.entryTested(i)
+            if (i > lo && this.loopEnds.has(i)
                 || !PAIRED_EXITS.has(block.exit.kind) || this.loopsOntoItself(i))
             {
                 return false;
@@ -5324,28 +5347,51 @@ export class RegionEmitter {
         this.ranges.push(range);
         for (let i = hi; i >= lo; i--)
         {
-            this.open(controlName('d', i), EMPTY);
+            this.openPaired('d', 'e', i);
         }
         for (let i = hi; i > lo; i--)
         {
-            this.open(controlName('b', i), EMPTY);
+            this.openPaired('b', 'p', i);
         }
         this.pairing = { lo, hi, turn: 1 };
         this.emitBlock(blocks[lo], lo);
         for (let i = lo + 1; i <= hi; i++)
         {
-            this.close();
-            this.emitBlock(blocks[i], i);
+            this.emitPaired(blocks[i], i);
         }
         this.pairing.turn = 2;
         range.items = second;
         for (let i = lo; i <= hi; i++)
         {
-            this.close();
-            this.emitBlock(blocks[i], i);
+            this.emitPaired(blocks[i], i);
         }
         this.pairing = null;
         this.ranges.pop();
+    }
+
+    /**
+     * The labels of a block of a paired loop's turn: `past` its entry test, and before it
+     * where it has one (`emitRange`).
+     *
+     * @param {string} past @param {string} before @param {number} index
+     */
+    openPaired(past, before, index){
+        this.open(controlName(past, index), EMPTY);
+        if (this.entryTested(index))
+        {
+            this.open(controlName(before, index), EMPTY);
+        }
+    }
+
+    /** That block, at its labels. @param {import('../region.js').Block} block @param {number} index */
+    emitPaired(block, index){
+        this.close();
+        if (this.entryTested(index))
+        {
+            this.emitEntryTests(index);
+            this.close();
+        }
+        this.emitBlock(block, index);
     }
 
     /**
@@ -5872,7 +5918,8 @@ export class RegionEmitter {
     fallInto(index){
         if (this.takesFrom(index))
         {
-            this.b.br(this.depthOf(controlName(this.copying ? 'c' : 'b', index)));
+            this.b.br(this.depthOf(controlName(this.copying ? 'c'
+                : this.pairing?.turn === 2 && index <= this.pairing.hi ? 'd' : 'b', index)));
         }
         else if (this.entryTested(index))
         {
@@ -6141,10 +6188,14 @@ export class RegionEmitter {
     }
 
     /**
-     * A loop's checked copy groups just this block, including reads.
+     * A loop's checked copy groups just this block, including reads; none of `ownWindows`.
      * @param {import('../region.js').Block} block @param {number} index
      */
     checkedPlan(block, index){
+        if (this.options.ownWindows)
+        {
+            return null;
+        }
         const { startOf, descriptors } = this.sources;
         const blocks = [block];
         const sources = describeAccesses(blocks, false,
@@ -7276,9 +7327,10 @@ export class RegionEmitter {
                     {
                         this.passTested(label);
                     }
-                    b.br(this.depthOf(kind === ITEM_PAIR ? controlName('d', start)
-                        : kind === ITEM_LOOP || this.takesFrom(label) || !this.entryTested(label)
-                            ? controlName('b', start) : controlName('p', label)));
+                    const past = kind === ITEM_LOOP || this.takesFrom(label)
+                        || !this.entryTested(label);
+                    b.br(this.depthOf(kind === ITEM_PAIR ? controlName(past ? 'd' : 'e', start)
+                        : past ? controlName('b', start) : controlName('p', label)));
                     return;
                 }
             }
@@ -7777,6 +7829,15 @@ function layoutBlocks(region, returns, callReturn){
 }
 
 /**
+ * The most blocks a wasm loop holds besides its head. A larger one - an interpreter's, whose
+ * every turn goes to another case - holds no registers from turn to turn, while each of its
+ * blocks entered from outside needs a copy: its jumps back take the dispatch, and the loops
+ * inside it stay loops. At 16 SQLite's hot loops were past it (up to 1.25 of the machine
+ * instructions), at 64 its interpreter's was not.
+ */
+const LOOP_BLOCKS = 32;
+
+/**
  * Keep a loop together and break ties in favour of fallthrough, then address order.
  * @param {import('./edges.js').Paths} successors  each internal target once
  * @param {number[]} roots  the blocks entered from outside, the region's entry first
@@ -7955,7 +8016,7 @@ function structureOf(successors, roots, fallOf, original, placed){
         {
             at++;
         }
-        if (at > end)
+        if (at > end && end - first <= LOOP_BLOCKS)
         {
             loops.set(first, end);
             waiting.fill(1, first + 1, end + 1);

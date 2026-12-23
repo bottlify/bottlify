@@ -18,7 +18,8 @@
  * shape the emitter turns into one wasm function.
  */
 
-import { openTables, closeTables, f64Table, i32Table, lastingI32Table, workspaceTranslation }
+import { openTables, closeTables, f64Room, i32Room, i32Table, lastingI32Table,
+    workspaceTranslation }
     from './emit/workspace.js';
 import { RUNTIME_HELPERS, helperAt, helperInstructions } from './helpers.js';
 import { FNV_OFFSET, POSITION_OFFSET } from './hash.js';
@@ -898,7 +899,7 @@ class Siting {
                 blocks[sites[s]] = { ...site, exit: { ...site.exit, targets } };
             }
         }
-        return blocks === null ? region : { ...region, blocks };
+        return blocks === null ? region : withBlocks(region, blocks);
     }
 
     /** A callee only a call in a loop goes to runs in that loop, its own calls with it. */
@@ -1437,7 +1438,7 @@ class Starts {
 
     reset(){
         this.rows = i32Table((BLOCK_LIMIT + 1) * STRIDE);
-        this.addresses = f64Table(BLOCK_LIMIT + 1);
+        this.addresses = f64Room(BLOCK_LIMIT + 1);
         this.end = STRIDE;
     }
 
@@ -1501,7 +1502,7 @@ class List {
     push(value){
         if (!this.data.length)
         {
-            this.data = f64Table(this.capacity);
+            this.data = f64Room(this.capacity);
         }
         this.data[this.length++] = value;
     }
@@ -1567,7 +1568,7 @@ const ALWAYS = ()=>true;
 
 /** @param {number} length */
 function markTable(length){
-    const words = i32Table(Math.ceil(length / 2));
+    const words = i32Room(Math.ceil(length / 2));
     return new Uint16Array(words.buffer, words.byteOffset, length);
 }
 
@@ -1959,6 +1960,19 @@ export const recordsOf = (region, block)=>(unrecorded(block)
     ? decodeBlock(block, readOf(region.sources ?? []), region.mode) : block.instructions);
 
 /**
+ * A region with other blocks. Its fields by name: one standing on its record answers them by
+ * getters, which a spread leaves out. The type refuses a field of `Region` not named here.
+ * @param {Region} region @param {Block[]} blocks
+ * @returns {Region & Record<keyof Region, unknown>}
+ */
+export function withBlocks(region, blocks){
+    return { blocks, entry: region.entry, entries: region.entries, bytes: region.bytes,
+        pages: region.pages, reads: region.reads, formable: region.formable,
+        tables: region.tables, hash: region.hash, sources: region.sources,
+        refused: region.refused, bases: region.bases, stops: region.stops, mode: region.mode };
+}
+
+/**
  * A region whose blocks answer their records, decoded again a block at a time from the bytes
  * it read, where it was formed without them: what reads each block's once, without the
  * region's records all held at once.
@@ -1966,8 +1980,8 @@ export const recordsOf = (region, block)=>(unrecorded(block)
  */
 export function recorded(region){
     return region.blocks.some(unrecorded)
-        ? { ...region, blocks: recordedBlocks(region.blocks, readOf(region.sources ?? []),
-            region.mode) }
+        ? withBlocks(region, recordedBlocks(region.blocks, readOf(region.sources ?? []),
+            region.mode))
         : region;
 }
 
@@ -2174,7 +2188,7 @@ function newForming(){
                 spanCount = mergeSpans(scratch.spans, spanCount);
                 if (spanCount > scratch.spans.length / 2)
                 {
-                    const more = f64Table(2 * scratch.spans.length);
+                    const more = f64Room(2 * scratch.spans.length);
                     more.set(scratch.spans);
                     scratch.spans = more;
                 }
@@ -2713,11 +2727,11 @@ function newForming(){
         based = undefined;
         starts.reset();
         pending = i32Table(3 * (2 * BLOCK_LIMIT + 1));
-        scratch.sorted = i32Table(BLOCK_LIMIT);
-        scratch.spans = f64Table(2 * BLOCK_LIMIT);
+        scratch.sorted = i32Room(BLOCK_LIMIT);
+        scratch.spans = f64Room(2 * BLOCK_LIMIT);
         if (!records)
         {
-            scratch.starts = f64Table(INSTRUCTION_LIMIT);
+            scratch.starts = f64Room(INSTRUCTION_LIMIT);
             scratch.marks = markTable(INSTRUCTION_LIMIT);
         }
         stopped = stops?.length ? [...new Set(stops)].sort(ascending) : undefined;
@@ -3179,7 +3193,7 @@ export function codeSpans({ blocks }){
  * @param {Block[]} blocks
  * @returns {readonly { address: number, length: number }[]}
  */
-function helpersOf(blocks){
+export function helpersOf(blocks){
     // Made only where there are some: most regions have none, asked of each twice.
     /** @type {Map<number, { address: number, length: number }> | null} */
     let found = null;
@@ -3212,7 +3226,7 @@ const NO_HELPERS = Object.freeze([]);
  * @param {Block[]} blocks
  * @returns {readonly [number, number][]}
  */
-function slotsOf(blocks){
+export function slotsOf(blocks){
     /** @type {Map<number, number> | null} */
     let found = null;
     for (let i = 0; i < blocks.length; i++)
@@ -3294,7 +3308,7 @@ function hashBlocks(read, blocks, tables, helpers){
 }
 
 /** @param {(address: number) => number} read @param {number} start @param {number} end */
-function mixBytes(read, start, end){
+export function mixBytes(read, start, end){
     for (let address = start; address < end; address++)
     {
         mixLanes(read(address));
@@ -3302,7 +3316,7 @@ function mixBytes(read, start, end){
 }
 
 /** @param {number} word */
-function mixWord(word){
+export function mixWord(word){
     for (let shift = 0; shift < 32; shift += 8)
     {
         mixLanes(word >>> shift & 0xff);
@@ -3389,7 +3403,7 @@ export function hashOfPlan(read, { spans, named, tables, helpers }){
  */
 const LANES = new Int32Array(5);
 
-function startLanes(){
+export function startLanes(){
     LANES[0] = FNV_OFFSET >>> 16;
     LANES[1] = FNV_OFFSET & 0xffff;
     LANES[2] = POSITION_OFFSET >>> 16;
@@ -3411,7 +3425,7 @@ function stepLane(at, unit){
 }
 
 /** @param {number} byte */
-function mixLanes(byte){
+export function mixLanes(byte){
     stepLane(0, byte);
     // `positionStep`: the byte with its place's low byte.
     stepLane(2, byte ^ LANES[4] & 0xff);
@@ -3419,7 +3433,7 @@ function mixLanes(byte){
 }
 
 /** @param {number} at @returns {string} */
-function laneText(at){
+export function laneText(at){
     return LANES[at].toString(16).padStart(4, '0') + LANES[at + 1].toString(16).padStart(4, '0');
 }
 

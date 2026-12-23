@@ -30,7 +30,7 @@ export const ENDLESS = {
     input: { program: inputProgram },
     // A buffer kept full as it plays, the program asleep between.
     sound: { program: ()=>directSoundTone({ endless: true }) },
-    gl: { program: ()=>glFramesProgram({ frames, draws }), graphics: true },
+    gl: { program: ()=>glFramesProgram({ frames, draws, stream: true }), graphics: true },
     d3d8: { program: ()=>d3d8FramesProgram({ frames, draws }), graphics: true },
     d3d9: { program: ()=>framesProgram({ frames, draws, queries: 0, immediate: true }),
         graphics: true },

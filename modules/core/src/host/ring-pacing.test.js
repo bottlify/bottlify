@@ -48,16 +48,15 @@ test('an idle engine sleeps on the doorbell and a write from another thread wake
         /** @type {any[]} */
         const received = [];
         // The sleeps begun, counted where the writer reads them: it writes once
-        // the engine is on its second, whatever the machine's load, and the
-        // doorbell's count read before that sleep ends it however the two
-        // threads' steps fall.
+        // the engine is on its second, which lasts until the doorbell ends it: a
+        // writer the machine holds back past the engine's own bound is not a miss.
         const asleep = new Int32Array(new SharedArrayBuffer(4));
         const { memory, pacing, macrotasks } = pacingOver(received, {
             /** @param {any} link @param {number} timeoutMs */
             sleep: (link, timeoutMs)=>{
-                Atomics.add(asleep, 0, 1);
+                const before = Atomics.add(asleep, 0, 1);
                 Atomics.notify(asleep, 0);
-                return link.idle(timeoutMs);
+                return link.idle(before === 0 ? timeoutMs : 10000);
             },
         });
         const writer = new Worker(`
@@ -76,9 +75,8 @@ test('an idle engine sleeps on the doorbell and a write from another thread wake
             await pacing.wait(idle);
         }
         assert.deepEqual(received, [{ type: 'input', event: { kind: 'key', code: 'KeyQ' } }]);
-        // What says the doorbell woke it rather than the sleep's own bound
-        // (IDLE_SLEEP_MS): the wait that saw the record ended before its time.
-        // A clock would say the same only on a machine that is not busy.
+        // What says the doorbell woke it rather than the sleep's own bound:
+        // the wait that saw the record ended before its time.
         assert.ok(pacing.counts().woken >= 1, JSON.stringify(pacing.counts()));
         assert.ok(pacing.counts().slept > 1, 'it slept, on its bound, until the write');
         assert.equal(macrotasks(), 0, 'the event loop was not asked for anything');
@@ -284,6 +282,7 @@ test('a thread still running gives the event loop a turn when the interval is up
         assert.equal(pacing.yield(quiet), null);
         clock = 5;
         await pacing.yield(quiet);
+        pacing.resumed?.();
         assert.equal(macrotasks(), 1);
         assert.equal(pacing.yield({ ...quiet, fetching: 1 }), null,
             'a fetch in flight waits a millisecond while the thread still runs');

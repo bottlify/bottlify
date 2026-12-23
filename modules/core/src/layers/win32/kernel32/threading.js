@@ -542,7 +542,7 @@ export function createThreadingFunctions(host){
     };
     /** @param {number} attributes  SECURITY_ATTRIBUTES, or 0 */
     const securityOf = attributes=>readSecurityAttributes(guest,
-        wholeAddress(attributes), host.pointerSize);
+        wholeAddress(attributes));
     /** @param {number} attributes  SECURITY_ATTRIBUTES, or 0 */
     const inherits = attributes=>securityOf(attributes)?.inherit ?? false;
 
@@ -1073,7 +1073,7 @@ export function createThreadingFunctions(host){
             ? sourceFlags ?? 0 : (attributes & OBJ_INHERIT) !== 0 ? HANDLE_FLAG_INHERIT : 0);
         /** @param {number} handle @param {number} made */
         const written = (handle, made)=>{
-            guest.set32(wholeAddress(handle), made);
+            guest.setPtr(wholeAddress(handle), made);
             return STATUS.SUCCESS;
         };
         /** The table a process handle names, or null for this process's own. */
@@ -1261,8 +1261,9 @@ export function createThreadingFunctions(host){
                     return 0;
                 }
                 kernel.block(self, 'SwitchToThread', {
-                    deadline: kernel.clock.virtualTime() + (lowerOnly ? SWITCH_ASIDE_MS : 0),
+                    deadline: kernel.timeNow() + (lowerOnly ? SWITCH_ASIDE_MS : 0),
                     result: 1,
+                    yields: true,
                 });
                 return host.park();
             },
@@ -1400,7 +1401,7 @@ export function createThreadingFunctions(host){
                         }
                         kernel.block(thread, `the current process "${target.imagePath}"`,
                             wait === INFINITE ? undefined : {
-                                deadline: kernel.clock.virtualTime() + wait,
+                                deadline: kernel.timeNow() + wait,
                                 result: WAIT_TIMEOUT,
                             });
                         return host.park(thread);
@@ -1414,7 +1415,7 @@ export function createThreadingFunctions(host){
                     }
                     return settle(kernel.wait(target.exited, thread, wait === INFINITE
                         ? undefined
-                        : { deadline: kernel.clock.virtualTime() + wait, result: WAIT_TIMEOUT }));
+                        : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT }));
                 }
 
                 // A child's thread ends where the child runs; the wait is on
@@ -1428,7 +1429,7 @@ export function createThreadingFunctions(host){
                     }
                     return settle(kernel.wait(ended, thread, wait === INFINITE
                         ? undefined
-                        : { deadline: kernel.clock.virtualTime() + wait, result: WAIT_TIMEOUT }));
+                        : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT }));
                 }
 
                 // A timer is ordinary here. Its signal is a property of the
@@ -1462,7 +1463,7 @@ export function createThreadingFunctions(host){
                     }
                     return settle(kernel.wait(signal, thread, wait === INFINITE
                         ? undefined
-                        : { deadline: kernel.clock.virtualTime() + wait, result: WAIT_TIMEOUT }));
+                        : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT }));
                 }
                 // An object the kernel does not wait on itself - a job - is
                 // waited on as the event it carries.
@@ -1473,7 +1474,7 @@ export function createThreadingFunctions(host){
                 }
                 return settle(kernel.wait(signal, thread, wait === INFINITE
                     ? undefined
-                    : { deadline: kernel.clock.virtualTime() + wait, result: WAIT_TIMEOUT }));
+                    : { deadline: kernel.timeNow() + wait, result: WAIT_TIMEOUT }));
             },
         },
 
@@ -1881,7 +1882,7 @@ export function createThreadingFunctions(host){
                     host.setLastError(ERROR_INVALID_HANDLE);
                     return 0;
                 }
-                const due = kernel.clock.virtualTime() + dueInMs(
+                const due = kernel.timeNow() + dueInMs(
                     guest.i64(wholeAddress(dueTime)), kernel.clock.wallClock());
                 // A completion routine is queued to the thread that set the
                 // timer, once per expiry, with the time it expired as a

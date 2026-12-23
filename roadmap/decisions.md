@@ -139,7 +139,9 @@ slices the guest ran.** Everything between two slices (the yield, the mix, the p
 pass on the wall clock without moving virtual time, so a device paced by that clock (a
 `DirectSound` cursor) never finished a buffer for a title that spins on it instead of waiting.
 Capped at a quarter second so a genuine stall (a fetch, a hidden tab) isn't handed to the program
-as time it spent. *2026-09-08, `33f251d6`.*
+as time it spent. The time-stamp counter, and QueryPerformanceCounter made of it, goes on inside a
+turn from the moment of the last credit under the same cap (`system/guest-time.js`), so a credit is
+no step in it. *2026-09-08, `33f251d6`; revised 2026-12-22.*
 
 **A22. `WM_NCCREATE` and then `WM_CREATE` are sent when a window is made.** A window procedure
 does its real setup in `WM_CREATE`; without it a window looks real and does nothing. `WM_NCCREATE`
@@ -813,7 +815,16 @@ null frame with CHECK up, and the read faults; the read folding the wrap allowed
 elsewhere), translated code addresses the RAM flat and a read past it wraps into it again, as
 before the table; a frame with a closed page - the null range's among them - then has every
 read tested from the start, so a read through NULL still faults where the interpreter faults.
-*2026-12-13.*
+*2026-12-13.* Flat over one run (`flatSpace`), each read is compared with the null range and
+the run's end, so those fault warm or cold, and a page the program closes itself (PAGE_NOACCESS,
+PAGE_GUARD) has every read tested from that call on. The gap left is memory never reserved, not
+committed or given back: the first read of the run to reach some, if already translated, finds
+zeros or the old bytes, and once an interpreted one has faulted there every read is tested.
+A read off `esp` is compared with nothing, as a push or a store through it is not (A285). With
+`esp` itself led into the null range it finds zeros, where the table stops the process; past the
+run's end the process stops both ways. A page of the stack below its guard page, not given yet,
+reads as zero by the table, flat and interpreted alike, where Windows raises an access violation.
+`closed-reads.itest.js` holds each case by the table, flat and interpreted. *2026-12-23.*
 
 **A80. Temporary: D3D11CreateDevice refuses D3D11_CREATE_DEVICE_VIDEO_SUPPORT with
 DXGI_ERROR_UNSUPPORTED.** A game that plays its videos through Media Foundation or D3D11 video
@@ -1438,8 +1449,12 @@ short there: waveOut's three buffers of 20 ms on every Windows, WASAPI's 20 ms b
 blocks a second. So `playedBytes` of every queue track runs `DEVICE_LEAD_MS` (80 ms,
 `audio/output/mix.js`) ahead of the audio thread, never past what was written and not while the
 track is held (a stream before its Start); `played()`, by which films are timed, stays what was
-heard. The sound comes that much later than it was written. A DirectSound voice is read straight
-from its copy and keeps its own cursor (its write cursor 30 ms ahead).
+heard. The sound comes that much later than it was written: what comes to an empty track waits
+until 80 ms are behind it, or 80 ms from when it came, so a longer sound written at once starts
+at once, and so does one at hand whole (PlaySound, a DirectMusic wave). Until 2026-12-22 the first chunk played as it came and the lead was only told: a WASAPI
+stream started with the program had a gap 10 ms into its sound, or soon after, in 22 of 48 runs,
+one over 15 ms in 7; none in 12 since. A DirectSound voice is read straight from its copy and
+keeps its own cursor (its write cursor 30 ms ahead).
 *2026-11-20.*
 
 ### A0 (ONE2). The bottle is the RAM: the run account's limit and the commit limit
@@ -1600,7 +1615,7 @@ the guest's share, 1,877 decodes of a map load costing 1.9 s of host time total.
 **A ready thread's turn is chosen by priority the way Windows composes it for a normal-class
 process** (base 8, moved by the seven values a normal process may set, `IDLE`→1, `TIME_CRITICAL`→
 15; equal-priority threads round-robin as before), **with starvation control (four seconds of
-guest time unserved outranks everything for one turn) and no wake boost.** `SetThreadPriority` had
+guest time unserved outranks everything; for how long is A305) and no wake boost.** `SetThreadPriority` had
 been accepted and silently ignored. Measured: a title's own streaming thread raises itself to
 `TIME_CRITICAL` when its sound library comes up; with priority honoured, the burst of stale
 (re-played) audio bytes right at the menu's first draws fell from 158–168 KB to 8.5–24 KB per cold
@@ -1786,7 +1801,11 @@ Call of Duty 4 run on an M4 with the trade made and held had frames of 34 ms at 
 second in its heaviest scene (the owner's observation, not a controlled A/B). The free host has
 been the default since 2026-10-21; the placement on gains, the trade and `cpu.freeHost: false`,
 the one way into them, are gone. `cpu.placement: 'concentrate'`, every thread taking turns on the
-process's executor, stays as a debugging switch. *2026-10-31.*
+process's executor, stays as a debugging switch. *2026-10-31.* A thread at home on the process's
+executor is not sent away for a visitor there that mostly runs under 2 ms between two waits
+(`VISIT_MS`, chosen): a sound thread's few microseconds sent a game's main thread to another
+executor for the whole run, each of its calls crossing back. It waits the visitor out; nothing is
+moved on a reckoned gain. *2026-12-22.*
 
 **Visual C++ 7.1's to 10's x87 transcendentals are the host's functions, not the runtime's SSE2
 code.** A call to `_CIsin`, `_CIcos`, `_CItan`, `_CIatan`, `_CIasin`, `_CIacos`, `_CIlog`,
@@ -2253,6 +2272,18 @@ allocator it lists - the compiled modules' code. Past the idle tab's 357 MiB tha
 the 266 MB of module bytes the translation kind charged, so a byte of a module costs 14, not 4
 (`TRANSLATION_WEIGHT`). *2026-11-15.* Since the owner's ruling of 2026-12-03 these costs are
 charged to the tab's account (`tabMemory`), not the machine's (A243, three memories, below).
+*2026-12-22:* the 14 was all the tab had grown by, divided by the module bytes: it charged every
+other cost to the translation too. Measured by part, a byte of wasm held costs 5:
+
+| part | bytes a byte of wasm | measured |
+| --- | --- | --- |
+| the engine's copy of the bytes and its records | 1.15 | headless Chromium, private memory of the renderer, 3 runs |
+| the module itself, 16 KiB each | 0.1 | the same, at 170 KB a module |
+| compiled code | 1.3-2.5 | node 24, executable pages after 400 iterations of `load` and `lua`, 32 and 64 bits, 2 runs each |
+| records of the regions, and what else the JavaScript heap grew by | 0.9-2.3 | the same runs, after a collection |
+
+Together 3.5 to 6. Doom 3 agrees: 162 MB of wasm held where V8's heaps, malloc and code together
+were about 660 MB, 4.1 a byte at most.
 
 **A246. lodctr and unlodctr succeed and register nothing.** Windows keeps performance counters in
 Perflib, which `lodctr.exe` fills from a program's counter definitions and `unlodctr.exe` empties;
@@ -2792,10 +2823,12 @@ the space below has no room left for, is placed past 4 GiB, lowest place first, 
 would place a small one bottom-up: the arena below is what every heap, stack and frame comes out of.
 An image linked past 4 GiB without relocations lies at its own base, its block's code translated
 by a runtime of its own. Accesses through rsp go untested only while the stack is below 4 GiB: a
-stack moved past it tests them from then on. A 16 GiB space's tables take 29 MiB of the bottle
-(a 64 GiB one's 68 MiB, a 32-bit 2 GiB space's 16 MiB). A RAM past 4 GiB, a memory64 run's
+stack moved past it tests them from then on. A heap's block, malloc's too, is always below 4 GiB,
+because the host reads some by a dword: a size past it is refused as memory it does not have. A
+reservation, a view and a copy between processes take theirs whole (`wholeSizes`). A 16 GiB space's tables take
+29 MiB of the bottle (a 64 GiB one's 68 MiB, a 32-bit 2 GiB space's 16 MiB). A RAM past 4 GiB, a memory64 run's
 (Cellar's 8-byte entries), is not read through yet: such a process runs in the 4 GiB layout.
-*2026-11-24, 2026-12-07.*
+*2026-11-24, 2026-12-07, 2026-12-22.*
 
 **A289. Withdrawn 2026-12-07** (the wide window's RAM past 4 GiB, handed out once the space below
 had no room): a 64-bit space hands out its addresses past 4 GiB the same way (A288). A handler
@@ -3013,16 +3046,84 @@ another's. One frame under several views would end both limits: Cellar's `share`
 with no source, and a view read only cannot lie on a cached block while the engine has no page that
 faults on a write alone. *2026-12-21.*
 
-**A304. A critical section is not first come, first served, on every Windows this machine can be.**
-Windows XP handed a section left to its first waiter; since Server 2003 SP1 a thread that enters
-before the waiter has run takes it. Handing it over made a pattern that keeps itself going where
-threads take turns on one processor: the thread that left finds the section taken at its next entry
-and gives its turn away there, every time. Two threads that look up files in one archive as Call of
-Duty 4 does (`archive.c`) read another entry's header in 2942 of 3000 lookups on one processor, and
-now in under 1 %. An SRW lock is the same (2580 of 3000), handed to a writer or to readers; those
-are documented as neither fair nor first come, first served. A waiter passed over for 100 ms of the
-guest's clock keeps the lock it is handed (the bound is chosen, not Windows'). An XP program that
-counts on the order does not get it. *2026-12-22.*
+**A304. A lock let go of is handed to nobody, on every Windows this machine can be.**
+Windows XP handed a critical section left to its first waiter; since Server 2003 SP1 the leave frees
+it and wakes one waiter, which has it only if nobody took it by the time it runs. LockCount is kept as
+it has been since (a free bit, a bit for no waiter on its way, the waiters counted down; -1 free, -2
+held), also for an XP program, which finds -2 where it had 0. Handed over, a thread that lets go and
+takes again at once lost its lock in between: a seek and a read of one file, each under the file's
+section, read another's record in 4 200 of 6 000 on one processor and in 16 on three (`archive.c`,
+`stream`); now in 0 to 2, and in 7, where a native program with an unfair mutex loses some too. SRW locks are
+the same, woken as a writer or as the readers before the next. A waiter passed over for 100 ms of the
+guest's clock is handed the lock (the bound is chosen, not Windows'). *2026-12-22.*
+
+**A312. The millisecond clocks step by one millisecond, whatever timer period a program asks for.**
+On Windows GetTickCount goes by the system's tick, "typically" 10 to 16 ms, and timeBeginPeriod
+does not make it finer; timeGetTime's precision is "five milliseconds or more" until a program asks
+for a period ([the page](https://learn.microsoft.com/en-us/windows/win32/api/timeapi/nf-timeapi-timegettime),
+[both measured](https://randomascii.wordpress.com/2013/05/09/timegettime-versus-gettickcount/)).
+Here both, GetTickCount64 and the shared page's count are whole milliseconds of the clock
+QueryPerformanceCounter reads: no program can count on a coarse one, and a game that times its
+frames by either runs smoother. Look again at a program that breaks on it, one that waits for equal
+answers in a row. *2026-12-22.*
+
+**A314. Sleep(0) gives its turn to any thread ready, one of lower priority too, on every Windows.**
+[Its page](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleep) says so
+of every Windows but XP, where the turn goes to a thread of equal priority alone. Kept to XP's rule
+on one executor, a program that spins on Sleep(0) for a worker below it ran its whole turns out
+while the worker stood ready: Call of Duty 4's main thread 5.8 million times in 170 s. Which thread
+runs next is nothing a program can count on, so the later rule breaks none of XP's. *2026-12-22.*
+
+**A305. A starved thread is raised for 62.5 ms of the processor, not for one turn.** A thread ready
+for four seconds of guest time and passed over outranks everything for its next turn, then stays
+level with time-critical threads until it waits or the 62.5 ms are used; one thread at a time. One
+turn is a quarter of a millisecond, so a thread that held a lock the main thread polled with
+`Sleep(0)`, a priority above it, did not finish 16 million instructions in 50 s; now it does in
+4.1 s, 147 million in 8.1 s. Microsoft's
+[Priority Boosts](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts) says
+only that priorities are raised so that no thread is starved. The rest is from course slides on
+Windows 2000 to Server 2003
+([HPI](https://osm.hpi.de/bs/2007/Slides/Unit04/4.5_AdvancedScheduling.pdf)): four seconds, a
+quantum doubled, and a client's quantum of two clock ticks, here of 15.625 ms. A present Windows
+may differ. The price: a thread that never waits, beside a lower one that computes, stops for 65 to
+70 ms every four seconds (6 stops in 26 s, one executor, two runs; none before), as it would on one
+processor there. A renderer waits in Present, and its lower thread does not starve. Among equals a
+turn is a quarter of a millisecond of time, whatever it calls: on one executor a renderer beside a
+computing thread of its priority gets half the processor, as on one processor of Windows, where
+turns counted in instructions left that thread some 4 % (a frame of 8000 host calls 8.4 -> 17.4 ms,
+the thread done in 8.0 s and not in 14; medians of five runs). On two executors or three neither
+changes: 11.3 and 11.4 ms. *2026-12-22.*
+
+**A311. A thread keeps its place among its equals for 5 ms of the processor, however many turns
+that is.** The host looks every quarter of a millisecond, and that is its own business: on Windows a
+thread runs until its quantum is used, it waits or it gives its turn away. Losing its place at each
+look, a thread was cut in half between two calls that belong together, a file's seek and its read.
+What it used is one figure, kept through its waits. A thread whose wait ends goes before its equals,
+behind those woken earlier, unless its quantum is used; `Sleep(0)` and `SwitchToThread` put it
+behind them. A305's raise is above all this. The 5 ms are chosen, not Windows' (some 30 ms there):
+at 20 ms a renderer beside a computing thread had 72 to 84 frames of 600 over 25 ms. Medians of five
+runs, the lookups of three, Node 24.24.0, 4 cores:
+
+| | instruction turns | 0.25 ms turns | with the 5 ms |
+| --- | --- | --- | --- |
+| lookups cut in half, worst of four programs, of 3000 (3 executors) | 21 | 427 | 23 |
+| frame beside a computing thread, 1 executor | 7.7 ms | 13.4 ms | 11.9 ms |
+| that thread, 1 executor | not done in 14 s, 0.7 s of it had | done in 7.8 s | done in 7.2 s |
+| the frame on 2 and on 3 executors | 9.9, 9.8 ms | 9.0, 10.1 ms | 9.1, 9.3 ms |
+| calls of a `Sleep(0)` loop beside an equal, a run (3 runs) | 2172 | 2150 | 330 |
+
+The first column never lets the computing thread finish: that is why the short turn exists. The
+price: on one executor one run of five had 42 frames of 450 over 25 ms, the others 2 to 6.
+*2026-12-22.*
+
+**A309. An object's value in a D3DX effect is a pointer of the process, a structure's members follow
+one another unpadded (`d3dx9/effect-model.js`).** A texture, a string or a shader takes four bytes of a
+parameter's data at 32 bits and eight at 64, which `D3DXPARAMETER_DESC.Bytes`, GetValue and SetValue
+count, and a structure of a FLOAT and a texture holds the pointer at its fourth byte. That is how
+Wine's d3dx9 lays them out (`sizeof(void *)`, each member after the last); it was not measured on
+Windows, whose documentation gives no 64-bit layout. A 64-bit program that reads or sets such a
+structure whole and finds the pointer elsewhere, or a call refused for its Bytes, would show it
+wrong. *2026-12-22.*
 
 ## Graphics replies under pressure (2026-12-15)
 
@@ -3038,3 +3139,22 @@ guest callbacks inside the encoder. Give each wait ten seconds, in line
 with the graphics attachment timeout. If the reader makes no room, close
 the ring and fail the write. A very slow device may therefore lose its root.
 One deadline per wait keeps the thread asleep until a notification or expiry.
+
+**A306. A window made without a menu has its class's, and its client area is lower by the bar.**
+As on Windows: `lpszMenuName` is read when the class is registered, by the encoding of the call,
+and each window gets a menu of its own, destroyed with it. The menu is looked for in the module
+that makes the window, then in the one that registered the class; one that neither has leaves the
+window without. The bar takes its room, so a program sized to a taller client area can look
+different: the journal says once a class that its menu was loaded. A
+dialog has the menu its template names, else its class's, and is made taller by the bar, since a
+template gives the size of the client area. *2026-12-22.*
+
+**A308. A file dialog waits for a person, and in an unattended run it is cancelled aloud.**
+`GetOpenFileName` and `GetSaveFileName` show one dialog of ours over the bottle's volume; before,
+each was cancelled at once. So a program that opens one by itself, as an installer asking for a
+disc, now stops for an answer. With `unattended` there is nobody to give one: FALSE with an
+extended error of zero, and a divergence for each call. The dialog opens in the folder of the name
+it is given, else `lpstrInitialDir`, else where a file was last chosen, else the current directory;
+Windows 7 and later look at the program's history first, which is not kept from run to run. A
+hook, a template and the Help button are left out until their step in `roadmap/file-dialogs.md`,
+and each call that asks for them says so. *2026-12-22.*

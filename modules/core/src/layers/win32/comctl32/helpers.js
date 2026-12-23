@@ -15,15 +15,26 @@
  */
 
 import { guestFields } from '../../../system/port.js';
-import { TBADDBITMAP, TB_ADDBITMAP, TB_ADDBUTTONSA, TB_BUTTONSTRUCTSIZE, TB_SETBITMAPSIZE,
+import { TB_ADDBITMAP, TB_ADDBUTTONSA, TB_BUTTONSTRUCTSIZE, TB_SETBITMAPSIZE,
     TOOLBAR_CLASS } from './toolbar.js';
 import { createRefusals } from '../common/refusal.js';
-import { after } from '../user32/controls.js';
+import { after } from '../common/after.js';
+import { STATUSBAR_CLASS } from './statusbar.js';
+import { COLORMAP, TBADDBITMAP, fieldsIn } from './structs.js';
+import { BITMAP_LAYOUT } from '../gdi32/structs.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
 const WS_CHILD = 0x40000000;
 const IMAGE_BITMAP = 0;
+const IMAGE_ICON = 1;
+const LR_LOADFROMFILE = 0x10;
+/** LIM_SMALL's and LIM_LARGE's system metrics: SM_CXSMICON and SM_CYSMICON, SM_CXICON... */
+const ICON_METRICS = [[49, 50], [11, 12]];
+const E_INVALIDARG = 0x80070057 | 0;
+const E_OUTOFMEMORY = 0x8007000e | 0;
+/** HRESULT_FROM_WIN32(ERROR_RESOURCE_TYPE_NOT_FOUND). */
+const HRESULT_NOT_FOUND = 0x80070715 | 0;
 
 /** The list box messages a hit test asks. */
 const LB_GETCOUNT = 0x018b;
@@ -70,6 +81,9 @@ const MAX_MAP = 0x100;
  */
 export function createHelperFunctions(host){
     const { guest } = host;
+    const { get, put, getPoint, putPoint, getRect } = fieldsIn(guest);
+    const BITMAP = BITMAP_LAYOUT.at(guest.pointerSize);
+    const MAP = COLORMAP.at();
     const refuse = createRefusals(host);
 
     /**
@@ -114,6 +128,58 @@ export function createHelperFunctions(host){
         });
     };
 
+    /**
+     * A status bar in the parent, its first part's text given; it places itself.
+     *
+     * @param {'A' | 'W'} width
+     */
+    const createStatusWindow = width=>({
+        sig: `HWND CreateStatusWindow${width}(LONG style, LPC${width === 'W' ? 'W' : ''}STR `
+            + 'lpszText, HWND hwndParent, UINT wID)',
+        /** @param {number[]} args */
+        handler: ([style, text, parent, id])=>
+            withBlock((STATUSBAR_CLASS.length + 1) * 2, name=>{
+                guest[width === 'W' ? 'writeWide' : 'writeAnsi'](name, STATUSBAR_CLASS);
+                return api('user32', `CreateWindowEx${width}`, [0, name, wholeAddress(text),
+                    style >>> 0, 0, 0, 0, 0, parent, id, 0, 0]);
+            }, 0),
+    });
+
+    /**
+     * An icon at a size: of a module, of the system (a number with no module) or of a file (a
+     * name with none).
+     *
+     * @param {number} instance @param {number} name @param {number} cx @param {number} cy
+     * @param {number} out
+     */
+    const loadIconOf = (instance, name, cx, cy, out)=>{
+        guest.setPtr(out, 0);
+        const text = wholeAddress(name) > 0xffff;
+        const module = wholeAddress(instance) !== 0;
+        if (wholeAddress(name) === 0 || (cx | 0) <= 0 || (cy | 0) <= 0)
+        {
+            return E_INVALIDARG;
+        }
+        return after(api('user32', 'LoadImageW', [instance, name, IMAGE_ICON, cx, cy,
+            text && !module ? LR_LOADFROMFILE : 0]), (/** @type {number} */ loaded)=>{
+            if ((loaded >>> 0) === 0)
+            {
+                // Windows answers so for a file and a name alike (misc.c).
+                return HRESULT_NOT_FOUND;
+            }
+            // The system's own icon is shared: it is handed as it is, never copied.
+            const shared = !module && !text;
+            const icon = shared ? loaded
+                : api('user32', 'CopyImage', [loaded, IMAGE_ICON, cx, cy, 0]) >>> 0;
+            if (!shared)
+            {
+                api('user32', 'DestroyIcon', [loaded]);
+            }
+            guest.setPtr(out, icon);
+            return icon === 0 ? E_OUTOFMEMORY : 0;
+        });
+    };
+
     /** When a drag list last scrolled. */
     let lastScroll = -Infinity;
 
@@ -153,8 +219,10 @@ export function createHelperFunctions(host){
                         /** @param {number} message @param {number} wParam @param {number} lParam */
                         const send = (message, wParam, lParam)=>()=>api('user32', 'SendMessageA',
                             [hwnd, message, wParam, lParam]);
-                        guest.setPtr(block + name + bitmap.hInst, instance);
-                        guest.setPtr(block + name + bitmap.nID, bitmapId);
+                        // HINST_COMMCTRL is -1, all ones at either width; a module is an address.
+                        put(block + name, bitmap, 'hInst',
+                            instance === -1 ? -1 : wholeAddress(instance));
+                        put(block + name, bitmap, 'nID', bitmapId);
                         const steps = [send(TB_BUTTONSTRUCTSIZE, structSize >>> 0, 0)];
                         // Each pair is used when neither side is zero, -1 a
                         // side left as it is; the buttons' pair sizes the
@@ -184,6 +252,27 @@ export function createHelperFunctions(host){
             },
         },
 
+        /** The system's small icon size, or its large one. */
+        LoadIconMetric: {
+            sig: 'HRESULT LoadIconMetric(HINSTANCE hinst, PCWSTR pszName, int lims, HICON *phico)',
+            /** @param {number[]} args */
+            handler: ([instance, name, metric, out])=>{
+                const sizes = ICON_METRICS[metric >>> 0];
+                const [cx, cy] = sizes ? sizes.map(which=>api('user32', 'GetSystemMetrics',
+                    [which]) ?? 0) : [0, 0];
+                return loadIconOf(instance, name, cx, cy, out);
+            },
+        },
+        LoadIconWithScaleDown: {
+            sig: 'HRESULT LoadIconWithScaleDown(HINSTANCE hinst, PCWSTR pszName, int cx, int cy, '
+                + 'HICON *phico)',
+            /** @param {number[]} args */
+            handler: ([instance, name, cx, cy, out])=>loadIconOf(instance, name, cx, cy, out),
+        },
+
+        ...Object.fromEntries(/** @type {const} */ (['A', 'W']).map(width=>
+            [`CreateStatusWindow${width}`, createStatusWindow(width)])),
+
         /**
          * Ordinal 8. A module's bitmap resource with each colour a map names
          * replaced: the caller's COLORMAP pairs, or with none the button
@@ -196,8 +285,8 @@ export function createHelperFunctions(host){
                 + 'LPCOLORMAP lpColorMap, int iNumMaps)',
             /** @param {number[]} args */
             handler: ([instance, id, , map, entries])=>{
-                const bitmap = (api('user32', 'LoadImageA', [instance, id, IMAGE_BITMAP, 0, 0,
-                    0]) ?? 0) >>> 0;
+                const bitmap = (api('user32', 'LoadImageA', [instance,
+                    wholeAddress(Number(id)), IMAGE_BITMAP, 0, 0, 0]) ?? 0) >>> 0;
                 if (bitmap === 0)
                 {
                     return 0;
@@ -205,8 +294,8 @@ export function createHelperFunctions(host){
                 /** @type {[number, number][]} */
                 const pairs = wholeAddress(map) !== 0 && (entries | 0) > 0
                     ? Array.from({ length: Math.min(entries | 0, MAX_MAP) }, (_, at)=>{
-                        return [guest.u32(map + at * 8) & 0xffffff,
-                            guest.u32(map + at * 8 + 4) & 0xffffff];
+                        const pair = wholeAddress(map) + at * MAP.SIZE;
+                        return [get(pair, MAP, 'from') & 0xffffff, get(pair, MAP, 'to') & 0xffffff];
                     })
                     : DEFAULT_MAP.map(([from, index])=>[from,
                         (api('user32', 'GetSysColor', [index]) ?? from) & 0xffffff]);
@@ -216,15 +305,15 @@ export function createHelperFunctions(host){
                         'no gdi32 to reach the bits: the bitmap is not mapped');
                     return bitmap;
                 }
-                return withBlock(24, info=>{
-                    if ((api('gdi32', 'GetObjectA', [bitmap, 24, info]) ?? 0) === 0)
+                return withBlock(BITMAP.SIZE, info=>{
+                    if ((api('gdi32', 'GetObjectA', [bitmap, BITMAP.SIZE, info]) ?? 0) === 0)
                     {
                         return bitmap;
                     }
-                    const depth = guest.u16(info + 18);
-                    const rowBytes = guest.i32(info + 12);
-                    const across = guest.i32(info + 4);
-                    const size = rowBytes * Math.abs(guest.i32(info + 8));
+                    const depth = get(info, BITMAP, 'bmBitsPixel');
+                    const rowBytes = get(info, BITMAP, 'bmWidthBytes');
+                    const across = get(info, BITMAP, 'bmWidth');
+                    const size = rowBytes * Math.abs(get(info, BITMAP, 'bmHeight'));
                     if (depth !== 32 && depth !== 24)
                     {
                         host.divergence?.('CreateMappedBitmap',
@@ -290,14 +379,14 @@ export function createHelperFunctions(host){
                 const send = (message, wParam, lParam)=>api('user32', 'SendMessageA',
                     [list, message, wParam, lParam]);
                 const answer = withBlock(32, block=>{
-                    guest.set32s(block, [x, y]);
+                    putPoint(block, { x, y });
                     if (!api('user32', 'ScreenToClient', [list, block])
                         || !api('user32', 'GetClientRect', [list, block + 8]))
                     {
                         return -1;
                     }
-                    const [px, py, left, top, right, bottom] = [0, 4, 8, 12, 16, 20]
-                        .map(at=>guest.i32(block + at));
+                    const { x: px, y: py } = getPoint(block);
+                    const { left, top, right, bottom } = getRect(block + 8);
                     const first = (send(LB_GETTOPINDEX, 0, 0) ?? 0) | 0;
                     const count = (send(LB_GETCOUNT, 0, 0) ?? 0) | 0;
                     if (px < left || px >= right || py < top || py >= bottom)
@@ -321,8 +410,8 @@ export function createHelperFunctions(host){
                         {
                             return -1;
                         }
-                        const [itemLeft, itemTop, itemRight, itemBottom] = [8, 12, 16, 20]
-                            .map(at=>guest.i32(block + at));
+                        const { left: itemLeft, top: itemTop, right: itemRight,
+                            bottom: itemBottom } = getRect(block + 8);
                         if (itemTop > bottom)
                         {
                             return -1;

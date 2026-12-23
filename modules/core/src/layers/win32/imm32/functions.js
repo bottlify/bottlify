@@ -27,10 +27,10 @@
  * @property {(code: number) => void} [setLastError]  Where a refusal says why.
  *           Without it the answers are the same and the thread's last error is
  *           left as it was.
- * @property {(hwnd: number, message: number, wParam: number, lParam: number)
- *           => number | Promise<number>} [sendMessage]
- *           SendMessage, for ImmIsUIMessage handing an IME message on to the
- *           window it names. Absent, the message is only classified.
+ * @property {(args: number[]) => number | Promise<number>} [sendMessage]
+ *           SendMessage, its arguments as its own caller's are handed it, for
+ *           ImmIsUIMessage handing an IME message on to the window it names.
+ *           Absent, the message is only classified.
  */
 
 import { signed } from '../../../system/signature.js';
@@ -118,6 +118,11 @@ export function createImmFunctions(host){
          * The key an IME took for itself, or VK_PROCESSKEY when it kept none;
          * no window has an input context (ImmGetContext), so none was taken.
          */
+        ...Object.fromEntries(['A', 'W'].map(width=>[`ImmEscape${width}`, {
+            sig: `LRESULT ImmEscape${width}(HKL hKL, HIMC hIMC, UINT uEscape, LPVOID lpData)`,
+            handler: ()=>0,
+        }])),
+
         ImmGetVirtualKey: { sig: 'UINT ImmGetVirtualKey(HWND hWnd)', handler: ()=>VK_PROCESSKEY },
 
         ImmReleaseContext: { sig: 'BOOL ImmReleaseContext(HWND hWnd, HIMC hIMC)', handler: ()=>1 },
@@ -366,15 +371,15 @@ export function createImmFunctions(host){
         ImmIsUIMessageA: {
             sig: 'BOOL ImmIsUIMessageA(HWND hWndIME, UINT msg, WPARAM wParam, LPARAM lParam)',
             /** @param {number[]} args */
-            handler: ([hwnd, message, wParam, lParam])=>{
+            handler: args=>{
+                const [hwnd, message] = args;
                 if (!IME_UI_MESSAGES.has(message >>> 0))
                 {
                     return 0;
                 }
                 if ((hwnd >>> 0) !== 0 && host.sendMessage)
                 {
-                    const sent = host.sendMessage(hwnd >>> 0, message >>> 0, wParam >>> 0,
-                        lParam >>> 0);
+                    const sent = host.sendMessage(args);
                     return sent instanceof Promise ? sent.then(()=>1) : 1;
                 }
                 return 1;

@@ -9,9 +9,9 @@
  * forms and emits thousands of regions, and what each leaves behind is collected on the
  * thread that runs the program or on the translator's. Measured on the benchmark's own
  * images, the 32-bit and the 64-bit build, every function a direct call names formed
- * from its entry, with V8's sampling heap profiler (`tools/fixtures/allocation.mjs`);
- * each bound sits above what the stage makes now with room for the sampler, and below
- * what it made before its records were shared or reused. Decoding: an instruction's
+ * from its entry, by what the heap grew and its collections freed
+ * (`tools/fixtures/allocation.mjs`); each bound sits a little above what the stage makes
+ * now, and below what it made before its records were shared or reused. Decoding: an instruction's
  * record, its operands and prefixes; forming: the regions, sharing what forming found
  * (`formShared`) as a batch's regions do; emitting: their functions, in batches as a
  * translator worker emits them; relinking: what a worker makes of a job, its region
@@ -37,12 +37,11 @@ const BATCH = 32;
 const EMITTED = 4 * BATCH;
 /**
  * What each stage may make an instruction, by image: the most of a dozen runs, three at a
- * time, and a twentieth (Node 24.22.3, x64). Emitting and relinking made 1058 and 1028 at
- * 32 bits, 1112 and 1036 at 64, before their tables were the workspace's.
+ * time, and a twentieth (Node 24.22.3, x64).
  */
 const BOUNDS = {
-    x87: { decode: 260, form: 390, emit: 440, relink: 430, scout: 85 },
-    x64: { decode: 260, form: 405, emit: 490, relink: 445, scout: 95 },
+    x87: { decode: 260, form: 395, emit: 310, relink: 310, scout: 80 },
+    x64: { decode: 265, form: 405, emit: 365, relink: 340, scout: 85 },
 };
 
 /**

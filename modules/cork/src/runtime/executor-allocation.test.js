@@ -15,6 +15,7 @@ import { StoredBlocks } from './stored-blocks.js';
 import { keyOf } from './entries.js';
 import { ownLayout, pagesFor, tablesSize } from './layout.js';
 import { random } from '../testing/sequences.js';
+import { summaryOfLists } from '../testing/summary-lists.js';
 import { stopsOf, unrunStops } from './translated-once.js';
 import { NO_FACTS, createRegionFacts } from './region-facts.js';
 
@@ -23,8 +24,8 @@ const absent = ()=>NO_FACTS;
 const seen = ()=>true;
 const facts = createRegionFacts();
 /** @param {number} start @param {number} end */
-const factsOf = (start, end)=>facts.put({ pages: new Set([start >>> 12]), labels: [], closed: [],
-    plan: { spans: [[start, end]], named: [], tables: [], helpers: [] } });
+const factsOf = (start, end)=>facts.put(summaryOfLists({ pages: new Set([start >>> 12]),
+    plan: { spans: [[start, end]], named: [], tables: [], helpers: [] } }), [], []);
 const holder = factsOf(ENTRY, ENTRY + 512);
 const held = ()=>holder;
 
@@ -44,7 +45,7 @@ for (const bits of [32, 64])
     const region = formRegion(read, ENTRY, formHere);
     const state = { settings: { translateOnce: false }, found: {}, emitLayout: { ramSize: 1 << 20 },
         leaveOut: new Set(), counts: { formedBlocks: 0, formedHeld: 0, onceStops: 0,
-            unrunStops: 0, askedBefore: 0 }, entries: { entryOf: ()=>-1 }, facts,
+            unrunStops: 0, askedBefore: 0 }, entries: { holderAt: absent }, facts,
         seamStops: new Map(), stubPage: ()=>false, formableFrom: ()=>seen, formHere, read,
         loose: false };
     const store = createStore(state);
@@ -182,9 +183,9 @@ test('a region leaving held counts its page\'s regions without an object a regio
     // As a program's page is: many regions, one of them holding the address.
     const records = Array.from({ length: 64 }, (_, i)=>({ entry: 0x10001000 + 32 * i, entryTop: 0,
         facts: factsOf(0x10001000 + 32 * i, 0x10001000 + 32 * i + 32), ownWindows: false,
-        heldMisses: 0 }));
+        heldMisses: 0, heldSpan: 0 }));
     const { heldMissed } = createVariants(/** @type {any} */ ({ settings: {}, facts,
-        layout, view: ()=>null,
+        layout, view: ()=>null, corkRetired: 2 ** 40,
         memory: new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) }),
         byPage: new Map([[0x10001, new Set(records)]]), counts: { windowsOwn: 0 },
         regions: new Set(),

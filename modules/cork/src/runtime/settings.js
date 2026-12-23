@@ -55,13 +55,6 @@ export const SETTINGS = {
         doc: 'Workers the runtime opens itself; 0 when a host\'s pool lends them. Each takes'
             + ' 512 KiB of the run\'s memory for its translation tables and one word'
             + ' for progress.' },
-    // The run's cache the functions emitted are kept in (`kept.js`): every
-    // thread of the run reads them in place; absent, nothing is kept and a relink
-    // emits every function again (`diagnostics().kept` says so).
-    kept: { kind: 'host',
-        value: /** @type {import('./kept.js').KeptStore | undefined} */ (undefined), shown: 'none',
-        doc: 'The run\'s cache the functions emitted are kept in (`KeptStore`), read in place by'
-            + ' every thread of the run; absent, none is kept and a relink emits each again.' },
     // A translation's working tables lie in the run's memory (`emit/workspace.js`),
     // this thread's and its translation workers'.
     run: { kind: 'host',
@@ -72,11 +65,9 @@ export const SETTINGS = {
             + ' tables; without it a thread that translates fails.' },
     // Null for a process on one executor (`shared-code.js`).
     sharedCode: { kind: 'host',
-        value: /** @type {{ at: number, index: number,
-            identity: import('@bottlify/cellar').Identity } | null} */ (null), shown: 'none',
-        doc: 'Where the process\'s record of code shared between its executors lies, which'
-            + ' executor this runtime is, and its thread\'s identity in the run\'s memory (a writer'
-            + ' of the record\'s journal), when other executors share its page flags.' },
+        value: /** @type {{ at: number, index: number } | null} */ (null), shown: 'none',
+        doc: 'Where the process\'s record of code shared between its executors lies, and which'
+            + ' executor this runtime is, when other executors share its page flags.' },
     doorbell: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The words a translation worker rings after it answers: the count of answers'
             + ' posted and the bell the engine thread sleeps on, its count followed by the'
@@ -215,6 +206,10 @@ export const SETTINGS = {
     // operation, and programs do not read a NaN's sign.
     exactNaN: { kind: 'debug', value: false,
         doc: 'Every NaN a float operation makes carries x86\'s sign, not the host\'s.' },
+    flatSpace: { kind: 'debug', value: true,
+        doc: 'A 32-bit process\'s memory asked for as one run, which its translated code addresses'
+            + ' with no table read; the frame table where none is had, and once the run is left.'
+            + ' `false` keeps every process to the table.' },
     // Left unset, reads are wrapped into RAM (one `and` for a shift, a load and
     // a branch) until the program first touches a closed page where it is
     // tested -- the interpreter, a store -- and tested from then on
@@ -241,6 +236,10 @@ export const SETTINGS = {
         doc: '`false` forms a region whole wherever other regions hold its code, rather than'
             + ' stopping where they have an entry outside the loops left once it stops at code'
             + ' that never ran.' },
+    // What no store holds formed where it is emitted (`first-batch.js`).
+    formsApart: { kind: 'debug', value: true,
+        doc: '`false` forms every new region on the engine\'s thread, rather than on the'
+            + ' translator that emits it.' },
     // `helpers.js`, `emit/crt.js`; a list of entries: those alone (a test's).
     helpers: { kind: 'debug', value: true,
         doc: '`false` makes every call to a compiler\'s or C runtime\'s function the dictionary'
@@ -296,6 +295,16 @@ export const SETTINGS = {
         doc: 'Execution counts per block, with `mechanisms` (how calls, returns and jumps'
             + ' went) and `forms` (each instruction form\'s executions and wasm bytes); a run'
             + ' with it keeps no translation store.' },
+    enteredMs: { kind: 'debug', value: 20_000,
+        doc: 'Milliseconds a window: in which of the last seven a held region was entered is'
+            + ' known, so a relink has the functions of those that run compiled ahead, and'
+            + ' `entered` in the diagnostics says what of the held code was last entered how many'
+            + ' windows ago, and how many entries came back after how many without one (0: only'
+            + ' whether a region ever was).' },
+    copyCauses: { kind: 'debug', value: false,
+        doc: '`copies` in the diagnostics: the guest code live regions hold more than once, by'
+            + ' what brought each copy. Every region is formed again for it, seconds of a game\'s'
+            + ' run each time the diagnostics are asked.' },
     // So a profile holds a steady state and not the load.
     blockProfileFrom: { kind: 'debug', value: 0,
         doc: 'With `blockProfile`: seconds after the runtime is made at which the counts start'
@@ -327,10 +336,10 @@ export const SETTINGS = {
     hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
         doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'
             + ' of a byte reaches it.' },
-    leaveBatchBytes: { kind: 'test', value: 64 << 10, shown: '64 KiB',
-        doc: 'A stored batch no instance of which runs here is left, its wanted regions made'
-            + ' again alone, only where it is mostly unwanted and the unwanted part is more'
-            + ' wasm than this.' },
+    moduleBytes: { kind: 'test', value: 16 << 10, shown: '16 KiB',
+        doc: 'What the process keeps for a wasm module beside its bytes. Regions are cut out of'
+            + ' a stored batch until the cuts, each with this, have cost its wasm; then the'
+            + ' batch is taken whole.' },
     hotDecay: { kind: 'test', value: 2 ** 27, shown: '2^27',
         doc: 'Instructions a host retires between two halvings of every hot count, which makes'
             + ' a count a rate (0: counts only grow).' },

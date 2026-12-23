@@ -86,7 +86,7 @@ function written(frame, index){
         lights: frame.lights.map((/** @type {any} */ { Diffuse, Position })=>
             `${round(Diffuse.r)},${round(Diffuse.g)},${round(Diffuse.b)}@${Math.round(Position.x)},`
             + `${Math.round(Position.y)},${Math.round(Position.z)}`).join(' '),
-        drawMs: 0, heldDraws: 0 };
+        heldDraws: 0 };
 }
 
 test('the report tells the last frames as they were written at each present, in order', ()=>{

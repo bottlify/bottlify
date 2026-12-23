@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 import { GL } from './constants.js';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { createGlContext } from './context.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -925,4 +926,37 @@ test('a current normal, coordinate or colour set again unchanged reads the same;
     assert.ok(Object.is(context.glGetFloatv(GL.CURRENT_NORMAL)[0], -0));
     assert.ok(Object.is(context.glGetFloatv(GL.CURRENT_TEXTURE_COORDS)[0], -0));
     assert.ok(Object.is(context.glGetFloatv(SECONDARY)[0], -0));
+});
+
+test('texture colour and filter changes read their arguments in place', async()=>{
+    const { context } = drawing();
+    const colour = [-1, 0.125, 0.75, 2];
+    const made = await bytesPerCall(()=>{
+        context.glTexEnvfv(GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, colour);
+        context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+    });
+    assert.deepEqual(context.glGetTexEnvfv(GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR),
+        [0, 0.125, 0.75, 1]);
+    assert.deepEqual(context.glGetTexParameteriv(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER),
+        [GL.LINEAR]);
+    assert.equal(context.glGetError(), GL.NO_ERROR);
+    assert.ok(made < 16, `${made} bytes a colour and filter`);
+});
+
+test('the border colour invalidates the sampler and keeps its components', ()=>{
+    const { context } = drawing();
+    const [name] = context.glGenTextures(1);
+    context.glBindTexture(GL.TEXTURE_2D, name);
+    const texture = context.shareGroup.textures.objects.get(name);
+    const version = texture.parametersVersion;
+    const colour = [-1, 0.125, 0.75, 2];
+    context.glTexParameterfv(GL.TEXTURE_2D, GL.TEXTURE_BORDER_COLOR, colour);
+    colour.fill(0);
+    context.glTexParameterfv(GL.TEXTURE_2D, GL.TEXTURE_BORDER_COLOR, [0, 0.125, 0.75, 1]);
+    assert.equal(texture.parametersVersion, version + 1, 'the same clamped values');
+    context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+    context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+    assert.equal(texture.parametersVersion, version + 2, 'one filter change');
+    assert.deepEqual(context.glGetTexParameterfv(GL.TEXTURE_2D, GL.TEXTURE_BORDER_COLOR),
+        [0, 0.125, 0.75, 1]);
 });

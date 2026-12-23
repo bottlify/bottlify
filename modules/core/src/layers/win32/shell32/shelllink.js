@@ -31,7 +31,7 @@ import {
     writeShellLink,
 } from '../common/shell-link.js';
 import { listBytes, pathOfList } from './namespace.js';
-import { wholeAddress } from '../common/pointers.js';
+import { IPERSIST_FILE, describe } from '../common/com-interface.js';
 import { keepBlock, keepBytes } from '../common/kept.js';
 import { utf16z } from '../common/utf16.js';
 
@@ -69,55 +69,47 @@ const FIND_DATA_W_SIZE = 592;
 const MAX_LIST_ITEMS = 64;
 
 /**
- * IShellLink's slots after IUnknown's three, as `[name, dwords]`, in the
- * published order the binaries were compiled against -- which is not the
- * Get/Set pairing a reader expects: SetPath is the *last* slot, at vtable
- * offset 0x50, and the pair of a relative path is a setter with no getter.
- * A slot in the wrong place does not fail the call it belongs to; it answers
- * a different method's call with a different argument width, and the guest's
- * stack is wrong from there on.
+ * IShellLink's methods after IUnknown's three, in either spelling, in the header's order:
+ * SetPath is the last, and a relative path has a setter and no getter.
  *
- * @type {[string, number][]}
+ * @param {boolean} wide
  */
-const ISHELL_LINK_SLOTS = [
-    ['GetPath', 4],
-    ['GetIDList', 1],
-    ['SetIDList', 1],
-    ['GetDescription', 2],
-    ['SetDescription', 1],
-    ['GetWorkingDirectory', 2],
-    ['SetWorkingDirectory', 1],
-    ['GetArguments', 2],
-    ['SetArguments', 1],
-    ['GetHotkey', 1],
-    ['SetHotkey', 1],
-    ['GetShowCmd', 1],
-    ['SetShowCmd', 1],
-    ['GetIconLocation', 3],
-    ['SetIconLocation', 2],
-    ['SetRelativePath', 2],
-    ['Resolve', 2],
-    ['SetPath', 1],
-];
+const shellLink = wide=>{
+    const [LPSTR, LPCSTR, FIND_DATA] = wide ? ['LPWSTR', 'LPCWSTR', 'WIN32_FIND_DATAW']
+        : ['LPSTR', 'LPCSTR', 'WIN32_FIND_DATAA'];
+    return [
+        `HRESULT GetPath(${LPSTR} pszFile, int cch, ${FIND_DATA} *pfd, DWORD fFlags)`,
+        'HRESULT GetIDList(PIDLIST_ABSOLUTE *ppidl)',
+        'HRESULT SetIDList(PCIDLIST_ABSOLUTE pidl)',
+        `HRESULT GetDescription(${LPSTR} pszName, int cch)`,
+        `HRESULT SetDescription(${LPCSTR} pszName)`,
+        `HRESULT GetWorkingDirectory(${LPSTR} pszDir, int cch)`,
+        `HRESULT SetWorkingDirectory(${LPCSTR} pszDir)`,
+        `HRESULT GetArguments(${LPSTR} pszArgs, int cch)`,
+        `HRESULT SetArguments(${LPCSTR} pszArgs)`,
+        'HRESULT GetHotkey(WORD *pwHotkey)',
+        'HRESULT SetHotkey(WORD wHotkey)',
+        'HRESULT GetShowCmd(int *piShowCmd)',
+        'HRESULT SetShowCmd(int iShowCmd)',
+        `HRESULT GetIconLocation(${LPSTR} pszIconPath, int cch, int *piIcon)`,
+        `HRESULT SetIconLocation(${LPCSTR} pszIconPath, int iIcon)`,
+        `HRESULT SetRelativePath(${LPCSTR} pszPathRel, DWORD dwReserved)`,
+        'HRESULT Resolve(HWND hwnd, DWORD fFlags)',
+        `HRESULT SetPath(${LPCSTR} pszFile)`,
+    ];
+};
 
-/** IPersistFile's slots after IUnknown's three; GetClassID is IPersist's. @type {[string, number][]} */
-const IPERSIST_FILE_SLOTS = [
-    ['GetClassID', 1],
-    ['IsDirty', 0],
-    ['Load', 2],
-    ['Save', 2],
-    ['SaveCompleted', 1],
-    ['GetCurFile', 1],
-];
+const SHELL_LINK_A = shellLink(false);
+const SHELL_LINK_W = shellLink(true);
 
-/** IShellLinkDataList's slots after IUnknown's three. @type {[string, number][]} */
-const IDATA_LIST_SLOTS = [
-    ['AddDataBlock', 1],
-    ['CopyDataBlock', 2],
-    ['RemoveDataBlock', 1],
-    ['GetFlags', 1],
-    ['SetFlags', 1],
-];
+/** IShellLinkDataList's methods after IUnknown's three. */
+const SHELL_LINK_DATA_LIST = Object.freeze([
+    'HRESULT AddDataBlock(void *pDataBlock)',
+    'HRESULT CopyDataBlock(DWORD dwSig, void **ppDataBlock)',
+    'HRESULT RemoveDataBlock(DWORD dwSig)',
+    'HRESULT GetFlags(DWORD *pdwFlags)',
+    'HRESULT SetFlags(DWORD dwFlags)',
+]);
 
 /**
  * The target an advertised shortcut is given: the Darwin descriptor, set
@@ -327,30 +319,6 @@ const isDrivePath = path=>/^[A-Za-z]:\\/.test(path);
 const PROGRAM_EXTENSIONS = Object.freeze(['.pif', '.com', '.exe', '.bat', '.lnk', '.cmd']);
 
 /**
- * Builds an interface descriptor from `[name, dwords]` slots. The count is the
- * arguments after the interface pointer, as a header reads; `argBytes` adds the
- * pointer back, as the bridge counts. A slot with no handler keeps its place
- * and answers E_NOTIMPL.
- *
- * @param {string} id
- * @param {[string, number][]} slots
- * @param {Record<string, LinkMethod>} [implemented]
- * @returns {import('../ole32/objects.js').ComInterfaceDescriptor}
- */
-function describe(id, slots, implemented = {}){
-    /** @type {import('../ole32/objects.js').ComMethod[]} */
-    const methods = slots.map(([name, dwords])=>{
-        const method = implemented[name];
-        return {
-            name,
-            argBytes: 4 + dwords * 4,
-            invoke: method ? (object, args)=>method(object.state, args) : undefined,
-        };
-    });
-    return { id, methods };
-}
-
-/**
  * The shell link class, ready to be registered. One factory answers for both
  * IShellLink spellings and IPersistFile, over one state, so a program that
  * sets a target through the ANSI interface and saves through IPersistFile is
@@ -448,13 +416,13 @@ function createShellLink(host){
          * @param {StringKey} key @returns {LinkMethod}
          */
         const setter = key=>(state, args)=>{
-            state[key] = (args[0] >>> 0) === 0 ? '' : reader.read(args[0] >>> 0);
+            state[key] = args[0] === 0 ? '' : reader.read(args[0]);
             state.dirty = true;
             return S_OK;
         };
         /** @param {StringKey} key @returns {LinkMethod} */
         const getter = key=>(state, args)=>{
-            writeStringBuffer(host, args[0] >>> 0, args[1] | 0, state[key], wide);
+            writeStringBuffer(host, args[0], args[1] | 0, state[key], wide);
             return S_OK;
         };
         /** @type {Record<string, LinkMethod>} */
@@ -474,11 +442,11 @@ function createShellLink(host){
              * of the two to be set is the target.
              */
             SetPath: (state, [address])=>{
-                if ((address >>> 0) === 0)
+                if (address === 0)
                 {
                     return E_INVALIDARG;
                 }
-                const target = reader.read(address >>> 0);
+                const target = reader.read(address);
                 const darwin = DARWIN_TARGET.exec(target);
                 if (darwin)
                 {
@@ -507,10 +475,10 @@ function createShellLink(host){
              */
             GetPath: (state, [buffer, cch, findData])=>{
                 const path = state.path !== '' ? state.path : state.relativePath;
-                writeStringBuffer(host, buffer >>> 0, cch | 0, path, wide);
-                if ((findData >>> 0) !== 0)
+                writeStringBuffer(host, buffer, cch | 0, path, wide);
+                if (findData !== 0)
                 {
-                    writeFindData(host, findData >>> 0, path, wide);
+                    writeFindData(host, findData, path, wide);
                 }
                 return path === '' ? S_FALSE : S_OK;
             },
@@ -524,7 +492,7 @@ function createShellLink(host){
              * back verbatim.
              */
             SetRelativePath: (state, [address])=>{
-                state.relativePath = reader.read(address >>> 0);
+                state.relativePath = reader.read(address);
                 state.dirty = true;
                 diverge('IShellLink::SetRelativePath',
                     'the relative path is kept unresolved against the link\'s directory');
@@ -533,8 +501,8 @@ function createShellLink(host){
 
             /** HRESULT GetIconLocation(LPSTR pszPath, int cch, int *piIcon) */
             GetIconLocation: (state, [buffer, cch, iconIndex])=>{
-                writeStringBuffer(host, buffer >>> 0, cch | 0, state.iconLocation, wide);
-                if ((iconIndex >>> 0) !== 0)
+                writeStringBuffer(host, buffer, cch | 0, state.iconLocation, wide);
+                if (iconIndex !== 0)
                 {
                     guest.set32(iconIndex, state.iconIndex);
                 }
@@ -543,7 +511,7 @@ function createShellLink(host){
 
             /** HRESULT SetIconLocation(LPCSTR pszPath, int iIcon) */
             SetIconLocation: (state, [address, iconIndex])=>{
-                state.iconLocation = (address >>> 0) === 0 ? '' : reader.read(address >>> 0);
+                state.iconLocation = address === 0 ? '' : reader.read(address);
                 state.iconIndex = iconIndex | 0;
                 state.dirty = true;
                 return S_OK;
@@ -566,7 +534,7 @@ function createShellLink(host){
         },
         /** HRESULT GetShowCmd(int *piShowCmd) */
         GetShowCmd: (state, [out])=>{
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
                 guest.set32(out, state.showCmd);
             }
@@ -580,7 +548,7 @@ function createShellLink(host){
         },
         /** HRESULT GetHotkey(WORD *pwHotkey) */
         GetHotkey: (state, [out])=>{
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
                 guest.setBytes(out,
                     new Uint8Array([state.hotkey & 0xff, (state.hotkey >>> 8) & 0xff]));
@@ -596,15 +564,15 @@ function createShellLink(host){
          * list that names no place on a drive.
          */
         SetIDList: (state, [list])=>{
-            if ((list >>> 0) === 0)
+            if (list === 0)
             {
                 setList(state, null);
                 state.path = '';
             }
             else
             {
-                setList(state, keepGuest(list >>> 0, listLength(host, list >>> 0)));
-                state.path = pathOfList(host.guest, list >>> 0) ?? '';
+                setList(state, keepGuest(list, listLength(host, list)));
+                state.path = pathOfList(host.guest, list) ?? '';
             }
             state.dirty = true;
             return S_OK;
@@ -618,7 +586,7 @@ function createShellLink(host){
          * null for a link with neither.
          */
         GetIDList: (state, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_INVALIDARG;
             }
@@ -771,7 +739,7 @@ function createShellLink(host){
          * saved elsewhere changes neither.
          */
         Save: (state, [name, remember])=>{
-            const given = (name >>> 0) === 0
+            const given = name === 0
                 ? null : guest.wstr(name, MAX_LINK_STRING * 2);
             const path = given ?? state.curFile;
             if (path === null)
@@ -819,7 +787,7 @@ function createShellLink(host){
 
         /** HRESULT SaveCompleted(LPCOLESTR pszFileName) */
         SaveCompleted: (state, [name])=>{
-            state.curFile = (name >>> 0) === 0
+            state.curFile = name === 0
                 ? null : guest.wstr(name, MAX_LINK_STRING * 2);
             state.dirty = false;
             return S_OK;
@@ -832,25 +800,24 @@ function createShellLink(host){
          * with CoTaskMemFree. S_FALSE with a null when nothing has been saved.
          */
         GetCurFile: (state, [out])=>{
-            const slot = wholeAddress(out);
-            if (slot === 0)
+            if (out === 0)
             {
                 return E_FAIL;
             }
             if (state.curFile === null)
             {
-                guest.set32(slot, 0);
+                guest.setPtr(out, 0);
                 return S_FALSE;
             }
             const bytes = utf16z(state.curFile);
             const block = host.allocate(bytes.length);
             if (block === 0)
             {
-                guest.set32(slot, 0);
+                guest.setPtr(out, 0);
                 return E_FAIL;
             }
             guest.setBytes(block, bytes);
-            guest.set32(slot, block);
+            guest.setPtr(out, block);
             return S_OK;
         },
     };
@@ -859,7 +826,7 @@ function createShellLink(host){
     const dataList = {
         /** HRESULT AddDataBlock(void *pDataBlock): the block as it is, its cbSize long. */
         AddDataBlock: (state, [block])=>{
-            if ((block >>> 0) === 0)
+            if (block === 0)
             {
                 return E_INVALIDARG;
             }
@@ -892,7 +859,7 @@ function createShellLink(host){
             {
                 guest.copy(copy, found.at, found.length);
             }
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
                 guest.setPtr(out, copy);
             }
@@ -938,10 +905,10 @@ function createShellLink(host){
                 setBlocks(state, []);
             },
             interfaces: [
-                describe(IID_ISHELL_LINK_A, ISHELL_LINK_SLOTS, ansi),
-                describe(IID_ISHELL_LINK_W, ISHELL_LINK_SLOTS, wide),
-                describe(IID_IPERSIST_FILE, IPERSIST_FILE_SLOTS, persistFile),
-                describe(IID_ISHELL_LINK_DATA_LIST, IDATA_LIST_SLOTS, dataList),
+                describe(IID_ISHELL_LINK_A, SHELL_LINK_A, ansi),
+                describe(IID_ISHELL_LINK_W, SHELL_LINK_W, wide),
+                describe(IID_IPERSIST_FILE, IPERSIST_FILE, persistFile),
+                describe(IID_ISHELL_LINK_DATA_LIST, SHELL_LINK_DATA_LIST, dataList),
             ],
         };
     };

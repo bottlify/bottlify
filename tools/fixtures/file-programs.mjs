@@ -133,6 +133,11 @@ export function programOf(bits, steps, journal = JOURNAL){
                 }
                 const value = typeof one === 'number' ? one
                     : at('text' in one ? /** @type {string} */ (texts.get(one.text)) : one.to);
+                if (value >= 2 ** 32)
+                {
+                    out.push(0x48, 0xb8, ...u32(value), ...u32(value / 2 ** 32)); // mov rax, imm64
+                    return;
+                }
                 out.push(...rex, 0xc7, 0xc0, ...u32(value));
             };
             let noted = 0;

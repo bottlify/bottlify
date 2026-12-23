@@ -309,7 +309,7 @@ export function createPerfFunctions(host){
                 }
                 const query = host.allocate(8);
                 queries.add(query >>> 0);
-                guest.set32(out, query);
+                guest.setPtr(out, query);
                 return ERROR_SUCCESS;
             },
         },

@@ -1,0 +1,81 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import * as engine from '@bottlify/cork';
+import { createMemory } from '@bottlify/cellar';
+import { createApp } from '../../../app.js';
+import { createRunAccount } from '../../cache/account.js';
+import { createCorkHost } from './cork-host.js';
+import { openStretch, packStretch, playStretch } from './stretch.js';
+
+const ARCHIVE = new URL('../../../../test/fixtures/archive.exe', import.meta.url);
+/** Where the stretch begins in the run and how long it is, in instructions. */
+const FROM = 2e6;
+const LENGTH = 2e6;
+
+/** A run of two threads racing for an archive's shared state, begun with stretches on. */
+const started = async()=>createApp({ executable: new Uint8Array(readFileSync(ARCHIVE)),
+    exitNotice: false, commandLine: 'archive.exe |opens 500 20000 1',
+    cpu: { cores: 1, stretch: true }, cork: { config: { clock: 'virtual' } } });
+
+/** A stretch of that run, its memory summed at every trap, as its file's bytes. */
+async function recorded(){
+    const app = await started();
+    const asked = app.debug.stretch({ from: FROM, instructions: LENGTH, proof: 1 });
+    await app.run({ maxTurns: Number.MAX_SAFE_INTEGER });
+    const { record, instructions } = await asked;
+    await app.dispose();
+    assert.ok(instructions >= LENGTH);
+    return Buffer.concat(packStretch(record));
+}
+
+/** @param {any} record @param {Record<string, any>} cork */
+async function played(record, cork){
+    const run = await createMemory({ memory: { hot: 2 ** 28, window: 2 ** 31 } });
+    const { routines, ...config } = record.header.config;
+    const host = createCorkHost({ ...config, engine, run, memoryBudget: createRunAccount(run),
+        cork: { clock: 'virtual', worker: false, sliceMs: Infinity, helpersAlso: routines,
+            ...cork } });
+    return playStretch(host, record);
+}
+
+test('a stretch of a run plays on a bare host, translated in any way or not at all, whatever it'
+    + ' counts, and what the host did that the record lacks is found', async()=>{
+    await engine.loadInterpreter();
+    const bytes = await recorded();
+    const record = openStretch(new Uint8Array(bytes));
+    const said = await Promise.all([{}, { helpers: false }, { translate: false }]
+        .map(cork=>played(record, cork)));
+    assert.ok(said[0].crossings > 10, `${said[0].crossings} crossings`);
+    for (const one of said)
+    {
+        assert.equal(one.crossings, said[0].crossings);
+        assert.equal(one.instructions, record.header.instructions);
+    }
+
+    // One byte of the image otherwise than it was: a store of the host's not recorded.
+    const other = openStretch(new Uint8Array(bytes));
+    other.image[0][4 + 0x40] ^= 1;
+    await assert.rejects(played(other, {}), /stretch: /);
+    // And a record of a crossing the program does not make.
+    const elsewhere = openStretch(new Uint8Array(bytes));
+    elsewhere.journal[0][16] ^= 1;
+    await assert.rejects(played(elsewhere, {}), /stretch: not measured/);
+    assert.throws(()=>openStretch(new Uint8Array(bytes.subarray(0, bytes.length - 4))),
+        /cut short/);
+});
+
+test('a stretch the run ends before is an answer that says so', async()=>{
+    const app = await started();
+    const asked = assert.rejects(app.debug.stretch({ from: 1e12, instructions: 1 }),
+        /not measured, the run ended first/);
+    await app.run({ maxTurns: Number.MAX_SAFE_INTEGER });
+    await app.dispose();
+    await asked;
+});

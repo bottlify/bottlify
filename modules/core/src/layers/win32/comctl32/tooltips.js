@@ -23,7 +23,13 @@
  */
 
 import { encodeAnsi } from '../kernel32/locale.js';
-import { wholeAddress } from '../common/pointers.js';
+import { messageAddress, wholeAddress } from '../common/pointers.js';
+import { sendNotify } from './notify.js';
+import { LPSTR_TEXTCALLBACK, textPointer } from './strings.js';
+import {
+    NMTTDISPINFOA, NMTTDISPINFOW, TTGETTITLE, TTHITTESTINFO, TTTOOLINFO, fieldsIn,
+} from './structs.js';
+import { RECT } from '../../../system/layout.js';
 
 /** The class name a program creates the control by. */
 export const TOOLTIPS_CLASS = 'tooltips_class32';
@@ -32,7 +38,6 @@ export const TOOLTIPS_CLASS = 'tooltips_class32';
 export const TOOLTIPS_ATOM = 0x8018;
 
 const WM_USER = 0x0400;
-const WM_NOTIFY = 0x004e;
 const WM_CREATE = 0x0001;
 const WM_GETTEXTLENGTH = 0x000e;
 const WM_GETTEXT = 0x000d;
@@ -55,18 +60,15 @@ const TTM = Object.freeze({
     GETCURRENTTOOLW: WM_USER + 59,
 });
 
-/** TTTOOLINFO: the version-1 structure ends at its text, version 2 adds lParam, 3 lpReserved. */
-const TOOLINFO = Object.freeze({ cbSize: 0, uFlags: 4, hwnd: 8, uId: 12, rect: 16, hinst: 32,
-    lpszText: 36, lParam: 40, V1: 40, V2: 44, V3: 48 });
-/** TTHITTESTINFO: the window, the point, and the TOOLINFO filled for the tool there. */
-const HITTEST = Object.freeze({ hwnd: 0, x: 4, y: 8, ti: 12 });
-/** TTGETTITLE: its size, the icon, the room and the buffer. */
-const GETTITLE = Object.freeze({ dwSize: 0, uTitleBitmap: 4, cch: 8, pszTitle: 12 });
-/**
- * NMTTDISPINFO after its NMHDR: the text pointer, an 80-character buffer, the
- * instance, its flags and lParam.
- */
-const DISPINFO = Object.freeze({ lpszText: 12, szText: 16 });
+/** The structure each message that points at one takes (`struct-messages.test.js`). */
+export const TOOLTIPS_STRUCTURES = new Map([
+    ...[TTM.ADDTOOLA, TTM.ADDTOOLW, TTM.NEWTOOLRECTA, TTM.NEWTOOLRECTW, TTM.GETTOOLINFOA,
+        TTM.GETTOOLINFOW, TTM.SETTOOLINFOA, TTM.SETTOOLINFOW, TTM.GETTEXTA, TTM.GETTEXTW,
+        TTM.UPDATETIPTEXTA, TTM.UPDATETIPTEXTW, TTM.ENUMTOOLSA, TTM.ENUMTOOLSW]
+        .map(message=>/** @type {const} */ ([message, TTTOOLINFO])),
+    [TTM.HITTESTA, TTHITTESTINFO], [TTM.HITTESTW, TTHITTESTINFO], [TTM.GETTITLE, TTGETTITLE],
+    [TTM.SETMARGIN, RECT], [TTM.GETMARGIN, RECT], [TTM.ADJUSTRECT, RECT],
+    [TTM.DELTOOLA, TTTOOLINFO], [TTM.DELTOOLW, TTTOOLINFO]]);
 
 const TTF_IDISHWND = 0x0001;
 const TTS_NOPREFIX = 0x02;
@@ -92,7 +94,6 @@ const TTDT_AUTOPOP = 2;
 const TTDT_INITIAL = 3;
 const TTN_GETDISPINFOA = -520;
 const TTN_GETDISPINFOW = -530;
-const LPSTR_TEXTCALLBACK = 0xffffffff;
 const COLOR_INFOTEXT = 23;
 const COLOR_INFOBK = 24;
 /** The double-click time the delays are made from, as GetDoubleClickTime answers it. */
@@ -113,7 +114,7 @@ const MAX_TEXT = 1024;
  * @property {number} flags
  * @property {number} hwnd
  * @property {number} id
- * @property {[number, number, number, number]} rect
+ * @property {number[]} rect
  * @property {number} hinst
  * @property {ToolText} text
  * @property {number} lParam
@@ -128,6 +129,11 @@ const MAX_TEXT = 1024;
  */
 export function createTooltipProcedure(host, tk, resources){
     const { guest } = host;
+    const { get, put, getPoint, getInts, putInts } = fieldsIn(guest);
+    const [TOOL, HIT, TITLE, ASKED_A, ASKED_W] = [TTTOOLINFO, TTHITTESTINFO, TTGETTITLE,
+        NMTTDISPINFOA, NMTTDISPINFOW].map(layout=>layout.at(guest.pointerSize));
+    /** A TOOLINFO that has lParam is at least this long; the third version adds lpReserved. */
+    const [WITH_PARAM, WITH_RESERVED] = [TOOL.lpReserved, TOOL.SIZE];
     let told = false;
     const notShown = ()=>{
         if (!told)
@@ -146,7 +152,7 @@ export function createTooltipProcedure(host, tk, resources){
      * @param {number} address @param {string} text @param {boolean} wide @param {number} [room]
      */
     const writeText = (address, text, wide, room = MAX_TEXT)=>{
-        if (address >>> 0 === 0 || room <= 0)
+        if (address === 0 || room <= 0)
         {
             return;
         }
@@ -180,25 +186,25 @@ export function createTooltipProcedure(host, tk, resources){
      * @param {any} record @param {number} pointer @param {boolean} wide @returns {ToolText}
      */
     const textOf = (record, pointer, wide)=>{
-        if (pointer >>> 0 === 0)
+        if (pointer === 0)
         {
             return { kind: 'none' };
         }
-        if (pointer >>> 0 === LPSTR_TEXTCALLBACK)
+        if (pointer === LPSTR_TEXTCALLBACK)
         {
             return { kind: 'callback' };
         }
-        if (pointer >>> 16 === 0)
+        if (pointer <= 0xffff)
         {
-            return { kind: 'resource', id: pointer & 0xffff };
+            return { kind: 'resource', id: pointer };
         }
         return { kind: 'string', text: readText(pointer, wide) };
     };
 
     /** The tool a TOOLINFO names, by its window and id. @param {any} record @param {number} info */
     const find = (record, info)=>{
-        const hwnd = guest.u32(info + TOOLINFO.hwnd);
-        const id = guest.u32(info + TOOLINFO.uId);
+        const hwnd = get(info, TOOL, 'hwnd');
+        const id = get(info, TOOL, 'uId');
         return state(record).tools.findIndex((/** @type {Tool} */ tool)=>
             tool.hwnd === hwnd && tool.id === id);
     };
@@ -211,9 +217,9 @@ export function createTooltipProcedure(host, tk, resources){
      *
      * @param {number} info @param {boolean} wide @param {number} [version]
      */
-    const acceptable = (info, wide, version = 5)=>info >>> 0 !== 0
+    const acceptable = (info, wide, version = 5)=>info !== 0
         && (!wide
-            || guest.u32(info + TOOLINFO.cbSize) <= (version >= 6 ? TOOLINFO.V3 : TOOLINFO.V2));
+            || get(info, TOOL, 'cbSize') <= (version >= 6 ? WITH_RESERVED : WITH_PARAM));
 
     /**
      * The room a title takes beside and above a version 5 tip's text: its
@@ -237,15 +243,14 @@ export function createTooltipProcedure(host, tk, resources){
 
     /** @param {any} record @param {number} info @param {boolean} wide @returns {Tool} */
     const readTool = (record, info, wide)=>({
-        flags: guest.u32(info + TOOLINFO.uFlags),
-        hwnd: guest.u32(info + TOOLINFO.hwnd),
-        id: guest.u32(info + TOOLINFO.uId),
-        rect: /** @type {[number, number, number, number]} */ ([0, 4, 8, 12]
-            .map(at=>guest.u32(info + TOOLINFO.rect + at) | 0)),
-        hinst: guest.u32(info + TOOLINFO.hinst),
-        text: textOf(record, guest.u32(info + TOOLINFO.lpszText), wide),
-        lParam: guest.u32(info + TOOLINFO.cbSize) >= TOOLINFO.V2
-            ? guest.u32(info + TOOLINFO.lParam) : 0,
+        flags: get(info, TOOL, 'uFlags'),
+        hwnd: get(info, TOOL, 'hwnd'),
+        id: get(info, TOOL, 'uId'),
+        rect: getInts(info + TOOL.rect, 4),
+        hinst: get(info, TOOL, 'hinst'),
+        text: textOf(record, textPointer(get(info, TOOL, 'lpszText')), wide),
+        lParam: get(info, TOOL, 'cbSize') >= WITH_PARAM
+            ? get(info, TOOL, 'lParam') : 0,
     });
 
     /**
@@ -277,42 +282,22 @@ export function createTooltipProcedure(host, tk, resources){
      * @param {any} record @param {Tool} tool @param {boolean} wide @param {unknown} thread
      */
     const ask = async(record, tool, wide, thread)=>{
-        const size = wide ? 188 : 108;
-        const block = host.allocate?.(size) ?? 0;
-        if (block === 0)
-        {
-            return '';
-        }
-        try
-        {
-            guest.fill(block, 0, size);
-            guest.set32(block, record.hwnd);
-            guest.set32(block + 4, tool.id);
-            guest.set32(block + 8, wide ? TTN_GETDISPINFOW : TTN_GETDISPINFOA);
-            // The text points at the structure's own buffer, which a window
-            // that answers with a short string copies into.
-            guest.set32(block + DISPINFO.lpszText, block + DISPINFO.szText);
-            guest.set32(block + DISPINFO.szText + (wide ? 160 : 80), tool.hinst);
-            guest.set32(block + DISPINFO.szText + (wide ? 164 : 84), tool.flags);
-            guest.set32(block + DISPINFO.szText + (wide ? 168 : 88), tool.lParam);
-            await host.send(tool.hwnd, WM_NOTIFY, tool.id, block, thread);
-            const answer = guest.u32(block + DISPINFO.lpszText);
-            if (answer === 0 || answer === LPSTR_TEXTCALLBACK)
-            {
-                return '';
-            }
-            if (answer >>> 16 === 0)
-            {
-                return resources?.loadString?.(
-                    guest.u32(block + DISPINFO.szText + (wide ? 160 : 80)),
-                    answer) ?? '';
-            }
-            return readText(answer, wide);
-        }
-        finally
-        {
-            host.release?.(block);
-        }
+        const shape = wide ? ASKED_W : ASKED_A;
+        const answer = await sendNotify(host, { hwnd: record.hwnd, id: tool.id }, tool.hwnd,
+            wide ? TTN_GETDISPINFOW : TTN_GETDISPINFOA, shape.SIZE, thread, block=>{
+                // The text points at the structure's own buffer, which a window
+                // that answers with a short string copies into.
+                put(block, shape, 'lpszText', block + shape.szText);
+                put(block, shape, 'hinst', tool.hinst);
+                put(block, shape, 'uFlags', tool.flags);
+                put(block, shape, 'lParam', tool.lParam);
+            }, block=>{
+                const text = textPointer(get(block, shape, 'lpszText'));
+                return text === 0 || text === LPSTR_TEXTCALLBACK ? ''
+                    : text > 0xffff ? readText(text, wide)
+                        : resources?.loadString?.(get(block, shape, 'hinst'), text) ?? '';
+            });
+        return typeof answer === 'string' ? answer : '';
     };
 
     /**
@@ -323,25 +308,25 @@ export function createTooltipProcedure(host, tk, resources){
      * @param {Tool} tool @param {number} info @param {boolean} wide
      */
     const writeTool = (tool, info, wide)=>{
-        guest.set32(info + TOOLINFO.uFlags, tool.flags);
-        guest.set32(info + TOOLINFO.hwnd, tool.hwnd);
-        guest.set32(info + TOOLINFO.uId, tool.id);
-        tool.rect.forEach((value, index)=>guest.set32(info + TOOLINFO.rect + index * 4, value));
-        guest.set32(info + TOOLINFO.hinst, tool.hinst);
+        put(info, TOOL, 'uFlags', tool.flags);
+        put(info, TOOL, 'hwnd', tool.hwnd);
+        put(info, TOOL, 'uId', tool.id);
+        putInts(info + TOOL.rect, tool.rect);
+        put(info, TOOL, 'hinst', tool.hinst);
         const text = tool.text;
         if (text.kind === 'string')
         {
-            writeText(guest.u32(info + TOOLINFO.lpszText), text.text, wide);
+            writeText(textPointer(get(info, TOOL, 'lpszText')), text.text, wide);
         }
         else
         {
-            guest.set32(info + TOOLINFO.lpszText,
-                text.kind === 'callback' ? LPSTR_TEXTCALLBACK
+            put(info, TOOL, 'lpszText',
+                text.kind === 'callback' ? -1
                     : text.kind === 'resource' ? text.id : 0);
         }
-        if (guest.u32(info + TOOLINFO.cbSize) >= TOOLINFO.V2)
+        if (get(info, TOOL, 'cbSize') >= WITH_PARAM)
         {
-            guest.set32(info + TOOLINFO.lParam, tool.lParam);
+            put(info, TOOL, 'lParam', tool.lParam);
         }
     };
 
@@ -352,7 +337,8 @@ export function createTooltipProcedure(host, tk, resources){
      */
     return (record, message, thread)=>{
         const held = state(record);
-        const { wParam, lParam } = message;
+        const { wParam } = message;
+        const lParam = messageAddress(message);
         const wide = [TTM.ADDTOOLW, TTM.DELTOOLW, TTM.NEWTOOLRECTW, TTM.GETTOOLINFOW,
             TTM.SETTOOLINFOW, TTM.HITTESTW, TTM.GETTEXTW, TTM.UPDATETIPTEXTW, TTM.ENUMTOOLSW,
             TTM.GETCURRENTTOOLW].includes(message.message);
@@ -397,17 +383,16 @@ export function createTooltipProcedure(host, tk, resources){
             }
             case TTM.NEWTOOLRECTA:
             case TTM.NEWTOOLRECTW: {
-                const index = lParam >>> 0 === 0 ? -1 : find(record, lParam);
+                const index = lParam === 0 ? -1 : find(record, lParam);
                 if (index >= 0)
                 {
-                    held.tools[index].rect = /** @type {[number, number, number, number]} */ (
-                        [0, 4, 8, 12].map(at=>guest.u32(lParam + TOOLINFO.rect + at) | 0));
+                    held.tools[index].rect = getInts(lParam + TOOL.rect, 4);
                 }
                 return 0;
             }
             case TTM.GETTOOLINFOA:
             case TTM.GETTOOLINFOW: {
-                const index = lParam >>> 0 === 0 ? -1 : find(record, lParam);
+                const index = lParam === 0 ? -1 : find(record, lParam);
                 if (index < 0)
                 {
                     return 0;
@@ -427,18 +412,18 @@ export function createTooltipProcedure(host, tk, resources){
             }
             case TTM.UPDATETIPTEXTA:
             case TTM.UPDATETIPTEXTW: {
-                const index = lParam >>> 0 === 0 ? -1 : find(record, lParam);
+                const index = lParam === 0 ? -1 : find(record, lParam);
                 if (index >= 0)
                 {
-                    held.tools[index].text = textOf(record, guest.u32(lParam + TOOLINFO.lpszText),
-                        wide);
+                    held.tools[index].text = textOf(record,
+                        textPointer(get(lParam, TOOL, 'lpszText')), wide);
                 }
                 return 0;
             }
             case TTM.GETTEXTA:
             case TTM.GETTEXTW: {
-                const index = lParam >>> 0 === 0 ? -1 : find(record, lParam);
-                const buffer = lParam >>> 0 === 0 ? 0 : guest.u32(lParam + TOOLINFO.lpszText);
+                const index = lParam === 0 ? -1 : find(record, lParam);
+                const buffer = lParam === 0 ? 0 : textPointer(get(lParam, TOOL, 'lpszText'));
                 if (index < 0)
                 {
                     writeText(buffer, '', wide);
@@ -457,7 +442,7 @@ export function createTooltipProcedure(host, tk, resources){
             case TTM.ENUMTOOLSA:
             case TTM.ENUMTOOLSW: {
                 const tool = held.tools[wParam >>> 0];
-                if (!tool || lParam >>> 0 === 0)
+                if (!tool || lParam === 0)
                 {
                     return 0;
                 }
@@ -470,13 +455,12 @@ export function createTooltipProcedure(host, tk, resources){
                 return 0;
             case TTM.HITTESTA:
             case TTM.HITTESTW: {
-                if (lParam >>> 0 === 0)
+                if (lParam === 0)
                 {
                     return 0;
                 }
-                const hwnd = guest.u32(lParam + HITTEST.hwnd);
-                const x = guest.u32(lParam + HITTEST.x) | 0;
-                const y = guest.u32(lParam + HITTEST.y) | 0;
+                const hwnd = get(lParam, HIT, 'hwnd');
+                const { x, y } = getPoint(lParam + HIT.pt);
                 const tool = held.tools.find((/** @type {Tool} */ t)=>(t.flags & TTF_IDISHWND
                     ? t.id === hwnd
                     : t.hwnd === hwnd && x >= t.rect[0] && x < t.rect[2] && y >= t.rect[1]
@@ -485,7 +469,7 @@ export function createTooltipProcedure(host, tk, resources){
                 {
                     return 0;
                 }
-                writeTool(tool, lParam + HITTEST.ti, wide);
+                writeTool(tool, lParam + HIT.ti, wide);
                 return 1;
             }
             case TTM.SETDELAYTIME: {
@@ -525,30 +509,29 @@ export function createTooltipProcedure(host, tk, resources){
             case TTM.GETMAXTIPWIDTH:
                 return held.maxWidth;
             case TTM.SETMARGIN:
-                if (lParam >>> 0 !== 0)
+                if (lParam !== 0)
                 {
-                    held.margin = [0, 4, 8, 12].map(at=>guest.u32(lParam + at) | 0);
+                    held.margin = getInts(lParam, 4);
                 }
                 return 0;
             case TTM.GETMARGIN:
-                if (lParam >>> 0 !== 0)
+                if (lParam !== 0)
                 {
-                    held.margin.forEach((/** @type {number} */ value, /** @type {number} */ i)=>
-                        guest.set32(lParam + i * 4, value));
+                    putInts(lParam, held.margin);
                 }
                 return 0;
             case TTM.SETTITLEA:
             case TTM.SETTITLEW:
                 held.icon = wParam >>> 0;
-                held.title = lParam >>> 0 === 0 ? ''
+                held.title = lParam === 0 ? ''
                     : readText(lParam, message.message === TTM.SETTITLEW);
                 return 1;
             case TTM.GETTITLE:
-                if (lParam >>> 0 !== 0)
+                if (lParam !== 0)
                 {
-                    guest.set32(lParam + GETTITLE.uTitleBitmap, held.icon);
-                    writeText(guest.u32(lParam + GETTITLE.pszTitle), held.title, true,
-                        guest.u32(lParam + GETTITLE.cch));
+                    put(lParam, TITLE, 'uTitleBitmap', held.icon);
+                    writeText(get(lParam, TITLE, 'pszTitle'), held.title, true,
+                        get(lParam, TITLE, 'cch'));
                 }
                 return 0;
             case TTM.TRACKPOSITION:
@@ -570,7 +553,7 @@ export function createTooltipProcedure(host, tk, resources){
                 // rectangle to its window, FALSE shrinks a window to its text.
                 // Common Controls 5 also counts the margins TTM_SETMARGIN set
                 // and a title's row and icon; version 6 counts neither.
-                if (lParam >>> 0 === 0)
+                if (lParam === 0)
                 {
                     return 0;
                 }
@@ -583,10 +566,9 @@ export function createTooltipProcedure(host, tk, resources){
                     ? BALLOON_MARGIN + (at === 1 ? BALLOON_STEM : 0) : TEXT_MARGIN)
                     + (at === 0 ? title[0] : at === 1 ? title[1] : 0));
                 const sign = wParam !== 0 ? 1 : -1;
-                const rect = [0, 4, 8, 12].map(at=>guest.u32(lParam + at) | 0);
-                [rect[0] - sign * sides[0], rect[1] - sign * sides[1],
-                    rect[2] + sign * sides[2], rect[3] + sign * sides[3]]
-                    .forEach((value, index)=>guest.set32(lParam + index * 4, value));
+                const rect = getInts(lParam, 4);
+                putInts(lParam, [rect[0] - sign * sides[0], rect[1] - sign * sides[1],
+                    rect[2] + sign * sides[2], rect[3] + sign * sides[3]]);
                 return 1;
             }
             default:

@@ -251,7 +251,7 @@ function fakeDrawing(){
             /** @param {number} hdc */
             swapBuffers(hdc){
                 calls.push(['swapBuffers', hdc]);
-                return true;
+                return 1;
             },
         },
     };
@@ -1035,13 +1035,14 @@ test('a SwapBuffers the graphics layer holds answers once it lets go', async()=>
     const graphics = fakeDrawing();
     /** @type {() => void} */
     let letGo = ()=>{};
-    /** @type {any} */ (graphics.services).swapBuffers = ()=>new Promise(resolve=>{
-        letGo = ()=>resolve(true);
+    const held = new Promise(resolve=>{
+        letGo = ()=>resolve(1);
     });
+    /** @type {any} */ (graphics.services).swapBuffers = ()=>held;
     const { fns, hdc } = setup(graphics.services);
     const answer = /** @type {Promise<number> | number} */ (
         /** @type {unknown} */ (fns.SwapBuffers.handler([hdc])));
-    assert.ok(answer instanceof Promise, 'the call waits');
+    assert.equal(answer, held, 'the same call waits all the way to the bridge');
     letGo();
     assert.equal(await answer, 1);
 });

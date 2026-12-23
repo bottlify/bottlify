@@ -6,7 +6,8 @@
 
 import { INF_STYLE_OLDNT, INF_STYLE_WIN4, InfReader, parseInf } from './inf.js';
 import { CabinetError, folderOf } from '../cabinet/cabinet.js';
-import { extractCabinet, readCabinetHead } from '../cabinet/stream.js';
+import { roomDenied } from '../../../system/byte-range.js';
+import { extractCabinet, fileSource, readCabinetHead } from '../cabinet/stream.js';
 import { HEADER_SIZE, expanded, readHeader as lzHeader } from '../lz32/expand.js';
 import { pourFile, storeAt } from '../common/pour-file.js';
 import { readInOrder, readNamed } from '../kernel32/vfs.js';
@@ -82,6 +83,15 @@ const ERROR_INVALID_CLASS = 0xe0000206;
 const ERROR_BAD_SERVICE_INSTALLSECT = 0xe0000217;
 const ERROR_SERVICE_EXISTS = 1073;
 const ERROR_INVALID_FLAGS = 1004;
+
+/** A cabinet the process's memory has no room to decode. @param {unknown} error */
+const noRoom = error=>{
+    if (!roomDenied(error))
+    {
+        throw error;
+    }
+    return ERROR_NOT_ENOUGH_MEMORY;
+};
 
 /** A callback's answer that ends a cabinet's walk with its error. */
 class WalkEnded extends Error {
@@ -551,18 +561,21 @@ export function createSetupapiFunctions(host){
      */
     const withCabinet = async(from, use, unreadable)=>await readNamed(host.files, from,
         async(node, size)=>{
-            const source = { size, read: (/** @type {number} */ offset,
-                /** @type {number} */ length)=>host.files.read(node, offset, length) };
+            const source = fileSource(host.files, node, size, guest.run);
             try
             {
                 return await use(source, await readCabinetHead(source));
             }
             catch (e){
-                if (!(e instanceof CabinetError))
+                if (!(e instanceof CabinetError) && !roomDenied(e))
                 {
                     throw e;
                 }
                 return unreadable;
+            }
+            finally
+            {
+                source.release();
             }
         });
 
@@ -601,16 +614,23 @@ export function createSetupapiFunctions(host){
                 return node;
             }
             let found = false;
-            const { error } = await pourFile(host.files, node, take=>extractCabinet(source, file=>{
-                if (found || file.name !== wanted.name || file.folder !== wanted.folder
-                    || file.offset !== wanted.offset)
-                {
-                    return null;
-                }
-                found = true;
-                return { write: (_at, bytes)=>take(bytes), close: ()=>{} };
-            }, { eager: true }));
-            return error;
+            try
+            {
+                const { error } = await pourFile(host.files, node, take=>
+                    extractCabinet(source, file=>{
+                        if (found || file.name !== wanted.name || file.folder !== wanted.folder
+                            || file.offset !== wanted.offset)
+                        {
+                            return null;
+                        }
+                        found = true;
+                        return { write: (_at, bytes)=>take(bytes), close: ()=>{} };
+                    }, { eager: true, run: guest.run }));
+                return error;
+            }
+            catch (e){
+                return noRoom(e);
+            }
         }, ERROR_INVALID_DATA) ?? ERROR_FILE_NOT_FOUND;
 
     /**
@@ -1013,15 +1033,11 @@ export function createSetupapiFunctions(host){
                         await extracted(target, status);
                     },
                 };
-            }, { nextCabinet });
+            }, { nextCabinet, run: guest.run });
             return ERROR_SUCCESS;
         }
         catch (e){
-            if (!(e instanceof WalkEnded))
-            {
-                throw e;
-            }
-            return e.code;
+            return e instanceof WalkEnded ? e.code : noRoom(e);
         }
         finally
         {

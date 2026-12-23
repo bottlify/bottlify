@@ -26,7 +26,8 @@
 import { stableSort } from './stable-sort.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { WHOLE } from '../common/guest.js';
-import { struct } from '../../../system/layout.js';
+import { DPA as DPA_LAYOUT, DPASTREAMINFO, DPA_STREAM_HEADER as STREAM_HEAD, DSA as DSA_LAYOUT,
+    fieldsIn } from './structs.js';
 import { signed } from '../../../system/signature.js';
 
 /**
@@ -38,19 +39,6 @@ import { signed } from '../../../system/signature.js';
  *     => number | Promise<number>} [call]
  * @property {() => unknown} [callerThread]
  */
-
-/**
- * The arrays' fields. DPA: count, the pointer block, its heap, how many slots
- * it has, how many it grows by. DSA: count, the item block, how many items it
- * has room for, an item's size, the growth.
- */
-const DPA_LAYOUT = struct([['COUNT', 'i32'], ['PTRS', 'ptr'], ['HEAP', 'handle'],
-    ['CAPACITY', 'i32'], ['GROW', 'i32']]);
-const DSA_LAYOUT = struct([['COUNT', 'i32'], ['ITEMS', 'ptr'], ['CAPACITY', 'i32'],
-    ['ITEM_SIZE', 'i32'], ['GROW', 'i32']]);
-
-/** @param {4 | 8} pointer */
-const layoutOf = pointer=>({ DPA: DPA_LAYOUT.at(pointer), DSA: DSA_LAYOUT.at(pointer) });
 
 const DPA_APPEND = 0x7fffffff;
 const DPA_ERR = -1;
@@ -64,8 +52,8 @@ const DPAM_INTERSECT = 0x8;
 const DPAMM_MERGE = 1;
 const DPAMM_DELETE = 2;
 const DPAMM_INSERT = 3;
-/** DPA_LoadStream's header: its size, the format (always 1), the number of items. */
-const STREAM_HEADER = 12;
+/** DPA_LoadStream's one format, and its header's bytes. */
+const STREAM_HEADER = STREAM_HEAD.sizeOf();
 const STREAM_FORMAT = 1;
 
 const HEAP_ZERO_MEMORY = 0x8;
@@ -109,7 +97,9 @@ export function createDataStructureFunctions(host){
     const { guest } = host;
     /** A pointer's bytes: a DPA's slot, a pointer field. */
     const P = guest.pointerSize;
-    const { DPA, DSA } = layoutOf(P);
+    const { get, put, getPointers, putPointers } = fieldsIn(guest);
+    const [DPA, DSA, INFO, HEAD] = [DPA_LAYOUT, DSA_LAYOUT, DPASTREAMINFO, STREAM_HEAD]
+        .map(each=>each.at(P));
     /** @param {string} name @param {number[]} args */
     const kernel = (name, args)=>{
         const handler = host.kernel32?.(name);
@@ -120,30 +110,22 @@ export function createDataStructureFunctions(host){
         return handler(args);
     };
     const processHeap = ()=>wholeAddress(kernel('GetProcessHeap', []));
-    /** DPASTREAMINFO: the item's place, and the item, a pointer after it. */
-    const INFO_SIZE = 2 * P;
     const call = (/** @type {number} */ entry, /** @type {(number | bigint)[]} */ args)=>
-        /** @type {NonNullable<DataHost['call']>} */ (host.call)(entry >>> 0, args,
+        /** @type {NonNullable<DataHost['call']>} */ (host.call)(wholeAddress(entry), args,
             host.callerThread?.());
 
     // The DPA in guest memory, read and written a field at a time.
-    const count = (/** @type {number} */ dpa)=>guest.u32(dpa + DPA.COUNT) | 0;
-    const ptrs = (/** @type {number} */ dpa)=>guest.ptr(dpa + DPA.PTRS);
+    const count = (/** @type {number} */ dpa)=>get(dpa, DPA, 'COUNT');
+    const ptrs = (/** @type {number} */ dpa)=>get(dpa, DPA, 'PTRS');
     const item = (/** @type {number} */ dpa, /** @type {number} */ index)=>
         guest.ptr(ptrs(dpa) + index * P);
     const setItem = (/** @type {number} */ dpa, /** @type {number} */ index,
         /** @type {number} */ value)=>
         guest.setPtr(ptrs(dpa) + index * P, value);
-    /** @param {number} dpa @returns {number[]} */
-    const items = dpa=>{
-        const base = ptrs(dpa);
-        return Array.from({ length: count(dpa) }, (_, i)=>guest.ptr(base + i * P));
-    };
+    /** @param {number} dpa */
+    const items = dpa=>getPointers(ptrs(dpa), count(dpa));
     /** @param {number} dpa @param {number[]} values */
-    const writeItems = (dpa, values)=>{
-        const base = values.length > 0 ? ptrs(dpa) : 0;
-        values.forEach((value, i)=>guest.setPtr(base + i * P, value));
-    };
+    const writeItems = (dpa, values)=>putPointers(values.length > 0 ? ptrs(dpa) : 0, values);
 
     /**
      * Room for at least `slots` pointers, in whole steps of the array's growth,
@@ -153,14 +135,14 @@ export function createDataStructureFunctions(host){
      * @param {number} dpa @param {number} slots
      */
     const reserve = (dpa, slots)=>{
-        const capacity = guest.u32(dpa + DPA.CAPACITY) | 0;
+        const capacity = get(dpa, DPA, 'CAPACITY');
         if (slots <= capacity)
         {
             return true;
         }
-        const grow = Math.max(1, guest.u32(dpa + DPA.GROW) | 0);
+        const grow = Math.max(1, get(dpa, DPA, 'GROW'));
         const wanted = Math.ceil(slots / grow) * grow;
-        const heap = guest.ptr(dpa + DPA.HEAP);
+        const heap = get(dpa, DPA, 'HEAP');
         const old = ptrs(dpa);
         const block = wholeAddress(old === 0
             ? kernel('HeapAlloc', [heap, HEAP_ZERO_MEMORY, wanted * P])
@@ -170,8 +152,8 @@ export function createDataStructureFunctions(host){
             kernel('SetLastError', [ERROR_NOT_ENOUGH_MEMORY]);
             return false;
         }
-        guest.setPtr(dpa + DPA.PTRS, block);
-        guest.set32(dpa + DPA.CAPACITY, wanted);
+        put(dpa, DPA, 'PTRS', block);
+        put(dpa, DPA, 'CAPACITY', wanted);
         return true;
     };
 
@@ -183,9 +165,9 @@ export function createDataStructureFunctions(host){
         {
             return 0;
         }
-        guest.setPtr(dpa + DPA.HEAP, on);
+        put(dpa, DPA, 'HEAP', on);
         // A growth of nothing would never grow; the library's own default is eight.
-        guest.set32(dpa + DPA.GROW, (grow | 0) > 0 ? grow | 0 : 8);
+        put(dpa, DPA, 'GROW', (grow | 0) > 0 ? grow | 0 : 8);
         return dpa;
     };
 
@@ -195,7 +177,7 @@ export function createDataStructureFunctions(host){
         {
             return 0;
         }
-        const heap = guest.ptr(dpa + DPA.HEAP);
+        const heap = get(dpa, DPA, 'HEAP');
         const block = ptrs(dpa);
         if (block !== 0)
         {
@@ -219,7 +201,7 @@ export function createDataStructureFunctions(host){
         const values = items(dpa);
         values.splice(at, 0, wholeAddress(value));
         writeItems(dpa, values);
-        guest.set32(dpa + DPA.COUNT, n + 1);
+        put(dpa, DPA, 'COUNT', n + 1);
         return at;
     };
 
@@ -233,7 +215,7 @@ export function createDataStructureFunctions(host){
         const values = items(dpa);
         const [removed] = values.splice(index | 0, 1);
         writeItems(dpa, values);
-        guest.set32(dpa + DPA.COUNT, n - 1);
+        put(dpa, DPA, 'COUNT', n - 1);
         return removed;
     };
 
@@ -253,20 +235,20 @@ export function createDataStructureFunctions(host){
     };
 
     // DSA, the same way.
-    const dsaCount = (/** @type {number} */ dsa)=>guest.u32(dsa + DSA.COUNT) | 0;
-    const dsaSize = (/** @type {number} */ dsa)=>guest.u32(dsa + DSA.ITEM_SIZE);
+    const dsaCount = (/** @type {number} */ dsa)=>get(dsa, DSA, 'COUNT');
+    const dsaSize = (/** @type {number} */ dsa)=>get(dsa, DSA, 'ITEM_SIZE');
     const dsaItem = (/** @type {number} */ dsa, /** @type {number} */ index)=>
-        guest.ptr(dsa + DSA.ITEMS) + index * dsaSize(dsa);
+        get(dsa, DSA, 'ITEMS') + index * dsaSize(dsa);
     /** @param {number} dsa @param {number} slots */
     const dsaReserve = (dsa, slots)=>{
-        const capacity = guest.u32(dsa + DSA.CAPACITY) | 0;
+        const capacity = get(dsa, DSA, 'CAPACITY');
         if (slots <= capacity)
         {
             return true;
         }
-        const grow = Math.max(1, guest.u32(dsa + DSA.GROW) | 0);
+        const grow = Math.max(1, get(dsa, DSA, 'GROW'));
         const wanted = Math.ceil(slots / grow) * grow;
-        const old = guest.ptr(dsa + DSA.ITEMS);
+        const old = get(dsa, DSA, 'ITEMS');
         const heap = processHeap();
         const bytes = wanted * dsaSize(dsa);
         const block = wholeAddress(old === 0
@@ -277,8 +259,8 @@ export function createDataStructureFunctions(host){
             kernel('SetLastError', [ERROR_NOT_ENOUGH_MEMORY]);
             return false;
         }
-        guest.setPtr(dsa + DSA.ITEMS, block);
-        guest.set32(dsa + DSA.CAPACITY, wanted);
+        put(dsa, DSA, 'ITEMS', block);
+        put(dsa, DSA, 'CAPACITY', wanted);
         return true;
     };
     /** @param {number} dsa */
@@ -288,7 +270,7 @@ export function createDataStructureFunctions(host){
             return 0;
         }
         const heap = processHeap();
-        const block = guest.ptr(dsa + DSA.ITEMS);
+        const block = get(dsa, DSA, 'ITEMS');
         if (block !== 0)
         {
             kernel('HeapFree', [heap, 0, block]);
@@ -328,16 +310,16 @@ export function createDataStructureFunctions(host){
         handler: ([source, dest, size])=>{
             const unit = wide ? 2 : 1;
             const cch = size | 0;
-            if (source >>> 0 === 0)
+            if (wholeAddress(source) === 0)
             {
-                if (dest >>> 0 !== 0 && cch > 0)
+                if (wholeAddress(dest) !== 0 && cch > 0)
                 {
                     guest.fill(dest, 0, unit);
                 }
                 return 0;
             }
             const length = stringLength(source, wide);
-            if (dest >>> 0 === 0 || cch <= 0)
+            if (wholeAddress(dest) === 0 || cch <= 0)
             {
                 return length + 1;
             }
@@ -354,7 +336,7 @@ export function createDataStructureFunctions(host){
         handler: ([slot, source])=>{
             const unit = wide ? 2 : 1;
             const old = guest.ptr(slot);
-            if (source >>> 0 === 0)
+            if (wholeAddress(source) === 0)
             {
                 if (old !== 0)
                 {
@@ -365,8 +347,8 @@ export function createDataStructureFunctions(host){
             }
             const bytes = (stringLength(source, wide) + 1) * unit;
             const block = old === 0
-                ? kernel('LocalAlloc', [LMEM_ZEROINIT, bytes]) >>> 0
-                : kernel('LocalReAlloc', [old, bytes, LMEM_ZEROINIT | LMEM_MOVEABLE]) >>> 0;
+                ? wholeAddress(kernel('LocalAlloc', [LMEM_ZEROINIT, bytes]))
+                : wholeAddress(kernel('LocalReAlloc', [old, bytes, LMEM_ZEROINIT | LMEM_MOVEABLE]));
             if (block === 0)
             {
                 return 0;
@@ -381,8 +363,7 @@ export function createDataStructureFunctions(host){
     const stream = {
         /** @param {number} stm @param {number} method @param {(number | bigint)[]} rest */
         invoke: async(stm, method, rest)=>{
-            const vtable = guest.ptr(stm);
-            return (await call(guest.ptr(vtable + method * P), [stm, ...rest])) | 0;
+            return (await call(guest.method(stm, method), [stm, ...rest])) | 0;
         },
         /** @param {number} stm @param {number} origin @param {number} offset */
         seek: async(stm, offset, origin, scratch = 0)=>
@@ -390,8 +371,8 @@ export function createDataStructureFunctions(host){
                 [...pointerWidth(P).quadword(offset), origin, scratch]),
     };
     /** A guest block the stream calls write into, from the process heap. */
-    const scratch = (/** @type {number} */ bytes)=>kernel('HeapAlloc', [processHeap(),
-        HEAP_ZERO_MEMORY, bytes]) >>> 0;
+    const scratch = (/** @type {number} */ bytes)=>wholeAddress(kernel('HeapAlloc', [processHeap(),
+        HEAP_ZERO_MEMORY, bytes]));
     const release = (/** @type {number} */ block)=>kernel('HeapFree', [processHeap(), 0, block]);
 
     return {
@@ -403,13 +384,13 @@ export function createDataStructureFunctions(host){
 
         DPA_Destroy: { sig: 'BOOL DPA_Destroy(HDPA hdpa)',
             handler: (/** @type {number[]} */ [dpa])=>
-                destroyDpa(dpa >>> 0) },
+                destroyDpa(wholeAddress(dpa)) },
 
         /** Room for that many pointers. */
         DPA_Grow: {
             sig: 'BOOL DPA_Grow(HDPA hdpa, int cp)',
             handler: (/** @type {number[]} */ [dpa, slots])=>
-                dpa >>> 0 !== 0 && reserve(dpa >>> 0, slots | 0) ? 1 : 0,
+                wholeAddress(dpa) !== 0 && reserve(wholeAddress(dpa), slots | 0) ? 1 : 0,
         },
 
         /** Into hdpaNew, or a new one. */
@@ -417,28 +398,28 @@ export function createDataStructureFunctions(host){
             sig: 'HDPA DPA_Clone(const HDPA hdpaSource, HDPA hdpaNew)',
             returns: 'pointer',
             handler: (/** @type {number[]} */ [source, into])=>{
-                if (source >>> 0 === 0)
+                if (wholeAddress(source) === 0)
                 {
                     return 0;
                 }
-                const target = into >>> 0
-                    || createDpa(guest.u32(source + DPA.GROW),
-                        guest.ptr(source + DPA.HEAP));
+                const target = wholeAddress(into)
+                    || createDpa(get(source, DPA, 'GROW'),
+                        get(source, DPA, 'HEAP'));
                 if (target === 0)
                 {
                     return 0;
                 }
-                const values = items(source >>> 0);
+                const values = items(wholeAddress(source));
                 if (!reserve(target, values.length))
                 {
-                    if (into >>> 0 === 0)
+                    if (wholeAddress(into) === 0)
                     {
                         destroyDpa(target);
                     }
                     return 0;
                 }
                 writeItems(target, values);
-                guest.set32(target + DPA.COUNT, values.length);
+                put(target, DPA, 'COUNT', values.length);
                 return target;
             },
         },
@@ -446,22 +427,24 @@ export function createDataStructureFunctions(host){
         /** NULL past either end. */
         DPA_GetPtr: {
             sig: 'void *DPA_GetPtr(HDPA hdpa, INT_PTR i)',
-            handler: (/** @type {number[]} */ [dpa, index])=>
-                dpa >>> 0 !== 0 && (index | 0) >= 0 && (index | 0) < count(dpa >>> 0)
-                    ? item(dpa >>> 0, index | 0) : 0,
+            handler: (/** @type {number[]} */ [handle, index])=>{
+                const dpa = wholeAddress(handle);
+                return dpa !== 0 && index >= 0 && index < count(dpa) ? item(dpa, index) : 0;
+            },
         },
 
         DPA_GetPtrIndex: {
             sig: 'int DPA_GetPtrIndex(HDPA hdpa, const void *p)',
             handler: (/** @type {number[]} */ [dpa, pointer])=>
-                dpa >>> 0 === 0 ? DPA_ERR : items(wholeAddress(dpa)).indexOf(wholeAddress(pointer)),
+                wholeAddress(dpa) === 0 ? DPA_ERR
+                    : items(wholeAddress(dpa)).indexOf(wholeAddress(pointer)),
         },
 
         /** int DPA_InsertPtr(HDPA hdpa, int i, void *p) - past the end (or DPA_APPEND) appends. */
         DPA_InsertPtr: {
             sig: 'int DPA_InsertPtr(HDPA hdpa, int i, void *p)',
             handler: (/** @type {number[]} */ [dpa, index, pointer])=>
-                insert(dpa >>> 0, (index | 0) === DPA_APPEND ? 0x7fffffff : index, pointer),
+                insert(wholeAddress(dpa), (index | 0) === DPA_APPEND ? 0x7fffffff : index, pointer),
         },
 
         /** Past the end, the gap is filled with NULL. */
@@ -484,7 +467,7 @@ export function createDataStructureFunctions(host){
                     {
                         values.push(0);
                     }
-                    guest.set32(dpa + DPA.COUNT, values.length);
+                    put(dpa, DPA, 'COUNT', values.length);
                     writeItems(dpa, values);
                 }
                 setItem(dpa, index | 0, wholeAddress(pointer));
@@ -495,7 +478,7 @@ export function createDataStructureFunctions(host){
         /** The pointer removed, NULL past either end. */
         DPA_DeletePtr: {
             sig: 'void *DPA_DeletePtr(HDPA hdpa, int i)',
-            handler: (/** @type {number[]} */ [dpa, index])=>remove(dpa >>> 0, index),
+            handler: (/** @type {number[]} */ [dpa, index])=>remove(wholeAddress(dpa), index),
         },
 
         /** Empty, its slots given back. */
@@ -510,18 +493,18 @@ export function createDataStructureFunctions(host){
                 const block = ptrs(dpa);
                 if (block !== 0)
                 {
-                    kernel('HeapFree', [guest.ptr(dpa + DPA.HEAP), 0, block]);
+                    kernel('HeapFree', [get(dpa, DPA, 'HEAP'), 0, block]);
                 }
-                guest.setPtr(dpa + DPA.PTRS, 0);
-                guest.set32(dpa + DPA.CAPACITY, 0);
-                guest.set32(dpa + DPA.COUNT, 0);
+                put(dpa, DPA, 'PTRS', 0);
+                put(dpa, DPA, 'CAPACITY', 0);
+                put(dpa, DPA, 'COUNT', 0);
                 return 1;
             },
         },
 
         DPA_Sort: {
             sig: 'BOOL DPA_Sort(HDPA hdpa, PFNDPACOMPARE pfnCompare, LPARAM lParam)',
-            handler: (/** @type {number[]} */ [dpa, compare, lParam])=>sort(dpa >>> 0,
+            handler: (/** @type {number[]} */ [dpa, compare, lParam])=>sort(wholeAddress(dpa),
                 wholeAddress(compare), lParam),
         },
 
@@ -612,8 +595,8 @@ export function createDataStructureFunctions(host){
                         : (await call(wholeAddress(compare), [item(dest, d), from[s], lParam])) | 0;
                     if (order === 0)
                     {
-                        const merged = (await call(wholeAddress(merge), [DPAMM_MERGE, item(dest, d),
-                            from[s], lParam])) >>> 0;
+                        const merged = wholeAddress(await call(wholeAddress(merge), [DPAMM_MERGE,
+                            item(dest, d), from[s], lParam]));
                         if (merged === 0)
                         {
                             return 0;
@@ -637,9 +620,8 @@ export function createDataStructureFunctions(host){
                         // Only in the source: it goes after the destination's item at d.
                         if (inserting)
                         {
-                            const added = (await call(wholeAddress(merge), [DPAMM_INSERT, from[s],
-                                0,
-                                lParam])) >>> 0;
+                            const added = wholeAddress(await call(wholeAddress(merge),
+                                [DPAMM_INSERT, from[s], 0, lParam]));
                             if (added === 0)
                             {
                                 return 0;
@@ -659,9 +641,10 @@ export function createDataStructureFunctions(host){
         DPA_EnumCallback: {
             sig: 'void DPA_EnumCallback(HDPA hdpa, PFNDAENUMCALLBACK pfnCB, void *pData)',
             handler: async(/** @type {number[]} */ [dpa, callback, data])=>{
-                if (dpa >>> 0 !== 0)
+                if (wholeAddress(dpa) !== 0)
                 {
-                    await enumerate(index=>item(dpa >>> 0, index), ()=>count(dpa >>> 0),
+                    await enumerate(index=>item(wholeAddress(dpa), index),
+                        ()=>count(wholeAddress(dpa)),
                         wholeAddress(callback), data);
                 }
                 return 0;
@@ -671,11 +654,12 @@ export function createDataStructureFunctions(host){
         DPA_DestroyCallback: {
             sig: 'void DPA_DestroyCallback(HDPA hdpa, PFNDAENUMCALLBACK pfnCB, void *pData)',
             handler: async(/** @type {number[]} */ [dpa, callback, data])=>{
-                if (dpa >>> 0 !== 0)
+                if (wholeAddress(dpa) !== 0)
                 {
-                    await enumerate(index=>item(dpa >>> 0, index), ()=>count(dpa >>> 0),
+                    await enumerate(index=>item(wholeAddress(dpa), index),
+                        ()=>count(wholeAddress(dpa)),
                         wholeAddress(callback), data);
-                    destroyDpa(dpa >>> 0);
+                    destroyDpa(wholeAddress(dpa));
                 }
                 return 0;
             },
@@ -695,14 +679,14 @@ export function createDataStructureFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                const block = scratch(8 + INFO_SIZE + STREAM_HEADER);
+                const block = scratch(8 + INFO.SIZE + STREAM_HEADER);
                 if (block === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
                 const position = block;
                 const info = block + 8;
-                const header = info + INFO_SIZE;
+                const header = info + INFO.SIZE;
                 try
                 {
                     let result = await stream.seek(wholeAddress(stm), 0, STREAM_SEEK_CUR, position);
@@ -710,7 +694,7 @@ export function createDataStructureFunctions(host){
                     {
                         return result;
                     }
-                    const start = guest.u32(position);
+                    const start = Number(guest.u64(position));
                     result = await stream.invoke(wholeAddress(stm), ISTREAM_WRITE, [header,
                         STREAM_HEADER, 0]);
                     if (result < 0)
@@ -720,8 +704,8 @@ export function createDataStructureFunctions(host){
                     let saved = 0;
                     for (; saved < count(dpa); saved++)
                     {
-                        guest.set32(info, saved);
-                        guest.setPtr(info + P, item(dpa, saved));
+                        put(info, INFO, 'iPos', saved);
+                        put(info, INFO, 'pvItem', item(dpa, saved));
                         result = (await call(wholeAddress(pfn), [info, stm, data])) | 0;
                         if (result < 0)
                         {
@@ -729,10 +713,10 @@ export function createDataStructureFunctions(host){
                         }
                     }
                     await stream.seek(wholeAddress(stm), 0, STREAM_SEEK_CUR, position);
-                    const end = guest.u32(position);
-                    guest.set32(header, end - start);
-                    guest.set32(header + 4, STREAM_FORMAT);
-                    guest.set32(header + 8, saved);
+                    const end = Number(guest.u64(position));
+                    put(header, HEAD, 'size', end - start);
+                    put(header, HEAD, 'format', STREAM_FORMAT);
+                    put(header, HEAD, 'count', saved);
                     await stream.seek(wholeAddress(stm), start, STREAM_SEEK_SET);
                     await stream.invoke(wholeAddress(stm), ISTREAM_WRITE, [header, STREAM_HEADER,
                         0]);
@@ -759,19 +743,19 @@ export function createDataStructureFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                const block = scratch(8 + INFO_SIZE + STREAM_HEADER + 4);
+                const block = scratch(8 + INFO.SIZE + STREAM_HEADER + 4);
                 if (block === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
                 const position = block;
                 const info = block + 8;
-                const header = info + INFO_SIZE;
+                const header = info + INFO.SIZE;
                 const got = header + STREAM_HEADER;
                 try
                 {
                     await stream.seek(wholeAddress(stm), 0, STREAM_SEEK_CUR, position);
-                    const start = guest.u32(position);
+                    const start = Number(guest.u64(position));
                     let result = await stream.invoke(wholeAddress(stm), ISTREAM_READ, [header,
                         STREAM_HEADER, got]);
                     if (result < 0 || guest.u32(got) < STREAM_HEADER)
@@ -779,11 +763,11 @@ export function createDataStructureFunctions(host){
                         await stream.seek(wholeAddress(stm), start, STREAM_SEEK_SET);
                         return result < 0 ? result : E_FAIL;
                     }
-                    if (guest.u32(header + 4) !== STREAM_FORMAT)
+                    if (get(header, HEAD, 'format') !== STREAM_FORMAT)
                     {
                         return E_FAIL;
                     }
-                    const total = guest.u32(header + 8) | 0;
+                    const total = get(header, HEAD, 'count');
                     const dpa = createDpa(Math.max(total, 1), 0);
                     if (dpa === 0 || !reserve(dpa, total))
                     {
@@ -793,16 +777,16 @@ export function createDataStructureFunctions(host){
                     let loaded = 0;
                     for (; loaded < total; loaded++)
                     {
-                        guest.set32(info, loaded);
-                        guest.setPtr(info + P, 0);
+                        put(info, INFO, 'iPos', loaded);
+                        put(info, INFO, 'pvItem', 0);
                         result = (await call(wholeAddress(pfn), [info, stm, data])) | 0;
                         if (result < 0)
                         {
                             break;
                         }
-                        setItem(dpa, loaded, guest.ptr(info + P));
+                        setItem(dpa, loaded, get(info, INFO, 'pvItem'));
                     }
-                    guest.set32(dpa + DPA.COUNT, loaded);
+                    put(dpa, DPA, 'COUNT', loaded);
                     guest.setPtr(out, dpa);
                     return result < 0 ? result : S_OK;
                 }
@@ -825,8 +809,8 @@ export function createDataStructureFunctions(host){
                     DSA.SIZE]));
                 if (dsa !== 0)
                 {
-                    guest.set32(dsa + DSA.ITEM_SIZE, size | 0);
-                    guest.set32(dsa + DSA.GROW, (grow | 0) > 0 ? grow | 0 : 8);
+                    put(dsa, DSA, 'ITEM_SIZE', size | 0);
+                    put(dsa, DSA, 'GROW', (grow | 0) > 0 ? grow | 0 : 8);
                 }
                 return dsa;
             },
@@ -834,7 +818,7 @@ export function createDataStructureFunctions(host){
 
         DSA_Destroy: { sig: 'BOOL DSA_Destroy(HDSA hdsa)',
             handler: (/** @type {number[]} */ [dsa])=>
-                destroyDsa(dsa >>> 0) },
+                destroyDsa(wholeAddress(dsa)) },
 
         /** Copied out. */
         DSA_GetItem: {
@@ -881,7 +865,7 @@ export function createDataStructureFunctions(host){
                     guest.copy(dsaItem(dsa, at + 1), dsaItem(dsa, at), (n - at) * size);
                 }
                 guest.copy(dsaItem(dsa, at), source, size);
-                guest.set32(dsa + DSA.COUNT, n + 1);
+                put(dsa, DSA, 'COUNT', n + 1);
                 return at;
             },
         },
@@ -904,7 +888,7 @@ export function createDataStructureFunctions(host){
                     {
                         return 0;
                     }
-                    guest.set32(dsa + DSA.COUNT, (index | 0) + 1);
+                    put(dsa, DSA, 'COUNT', (index | 0) + 1);
                 }
                 guest.copy(dsaItem(dsa, index | 0), source, dsaSize(dsa));
                 return 1;
@@ -926,7 +910,7 @@ export function createDataStructureFunctions(host){
                     guest.copy(dsaItem(dsa, index | 0), dsaItem(dsa, (index | 0) + 1),
                         (n - 1 - (index | 0)) * size);
                 }
-                guest.set32(dsa + DSA.COUNT, n - 1);
+                put(dsa, DSA, 'COUNT', n - 1);
                 return 1;
             },
         },
@@ -939,14 +923,14 @@ export function createDataStructureFunctions(host){
                 {
                     return 0;
                 }
-                const block = guest.ptr(dsa + DSA.ITEMS);
+                const block = get(dsa, DSA, 'ITEMS');
                 if (block !== 0)
                 {
                     kernel('HeapFree', [processHeap(), 0, block]);
                 }
-                guest.setPtr(dsa + DSA.ITEMS, 0);
-                guest.set32(dsa + DSA.CAPACITY, 0);
-                guest.set32(dsa + DSA.COUNT, 0);
+                put(dsa, DSA, 'ITEMS', 0);
+                put(dsa, DSA, 'CAPACITY', 0);
+                put(dsa, DSA, 'COUNT', 0);
                 return 1;
             },
         },
@@ -958,9 +942,10 @@ export function createDataStructureFunctions(host){
         DSA_EnumCallback: {
             sig: 'void DSA_EnumCallback(HDSA hdsa, PFNDAENUMCALLBACK pfnCB, void *pData)',
             handler: async(/** @type {number[]} */ [dsa, callback, data])=>{
-                if (dsa >>> 0 !== 0)
+                if (wholeAddress(dsa) !== 0)
                 {
-                    await enumerate(index=>dsaItem(dsa >>> 0, index), ()=>dsaCount(dsa >>> 0),
+                    await enumerate(index=>dsaItem(wholeAddress(dsa), index),
+                        ()=>dsaCount(wholeAddress(dsa)),
                         wholeAddress(callback), data);
                 }
                 return 0;
@@ -970,11 +955,12 @@ export function createDataStructureFunctions(host){
         DSA_DestroyCallback: {
             sig: 'void DSA_DestroyCallback(HDSA hdsa, PFNDAENUMCALLBACK pfnCB, void *pData)',
             handler: async(/** @type {number[]} */ [dsa, callback, data])=>{
-                if (dsa >>> 0 !== 0)
+                if (wholeAddress(dsa) !== 0)
                 {
-                    await enumerate(index=>dsaItem(dsa >>> 0, index), ()=>dsaCount(dsa >>> 0),
+                    await enumerate(index=>dsaItem(wholeAddress(dsa), index),
+                        ()=>dsaCount(wholeAddress(dsa)),
                         wholeAddress(callback), data);
-                    destroyDsa(dsa >>> 0);
+                    destroyDsa(wholeAddress(dsa));
                 }
                 return 0;
             },
@@ -990,7 +976,7 @@ export function createDataStructureFunctions(host){
         /** #72: NULL is a new block; the growth zeroed. */
         '#72': {
             sig: 'LPVOID ReAlloc(LPVOID lpSrc, DWORD cb)',
-            handler: (/** @type {number[]} */ [block, bytes])=>wholeAddress(block >>> 0 === 0
+            handler: (/** @type {number[]} */ [block, bytes])=>wholeAddress(wholeAddress(block) === 0
                 ? kernel('LocalAlloc', [LMEM_ZEROINIT, bytes >>> 0])
                 : kernel('LocalReAlloc', [wholeAddress(block), bytes >>> 0,
                     LMEM_ZEROINIT | LMEM_MOVEABLE])),
@@ -1000,7 +986,8 @@ export function createDataStructureFunctions(host){
         '#73': {
             sig: 'BOOL Free(LPVOID lpMem)',
             handler: (/** @type {number[]} */ [block])=>
-                block >>> 0 === 0 || kernel('LocalFree', [wholeAddress(block)]) >>> 0 === 0 ? 1 : 0,
+                wholeAddress(block) === 0
+                    || wholeAddress(kernel('LocalFree', [wholeAddress(block)])) === 0 ? 1 : 0,
         },
 
         /** #74: what the block was asked for. */

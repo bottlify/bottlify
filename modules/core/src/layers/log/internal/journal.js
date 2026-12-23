@@ -275,6 +275,7 @@ export function createJournal(options){
          * @returns {number} -1 when there is no room left
          */
         intern: text=>writer.intern(text),
+        word: cursor.word,
 
         /** @param {string} category @param {number} level */
         setLevel(category, level){
@@ -313,6 +314,13 @@ export function createJournal(options){
          * @param {any} [a] @param {any} [b] @param {any} [c] @param {any} [d]
          */
         write(level, category, message, a, b, c, d){
+            if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && typeof level !== 'number')
+            {
+                // A level's name passes every comparison below and is written at no level.
+                this.write(Level.ERROR, 'log', '{0} is no level of a record of {1}: {2}',
+                    String(level), category, message);
+                return;
+            }
             if (level === Level.OFF || level > (levels.get(category) ?? fallback))
             {
                 rejected++;

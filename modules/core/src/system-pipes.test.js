@@ -49,7 +49,7 @@ function processOf({ table, id, across }){
                 woken.push({ thread, result });
                 return true;
             },
-            clock: { virtualTime: ()=>0 },
+            timeNow: ()=>0, clock: { virtualTime: ()=>0 },
             onTimeout: ()=>{},
             setEvent: ()=>{},
             resetEvent: ()=>{},

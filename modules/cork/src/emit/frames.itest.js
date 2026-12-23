@@ -36,111 +36,10 @@ import { PageFlag } from '../runtime/pages.js';
 import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED, mapFrame, markSeams }
     from '@bottlify/cellar';
 import { createMachine } from '../machine.js';
+import { AREAS, CODE, POINTERS, REGISTERS, SPAN, STACK, STACK_RUN, le, generate }
+    from '../testing/frame-programs.js';
 import { placeFrames, scrambleFrames, scrambleFramesMoving, writePlaced }
     from '../testing/frames.js';
-
-const CODE = 0x401000;
-const STACK = 0xf00000;
-/** Where the pointers start: about a frame end, so a turn window crosses it, and inside frames. */
-const AREAS = [0x2ffc0, 0x7ffe0, 0xa0010, 0x13ff00, 0x38000, 0x88040, 0xa7ff0, 0x148100];
-const SPAN = 0x200;
-/** The thread's stack run each side of its start: past the short proof's slack both ways. */
-const STACK_RUN = 0x30000;
-/** The functions the programs call: one its caller pops the argument of, one that pops it. */
-const CDECL = CODE + 0x800;
-const STDCALL = CODE + 0x810;
-/** A stack a program sets up itself, ordinary memory at a frame's start. */
-const OTHER_STACK = 0x50002;
-const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
-/** The pointers each turn loads (`pointers`): their values the planner cannot see into, so
- * the turn's accesses are groups checked each turn, not a stream hoisted out of the loop. */
-const POINTERS = 0x60000;
-
-/** @param {number} value */
-const le = value=>[value & 0xff, value >> 8 & 0xff, value >> 16 & 0xff, value >>> 24];
-
-/** @param {number} seed */
-function random(seed){
-    let state = seed >>> 0;
-    return (/** @type {number} */ n)=>{
-        state = (Math.imul(state, 1103515245) + 12345) >>> 0;
-        return (state >>> 8) % n;
-    };
-}
-
-/**
- * A program of `turns` turns, each a few accesses off esi and edi - in half of
- * the programs the two loaded each turn from a table (`POINTERS`), else moved
- * by a stride - and the table.
- *
- * @param {number} seed
- */
-function generate(seed){
-    const pick = random(seed);
-    const from = AREAS[pick(AREAS.length)];
-    const to = AREAS[pick(AREAS.length)] + 0x40;
-    const turns = 150 + pick(250);
-    const loaded = seed % 2 === 0;
-    const table = Array.from({ length: turns + 1 }, ()=>[
-        AREAS[pick(AREAS.length)] + pick(0xc0) - 0x60,
-        AREAS[pick(AREAS.length)] + pick(0xc0) - 0x60]);
-    const stride = [4, -4, 8, 2][pick(4)] & 0xff;
-    /** @param {number} rm 6 esi, 7 edi @param {number} reg */
-    const at = (rm, reg)=>[0x80 | reg << 3 | rm, ...le((pick(0x80) - 0x40) | 0)];
-    const forms = [
-        ()=>[0x8b, ...at(6, 0)], // mov eax, [esi + d]
-        ()=>[0x89, ...at(6, 3)], // mov [esi + d], ebx
-        ()=>[0x01, ...at(7, 0)], // add [edi + d], eax
-        ()=>[0x33, ...at(6, 3)], // xor ebx, [esi + d]
-        ()=>[0x0f, 0xb7, ...at(7, 0)], // movzx eax, word [edi + d]
-        ()=>[0x88, ...at(7, 0)], // mov [edi + d], al
-        ()=>[0x66, 0x89, ...at(6, 3)], // mov [esi + d], bx
-        ()=>[0xff, ...at(6, 6), 0x8f, ...at(7, 0)], // push dword [esi + d]; pop dword [edi + d]
-        ()=>[0x01, 0xd8], // add eax, ebx
-        ()=>[0xc1, 0xc3, 0x05], // rol ebx, 5
-        // push ebp; mov ebp, esp; push eax; mov eax, [ebp - 4]; mov esp, ebp; pop ebp
-        ()=>[0x55, 0x89, 0xe5, 0x50, 0x8b, 0x45, 0xfc, 0x89, 0xec, 0x5d],
-        // mov ecx, esp; mov esp, OTHER: a stack of its own, as a fiber's, outside the
-        // stack's run, across a frame's end; push ebx; mov esp, ecx; and what the push
-        // wrote read back by its address: mov eax, [OTHER - 4]
-        ()=>[0x89, 0xe1, 0xbc, ...le(OTHER_STACK), 0x53, 0x89, 0xcc, 0xa1,
-            ...le(OTHER_STACK - 4)],
-        // test bl, 1; jz past; push ebx; call CDECL; add esp, 4; past: mov eax, [esp]:
-        // a join of a way through a call and one past it, each its own proof of esp
-        (/** @type {number} */ place)=>[0xf6, 0xc3, 0x01, 0x74, 0x09, 0x53, 0xe8,
-            ...le(CDECL - (CODE + place + 11)), 0x83, 0xc4, 0x04, 0x8b, 0x04, 0x24],
-        // push ebx; call STDCALL, which pops it; mov eax, [esp]
-        (/** @type {number} */ place)=>[0x53, 0xe8, ...le(STDCALL - (CODE + place + 6)),
-            0x8b, 0x04, 0x24],
-    ];
-    // mov esi, from; mov edi, to; mov edx, turns; mov eax, ..; mov ebx, ..
-    const code = [0xbe, ...le(from), 0xbf, ...le(to), 0xba, ...le(turns),
-        0xb8, ...le(0x12345678), 0xbb, ...le(0x9abcdef0)];
-    const loop = code.length;
-    if (loaded)
-    {
-        // mov esi, [edx * 8 + POINTERS]; mov edi, [edx * 8 + POINTERS + 4]
-        code.push(0x8b, 0x34, 0xd5, ...le(POINTERS), 0x8b, 0x3c, 0xd5, ...le(POINTERS + 4));
-    }
-    for (let k = 2 + pick(8); k > 0; k--)
-    {
-        // Keep the original seed range reproducible, extend it with the two calls.
-        code.push(...forms[pick(seed <= 200 ? forms.length - 2 : forms.length)](code.length));
-    }
-    if (pick(3) === 0)
-    {
-        // push esi; push edi; mov ecx, n; cld; rep movsd; pop edi; pop esi
-        code.push(0x56, 0x57, 0xb9, ...le(1 + pick(12)), 0xfc, 0xf3, 0xa5, 0x5f, 0x5e);
-    }
-    // add esi, stride; add edi, stride; dec edx; jnz loop; hlt
-    code.push(0x83, 0xc6, stride, 0x83, 0xc7, stride, 0x4a);
-    code.push(0x0f, 0x85, ...le(loop - (code.length + 6)), 0xf4);
-    // CDECL: mov eax, [esp+4]; xor eax, 0x55; ret. STDCALL: add eax, [esp+4]; ret 4.
-    code.push(...new Array(CDECL - CODE - code.length).fill(0xf4),
-        0x8b, 0x44, 0x24, 0x04, 0x35, 0x55, 0, 0, 0, 0xc3,
-        ...new Array(STDCALL - CDECL - 10).fill(0xf4), 0x03, 0x44, 0x24, 0x04, 0xc2, 0x04, 0);
-    return { code, table: table.flatMap(([a, b])=>[...le(a), ...le(b)]) };
-}
 
 /**
  * The program's run on a machine whose frames the table puts in `order`'s
@@ -283,8 +182,68 @@ function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap, at = 
         /** @type {number} */ (label), 10, view, layout);
 }
 
+/**
+ * Every kind of access, `before` bytes of it in one frame and the rest in the next. A run at
+ * once takes each frame's own entry (`takeFrames`), so a seam does not stop one of bytes.
+ * @type {{ name: string, before: number, code: number[], stack?: 'push' | 'pop',
+ *     bulk?: boolean }[]}
+ */
+const OVER_THE_END = [
+    { name: 'a word read', before: 1, code: [0x0f, 0xb7, 0x01] },
+    { name: 'a dword read', before: 2, code: [0x8b, 0x01] },
+    { name: 'a dword write', before: 2, code: [0x89, 0x01] },
+    { name: 'a read and write', before: 2, code: [0x01, 0x01] },
+    { name: 'an x87 load', before: 4, code: [0xdd, 0x01] },
+    { name: 'an x87 store', before: 4, code: [0xd9, 0xe8, 0xdd, 0x19] },
+    { name: 'an x87 extended store', before: 4, code: [0xd9, 0xe8, 0xdb, 0x39] },
+    { name: 'a vector read', before: 8, code: [0xf3, 0x0f, 0x6f, 0x01] },
+    { name: 'a vector write', before: 8, code: [0xf3, 0x0f, 0x7f, 0x01] },
+    { name: 'a rep movsb of 6', before: 2, code: [0xb9, 6, 0, 0, 0, 0xf3, 0xa4], bulk: true },
+    { name: 'a rep movsb of 100', before: 50, code: [0xb9, 100, 0, 0, 0, 0xf3, 0xa4], bulk: true },
+    { name: 'a rep stosd of 6', before: 6, code: [0xb9, 6, 0, 0, 0, 0xf3, 0xab] },
+    { name: 'a push', before: 2, code: [0x50], stack: 'push' },
+    { name: 'a pop', before: 2, code: [0x58], stack: 'pop' },
+    { name: 'a call', before: 2, code: [0xe8, 0, 0, 0, 0], stack: 'push' },
+];
+
 for (const bits of /** @type {const} */ ([32, 64]))
 {
+    test(`an access over a frame's end is held at a seam alone, never for a closed page (${bits})`,
+        ()=>{
+            const word = bits === 64 ? 8 : 4;
+            for (const { name, code, before, stack, bulk } of OVER_THE_END)
+            {
+                for (const entry of [FRAME_CHECK | FRAME_CLOSED, FRAME_SEAM,
+                    FRAME_CHECK | FRAME_CLOSED | FRAME_SEAM])
+                {
+                    const layout = ownLayout({ ramSize: 1 << 20, bits });
+                    const memory = new WebAssembly.Memory({ initial: pagesFor(layout,
+                        tablesSize(layout)) });
+                    const bytes = new Uint8Array(memory.buffer);
+                    const view = new DataView(memory.buffer);
+                    const pc = 0x10000;
+                    const at = 0x40000 - before;
+                    // mov ecx, at; mov esi, 20000h; mov edi, at; the access; hlt
+                    const setup = [0xb9, ...le(at), 0xbe, ...le(0x20000), 0xbf, ...le(at)];
+                    bytes.set([...setup, ...code, 0xf4], layout.ramBase + pc);
+                    view.setUint32(layout.eip, pc, true);
+                    view.setUint32(layout.regs + 4 * word, stack === 'push' ? at + word : at, true);
+                    view.setUint16(layout.x87Control, 0x37f, true);
+                    view.setUint8(layout.x87Empty, 0xff);
+                    // A page closed elsewhere in the frame, and the frame after it as the
+                    // entry says: next to it, or anywhere past a seam.
+                    view.setUint32(mmuAt(layout) + 3 * 4, entry, true);
+                    bytes[pageFlagsAt(layout) + 0x30] = entry & FRAME_CHECK
+                        ? PageFlag.INACCESSIBLE : 0;
+                    const which = `${name}, entry ${entry}`;
+                    // A stack here is no thread's own, whose run has one delta and no seam.
+                    const exit = translatedRead(memory, layout, bits, pc, stack ? 1 : 0)();
+                    const held = (entry & FRAME_SEAM) !== 0 && bulk !== true;
+                    assert.equal(exit, held ? Exit.UNTRANSLATED | HELD << 8 : Exit.HALT, which);
+                }
+            }
+        });
+
     test(`a read held at its frame's end hands over the flags the code after it reads (${bits})`,
         ()=>{
             for (const [left, below] of [[1, 1], [3, 0]])

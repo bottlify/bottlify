@@ -14,10 +14,42 @@
 /**
  * Microtasks a turn waits for a host call's answer before the next thread is
  * picked: a call that runs guest code chains a few promises before it builds
- * the frame. The limit is not measured yet: `hostTurns` counts the ticks taken and the
- * waits that ran out.
+ * the frame, 44 at most in the integration tests (`_CxxThrowException`). One that
+ * takes them all waits on another thread - a held Present, a file - and is given a
+ * short look from then on: 64 awaits a frame were most of the garbage of a Direct3D
+ * game's loop.
  */
-export const HOST_ANSWER_TICKS = 64;
+const HOST_ANSWER_TICKS = 64;
+
+/** And for the answer of a call last answered from outside: one served at once this time. */
+const SHORT_LOOK_TICKS = 4;
+
+/**
+ * One run looks for one answer at a time. Remember the call across
+ * microtasks since the answer itself can take its name off the stack.
+ * The loop awaits each tick directly.
+ *
+ * @param {{ hostCallOf: (thread: any) => string, answeredOutside: (call: string) => boolean,
+ *     noteAnswer: (call: string, fromOutside: boolean) => void }} bridge
+ * @returns {(thread: { awaitingHost?: boolean }, ticks: number) => boolean}
+ */
+export function lookingForAnswer(bridge){
+    let call = '';
+    let limit = 0;
+    return (thread, ticks)=>{
+        if (ticks === 0)
+        {
+            call = bridge.hostCallOf(thread);
+            limit = bridge.answeredOutside(call) ? SHORT_LOOK_TICKS : HOST_ANSWER_TICKS;
+        }
+        if (thread.awaitingHost && ticks < limit)
+        {
+            return true;
+        }
+        bridge.noteAnswer(call, thread.awaitingHost === true);
+        return false;
+    };
+}
 
 /**
  * The other executors answered while the run loop yields to the event loop,

@@ -632,14 +632,161 @@ export function resolveReference(library, hreftype){
 /** SYSKIND's 64-bit library: its vtable offsets count quadwords. */
 const SYS_WIN64 = 3;
 
+/** The width a library's offsets and sizes are written for. @param {TypeLibrary} library */
+export const widthOf = library=>/** @type {4 | 8} */ (library.sysKind === SYS_WIN64 ? 8 : 4);
+
 /**
  * A function's vtable slot: its offset in the slots of the library's width,
  * whatever the width of the process reading it.
  *
  * @param {TypeLibrary} library @param {FunctionDescription} fn
  */
-export const slotOf = (library, fn)=>Math.floor(fn.vtableOffset
-    / (library.sysKind === SYS_WIN64 ? 8 : 4));
+export const slotOf = (library, fn)=>Math.floor(fn.vtableOffset / widthOf(library));
+
+/** The bytes a plain type takes, and is aligned on, at either width. */
+export const PLAIN_BYTES = new Map([[VT_I2, 2], [VT_I4, 4], [VT_R4, 4], [VT_R8, 8], [6, 8], [7, 8],
+    [10, 4], [VT_BOOL, 2], [VT_I1, 1], [VT_UI1, 1], [VT_UI2, 2], [VT_UI4, 4], [20, 8], [21, 8],
+    [22, 4], [23, 4], [25, 4], [64, 8]]);
+/** The types that are a pointer: a BSTR, interfaces, the strings, INT_PTR and UINT_PTR. */
+const POINTERS = new Set([VT_BSTR, 9, 13, VT_PTR, VT_SAFEARRAY, 30, 31, 37, 38]);
+const VT_VARIANT = 12;
+const VT_DECIMAL = 14;
+const DECIMAL_BYTES = 16;
+
+/**
+ * @typedef {{ size: number, align: number }} Extent
+ * @typedef {Extent & { offsets: number[] }} RecordLayout  a member's by its index
+ */
+
+/**
+ * What a value of a type takes in a process of `width`-byte pointers; null for one nothing here
+ * describes, an import by value.
+ *
+ * @param {TypeLibrary} library @param {TypeDescription} type @param {4 | 8} width
+ * @returns {Extent | null}
+ */
+export function extentOf(library, type, width){
+    const plain = PLAIN_BYTES.get(type.vt);
+    if (plain !== undefined)
+    {
+        return { size: plain, align: plain };
+    }
+    if (POINTERS.has(type.vt))
+    {
+        return { size: width, align: width };
+    }
+    if (type.vt === VT_VARIANT)
+    {
+        return { size: 8 + 2 * width, align: 8 };
+    }
+    if (type.vt === VT_DECIMAL)
+    {
+        return { size: DECIMAL_BYTES, align: 8 };
+    }
+    if (type.vt === VT_CARRAY && type.array)
+    {
+        const element = extentOf(library, type.array.element, width);
+        return element && { align: element.align,
+            size: type.array.bounds.reduce((size, bound)=>size * bound.elements, element.size) };
+    }
+    const named = type.vt === VT_USERDEFINED ? resolveReference(library, type.hreftype) : null;
+    if (!named || isImport(named))
+    {
+        return null;
+    }
+    switch (named.kind)
+    {
+        case TKIND_ENUM:
+            return { size: 4, align: 4 };
+        case TKIND_ALIAS:
+            return named.alias && extentOf(library, named.alias, width);
+        case TKIND_RECORD:
+        case TKIND_UNION:
+            return recordLayout(library, named, width);
+        default:
+            return { size: width, align: width };
+    }
+}
+
+/**
+ * A record's or a union's members laid out as a compiler does, none aligned on more than `pack`.
+ *
+ * @param {TypeLibrary} library @param {TypeInfoDescription} type @param {4 | 8} width
+ * @param {number} pack
+ * @returns {RecordLayout | null}
+ */
+const packed = (library, type, width, pack)=>{
+    const offsets = [];
+    let end = 0;
+    let align = 1;
+    for (const { type: member } of type.variables)
+    {
+        const extent = extentOf(library, member, width);
+        if (!extent)
+        {
+            return null;
+        }
+        const on = Math.min(extent.align, pack);
+        const at = type.kind === TKIND_UNION ? 0 : Math.ceil(end / on) * on;
+        offsets.push(at);
+        end = Math.max(end, at + extent.size);
+        align = Math.max(align, on);
+    }
+    return { offsets, align, size: Math.ceil(end / align) * align };
+};
+
+/**
+ * A record in a process of `width`-byte pointers. A library is written for one width; for the
+ * other its members are laid out again, packed as the library's own offsets say they were.
+ *
+ * @param {TypeLibrary} library @param {TypeInfoDescription} type @param {4 | 8} width
+ * @returns {RecordLayout}
+ */
+export function recordLayout(library, type, width){
+    const own = widthOf(library);
+    const written = { offsets: type.variables.map(variable=>variable.offset),
+        size: type.instanceSize,
+        align: type.alignment || packed(library, type, own, 8)?.align || 1 };
+    if (width === own)
+    {
+        return written;
+    }
+    const pack = [8, 4, 2, 1].find(each=>{
+        const again = packed(library, type, own, each);
+        return again?.size === written.size
+            && again.offsets.every((at, index)=>at === written.offsets[index]);
+    });
+    return pack === undefined ? written : packed(library, type, width, pack) ?? written;
+}
+
+/**
+ * A type's instance size and alignment as ITypeInfo tells them in a process of `width`-byte
+ * pointers: an interface's is a pointer's, an alias's what it stands for.
+ *
+ * @param {TypeLibrary} library @param {TypeInfoDescription} type @param {4 | 8} width
+ * @returns {Extent}
+ */
+export function instanceOf(library, type, width){
+    const written = { size: type.instanceSize, align: type.alignment };
+    if (width === widthOf(library))
+    {
+        return written;
+    }
+    switch (type.kind)
+    {
+        case TKIND_RECORD:
+        case TKIND_UNION:
+            return recordLayout(library, type, width);
+        case TKIND_ALIAS:
+            return type.alias && extentOf(library, type.alias, width) || written;
+        case TKIND_INTERFACE:
+        case TKIND_DISPATCH:
+        case TKIND_COCLASS:
+            return { size: width, align: width };
+        default:
+            return written;
+    }
+}
 
 /**
  * Whether a resolved reference is an import rather than a type of the library.

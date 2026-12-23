@@ -37,7 +37,9 @@ import { x65599Step } from '../../../system/hash.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
+import { struct } from '../../../system/layout.js';
 import { NO_ROOM } from './vfs.js';
+import { blockLayouts } from './teb.js';
 import { resourceOfImage } from '../../loader/internal/resources.js';
 
 /** Codes and statuses these calls answer with. */
@@ -209,16 +211,16 @@ const COMPATIBILITY_ELEMENT = 32;
 const ACTCTX_COMPATIBILITY_ELEMENT_TYPE_OS = 1;
 const ACTCTX_COMPATIBILITY_ELEMENT_TYPE_MAXVERSIONTESTED = 3;
 
-/** The TEB's ActivationContextStackPointer, and the stack and frames it leads to. */
-const TEB_ACTIVATION_STACK = 0x1a8;
-const STACK_SIZE = 24;
-const FRAME_SIZE = 12;
+/** ACTIVATION_CONTEXT_STACK and RTL_ACTIVATION_CONTEXT_STACK_FRAME, as the TEB leads to them. */
+const STACK = struct([['ActiveFrame', 'ptr'], ['FrameListCache', 'ptr', 2], ['Flags', 'u32'],
+    ['NextCookieSequenceNumber', 'u32'], ['StackId', 'u32']]);
+const FRAME = struct([['Previous', 'ptr'], ['ActivationContext', 'ptr'], ['Flags', 'u32']]);
 /** A frame these calls allocated, as against one the caller did. */
 const FRAME_HEAP_ALLOCATED = 0x8;
 /** DeactivateActCtx's flag that takes the frames above the cookie's off with it. */
 const DEACTIVATE_ACTCTX_FLAG_FORCE_EARLY_DEACTIVATION = 0x1;
-/** The caller-allocated extended frame: Size, Format, then the frame itself. */
-const EXTENDED_FRAME_AT = 8;
+/** The caller-allocated extended frame's head: the frame itself follows on a pointer's boundary. */
+const EXTENDED = struct([['Size', 'ptr'], ['Format', 'u32'], ['Frame', FRAME]]);
 
 /** The block a handle addresses, and the mark that says it is one of these. */
 const CONTEXT_BLOCK = 8;
@@ -610,6 +612,8 @@ export function createActivationContexts(host){
     let aliasCount = 0;
 
     const width = pointerWidth(host.pointerSize === 8 ? 8 : 4);
+    const { teb: TEB } = blockLayouts(width.size);
+    const SF = FRAME.at(width.size);
     const { actctx: ACTCTX, ends, basic, detailed, assembly: ASSEMBLY, file: FILE } =
         STRUCTURES[width.size];
     const FIELD_ENDS = ENDED_FLAGS.map((flag, index)=>[flag, ends[index]]);
@@ -1248,13 +1252,13 @@ export function createActivationContexts(host){
         {
             return 0;
         }
-        let stack = guest.u32(teb + TEB_ACTIVATION_STACK);
+        let stack = guest.ptr(teb + TEB.ACTIVATION_STACK);
         if (stack === 0 && make)
         {
-            stack = allocate(STACK_SIZE);
+            stack = allocate(STACK.at(width.size).SIZE);
             if (stack !== 0)
             {
-                guest.set32(teb + TEB_ACTIVATION_STACK, stack);
+                guest.setPtr(teb + TEB.ACTIVATION_STACK, stack);
             }
         }
         return stack;
@@ -1263,8 +1267,8 @@ export function createActivationContexts(host){
     /** The context on top of the running thread's stack, or null for none. */
     const activeContext = ()=>{
         const stack = stackOf(false);
-        const frame = stack === 0 ? 0 : guest.u32(stack);
-        return frame === 0 ? null : contextOf(guest.u32(frame + 4));
+        const frame = stack === 0 ? 0 : guest.ptr(stack);
+        return frame === 0 ? null : contextOf(guest.ptr(frame + SF.ActivationContext));
     };
 
     /**
@@ -1276,15 +1280,15 @@ export function createActivationContexts(host){
      */
     const activate = (handle, teb)=>{
         const stack = stackOf(true, teb);
-        const frame = stack === 0 ? 0 : allocate(FRAME_SIZE);
+        const frame = stack === 0 ? 0 : allocate(SF.SIZE);
         if (frame === 0)
         {
             return 0;
         }
-        guest.set32(frame, guest.u32(stack));
-        guest.set32(frame + 4, handle);
-        guest.set32(frame + 8, FRAME_HEAP_ALLOCATED);
-        guest.set32(stack, frame);
+        guest.setPtr(frame, guest.ptr(stack));
+        guest.setPtr(frame + SF.ActivationContext, handle);
+        guest.set32(frame + SF.Flags, FRAME_HEAP_ALLOCATED);
+        guest.setPtr(stack, frame);
         addRef(contextOf(handle));
         return frame;
     };
@@ -1299,13 +1303,13 @@ export function createActivationContexts(host){
      */
     const deactivate = (cookie, teb, force = true)=>{
         const stack = stackOf(false, teb);
-        let frame = stack === 0 ? 0 : guest.u32(stack);
+        let frame = stack === 0 ? 0 : guest.ptr(stack);
         /** @type {number[]} */
         const above = [];
-        while (frame !== 0 && frame !== (cookie >>> 0))
+        while (frame !== 0 && frame !== cookie)
         {
             above.push(frame);
-            frame = guest.u32(frame);
+            frame = guest.ptr(frame);
         }
         if (frame === 0)
         {
@@ -1317,14 +1321,14 @@ export function createActivationContexts(host){
         }
         for (const popped of [...above, frame])
         {
-            const flags = guest.u32(popped + 8);
-            release(contextOf(guest.u32(popped + 4)));
+            const flags = guest.u32(popped + SF.Flags);
+            release(contextOf(guest.ptr(popped + SF.ActivationContext)));
             if ((flags & FRAME_HEAP_ALLOCATED) !== 0)
             {
                 host.free?.(popped);
             }
         }
-        guest.set32(stack, guest.u32(frame));
+        guest.setPtr(stack, guest.ptr(frame));
         return 'done';
     };
 
@@ -1879,8 +1883,8 @@ export function createActivationContexts(host){
         {
             return null;
         }
-        const length = guest.u32(address) & 0xffff;
-        const buffer = guest.u32(address + 4);
+        const length = guest.u16(address);
+        const buffer = guest.ptr(address + guest.pointerSize);
         return guest.text(buffer, true, length, true);
     };
 
@@ -1888,12 +1892,18 @@ export function createActivationContexts(host){
      * A __fastcall entry: a trap cannot be bound fastcall, so the export is
      * a few instructions that put the register arguments (ECX, then EDX) on
      * the stack under the return address and go on to a stdcall trap of
-     * them -- `pop eax; push edx; push ecx; push eax; jmp <trap>`.
+     * them -- `pop eax; push edx; push ecx; push eax; jmp <trap>`. A 64-bit process has one
+     * calling convention, and the export is as any other.
      *
-     * @param {string} name @param {number} registers  1 (ECX) or 2 (ECX, EDX)
+     * @param {string} name @param {string[]} parameters  in ECX, then EDX
      * @param {(args: number[]) => number} handler
      */
-    const fastcall = (name, registers, handler)=>{
+    const fastcall = (name, parameters, handler)=>{
+        if (width.size === 8)
+        {
+            return { sig: `void *${name}(${parameters.join(', ')})`, handler };
+        }
+        const registers = parameters.length;
         let placed = 0;
         return {
             argBytes: 0,
@@ -1948,7 +1958,7 @@ export function createActivationContexts(host){
             sig: 'void RtlDeactivateActivationContext(ULONG flags, ULONG_PTR cookie)',
             /** @param {number[]} args */
             handler: ([, cookie])=>{
-                deactivate(cookie >>> 0);
+                deactivate(wholeAddress(cookie));
                 return 0;
             },
         },
@@ -1960,15 +1970,15 @@ export function createActivationContexts(host){
          * nor its Format is looked at, and it is not marked as allocated here.
          */
         RtlActivateActivationContextUnsafeFast: fastcall('RtlActivateActivationContextUnsafeFast',
-            2, ([extended, handle])=>{
+            ['void *Frame', 'HANDLE Context'], ([extended, handle])=>{
                 const stack = stackOf(true);
-                const frame = (extended >>> 0) + EXTENDED_FRAME_AT;
-                guest.set32(frame, stack === 0 ? 0 : guest.u32(stack));
-                guest.set32(frame + 4, handle);
-                guest.set32(frame + 8, 0);
+                const frame = wholeAddress(extended) + EXTENDED.at(width.size).Frame;
+                guest.setPtr(frame, stack === 0 ? 0 : guest.ptr(stack));
+                guest.setPtr(frame + SF.ActivationContext, wholeAddress(handle));
+                guest.set32(frame + SF.Flags, 0);
                 if (stack !== 0)
                 {
-                    guest.set32(stack, frame);
+                    guest.setPtr(stack, frame);
                 }
                 addRef(contextOf(handle));
                 return frame;
@@ -1978,8 +1988,8 @@ export function createActivationContexts(host){
          * RtlDeactivateActivationContextUnsafeFast(the caller's extended frame)
          */
         RtlDeactivateActivationContextUnsafeFast: fastcall(
-            'RtlDeactivateActivationContextUnsafeFast', 1, ([extended])=>{
-                const frame = (extended >>> 0) + EXTENDED_FRAME_AT;
+            'RtlDeactivateActivationContextUnsafeFast', ['void *Frame'], ([extended])=>{
+                const frame = wholeAddress(extended) + EXTENDED.at(width.size).Frame;
                 deactivate(frame);
                 return frame;
             }),
@@ -1988,12 +1998,12 @@ export function createActivationContexts(host){
             sig: 'void RtlFreeThreadActivationContextStack(void)',
             handler: ()=>{
                 const stack = stackOf(false);
-                let frame = stack === 0 ? 0 : guest.u32(stack);
+                let frame = stack === 0 ? 0 : guest.ptr(stack);
                 let bottom = 0;
                 while (frame !== 0)
                 {
                     bottom = frame;
-                    frame = guest.u32(frame);
+                    frame = guest.ptr(frame);
                 }
                 if (bottom !== 0)
                 {
@@ -2106,7 +2116,7 @@ export function createActivationContexts(host){
             sig: 'BOOL DeactivateActCtx(DWORD dwFlags, ULONG_PTR ulCookie)',
             /** @param {number[]} args */
             handler: ([flags, cookie])=>{
-                const done = deactivate(cookie >>> 0, undefined,
+                const done = deactivate(wholeAddress(cookie), undefined,
                     ((flags >>> 0) & DEACTIVATE_ACTCTX_FLAG_FORCE_EARLY_DEACTIVATION) !== 0);
                 return done === 'done' ? 1 : fail(done === 'early'
                     ? ERROR_SXS_EARLY_DEACTIVATION : ERROR_SXS_INVALID_DEACTIVATION);

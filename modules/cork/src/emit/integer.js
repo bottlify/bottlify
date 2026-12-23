@@ -41,7 +41,7 @@ import {
     isMm, isXmm, wrapsRead, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
 import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, mechanismAt } from '../runtime/layout.js';
-import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
+import { STORE_FLAGS } from '../runtime/pages.js';
 import { emitSimd } from './simd.js';
 import { SIMD } from '../wasm/simd.js';
 import { atState, atTables, intoState, intoTables, pageFlagsAt, helperMemory }
@@ -924,10 +924,11 @@ export function emitInstruction(e, instruction, flagsLive){
         }
         case 'rdtsc':
             // The time-stamp counter, read through the host's import (the
-            // host's clock): the low word to eax, the high word to edx.
+            // host's clock): the low word to eax, the high word to edx. The host is
+            // told what is left of the budget: what ran between two reads.
             e.countMechanism(Mechanism.RDTSC);
             // i64.trunc_sat_f64_u: the host's count is a whole double.
-            b.call(e.context.rdtsc).op(0xfc, [0x07]).localSet(Local.t64);
+            b.localGet(Local.budget).call(e.context.rdtsc).op(0xfc, [0x07]).localSet(Local.t64);
             b.localGet(Local.t64).op(I64.wrap);
             writeReg(e, 0, 4, false);
             b.localGet(Local.t64).i64const(32n).op(I64.shrU).op(I64.wrap);
@@ -4826,10 +4827,10 @@ function shortString(e, instruction){
     bulk();
     b.localGet(Local.budget).i32const(units).op(I32.ltS);
     bulk();
-    clean(edi, PageFlag.INACCESSIBLE | STORE_FLAGS);
+    clean(edi, e.context.shut | STORE_FLAGS);
     if (movs)
     {
-        clean(esi, PageFlag.INACCESSIBLE);
+        clean(esi, e.context.shut);
         // 0 < the destination's lead on the source < the run's bytes.
         b.localGet(edi).localGet(esi).op(I32.sub).i32const(1).op(I32.sub)
             .i32const(bytes - 1).op(I32.ltU);
@@ -4937,11 +4938,11 @@ function bulkString(e, instruction){
     turn.run(movs ? [edi, esi] : [edi]);
     b.localGet(Local.t0).i32const(elementShift).op(I32.shl).localSet(Local.t1);
     b.localGet(Local.t0).i32const(0).op(I32.ne);
-    turn.clear(edi, PageFlag.INACCESSIBLE | STORE_FLAGS);
+    turn.clear(edi, e.context.shut | STORE_FLAGS);
     b.op(I32.and);
     if (movs)
     {
-        turn.clear(esi, PageFlag.INACCESSIBLE);
+        turn.clear(esi, e.context.shut);
         b.op(I32.and);
         // Not 0 < the destination's lead on the source, the way the copy
         // goes, < the run's bytes: (lead - 1) >=u (bytes - 1).
@@ -5076,11 +5077,11 @@ function bulkRunLong(e, instruction, step){
     }
     b.localGet(Local.t0).i32const(elementShift).op(I32.shl).localSet(Local.t1);
     b.localGet(Local.t0).i32const(0).op(I32.ne);
-    turn.clear(Local.addr, PageFlag.INACCESSIBLE | STORE_FLAGS);
+    turn.clear(Local.addr, e.context.shut | STORE_FLAGS);
     b.op(I32.and);
     if (movs)
     {
-        turn.clear(Local.pflags, PageFlag.INACCESSIBLE);
+        turn.clear(Local.pflags, e.context.shut);
         b.op(I32.and);
         // Not 0 < the destination's lead on the source, the way the copy
         // goes, < the run's bytes: (lead - 1) >=u (bytes - 1).
@@ -5165,11 +5166,11 @@ function bulkScan(e, instruction){
     e.openIf('passing', EMPTY);
     turn.run(cmps ? [edi, esi] : [edi]);
     b.localGet(Local.t0).i32const(1).op(I32.gtU);
-    turn.clear(edi, PageFlag.INACCESSIBLE);
+    turn.clear(edi, e.context.shut);
     b.op(I32.and);
     if (cmps)
     {
-        turn.clear(esi, PageFlag.INACCESSIBLE);
+        turn.clear(esi, e.context.shut);
         b.op(I32.and);
     }
     e.openIf('passPages', EMPTY);

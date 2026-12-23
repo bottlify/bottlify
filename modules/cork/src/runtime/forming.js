@@ -18,7 +18,7 @@
 
 import { formShared, hashRegion, instructionCount } from '../region.js';
 import { keyOf } from './entries.js';
-import { callsOf, summaryOf } from './summary.js';
+import { eachCall, summaryOf } from './summary.js';
 import { reachesOf } from './block-profile.js';
 
 /**
@@ -26,6 +26,9 @@ import { reachesOf } from './block-profile.js';
  * take (`holdMs` refills at it): what a frame gives up to new code.
  */
 const HOLD_SHARE = 0.5;
+
+/** The batches formed that may wait to be published, their modules compiled meanwhile. */
+const PUBLISH_AHEAD = 2;
 
 /** @typedef {import('./state.js').Pending} Pending */
 /** @typedef {import('./state.js').Forming} Forming */
@@ -38,12 +41,14 @@ export function createForming(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { clock, codeShared, entries, leaveOut, profiling, read, settings
     } = /** @type {import('./state.js').Base} */ (state);
-    const { HOT_BUCKET, barrenAdd, batchesOut, buckets, checkedAt, closedIn, compileOn, copiesStep,
+    const { HOT_BUCKET, barrenAdd, batchesOut, bringsIn,
+        buckets, checkedAt, closedIn, compileOn, copiesStep,
         copiesWanted, counts, coverKeys, coveredIn, coveredOut, dropKey, finishBatch, formAt,
         formNew,
         dropTranslator, freeTranslator, inFlight, lookUpLater, lookUpOn, noteWay, overdue,
         precisionFlags,
-        askBefore, prefetch, profileAt, publishOn, queue, readModules, recordBefore, reformStep,
+        askBefore, prefetch, profileAt, publishOn, queue, readModules, recordBefore, recordMissing,
+        reformStep,
         refused,
         refusedWhy,
         regionOfRecord,
@@ -92,10 +97,12 @@ export function createForming(state){
     /**
      * Whether a batch may go now: no store lookups out, nothing out that must
      * be alone, and a translator free -- or none ready, the batch then
-     * emitted here as without a worker.
+     * emitted here as without a worker. A few may wait to be published, their modules
+     * compiled elsewhere: an answer comes between two frames, and one batch a frame was
+     * a second of frames for a scene's code. They are published in order all the same.
      */
     const batchMayGo = ()=>{
-        if (storePending || toPublish.length > 0)
+        if (storePending || toPublish.length >= PUBLISH_AHEAD)
         {
             return false;
         }
@@ -138,9 +145,8 @@ export function createForming(state){
     };
     const hasCompile = ()=>toPublish.some(batch=>batch.compile.length > 0);
     const sendNext = ()=>{
-        if (toPublish.length > 0
-            ? toPublish[0].ready || hasCompile()
-            : forming !== null || owed > 0 && queue.size > 0 && batchMayGo())
+        if (toPublish[0]?.ready === true || hasCompile() || forming !== null
+            || owed > 0 && queue.size > 0 && batchMayGo())
         {
             runtimeApi?.translatePending().catch(()=>{});
         }
@@ -328,7 +334,7 @@ export function createForming(state){
             ? null : (settings.store ?? null);
         // The steps that take over running regions go out alone: only with no
         // batch out, and nothing goes beside them until they are back.
-        if (!batchesOut())
+        if (!batchesOut() && toPublish.length === 0)
         {
             postingAlone = true;
             try
@@ -363,7 +369,8 @@ export function createForming(state){
             ? queue.size : Math.max(batchSize, queue.size >> 2));
         forming = { batch: hottest(wanted), next: 0, formed: [], covered: new Set(), ceiling,
             takenAt: performance.now(),
-            forTranslator: freeTranslator() !== null || holding() && loading };
+            forTranslator: freeTranslator() !== null || holding() && loading,
+            firsts: rt.asksFirst() ? [] : null };
         return formOn();
     };
 
@@ -466,6 +473,13 @@ export function createForming(state){
                 }
                 codeShared.markForming(key);
             }
+            if (record === null && step.firsts && recordMissing(step, store, eip, entryTop))
+            {
+                rt.missedInStore(store);
+                step.firsts.push(rt.firstOf(eip, entryTop));
+                covered.add(key);
+                continue;
+            }
             const region = regionOfRecord(record, eip) ?? (record === null
                 ? formNew(eip, entryTop, shared) : formAt(eip, record.shape, shared));
             const { seen } = rt;
@@ -509,12 +523,11 @@ export function createForming(state){
             // and whose loop, hot first, became a region of its own
             // headed there rather than at the function's start.
             const asked = batch.length;
-            for (const [callee, top] of callsOf(region, entryTop,
-                settings.summaries === false ? null : summaryOf(region, entryTop)))
-            {
+            eachCall(summaryOf(region, entryTop), entryTop, (callee, top)=>{
                 // A callee that never ran is no more than a stop's code (`unrunStops`).
                 if (batch.length < ceiling && (seen === null || seen(callee))
                     && entries.entryOf(callee, top) < 0 && translatable(callee)
+                    && bringsIn(eip, callee)
                     && !batch.some(([queued])=>queued === keyOf(callee, top)))
                 {
                     batch.push([keyOf(callee, top), callee]);
@@ -523,7 +536,7 @@ export function createForming(state){
                         calleesBatched.add(callee);
                     }
                 }
-            }
+            });
             if (batch.length > asked && store !== null && typeof store.getManyNow === 'function')
             {
                 prefetch(step, store, asked);
@@ -638,15 +651,18 @@ export function createForming(state){
                 formed.splice(at, 1);
             }
         }
+        // Those formed with the answer go in the same batch, past the store's lookups.
+        const { firsts } = step;
+        const whole = firsts?.length ? [...formed, ...firsts] : formed;
         if (store === null)
         {
-            return finishBatch(formed, null);
+            return finishBatch(whole, null);
         }
         const lookupAt = clock();
         if (looked === 'done')
         {
             counts.lookedUpNow++;
-            const published = finishBatch(formed, store);
+            const published = finishBatch(whole, store);
             // A batch the store answered whole has no answer to come back
             // with, which is what sends the next one for the asks still owed:
             // the next goes after this turn, as it would after the worker's.
@@ -668,7 +684,7 @@ export function createForming(state){
             {
                 one.waited = true;
             }
-            finishBatch(formed, store);
+            finishBatch(whole, store);
             sendNext();
         }, step.known);
         counts.lookupMs += clock() - lookupAt;

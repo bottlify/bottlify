@@ -197,8 +197,8 @@ async function run(profiler = null){
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{}, now: ()=>0 });
     /** @type {any} */
     let sender = null;
-    /** @type {PromiseLike<unknown>[]} */
-    const queued = [];
+    /** @type {PromiseLike<unknown> | null | undefined} */
+    let queued;
     /** @type {(() => void)[]} */
     const ends = [];
     let workerMs = 0;
@@ -220,11 +220,9 @@ async function run(profiler = null){
         screen: ()=>({ width: 800, height: 600 }), present: ()=>{},
         presenter: ()=>({ claim: ()=>{} }), backend: ()=>backend,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
-        frameQueued: (/** @type {any} */ settled)=>{
-            if (settled)
-            {
-                queued.push(settled);
-            }
+        frameQueued: (/** @type {PromiseLike<unknown> | null | undefined} */ settled)=>{
+            // An immediate replay is on the queue already.
+            queued = settled ?? null;
             return null;
         },
         remote: remote ? (/** @type {any} */ factory, /** @type {any} */ services)=>{
@@ -759,11 +757,16 @@ async function run(profiler = null){
         // The played frame ends here, on its own: the worker's.
         marks.mark(MARKS.worker);
         await swapped;
-        while (queued.length <= f)
+        take?.();
+        if (queued === undefined)
         {
-            await new Promise(resolve=>setTimeout(resolve, 0));
+            throw new Error('the swap did not queue a frame');
         }
-        await queued[f];
+        if (queued)
+        {
+            await queued;
+        }
+        queued = undefined;
         marks.mark(MARKS.worker);
     }
     marks.marking(false);
@@ -815,10 +818,11 @@ if (args.includes('--profile'))
 {
     writeFileSync(flag('--profile', ''), JSON.stringify(profile));
 }
-const { engine, worker, sites } = allocatedBySide(profile);
+const { engine, worker, sites, told } = allocatedBySide(profile);
 const kb = (/** @type {number} */ bytes)=>`${Math.round(bytes / (frames - warm) / 1024)} KB`;
 console.log(`allocated a frame, sampled: engine ${kb(engine)}`
     + (remote ? `, worker ${kb(worker)}` : ''));
+console.log(told);
 for (const side of /** @type {const} */ (['engine', 'worker']))
 {
     const top = [...sites[side]].sort((a, b)=>b[1] - a[1]).slice(0, topSites);

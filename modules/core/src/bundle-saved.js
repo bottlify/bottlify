@@ -26,8 +26,8 @@ import { blockCacheName, blockPrefixOf } from './layers/filesystem/internal/bund
  *
  * @param {any} root  the origin's file system
  * @param {string} name  the cache's (`blockCacheName`)
- * @returns {Promise<{ bodies: Map<string, { pack: number, offset: number, length: number }>,
- *     slice: (body: { pack: number, offset: number, length: number }) => Blob } | null>}
+ * @returns {Promise<Pick<import('./layers/cache/store.js').SavedStore,
+ *     'bodies' | 'slice' | 'whole'> | null>}
  */
 export async function savedBlocks(root, name){
     const saved = await readStore(root);
@@ -36,7 +36,7 @@ export async function savedBlocks(root, name){
         return null;
     }
     const prefix = blockPrefixOf(name);
-    /** @type {Map<string, { pack: number, offset: number, length: number }>} */
+    /** @type {Map<string, import('./layers/cache/store.js').SavedPlace>} */
     const bodies = new Map();
     for (const [body, place] of saved.bodies)
     {
@@ -45,7 +45,7 @@ export async function savedBlocks(root, name){
             bodies.set(body.slice(prefix.length), place);
         }
     }
-    return { bodies, slice: saved.slice };
+    return { bodies, slice: saved.slice, whole: saved.whole };
 }
 
 /** Whether block `index` is a block of the translation seed, the translator's store's. */
@@ -105,7 +105,7 @@ export async function bundleResidency({ root, id, bundle }){
  * @param {import('./layers/filesystem/internal/bundle/format.js').IndexDecode} options.decode
  * @param {Record<string, unknown> | null} options.manifest
  * @returns {Promise<Blob | null>}  A Blob of slices of the cache, copied only as it is
- *     read; null when the cache does not hold every block.
+ *     read; null when the cache does not hold every block whole.
  */
 export async function cachedBundle({ root, id, fetchRange, decode, manifest }){
     /** @type {Map<string, Promise<Uint8Array>>} */
@@ -127,6 +127,8 @@ export async function cachedBundle({ root, id, fetchRange, decode, manifest }){
     }
     /** @type {Blob[]} */
     const parts = [];
+    /** @type {import('./layers/cache/store.js').SavedPlace[]} */
+    const used = [];
     let whole = true;
     const { header, index } = await withManifest(once, decode, manifest, stored=>{
         let offset = HEADER_SIZE;
@@ -139,7 +141,11 @@ export async function cachedBundle({ root, id, fetchRange, decode, manifest }){
             const body = saved.bodies.get(String(at));
             // A body of another length is not this block as a read hands it out.
             whole &&= body?.length === length;
-            parts.push(body?.length === length ? saved.slice(body) : new Blob([]));
+            if (body?.length === length)
+            {
+                used.push(body);
+                parts.push(saved.slice(body));
+            }
             const laid = { ...record, offset, packed: length, codec: Codec.STORED };
             delete laid.crc;
             offset += length;
@@ -148,5 +154,10 @@ export async function cachedBundle({ root, id, fetchRange, decode, manifest }){
         delete stored.translations;
         return offset;
     });
+    // One at a time: a block a power cut tore is told from its sum, not written into the file.
+    for (let at = 0; whole && at < used.length; at++)
+    {
+        whole = await saved.whole(used[at]);
+    }
     return whole ? new Blob(/** @type {BlobPart[]} */ ([header, ...parts, index])) : null;
 }

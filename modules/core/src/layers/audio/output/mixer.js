@@ -14,6 +14,7 @@ import {
     ARENA_BYTES, TABLE_BYTES, DEVICE_LEAD_MS, STATE_OPEN, STATE_CLOSED, GAIN_SCALE,
     BLOCKS, STARVED_BLOCKS, STARVED_FRAMES,
     FLOAT_SAMPLES, pcmSample, sampleBytes, tableViews, createTable, wordsOf, writerOf,
+    WHOLE,
 } from './mix.js';
 
 /**
@@ -31,6 +32,9 @@ import {
 
 /** The number after `number` of a command a slot's words give, never 0. @param {number} number */
 const nextNumber = number=>number % 0x7fffffff + 1;
+
+/** How often a pump looks at every slot with no voice of its own waiting for it (`settle`). */
+const SETTLE_MS = 100;
 
 /** What comes out: the rate a browser's audio graph runs at anyway. */
 const OUTPUT_RATE_DEFAULT = 48000;
@@ -51,6 +55,8 @@ export const outputFormat = (sampleRate = OUTPUT_RATE_DEFAULT)=>({ sampleRate,
  * @property {number} channels
  * @property {number} bitsPerSample  8 (unsigned), or 16, 24 or 32 (signed), as Win32 has it.
  * @property {boolean} [float]  32-bit IEEE floats rather than integers (WAVE_FORMAT_IEEE_FLOAT).
+ * @property {boolean} [whole]  The whole sound is at hand, so it starts at once and waits for no
+ *     lead (`WHOLE`).
  */
 
 /**
@@ -392,6 +398,7 @@ function createSharedMixer(options){
         writer.put(GENERATION, writer.words[GENERATION] + 1);
         writer.put(STATE, STATE_CLOSED);
         writer.end();
+        awaited = true;
     };
 
     /**
@@ -438,6 +445,8 @@ function createSharedMixer(options){
      * the maker and not given back by the gone, goes the same way.
      */
     const settle = ()=>{
+        awaited = false;
+        settledAt = performance.now();
         for (let slot = 0; slot < SLOTS; slot++)
         {
             const words = slots[slot].words.look();
@@ -451,11 +460,30 @@ function createSharedMixer(options){
                     closeLeft(slot, claim);
                 }
             }
-            else if (words[KIND] === KIND_DMA && claim !== 0
-                && slots[slot].device.look()[FREED] === claim && claims.release(claim))
+            else if (words[KIND] === KIND_DMA && claim !== 0)
             {
-                spans.give(arenaStart + words[BASE]);
+                if (slots[slot].device.look()[FREED] !== claim)
+                {
+                    awaited = true;
+                }
+                else if (claims.release(claim))
+                {
+                    spans.give(arenaStart + words[BASE]);
+                }
             }
+        }
+    };
+    /** Whether a voice closed is not freed by the device yet; and when `settle` last ran. */
+    let awaited = false;
+    let settledAt = -Infinity;
+    /**
+     * `settle` where a voice waits for it, else every `SETTLE_MS`, for what other threads left:
+     * the sound is pumped up to a thousand times a second, and each look was at every slot.
+     */
+    const settleDue = ()=>{
+        if (awaited || performance.now() - settledAt >= SETTLE_MS)
+        {
+            settle();
         }
     };
 
@@ -762,7 +790,7 @@ function createSharedMixer(options){
             settle();
         },
 
-        /** What the table's slots need of the engine now (`settle`): asked each turn too. */
+        /** What the table's slots need of the engine now: a gone process's closed. */
         settle,
 
         /** Not meaningful for a table with no single output cursor. */
@@ -775,7 +803,7 @@ function createSharedMixer(options){
          */
         pump(){
             fill?.();
-            settle();
+            settleDue();
             pumps++;
             if (openTracks.size === 0)
             {
@@ -822,6 +850,7 @@ function createSharedMixer(options){
         words[RATE] = format.sampleRate;
         words[CHANNELS] = format.channels;
         words[BITS] = sampleCodeOf(format);
+        words[WHOLE] = format.whole ? 1 : 0;
         writer.publish();
 
         // What played() and playedBytes() report starts at the open and again
@@ -913,9 +942,11 @@ function createSharedMixer(options){
              * or publish a prefix. The callback is synchronous and cannot
              * retain the slot or re-enter the mixer.
              * @param {number} length
-             * @param {(bytes: Uint8Array, offset: number) => void} produce
+             * @param {(from: number, bytes: number, into: Uint8Array, at: number) => void} produce
+             *     the guest port's snapshot or a decoder with the same destination range
+             * @param {number} [source]  first byte in the source or decoded stream
              */
-            writeMade(length, produce){
+            writeMade(length, produce, source = 0){
                 const take = Math.min(length, ring.free());
                 if (take > 0)
                 {
@@ -924,10 +955,10 @@ function createSharedMixer(options){
                     let publish = 0;
                     try
                     {
-                        produce(pcm.subarray(at, at + first), 0);
+                        produce(source, first, pcm, at);
                         if (take > first)
                         {
-                            produce(pcm.subarray(0, take - first), first);
+                            produce(source + first, take - first, pcm, 0);
                         }
                         publish = take;
                     }

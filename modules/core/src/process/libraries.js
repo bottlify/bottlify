@@ -17,6 +17,7 @@ import { HEADERS_MOST, parsePe } from '../layers/loader/internal/pe.js';
 import { imageLayout } from '../layers/loader/internal/image.js';
 import { bodiesFile } from '../system/laid-image.js';
 import { mangledCall } from '../layers/loader/internal/mangling.js';
+import { Level } from '../layers/log/internal/journal.js';
 
 /**
  * One event's payload as a line.
@@ -124,7 +125,7 @@ export function missingImportCall(name, { own, cdeclLibrary }){
  *        The bridge's `register`; the address it answers is what the import
  *        binds to.
  * @param {ReturnType<typeof import('../events.js').createEvents>} deps.events
- * @param {{ write: (level: string, category: string, template: string,
+ * @param {{ write: (level: number, category: string, template: string,
  *     ...args: any[]) => void } | Record<string, any>} deps.journal
  *        The log's api; its `write` is what keeps a record of a call.
  * @param {(dll: string, name: string | null) => { own: boolean,
@@ -160,7 +161,7 @@ export function createMissingImports({ register, events, journal, classify, faul
             const count = (calls.get(label) ?? 0) + 1;
             calls.set(label, count);
             const payload = { import: label, origin, count };
-            journal.write('warn', 'unimplemented', '{0}', describeEvent(payload));
+            journal.write(Level.WARN, 'unimplemented', '{0}', describeEvent(payload));
             if (count === 1)
             {
                 events.emit('unimplemented', payload);

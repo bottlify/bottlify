@@ -866,6 +866,25 @@ test('a waiting call is reported to the sink twice: once as asked, once as answe
     assert.deepEqual(seen[1].args, [1, 2], 'the second line carries what was asked');
 });
 
+test('a waiting call\'s 64-bit answer is reported whole, and a negative one as its bits', async()=>{
+    const m = machine({ args: [1, 2] });
+    /** @type {string[]} */
+    const seen = [];
+    const dispatcher = createDispatcher({
+        cpu: m.cpu, memory: m.memory, parking: m.parking, suspend: ()=>{},
+        onCall: (/** @type {any} */ call)=>seen.push(call.result),
+    });
+    [0x1_4000_1000n, -1n].forEach((answer, index)=>dispatcher.register(3 + index, {
+        name: `X.dll!Read${index}`, ...STDCALL, argBytes: 8,
+        handler: ()=>/** @type {any} */ (Promise.resolve(answer)),
+    }));
+    dispatcher.dispatch(3);
+    dispatcher.dispatch(4);
+    await Promise.resolve();
+    assert.deepEqual(seen.slice(2), ['0x140001000 (was waiting)',
+        '0xffffffffffffffff (was waiting)']);
+});
+
 test('a call reaches the sink with its thread, and a waiting one\'s answer with the thread that'
     + ' asked, though another runs when it comes', async()=>{
     const m = machine({ args: [1, 2] });
@@ -2026,6 +2045,22 @@ test('an answer is placed by its result kind, and a kind no dword answer places 
         assert.throws(()=>dispatcher.register(3, { name: 'X!Odd', ...STDCALL, argBytes: 0,
             returns, handler: ()=>0 }), new RegExp(`returns '${returns}'`));
     }
+});
+
+test('a waiting call keeps both halves of a 64-bit argument across another call', ()=>{
+    const { dispatcher, r } = longMachine({ rcx: 0x1_0000_0010n });
+    /** @type {any[]} */
+    const calls = [];
+    dispatcher.register(1, { name: 'X!ReadLater', ...STDCALL, argBytes: 4,
+        /** @param {any} args */
+        handler: args=>{
+            calls.push(args);
+            return Promise.resolve(0);
+        } });
+    dispatcher.dispatch(1);
+    r.set('rcx', 0x2_0000_0020n);
+    dispatcher.dispatch(1);
+    assert.deepEqual(calls.map(args=>[args[0], args.high[0]]), [[16, 1], [32, 2]]);
 });
 
 test('a call that waits says whether its answer is an address, for the resume to widen it', ()=>{

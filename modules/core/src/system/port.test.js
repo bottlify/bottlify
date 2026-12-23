@@ -26,6 +26,25 @@ const windowsOnly = bytes=>createPort({
     fillBytes: ()=>{},
 });
 
+test('a write from a room checks the source and reports only the destination span', ()=>{
+    const bytes = new Uint8Array(8).fill(7);
+    /** @type {number[]} */
+    const changes = [];
+    const port = createPort(observed(windowsOnly(bytes), {
+        writing: (at, length)=>void changes.push(at, length),
+        wrote: (at, length)=>void changes.push(at, length),
+    }));
+    const data = Uint8Array.of(1, 2, 3, 4, 5);
+    port.setBytes(2, data, 1, 3);
+    assert.deepEqual([...bytes], [7, 7, 2, 3, 4, 7, 7, 7]);
+    assert.throws(()=>port.setBytes(2, data, 3, 3), RangeError);
+    assert.throws(()=>port.setBytes(2, data, -1, 1), RangeError);
+    assert.deepEqual(changes, [2, 3, 2, 3]);
+    port.setBytes(0, data, 3);
+    assert.deepEqual([...bytes], [4, 5, 2, 3, 4, 7, 7, 7]);
+    assert.deepEqual(changes.slice(-4), [0, 2, 0, 2]);
+});
+
 test('an owned range stays private even on an aliasing buffer subclass', ()=>{
     const shared = new Uint8Array(new SharedArrayBuffer(7));
     shared.set([1, 2, 3, 4], 2);
@@ -305,4 +324,27 @@ test('an edit preserves neighbouring bytes across legacy windows and observed po
         assert.deepEqual(events, ['read', 'writing', 'wrote']);
         assert.ok(bytes.every((v, i)=>v === (i >= 3 && i < 0x11005 && i % 4 === 2 ? 91 : 17)));
     }
+});
+
+test('an observer is told of words read where they lie, and a memory that has none says so', ()=>{
+    const words = Int32Array.of(5, 6, 7, 8);
+    /** @type {any} */
+    const source = Object.assign(windowsOnly(new Uint8Array(words.buffer)), {
+        placedWords: (/** @type {number} */ address, /** @type {number} */ count,
+            /** @type {any} */ into)=>
+        {
+            into.words = words;
+            into.at = address / 4;
+            return into.at + count <= words.length;
+        } });
+    /** @type {number[][]} */
+    const reads = [];
+    const port = createPort(observed(source, { read: (address, length)=>reads.push([address,
+        length]) }));
+    const place = { words: new Int32Array(0), at: 0 };
+    assert.equal(port.placedWords(4, 3, place), true);
+    assert.deepEqual([place.words, place.at], [words, 1]);
+    assert.deepEqual(reads, [[4, 12]]);
+    assert.equal(port.placedWords(8, 3, place), false);
+    assert.equal(windowsOnly(new Uint8Array(16)).placedWords(0, 1, place), false);
 });

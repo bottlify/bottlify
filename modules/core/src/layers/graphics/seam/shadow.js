@@ -258,6 +258,9 @@ export function commandPlacement(memory, address, length){
     return memory.framesAt() === -1 ? memory.placedRun(address, length) : -1;
 }
 
+/** The word of a record its length is in. */
+const LENGTH_WORD = COMMAND.BYTES >>> 2;
+
 /**
  * The host's end of a command ring (`commandCode`): what the guest wrote into
  * it since the host last read it, handed to `take` in order -- every record
@@ -310,11 +313,54 @@ export function createCommandReader(deps){
     const wordAt = address=>(ramWords !== null
         ? Atomics.load(ramWords, placeOf(address) / 4) >>> 0 : guest.u32(address));
     const readWord = ramWords !== null ? wordAt : guest.u32;
-    // A record's length, which the routines publish with `xchg`: read in order,
-    // so the record's words and what the program wrote before the call are seen.
-    const lengthAt = ramWords !== null ? wordAt : guest.load32;
     let tail = 0;
     let taken = 0;
+    /**
+     * The records being taken, named by their place: the ring is one, and what reads them
+     * keeps none of them past `take`. One of its own for a take made inside another.
+     */
+    const span = new GuestSpan(guest, ring, 0);
+    /** Where the unread records' words lie, the ring read through the memory, and if they do. */
+    /** @type {{ words: Int32Array, at: number }} */
+    const unread = { words: new Int32Array(0), at: 0 };
+    let together = false;
+    /** Before `lengthAt` of `count` unread words. @param {number} count */
+    const findUnread = count=>{
+        if (ramWords !== null)
+        {
+            unread.words = ramWords;
+            unread.at = (ringAt + tail) / 4;
+        }
+        together = ramWords !== null || guest.placedWords(ring + tail, count, unread);
+    };
+    /**
+     * The length in words of the record `at` words into the unread ones, read in order as the
+     * routines publish it with `xchg`: the record's words and what the program wrote before
+     * the call are seen after it.
+     *
+     * @param {number} at
+     */
+    const lengthAt = at=>(together ? Atomics.load(unread.words, unread.at + at + LENGTH_WORD)
+        : guest.load32(ring + tail + (at + LENGTH_WORD) * 4)) >>> 2;
+    let reading = false;
+    /** @param {number} length */
+    const takeSpan = length=>{
+        if (reading)
+        {
+            return take(new GuestSpan(guest, ring + tail, length));
+        }
+        reading = true;
+        try
+        {
+            span.address = ring + tail;
+            span.length = length;
+            return take(span);
+        }
+        finally
+        {
+            reading = false;
+        }
+    };
     return {
         /**
          * @param {() => void} [before]  run once the ring is found to hold calls,
@@ -344,9 +390,10 @@ export function createCommandReader(deps){
             // vertices the program wrote before the call, were not there yet.
             const available = (head - tail) >>> 2;
             let whole = 0;
+            findUnread(available);
             while (whole < available)
             {
-                const length = lengthAt(ring + tail + whole * 4 + COMMAND.BYTES) >>> 2;
+                const length = lengthAt(whole);
                 if (length === 0)
                 {
                     break;
@@ -370,7 +417,7 @@ export function createCommandReader(deps){
                 {
                     // Keep the whole batch for state reconciliation. Calls may
                     // re-enter memory, so pass addresses, never borrowed pages.
-                    taken += take(new GuestSpan(guest, ring + tail, whole * 4));
+                    taken += takeSpan(whole * 4);
                 }
             }
             tail += whole * 4;
@@ -430,9 +477,10 @@ export function createCommandReader(deps){
             }
             const count = (head - tail) >>> 2;
             let records = 0;
+            findUnread(count);
             for (let at = 0; at < count;)
             {
-                const length = lengthAt(ring + tail + at * 4 + COMMAND.BYTES) >>> 2;
+                const length = lengthAt(at);
                 if (length < (COMMAND.ARGS >>> 2))
                 {
                     break;
@@ -968,18 +1016,24 @@ export function createShadow(deps){
         }
     };
 
+    /**
+     * What the device answers its scissor rectangle in, kept: it is asked every frame.
+     * @type {{ rect?: { left: number, top: number, right: number, bottom: number } }}
+     */
+    const scissor = { rect: undefined };
     /** Direct3D 9's scissor rectangle, as GetScissorRect answers it. */
     const mirrorScissor = ()=>{
-        /** @type {{ rect?: { left: number, top: number, right: number, bottom: number } }} */
-        const out = {};
-        if (typeof device.GetScissorRect !== 'function' || device.GetScissorRect(out) !== 0
-            || !out.rect)
+        scissor.rect = undefined;
+        if (typeof device.GetScissorRect !== 'function' || device.GetScissorRect(scissor) !== 0
+            || !scissor.rect)
         {
             return;
         }
-        const { left, top, right, bottom } = out.rect;
-        guest.set32s(address + SHADOW.SCISSOR, [left >>> 0, top >>> 0,
-            right >>> 0, bottom >>> 0]);
+        const { left, top, right, bottom } = scissor.rect;
+        guest.set32(address + SHADOW.SCISSOR, left >>> 0);
+        guest.set32(address + SHADOW.SCISSOR + 4, top >>> 0);
+        guest.set32(address + SHADOW.SCISSOR + 8, right >>> 0);
+        guest.set32(address + SHADOW.SCISSOR + 12, bottom >>> 0);
     };
 
     /** What GetCreationParameters answers in the guest, once: it never changes. */

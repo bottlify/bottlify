@@ -11,9 +11,10 @@ import { soundMemory } from './sound.fixture.js';
 import {
     resampleInto, createTable, tableViews, playedTable, writerOf,
     STATE, OPENING, GENERATION, RATE, CHANNELS, BITS, GAIN, PAUSED, DROP_TO,
-    STATE_OPEN, GAIN_SCALE, TABLE_BYTES, KIND, KIND_DMA, BASE, LENGTH, LOOPING, PLAY, PLAYS,
+    STATE_OPEN, GAIN_SCALE, ARENA_BYTES, TABLE_BYTES, KIND, KIND_DMA, BASE,
+    LENGTH, LOOPING, PLAY, PLAYS,
     FRESH, STREAM, STREAMS, POSITION, LAPS, ENDS, HELD, ENDED, GAVE_UP,
-    FLOAT_SAMPLES, pcmSample,
+    FLOAT_SAMPLES, WHOLE, pcmSample,
 } from './mix.js';
 import { convert, createMixer } from './mixer.js';
 
@@ -41,9 +42,19 @@ function slot(){
     engine.put(GAIN, GAIN_SCALE);
     engine.end();
     /** @param {Float32Array} block @param {number} frames */
-    const mix = (block, frames)=>resampleInto(played.slots[0], played.claims, block, frames,
+    const device = (block, frames)=>resampleInto(played.slots[0], played.claims, block, frames,
         played.arena, 48000);
-    return { engine, ring: parts.ring, played: played.slots[0], mix };
+    /** A block with the queue's lead waited out (`hasLead`): most tests feed a few frames. */
+    const mix = (/** @type {Float32Array} */ block, /** @type {number} */ frames)=>{
+        const heard = device(block, frames);
+        if (heard > 0 || frames === 0)
+        {
+            return heard;
+        }
+        played.slots[0].waited = Infinity;
+        return device(block, frames);
+    };
+    return { engine, ring: parts.ring, played: played.slots[0], mix, device };
 }
 
 /** @param {ReturnType<typeof slot>} s @param {Uint8Array} bytes */
@@ -160,9 +171,85 @@ test('gain scales the samples and a paused slot contributes nothing', ()=>{
     assert.equal(s.ring.consumed(), before, 'and keeps what it had');
 });
 
+test('what arrives at an empty queue plays once 80 ms are behind it, or 80 ms after it came', ()=>{
+    // Played as it arrived, a stream of 10 ms chunks went short whenever its second was late.
+    const [BLOCK, LEAD] = [128, 48 * 80];
+    const open = ()=>{
+        const s = slot();
+        s.engine.set(RATE, 48000);
+        s.engine.set(CHANNELS, 1);
+        s.engine.set(BITS, 16);
+        return s;
+    };
+    const tone = (/** @type {number} */ frames)=>pcm16(new Array(frames).fill(8192));
+    /** Blocks of silence before `s` is heard. @param {ReturnType<typeof slot>} s */
+    const silent = s=>{
+        let blocks = 0;
+        while (s.device(new Float32Array(BLOCK * 2), BLOCK) === 0 && blocks < 1000)
+        {
+            blocks++;
+        }
+        return blocks;
+    };
+    const long = open();
+    feed(long, tone(LEAD));
+    assert.equal(silent(long), 0, 'a whole lead at once: at once');
+
+    const short = open();
+    assert.equal(short.device(new Float32Array(BLOCK * 2), BLOCK), 0, 'empty, it waits for none');
+    feed(short, tone(480));
+    assert.equal(silent(short), LEAD / BLOCK, 'a chunk alone: 80 ms after it came');
+
+    const whole = open();
+    whole.engine.set(WHOLE, 1);
+    feed(whole, tone(480));
+    assert.equal(silent(whole), 0, 'a sound at hand whole waits for nothing');
+
+    // A chunk every 10 ms, the second 40 ms late: heard whole.
+    const late = open();
+    let heard = 0;
+    let gaps = 0;
+    for (let block = 0; block * BLOCK < 48 * 300; block++)
+    {
+        const ms = block * BLOCK / 48;
+        const due = ms < 50 ? 1 : 2 + Math.floor((ms - 50) / 5);
+        while (late.ring.written() / 2 < Math.min(due, 20) * 480)
+        {
+            feed(late, tone(480));
+        }
+        const got = late.device(new Float32Array(BLOCK * 2), BLOCK);
+        gaps += heard > 0 && got < BLOCK && heard + got < 20 * 480 ? 1 : 0;
+        heard += got;
+    }
+    assert.deepEqual([heard, gaps], [20 * 480, 0]);
+
+    // Run dry, it waits for a lead again.
+    while (short.device(new Float32Array(BLOCK * 2), BLOCK) > 0)
+    {
+        // To its end.
+    }
+    feed(short, tone(480));
+    assert.equal(silent(short), LEAD / BLOCK);
+});
+
 test('a mixer over the table stays within TABLE_BYTES', ()=>{
     const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
     assert.equal(mixer.table.byteLength, TABLE_BYTES);
+});
+
+test('a table placed before its memory grew is opened with an arena past what the view of it'
+    + ' reaches', ()=>{
+    const PAGE = 65536;
+    const tablePages = Math.ceil(TABLE_BYTES / PAGE);
+    const memory = new WebAssembly.Memory({ initial: tablePages, maximum: 4096, shared: true });
+    // What the audio thread's look at the memory still is once another thread grew it.
+    const early = new Uint8Array(memory.buffer, 0, TABLE_BYTES);
+    memory.grow(1 + ARENA_BYTES / PAGE);
+    const at = tablePages * PAGE;
+    createTable(new Uint8Array(memory.buffer, 0, TABLE_BYTES), 48000, { at, start: at + PAGE }, 1);
+    tableViews(new Uint8Array(memory.buffer, 0, TABLE_BYTES)).arena[ARENA_BYTES - 1] = 7;
+    assert.throws(()=>playedTable(early), RangeError, 'the view of it alone does not reach');
+    assert.equal(playedTable(early, memory).arena[ARENA_BYTES - 1], 7);
 });
 
 /**

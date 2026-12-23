@@ -117,12 +117,11 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     // The layout translations are made for: the process's shared one where it
     // has several executors, whose bytes every executor instantiates over its
     // own state block and tables, given as the instance's bases -- so a
-    // translation's key and its kept function are the same on every executor;
-    // this executor's own otherwise. Whatever reads or writes the state from
-    // here, the helpers included, keeps to the executor's own (`layout`). Made for
-    // the process's range at 0 where it names one (`placedLayout`), the range's place
-    // given to each instance (`RANGE_IMPORT`): the same translation, key, kept function
-    // and compiled module wherever the run put the process.
+    // translation's key is the same on every executor; this executor's own otherwise.
+    // Whatever reads or writes the state from here, the helpers included, keeps to the
+    // executor's own (`layout`). Made for the process's range at 0 where it names one
+    // (`placedLayout`), the range's place given to each instance (`RANGE_IMPORT`): the same
+    // translation, key and compiled module wherever the run put the process.
     const emitLayout = placedLayout(sharedLayout ?? layout);
     const rangeAt = (sharedLayout ?? layout).place ?? 0;
     /** Where the range lies, handed to a region as its last parameter where its width
@@ -152,7 +151,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
         : undefined;
     const codeShared = settings.sharedCode
         ? createSharedCode(memory, settings.sharedCode.at, settings.sharedCode.index,
-            settings.sharedCode.identity) : null;
+            codeBase) : null;
     const pages = createPageTable(memory, layout, codeShared);
     const codePages = codeBlockPages(pages, codeBase);
     // With tail calls, every region function goes into one table shared by
@@ -276,7 +275,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     `NO_FACTS` once it is taken out
  * @property {number[]} slots   entry indices
  * @property {number} table     the function's index in the table, or -1
- * @property {string} [summaryText]  what forming found (`RegionSummary`), as text, where no
+ * @property {import('./summary.js').RegionSummary} [summary]  what forming found, where no
  *     store keeps it: else it is read from the region's record there (`summaryKept`)
  * @property {{ start: number, bytes: Uint8Array }[]} [sources]  every byte forming read,
  *     as it read them, kept where a store into code reached one of its pages before: a
@@ -284,8 +283,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {number} entryTop  the x87 top it was formed for
  * @property {string} hash      of its bytes, which a relink forms it from again
  * @property {boolean} [linked]  its function is in a relinked module already
- * @property {string} [kept]  where its function is in the run's cache, or why not, as its
- *     last emitting said (`BuiltBatch.keptAs`): a relink names why it emits it again
+ * @property {string} [moduleKey]  the stored module its function is in: a relink takes it there
  * @property {boolean} [wide]  an x87 region compiled for the wide precision controls
  * @property {boolean} [narrow]  an x87 region compiled for single precision
  * @property {boolean} [floats]  of those, one computing on floats in f32 (`floatSingles`)
@@ -305,9 +303,10 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {boolean} [movedAlone]  a merge took it alone into the module calling it
  * @property {number} [merged]  the merges that built it again (`MERGES_A_REGION`)
  * @property {number} [frameFallback]  Disabled MMU assumptions (stack or fixed frames).
- * @property {boolean} [ownWindows]  each block tests its own windows (`heldMissed`)
+ * @property {boolean} [ownWindows]  each access a window of its own (`heldMissed`)
  * @property {number} [entryMisses]  held before the first instruction
- * @property {number} [heldMisses]  the times it left held
+ * @property {number} [heldMisses]  the times it left held in the span of instructions below
+ * @property {number} [heldSpan]  the span it last left held in (`HELD_SPAN` in variants.js)
  * @property {number} [floatMisses]  its float results that were not the processor's
  * @property {number} [shapeMisses]  its entries' tests that failed
  * @property {[number, number[]][]} [targets]  by indirect call, the callees formed into it
@@ -324,10 +323,14 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * A batch replacing running regions goes alone so a competing publication
  * cannot claim their entries. A new job advances the silence clock.
  * @typedef {{ id: number, metas?: any[], relink?: RegionRecord[], store: any,
- *     at: number, alone: boolean, covers?: number[], heard?: number, doing?: number,
- *     room?: Uint8Array[] | null }} Pending
+ *     at: number, alone: boolean, ahead?: string[], covers?: number[], heard?: number,
+ *     doing?: number, room?: Uint8Array[] | null, first?: FirstAsk }} Pending
+ *     first: the last of `metas` are formed by the translator, and callees with them;
  *     room: what the run's memory lends it (`batch-rooms.js`)
  */
+/** @typedef {{ fresh: any, request: Pick<Parameters<
+ *     typeof import('./first-batch.js').formBatch>[0], 'jobs' | 'ram' | 'around'> }} FirstAsk
+ *     fresh: how a region the translator adds is compiled */
 
 /**
  * A translation worker: loaded once it has answered its first message
@@ -335,6 +338,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * (`leaving`) takes no batch and goes when its last one is back.
  * @typedef {{ adapter: import('./translator.js').WorkerAdapter, ready: boolean,
  *     workspace: number | null, words?: Float64Array | null, progress?: Int32Array,
+ *     asked: Map<number, (answer: any) => void>, stored?: object,
  *     pending: Pending | null, leaving: boolean }} Translator
  */
 
@@ -342,7 +346,10 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * A store hit's module to compile off the runtime's thread, read where the store keeps
  * it when the compile starts (`compileOn`): its wasm bytes, and the start, which fails
  * where the engine refuses it or the store let it go meanwhile.
- * @typedef {{ length: number, start: () => Promise<WebAssembly.Module> }} Compiling
+ * `ahead`: its functions are compiled too, by the translator that made it; `length` is known
+ * once it is.
+ * @typedef {{ length: number, ahead?: boolean, start: () => Promise<WebAssembly.Module> }}
+ *     Compiling
  */
 /**
  * A store hit's batch module as a lookup took it: compiled, being compiled, or bytes of
@@ -358,7 +365,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * relink moves to the instance, and where the store keeps the module.
  * @typedef {{ one: any, built: any, instance: WebAssembly.Instance | null,
  *     source?: string | object, bytes?: StoredModule,
- *     relink?: { store: any, key: string | undefined } }} Waiting
+ *     relink?: { store: any, key: string | undefined, options?: string } }} Waiting
  */
 
 /**
@@ -371,7 +378,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * those done, and `instances` those instantiated as their first region is
  * published.
  * @typedef {{ waiting: Waiting[], next: number, ready: boolean,
- *     compile: { source: string | object, bytes: Uint8Array | Compiling }[],
+ *     compile: { source: string | object, bytes: Uint8Array | Compiling, ahead: string[] }[],
  *     started: Promise<void>[],
  *     compiled: Map<string | object, WebAssembly.Module | null>,
  *     instances: Map<string | object, WebAssembly.Instance | null>,
@@ -392,8 +399,9 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * emitted here only should none be left at all.
  * `lookup`: the store's answers so far (`lookUpOn`), null once the store
  * cannot answer at once. `known`: what the store answered for the batch's
- * keys before they were formed (`recordBefore`). Decoding replaces an owned
- * record with its metadata. A borrowed record only ever contributes metadata.
+ * keys before they were formed (`recordBefore`). `firsts`: those no store holds, which the
+ * translator is to form (`first-asked.js`), null where they are formed here. Decoding replaces
+ * an owned record with its metadata. A borrowed record only ever contributes metadata.
  * @typedef {Uint8Array | import('./cache.js').CachedRegion | null} Candidate
  * @typedef {{ fetched: boolean,
  *     cached: (import('./cache.js').CachedRegion | null)[], wanted: string[] | null,
@@ -403,7 +411,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     covered: Set<number>, ceiling: number, takenAt: number,
  *     forTranslator: boolean, lookup?: Lookup | null,
  *     known?: Map<string, Candidate>, asked?: number[], askedMode?: number,
- *     asking?: boolean }} Forming
+ *     asking?: boolean, firsts?: any[] | null }} Forming
  */
 
 /**
@@ -421,10 +429,12 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *     & ReturnType<typeof import('./regions.js').createRegions>
  *     & ReturnType<typeof import('./code-writes.js').createCodeWrites>
  *     & ReturnType<typeof import('./modules.js').createModules>
+ *     & { entered: ReturnType<typeof import('./entered.js').createEntered> }
  *     & ReturnType<typeof import('./translators.js').createTranslators>
  *     & ReturnType<typeof import('./store.js').createStore>
  *     & ReturnType<typeof import('./publish.js').createPublish>
  *     & ReturnType<typeof import('./relink.js').createRelink>
+ *     & ReturnType<typeof import('./first-asked.js').createFirstAsked>
  *     & ReturnType<typeof import('./forming.js').createForming>
  *     & Lent} State
  */

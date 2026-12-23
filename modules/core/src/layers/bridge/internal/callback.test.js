@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCallbacks } from './callback.js';
+import { lookingForAnswer } from '../../../process/run-waits.js';
 
 /**
  * Enough of the machine for the bookkeeping a suspended call does. Nothing
@@ -103,6 +104,22 @@ test('a driver waiting for an answer is woken by the next call that finishes', a
     });
     await Promise.resolve();
     assert.equal(again, false, 'an answer already given does not wake a later waiter');
+});
+
+test('a continuation ends one sleep and the next answer ends the next', async()=>{
+    const worker = thread('thread-2');
+    const { made } = callbacks([worker]);
+    made.suspended(worker, { name: 'fault', restingStack: 0x40, hostReturn: 0x50 });
+    const first = made.answered();
+    made.transfer(worker, { eip: 0x80, esp: 0x60 });
+    const next = made.answered();
+    assert.notEqual(first, next);
+    await first;
+    assert.equal(made.answered(), next);
+    made.suspended(worker, { name: 'read', restingStack: 0x60, hostReturn: 0x80 });
+    made.finish(worker, 7);
+    await next;
+    assert.equal(made.waitingOnHost(), 0);
 });
 
 test('a callback made from inside a callback goes below the stack in use', async()=>{
@@ -435,6 +452,131 @@ test('a call that builds its callback before it suspends keeps it', ()=>{
 
     assert.equal(main.awaitingHost, false, 'the thread is sent to run the callback');
     assert.equal(made.returned(main), true, 'whose frame is still there to return to');
+});
+
+/** A thread with a stack, and the callbacks of a process of it. */
+function oneThread(){
+    const main = /** @type {any} */ ({ name: 'main', stackLimit: 0x200000, stackTop: 0x300000 });
+    const { made } = callbacks([main]);
+    made.reserve();
+    const looking = lookingForAnswer(made);
+    const answerSoon = async()=>{
+        let ticks = 0;
+        while (looking(main, ticks))
+        {
+            await Promise.resolve();
+            ticks++;
+        }
+        return ticks;
+    };
+    return { main, made, answerSoon, suspend: (/** @type {string} */ name)=>made.suspended(main,
+        { name, restingStack: 0x2ff800, hostReturn: 0x401000 }) };
+}
+
+test('a call answered from outside is looked for in microtasks shortly, until it answers there'
+    + ' or runs guest code', async()=>{
+    const { main, made, answerSoon, suspend } = oneThread();
+    /** The microtasks a call that stays out is looked for. @param {string} name */
+    const look = async name=>{
+        suspend(name);
+        const ticks = await answerSoon();
+        made.finish(main, 0);
+        return ticks;
+    };
+    assert.deepEqual([await look('Present'), await look('Present'), await look('ReadFile'),
+        await look('ReadFile')], [64, 4, 64, 4]);
+
+    // Served at once this time: the next is looked for as at first.
+    suspend('ReadFile');
+    void Promise.resolve().then(()=>made.finish(main, 0));
+    assert.equal(await answerSoon(), 1);
+    assert.equal(main.awaitingHost, false);
+    assert.equal(await look('ReadFile'), 64);
+
+    // A Present that sends a window message runs the window's procedure, however late.
+    suspend('Present');
+    await answerSoon();
+    made.call({ thread: main, entry: 0x403000, args: [1], stackAtRest: 0x2ff100 });
+    made.returned(main);
+    made.finish(main, 0);
+    assert.equal(await look('Present'), 64);
+});
+
+test('a call is answered in its turn as by a loop that waits for every one, but for the first'
+    + ' after one from outside', async()=>{
+    // Seeded calls of three functions, each answered in microtasks, by guest code or from
+    // outside as it falls, down the loop that remembers and one that forgets every time.
+    let seed = 0x1234;
+    const random = (/** @type {number} */ below)=>{
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        return (seed >>> 16) % below;
+    };
+    const calls = Array.from({ length: 600 }, ()=>({ name: ['ReadFile', 'Present', 'Send'][
+        random(3)], kind: ['soon', 'soon', 'guest', 'outside'][random(4)],
+    steps: 1 + random(40) }));
+    /** @param {boolean} remembers */
+    const run = async remembers=>{
+        const { main, made, answerSoon, suspend } = oneThread();
+        const inTurn = [];
+        for (const { name, kind, steps } of calls)
+        {
+            suspend(name);
+            const answer = { made: false };
+            void (async()=>{
+                for (let step = 0; step < steps; step++)
+                {
+                    await (kind === 'outside' ? new Promise(resolve=>setImmediate(resolve)) : null);
+                }
+                if (kind === 'guest')
+                {
+                    made.call({ thread: main, entry: 0x403000, args: [], stackAtRest: 0x2ff100 });
+                }
+                else
+                {
+                    made.finish(main, 0);
+                }
+                answer.made = true;
+            })();
+            if (!remembers)
+            {
+                made.noteAnswer(name, false);
+            }
+            await answerSoon();
+            inTurn.push(!main.awaitingHost);
+            while (!answer.made)
+            {
+                await new Promise(resolve=>setImmediate(resolve));
+            }
+            if (kind === 'guest')
+            {
+                made.returned(main);
+                made.finish(main, 0);
+            }
+        }
+        return inTurn;
+    };
+    const before = await run(false);
+    const now = await run(true);
+    /** The functions whose last call kept to the short look. @type {Set<string>} */
+    const marked = new Set();
+    let late = 0;
+    calls.forEach(({ name, kind, steps }, at)=>{
+        assert.equal(before[at], kind !== 'outside');
+        // The short look's four microtasks, and the one its own return takes: an answer in
+        // that one is in its turn, and its call looked for shortly again.
+        const missed = marked.has(name) && steps > 5;
+        assert.equal(now[at], before[at] && !missed, `call ${at}: ${name}, ${kind}, ${steps}`);
+        late += before[at] && missed ? 1 : 0;
+        if (kind === 'outside' || kind === 'soon' && marked.has(name) && steps > 4)
+        {
+            marked.add(name);
+        }
+        else
+        {
+            marked.delete(name);
+        }
+    });
+    assert.ok(late > 20, `${late} answers a turn late`);
 });
 
 test('a call running the guest it called back waits on nothing from the host', ()=>{

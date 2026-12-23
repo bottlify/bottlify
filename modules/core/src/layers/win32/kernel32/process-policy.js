@@ -786,7 +786,7 @@ export function createProcessPolicyFunctions(host){
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                const given = readObjectAttributes(guest, attributes, wide ? 8 : 4);
+                const given = readObjectAttributes(guest, attributes);
                 const walked = nameToWalk(given, false);
                 if ('status' in walked)
                 {
@@ -812,7 +812,7 @@ export function createProcessPolicyFunctions(host){
                 {
                     return STATUS.OBJECT_TYPE_MISMATCH;
                 }
-                guest.set32(wholeAddress(out), made.handle);
+                guest.setPtr(wholeAddress(out), made.handle);
                 return made.reused ? STATUS.OBJECT_NAME_EXISTS : STATUS.SUCCESS;
             },
         },
@@ -824,7 +824,7 @@ export function createProcessPolicyFunctions(host){
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                const given = readObjectAttributes(guest, attributes, wide ? 8 : 4);
+                const given = readObjectAttributes(guest, attributes);
                 const walked = nameToWalk(given, true);
                 if ('status' in walked || given === null)
                 {
@@ -846,7 +846,7 @@ export function createProcessPolicyFunctions(host){
                     return STATUS.OBJECT_NAME_NOT_FOUND;
                 }
                 host.namedObjects?.reference(found);
-                guest.set32(wholeAddress(out), kernel.handles.open('job', found));
+                guest.setPtr(wholeAddress(out), kernel.handles.open('job', found));
                 return STATUS.SUCCESS;
             },
         },
@@ -956,7 +956,7 @@ export function createProcessPolicyFunctions(host){
                     const frames = backTrace(skip >>> 0, Math.min(wanted >>> 0, 0xffff));
                     let sum = 0;
                     frames.forEach((address, index)=>{
-                        guest.set32(wholeAddress(out) + index * 4, address);
+                        guest.setPtr(wholeAddress(out) + index * guest.pointerSize, address);
                         sum = (sum + address) >>> 0;
                     });
                     if (wholeAddress(hash) !== 0)

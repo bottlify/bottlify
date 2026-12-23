@@ -127,11 +127,11 @@ export const MENU_HEIGHT = 19;
  * edge a dialog or sizing frame already has, not width of its own.
  *
  * @param {number} style @param {number} [exStyle]
- * @param {boolean} [menu]  Whether it has a menu bar, which only a window that
- *        is not a child can.
+ * @param {number} [menu]  Its menu bar's height, 0 for none, as a child window
+ *        has none.
  * @returns {Frame}
  */
-export function frameOf(style, exStyle = 0, menu = false){
+export function frameOf(style, exStyle = 0, menu = 0){
     const thick = (style & WS_THICKFRAME) !== 0;
     const border = (style & (WS_BORDER | WS_DLGFRAME)) !== 0;
     const modal = (exStyle & WS_EX_DLGMODALFRAME) !== 0;
@@ -150,7 +150,7 @@ export function frameOf(style, exStyle = 0, menu = false){
     const caption = captioned
         ? ((exStyle & WS_EX_TOOLWINDOW) !== 0 ? TOOL_CAPTION_HEIGHT : CAPTION_HEIGHT)
         : 0;
-    const bar = menu && (style & WS_CHILD) === 0 ? MENU_HEIGHT : 0;
+    const bar = (style & WS_CHILD) === 0 ? menu : 0;
     return {
         left: edge,
         top: edge + caption + bar,
@@ -261,8 +261,9 @@ const NO_FRAME = Object.freeze({
  *
  * @param {(hwnd: number) => PlacedWindow | null} windowOf
  *        A window by handle, live or not; null for a handle that is no window.
+ * @param {(record: any) => number} [barHeight]  How tall the bar of a window with a menu is.
  */
-export function createGeometry(windowOf){
+export function createGeometry(windowOf, barHeight = ()=>MENU_HEIGHT){
     /**
      * The frame its style describes, which DefWindowProc's WM_NCCALCSIZE
      * answers and the frame is painted by.
@@ -270,7 +271,7 @@ export function createGeometry(windowOf){
      * @param {PlacedWindow} record @returns {Frame}
      */
     const styleFrame = record=>(record.frameless ? NO_FRAME
-        : frameOf(record.style, record.exStyle, (record.menu ?? 0) !== 0));
+        : frameOf(record.style, record.exStyle, (record.menu ?? 0) !== 0 ? barHeight(record) : 0));
 
     /**
      * The frame the client area is placed inside: the style's, or what the

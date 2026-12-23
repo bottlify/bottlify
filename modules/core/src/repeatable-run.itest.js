@@ -21,6 +21,7 @@ import { fileFetcher, writeBundle } from './bundle-node.js';
 const ENTRIES = 512;
 const DATA = 16384;
 const RECORD = 64;
+const FULL = 6 * 1024 * 1024;
 
 const archive = new Uint8Array(ENTRIES * (DATA + RECORD));
 for (let entry = 0; entry < ENTRIES; entry++)
@@ -55,13 +56,14 @@ async function runOf(options){
 }
 
 /**
- * `run` while the machine's clocks jump, as a loaded machine's do.
+ * `run` while the machine's clocks jump, as a loaded machine's do, and its timers come early.
  *
  * @template T @param {() => Promise<T>} run @returns {Promise<T>}
  */
 async function underNoise(run){
     const { now } = performance;
     const date = Date.now;
+    const interval = globalThis.setInterval;
     let ahead = 0;
     let reads = 0;
     performance.now = ()=>{
@@ -69,6 +71,8 @@ async function underNoise(run){
         return now.call(performance) + ahead;
     };
     Date.now = ()=>date() + ahead;
+    globalThis.setInterval = /** @type {any} */ (
+        (/** @type {any} */ call, /** @type {number} */ ms)=>interval(call, ms / 300));
     try
     {
         return await run();
@@ -77,6 +81,7 @@ async function underNoise(run){
     {
         performance.now = now;
         Date.now = date;
+        globalThis.setInterval = interval;
     }
 }
 
@@ -105,15 +110,22 @@ test('and however long its bundle\'s blocks take to come', { timeout: 120_000 },
         await rm(directory, { recursive: true, force: true });
     });
     const read = fileFetcher(handle);
-    /** @param {(request: number) => number} delay */
-    const taking = delay=>{
+    /** @param {(request: number) => number} delay @param {number} [budget] */
+    const taking = (delay, budget)=>{
         let requests = 0;
-        return runOf({ bundle: { prefix: 'Game', store: null,
-            fetch: async(/** @type {number} */ offset, /** @type {any} */ places)=>{
-                await new Promise(resolve=>setTimeout(resolve, delay(requests++)));
-                await read(offset, places);
-            } } });
+        return runOf({ ...budget ? { cache: { budget } } : {},
+            bundle: { prefix: 'Game', store: null,
+                fetch: async(/** @type {number} */ offset, /** @type {any} */ places)=>{
+                    await new Promise(resolve=>setTimeout(resolve, delay(requests++)));
+                    await read(offset, places);
+                } } });
     };
     const near = await taking(()=>0);
-    assert.deepEqual(await taking(request=>request * 7 % 13), near);
+    const late = (/** @type {number} */ request)=>request * 7 % 13;
+    assert.deepEqual(await taking(late), near);
+
+    // A cache the archive does not fit in: what else is put in it says what goes.
+    const full = await taking(()=>0, FULL);
+    assert.notDeepEqual(full, near);
+    assert.deepEqual(await underNoise(()=>taking(late, FULL)), full);
 });

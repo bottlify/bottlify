@@ -112,7 +112,7 @@ export function recordedDirect3D(factory, services, transport){
         renderedElsewhere: true,
         allocate: (/** @type {number} */ bytes)=>{
             const address = guest(Math.max(bytes, 1));
-            recording?.allocated(address, Math.max(bytes, 1));
+            recording?.allocated(address, bytes);
             return address;
         },
         free: (/** @type {number} */ address)=>{
@@ -301,6 +301,7 @@ export function playedDirect3D(factory, services){
         ...services,
         guest: memory.guest,
         watchWrites: memory.watch,
+        tookIn: memory.tookIn,
         allocate: memory.allocate,
         free: memory.free,
         // The ramp reaches the display through the recorded device, which
@@ -371,7 +372,11 @@ export function playedAtOnce(played, { lent, calls }){
     return {
         writer,
         lender,
-        called: wait=>playAll(wait),
+        called(wait, _name, result){
+            const back = playAll(wait);
+            return wait === WAIT.PACED && back instanceof Promise
+                ? back.then(()=>result) : back;
+        },
         recorded: ()=>{
             playAll();
         },

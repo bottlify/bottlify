@@ -136,6 +136,24 @@ test('what is let go of beside open recordings waits for every one of them, whic
     assert.deepEqual(cuts.cuts, []);
 });
 
+test('what an ended owner left to do runs once, when the last frame it cut is submitted or given'
+    + ' up', ()=>{
+    let done = 0;
+    const cuts = new Cuts(null);
+    cuts.whenSubmitted(()=>done++);
+    assert.equal(done, 1, 'at once where none waits');
+    const [first, second] = [cuts.mark(), cuts.mark()];
+    cuts.open();
+    cuts.whenSubmitted(()=>done++);
+    cuts.submitted(second, true);
+    cuts.abandon();
+    assert.equal(done, 1, 'the first still waits');
+    cuts.submitted(first, true);
+    assert.equal(done, 2);
+    cuts.submitted(cuts.mark(), true);
+    assert.equal(done, 2);
+});
+
 test('one recording at a time waits as long opened as only marked', ()=>{
     const [opened, marked] = [new Cuts(null), new Cuts(null)];
     for (let frame = 0; frame < 4; frame++)

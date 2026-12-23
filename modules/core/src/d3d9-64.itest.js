@@ -25,8 +25,11 @@ const FIXTURE = new URL('../test/fixtures/d3d9_64.exe', import.meta.url);
 
 /** The first vertex the program writes through Lock: x, y, z, rhw. */
 const FIRST_VERTEX = new Uint8Array(Float32Array.of(32, 4, 0.5, 1).buffer);
-/** The first vertex of each draw from memory past 4 GiB: by order, by indices. */
-const FAR_VERTICES = [8.25, 8.5].map(x=>new Uint8Array(Float32Array.of(x, 8, 0.5, 1).buffer));
+/** What the device is given of memory past 4 GiB: the first vertex of a draw by order, by
+ *  indices and of a thousand triangles, and the shader's constant. */
+const FAR_BYTES = [[8.25, 8, 0.5, 1], [8.5, 8, 0.5, 1], [8.75, 8, 0.5, 1],
+    [4.2125, 5.2125, 6.2125, 7.2125]].map(floats=>
+    new Uint8Array(Float32Array.of(...floats).buffer));
 
 /** @param {Uint8Array} bytes @param {Uint8Array} part */
 const holds = (bytes, part)=>{
@@ -49,14 +52,14 @@ test('a 64-bit program draws with Direct3D 9: a clear and triangles, presented',
             descriptor });
         // Looked at as the frame is submitted: the program's end frees what its device made.
         let vertices = false;
-        const far = FAR_VERTICES.map(()=>false);
+        const far = FAR_BYTES.map(()=>false);
         const submit = gpu.queue.submit.bind(gpu.queue);
         gpu.queue.submit = (/** @type {any} */ buffers)=>{
             /** @param {Uint8Array} vertex */
             const held = vertex=>gpu.of('createBuffer').some((/** @type {any} */ call)=>
                 holds(call.createBuffer.bytes ?? new Uint8Array(0), vertex));
             vertices ||= held(FIRST_VERTEX);
-            FAR_VERTICES.forEach((vertex, i)=>{
+            FAR_BYTES.forEach((vertex, i)=>{
                 far[i] ||= held(vertex);
             });
             submit(buffers);
@@ -75,7 +78,7 @@ test('a 64-bit program draws with Direct3D 9: a clear and triangles, presented',
         const text = output.join('');
         const lines = text.split('\r\n').filter(Boolean);
         assert.deepEqual(lines.filter(line=>!line.startsWith('ok   ')), [], text);
-        assert.equal(lines.length, 17, `every check was reached:\n${text}`);
+        assert.equal(lines.length, 22, `every check was reached:\n${text}`);
         assert.equal(code, 0, text);
 
         const clears = gpu.of('beginRenderPass').flatMap((/** @type {any} */ call)=>
@@ -87,16 +90,17 @@ test('a 64-bit program draws with Direct3D 9: a clear and triangles, presented',
             && Math.abs(attachment.clearValue.b - 0x99 / 255) < 1e-6),
         `the colour the program cleared to: ${JSON.stringify(clears.map((
             /** @type {any} */ attachment)=>attachment.clearValue))}`);
-        assert.equal(gpu.of('draw').length + gpu.of('drawIndexed').length, 4, 'every draw');
-        assert.deepEqual(far, [true, true], 'the vertices past 4 GiB reach the device');
+        assert.equal(gpu.of('draw').length + gpu.of('drawIndexed').length, 6, 'every draw');
+        assert.deepEqual(far, FAR_BYTES.map(()=>true), 'what lies past 4 GiB reaches the device');
         assert.ok(vertices, 'the vertices written through the locked pointer reach the device');
     });
 
 test('a 64-bit program draws with Direct3D 9 in the graphics worker, from memory past 4 GiB too',
     { timeout: 120000 }, async()=>{
-        const { code, text, divergences } = await runInGraphicsThread(
-            new Uint8Array(await readFile(FIXTURE)));
+        const { code, text, divergences, seen } = await runInGraphicsThread(
+            new Uint8Array(await readFile(FIXTURE)), FAR_BYTES);
         assert.deepEqual(divergences, []);
         assert.equal(code, 0, text);
         assert.ok(!text.includes('FAIL'), text);
+        assert.deepEqual(seen, FAR_BYTES.map(()=>true), 'and reaches the worker\'s device');
     });

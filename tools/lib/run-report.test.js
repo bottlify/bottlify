@@ -6,9 +6,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { describeBatchRooms, describeBuffers, describeFrames, describeKept, describeLinks,
+import { describeBatchRooms, describeBuffers, describeFrames, describeRun, describeRelinked,
+    describeLinks,
     describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
-    describeLaps, describeStoredModules, describeWriteWatch, liveWriteWatch,
+    describeCodeDrops, describeStart, describeCodeMarks,
+    describeStoresOnCode, describeWriteWatch, liveWriteWatch,
     parseWriteWatches } from './run-report.mjs';
 
 const MIB = 1024 * 1024;
@@ -17,9 +19,11 @@ test('the run cache line carries the budget, what the keeper holds now and at mo
     const line = describeRunCache({ budget: 160 * MIB, segments: 2, segmentBytes: 32 * MIB,
         segmentBytesPeak: 48 * MIB, placedBytes: 20 * MIB, placedBytesPeak: 40 * MIB,
         hot: 3, hotBytes: 20 * MIB, cold: 1, coldBytes: 6 * MIB, written: 1,
-        writtenBytes: 6 * MIB, cooled: 1, raised: 2, gone: 4, refusedRoom: 0, refusedLarge: 0 });
+        writtenBytes: 6 * MIB, cooled: 1, raised: 2, gone: 4, refusedRoom: 0, refusedLarge: 0,
+        roomAsked: 5, gaveForDemand: 70 });
     for (const part of ['budget 160.0 MiB', 'segments 2 (32.0 MiB, at most 48.0)',
-        'placed 20.0 MiB (at most 40.0)', 'hot 3', 'cold 1 (6.0 MiB)', 'written 1', 'gone 4'])
+        'placed 20.0 MiB (at most 40.0)', 'hot 3', 'cold 1 (6.0 MiB)', 'written 1', 'gone 4',
+        'room asked 5', 'pages given to the run\'s memory 70'])
     {
         assert.ok(line.includes(part), `${part} in ${line}`);
     }
@@ -44,6 +48,12 @@ test('the run cache line weighs each space: its bodies, their blocks, what round
     assert.ok(peaked.includes('; at the most placed (2.0 MiB), rounding 1.0 MiB; texels: 9 bodies'),
         peaked);
     assert.ok(peaked.endsWith('rounding 50 %'), peaked);
+    /** @param {number} at */
+    const weighed = at=>describeRunCache({ ...figures, spaces: {}, placedBytesPeak: 2 * MIB,
+        roundingBytesPeak: MIB, spacesPeak: {}, spacesPeakAt: at });
+    assert.ok(line.includes('pages given to the run\'s memory not measured'), 'never a zero');
+    assert.ok(weighed(2 * MIB).endsWith('at the most placed (2.0 MiB), rounding 1.0 MiB'));
+    assert.ok(weighed(1.5 * MIB).endsWith('rounding 1.0 MiB, the spaces weighed at 1.5 MiB'));
 });
 
 test('a run cache that did not answer says so, never a zero', ()=>{
@@ -110,6 +120,9 @@ test('link calls count promises separately on each side and require a frame deno
     assert.match(lines[1], /0 with promises, 0.00 per/);
     assert.match(lines[2], /to executor 2: 9 value calls, 2 with promises, 0.50 per/);
     assert.match(lines[3], /from executor 2: 23 value calls, 9 with promises, 2.25 per/);
+    assert.deepEqual(describeLinks({ executors: { remotes: [{ index: 1, spent: null,
+        answer: 'not answered yet: asked 900 ms ago, a slice out on it' }] } }),
+    ['from executor 1: not answered yet: asked 900 ms ago, a slice out on it']);
     assert.ok(describeLinks({ ...result, presents: 0 }).every(s=>s.includes('not measured per')));
     assert.deepEqual(describeLinks({}), ['link calls: not measured']);
 });
@@ -118,50 +131,42 @@ test('frame lines separate the current runs from backing over time', ()=>{
     const runs = { mapped: 3, away: 1, runs: 2, deltas: 2, largest: [{ delta: 65536, frames: 2 }],
         kinds: { own: [2, 1], lent: [1, 1], null: [4, 2] } };
     const line = describeFrames(runs, { mapped: 6, zeroFaults: 2, filled: 3, pagesIn: 4, lent: 1,
-        fallbackPages: 7, alternatePages: 5, pages: { spaces: 2 }, callers: { heap: [3, 2] } });
+        realFaults: 8, later: 9, touched: 10, cancelled: 1, waitTimedOut: 0, restoreFailed: 0,
+        fillFailed: 2, fallbackPages: 7, alternatePages: 5, pages: { spaces: 2 },
+        callers: { heap: [3, 2] } });
     assert.match(line, /3 mapped .*2 runs .*2 at 0x10000/);
     assert.match(line, /own 2\/1, lent 1\/1, null 4\/2/);
     assert.match(line, /map 4, ZERO 2, fill 3, disk 4, lend 1/);
     assert.match(line, /alternate 5, single takes 7, spaces 2/);
+    assert.match(line, /faults: real 8, later 9, brought back 15, timed out 0, failed 2/);
     assert.ok(line.includes('host map/unmap by caller: heap 3/2'));
     assert.match(describeFrames(runs), /backing not measured/);
 });
 
-test('the kept functions line counts a batch\'s and a relink\'s regions by what became of them',
-    ()=>{
-        assert.equal(describeKept({}), 'kept functions: not measured');
-        const counted = { keptBatch: { kept: 7, 'not kept: adds more to the module': 1 },
-            keptRelink: { 'emitted: gone from the run\'s cache': 2, taken: 5 }, keptNotStored: 2,
-            keptWaits: { chunks: 3, away: 40, notBack: 2, ms: 310.4, longestMs: 250.2 } };
-        assert.equal(describeKept(counted), 'kept functions: batches 8: kept 7, not kept: adds'
-            + ' more to the module 1; relinks 7: taken 5, emitted: gone from the run\'s cache 2;'
-            + ' puts refused for room 2; relinks held for functions on the disk 3 chunks, 310 ms,'
-            + ' longest 250 ms, 2 of 40 functions not back; read again: not measured');
-        assert.equal(describeKept({ keptBatch: {}, keptRelink: {}, keptNotStored: 0 }),
-            'kept functions: batches none; relinks none; puts refused for room 0;'
-            + ' relinks held for functions on the disk not measured; read again: not measured');
-    });
+test('the line of a flat process\'s run says why it was left and how its frames lay then', ()=>{
+    const runHomes = { strays: 3, kept: 0, pieces: 0, largest: [], homeWaits: 5,
+        homeWaitUs: 7300, homeWaitMostUs: 2100, wentHome: 40 };
+    assert.equal(describeRun({ runHomes, runLeft: null }), 'its run kept; now 3 frames off their'
+        + ' homes, 0 of them for what others have there; 40 gone home before;'
+        + ' homes waited for 5 times, 7.3 ms in all, 2.1 at most');
+    const line = describeRun({ runHomes, runLeft: { ...runHomes, strays: 328, kept: 167,
+        pieces: 2, largest: [{ frame: 0x40, length: 118 }, { frame: 1, length: 49 }],
+        why: 'so', after: 12 } });
+    assert.match(line, /^its run left after 12 instructions: so \(then 328 frames off/);
+    assert.match(line, /167 of them .* in 2 pieces: 118 at 0x400000, 49 at 0x10000;/);
+    assert.match(line, /; now 3 frames off/);
+});
 
-test('the kept functions line says how often each was read again, and the batch rooms line where'
-    + ' batches were made', ()=>{
-    const [none, one, two] = [0, 1, 2].map(n=>({ bodies: n, bytes: n << 20 }));
-    const said = describeKept({ keptBatch: {}, keptRelink: {}, kept: { bodies: { written: two,
-        neverRead: one, readOnce: one, readMore: none, relinked: one,
-        unread: { waiting: one, adopted: none, emittedAnew: none, gone: none },
-        elsewhere: { bodies: 3, reads: 4, byBatches: 3, afterWriter: 2, afterOther: 1 } } } });
-    assert.ok(said.endsWith('; written 2 (2.0 MiB): never read 1 (1.0 MiB) - not relinked'
-        + ' yet 1 (1.0 MiB), relinked elsewhere 0 (0.0 MiB), emitted anew 0 (0.0 MiB), no region\'s'
-        + ' 0 (0.0 MiB) -, once 1 (1.0 MiB),'
-        + ' more 0 (0.0 MiB), of regions relinked 1 (1.0 MiB); another runtime\'s 3, read 4 times,'
-        + ' 3 of them by batches, 2 after its writer\'s relink, 1 after another\'s'),
-    said);
-    assert.equal(describeStoredModules({}), 'stored modules: not measured');
-    const [nil, some] = [0, 1].map(n=>({ modules: n, bytes: n << 20 }));
-    assert.equal(describeStoredModules({ storedModules: { put: some, read: nil,
-        readFromEarlierRun: nil, replaced: some, replacedUnread: some, replacedMs: 2500,
-        replacedLongestMs: 2500 } }), 'stored modules: put 1 (1.0 MiB); read first here, put in'
-        + ' this run 0 (0.0 MiB), in an earlier one 0 (0.0 MiB); replaced by a relink 1 (1.0 MiB),'
-        + ' no one having read 1 (1.0 MiB), after 2.5 s on average, 2.5 s at most');
+test('the relinked functions line says whence each came, and the batch rooms line where batches'
+    + ' were made', ()=>{
+    assert.equal(describeRelinked({}), 'relinked functions: not measured');
+    const waits = { chunks: 3, away: 4, notBack: 2, ms: 310.4, longestMs: 250.2 };
+    assert.equal(describeRelinked({ relinkHow: { 'emitted: no record': 2, taken: 5 },
+        relinkWaits: waits }), 'relinked functions: 7: taken 5, emitted: no record 2; held for'
+        + ' records on the disk 3 chunks, 310 ms, longest 250 ms; 4 records not there, 2 not'
+        + ' waited for');
+    assert.match(describeRelinked({ relinkHow: {}, relinkWaits: waits }),
+        /^relinked functions: 0; held/);
     assert.equal(describeBatchRooms({}), 'batch rooms: not measured');
     assert.equal(describeBatchRooms({ batchRooms: { batches: 5, none: 1, ranges: 9,
         bytes: 3 << 20, ownBytes: 1 << 19, takeMs: 1.25, longestMs: 0.5 } }),
@@ -237,16 +242,45 @@ test('a timeout uses the last frame report and says when it could not read one',
     }
 });
 
-test('the journal\'s laps are one line, and not measured where a runtime does not say', ()=>{
-    assert.equal(describeLaps({}), 'journal laps: not measured');
-    const laps = { laps: 2, checked: 90, dropped: 7, ms: 5, longestMs: 3.25 };
-    const said = 'journal laps: 2; 90 regions checked, 7 dropped, 5.0 ms, longest 3.3 ms';
-    assert.equal(describeLaps({ journalLaps: laps }), said, 'a process of one executor');
-    const journal = { records: 4096, writes: 9000, windows: 2, pages: 30, mostPages: 20,
-        busiest: 6144, pagesNow: 4, readings: 8, waiting: 700, mostWaiting: 500 };
-    assert.equal(describeLaps({ journalLaps: { ...laps, journal } }), `${said}; wrote 9000, in 2`
-        + ' windows of 4096 on 15 pages each, 20 at most, the busiest page 75 % of one; 8 readings'
-        + ' found 700 records, 500 at most');
-    assert.ok(describeLaps({ journalLaps: { ...laps, journal: { ...journal, windows: 0 } } })
-        .includes('in 0 windows of 4096 (4 pages so far)'));
+test('the marks of code are one line, and not measured where a process has one executor', ()=>{
+    assert.equal(describeCodeMarks({}), 'code marks: not measured');
+    assert.equal(describeCodeMarks({ codeMarks: { stores: 900, marked: 31, looks: 8, pages: 40 } }),
+        'code marks: 900 stores told the other executors, 31 new to one; 8 looks found 40 pages');
+});
+
+test('where the stores into code fell is one line over the executors, and says when one did not'
+    + ' answer', ()=>{
+    const marks = (/** @type {any} */ granules)=>({ codeMarks: { granules } });
+    const writer = marks({ stores: [[0x401, [[3, 60], [9, 30]]], [0x500, [[0, 5]]]], code: [],
+        unplaced: 5, long: 2 });
+    const reader = marks({ stores: [], code: [[0x401, [3, 4]]], unplaced: 0, long: 0 });
+    const gone = 'closed, no thread on it any more; never answered a report';
+    assert.equal(describeStoresOnCode(writer, [{ index: 1, cork: reader },
+        { index: 2, cork: null, answer: gone }]),
+    `stores on code: not measured; executor 2: ${gone}`);
+    assert.equal(describeStoresOnCode(writer, []), 'stores on code: not measured');
+    assert.equal(describeStoresOnCode(writer, [{ index: 1, cork: reader }]),
+        'stores on code: in 32 bytes with code 60'
+        + ' (60.0 %), beside the page\'s code 30 (30.0 %), on a page nobody dropped code of 5'
+        + ' (5.0 %), not followed 5 (5.0 %); 2 longer than 32 bytes; 2 pages, the busiest 0x401:'
+        + ' 90, 30 beside, code in 2 of 128; 0x500: 5, 0 beside, code in 0 of 128');
+});
+
+test('the drops of code pages are one line, by who dropped them', ()=>{
+    assert.equal(describeCodeDrops({ codeMarks: {} }), 'code drops: not measured');
+    const by = (/** @type {number[]} */ ...[pages, unchanged, regions, same])=>
+        ({ pages, unchanged, regions, same });
+    assert.equal(describeCodeDrops({ codeMarks: { drops: { found: by(1, 0, 2, 1),
+        looked: by(9, 8, 40, 38), ms: 3.4 } } }), 'code drops: at its own stores 1 pages, 0 with no'
+        + ' byte of a region changed; 2 regions, 1 unchanged; at a look 9 pages, 8 with no byte of'
+        + ' a region changed; 40 regions, 38 unchanged; counted in 3 ms');
+});
+
+test('what an executor took of the stored translations is one line', ()=>{
+    assert.equal(describeStart({}), 'stored translations: not measured');
+    assert.equal(describeStart({ cacheHits: 90, cacheMisses: 10, cutBatches: { batches: 2,
+        bytes: 3 << 20, cuts: 5, regions: 8, spent: 1 << 19, whole: 1 }, heldModules: 7,
+    heldBytes: 4 << 20 }), 'stored translations: 90 of 100 regions taken; 8 cut out of 2 batches'
+        + ' (3.0 MiB) in 5 cuts (0.5 MiB), 1 of those batches taken whole since; holds 7 modules,'
+        + ' 4.0 MiB');
 });

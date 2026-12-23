@@ -21,6 +21,7 @@
  * most is here: the ring keeps their order, which a draw that waits needs.
  */
 
+import { wordsOf } from '../internal/buffer-words.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { IDIRECT3DDEVICE8_SLOTS } from '../seam/vtables.js';
 import { DRAW, SHADOW } from '../seam/block.js';
@@ -29,22 +30,20 @@ import { lightFromDwords, materialOf } from '../seam/structs.js';
 import { blankLight, blankMaterial } from './state-values.js';
 import { vertexCountOf } from './primitives.js';
 import { sizedList } from '../internal/sized-list.js';
+import { SpanWords } from '../internal/span-words.js';
 
 /** Where a record's arguments start, in dwords. */
 const ARGS = 2;
 
 /**
- * The bits of a record's copy seen as dwords, floats and integers, through
- * one buffer made once: a typed array made per record, or asked for its
- * buffer, is an allocation outside the heap, which costs more than the call
- * it carries. What a method keeps is a copy of its own, small enough to stay
- * on the heap.
+ * A record's vector is read once as words. The method sees them at its
+ * own numeric width and copies only what it keeps.
  */
 const scratch = new ArrayBuffer(4 * 4 * 256);
 const words = new Uint32Array(scratch);
 const floats = new Float32Array(scratch);
 const ints = new Int32Array(scratch);
-const kinds = { words, floats, ints };
+const kinds = { words, floats, ints, doubles: new Float64Array(scratch) };
 
 /**
  * The scratch's first `length` elements of a kind, a view made once for each
@@ -52,11 +51,11 @@ const kinds = { words, floats, ints };
  * slice per record was most of what the engine allocated while a game ran.
  * Every device copies what it keeps of such an array before it returns.
  *
- * @type {Record<'words' | 'floats' | 'ints', (Uint32Array | Float32Array | Int32Array)[]>}
+ * @type {Record<keyof typeof kinds, (typeof kinds)[keyof typeof kinds][]>}
  */
-const firsts = { words: [], floats: [], ints: [] };
+const firsts = { words: [], floats: [], ints: [], doubles: [] };
 /**
- * @template {'words' | 'floats' | 'ints'} K
+ * @template {keyof typeof kinds} K
  * @param {K} kind @param {number} length
  * @returns {(typeof kinds)[K]}
  */
@@ -71,7 +70,7 @@ const first = (kind, length)=>{
 
 /**
  * What a method's call is made of: `arg(i)` its arguments as dwords, `object()`
- * the next object argument, and the copy as `words`, `floats` and `ints`.
+ * the next object argument, and the vector as words, floats or integers.
  *
  * @typedef {Object} CommandArgs
  * @property {(index: number) => number} arg
@@ -82,13 +81,15 @@ const first = (kind, length)=>{
  * @property {Uint32Array} words
  * @property {Float32Array} floats
  * @property {Int32Array} ints
- * @property {<K extends 'words' | 'floats' | 'ints'>(kind: K, length: number)
+ * @property {<K extends keyof typeof kinds>(kind: K, length: number)
  *     => (typeof kinds)[K]} first  the first `length` of the copy as that kind, in a view
  *     reused by the next record
  * @property {(bytes: number, from?: number) => ByteSource} view  the copied bytes in place,
  *     `from` bytes into the copy, for a method that copies what it reads before it returns
- * @property {(bytes: number, from?: number) => ByteWindow} window  the same part as `view`
- *     names it, in the run's one window filled again by the next call
+ * @property {(bytes: number, from?: number, part?: ByteWindow) => ByteWindow} window
+ *     the same part as `view` names it, in the run's one window filled again by the next call
+ * @property {(bytes: number) => ByteWindow} indices  the copy's first bytes, in a window of
+ *     their own beside the vertices' (`window`)
  * @property {number} bytes  how many bytes the record copied, whole dwords
  */
 
@@ -101,6 +102,7 @@ const first = (kind, length)=>{
  *
  * @typedef {Object} CommandEntry
  * @property {number} args
+ * @property {number} [inline] trailing argument words read as the vector a pointer would name
  * @property {readonly number[]} [objects]
  * @property {number} [pointer]
  * @property {number} [bytes]
@@ -193,7 +195,7 @@ function trace(name, all, at, data, copied, hr){
 
 /**
  * @typedef {import('../internal/guest-span.js').ByteSource} ByteSource
- * @typedef {Uint32Array | GuestSpan} CommandWords
+ * @typedef {Uint32Array | GuestSpan | SpanWords} CommandWords
  */
 
 /** @param {ByteSource} records @returns {CommandWords} */
@@ -208,32 +210,11 @@ export function commandWord(all, index){
     {
         return all[index];
     }
-    return index >= 0 && index < (all.length >>> 2) ? all.guest.u32(all.address + index * 4) : 0;
-}
-
-/**
- * Each buffer's words, as a played run reads them: kept no longer than the buffer.
- * @type {WeakMap<ArrayBufferLike, Uint32Array>}
- */
-const bufferWords = new WeakMap();
-
-/**
- * A buffer's one view of whole words, made the first time it is asked for:
- * a growable buffer's tracks its length.
- *
- * @param {ArrayBufferLike} buffer
- */
-function wordsOf(buffer){
-    let view = bufferWords.get(buffer);
-    if (view === undefined)
+    if (all instanceof SpanWords)
     {
-        const growing = /** @type {any} */ (buffer).resizable
-            || /** @type {any} */ (buffer).growable;
-        view = growing ? new Uint32Array(buffer)
-            : new Uint32Array(buffer, 0, buffer.byteLength >>> 2);
-        bufferWords.set(buffer, view);
+        return all.at(index);
     }
-    return view;
+    return index >= 0 && index < (all.length >>> 2) ? all.guest.u32(all.address + index * 4) : 0;
 }
 
 /**
@@ -247,6 +228,15 @@ export function recordWords(records){
     return !(records instanceof GuestSpan) && (records.byteOffset & 3) === 0
         ? wordsOf(records.buffer) : commandWords(records);
 }
+
+/**
+ * `recordWords` for a walk of the records: those in guest memory through `near`, the
+ * walker's own while it lasts.
+ *
+ * @param {ByteSource} records @param {SpanWords} near @returns {CommandWords}
+ */
+export const walkWords = (records, near)=>(records instanceof GuestSpan ? near.of(records)
+    : recordWords(records));
 
 /** Where a run's first word lies in its `recordWords`. @param {ByteSource} records */
 export function wordBase(records){
@@ -266,6 +256,9 @@ const EMPTY_BYTES = new Uint8Array(0);
 /** What `commandObjects` finds, until it knows how many: never cut, and empty between runs. */
 const FOUND = /** @type {any[]} */ ([]);
 
+/** The words of `commandObjects`' and `tokensApplied`'s walks, neither made inside the other. */
+const WALKED = new SpanWords();
+
 /** The record `argOf` reads: one reader for every run, not one made a run. */
 const READ = { all: /** @type {CommandWords} */ (EMPTY_WORDS), at: 0 };
 /** @param {number} index */
@@ -275,7 +268,7 @@ const argOf = index=>commandWord(READ.all, READ.at + index);
  * A device's command set: its table, and what the seam and the device do
  * with a run of records.
  *
- * @param {readonly [string, number][]} slots  the device interface's methods, IUnknown's
+ * @param {readonly [string, number, string?][]} slots  the device interface's methods, IUnknown's
  *     not counted
  * @param {Readonly<Record<string, CommandEntry>>} table
  */
@@ -304,7 +297,7 @@ export function commandSet(slots, table){
      * @returns {any[]}
      */
     const commandObjects = (records, objectAt, each = null, lists = [])=>{
-        const all = recordWords(records);
+        const all = walkWords(records, WALKED);
         const base = wordBase(records);
         const last = base + (records.length >>> 2);
         let count = 0;
@@ -354,7 +347,7 @@ export function commandSet(slots, table){
      * @returns {readonly number[]}
      */
     const tokensApplied = records=>{
-        const all = recordWords(records);
+        const all = walkWords(records, WALKED);
         const last = wordBase(records) + (records.length >>> 2);
         /** @type {number[] | null} */
         let tokens = null;
@@ -429,6 +422,7 @@ export function commandSet(slots, table){
         const run = {
             all: /** @type {CommandWords} */ (EMPTY_WORDS),
             records: /** @type {ByteSource} */ (EMPTY_BYTES),
+            near: new SpanWords(),
             objects: NO_OBJECTS,
             at: 0,
             data: 0,
@@ -439,8 +433,9 @@ export function commandSet(slots, table){
             argWords: new Uint32Array(args),
             /** @type {CommandArgs} */
             call: /** @type {any} */ (null),
-            /** What `window` answers, filled again by each call. */
+            /** What `window` and `indices` answer, filled again by each call. */
             part: new ByteWindow(EMPTY_BYTES, 0, 0),
+            order: new ByteWindow(EMPTY_BYTES, 0, 0),
         };
         run.call = {
             bytes: 0,
@@ -458,13 +453,13 @@ export function commandSet(slots, table){
                 const end = run.data * 4 + run.call.bytes;
                 return run.records.subarray(start, Math.min(end, start + bytes));
             },
-            window: (bytes, offset = 0)=>{
-                const part = run.part;
+            window: (bytes, offset = 0, part = run.part)=>{
                 part.source = run.records;
                 part.from = run.data * 4 + offset;
                 part.length = Math.max(0, Math.min(run.call.bytes - offset, bytes));
                 return part;
             },
+            indices: bytes=>run.call.window(bytes, 0, run.order),
         };
         return run;
     };
@@ -477,7 +472,10 @@ export function commandSet(slots, table){
      */
     const playRun = (run, device, records, objects, refused, from, to)=>{
         const base = wordBase(records);
-        const all = recordWords(records);
+        // No further than the run: a ring's is cut into one between each two of its draws.
+        const all = records instanceof GuestSpan
+            ? run.near.lay(records.guest, records.address, Math.min(to, records.length))
+            : recordWords(records);
         run.all = all;
         run.records = records;
         run.objects = objects;
@@ -495,35 +493,28 @@ export function commandSet(slots, table){
                 refused('commands', 0);
                 break;
             }
-            const data = at + ARGS + entry.args;
-            const copied = length - ARGS - entry.args;
+            // An inline vector and a copied one go to the same words, read once.
+            const head = entry.args - (entry.inline ?? 0);
+            const data = at + ARGS + head;
+            const copied = length - ARGS - head;
             const end = entry.kept ? 0 : Math.min(copied, words.length);
-            if (all instanceof GuestSpan)
+            if (all instanceof SpanWords)
             {
-                // A run in guest memory is read a record's arguments and copy
-                // at a time into typed scratch: word by word, every dword
-                // above 2^30 came back as a number made on the heap.
-                const argsAt = all.address + (at + ARGS) * 4;
-                if (entry.args > 0)
-                {
-                    all.guest.i32s(argsAt, entry.args, run.argInts);
-                }
-                if (end > 0)
-                {
-                    all.guest.i32s(argsAt + entry.args * 4, end, ints);
-                }
+                all.copy(at + ARGS, head, run.argWords);
+                all.copy(data, end, words);
             }
             else
             {
                 // Word by word: a view of the run made per record costs more
                 // than the copy.
-                for (let i = 0; i < entry.args; i++)
+                const own = /** @type {Uint32Array} */ (all);
+                for (let i = 0; i < head; i++)
                 {
-                    run.argWords[i] = all[at + ARGS + i];
+                    run.argWords[i] = own[at + ARGS + i];
                 }
                 for (let i = 0; i < end; i++)
                 {
-                    words[i] = all[data + i];
+                    words[i] = own[data + i];
                 }
             }
             run.at = at;
@@ -533,7 +524,8 @@ export function commandSet(slots, table){
             made++;
             if (traced.limit > 0)
             {
-                trace(names.get(entry), all, at, data, copied, hr);
+                trace(names.get(entry), all, at, at + ARGS + entry.args,
+                    length - ARGS - entry.args, hr);
             }
             if ((hr ?? 0) !== 0)
             {
@@ -711,7 +703,7 @@ export const SHARED_COMMANDS = {
         vertices: { type: 0, count: 1, stride: 3, most: UP_BYTES },
         needs: DRAW.SCENE | DRAW.DECLARED, fresh: true,
         make: (d, c)=>d.DrawPrimitiveUP(c.arg(0), c.arg(1),
-            c.view(vertexCountOf(c.arg(0), c.arg(1)) * c.arg(3)), c.arg(3)) },
+            c.window(vertexCountOf(c.arg(0), c.arg(1)) * c.arg(3)), c.arg(3)) },
     // The occlusion boxes and the quads a game draws by the thousand a second: a crossing
     // each held the drawing thread for the engine thread's answer.
     DrawIndexedPrimitiveUP: { args: 8, kept: true, draws: true,
@@ -726,7 +718,8 @@ export const SHARED_COMMANDS = {
                 return D3DERR_INVALIDCALL;
             }
             return d.DrawIndexedPrimitiveUP(c.arg(0), c.arg(1), c.arg(2), c.arg(3),
-                c.view(copied.indices), c.arg(5), c.view(copied.vertices, copied.at), c.arg(7));
+                c.indices(copied.indices), c.arg(5), c.window(copied.vertices, copied.at),
+                c.arg(7));
         } },
 };
 

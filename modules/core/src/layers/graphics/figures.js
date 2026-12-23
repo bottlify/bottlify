@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { FRAME, LAST_FRAME_COLUMNS } from './remote/ring.js';
+
 /**
  * The graphics layer's live figures: the few numbers a view that follows a
  * run reads once a second -- frames shown, draws, the GPU's time, the graphics
@@ -16,25 +18,7 @@
  * stays the report's: everything, built on request.
  */
 
-/**
- * The last frame a device presented, in numbers: draws, those into a target
- * not shown and how many such targets, clears and the last clear colour
- * (`-1` for none), the viewport and the size of the target shown.
- *
- * @typedef {Object} LastFrame
- * @property {number} index
- * @property {number} draws
- * @property {number} offscreenDraws
- * @property {number} offscreenTargets
- * @property {number} clears
- * @property {number} clearColor
- * @property {number} viewportX
- * @property {number} viewportY
- * @property {number} viewportWidth
- * @property {number} viewportHeight
- * @property {number} targetWidth
- * @property {number} targetHeight
- */
+/** @typedef {import('./remote/ring.js').LastFrame} LastFrame */
 
 /**
  * What a device that draws offers a live view, cumulative since it was made:
@@ -60,11 +44,49 @@ const GRAPHICS_COUNTERS = [
     'worker', 'workerBatches', 'workerReadSelfNs', 'workerSweepNs',
 ];
 
-/** The last frame's row (`LastFrame`, in its order). */
-const LAST_FRAME_COLUMNS = [
-    'index', 'draws', 'offscreenDraws', 'offscreenTargets', 'clears', 'clearColor',
-    'viewportX', 'viewportY', 'viewportWidth', 'viewportHeight', 'targetWidth', 'targetHeight',
-];
+/** @typedef {readonly { sample: Float64Array | null }[]} WorkerSamples */
+
+/**
+ * Mark the start at each root, or give the journal the difference at the
+ * end. A root first heard from inside the frame starts from zero.
+ * @param {WorkerSamples} roots
+ * @param {{ note: (name: string, value: number) => void }} [journal]
+ */
+export function markWorkerFrame(roots, journal){
+    let measured = false;
+    let frames = 0;
+    let queue = 0;
+    let gpu = 0;
+    let replay = 0;
+    for (let k = 0; k < roots.length; k++)
+    {
+        const row = roots[k].sample;
+        if (!row || row[FRAME.FRAMES] < 0)
+        {
+            continue;
+        }
+        if (!journal)
+        {
+            row[FRAME.START_FRAMES] = row[FRAME.FRAMES];
+            row[FRAME.START_QUEUE] = row[FRAME.QUEUE];
+            row[FRAME.START_GPU] = row[FRAME.GPU];
+            row[FRAME.START_REPLAY] = row[FRAME.REPLAY];
+            continue;
+        }
+        measured = true;
+        frames += row[FRAME.FRAMES] - row[FRAME.START_FRAMES];
+        queue += row[FRAME.QUEUE] - row[FRAME.START_QUEUE];
+        gpu += row[FRAME.GPU] - row[FRAME.START_GPU];
+        replay += row[FRAME.REPLAY] - row[FRAME.START_REPLAY];
+    }
+    if (journal && measured)
+    {
+        journal.note('gfxFrames', frames);
+        journal.note('gfxToQueueMs', Math.round(queue));
+        journal.note('gfxGpuMs', Math.round(gpu));
+        journal.note('gfxReplayMs', Math.round(replay));
+    }
+}
 
 /** The surfaces the canvas copies are counted by: a run shows a handful. */
 const SHOWN_ROWS = 32;
@@ -83,11 +105,9 @@ const SHOWN_ROWS = 32;
  * @param {() => { count: number, by: Readonly<Record<string, number>> } | null} options.shown
  *     The presenter's canvas copies, or null without one.
  * @param {() => FrameFigures | null} options.figures
- *     The device that draws, wherever it draws; null where none says.
- * @param {() => { 'batch-read': { count: number, selfMs: number },
- *     'batch-sweep': { ms: number } } | null} options.worker
- *     The graphics worker's thread totals (`remote/channel.js` WorkerPhases), or
- *     null without one.
+ *     The local device, or null where none says.
+ * @param {() => WorkerSamples | null} options.worker
+ *     The worker's measurements, or null when the device draws here.
  * @returns {() => void}
  */
 export function publishFigures({ metrics, intern, shown, figures, worker }){
@@ -113,24 +133,54 @@ export function publishFigures({ metrics, intern, shown, figures, worker }){
             }
             shownBy.use(row);
         }
-        const device = figures();
-        counters.set(0, 1, device ? 1 : 0);
-        counters.set(0, 2, device?.draws ?? 0);
-        counters.set(0, 3, device?.gpuFrames ?? 0);
-        counters.set(0, 4, (device?.gpuMs ?? 0) * 1e6);
-        const frame = device?.last ?? null;
-        if (frame)
+        const roots = worker();
+        const device = roots ? null : figures();
+        let batches = 0;
+        let self = 0;
+        let sweep = 0;
+        let measured = false;
+        let drawn = null;
+        if (roots)
+        {
+            for (let k = 0; k < roots.length; k++)
+            {
+                const sample = roots[k].sample;
+                if (!sample)
+                {
+                    continue;
+                }
+                // A root made just to query the hardware never presents.
+                if (!drawn && sample[FRAME.DRAWS] >= 0)
+                {
+                    drawn = sample;
+                }
+                if (sample[FRAME.BATCHES] >= 0)
+                {
+                    measured = true;
+                    batches += sample[FRAME.BATCHES];
+                    self += sample[FRAME.SELF];
+                    sweep += sample[FRAME.SWEEP];
+                }
+            }
+        }
+        counters.set(0, 1, drawn || device ? 1 : 0);
+        counters.set(0, 2, drawn ? drawn[FRAME.DRAWS] : device?.draws ?? 0);
+        counters.set(0, 3, drawn ? drawn[FRAME.GPU_FRAMES] : device?.gpuFrames ?? 0);
+        counters.set(0, 4, (drawn ? drawn[FRAME.DEVICE] : device?.gpuMs ?? 0) * 1e6);
+        const frame = device?.last;
+        const have = drawn ? drawn[FRAME.HAS_LAST] !== 0 : !!frame;
+        if (have)
         {
             for (let column = 0; column < LAST_FRAME_COLUMNS.length; column++)
             {
-                last.set(0, column, /** @type {any} */ (frame)[LAST_FRAME_COLUMNS[column]]);
+                last.set(0, column, drawn ? drawn[FRAME.LAST + column]
+                    : /** @type {LastFrame} */ (frame)[LAST_FRAME_COLUMNS[column]]);
             }
         }
-        last.use(frame ? 1 : 0);
-        const phases = worker();
-        counters.set(0, 5, phases ? 1 : 0);
-        counters.set(0, 6, phases?.['batch-read'].count ?? 0);
-        counters.set(0, 7, (phases?.['batch-read'].selfMs ?? 0) * 1e6);
-        counters.set(0, 8, (phases?.['batch-sweep'].ms ?? 0) * 1e6);
+        last.use(have ? 1 : 0);
+        counters.set(0, 5, measured ? 1 : 0);
+        counters.set(0, 6, batches);
+        counters.set(0, 7, self * 1e6);
+        counters.set(0, 8, sweep * 1e6);
     };
 }

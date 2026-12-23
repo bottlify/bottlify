@@ -5,65 +5,45 @@
  */
 
 /**
- * Every texture alive in a set of share groups, as the look for idle levels walks them and
- * asks of one: a set of them all, thousands in a game, was made at each look. One walk at a
- * time; `end` lets go of the textures and keeps the room.
+ * The share groups already hold all live textures. Walk their maps directly
+ * so even a partial walk holds no references to deleted textures.
  *
  * @typedef {{ textures: { objects: Map<number, any> } }} Group
  */
 export class AliveTextures {
-    constructor(){
-        /** @type {Iterable<Group>} */
-        this.groups = [];
-        /** @type {any[]} */
-        this.found = [];
-        this.size = 0;
-        this.at = 0;
-        this.result = { done: false, value: /** @type {any} */ (undefined) };
-        this.add = (/** @type {any} */ texture)=>{
-            this.found[this.size++] = texture;
-        };
-    }
-
-    /** The textures alive in `groups` now. @param {Iterable<Group>} groups */
-    of(groups){
-        this.end();
+    /** @param {Set<Group>} groups */
+    constructor(groups){
         this.groups = groups;
-        for (const group of groups)
-        {
-            group.textures.objects.forEach(this.add);
-        }
-        return this;
+        // A Set iterator per lookup cost more than walking all the textures.
+        this.wanted = /** @type {any} */ (null);
+        this.check = (/** @type {Group} */ group)=>{
+            if (this.wanted && group.textures.objects.get(this.wanted.name) === this.wanted)
+            {
+                this.wanted = null;
+            }
+        };
     }
 
     /** @param {any} texture */
     has(texture){
-        for (const group of this.groups)
+        if (!texture)
         {
-            if (group.textures.objects.get(texture.name) === texture)
-            {
-                return true;
-            }
+            return false;
         }
-        return false;
+        this.wanted = texture;
+        this.groups.forEach(this.check);
+        const found = this.wanted === null;
+        this.wanted = null;
+        return found;
     }
 
-    [Symbol.iterator](){
-        this.at = 0;
-        return this;
+    /** @param {(texture: any) => void} visit */
+    forEach(visit){
+        this.groups.forEach(visitGroup, visit);
     }
+}
 
-    /** The one result, filled again: `for...of` reads it before it asks for the next. */
-    next(){
-        const { result } = this;
-        result.done = this.at === this.size;
-        result.value = result.done ? undefined : this.found[this.at++];
-        return result;
-    }
-
-    end(){
-        this.found.fill(undefined, 0, this.size);
-        this.size = 0;
-        this.groups = [];
-    }
+/** @this {(texture: any) => void} @param {Group} group */
+function visitGroup(group){
+    group.textures.objects.forEach(this);
 }

@@ -47,6 +47,15 @@ const SHGDN_FORPARSING = 0x8000;
 const SIGDN_FILESYSPATH = 0x80058000;
 const SIGDN_URL = 0x80068000;
 
+const IID_ISHELLITEMARRAY = '{B63EA76D-1F85-456F-A19C-48159EFA858B}';
+const IID_IENUMSHELLITEMS = '{70629033-E363-4A28-A567-0DB78006E6D7}';
+
+/**
+ * What the file dialogs take from the shell: the item of a path, there or not, and the array
+ * of several, each a pointer or 0.
+ */
+export const ITEMS_OF_PATHS = Symbol('itemsOfPaths');
+
 /** What the desktop is called, as a browser shows it. */
 const DESKTOP_NAME = 'Desktop';
 
@@ -83,9 +92,16 @@ export function createShellItems(host, namespace){
     const { guest } = host;
     /** A DWORD answered through an out-parameter the caller may leave NULL. @param {number} at @param {number} value */
     const answerOut = (at, value)=>{
-        if ((at >>> 0) !== 0)
+        if (at !== 0)
         {
             guest.set32(at, value);
+        }
+    };
+    /** An address or a handle, the same way. @param {number} at @param {number} value */
+    const answerPtr = (at, value)=>{
+        if (at !== 0)
+        {
+            guest.setPtr(at, value);
         }
     };
 
@@ -162,7 +178,7 @@ export function createShellItems(host, namespace){
     const taskString = async text=>{
         const alloc = host.library?.('ole32.dll')?.CoTaskMemAlloc;
         const bytes = utf16z(text);
-        const at = alloc ? /** @type {number} */ (await alloc.handler([bytes.length])) >>> 0 : 0;
+        const at = alloc ? wholeAddress(await alloc.handler([bytes.length])) : 0;
         if (at)
         {
             guest.setBytes(at, bytes);
@@ -180,7 +196,7 @@ export function createShellItems(host, namespace){
 
     /** @param {number} pointer @returns {ItemState | null} */
     const itemAt = pointer=>{
-        const object = handedOut.get(pointer >>> 0);
+        const object = handedOut.get(wholeAddress(pointer));
         return object && !object.destroyed ? object.state : null;
     };
 
@@ -190,7 +206,7 @@ export function createShellItems(host, namespace){
      * @param {Uint8Array} list @param {string | null} iid @param {number} out
      */
     const handOut = (list, iid, out)=>{
-        answerOut(out, 0);
+        answerPtr(out, 0);
         if (iid === null || !INTERFACES[iid])
         {
             return E_NOINTERFACE;
@@ -202,12 +218,12 @@ export function createShellItems(host, namespace){
             return E_OUTOFMEMORY;
         }
         handedOut.set(pointer, object);
-        answerOut(out, pointer);
+        answerPtr(out, pointer);
         return S_OK;
     };
 
     /** @param {number} riid */
-    const iidAt = riid=>((riid >>> 0) === 0 ? null : guest.guid(riid));
+    const iidAt = riid=>(riid === 0 ? null : guest.guid(riid));
 
     /**
      * The name a SIGDN asks for: for parsing, the item's path (or, in its
@@ -219,7 +235,10 @@ export function createShellItems(host, namespace){
      */
     const nameOf = (list, sigdn)=>{
         const text = textOf(list);
-        const item = text === undefined ? null : namespace.describe(text);
+        // An item outlives its file, and may name one still to be made: a path is its own name.
+        const item = text === undefined ? null : namespace.describe(text)
+            ?? (/^[A-Za-z]:\\/.test(text) ? { text, name: text.slice(text.lastIndexOf('\\') + 1) }
+                : null);
         if (text !== undefined && !item)
         {
             return null;
@@ -278,11 +297,11 @@ export function createShellItems(host, namespace){
          */
         { sig: 'HRESULT BindToHandler(IBindCtx *pbc, REFGUID bhid, REFIID riid, void **ppv)',
             name: 'BindToHandler', invoke: (object, [, bhid, riid, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 if (iidAt(bhid) !== BHID_SFOBJECT)
                 {
                     return MK_E_NOOBJECT;
@@ -293,25 +312,25 @@ export function createShellItems(host, namespace){
         /** The desktop has none. */
         { sig: 'HRESULT GetParent(IShellItem **ppsi)',
             name: 'GetParent', invoke: (object, [out])=>{
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const parent = parentList(object.state.list);
                 return parent === null ? E_FAIL : handOut(parent, IID_ISHELLITEM, out);
             } },
         /** In task memory. */
         { sig: 'HRESULT GetDisplayName(SIGDN sigdnName, LPWSTR *ppszName)',
             name: 'GetDisplayName', invoke: async(object, [sigdn, out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const name = nameOf(object.state.list, sigdn >>> 0);
                 if (name === null)
                 {
                     return E_INVALIDARG;
                 }
                 const at = await taskString(name);
-                answerOut(out, at);
+                answerPtr(out, at);
                 return at ? S_OK : E_OUTOFMEMORY;
             } },
         /**
@@ -338,7 +357,7 @@ export function createShellItems(host, namespace){
         { sig: 'HRESULT Compare(IShellItem *psi, SICHINTF hint, int *piOrder)',
             name: 'Compare', invoke: (object, [other, , out])=>{
                 const theirs = itemAt(other);
-                if (!theirs || (out >>> 0) === 0)
+                if (!theirs || out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -355,7 +374,7 @@ export function createShellItems(host, namespace){
         ...IUNKNOWN_METHODS,
         { sig: 'HRESULT GetClassID(CLSID *pClassID)',
             name: 'GetClassID', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -365,7 +384,7 @@ export function createShellItems(host, namespace){
         /** The item becomes the list's. */
         { sig: 'HRESULT SetIDList(PCIDLIST_ABSOLUTE pidl)',
             name: 'SetIDList', invoke: (object, [pidl])=>{
-                const list = (pidl >>> 0) === 0 ? null : listAt(pidl);
+                const list = pidl === 0 ? null : listAt(pidl);
                 if (list === null)
                 {
                     return E_INVALIDARG;
@@ -376,12 +395,12 @@ export function createShellItems(host, namespace){
         /** A copy, the caller's to ILFree. */
         { sig: 'HRESULT GetIDList(PIDLIST_ABSOLUTE *ppidl)',
             name: 'GetIDList', invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const at = placed(object.state.list);
-                answerOut(out, at);
+                answerPtr(out, at);
                 return at ? S_OK : E_OUTOFMEMORY;
             } },
     ];
@@ -409,6 +428,108 @@ export function createShellItems(host, namespace){
         [IID_ISHELLITEMIMAGEFACTORY]: imageMethods,
     };
 
+    /** @param {string} path @returns {number} an IShellItem, or 0 */
+    const itemOfPath = path=>{
+        const object = createAdapter(/** @type {ItemState} */ ({ list: listBytes(path) }),
+            INTERFACES);
+        const pointer = host.publish(object, IID_ISHELLITEM);
+        if (pointer)
+        {
+            handedOut.set(pointer, object);
+        }
+        return pointer;
+    };
+
+    /**
+     * The next items of an enumeration into `out`, and how many.
+     *
+     * @param {{ paths: string[], at: number }} state @param {number} count @param {number} out
+     * @param {number} fetched
+     */
+    const nextItems = (state, count, out, fetched)=>{
+        const taken = state.paths.slice(state.at, state.at + (count >>> 0));
+        taken.forEach((path, index)=>guest.setPtr(out + index * guest.pointerSize,
+            itemOfPath(path)));
+        state.at += taken.length;
+        answerOut(fetched, taken.length);
+        return taken.length === (count >>> 0) ? S_OK : S_FALSE;
+    };
+
+    /** @param {string[]} paths @param {number} at @returns {number} an IEnumShellItems, or 0 */
+    const enumerationOf = (paths, at)=>host.publish(createAdapter({ paths, at },
+        { [IID_IUNKNOWN]: enumMethods, [IID_IENUMSHELLITEMS]: enumMethods }), IID_IENUMSHELLITEMS);
+
+    /** @type {import('../../bridge/com-seam.js').ComMethodDescription[]} */
+    const enumMethods = [
+        ...IUNKNOWN_METHODS,
+        { sig: 'HRESULT Next(ULONG celt, IShellItem **rgelt, ULONG *pceltFetched)', name: 'Next',
+            invoke: (object, [count, out, fetched])=>(wholeAddress(out) === 0 ? E_INVALIDARG
+                : nextItems(object.state, count, wholeAddress(out), fetched)) },
+        { sig: 'HRESULT Skip(ULONG celt)', name: 'Skip', invoke: (object, [count])=>{
+            const { state } = object;
+            const wanted = state.at + (count >>> 0);
+            state.at = Math.min(wanted, state.paths.length);
+            return state.at === wanted ? S_OK : S_FALSE;
+        } },
+        { sig: 'HRESULT Reset(void)', name: 'Reset', invoke: object=>{
+            object.state.at = 0;
+            return S_OK;
+        } },
+        { sig: 'HRESULT Clone(IEnumShellItems **ppenum)', name: 'Clone', invoke: (object, [out])=>
+            pointerOut(out, enumerationOf(object.state.paths, object.state.at)) },
+    ];
+
+    /** Answers a new object's pointer. @param {number} out @param {number} pointer */
+    const pointerOut = (out, pointer)=>{
+        if (wholeAddress(out) === 0)
+        {
+            return E_INVALIDARG;
+        }
+        guest.setPtr(wholeAddress(out), pointer);
+        return pointer === 0 ? E_OUTOFMEMORY : S_OK;
+    };
+
+    /** @param {string} sig @param {string} name */
+    const notHeld = (sig, name)=>({ sig, name, invoke: (/** @type {any} */ _object,
+        /** @type {number[]} */ args)=>
+    {
+        pointerOut(args[args.length - 1], 0);
+        return E_NOTIMPL;
+    } });
+
+    /** @type {import('../../bridge/com-seam.js').ComMethodDescription[]} */
+    const arrayMethods = [
+        ...IUNKNOWN_METHODS,
+        notHeld('HRESULT BindToHandler(IBindCtx *pbc, REFGUID bhid, REFIID riid, void **ppvOut)',
+            'BindToHandler'),
+        notHeld('HRESULT GetPropertyStore(GETPROPERTYSTOREFLAGS flags, REFIID riid, void **ppv)',
+            'GetPropertyStore'),
+        notHeld('HRESULT GetPropertyDescriptionList(REFPROPERTYKEY keyType, REFIID riid, '
+            + 'void **ppv)', 'GetPropertyDescriptionList'),
+        /** What all the items have, or any with SIATTRIBFLAGS_OR. */
+        { sig: 'HRESULT GetAttributes(SIATTRIBFLAGS AttribFlags, SFGAOF sfgaoMask, '
+            + 'SFGAOF *psfgaoAttribs)', name: 'GetAttributes', invoke: (object, [how, mask, out])=>{
+            const each = object.state.paths.map((/** @type {string} */ path)=>
+                namespace.describe(path)?.attributes ?? 0);
+            const found = (each.reduce((/** @type {number} */ all, /** @type {number} */ one)=>
+                ((how & 0xf) === 2 ? all | one : all & one), (how & 0xf) === 2 ? 0 : -1)
+                & mask) >>> 0;
+            answerOut(out, found);
+            return found === (mask >>> 0) ? S_OK : S_FALSE;
+        } },
+        { sig: 'HRESULT GetCount(DWORD *pdwNumItems)', name: 'GetCount', invoke: (object, [out])=>{
+            answerOut(out, object.state.paths.length);
+            return wholeAddress(out) === 0 ? E_INVALIDARG : S_OK;
+        } },
+        { sig: 'HRESULT GetItemAt(DWORD dwIndex, IShellItem **ppsi)', name: 'GetItemAt',
+            invoke: (object, [index, out])=>{
+                const path = object.state.paths[index >>> 0];
+                return path === undefined ? E_INVALIDARG : pointerOut(out, itemOfPath(path));
+            } },
+        { sig: 'HRESULT EnumItems(IEnumShellItems **ppenumShellItems)', name: 'EnumItems',
+            invoke: (object, [out])=>pointerOut(out, enumerationOf(object.state.paths, 0)) },
+    ];
+
     /**
      * The list a parsing name finds: a full path the namespace has, or one of
      * its `::` names. A relative name is no parsing name.
@@ -426,6 +547,11 @@ export function createShellItems(host, namespace){
     };
 
     return {
+        [ITEMS_OF_PATHS]: { item: itemOfPath,
+            array: (/** @type {string[]} */ paths)=>host.publish(createAdapter({ paths },
+                { [IID_IUNKNOWN]: arrayMethods, [IID_ISHELLITEMARRAY]: arrayMethods }),
+            IID_ISHELLITEMARRAY) },
+
         /**
          * The child's list under its parent: the parent's list when one is
          * given, else the folder's own, else the child's list is absolute.
@@ -439,7 +565,7 @@ export function createShellItems(host, namespace){
                 {
                     return E_INVALIDARG;
                 }
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const own = wholeAddress(child) === 0 ? null : listAt(child);
                 if (own === null)
                 {
@@ -469,7 +595,7 @@ export function createShellItems(host, namespace){
             sig: 'HRESULT SHCreateItemFromIDList(PCIDLIST_ABSOLUTE pidl, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([pidl, riid, out])=>{
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const list = wholeAddress(pidl) === 0 ? null : listAt(pidl);
                 return list === null || wholeAddress(out) === 0 ? E_INVALIDARG
                     : handOut(list, iidAt(riid), out);
@@ -485,7 +611,7 @@ export function createShellItems(host, namespace){
                 + 'REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([name, , riid, out])=>{
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const text = wholeAddress(name) === 0 ? null
                     : guest.wstr(name, 0x8000) ?? null;
                 if (text === null || wholeAddress(out) === 0)
@@ -506,7 +632,7 @@ export function createShellItems(host, namespace){
                 + 'IBindCtx *pbc, REFIID riid, void **ppv)',
             /** @param {number[]} args */
             handler: ([parent, name, , riid, out])=>{
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const above = itemAt(parent);
                 const text = wholeAddress(name) === 0 ? null
                     : guest.wstr(name, 0x8000) ?? null;
@@ -533,7 +659,7 @@ export function createShellItems(host, namespace){
                 {
                     return E_INVALIDARG;
                 }
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 if (wholeAddress(object) === 0)
                 {
                     return E_NOINTERFACE;
@@ -547,7 +673,7 @@ export function createShellItems(host, namespace){
                     return E_NOINTERFACE;
                 }
                 const at = placed(list);
-                answerOut(out, at);
+                answerPtr(out, at);
                 return at ? S_OK : E_OUTOFMEMORY;
             },
         },
@@ -560,7 +686,7 @@ export function createShellItems(host, namespace){
                 {
                     return E_INVALIDARG;
                 }
-                answerOut(out, 0);
+                answerPtr(out, 0);
                 const item = itemAt(object);
                 const folder = item ? undefined : namespace.folderAt(object);
                 const list = item ? item.list

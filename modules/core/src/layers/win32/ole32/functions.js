@@ -57,7 +57,9 @@ import {
     SIGNATURE as OBJREF_SIGNATURE, beginCustomHeader, decodeObjref, encodeObjref,
 } from './objref.js';
 import { utf16z } from '../common/utf16.js';
-import { signed } from '../../../system/signature.js';
+import { signed, partsOf } from '../../../system/signature.js';
+import { struct } from '../../../system/layout.js';
+import { blockLayouts } from '../kernel32/teb.js';
 
 /** HRESULTs this file produces. */
 const S_OK = 0x00000000;
@@ -251,12 +253,11 @@ const APTTYPEQUALIFIER_NONE = 0;
 const APTTYPEQUALIFIER_IMPLICIT_MTA = 1;
 
 /**
- * ole32's per-thread record, where TEB.ReservedForOle points: its flags are
- * the fourth dword, and these three say which apartment the thread entered.
+ * SOleTlsData, ole32's per-thread record, where TEB.ReservedForOle points: these three flags
+ * say which apartment the thread entered.
  */
-const TEB_RESERVED_FOR_OLE = 0xf80;
-const OLETLS_SIZE = 0x40;
-const OLETLS_FLAGS = 12;
+const OLETLS = struct([['pvThreadBase', 'ptr'], ['pSmAllocator', 'ptr'], ['dwApartmentID', 'u32'],
+    ['dwFlags', 'u32'], [null, 'ptr', 12]]);
 const OLETLS_DISABLE_OLE1DDE = 0x40;
 const OLETLS_APARTMENTTHREADED = 0x80;
 const OLETLS_MULTITHREADED = 0x100;
@@ -394,8 +395,6 @@ const MAX_PROGID = 255;
 
 const IID_IMALLOCSPY = '{0000001D-0000-0000-C000-000000000046}';
 const IID_IINITIALIZESPY = '{00000034-0000-0000-C000-000000000046}';
-/** Where a TEB keeps its thread's id: CLIENT_ID.UniqueThread. */
-const TEB_CLIENT_ID_THREAD = 0x24;
 /** The longest clipboard format name read back from user32, in characters. */
 const CLIPBOARD_NAME_UNITS = 256;
 
@@ -412,6 +411,8 @@ const MEMCTX_TASK = 1;
  */
 export function createOleFunctions(host){
     const { guest } = host;
+    const { teb: TEB } = blockLayouts(guest.pointerSize);
+    const OT = OLETLS.at(guest.pointerSize);
 
     const width = pointerWidth(guest.pointerSize);
     /** An IStream::Seek's offset of zero, as the process's width passes it. */
@@ -570,12 +571,17 @@ export function createOleFunctions(host){
      * @param {number[]} outs
      */
     const writeBlanket = outs=>{
-        const values = [RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, 0, RPC_C_AUTHN_LEVEL_CONNECT,
-            RPC_C_IMP_LEVEL_IDENTIFY, 0, EOAC_NONE];
+        const values = [RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, null, RPC_C_AUTHN_LEVEL_CONNECT,
+            RPC_C_IMP_LEVEL_IDENTIFY, null, EOAC_NONE];
         outs.forEach((out, index)=>{
-            if (out !== 0)
+            const value = values[index];
+            if (out !== 0 && value === null)
             {
-                guest.set32(out, values[index]);
+                guest.setPtr(out, 0);
+            }
+            else if (out !== 0)
+            {
+                guest.set32(out, value ?? 0);
             }
         });
     };
@@ -592,22 +598,28 @@ export function createOleFunctions(host){
             interfaces: [{
                 id: IID_ISERVERSECURITY,
                 methods: [
-                    { name: 'QueryBlanket', argBytes: 32,
-                        invoke: (_object, outs)=>{
-                            writeBlanket(outs);
-                            return S_OK;
-                        } },
-                    { name: 'ImpersonateClient', argBytes: 4,
+                    { sig: 'HRESULT QueryBlanket(DWORD *pAuthnSvc, DWORD *pAuthzSvc, OLECHAR '
+                            + '**pServerPrincName, DWORD *pAuthnLevel, DWORD *pImpLevel, void '
+                            + '**pPrivs, DWORD *pCapabilities)',
+                    name: 'QueryBlanket',
+                    invoke: (_object, outs)=>{
+                        writeBlanket(outs);
+                        return S_OK;
+                    } },
+                    { sig: 'HRESULT ImpersonateClient(void)',
+                        name: 'ImpersonateClient',
                         invoke: ()=>{
                             impersonating = true;
                             return S_OK;
                         } },
-                    { name: 'RevertToSelf', argBytes: 4,
+                    { sig: 'HRESULT RevertToSelf(void)',
+                        name: 'RevertToSelf',
                         invoke: ()=>{
                             impersonating = false;
                             return S_OK;
                         } },
-                    { name: 'IsImpersonating', argBytes: 4, invoke: ()=>(impersonating ? 1 : 0) },
+                    { sig: 'BOOL IsImpersonating(void)',
+                        name: 'IsImpersonating', invoke: ()=>(impersonating ? 1 : 0) },
                 ],
             }],
         };
@@ -634,7 +646,8 @@ export function createOleFunctions(host){
         const worker = makeHostObject(CLSID_APARTMENT_WORKER, {
             owned: true,
             interfaces: [{ id: IID_APARTMENT_WORKER, methods: [
-                { name: 'ThreadProc', argBytes: 4,
+                { sig: 'HRESULT ThreadProc(void)',
+                    name: 'ThreadProc',
                     invoke: ()=>body(host.callerThread?.()).then(()=>0) },
             ] }],
         });
@@ -773,10 +786,10 @@ export function createOleFunctions(host){
             }
             guest.setGuid(block, clsid);
             guest.setGuid(block + GUID_SIZE, IID_IPSFACTORYBUFFER);
-            guest.set32(block + GUID_SIZE * 2, 0);
+            guest.setPtr(block + GUID_SIZE * 2, 0);
             const hr = (await (fromServer(clsid, block, block + GUID_SIZE, block + GUID_SIZE * 2,
                 thread) ?? REGDB_E_CLASSNOTREG)) | 0;
-            const factory = guest.u32(block + GUID_SIZE * 2);
+            const factory = guest.ptr(block + GUID_SIZE * 2);
             host.heap.free(block);
             return hr < 0 ? 0 : factory;
         },
@@ -1027,7 +1040,7 @@ export function createOleFunctions(host){
                 return CO_E_DLLNOTFOUND;
             }
             return andThen(scratch(ansi('DllGetClassObject'),
-                name=>procAddress(module >>> 0, name)), (/** @type {number | null} */ entry)=>{
+                name=>procAddress(wholeAddress(module), name)), (/** @type {number | null} */ entry)=>{
                 if (!entry || !host.call)
                 {
                     return CO_E_ERRORINDLL;
@@ -1136,22 +1149,22 @@ export function createOleFunctions(host){
      * @param {any} thread @param {number} flags
      */
     const writeOleFlags = (thread, flags)=>{
-        const teb = thread?.tebAddress >>> 0;
+        const teb = wholeAddress(thread?.tebAddress ?? 0);
         if (!teb)
         {
             return;
         }
         if (!thread.oleRecord)
         {
-            thread.oleRecord = host.heap.allocate(OLETLS_SIZE);
+            thread.oleRecord = host.heap.allocate(OT.SIZE);
             if (thread.oleRecord === 0)
             {
                 return;
             }
-            guest.fill(thread.oleRecord, 0, OLETLS_SIZE);
-            guest.set32(teb + TEB_RESERVED_FOR_OLE, thread.oleRecord);
+            guest.fill(thread.oleRecord, 0, OT.SIZE);
+            guest.setPtr(teb + TEB.RESERVED_FOR_OLE, thread.oleRecord);
         }
-        guest.set32(thread.oleRecord + OLETLS_FLAGS, flags);
+        guest.set32(thread.oleRecord + OT.dwFlags, flags);
     };
 
     /**
@@ -1312,8 +1325,8 @@ export function createOleFunctions(host){
 
     /** The thread's id, where its TEB keeps it: an initialize spy's cookie names it. @param {any} thread */
     const threadIdOf = thread=>{
-        const teb = thread?.tebAddress >>> 0;
-        return teb ? guest.u32(teb + TEB_CLIENT_ID_THREAD) : 0;
+        const teb = wholeAddress(thread?.tebAddress ?? 0);
+        return teb ? guest.u32(teb + TEB.THREAD_ID) : 0;
     };
 
     /** The process's malloc spy, or 0. */
@@ -1395,17 +1408,22 @@ export function createOleFunctions(host){
             return S_OK;
         };
         /** @param {string} name */
-        const unsupported = name=>({ name, argBytes: 4, invoke: ()=>{
+        const unsupported = name=>({ sig: `HRESULT ${name}(void)`, name, invoke: ()=>{
             host.divergence?.(`IObjContext::${name}`, 'reserved, and does nothing here');
             return S_OK;
         } });
-        /** @param {string} name @param {number} argBytes */
-        const property = (name, argBytes)=>({ name, argBytes, invoke: ()=>{
-            host.divergence?.(`IContext::${name}`, 'a context here holds no properties');
+        /** @param {string} sig */
+        const property = sig=>({ sig, name: partsOf(sig).name, invoke: ()=>{
+            host.divergence?.(`IContext::${partsOf(sig).name}`,
+                'a context here holds no properties');
             return E_NOTIMPL;
         } });
-        const contextMethods = [property('SetProperty', 16), property('RemoveProperty', 8),
-            property('GetProperty', 16), property('EnumContextProps', 8)];
+        const contextMethods = [
+            'HRESULT SetProperty(REFGUID rpolicyId, CPFLAGS flags, IUnknown *pUnk)',
+            'HRESULT RemoveProperty(REFGUID rPolicyId)',
+            'HRESULT GetProperty(REFGUID guid, CPFLAGS *pFlags, IUnknown **ppUnk)',
+            'HRESULT EnumContextProps(IEnumContextProps **ppEnumContextProps)',
+        ].map(property);
         /** @type {import('./objects.js').ComClassDefinition} */
         const definition = {
             owned: true,
@@ -1414,12 +1432,14 @@ export function createOleFunctions(host){
                 { id: IID_IOBJCONTEXT, methods: [...contextMethods,
                     ...[1, 2, 3, 4, 5, 6, 7].map(index=>unsupported(`Reserved${index}`))] },
                 { id: IID_ICOMTHREADINGINFO, methods: [
-                    { name: 'GetCurrentApartmentType', argBytes: 8,
+                    { sig: 'HRESULT GetCurrentApartmentType(APTTYPE *pAptType)',
+                        name: 'GetCurrentApartmentType',
                         invoke: (_object, [out])=>{
                             const { kind, answer: hr } = apartmentType();
                             return hr === S_OK ? answer(out, kind) : hr;
                         } },
-                    { name: 'GetCurrentThreadType', argBytes: 8,
+                    { sig: 'HRESULT GetCurrentThreadType(THDTYPE *pThreadType)',
+                        name: 'GetCurrentThreadType',
                         invoke: (_object, [out])=>{
                             const { kind, answer: hr } = apartmentType();
                             return hr === S_OK
@@ -1427,7 +1447,8 @@ export function createOleFunctions(host){
                                     : THDTYPE_PROCESSMESSAGES)
                                 : hr;
                         } },
-                    { name: 'GetCurrentLogicalThreadId', argBytes: 8,
+                    { sig: 'HRESULT GetCurrentLogicalThreadId(GUID *pguid)',
+                        name: 'GetCurrentLogicalThreadId',
                         invoke: (_object, [out])=>{
                             if (!out)
                             {
@@ -1436,7 +1457,8 @@ export function createOleFunctions(host){
                             guest.setGuid(out, logicalThread(host.currentThread()));
                             return S_OK;
                         } },
-                    { name: 'SetCurrentLogicalThreadId', argBytes: 8,
+                    { sig: 'HRESULT SetCurrentLogicalThreadId(REFGUID rguid)',
+                        name: 'SetCurrentLogicalThreadId',
                         invoke: (_object, [id])=>{
                             const thread = host.currentThread();
                             const guid = guidAt(id);
@@ -1449,9 +1471,11 @@ export function createOleFunctions(host){
                         } },
                 ] },
                 { id: IID_ICONTEXTCALLBACK, methods: [
-                    { name: 'ContextCallback', argBytes: 24,
-                        invoke: (object, [callback, data])=>enterContext(object, owner, ownerCaller,
-                            wholeAddress(callback), data >>> 0) },
+                    { sig: 'HRESULT ContextCallback(PFNCONTEXTCALL pfnCallback, ComCallData '
+                            + '*pParam, REFIID riid, int iMethod, IUnknown *pUnk)',
+                    name: 'ContextCallback',
+                    invoke: (object, [callback, data])=>enterContext(object, owner, ownerCaller,
+                        callback, data) },
                 ] },
             ],
         };
@@ -1963,35 +1987,40 @@ export function createOleFunctions(host){
         interfaces: [{
             id: IID_IRUNNINGOBJECTTABLE,
             methods: [
-                { name: 'Register', argBytes: 20,
-                    invoke: async(_object, [flags, unknown, moniker, cookieOut])=>{
-                        if ((flags & ~(ROTFLAGS_REGISTRATIONKEEPSALIVE | ROTFLAGS_ALLOWANYCLIENT))
+                { sig: 'HRESULT Register(DWORD grfFlags, IUnknown *punkObject, IMoniker '
+                        + '*pmkObjectName, DWORD *pdwRegister)',
+                name: 'Register',
+                invoke: async(_object, [flags, unknown, moniker, cookieOut])=>{
+                    if ((flags & ~(ROTFLAGS_REGISTRATIONKEEPSALIVE | ROTFLAGS_ALLOWANYCLIENT))
                             !== 0)
-                        {
-                            return E_INVALIDARG;
-                        }
-                        if (unknown === 0 || moniker === 0
-                            || (cookieOut >>> 0) === 0)
-                        {
-                            return E_INVALIDARG;
-                        }
-                        const made = await runningObjects.register(wholeAddress(unknown),
-                            wholeAddress(moniker),
-                            flags >>> 0, host.callerThread?.());
-                        if (made.hr >= 0)
-                        {
-                            guest.set32(cookieOut, made.cookie);
-                        }
-                        return made.hr;
-                    } },
-                { name: 'Revoke', argBytes: 8,
+                    {
+                        return E_INVALIDARG;
+                    }
+                    if (unknown === 0 || moniker === 0
+                            || cookieOut === 0)
+                    {
+                        return E_INVALIDARG;
+                    }
+                    const made = await runningObjects.register(unknown,
+                        moniker,
+                        flags >>> 0, host.callerThread?.());
+                    if (made.hr >= 0)
+                    {
+                        guest.set32(cookieOut, made.cookie);
+                    }
+                    return made.hr;
+                } },
+                { sig: 'HRESULT Revoke(DWORD dwRegister)',
+                    name: 'Revoke',
                     invoke: (_object, [cookie])=>runningObjects.revoke(cookie >>> 0,
                         host.callerThread?.()) },
-                { name: 'IsRunning', argBytes: 8,
+                { sig: 'HRESULT IsRunning(IMoniker *pmkObjectName)',
+                    name: 'IsRunning',
                     invoke: async(_object, [moniker])=>(moniker === 0 ? E_INVALIDARG
-                        : await runningObjects.find(wholeAddress(moniker), host.callerThread?.())
+                        : await runningObjects.find(moniker, host.callerThread?.())
                             ? S_OK : S_FALSE) },
-                { name: 'GetObject', argBytes: 12,
+                { sig: 'HRESULT GetObject(IMoniker *pmkObjectName, IUnknown **ppunkObject)',
+                    name: 'GetObject',
                     invoke: async(_object, [moniker, out])=>{
                         if (out === 0 || moniker === 0)
                         {
@@ -1999,7 +2028,7 @@ export function createOleFunctions(host){
                         }
                         guest.setPtr(out, 0);
                         const thread = host.callerThread?.();
-                        const entry = await runningObjects.find(wholeAddress(moniker), thread);
+                        const entry = await runningObjects.find(moniker, thread);
                         const pointer = entry ? await runningObjects.take(entry, thread) : 0;
                         if (pointer === 0)
                         {
@@ -2008,9 +2037,10 @@ export function createOleFunctions(host){
                         guest.setPtr(out, pointer);
                         return S_OK;
                     } },
-                { name: 'NoteChangeTime', argBytes: 12,
+                { sig: 'HRESULT NoteChangeTime(DWORD dwRegister, FILETIME *pfiletime)',
+                    name: 'NoteChangeTime',
                     invoke: (_object, [cookie, time])=>{
-                        if ((time >>> 0) === 0)
+                        if (time === 0)
                         {
                             return E_INVALIDARG;
                         }
@@ -2018,23 +2048,26 @@ export function createOleFunctions(host){
                             [guest.u32(time),
                                 guest.u32(time + 4)]) ? S_OK : E_INVALIDARG;
                     } },
-                { name: 'GetTimeOfLastChange', argBytes: 12,
-                    invoke: async(_object, [moniker, time])=>{
-                        if (moniker === 0 || (time >>> 0) === 0)
-                        {
-                            return E_INVALIDARG;
-                        }
-                        const entry = await runningObjects.find(wholeAddress(moniker),
-                            host.callerThread?.());
-                        if (!entry)
-                        {
-                            return MK_E_UNAVAILABLE;
-                        }
-                        guest.set32(time, entry.time[0]);
-                        guest.set32(time + 4, entry.time[1]);
-                        return S_OK;
-                    } },
-                { name: 'EnumRunning', argBytes: 8,
+                { sig: 'HRESULT GetTimeOfLastChange(IMoniker *pmkObjectName, FILETIME '
+                        + '*pfiletime)',
+                name: 'GetTimeOfLastChange',
+                invoke: async(_object, [moniker, time])=>{
+                    if (moniker === 0 || time === 0)
+                    {
+                        return E_INVALIDARG;
+                    }
+                    const entry = await runningObjects.find(moniker,
+                        host.callerThread?.());
+                    if (!entry)
+                    {
+                        return MK_E_UNAVAILABLE;
+                    }
+                    guest.set32(time, entry.time[0]);
+                    guest.set32(time + 4, entry.time[1]);
+                    return S_OK;
+                } },
+                { sig: 'HRESULT EnumRunning(IEnumMoniker **ppenumMoniker)',
+                    name: 'EnumRunning',
                     invoke: async(_object, [out])=>{
                         if (out === 0)
                         {
@@ -2053,7 +2086,7 @@ export function createOleFunctions(host){
                             }
                         }
                         return publishHostObject(CLSID_MONIKER_ENUMERATOR,
-                            monikerEnumerator(monikers, 0), IID_IENUMMONIKER, wholeAddress(out));
+                            monikerEnumerator(monikers, 0), IID_IENUMMONIKER, out);
                     } },
             ],
         }],
@@ -2071,32 +2104,36 @@ export function createOleFunctions(host){
             interfaces: [{
                 id: IID_IENUMMONIKER,
                 methods: [
-                    { name: 'Next', argBytes: 16,
+                    { sig: 'HRESULT Next(ULONG celt, IMoniker **rgelt, ULONG *pceltFetched)',
+                        name: 'Next',
                         invoke: async(_object, [count, into, fetchedOut])=>{
                             let fetched = 0;
                             for (; fetched < (count >>> 0) && next < monikers.length; fetched++)
                             {
                                 const moniker = monikers[next++];
                                 await callMethod(moniker, SLOT_ADD_REF, [], host.callerThread?.());
-                                guest.set32(into + fetched * 4, moniker);
+                                guest.setPtr(into + fetched * guest.pointerSize, moniker);
                             }
-                            if ((fetchedOut >>> 0) !== 0)
+                            if (fetchedOut !== 0)
                             {
                                 guest.set32(fetchedOut, fetched);
                             }
                             return fetched === (count >>> 0) ? S_OK : S_FALSE;
                         } },
-                    { name: 'Skip', argBytes: 8,
+                    { sig: 'HRESULT Skip(ULONG celt)',
+                        name: 'Skip',
                         invoke: (_object, [count])=>{
                             next = Math.min(monikers.length, next + (count >>> 0));
                             return next < monikers.length ? S_OK : S_FALSE;
                         } },
-                    { name: 'Reset', argBytes: 4,
+                    { sig: 'HRESULT Reset(void)',
+                        name: 'Reset',
                         invoke: ()=>{
                             next = 0;
                             return S_OK;
                         } },
-                    { name: 'Clone', argBytes: 8,
+                    { sig: 'HRESULT Clone(IEnumMoniker **ppenum)',
+                        name: 'Clone',
                         invoke: async(_object, [out])=>{
                             for (const moniker of monikers)
                             {
@@ -2104,7 +2141,7 @@ export function createOleFunctions(host){
                             }
                             return publishHostObject(CLSID_MONIKER_ENUMERATOR,
                                 monikerEnumerator([...monikers], next), IID_IENUMMONIKER,
-                                wholeAddress(out));
+                                out);
                         } },
                 ],
             }],
@@ -2336,42 +2373,51 @@ export function createOleFunctions(host){
         interfaces: [{
             id: IID_IMARSHAL,
             methods: [
-                { name: 'GetUnmarshalClass', argBytes: 28,
-                    invoke: (_object, [, , , , , out])=>{
-                        guest.setGuid(out, CLSID_STD_MARSHAL);
-                        return S_OK;
-                    } },
-                { name: 'GetMarshalSizeMax', argBytes: 28,
-                    invoke: (_object, [, , , , , out])=>{
-                        guest.set32(out, OBJREF_BYTES);
-                        return S_OK;
-                    } },
-                { name: 'MarshalInterface', argBytes: 28,
-                    invoke: (_object, [stream, riid, pointer, , , flags])=>{
-                        const iid = guidAt(riid);
-                        return iid === null ? E_INVALIDARG : standardMarshal(wholeAddress(stream),
-                            iid, wholeAddress(pointer), flags >>> 0, host.callerThread?.());
-                    } },
-                { name: 'UnmarshalInterface', argBytes: 16,
+                { sig: 'HRESULT GetUnmarshalClass(REFIID riid, void *pv, DWORD dwDestContext, '
+                        + 'void *pvDestContext, DWORD mshlflags, CLSID *pCid)',
+                name: 'GetUnmarshalClass',
+                invoke: (_object, [, , , , , out])=>{
+                    guest.setGuid(out, CLSID_STD_MARSHAL);
+                    return S_OK;
+                } },
+                { sig: 'HRESULT GetMarshalSizeMax(REFIID riid, void *pv, DWORD dwDestContext, '
+                        + 'void *pvDestContext, DWORD mshlflags, DWORD *pSize)',
+                name: 'GetMarshalSizeMax',
+                invoke: (_object, [, , , , , out])=>{
+                    guest.set32(out, OBJREF_BYTES);
+                    return S_OK;
+                } },
+                { sig: 'HRESULT MarshalInterface(IStream *pStm, REFIID riid, void *pv, DWORD '
+                        + 'dwDestContext, void *pvDestContext, DWORD mshlflags)',
+                name: 'MarshalInterface',
+                invoke: (_object, [stream, riid, pointer, , , flags])=>{
+                    const iid = guidAt(riid);
+                    return iid === null ? E_INVALIDARG : standardMarshal(stream,
+                        iid, pointer, flags >>> 0, host.callerThread?.());
+                } },
+                { sig: 'HRESULT UnmarshalInterface(IStream *pStm, REFIID riid, void **ppv)',
+                    name: 'UnmarshalInterface',
                     invoke: async(_object, [stream, riid, out])=>{
                         const thread = host.callerThread?.();
                         guest.setPtr(out, 0);
-                        const packet = await readObjref(wholeAddress(stream), thread);
+                        const packet = await readObjref(stream, thread);
                         return packet?.kind === 'standard'
-                            ? standardUnmarshal(packet, wholeAddress(riid), wholeAddress(out),
+                            ? standardUnmarshal(packet, riid, out,
                                 thread)
                             : RPC_E_INVALID_OBJREF;
                     } },
-                { name: 'ReleaseMarshalData', argBytes: 8,
+                { sig: 'HRESULT ReleaseMarshalData(IStream *pStm)',
+                    name: 'ReleaseMarshalData',
                     invoke: async(_object, [stream])=>{
                         const thread = host.callerThread?.();
-                        const packet = await readObjref(wholeAddress(stream), thread);
+                        const packet = await readObjref(stream, thread);
                         const channel = remote();
                         return packet?.kind === 'standard' && channel
                             ? channel.releaseReference(packet.decoded.reference, thread)
                             : RPC_E_INVALID_OBJREF;
                     } },
-                { name: 'DisconnectObject', argBytes: 8,
+                { sig: 'HRESULT DisconnectObject(DWORD dwReserved)',
+                    name: 'DisconnectObject',
                     invoke: async()=>{
                         if (bound !== 0)
                         {
@@ -2385,7 +2431,7 @@ export function createOleFunctions(host){
 
     /**
      * The free-threaded marshaler: within the process the object's own
-     * pointer -- its flags, the pointer, a word and a GUID -- since any of
+     * pointer - its flags, the pointer in eight bytes and a GUID - since any of
      * the process's threads may call it; to another process the standard
      * marshaler's packet. An aggregate's IMarshal counts on this object, not
      * on its outer one.
@@ -2403,66 +2449,75 @@ export function createOleFunctions(host){
         const readPacket = async(stream, thread)=>{
             const bytes = await readStream(stream, FREE_THREADED_BYTES, thread);
             return bytes && bytes.length === FREE_THREADED_BYTES
-                ? { flags: wordOf(bytes, 0), pointer: wordOf(bytes, 4) } : null;
+                ? { flags: wordOf(bytes, 0),
+                    pointer: wordOf(bytes, 4) + wordOf(bytes, 8) * 2 ** 32 } : null;
         };
         return {
             interfaces: [{
                 id: IID_IMARSHAL,
                 methods: [
-                    { name: 'GetUnmarshalClass', argBytes: 28,
-                        invoke: (_object, [, , context, , , out])=>{
-                            guest.setGuid(out, inProcess(context >>> 0)
-                                ? CLSID_IN_PROC_FREE_MARSHALER : CLSID_STD_MARSHAL);
-                            return S_OK;
-                        } },
-                    { name: 'GetMarshalSizeMax', argBytes: 28,
-                        invoke: (_object, [, , context, , , out])=>{
-                            guest.set32(out,
-                                inProcess(context >>> 0) ? FREE_THREADED_BYTES
-                                    : OBJREF_BYTES);
-                            return S_OK;
-                        } },
-                    { name: 'MarshalInterface', argBytes: 28,
-                        invoke: async(_object, [stream, riid, pointer, context, , flags])=>{
-                            const thread = host.callerThread?.();
-                            const iid = guidAt(riid);
-                            if (iid === null)
-                            {
-                                return E_INVALIDARG;
-                            }
-                            if (!inProcess(context >>> 0))
-                            {
-                                return standardMarshal(wholeAddress(stream), iid,
-                                    wholeAddress(pointer),
-                                    flags >>> 0, thread);
-                            }
-                            const found = await queryPointer(wholeAddress(pointer), iid, thread);
-                            if (found === 0)
-                            {
-                                return E_NOINTERFACE;
-                            }
-                            // A weak table's packet keeps nothing alive.
-                            if ((flags & MSHLFLAGS_TABLEWEAK) !== 0)
-                            {
-                                await callMethod(found, SLOT_RELEASE, [], thread);
-                            }
-                            const bytes = new Uint8Array(FREE_THREADED_BYTES);
-                            const view = new DataView(bytes.buffer);
-                            view.setUint32(0, flags >>> 0, true);
-                            view.setUint32(4, found >>> 0, true);
-                            return writeStream(wholeAddress(stream), bytes, thread);
-                        } },
-                    { name: 'UnmarshalInterface', argBytes: 16,
+                    { sig: 'HRESULT GetUnmarshalClass(REFIID riid, void *pv, DWORD '
+                            + 'dwDestContext, void *pvDestContext, DWORD mshlflags, CLSID *pCid)',
+                    name: 'GetUnmarshalClass',
+                    invoke: (_object, [, , context, , , out])=>{
+                        guest.setGuid(out, inProcess(context >>> 0)
+                            ? CLSID_IN_PROC_FREE_MARSHALER : CLSID_STD_MARSHAL);
+                        return S_OK;
+                    } },
+                    { sig: 'HRESULT GetMarshalSizeMax(REFIID riid, void *pv, DWORD '
+                            + 'dwDestContext, void *pvDestContext, DWORD mshlflags, DWORD '
+                            + '*pSize)',
+                    name: 'GetMarshalSizeMax',
+                    invoke: (_object, [, , context, , , out])=>{
+                        guest.set32(out,
+                            inProcess(context >>> 0) ? FREE_THREADED_BYTES
+                                : OBJREF_BYTES);
+                        return S_OK;
+                    } },
+                    { sig: 'HRESULT MarshalInterface(IStream *pStm, REFIID riid, void *pv, DWORD '
+                            + 'dwDestContext, void *pvDestContext, DWORD mshlflags)',
+                    name: 'MarshalInterface',
+                    invoke: async(_object, [stream, riid, pointer, context, , flags])=>{
+                        const thread = host.callerThread?.();
+                        const iid = guidAt(riid);
+                        if (iid === null)
+                        {
+                            return E_INVALIDARG;
+                        }
+                        if (!inProcess(context >>> 0))
+                        {
+                            return standardMarshal(stream, iid,
+                                pointer,
+                                flags >>> 0, thread);
+                        }
+                        const found = await queryPointer(pointer, iid, thread);
+                        if (found === 0)
+                        {
+                            return E_NOINTERFACE;
+                        }
+                        // A weak table's packet keeps nothing alive.
+                        if ((flags & MSHLFLAGS_TABLEWEAK) !== 0)
+                        {
+                            await callMethod(found, SLOT_RELEASE, [], thread);
+                        }
+                        const bytes = new Uint8Array(FREE_THREADED_BYTES);
+                        const view = new DataView(bytes.buffer);
+                        view.setUint32(0, flags >>> 0, true);
+                        view.setBigUint64(4, BigInt(wholeAddress(found)), true);
+                        return writeStream(stream, bytes, thread);
+                    } },
+                    { sig: 'HRESULT UnmarshalInterface(IStream *pStm, REFIID riid, void **ppv)',
+                        name: 'UnmarshalInterface',
                         invoke: async(_object, [stream, riid, out])=>{
                             const thread = host.callerThread?.();
                             guest.setPtr(out, 0);
-                            const packet = await readPacket(wholeAddress(stream), thread);
+                            const packet = await readPacket(stream, thread);
                             if (!packet)
                             {
                                 return RPC_E_INVALID_OBJREF;
                             }
                             const hr = (await callMethod(packet.pointer, SLOT_QUERY_INTERFACE,
-                                [wholeAddress(riid), wholeAddress(out)], thread)) | 0;
+                                [riid, out], thread)) | 0;
                             // A normal packet's reference is the reader's now.
                             const table = MSHLFLAGS_TABLESTRONG | MSHLFLAGS_TABLEWEAK;
                             if ((packet.flags & table) === 0)
@@ -2471,10 +2526,11 @@ export function createOleFunctions(host){
                             }
                             return hr;
                         } },
-                    { name: 'ReleaseMarshalData', argBytes: 8,
+                    { sig: 'HRESULT ReleaseMarshalData(IStream *pStm)',
+                        name: 'ReleaseMarshalData',
                         invoke: async(_object, [stream])=>{
                             const thread = host.callerThread?.();
-                            const packet = await readPacket(wholeAddress(stream), thread);
+                            const packet = await readPacket(stream, thread);
                             if (!packet)
                             {
                                 return RPC_E_INVALID_OBJREF;
@@ -2486,7 +2542,8 @@ export function createOleFunctions(host){
                             return S_OK;
                         } },
                     // What it marshaled is the object itself: nothing to cut.
-                    { name: 'DisconnectObject', argBytes: 8, invoke: ()=>S_OK },
+                    { sig: 'HRESULT DisconnectObject(DWORD dwReserved)',
+                        name: 'DisconnectObject', invoke: ()=>S_OK },
                 ],
             }],
         };
@@ -2628,7 +2685,7 @@ export function createOleFunctions(host){
         guest,
         heap: host.heap,
         taskAlloc: bytes=>host.heap.allocate(bytes >>> 0),
-        taskFree: address=>((address >>> 0) === 0 ? 0 : host.heap.free(address >>> 0)),
+        taskFree: address=>(address === 0 ? 0 : host.heap.free(wholeAddress(address))),
         callMethod,
         callerThread: ()=>host.callerThread?.(),
         registry: host.registry,
@@ -3169,17 +3226,18 @@ export function createOleFunctions(host){
             sig: 'HRESULT OleInitialize(LPVOID pvReserved)',
             handler: ()=>{
                 const thread = host.currentThread();
-                return andThen(spiedEnter(COINIT_APARTMENTTHREADED), (/** @type {number} */ answer)=>{
-                    oleStarted ||= answer === S_OK || answer === S_FALSE;
-                    if (answer === S_OK || answer === S_FALSE)
-                    {
+                return andThen(spiedEnter(COINIT_APARTMENTTHREADED),
+                    (/** @type {number} */ answer)=>{
+                        oleStarted ||= answer === S_OK || answer === S_FALSE;
+                        if (answer === S_OK || answer === S_FALSE)
+                        {
                         // Counted apart from the apartment: the clipboard and a
                         // drag need OleInitialize, not only CoInitialize.
-                        const apartment = thread.ole32;
-                        apartment.oleDepth = (apartment.oleDepth ?? 0) + 1;
-                    }
-                    return answer;
-                });
+                            const apartment = thread.ole32;
+                            apartment.oleDepth = (apartment.oleDepth ?? 0) + 1;
+                        }
+                        return answer;
+                    });
             },
         },
 
@@ -3438,22 +3496,25 @@ export function createOleFunctions(host){
                     {
                         const factory = host.makeObject(clsid, {
                             interfaces: [{ id: IID_ICLASSFACTORY, methods: [
-                                { name: 'CreateInstance', argBytes: 16,
-                                    /** @param {any} _object @param {number[]} args */
-                                    invoke: (_object, [outer, wanted, into])=>{
-                                        const asked = guidAt(wanted);
-                                        if (into === 0)
-                                        {
-                                            return E_POINTER;
-                                        }
-                                        guest.setPtr(into, 0);
-                                        return asked === null
-                                            ? E_INVALIDARG
-                                            : createBuiltIn(clsid, outer, asked,
-                                                wholeAddress(into));
-                                    } },
+                                { sig: 'HRESULT CreateInstance(IUnknown *pUnkOuter, REFIID riid, '
+                                        + 'void **ppvObject)',
+                                name: 'CreateInstance',
+                                /** @param {any} _object @param {number[]} args */
+                                invoke: (_object, [outer, wanted, into])=>{
+                                    const asked = guidAt(wanted);
+                                    if (into === 0)
+                                    {
+                                        return E_POINTER;
+                                    }
+                                    guest.setPtr(into, 0);
+                                    return asked === null
+                                        ? E_INVALIDARG
+                                        : createBuiltIn(clsid, outer, asked,
+                                            into);
+                                } },
                                 // Nothing here is unloaded, so there is nothing to keep loaded.
-                                { name: 'LockServer', argBytes: 8, invoke: ()=>S_OK },
+                                { sig: 'HRESULT LockServer(BOOL fLock)',
+                                    name: 'LockServer', invoke: ()=>S_OK },
                             ] }],
                         });
                         if (!factory.queryInterface(iid))
@@ -3757,7 +3818,7 @@ export function createOleFunctions(host){
                 }
                 return callMethod(wholeAddress(proxy), SLOT_ADD_REF, [],
                     host.callerThread?.()).then(()=>{
-                    guest.set32(out, wholeAddress(proxy));
+                    guest.setPtr(out, wholeAddress(proxy));
                     return S_OK;
                 });
             },
@@ -4888,7 +4949,7 @@ export function createOleFunctions(host){
                     return E_INVALIDARG;
                 }
                 const held = threadState(host.currentThread()).state;
-                guest.set32(out, held);
+                guest.setPtr(out, held);
                 if (held === 0)
                 {
                     return S_FALSE;

@@ -175,7 +175,7 @@ test('ImmIsUIMessage knows the IME messages and hands them to the window it is g
     const sent = [];
     const imm = /** @type {any} */ (createImmFunctions({
         guest: guestOver(new Uint8Array(16)),
-        sendMessage: (hwnd, message, wParam, lParam)=>{
+        sendMessage: ([hwnd, message, wParam, lParam])=>{
             sent.push([hwnd, message, wParam, lParam]);
             return 0;
         },
@@ -188,6 +188,15 @@ test('ImmIsUIMessage knows the IME messages and hands them to the window it is g
     assert.equal(imm.ImmIsUIMessageA.handler([0x40, 0x10d, 3, 4]), 1);
     assert.equal(imm.ImmIsUIMessageA.handler([0x40, 0x100, 3, 4]), 0);
     assert.deepEqual(sent, [[0x40, 0x10d, 3, 4]], 'only the IME message reaches it');
+});
+
+test('ImmEscape reaches no input method', ()=>{
+    const m = machine();
+    for (const name of ['ImmEscapeA', 'ImmEscapeW'])
+    {
+        assert.equal(m.imm[name].handler([0, 0, 3, 0]), 0);
+        assert.equal(argBytesOf(m.imm[name]), 16);
+    }
 });
 
 test('ImmGetVirtualKey: no input context took a key, so VK_PROCESSKEY', ()=>{

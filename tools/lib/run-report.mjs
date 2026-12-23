@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { storesOnCode } from '../../modules/cork/src/runtime/code-granules.js';
+
 /**
  * The run-level lines of a game report (`tools/run/game.mjs`): which process
  * the report is of, and the run's cache as its keeper stood. Both are the
@@ -14,53 +16,26 @@
 const mib = bytes=>(bytes / (1024 * 1024)).toFixed(1);
 
 /**
- * The functions the translator kept in the run's cache, in one line: of a batch's regions
- * how many were kept, taken, or not kept and why; of a relink's or merge's how many were
- * taken, or emitted again and why; and the puts the cache refused for room, and how long
- * relinks were held (cork's `keptBatch`, `keptRelink`, `keptNotStored`, `keptWaits`).
+ * Whence a relink's functions came, in one line: taken from the store's modules, or emitted
+ * again and why, and how long relinks were held for records on the disk (cork's `relinkHow`,
+ * `relinkWaits`).
  *
  * @param {any} cork  a runtime's diagnostics
  * @returns {string}
  */
-export function describeKept(cork){
-    if (cork?.keptBatch === undefined)
+export function describeRelinked(cork){
+    if (cork?.relinkHow === undefined)
     {
-        return 'kept functions: not measured';
+        return 'relinked functions: not measured';
     }
-    /** @param {Record<string, number>} counted */
-    const parts = counted=>{
-        const all = Object.values(counted).reduce((sum, n)=>sum + n, 0);
-        return all === 0 ? 'none' : `${all}: ${Object.entries(counted)
-            .sort((a, b)=>b[1] - a[1]).map(([why, n])=>`${why} ${n}`).join(', ')}`;
-    };
-    const waits = cork.keptWaits;
-    return `kept functions: batches ${parts(cork.keptBatch)}; relinks ${parts(cork.keptRelink)}`
-        + `; puts refused for room ${cork.keptNotStored ?? 'not measured'}`
-        + `; relinks held for functions on the disk ${waits ? `${waits.chunks} chunks, `
-            + `${waits.ms.toFixed(0)} ms, longest ${waits.longestMs.toFixed(0)} ms, `
-            + `${waits.notBack} of ${waits.away} functions not back` : 'not measured'}`
-        + bodiesOf(cork.kept?.bodies);
-}
-
-/** The kept functions by how often each was read again (cork's `kept.bodies`), for a run
- * under `timings`. @param {any} bodies */
-function bodiesOf(bodies){
-    if (bodies === undefined)
-    {
-        return '; read again: not measured';
-    }
-    /** @param {{ bodies: number, bytes: number }} one */
-    const said = one=>`${one.bodies} (${mib(one.bytes)} MiB)`;
-    const { waiting, adopted, emittedAnew, gone } = bodies.unread;
-    const { elsewhere } = bodies;
-    return `; written ${said(bodies.written)}: never read ${said(bodies.neverRead)} - not`
-        + ` relinked yet ${said(waiting)}, relinked elsewhere ${said(adopted)}, emitted anew`
-        + ` ${said(emittedAnew)}, no region's ${said(gone)} -, once`
-        + ` ${said(bodies.readOnce)}, more ${said(bodies.readMore)}, of regions relinked`
-        + ` ${said(bodies.relinked)}; another runtime's ${elsewhere.bodies}, read`
-        + ` ${elsewhere.reads} times, ${elsewhere.byBatches} of them by batches,`
-        + ` ${elsewhere.afterWriter} after its writer's relink, ${elsewhere.afterOther} after`
-        + ' another\'s';
+    const counted = Object.entries(cork.relinkHow).sort((a, b)=>b[1] - a[1]);
+    const all = counted.reduce((sum, [, n])=>sum + n, 0);
+    const waits = cork.relinkWaits;
+    return `relinked functions: ${all}${all === 0 ? ''
+        : `: ${counted.map(([how, n])=>`${how} ${n}`).join(', ')}`}; held for records on the disk`
+        + ` ${waits.chunks} chunks, ${waits.ms.toFixed(0)} ms, longest`
+        + ` ${waits.longestMs.toFixed(0)} ms; ${waits.away} records not there, ${waits.notBack} not`
+        + ' waited for';
 }
 
 /**
@@ -79,51 +54,88 @@ export function describeBatchRooms(cork){
             + ` ${rooms.longestMs.toFixed(2)} ms`;
 }
 
-/** @param {Record<string, number>} of  what a runtime's end of the journal counted */
-const saidOfJournal = of=>`wrote ${of.writes}, in ${of.windows} windows of ${of.records}`
-    + (of.windows === 0 ? ` (${of.pagesNow} pages so far)`
-        : ` on ${(of.pages / of.windows).toFixed(0)} pages each, ${of.mostPages} at most, the`
-            + ` busiest page ${(100 * of.busiest / of.windows / of.records).toFixed(0)} % of one`)
-    + `; ${of.readings} readings found ${of.waiting} records, ${of.mostWaiting} at most`;
-
 /**
- * How often the executors' journal of code writes lapped a runtime, in one line (cork's
- * `journalLaps`): each lap checks every region against its bytes. And what was written to it
- * and found waiting there, which says whether a longer one or an entry a page would do.
+ * What went between the executors of a process of the stores into code, in one line (cork's
+ * `codeMarks`): the stores each told the others, those that marked a page not waiting already,
+ * and the looks that found pages.
  *
  * @param {any} cork  a runtime's diagnostics
  * @returns {string}
  */
-export function describeLaps(cork){
-    const one = cork?.journalLaps;
-    return one === undefined ? 'journal laps: not measured'
-        : `journal laps: ${one.laps}; ${one.checked} regions checked, ${one.dropped} dropped,`
-            + ` ${one.ms?.toFixed(1)} ms, longest ${one.longestMs?.toFixed(1)} ms`
-            + (one.journal === undefined ? '' : `; ${saidOfJournal(one.journal)}`);
+export function describeCodeMarks(cork){
+    const one = cork?.codeMarks;
+    return one === undefined ? 'code marks: not measured'
+        : `code marks: ${one.stores} stores told the other executors, ${one.marked} new to one;`
+            + ` ${one.looks} looks found ${one.pages} pages`;
 }
 
 /**
- * Whether the modules a runtime stored were read again, in one line (cork's `storedModules`,
- * for a run under `timings`).
+ * What an executor took of the translations stored before it, in one line: its hits and
+ * misses, and the regions it cut out of stored batches rather than take those whole.
  *
  * @param {any} cork  a runtime's diagnostics
  * @returns {string}
  */
-export function describeStoredModules(cork){
-    const stored = cork?.storedModules;
-    if (stored === undefined)
+export function describeStart(cork){
+    const cut = cork?.cutBatches;
+    if (cut === undefined)
     {
-        return 'stored modules: not measured';
+        return 'stored translations: not measured';
     }
-    /** @param {{ modules: number, bytes: number }} one */
-    const said = one=>`${one.modules} (${mib(one.bytes)} MiB)`;
-    const { replaced } = stored;
-    return `stored modules: put ${said(stored.put)}; read first here, put in this run`
-        + ` ${said(stored.read)}, in an earlier one ${said(stored.readFromEarlierRun)};`
-        + ` replaced by a relink ${said(replaced)}, no one having read`
-        + ` ${said(stored.replacedUnread)}, after`
-        + ` ${(stored.replacedMs / 1000 / Math.max(1, replaced.modules)).toFixed(1)} s on average,`
-        + ` ${(stored.replacedLongestMs / 1000).toFixed(1)} s at most`;
+    return `stored translations: ${cork.cacheHits} of ${cork.cacheHits + cork.cacheMisses} regions`
+        + ` taken; ${cut.regions} cut out of ${cut.batches} batches (${mib(cut.bytes)} MiB) in`
+        + ` ${cut.cuts} cuts (${mib(cut.spent)} MiB), ${cut.whole} of those batches taken whole`
+        + ` since; holds ${cork.heldModules} modules, ${mib(cork.heldBytes)} MiB`;
+}
+
+/**
+ * Of the pages of code an executor dropped for stores there, how many had no region whose
+ * bytes a store had changed, in one line (cork's `codeMarks.drops`): translations thrown away
+ * for nothing, by the finder of the store and at an executor's look at the others'.
+ *
+ * @param {any} cork  a runtime's diagnostics
+ * @returns {string}
+ */
+export function describeCodeDrops(cork){
+    const drops = cork?.codeMarks?.drops;
+    if (drops === undefined)
+    {
+        return 'code drops: not measured';
+    }
+    /** @param {{ pages: number, unchanged: number, regions: number, same: number }} by */
+    const said = by=>`${by.pages} pages, ${by.unchanged} with no byte of a region changed;`
+        + ` ${by.regions} regions, ${by.same} unchanged`;
+    return `code drops: at its own stores ${said(drops.found)}; at a look ${said(drops.looked)};`
+        + ` counted in ${drops.ms.toFixed(0)} ms`;
+}
+
+/**
+ * Where the stores into code fell, over a process's executors, in one line (cork's
+ * `codeMarks.granules`, joined by `storesOnCode`): on bytes near code, which must leave
+ * translated code, or on data between a page's code, which leaves it for its place alone.
+ *
+ * @param {any} own  the process's own executor's diagnostics
+ * @param {{ index: number, cork?: any, answer?: string | null }[]} remotes  the others' rows
+ * @returns {string}
+ */
+export function describeStoresOnCode(own, remotes){
+    const rows = [{ index: 0, cork: own }, ...remotes];
+    const silent = rows.filter(row=>row.cork?.codeMarks?.granules === undefined);
+    if (remotes.length === 0 || silent.length > 0)
+    {
+        // Of some executors alone, code that one dropped would count as none.
+        return `stores on code: not measured${silent.map(({ index, answer })=>
+            `; executor ${index}: ${answer ?? 'counts none'}`).join('')}`;
+    }
+    const each = rows.map(row=>row.cork.codeMarks.granules);
+    const { on, beside, unknown, unplaced, long, pages } = storesOnCode(each);
+    const all = Math.max(1, on + beside + unknown + unplaced);
+    const share = (/** @type {number} */ n)=>`${n} (${(100 * n / all).toFixed(1)} %)`;
+    return `stores on code: in 32 bytes with code ${share(on)}, beside the page's code`
+        + ` ${share(beside)}, on a page nobody dropped code of ${share(unknown)}, not followed`
+        + ` ${share(unplaced)}; ${long} longer than 32 bytes; ${pages.length} pages, the busiest`
+        + ` ${pages.slice(0, 6).map(one=>`0x${one.page.toString(16)}: ${one.stores}, ${one.beside}`
+            + ` beside, code in ${one.granules} of 128`).join('; ')}`;
 }
 
 /**
@@ -175,6 +187,10 @@ export function describeStoreModules(figures){
         + ` ${figures.retired ?? 'not measured'} retired after replacement or eviction`;
 }
 
+/** The longest call of the disk within a hold. @param {any} call @returns {string} */
+const holdCall = call=>(call ? ` (${call.call} ${call.file} ${call.ms.toFixed(1)}, ${
+    call.bytes} bytes)` : '');
+
 /**
  * The run's cache in one line: its budget, the segments and bytes placed now
  * and at most, hot and cold bodies, what went to the run's folder and back.
@@ -195,11 +211,25 @@ export function describeRunCache(figures){
         + ` (${mib(figures.coldBytes)} MiB), written ${figures.written}`
         + ` (${mib(figures.writtenBytes)} MiB), cooled ${figures.cooled ?? 0},`
         + ` raised ${figures.raised ?? 0}, gone ${figures.gone},`
-        + ` refused for room ${figures.refusedRoom ?? 0}, too large ${figures.refusedLarge ?? 0}`
+        + ` refused for room ${figures.refusedRoom ?? 0}, too large ${figures.refusedLarge ?? 0},`
+        + ` room asked ${figures.roomAsked ?? 'not measured'},`
+        + ` pages given to the run's memory ${figures.gaveForDemand ?? 'not measured'},`
+        + ` its thread held at most ${figures.holdMsPeak === undefined ? 'not measured'
+            : Object.entries(figures.holdMsPeak).map(([what, ms])=>`${what} ${ms.toFixed(1)}${
+                holdCall(figures.holdDiskPeak?.[what])}`).join(', ') + ' ms'}`
+        + (figures.openFlushes === undefined ? '' : `, at its open ${figures.openFlushes} flushes`
+            + ` of what a run before left (${figures.openFlushMs.toFixed(1)} ms, at most`
+            + ` ${figures.openFlushMsPeak.toFixed(1)}), ${figures.sumsChecked} bodies held against`
+            + ` their sums, ${figures.sumsWrong} of them wrong`)
         + describeSpaces(figures.spaces)
         + (figures.roundingBytesPeak === undefined ? '; at the most placed: not measured'
             : `; at the most placed (${mib(figures.placedBytesPeak)} MiB), rounding`
-                + ` ${mib(figures.roundingBytesPeak)} MiB${describeSpaces(figures.spacesPeak)}`);
+                + ` ${mib(figures.roundingBytesPeak)} MiB`
+                // Weighed short of the peak: said at what, as their blocks do not add up to it.
+                + (figures.spacesPeakAt === undefined
+                    || figures.spacesPeakAt === figures.placedBytesPeak ? ''
+                    : `, the spaces weighed at ${mib(figures.spacesPeakAt)} MiB`)
+                + describeSpaces(figures.spacesPeak));
 }
 
 /** What rounding to blocks costs a space: a share of the blocks it holds. */
@@ -321,7 +351,14 @@ export function describeLinks(result){
     for (const one of result.executors?.remotes ?? [])
     {
         describe(`to executor ${one.index}`, one.said);
-        describe(`from executor ${one.index}`, one.spent?.waits);
+        if (one.spent?.waits)
+        {
+            describe(`from executor ${one.index}`, one.spent.waits);
+        }
+        else
+        {
+            lines.push(`from executor ${one.index}: ${one.answer ?? 'not measured'}`);
+        }
     }
     return lines.length ? lines : ['link calls: not measured'];
 }
@@ -339,6 +376,24 @@ export function describeFrameAudit(audit){
 }
 
 /**
+ * How a flat process stands to its one run: why its code left it and how its frames lay then,
+ * and how they lie now. The waits are of the homes the run's cache had to be moved out of.
+ * @param {{ runHomes: any, runLeft: any }} cork
+ */
+export function describeRun({ runHomes, runLeft }){
+    const homes = (/** @type {any} */ at)=>`${at.strays} frames off their homes,`
+        + ` ${at.kept} of them for what others have there${at.kept === 0 ? ''
+            : ` in ${at.pieces} pieces: ${at.largest.map((/** @type {any} */ one)=>
+                `${one.length} at 0x${(one.frame * 0x10000).toString(16)}`).join(', ')}`};`
+        + ` ${at.wentHome}`
+        + ` gone home before; homes waited for ${at.homeWaits} times,`
+        + ` ${(at.homeWaitUs / 1000).toFixed(1)} ms in all,`
+        + ` ${(at.homeWaitMostUs / 1000).toFixed(1)} at most`;
+    return (runLeft ? `its run left after ${runLeft.after} instructions: ${runLeft.why}`
+        + ` (then ${homes(runLeft)}); ` : 'its run kept; ') + `now ${homes(runHomes)}`;
+}
+
+/**
  * A run can cross kinds. Backing counts include pages since evicted.
  * @param {any} runs @param {any} [backing]
  */
@@ -351,7 +406,12 @@ export function describeFrames(runs, backing){
         : `backed since open: map ${(backing.mapped - backing.zeroFaults) >>> 0},`
             + ` ZERO ${backing.zeroFaults}, fill ${backing.filled}, disk ${backing.pagesIn},`
             + ` lend ${backing.lent}; placement: alternate ${backing.alternatePages},`
-            + ` single takes ${backing.fallbackPages}, spaces ${backing.pages.spaces}`;
+            + ` single takes ${backing.fallbackPages}, spaces ${backing.pages.spaces};`
+            // A frame's fault answered `real` found it closed, not backed, or brought back
+            // by another thread first; one of these is behind an access violation.
+            + ` faults: real ${backing.realFaults}, later ${backing.later}, brought back`
+            + ` ${backing.pagesIn + backing.touched + backing.cancelled}, timed out`
+            + ` ${backing.waitTimedOut}, failed ${backing.restoreFailed + backing.fillFailed}`;
     const callers = backing?.callers
         ? Object.entries(/** @type {Record<string, number[]>} */ (backing.callers))
             .map(([name, counts])=>`${name} ${counts.join('/')}`).join(', ') || 'none'

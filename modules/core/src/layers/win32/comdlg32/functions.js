@@ -5,19 +5,15 @@
  */
 
 /**
- * comdlg32 - the common dialogs, which need somebody to answer them.
+ * comdlg32 - the common dialogs.
  *
- * There is no person in front of a file dialog here, so both of these return
- * FALSE. That is not a failure: FALSE with an extended error of zero is exactly
- * how these report that the dialog was dismissed without choosing anything, and
- * every program that opens one handles being cancelled. Inventing a filename
- * would send it off to open a file nobody asked for.
+ * GetOpenFileName and GetSaveFileName show a dialog a person answers
+ * (open-file-name.js, file-dialog.js); an unattended run, with nobody to
+ * answer, is told it was cancelled, and the journal says so. FALSE with an
+ * extended error of zero is a dialog left without choosing, which every
+ * program handles; with a code, the dialog itself went wrong.
  *
- * The distinction matters enough to keep the extended error separate: FALSE
- * with a non-zero code means the dialog itself went wrong, and a program may
- * report that to the user as a fault. Cancelled is not a fault.
- *
- * The colour and font pickers are cancelled the same way. The print dialogs
+ * The colour and font pickers are cancelled at once. The print dialogs
  * answer what Windows answers on a machine with no printer installed: there
  * is no default printer (PDERR_NODEFAULTPRN), whether the program asked for
  * the dialog or only for the default's settings. Every one of them checks its
@@ -31,8 +27,13 @@
  * a program's own mistake is still reported as its own.
  */
 
+import { after } from '../common/after.js';
 import { createRefusals } from '../common/refusal.js';
 import { signed } from '../../../system/signature.js';
+import { createFileDialog } from './file-dialog.js';
+import { createItemDialogs } from './item-dialog.js';
+import { ITEM_DIALOGS } from './itemdialog.js';
+import { createOpenFileName } from './open-file-name.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -40,26 +41,15 @@ import { signed } from '../../../system/signature.js';
  */
 const WHOLE_NAME = 32767;
 
+/** @typedef {Pick<import('./item-dialog.js').ItemHost, 'callMethod' | 'items'>} ShellSide */
 /**
- * @typedef {Object} CommonDialogHost
- * @property {import('../common/guest.js').Guest} guest
- * @property {(hwnd: number) => boolean} [isWindow]
- *           Whether a handle names a window, which a dialog's owner has to.
- *           Absent, any non-zero owner is taken.
- * @property {(api: string, detail: string) => void} [divergence]
+ * `isWindow`: whether a handle is a window's, as an owner's has to be; absent, any is taken.
+ * `dialogs`: what a dialog is shown with, `items` the shell's side of the item dialogs.
+ *
+ * @typedef {{ guest: import('../common/guest.js').Guest, isWindow?: (hwnd: number) => boolean,
+ *     divergence?: (api: string, detail: string) => void, unattended?: boolean,
+ *     dialogs?: import('./file-dialog.js').FileDialogHost, items?: ShellSide }} CommonDialogHost
  */
-
-/** OPENFILENAME's first field, and the only one that has to be right here. */
-const OFN_STRUCT_SIZE = 0;
-
-/**
- * The sizes OPENFILENAME has had, in either spelling: OPENFILENAMEW is
- * OPENFILENAMEA field for field, its strings pointers to wide ones. The
- * older size predates three trailing fields; a program built against either
- * passes its own and a dialog that refuses the one it does not recognise
- * refuses half its callers.
- */
-const OPENFILENAME_SIZES = Object.freeze([76, 88]);
 
 /** CDERR_STRUCTSIZE: the structure was not a size this understands. */
 const CDERR_STRUCTSIZE = 0x0001;
@@ -312,24 +302,32 @@ export function createCommonDialogFunctions(host){
         return 0;
     };
 
-    /** @param {number} address */
-    const cancelled = address=>{
-        const size = guest.u32(address + OFN_STRUCT_SIZE);
-        extendedError = OPENFILENAME_SIZES.includes(size) ? 0 : CDERR_STRUCTSIZE;
-        return 0;
-    };
+    const { dialogs, items, unattended, divergence } = host;
+    const dialog = dialogs ? createFileDialog(dialogs) : null;
+    const ask = createOpenFileName({ guest, files: dialogs?.files, unattended, divergence },
+        dialog);
+    const itemDialogs = dialogs && items ? createItemDialogs({ guest, ...items, unattended,
+        divergence, dialog, files: dialogs.files, allocate: dialogs.allocate,
+        free: dialogs.release }) : null;
 
     /**
-     * A file dialog in either direction and either spelling: nothing in the
-     * record is read past its size, and nothing is written into it.
+     * A file dialog: TRUE for a file chosen, else FALSE and why.
+     *
+     * @param {'open' | 'save'} kind @param {boolean} wide
      */
-    const fileDialog = {
+    const fileDialog = (kind, wide)=>({
         argBytes: 4,
         /** @param {number[]} args */
-        handler: (/** @type {number[]} */ [openFileName])=>cancelled(openFileName),
-    };
+        handler: (/** @type {number[]} */ [openFileName])=>after(ask(kind, openFileName, wide),
+            error=>{
+                extendedError = Math.max(error, 0);
+                return error === 0 ? 1 : 0;
+            }),
+    });
 
     return {
+        ...itemDialogs ? { [ITEM_DIALOGS]: itemDialogs } : {},
+
         /**
          * The file's name out of its path. Zero on success, the room needed
          * (terminator included) when the buffer is too small, and negative
@@ -380,10 +378,14 @@ export function createCommonDialogFunctions(host){
         ReplaceTextA: signed('HWND ReplaceTextA(LPFINDREPLACEA)', findDialog('ReplaceTextA', true)),
         ReplaceTextW: signed('HWND ReplaceTextW(LPFINDREPLACEA)', findDialog('ReplaceTextW', true)),
 
-        GetOpenFileNameA: signed('BOOL GetOpenFileNameA(LPOPENFILENAMEA)', fileDialog),
-        GetOpenFileNameW: signed('BOOL GetOpenFileNameW(LPOPENFILENAMEA)', fileDialog),
-        GetSaveFileNameA: signed('BOOL GetSaveFileNameA(LPOPENFILENAMEA)', fileDialog),
-        GetSaveFileNameW: signed('BOOL GetSaveFileNameW(LPOPENFILENAMEA)', fileDialog),
+        GetOpenFileNameA: signed('BOOL GetOpenFileNameA(LPOPENFILENAMEA)',
+            fileDialog('open', false)),
+        GetOpenFileNameW: signed('BOOL GetOpenFileNameW(LPOPENFILENAMEA)',
+            fileDialog('open', true)),
+        GetSaveFileNameA: signed('BOOL GetSaveFileNameA(LPOPENFILENAMEA)',
+            fileDialog('save', false)),
+        GetSaveFileNameW: signed('BOOL GetSaveFileNameW(LPOPENFILENAMEA)',
+            fileDialog('save', true)),
 
         /**
          * Zero after a cancelled dialog, which is what tells the caller apart

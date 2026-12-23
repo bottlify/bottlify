@@ -33,7 +33,9 @@ flowchart TB
 - **How calls travel.** Each call is written into a binary batch as it is made (`remote/wire.js`),
   in place in the root's ring of calls, placed in the run's memory, where the graphics thread
   reads it (`remote/ring.js`); answers come back through a second ring there, and the graphics
-  thread gives both back to the run when the root ends. A batch is published at most once
+  thread gives both back to the run when the root ends. A process that ends first waits, two
+  seconds at most, until the graphics thread has played everything it recorded, its last frame
+  too; past that the frames are reported as lost. A batch is published at most once
   a millisecond while no call waits on it (a timer sends what the turns left behind, and a long
   turn sends its own), and at once when a call waits for an answer, which parks the program's
   thread, never the engine's. A batch is one record held in the ring (Cellar's `hold`): nothing of
@@ -98,7 +100,9 @@ flowchart TB
   outstanding. A thread's stack is not held while its stores through `esp` go untested (cork's
   `looseStacks`), as no closed page would stop them: a range there - a stack array handed to
   `glBufferData` - is lent and stashed at once, its copy's room taken at the lend (`untested`,
-  `lending.js` `stashed`), the copy a store's claim would have made. The memory layer keeps the ranges it closed, a few looked at as each hold or
+  `lending.js` `stashed`), the copy a store's claim would have made. So is a range of up to 64 KB
+  with a page the program's access found held before (`rewritten`): it is lent again only as the
+  program wrote it again, and the copy spares that store its fault. The memory layer keeps the ranges it closed, a few looked at as each hold or
   trapped store comes - first whether the range's own lend still reads in place (one load,
   Cellar's `readsInPlace`: a lend stashed reads the stash), the lender's index asked only once
   it does not - and opens those nothing reads in place any more; a trapped store

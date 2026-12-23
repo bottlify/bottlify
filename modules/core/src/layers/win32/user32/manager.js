@@ -255,6 +255,16 @@ export function createWindowManager({ cells = null } = {}){
     const inside = (rect, x, y)=>x >= rect.left && x < rect.right && y >= rect.top
         && y < rect.bottom;
 
+    // The compositor reads the live stack in screen order. A caller that
+    // needs the order to survive a window change takes it with topLevel.
+    const stack = {
+        get length(){
+            return order.length;
+        },
+        /** @param {number} index */
+        at: index=>windows.get(order[index < 0 ? -index - 1 : order.length - 1 - index]),
+    };
+
     const manager = {
         /**
          * What a process tells of one of its windows. A window not known
@@ -407,9 +417,9 @@ export function createWindowManager({ cells = null } = {}){
         /** @param {number} hwnd @returns {WindowState | null} */
         get: hwnd=>windows.get(hwnd) ?? null,
 
+        stack,
         /** The top-level windows of the run, the topmost first. @returns {WindowState[]} */
-        topLevel: ()=>order.slice().reverse()
-            .map(hwnd=>/** @type {WindowState} */ (windows.get(hwnd))),
+        topLevel: ()=>order.map((_, i)=>/** @type {WindowState} */ (stack.at(i))),
 
         /**
          * A window's children, in the order they were made.

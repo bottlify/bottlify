@@ -78,7 +78,7 @@ class BottlifyOutput extends AudioWorkletProcessor {
                 const offset = (words[at + 1] >>> 0) + words[at + 2] * HIGH;
                 const buffer = bufferReaching(memory.ram, offset + TABLE_BYTES);
                 const table = new Uint8Array(buffer, offset, TABLE_BYTES);
-                entry = { opening, played: playedTable(table) };
+                entry = { opening, played: playedTable(table, memory.ram) };
                 this.slots[slot] = entry;
             }
             this.played[count++] = entry.played;

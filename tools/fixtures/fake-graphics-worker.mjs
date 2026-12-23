@@ -11,7 +11,8 @@
  * attach. Dev tooling; no package imports it.
  *
  * Given `look`, lists of bytes, and a `port`, it looks for each in what every submit finds
- * in the device's buffers and textures, and answers a message on the port with which it saw.
+ * in the device's buffers and textures, and answers a message on the port with which it saw
+ * and how many draws were submitted.
  */
 
 import { parentPort, workerData } from 'node:worker_threads';
@@ -24,6 +25,7 @@ if (workerData?.look)
     /** @type {Buffer[]} */
     const look = workerData.look.map((/** @type {Uint8Array} */ bytes)=>Buffer.from(bytes));
     const seen = look.map(()=>false);
+    let draws = 0;
     const submit = gpu.queue.submit.bind(gpu.queue);
     gpu.queue.submit = (/** @type {any} */ commands)=>{
         const held = [...gpu.of('createBuffer').map((/** @type {any} */ call)=>
@@ -33,9 +35,10 @@ if (workerData?.look)
         look.forEach((bytes, i)=>{
             seen[i] ||= held.some(one=>one.includes(bytes));
         });
+        draws = gpu.of('draw').length + gpu.of('drawIndexed').length;
         return submit(commands);
     };
-    workerData.port.on('message', ()=>workerData.port.postMessage(seen));
+    workerData.port.on('message', ()=>workerData.port.postMessage({ seen, draws }));
 }
 // The fake keeps every call it was given, bytes and all, for a test to look
 // at; a run minutes long would hold gigabytes of it and hide what the code

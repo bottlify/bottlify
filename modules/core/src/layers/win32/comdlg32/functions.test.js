@@ -10,44 +10,39 @@ import { createCommonDialogFunctions } from './functions.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
-function machine(){
-    const memory = new Uint8Array(0x100);
-    const host = { guest: guestOver(memory) };
-    /** @param {number} at @param {number} value */
-    const put32 = (at, value)=>memory.set(new Uint8Array([
-        value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff,
-    ]), at);
-    return { put32,
-        dialogs: /** @type {any} */ (createCommonDialogFunctions(host)) };
-}
-
-test('a file dialog is cancelled, which is not a fault', ()=>{
-    // FALSE with an extended error of zero is how a dialog reports that nothing
-    // was chosen, and every caller handles being cancelled. A non-zero code
-    // would have it report a fault to the person instead.
-    const m = machine();
-    m.put32(0, 88);
-    assert.equal(m.dialogs.GetOpenFileNameA.handler([0]), 0);
-    assert.equal(m.dialogs.CommDlgExtendedError.handler([]), 0);
-
-    assert.equal(m.dialogs.GetSaveFileNameA.handler([0]), 0);
-    assert.equal(m.dialogs.CommDlgExtendedError.handler([]), 0);
-});
-
-test('both sizes the structure has had are accepted', ()=>{
-    // A program built against either vintage passes its own, and refusing the
-    // one this does not recognise refuses half its callers.
-    const m = machine();
-    for (const size of [76, 88])
+test('a run with nobody at it has its file dialogs cancelled, and each says so', ()=>{
+    // FALSE with an extended error of zero is a dialog left without choosing, which every
+    // caller handles; a structure of neither size the process's width has is a fault.
+    const AT = 0x10;
+    for (const [pointerSize, sizes, wrong] of /** @type {[4 | 8, number[], number][]} */ (
+        [[4, [76, 88], 136], [8, [136, 152], 88]]))
     {
-        m.put32(0, size);
-        m.dialogs.GetOpenFileNameA.handler([0]);
-        assert.equal(m.dialogs.CommDlgExtendedError.handler([]), 0, `size ${size}`);
+        /** @type {string[]} */
+        const said = [];
+        const guest = guestOver(new Uint8Array(0x200), pointerSize);
+        const dialogs = /** @type {any} */ (createCommonDialogFunctions({ guest, unattended: true,
+            divergence: (api, detail)=>said.push(`${api}: ${detail}`) }));
+        for (const kind of ['Open', 'Save'])
+        {
+            for (const spelling of ['A', 'W'])
+            {
+                const { handler } = dialogs[`Get${kind}FileName${spelling}`];
+                for (const size of sizes)
+                {
+                    guest.set32(AT, size);
+                    assert.equal(handler([AT]), 0);
+                    assert.equal(dialogs.CommDlgExtendedError.handler([]), 0, `size ${size}`);
+                    assert.match(said.pop() ?? '', RegExp(`^Get${kind}FileName: nobody`));
+                }
+                guest.set32(AT, wrong);
+                assert.equal(handler([AT]), 0);
+                assert.equal(dialogs.CommDlgExtendedError.handler([]), 1, 'CDERR_STRUCTSIZE');
+                assert.equal(handler([0]), 0);
+                assert.equal(dialogs.CommDlgExtendedError.handler([]), 2, 'CDERR_INITIALIZATION');
+                assert.deepEqual(said, []);
+            }
+        }
     }
-
-    m.put32(0, 64);
-    m.dialogs.GetOpenFileNameA.handler([0]);
-    assert.equal(m.dialogs.CommDlgExtendedError.handler([]), 1, 'CDERR_STRUCTSIZE');
 });
 
 test('GetFileTitleA is the name out of the path, or the room it needs, or a refusal', ()=>{
@@ -81,25 +76,6 @@ test('GetFileTitleA gives the name back in the bytes the path had', ()=>{
     memory.set([0x43, 0x3a, 0x5c, 0x80, 0x5c, 0x99, 0x97, 0xe9, 0], 0x10);
     assert.equal(fns.GetFileTitleA.handler([0x10, 0x100, 32]), 0);
     assert.deepEqual([...memory.subarray(0x100, 0x104)], [0x99, 0x97, 0xe9, 0]);
-});
-
-test('the wide file dialogs are cancelled the same way, over a record of the same sizes', ()=>{
-    // OPENFILENAMEW is OPENFILENAMEA with wide string pointers: 76 and 88
-    // bytes as well, and nothing in it is written when nothing was chosen.
-    const m = machine();
-    for (const name of ['GetOpenFileNameW', 'GetSaveFileNameW'])
-    {
-        for (const size of [76, 88])
-        {
-            m.put32(0, size);
-            assert.equal(m.dialogs[name].handler([0]), 0, `${name} ${size}`);
-            assert.equal(m.dialogs.CommDlgExtendedError.handler([]), 0, `${name} ${size}`);
-        }
-        m.put32(0, 64);
-        assert.equal(m.dialogs[name].handler([0]), 0);
-        assert.equal(m.dialogs.CommDlgExtendedError.handler([]), 1, `${name}: CDERR_STRUCTSIZE`);
-        assert.equal(argBytesOf(m.dialogs[name]), 4);
-    }
 });
 
 /**

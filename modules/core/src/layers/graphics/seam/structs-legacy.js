@@ -7,12 +7,15 @@
 /**
  * The structures the Direct3D of DirectX 3, 5 and 6 passes by pointer.
  *
- * Offsets are spelled out, as everywhere in `seam/`. Most of these carry a
+ * One with an address in it is declared once and laid out at the process's width; the
+ * others are the same at both, their offsets spelled out. Most of these carry a
  * `dwSize`, and in these versions the size is not only a version tag but the
  * version: one D3DDEVICEDESC grew twice, and a program compiled against the
  * DirectX 3 header hands over the 172 bytes it knows, which is all that may be
  * written.
  */
+
+import { RECT, struct } from '../../../system/layout.js';
 
 /** D3DVIEWPORT: a scale and a clip extent, DirectX 3's way of naming the clip volume. */
 export const D3DVIEWPORT = Object.freeze({
@@ -153,14 +156,14 @@ export const D3DFINDDEVICERESULT = Object.freeze({
 });
 
 /** D3DEXECUTEBUFFERDESC. */
-export const D3DEXECUTEBUFFERDESC = Object.freeze({
-    dwSize: 0x00,
-    dwFlags: 0x04,
-    dwCaps: 0x08,
-    dwBufferSize: 0x0c,
-    lpData: 0x10,
-    SIZE: 0x14,
-});
+export const EXECUTEBUFFERDESC = struct([['dwSize', 'u32'], ['dwFlags', 'u32'], ['dwCaps', 'u32'],
+    ['dwBufferSize', 'u32'], ['lpData', 'ptr']]);
+export const D3DEXECUTEBUFFERDESC = EXECUTEBUFFERDESC.at(4);
+
+/** D3DTRANSFORMDATA, what TransformVertices reads and writes through. */
+export const TRANSFORMDATA = struct([['dwSize', 'u32'], ['lpIn', 'ptr'], ['dwInSize', 'u32'],
+    ['lpOut', 'ptr'], ['dwOutSize', 'u32'], ['lpHOut', 'ptr'], ['dwClip', 'u32'],
+    ['dwClipIntersection', 'u32'], ['dwClipUnion', 'u32'], ['drExtent', RECT]]);
 
 /** D3DEXECUTEDATA, with the D3DSTATUS it ends in. */
 export const D3DEXECUTEDATA = Object.freeze({

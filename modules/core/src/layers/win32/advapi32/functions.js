@@ -505,8 +505,8 @@ export function createRegistryFunctions(host){
             {
                 return '';
             }
-            const length = guest.u32(address) & 0xffff;
-            const buffer = guest.u32(address + 4);
+            const length = guest.u16(address);
+            const buffer = guest.ptr(address + guest.pointerSize);
             let text = '';
             const end = buffer === 0 ? 0 : length & ~1;
             for (let at = 0; at + 1 < end; at += 2)
@@ -887,7 +887,7 @@ export function createRegistryFunctions(host){
                 // The wide form clears the handle it was given room for.
                 if (read === readWideText)
                 {
-                    guest.set32(result, 0);
+                    guest.setPtr(result, 0);
                 }
                 return ERROR_INVALID_HANDLE;
             }
@@ -895,7 +895,8 @@ export function createRegistryFunctions(host){
             // No name under a predefined root is the root itself, no new handle.
             if ((name ?? '') === '' && hive.root(handle >>> 0))
             {
-                guest.set32(result, handle);
+                // A predefined key is a LONG widened with its sign.
+                guest.setIptr(result, handle | 0);
                 return ERROR_SUCCESS;
             }
             if (name?.startsWith('\\'))
@@ -913,10 +914,10 @@ export function createRegistryFunctions(host){
             {
                 // Windows leaves *phkResult undefined here; zeroing it keeps a
                 // caller that skips the check from using a stale handle.
-                guest.set32(result, 0);
+                guest.setPtr(result, 0);
                 return ERROR_FILE_NOT_FOUND;
             }
-            guest.set32(result, allocate(found));
+            guest.setPtr(result, allocate(found));
             return ERROR_SUCCESS;
         },
     });
@@ -945,7 +946,8 @@ export function createRegistryFunctions(host){
             const name = read(subKey);
             if ((name ?? '') === '')
             {
-                guest.set32(result, handle);
+                // A predefined key is a LONG widened with its sign.
+                guest.setIptr(result, handle | 0);
                 return ERROR_SUCCESS;
             }
             if (!keyOf(handle))
@@ -2428,7 +2430,7 @@ export function createRegistryFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                guest.set32(result, HKEY_CURRENT_USER);
+                guest.setIptr(result, HKEY_CURRENT_USER | 0);
                 return ERROR_SUCCESS;
             },
         },

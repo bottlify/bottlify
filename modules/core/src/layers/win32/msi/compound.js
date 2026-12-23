@@ -24,6 +24,7 @@ import { compareNames, nameKey } from '../ole32/cfb.js';
 import { CFB_ENTRY, CFB_HEADER } from '../common/compound-writer.js';
 import { GUID_SIZE, formatGuid } from '../../../system/guid.js';
 import { fieldOf } from '../../../system/layout.js';
+import { writeRange } from '../../../system/port.js';
 
 const SIGNATURE = Object.freeze([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
 const HEADER_SIZE = CFB_HEADER.SIZE;
@@ -47,6 +48,8 @@ const TYPE_ROOT = 5;
  * @typedef {Object} ByteSource
  * @property {number} size
  * @property {(offset: number, length: number) => Uint8Array | Promise<Uint8Array>} read
+ * @property {(offset: number, length: number, put: (part: Uint8Array, at: number) => void)
+ *     => number | Promise<number>} [readInto]  read, handed where the bytes lie.
  */
 
 /**
@@ -152,8 +155,18 @@ export async function openCompound(source){
             }
             const take = Math.min(count * sectorSize, size - at);
             const offset = sectorBase + first * sectorSize;
-            out.set(await source.read(offset, Math.max(0, Math.min(take, source.size - offset))),
-                at);
+            const length = Math.max(0, Math.min(take, source.size - offset));
+            const into = at;
+            /** @param {Uint8Array} part @param {number} within */
+            const put = (part, within)=>writeRange(out, into + within, part);
+            if (source.readInto)
+            {
+                await source.readInto(offset, length, put);
+            }
+            else
+            {
+                put(await source.read(offset, length), 0);
+            }
             at += take;
         }
         return out;

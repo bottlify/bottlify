@@ -117,12 +117,36 @@ async function deviceOf(mixer){
     };
 }
 
+const TIMERR_NOCANDO = 97;
+
 test('the clock a frame loop reads is the guest\'s own', ()=>{
     const m = machine();
     assert.equal(m.winmm.timeGetTime.handler([]), 1000);
     m.tick(250);
     assert.equal(m.winmm.timeGetTime.handler([]), 1250,
         'it moves with the guest, not with the host');
+});
+
+test('a timer period is granted from a millisecond up, ended as often as begun, and the clock '
+    + 'counts milliseconds with it and without', ()=>{
+    const m = machine();
+    const { timeBeginPeriod: begin, timeEndPeriod: end, timeGetTime } = m.winmm;
+    m.tick(20);
+    assert.equal(timeGetTime.handler([]), 1020);
+    assert.equal(begin.handler([0]), TIMERR_NOCANDO);
+    assert.equal(end.handler([0]), TIMERR_NOCANDO);
+    assert.equal(end.handler([1]), TIMERR_NOCANDO, 'nobody began it');
+    assert.equal(begin.handler([1]), 0);
+    assert.equal(end.handler([2]), TIMERR_NOCANDO, 'another period');
+    assert.equal(end.handler([1]), 0);
+    assert.equal(end.handler([1]), TIMERR_NOCANDO);
+    assert.equal(end.handler([16]), 0, 'the tick and longer: nothing to hold');
+    for (let held = 0; held < 0xffff; held++)
+    {
+        begin.handler([1]);
+    }
+    assert.equal(begin.handler([1]), TIMERR_NOCANDO, 'held as often as it may be');
+    assert.equal(timeGetTime.handler([]), 1020);
 });
 
 test('a buffer just written is queued, and is not yet done', ()=>{
@@ -759,6 +783,32 @@ test('a callback nobody can deliver is reported as owed, not as delivered', ()=>
     assert.equal(m.report()[0].deferred, false);
 });
 
+test('waveOut expands mu-law across the last byte in a mixer slot', async()=>{
+    const { createMixer } = await import('../../audio/output/mixer.js');
+    const { tableViews } = await import('../../audio/output/mix.js');
+    const mixer = createMixer({ made: soundMemory() });
+    const track = mixer.open({ sampleRate: 48000, channels: 1, bitsPerSample: 16 });
+    const { pcm, ring } = tableViews(mixer.table).slots[track.slot];
+    const end = pcm.length - 1;
+    track.write(new Uint8Array(end));
+    ring.consume(end);
+    const m = machine();
+    m.host.output = ()=>({ open: ()=>track });
+    m.put32(0x100, 7 | 1 << 16);
+    m.put32(0x104, 48000);
+    m.put32(0x108, 48000);
+    m.put32(0x10c, 1 | 8 << 16);
+    assert.equal(m.winmm.waveOutOpen.handler([0x200, -1, 0x100, 0, 0, 0]), 0);
+    const device = m.get32(0x200);
+    m.memory.set([0x80, 0], 0x800);
+    m.put32(0x300, 0x800);
+    m.put32(0x304, 2);
+    assert.equal(m.winmm.waveOutPrepareHeader.handler([device, 0x300, 32]), 0);
+    assert.equal(m.winmm.waveOutWrite.handler([device, 0x300, 32]), 0);
+    assert.equal(ring.available(), 4);
+    assert.deepEqual([pcm[end], pcm[0], pcm[1], pcm[2]], [0x7c, 0x7d, 0x84, 0x82]);
+});
+
 test('a device with a real mixer retires even a very small buffer', async()=>{
     // Miles opens a wave device and writes one tiny buffer as a probe, then
     // waits for WOM_DONE before it will write anything else. A device that
@@ -955,7 +1005,6 @@ test('PlaySound plays a WAVE image from memory, loops it, and null stops it', as
 test('the timer reports the periods timeSetEvent accepts', ()=>{
     // timer.c test_timeGetDevCaps.
     const m = machine();
-    const TIMERR_NOCANDO = 97;
     assert.equal(m.winmm.timeGetDevCaps.handler([0x400, 0]), TIMERR_NOCANDO);
     assert.equal(m.winmm.timeGetDevCaps.handler([0, 8]), TIMERR_NOCANDO);
     assert.equal(m.winmm.timeGetDevCaps.handler([0, 0]), TIMERR_NOCANDO);

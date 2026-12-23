@@ -28,11 +28,14 @@
  * into one shows all of it.
  */
 
+import { after } from '../common/after.js';
 import {
-    WM_CREATE, WM_PAINT, WM_ERASEBKGND,
-    COLOR_3DFACE, COLOR_HIGHLIGHT, after,
+    WM_CREATE, WM_PAINT, WM_PRINTCLIENT, WM_ERASEBKGND,
+    COLOR_3DFACE, COLOR_HIGHLIGHT,
 } from '../user32/controls.js';
 import { mulDiv } from '../kernel32/system.js';
+import { PBRANGE, fieldsIn } from './structs.js';
+import { messageAddress } from '../common/pointers.js';
 
 const WS_EX_WINDOWEDGE = 0x00000100;
 const WS_EX_CLIENTEDGE = 0x00000200;
@@ -68,8 +71,6 @@ const CLR_DEFAULT = 0xff000000;
 /** A colour the program set, or null for the system's. @param {number | undefined} color */
 const own = color=>(color === undefined || color === CLR_DEFAULT ? null : color);
 
-/** PBRANGE, what PBM_GETRANGE fills in. */
-const PBRANGE = Object.freeze({ iLow: 0, iHigh: 4, SIZE: 8 });
 
 /** The gap between blocks. */
 const BLOCK_GAP = 2;
@@ -89,6 +90,8 @@ const BLOCK_GAP = 2;
  *     => number | Promise<number>}
  */
 export function createProgressProcedure(host, tk){
+    const { put } = fieldsIn(host.guest);
+    const RANGE = PBRANGE.at(host.guest.pointerSize);
     /** @param {any} record */
     const state = record=>{
         const held = tk.stateOf(record);
@@ -177,7 +180,8 @@ export function createProgressProcedure(host, tk){
                     | WS_EX_STATICEDGE) >>> 0;
                 return tk.common(record, message, thread);
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>{
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>{
                     paintProgress(record, hdc, tk.clientRect(record));
                     return 0;
                 });
@@ -245,11 +249,11 @@ export function createProgressProcedure(host, tk){
             case PBM_GETPOS:
                 return held.pos;
             case PBM_GETRANGE: {
-                const out = message.lParam >>> 0;
+                const out = messageAddress(message);
                 if (out !== 0)
                 {
-                    host.guest.set32(out + PBRANGE.iLow, held.min);
-                    host.guest.set32(out + PBRANGE.iHigh, held.max);
+                    put(out, RANGE, 'iLow', held.min);
+                    put(out, RANGE, 'iHigh', held.max);
                 }
                 return held.pos;
             }

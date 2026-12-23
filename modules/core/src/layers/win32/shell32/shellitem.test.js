@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { IID_ISHELLITEM, createShellItems } from './shellitem.js';
+import { IID_ISHELLITEM, ITEMS_OF_PATHS, createShellItems } from './shellitem.js';
 import { listBytes } from './namespace.js';
 import { guestOver } from '../common/guest.fixture.js';
 
@@ -153,4 +153,36 @@ test('the desktop has no parent, and an item no picture', ()=>{
     assert.equal(m.u32(OUT + 4), 0);
     assert.equal(m.call(m.u32(OUT), '{BCC18B79-BA16-442F-80C4-8A59C30C463B}', 'GetImage',
         [32, 32, 0, OUT + 8]), 0x80004001 | 0);
+});
+
+test('several paths are an array of items, a file still to be made among them', async()=>{
+    const IID_ARRAY = '{B63EA76D-1F85-456F-A19C-48159EFA858B}';
+    const IID_ENUM = '{70629033-E363-4A28-A567-0DB78006E6D7}';
+    const [S_OK, S_FALSE, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY] = [0, 1, 0x80058000 | 0, 0];
+    const m = machine();
+    const shell = /** @type {any} */ (m.items)[ITEMS_OF_PATHS];
+    /** @param {number} item @param {number} name */
+    const named = async(item, name)=>{
+        assert.equal(await m.call(item, IID_ISHELLITEM, 'GetDisplayName', [name, OUT]), S_OK);
+        return m.string(m.u32(OUT));
+    };
+    const fresh = shell.item('C:\\dir\\new.txt');
+    assert.equal(await named(fresh, SIGDN_FILESYSPATH), 'C:\\dir\\new.txt');
+    assert.equal(await named(fresh, SIGDN_NORMALDISPLAY), 'new.txt');
+    const paths = ['C:\\dir\\file', 'C:\\dir\\new.txt'];
+    const array = shell.array(paths);
+    assert.equal(m.call(array, IID_ARRAY, 'GetCount', [OUT]), S_OK);
+    assert.equal(m.u32(OUT), 2);
+    for (const [index, path] of paths.entries())
+    {
+        assert.equal(m.call(array, IID_ARRAY, 'GetItemAt', [index, OUT]), S_OK);
+        assert.equal(await named(m.u32(OUT), SIGDN_FILESYSPATH), path);
+    }
+    assert.equal(m.call(array, IID_ARRAY, 'GetItemAt', [2, OUT]), E_INVALIDARG);
+    assert.equal(m.call(array, IID_ARRAY, 'EnumItems', [OUT]), S_OK);
+    const list = m.u32(OUT);
+    assert.equal(m.call(list, IID_ENUM, 'Skip', [1]), S_OK);
+    assert.equal(m.call(list, IID_ENUM, 'Next', [2, OUT, OUT + 0x20]), S_FALSE, 'one was left');
+    assert.equal(m.u32(OUT + 0x20), 1);
+    assert.equal(await named(m.u32(OUT), SIGDN_FILESYSPATH), paths[1]);
 });

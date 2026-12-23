@@ -38,7 +38,7 @@ import { keepWave } from './wave.js';
 import { MAX_PERIOD } from './timers.js';
 import { SOUND_ADAPTER_NAME, SOUND_DEVICE_INTERFACE } from '../devices.js';
 import { createMciVideo } from './mci-video.js';
-import { wholeAddress } from '../common/pointers.js';
+import { forwarded, lowDword, pointerArg, wholeAddress } from '../common/pointers.js';
 import { bufferPort, guestFields, verifyGuestRange, writeMade } from '../../../system/port.js';
 import { signed } from '../../../system/signature.js';
 import { withGuestBytes } from '../common/guest.js';
@@ -405,6 +405,8 @@ const NEVER_MAPPED = 0x10000;
 const WAVE_OUT_NAME = SOUND_ADAPTER_NAME;
 
 /** The driver messages a program sends through waveOutMessage and waveInMessage. */
+/** WAVE_MAPPER as a UINT: the device the mapper chooses. */
+const WAVE_MAPPER = 0xffffffff;
 const DRV_QUERYMAPPABLE = 0x0805;
 const DRV_QUERYDEVICEINTERFACE = 0x080c;
 const DRV_QUERYDEVICEINTERFACESIZE = 0x080d;
@@ -662,24 +664,26 @@ export function createWinmmFunctions(host){
                 return withGuestBytes(guest, at, length, bytes=>track.write(bytes));
             }
             verifyGuestRange(guest, at, length);
-            return track.writeMade(length, (/** @type {Uint8Array} */ out,
-                /** @type {number} */ offset)=>guest.snapshot(at + offset, out.length, out));
+            return track.writeMade(length, guest.snapshot, at);
         }
         const samples = guestFields(guest, at, length);
         const alaw = companded === WAVE_FORMAT_ALAW;
-        /** @param {Uint8Array} out @param {number} offset */
-        const expand = (out, offset)=>{
-            let i = 0;
+        /**
+         * @param {number} offset @param {number} bytes @param {Uint8Array} out @param {number} into
+         */
+        const expand = (offset, bytes, out, into)=>{
+            let i = into;
+            const end = into + bytes;
             let source = Math.floor(offset / 2);
             if (offset % 2)
             {
                 out[i++] = expandG711(samples.getUint8(source++), alaw) >> 8;
             }
-            while (i < out.length)
+            while (i < end)
             {
                 const value = expandG711(samples.getUint8(source++), alaw);
                 out[i++] = value;
-                if (i < out.length)
+                if (i < end)
                 {
                     out[i++] = value >> 8;
                 }
@@ -691,7 +695,8 @@ export function createWinmmFunctions(host){
         }
         // External sinks may expose only the original synchronous push API.
         let frames = 0;
-        writeMade((_, part)=>{ frames += track.write(part); }, 0, length * 2, expand, 2);
+        writeMade((_, part)=>{ frames += track.write(part); }, 0, length * 2,
+            (part, offset)=>expand(offset, part.length, part, 0), 2);
         return frames;
     };
     /**
@@ -700,7 +705,7 @@ export function createWinmmFunctions(host){
      * @property {number} bytesPerSecond
      * @property {number} callbackKind
      * @property {number} callbackTarget
-     * @property {number} callbackInstance
+     * @property {number | bigint} callbackInstance
      * @property {{ header: number, length: number }[]} queue
      * @property {number} playedBytes  Into the buffer at the head of the queue.
      * @property {number} position     Bytes played to the end since the open or the last reset.
@@ -1270,7 +1275,7 @@ export function createWinmmFunctions(host){
             {
                 host.divergence?.('PlaySound', 'a synchronous call does not wait for the sound');
             }
-            track = host.output?.()?.open(wave.format) ?? null;
+            track = host.output?.()?.open({ ...wave.format, whole: true }) ?? null;
             if (track)
             {
                 track.gain = gain();
@@ -1295,6 +1300,32 @@ export function createWinmmFunctions(host){
         }
     };
 
+    /**
+     * How often each period under the system's tick is held, its index: Windows grants one
+     * 65535 times and ends only what was begun. A longer one changes nothing and is not held.
+     */
+    const periods = new Uint16Array(16);
+    /** @param {number[]} args */
+    const beginPeriod = ([period])=>{
+        const asked = period >>> 0;
+        if (asked === 0 || periods[asked] === 0xffff)
+        {
+            return TIMERR_NOCANDO;
+        }
+        periods[asked]++;
+        return MMSYSERR_NOERROR;
+    };
+    /** @param {number[]} args */
+    const endPeriod = ([period])=>{
+        const asked = period >>> 0;
+        if (asked === 0 || periods[asked] === 0)
+        {
+            return TIMERR_NOCANDO;
+        }
+        periods[asked]--;
+        return MMSYSERR_NOERROR;
+    };
+
     const table = {
         /**
          * The guest's own clock. A frame loop divides by the difference between
@@ -1309,14 +1340,10 @@ export function createWinmmFunctions(host){
         },
 
         /**
-         * A request for finer timer resolution. There is one clock here and it
-         * is as fine as it is, so the request is granted by having nothing to
-         * do -- which is also what happens on a machine already at that period.
+         * Granted by having nothing to do: the clocks count milliseconds without a
+         * period, as on a machine where another process holds one of a millisecond.
          */
-        timeBeginPeriod: {
-            sig: 'MMRESULT timeBeginPeriod(UINT uPeriod)',
-            handler: ()=>MMSYSERR_NOERROR,
-        },
+        timeBeginPeriod: { sig: 'MMRESULT timeBeginPeriod(UINT uPeriod)', handler: beginPeriod },
 
         /**
          * The timer's routine runs on the timer thread (`timers.js`), never
@@ -1327,16 +1354,18 @@ export function createWinmmFunctions(host){
             sig: 'MMRESULT timeSetEvent(UINT uDelay, UINT uResolution, '
                 + 'LPTIMECALLBACK lpTimeProc, DWORD_PTR dwUser, UINT fuEvent)',
             /** @param {number[]} args */
-            handler: ([delay, , proc, user, flags])=>
-                host.timers ? host.timers.set(delay >>> 0, wholeAddress(proc), user >>> 0,
-                    flags >>> 0) : 0,
+            handler: args=>{
+                const [delay, , proc, , flags] = args;
+                return host.timers?.set(delay >>> 0, wholeAddress(proc), forwarded(args, 3),
+                    flags >>> 0) ?? 0;
+            },
         },
         timeKillEvent: {
             sig: 'MMRESULT timeKillEvent(UINT uTimerID)',
             /** @param {number[]} args */
             handler: ([id])=>(host.timers ? host.timers.kill(id >>> 0) : MMSYSERR_INVALPARAM),
         },
-        timeEndPeriod: { argBytes: 4, handler: ()=>MMSYSERR_NOERROR },
+        timeEndPeriod: { sig: 'MMRESULT timeEndPeriod(UINT uPeriod)', handler: endPeriod },
 
         timeGetSystemTime: {
             sig: 'MMRESULT timeGetSystemTime(LPMMTIME pmmt, UINT cbmmt)',
@@ -1485,7 +1514,8 @@ export function createWinmmFunctions(host){
             handler: ([hwo, message, first, second])=>{
                 const target = volumeTarget(hwo);
                 return target !== MMSYSERR_NOERROR
-                    ? target : driverMessage(message >>> 0, first >>> 0, second >>> 0, 0);
+                    ? target : driverMessage(message >>> 0, wholeAddress(Number(first)),
+                        wholeAddress(Number(second)), 0);
             },
         },
 
@@ -1537,8 +1567,10 @@ export function createWinmmFunctions(host){
                 + 'LPCWAVEFORMATEX pwfx, DWORD_PTR dwCallback, DWORD_PTR dwInstance, '
                 + 'DWORD fdwOpen)',
             /** @param {number[]} args */
-            handler: ([out, device, format, callback, instance, flags])=>{
-                if ((device | 0) !== -1 && (device >>> 0) !== 0)
+            handler: args=>{
+                const [out, device, format, , , flags] = args;
+                const id = lowDword(device);
+                if (id !== WAVE_MAPPER && id !== 0)
                 {
                     return MMSYSERR_BADDEVICEID;
                 }
@@ -1595,11 +1627,11 @@ export function createWinmmFunctions(host){
                 /** @type {WaveOut} */
                 const opened = {
                     handle,
-                    openedAs: device >>> 0,
+                    openedAs: id,
                     bytesPerSecond,
                     callbackKind: (flags >>> 0) & CALLBACK_TYPEMASK,
-                    callbackTarget: callback >>> 0,
-                    callbackInstance: instance >>> 0,
+                    callbackTarget: pointerArg(args, 3),
+                    callbackInstance: forwarded(args, 4),
                     queue: [],
                     playedBytes: 0,
                     position: 0,
@@ -1827,7 +1859,8 @@ export function createWinmmFunctions(host){
             handler: ([hwi, message, first, second])=>((hwi | 0) === -1
                 && (message === DRVM_MAPPER_PREFERRED_GET
                     || message === DRVM_MAPPER_CONSOLEVOICECOM_GET)
-                ? driverMessage(message >>> 0, first >>> 0, second >>> 0, -1)
+                ? driverMessage(message >>> 0, wholeAddress(Number(first)),
+                    wholeAddress(Number(second)), -1)
                 : MMSYSERR_BADDEVICEID),
         },
 

@@ -13,6 +13,7 @@
 import { readCapturedProgram } from './image-resources.js';
 import { assembleModules } from '../core.js';
 import { LAYER_NAMES } from '../layers/index.js';
+import { Level } from '../layers/log/internal/journal.js';
 import { createRunRegistry } from '../layers/win32/run-registry.js';
 import { GRAPHICS_CHOICES } from '../layers/graphics/choice.js';
 import { SETTINGS, processorName } from '../settings.js';
@@ -172,25 +173,25 @@ export async function readProgramImage(filesystem, blocks, path, machine, worker
     }
 }
 
-const SEVERITY = /** @type {Record<string, string>} */ ({
-    error: 'error',
-    'bundle-unavailable': 'error',
-    'library-missing': 'warn',
-    'libraries-missing': 'warn',
+const SEVERITY = /** @type {Record<string, number>} */ ({
+    error: Level.ERROR,
+    'bundle-unavailable': Level.ERROR,
+    'library-missing': Level.WARN,
+    'libraries-missing': Level.WARN,
     // A static import found nowhere: the process is not started.
-    'libraries-not-found': 'error',
-    divergence: 'warn',
+    'libraries-not-found': Level.ERROR,
+    divergence: Level.WARN,
     // Something the program made did not happen: a draw, a frame, data.
-    loss: 'error',
+    loss: Level.ERROR,
     // The program's own words about why it is stopping. It is not our
     // failure, but it is never good news.
-    'message-box': 'warn',
+    'message-box': Level.WARN,
     // The program's own account of why it is going down.
-    'program-error': 'error',
-    'bundle-retry': 'warn',
-    'bundle-prefetch-failed': 'warn',
-    'bundle-unbacked': 'warn',
-    'storage-full': 'warn',
+    'program-error': Level.ERROR,
+    'bundle-retry': Level.WARN,
+    'bundle-prefetch-failed': Level.WARN,
+    'bundle-unbacked': Level.WARN,
+    'storage-full': Level.WARN,
 });
 
 /**
@@ -212,7 +213,7 @@ const UNJOURNALLED = new Set(['unimplemented', 'cursor-moved', 'bundle-fetching'
  * event away from a handler that would have.
  *
  * @param {{ onAny: (watcher: (name: string, payload: any) => void) => unknown }} events
- * @param {{ write: (level: string, category: string, template: string,
+ * @param {{ write: (level: number, category: string, template: string,
  *     ...args: any[]) => any }} into
  */
 export function journalEvents(events, into, { shaders = false } = {}){
@@ -221,7 +222,7 @@ export function journalEvents(events, into, { shaders = false } = {}){
     /** @type {Map<number, string>} */
     const unfinished = new Map();
     /** @param {number} handle @param {string} text */
-    const outputLine = (handle, text)=>into.write('info', 'output', '{0}',
+    const outputLine = (handle, text)=>into.write(Level.INFO, 'output', '{0}',
         describeEvent({ handle, text }));
     events.onAny((/** @type {string} */ name, /** @type {any} */ payload)=>{
         if (UNJOURNALLED.has(name))
@@ -255,18 +256,18 @@ export function journalEvents(events, into, { shaders = false } = {}){
             // thing to read; a compile that worked is a line, and only when asked.
             if (!payload?.tokens)
             {
-                into.write('warn', name, '{0}', describeEvent(payload));
+                into.write(Level.WARN, name, '{0}', describeEvent(payload));
             }
             else if (shaders)
             {
                 const defines = (payload.defines ?? []).map((/** @type {any} */ one)=>
                     (Array.isArray(one) ? one.join('=') : String(one))).join(' ');
-                into.write('info', name, '{0}', `${payload.api} ${payload.profile} `
+                into.write(Level.INFO, name, '{0}', `${payload.api} ${payload.profile} `
                     + `${payload.entry}${defines ? ` defines=[${defines}]` : ''}`);
             }
             return;
         }
-        into.write(SEVERITY[name] ?? 'info', name, '{0}', describeEvent(payload));
+        into.write(SEVERITY[name] ?? Level.INFO, name, '{0}', describeEvent(payload));
     });
 }
 
@@ -437,7 +438,7 @@ export async function buildSystemHost(deps){
     return {
         log: {
             /** @param {'error' | 'warn' | 'info'} level @param {string} category @param {string} text */
-            write: (level, category, text)=>journal.write(level, category, '{0}', text),
+            write: (level, category, text)=>journal[level](category, '{0}', text),
             /** @param {number} [since] @param {number} [limit] */
             drain: (since, limit)=>journal.drain(since, limit),
             /** @param {number} [count] */
@@ -530,6 +531,8 @@ export async function buildSystemHost(deps){
             start: commandLine=>ask('debug.start', [commandLine]),
             /** @param {number} [count] */
             ringTrace: count=>ask('debug.ringTrace', count === undefined ? [] : [count]),
+            /** @param {{ instructions: number, from?: number, proof?: number, post?: string }} asked */
+            stretch: asked=>ask('debug.stretch', [asked]),
             /** @param {boolean} on */
             checkDraws: on=>ask('debug.checkDraws', [on === true]),
             /** @param {boolean} on */

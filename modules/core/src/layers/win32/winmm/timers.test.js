@@ -6,20 +6,23 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
-import { createTimerService, longTimerLoopCode, timerLoopCode } from './timers.js';
+import { guestOver, testAtWidths } from '../common/guest.fixture.js';
+import { RUN, jobLoopCode } from '../common/job-loop.js';
+import { createTimerService } from './timers.js';
 
 const PARKED = Object.freeze({ parked: true });
+/** Where the loop's record is, on the thread's stack. */
+const RECORD = 0x1f00;
 
 /** A machine with one timer thread, a clock the test moves, and a shared memory. */
 /**
- * @param {{ clock?: boolean }} [options]  With the kernel's clock timers, as
- *     the engine gives them.
+ * @param {{ clock?: boolean, width?: 4 | 8 }} [options]  With the kernel's clock timers, as
+ *     the engine gives them; in a process of that width.
  */
-function machine({ clock = false } = {}){
+function machine({ clock = false, width = 4 } = {}){
     const memory = new Uint8Array(0x2000);
     let free = 0x1100;
-    /** @type {Record<string, { argBytes?: number, sig?: string, handler: () => any }>} */
+    /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
     const traps = {};
     /** @type {any[]} */
     const created = [];
@@ -48,6 +51,7 @@ function machine({ clock = false } = {}){
         cancelClockTimer: one=>Object.assign(one, { fired: null }),
     } : {};
 
+    const guest = guestOver(memory, width);
     const timers = createTimerService({
         ...clockDeps,
         allocate: bytes=>{
@@ -55,7 +59,7 @@ function machine({ clock = false } = {}){
             free += bytes;
             return at;
         },
-        guest: guestOver(memory),
+        guest,
         register: (name, fn)=>{
             traps[name] = fn;
             return 0x900;
@@ -73,21 +77,19 @@ function machine({ clock = false } = {}){
         },
         park: ()=>PARKED,
         now: ()=>now,
+        timeNow: ()=>now,
         setEvent: handle=>signalled.push(handle),
         pulseEvent: handle=>pulsed.push(handle),
     });
 
-    /** @param {number} at */
-    const get32 = at=>(memory[at] | memory[at + 1] << 8
-        | memory[at + 2] << 16 | memory[at + 3] << 24) >>> 0;
-    /** @param {number} at */
-    const record = at=>({
-        entry: get32(at),
-        args: [4, 8, 12, 16, 20].map(offset=>get32(at + offset)),
+    /** What the loop reads out of its record. */
+    const record = ()=>({
+        entry: guest.ptr(RECORD),
+        args: [1, 2, 3, 4, 5].map(i=>guest.ptr(RECORD + i * width)),
     });
     const ask = ()=>{
         current = created[0];
-        return traps['<mm-timers>'].handler();
+        return traps['<mm-timers>'].handler([RECORD, 0, 0]);
     };
     /** @param {number} ms */
     const tick = ms=>{ now += ms; };
@@ -116,37 +118,22 @@ function machine({ clock = false } = {}){
         }
     };
 
-    return { memory, timers, created, woken, blocked, signalled, pulsed, record, ask, tick,
+    /** The next routine due, asked for. */
+    const next = ()=>{
+        assert.equal(ask(), RUN);
+        return record();
+    };
+
+    return { memory, timers, created, woken, blocked, signalled, pulsed, ask, next, tick,
         clocks, runClock };
 }
 
-test('the loop is the bytes it says it is, and a wake below a record address asks again', ()=>{
-    const code = timerLoopCode(0x900, 0x200);
-    assert.equal(code.length, 31);
-    assert.deepEqual([...code.slice(0, 5)], [0xe8, 0xfb, 0x06, 0x00, 0x00], 'call rel32');
-    assert.deepEqual([...code.slice(5, 12)], [0x3d, 0x00, 0x10, 0x00, 0x00, 0x72, 0xf4],
-        'cmp eax, 0x1000; jb loop');
-    assert.deepEqual([...code.slice(29)], [0xeb, 0xe1], 'jmp loop');
-});
-
-test('a 64-bit process\'s loop passes the five arguments in registers and above the home'
-    + ' space', ()=>{
-    // sub rsp,0x38; loop: call stub; cmp eax,0x1000; jb loop; mov ecx,[rax+4];
-    // mov edx,[rax+8]; mov r8d,[rax+12]; mov r9d,[rax+16]; mov r10d,[rax+20];
-    // mov [rsp+0x20],r10; mov eax,[rax]; call rax; jmp loop
-    const code = longTimerLoopCode(0x900, 0x200);
-    assert.equal(Buffer.from(code).toString('hex'), ['4883ec38', 'e8f7060000', '3d00100000',
-        '72f4', '8b4804', '8b5008', '448b400c', '448b4810', '448b5014', '4c89542420',
-        '8b00', 'ffd0', 'ebd7'].join(''));
-    // The call lands on the stub, and both jumps on the call.
-    assert.equal(0x200 + 9 + new DataView(code.buffer).getInt32(5, true), 0x900);
-    assert.equal(16 + new Int8Array(code.buffer)[15], 4);
-    assert.equal(code.length + new Int8Array(code.buffer)[code.length - 1], 4);
-});
-
-test('a periodic timer makes the thread, fires on its period, re-armed from its due time', ()=>{
-    const m = machine();
-    const id = m.timers.set(10, 0x401000, 0xbeef, 0x0001);
+testAtWidths('a periodic timer makes the thread, fires on its period, re-armed from its due'
+    + ' time', width=>{
+    const m = machine({ width });
+    // dwUser, a pointer's width.
+    const user = width === 8 ? 2 ** 32 + 0xbeef : 0xbeef;
+    const id = m.timers.set(10, 0x401000, user, 0x0001);
     assert.equal(id, 1);
     assert.equal(m.created.length, 1);
     assert.equal(m.created[0].name, 'winmm-timer');
@@ -158,13 +145,15 @@ test('a periodic timer makes the thread, fires on its period, re-armed from its 
 
     // Woken at the deadline: the record names the routine and its arguments.
     m.tick(10);
-    const answer = m.ask();
-    assert.deepEqual(m.record(answer), { entry: 0x401000, args: [1, 0, 0xbeef, 0, 0] });
+    assert.deepEqual(m.next(), { entry: 0x401000, args: [1, 0, user, 0, 0] });
+    const { entry } = m.created[0];
+    const loop = jobLoopCode(0x900, 5, width);
+    assert.deepEqual([...m.memory.slice(entry, entry + loop.length)], [...loop]);
     assert.equal(m.timers.diagnostics().fired, 1);
 
     // Late by five: the next due time is the period from the last, not from now.
     m.tick(15);
-    assert.equal(typeof m.ask(), 'number', 'due at 1020, and it is 1025');
+    assert.equal(m.ask(), RUN, 'due at 1020, and it is 1025');
     assert.equal(m.ask(), PARKED);
     assert.equal(m.blocked[1].timed?.deadline, 1030);
 });
@@ -179,7 +168,7 @@ test('a periodic timer behind by more than its period fires once, not once per t
     m.tick(10);
     m.ask();
     m.tick(45);
-    assert.equal(typeof m.ask(), 'number', 'due at 1020, it is 1055: one call');
+    assert.equal(m.ask(), RUN, 'due at 1020, it is 1055: one call');
     assert.equal(m.ask(), PARKED, 'and not the ones at 1030, 1040 and 1050');
     assert.equal(m.blocked.at(-1)?.timed?.deadline, 1060, 'the next on the same grid');
     assert.equal(m.timers.diagnostics().skipped, 3);
@@ -190,7 +179,7 @@ test('a one-shot timer fires once, and killing a timer takes it out of the table
     const once = m.timers.set(5, 0x402000, 1, 0);
     const later = m.timers.set(50, 0x403000, 2, 0x0001);
     m.tick(5);
-    assert.equal(m.record(m.ask()).entry, 0x402000);
+    assert.equal(m.next().entry, 0x402000);
     assert.equal(m.timers.diagnostics().armed, 2, 'the one shot stays while its routine runs');
     assert.equal(m.timers.kill(later), 0);
     assert.equal(m.ask(), PARKED, 'the routine returned, and the one shot does not fire again');
@@ -206,7 +195,7 @@ test('a one-shot routine may kill its own timer', ()=>{
     const m = machine();
     const once = m.timers.set(5, 0x402000, 1, 0);
     m.tick(5);
-    assert.equal(m.record(m.ask()).entry, 0x402000);
+    assert.equal(m.next().entry, 0x402000);
     assert.equal(m.timers.kill(once), 0, 'still its timer while the routine runs');
     assert.equal(m.ask(), PARKED);
 });
@@ -227,7 +216,7 @@ test('a new timer wakes a parked thread so it looks at the table again', ()=>{
     assert.equal(m.woken.length, 0);
     m.timers.set(5, 0x404000, 0, 0);
     assert.equal(m.woken.length, 1, 'parked for 100 ms, and something is due in 5');
-    assert.equal(m.woken[0].result, 0, 'below any record address: the loop asks again');
+    assert.equal(m.woken[0].result, 0, 'nothing to run: the loop asks again');
 });
 
 test('the event forms signal or pulse the event and never call into the guest', ()=>{

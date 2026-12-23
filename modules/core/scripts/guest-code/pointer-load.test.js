@@ -82,6 +82,44 @@ export function claim({ compareExchange }, words, mine){
 }
 
 /**
+ * A record's own words written and read through the pointer it holds, no variable between.
+ *
+ * @guestCode cdecl
+ * @param {Guest} guest @param {ptr} record @param {u32} value
+ * @returns {u32}
+ */
+export function stamp({ ptr, u32, setU32, setPtr, pointerBytes }, record, value){
+    setU32(ptr(record + pointerBytes) + 4, value);
+    setPtr(ptr(record + pointerBytes) + 8, ptr(record));
+    return u32(ptr(record + pointerBytes) + 4 - 0) >>> 0;
+}
+
+/**
+ * A table's entry through the pointer to the table, the index made while that pointer waits; and
+ * a word through one of two pointers.
+ *
+ * @guestCode cdecl
+ * @param {Guest} guest @param {ptr} object @param {u32} k @param {ptr} other
+ * @returns {u32}
+ */
+export function entry({ ptr, u32, pointerBytes }, object, k, other){
+    const found = ptr(ptr(object) + pointerBytes + k * pointerBytes);
+    return (u32((k === 0 ? found : other) + 4) + (u32(found) & 0xff)) >>> 0;
+}
+
+/**
+ * The pointer a slot holds, or the null one.
+ *
+ * @guestCode cdecl
+ * @param {Guest} guest @param {ptr} slot @param {u32} given
+ * @returns {ptr}
+ */
+export function heldOrNull({ ptr }, slot, given){
+    const at = given === 0 ? 0 : ptr(slot);
+    return at === 0 ? 0 : at;
+}
+
+/**
  * The node two links on, through a function of the module that answers a pointer.
  *
  * @guestCode cdecl
@@ -165,6 +203,12 @@ test('ptr and setPtr below 4 GiB: the i386 by dwords, the x86-64 by quadwords', 
             run('link', { stack: [DATA + 0x380, nodes[next() % nodes.length], next() % 64],
                 memory: input });
             run('held', { stack: [DATA + 0x300 - 0x40 - 8], memory: input });
+            run('entry', { stack: [DATA + 0x2c0, next() % 2, DATA + 0x60],
+                memory: [[DATA, memory], [DATA + 0x2c0, laid([DATA + 0x2d0], size)],
+                    [DATA + 0x2d0, laid([0, DATA + 0x20, DATA + 0x40], size)]] });
+            run('heldOrNull', { stack: [DATA + 0x300 - 0x40, next() % 2], memory: input });
+            run('stamp', { stack: [DATA + 0x2c0, next()],
+                memory: [[DATA, memory], [DATA + 0x2c0, laid([next(), DATA + 0x380], size)]] });
             run('twoOn', { stack: [nodes[order[0]]], memory: input });
             run('claim', { stack: [DATA + 0x380 + (next() % 2) * 0x10, 1 + next() % 100],
                 memory: [[DATA, Uint8Array.from(memory, (byte, at)=>(at === 0x394 ? 7 : byte))]] });
@@ -225,6 +269,24 @@ test('past 4 GiB: a list\'s links, a table\'s entry and a stored pointer are qua
         quad(m, TWIN + 0x40, 0);
     }, [BigInt(HIGH)]);
     assert.equal(list.reg('rax'), BigInt(HIGH + 0x80), 'the last node, its address whole');
+
+    const entry = run('entry', m=>{
+        quad(m, HIGH, HIGH + 0x40);
+        quad(m, HIGH + 0x50, HIGH + 0x80);
+        quad(m, HIGH + 0x80, 0x0000770000000011);
+    }, [BigInt(HIGH), 1n, BigInt(HIGH + 0x80)]);
+    assert.equal(entry.reg('rax'), 0x7700n + 0x11n);
+    const [held, none] = [1n, 0n].map(given=>run('heldOrNull', m=>quad(m, HIGH, HIGH + 0x40),
+        [BigInt(HIGH), given]).reg('rax'));
+    assert.deepEqual([held, none], [BigInt(HIGH + 0x40), 0n]);
+    const stamped = run('stamp', m=>{
+        quad(m, HIGH, HIGH + 0x40);
+        quad(m, HIGH + 8, HIGH + 0x80);
+    }, [BigInt(HIGH), 0x1234n]);
+    assert.equal(stamped.reg('rax'), 0x1234n);
+    const words = new DataView(Uint8Array.from(stamped.read(HIGH + 0x80, 16)).buffer);
+    assert.equal(words.getUint32(4, true), 0x1234);
+    assert.equal(words.getBigUint64(8, true), BigInt(HIGH + 0x40), 'the pointer it stored, whole');
 
     const read = run('through', m=>{
         quad(m, HIGH + 0x100 + 16, HIGH + 0x200);

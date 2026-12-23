@@ -34,7 +34,7 @@ function setup(named = createNamedObjects()){
     const main = { name: 'main' };
     let current = main;
     const kernel = {
-        clock: { virtualTime: ()=>0, wallClock: ()=>0 },
+        timeNow: ()=>0, clock: { virtualTime: ()=>0, wallClock: ()=>0 },
         handles: {
             /** @param {string} kind @param {any} object @param {number | null} [access] */
             open: (kind, object, access = null)=>{

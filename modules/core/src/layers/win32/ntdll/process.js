@@ -22,31 +22,30 @@
  */
 
 import { STATUS } from './status.js';
-import { SKIP_THREAD_ATTACH, TEB } from '../kernel32/teb.js';
+import { SKIP_THREAD_ATTACH, blockLayouts } from '../kernel32/teb.js';
+import { countedString } from './strings.js';
+import { sectionImage } from '../kernel32/section-information.js';
+import { threadBasic } from '../kernel32/thread-info.js';
+import { processInformationLayout, startupInfoLayout } from '../kernel32/startup-info.js';
+import { struct } from '../../../system/layout.js';
+import { bufferPort } from '../../../system/port.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16, utf16z } from '../common/utf16.js';
 
 /** RT_MESSAGETABLE's resource name: a module has one table, and it is number one. */
 const MESSAGE_TABLE_NAME = 1;
 
-/** RTL_USER_PROCESS_PARAMETERS on 32-bit Windows 7, as far as these calls read and write it. */
-const PARAMETERS = Object.freeze({
-    MaximumLength: 0x00,
-    Length: 0x04,
-    Flags: 0x08,
-    CurrentDirectory: 0x24,
-    DllPath: 0x30,
-    ImagePathName: 0x38,
-    CommandLine: 0x40,
-    Environment: 0x48,
-    WindowTitle: 0x70,
-    DesktopInfo: 0x78,
-    ShellInfo: 0x80,
-    RuntimeData: 0x88,
-    EnvironmentSize: 0x290,
-    EnvironmentVersion: 0x294,
-    SIZE: 0x298,
-});
+/** RTL_USER_PROCESS_PARAMETERS as Windows 7 has it, the fields these calls use named. */
+const processParameters = struct([['MaximumLength', 'u32'], ['Length', 'u32'],
+    ['Flags', 'u32'], ['DebugFlags', 'u32'], ['Console', 'ptr'], ['ConsoleFlags', 'u32'],
+    ['Standard', 'ptr', 3], ['CurrentDirectory', countedString], ['DirectoryHandle', 'ptr'],
+    ['DllPath', countedString], ['ImagePathName', countedString],
+    ['CommandLine', countedString], ['Environment', 'ptr'], ['Window', 'u32', 9],
+    ['WindowTitle', countedString], ['DesktopInfo', countedString],
+    ['ShellInfo', countedString], ['RuntimeData', countedString],
+    // CurrentDirectores: 32 of a flag, a length, a time and a STRING.
+    ['Drives', struct([[null, 'u32', 2], [null, countedString]]), 32],
+    ['EnvironmentSize', 'ptr'], ['EnvironmentVersion', 'ptr']]);
 
 /** The block's pointers are pointers, not offsets from its start. */
 const PROCESS_PARAMS_FLAG_NORMALIZED = 0x1;
@@ -57,15 +56,10 @@ const ENVIRONMENT_LIMIT = 0x100000;
 /** The room a current directory is given, whatever its length: MAX_PATH characters. */
 const CURRENT_DIRECTORY_ROOM = 260 * 2;
 
-/** Where the thread block keeps the process block, and that the process's parameters. */
-const TEB_PEB = 0x30;
-const PEB_PROCESS_PARAMETERS = 0x10;
-
 /** RTL_USER_PROCESS_INFORMATION: its size, the two handles, the client id, the image's. */
-const PROCESS_INFORMATION = Object.freeze({
-    Size: 0, ProcessHandle: 4, ThreadHandle: 8, UniqueProcess: 12, UniqueThread: 16,
-    SIZE: 0x44,
-});
+const processInformation = struct([['Size', 'u32'], ['ProcessHandle', 'ptr'],
+    ['ThreadHandle', 'ptr'], ['UniqueProcess', 'ptr'], ['UniqueThread', 'ptr'],
+    ['Image', sectionImage]]);
 
 /**
  * A child made, or the status that refused it.
@@ -74,14 +68,13 @@ const PROCESS_INFORMATION = Object.freeze({
  *     | { status: number }} Spawned
  */
 
-/** PS_ATTRIBUTE_LIST on 32-bit: TotalLength, then PS_ATTRIBUTEs of four dwords each. */
-const ATTRIBUTE_LIST_HEADER = 4;
-const ATTRIBUTE_SIZE = 16;
+/** PS_ATTRIBUTE_LIST: TotalLength, a size, then PS_ATTRIBUTEs. */
+const psAttribute = struct([['ATTRIBUTE', 'ptr'], ['LENGTH', 'ptr'], ['VALUE', 'ptr'],
+    ['RETURNED', 'ptr']]);
 /** The attributes read: the image's name, by pointer; where the client id goes. */
 const PS_ATTRIBUTE_IMAGE_NAME = 0x20005;
 const PS_ATTRIBUTE_CLIENT_ID = 0x10003;
-/** PS_CREATE_INFO's State, and the state that says the process was made. */
-const CREATE_INFO_STATE = 4;
+/** PS_CREATE_INFO's State, after a size, that says the process was made. */
 const PS_CREATE_SUCCESS = 6;
 /** NtCreateUserProcess's flags this reads. */
 const PROCESS_CREATE_FLAGS_INHERIT_HANDLES = 0x4;
@@ -104,18 +97,14 @@ const THREAD_CREATE_FLAGS_BYPASS_PROCESS_FREEZE = 0x40;
 const STACK_SIZE_PARAM_IS_A_RESERVATION = 0x10000;
 /** THREADINFOCLASS ThreadHideFromDebugger. */
 const THREAD_HIDE_FROM_DEBUGGER = 17;
-/** ThreadBasicInformation: THREAD_BASIC_INFORMATION, TebBaseAddress after ExitStatus. */
+/** ThreadBasicInformation. */
 const THREAD_BASIC_INFORMATION = 0;
-const THREAD_BASIC_INFORMATION_BYTES = 28;
-const THREAD_BASIC_TEB = 4;
 /** The pseudo-handle for the calling process. */
 const OWN_PROCESS = 0xffffffff;
 
 /** CreateProcess's flags: the first thread waits, the environment is wide. */
 const CREATE_SUSPENDED = 0x4;
 const CREATE_UNICODE_ENVIRONMENT = 0x400;
-/** STARTUPINFOW's size, the one field a caller must fill. */
-const STARTUPINFO_SIZE = 68;
 
 /**
  * The kernel32 failures CreateProcess, FindResource and the thread calls
@@ -163,6 +152,24 @@ const DOS_DEVICES = '\\??\\';
 export function createProcessFunctions(host){
     const { guest } = host;
     const { kernel32 } = host;
+    const width = guest.pointerSize;
+    const { teb: TEB, peb: PEB } = blockLayouts(width);
+    const PARAMETERS = processParameters.at(width);
+    const STRING = countedString.at(width);
+    const PROCESS_INFORMATION = processInformation.at(width);
+    const ATTRIBUTE = psAttribute.at(width);
+    const BASIC = threadBasic.at(width);
+    const STARTUP = startupInfoLayout.at(width);
+    const CREATED = processInformationLayout.at(width);
+    /**
+     * A CLIENT_ID written.
+     *
+     * @param {number} at @param {number} process @param {number} thread
+     */
+    const writeClient = (at, process, thread)=>{
+        guest.setPtr(at, process);
+        guest.setPtr(at + width, thread);
+    };
     /** The exit code an earlier NtTerminateProcess with no handle kept, or null. */
     /** @type {number | null} */
     let ending = null;
@@ -203,7 +210,8 @@ export function createProcessFunctions(host){
      * @param {number} out
      */
     const nextOpened = (ids, previous, idOf, open, access, attributes, flags, out)=>{
-        if ((out >>> 0) === 0)
+        out = wholeAddress(out);
+        if (out === 0)
         {
             return STATUS.ACCESS_VIOLATION;
         }
@@ -218,7 +226,7 @@ export function createProcessFunctions(host){
             const id = quietly(idOf, [previous]).result >>> 0;
             if (id === 0)
             {
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 return STATUS.INVALID_HANDLE;
             }
             from = listed.indexOf(id) + 1;
@@ -229,11 +237,11 @@ export function createProcessFunctions(host){
             const handle = quietly(open, [access, inherit, id]).result >>> 0;
             if (handle !== 0)
             {
-                guest.set32(out, handle);
+                guest.setPtr(out, handle);
                 return STATUS.SUCCESS;
             }
         }
-        guest.set32(out, 0);
+        guest.setPtr(out, 0);
         return STATUS.NO_MORE_ENTRIES;
     };
 
@@ -264,12 +272,12 @@ export function createProcessFunctions(host){
             return null;
         }
         const length = guest.u16(pointer);
-        const buffer = guest.u32(pointer + 4);
+        const buffer = guest.ptr(pointer + STRING.BUFFER);
         if (length === 0 || buffer === 0)
         {
             return '';
         }
-        return guest.text((base + buffer) >>> 0, true, length, true);
+        return guest.text(base + buffer, true, length, true);
     };
 
     /** A terminated wide copy in the process heap, or 0. @param {string} text */
@@ -286,8 +294,8 @@ export function createProcessFunctions(host){
     /** The running process's own parameters block, or 0. */
     const ownParameters = ()=>{
         const teb = host.teb();
-        const peb = teb === 0 ? 0 : guest.u32(teb + TEB_PEB);
-        return peb === 0 ? 0 : guest.u32(peb + PEB_PROCESS_PARAMETERS);
+        const peb = teb === 0 ? 0 : guest.ptr(teb + TEB.PEB);
+        return peb === 0 ? 0 : guest.ptr(peb + PEB.PROCESS_PARAMETERS);
     };
 
     /**
@@ -325,7 +333,7 @@ export function createProcessFunctions(host){
         const current = block === 0 && kernel32.GetEnvironmentStringsW
             ? kernel32.GetEnvironmentStringsW.handler([]) >>> 0 : 0;
         const from = block !== 0 ? block
-            : current !== 0 ? current : own !== 0 ? guest.u32(own + PARAMETERS.Environment) : 0;
+            : current !== 0 ? current : own !== 0 ? guest.ptr(own + PARAMETERS.Environment) : 0;
         if (from === 0)
         {
             return Uint8Array.of(0, 0, 0, 0);
@@ -353,7 +361,7 @@ export function createProcessFunctions(host){
     /**
      * RtlCreateProcessParameters' and RtlCreateProcessParametersEx's block: one
      * allocation in the process heap, as Windows lays it out. The fixed part,
-     * then each string at the next four-byte boundary in the room its source
+     * then each string at the next pointer's boundary in the room its source
      * was given (its MaximumLength, terminated when there is room for it; a
      * string with no room has no buffer); the current directory's room is
      * always MAX_PATH characters. The current directory and the DLL path, not
@@ -403,11 +411,11 @@ export function createProcessFunctions(host){
         for (const [, { text, room }] of strings)
         {
             const fitted = Math.max(room, text.length * 2);
-            cursor = (cursor + 3) & ~3;
+            cursor = Math.ceil(cursor / width) * width;
             places.push(cursor);
             cursor += fitted;
         }
-        const size = (cursor + 3) & ~3;
+        const size = Math.ceil(cursor / width) * width;
         const environmentCopy = environmentBytes(environment >>> 0, own);
         const total = (size + environmentCopy.length + 3) & ~3;
         const block = wholeAddress(host.allocate(total));
@@ -416,26 +424,26 @@ export function createProcessFunctions(host){
             return STATUS.NO_MEMORY;
         }
         const bytes = new Uint8Array(total);
-        const view = new DataView(bytes.buffer);
-        view.setUint32(PARAMETERS.MaximumLength, size, true);
-        view.setUint32(PARAMETERS.Length, size, true);
-        view.setUint32(PARAMETERS.Flags, normalized ? PROCESS_PARAMS_FLAG_NORMALIZED : 0, true);
+        const port = bufferPort(bytes, width);
+        port.set32(PARAMETERS.MaximumLength, size);
+        port.set32(PARAMETERS.Length, size);
+        port.set32(PARAMETERS.Flags, normalized ? PROCESS_PARAMS_FLAG_NORMALIZED : 0);
         strings.forEach(([field, { text, room }], index)=>{
             const fitted = Math.max(room, text.length * 2);
-            view.setUint16(field, text.length * 2, true);
-            view.setUint16(field + 2, fitted, true);
+            port.set16(field, text.length * 2);
+            port.set16(field + STRING.MAXIMUM_LENGTH, fitted);
             if (fitted === 0)
             {
                 return;
             }
-            view.setUint32(field + 4, normalized ? block + places[index] : places[index], true);
+            port.setPtr(field + STRING.BUFFER, normalized ? block + places[index] : places[index]);
             bytes.set(utf16(text), places[index]);
         });
         bytes.set(environmentCopy, size);
-        view.setUint32(PARAMETERS.Environment, block + size, true);
-        view.setUint32(PARAMETERS.EnvironmentSize, total - size, true);
+        port.setPtr(PARAMETERS.Environment, block + size);
+        port.setPtr(PARAMETERS.EnvironmentSize, total - size);
         guest.setBytes(block, bytes);
-        guest.set32(out, block);
+        guest.setPtr(wholeAddress(out), block);
         return STATUS.SUCCESS;
     };
 
@@ -448,13 +456,14 @@ export function createProcessFunctions(host){
      * @returns {Map<number, { size: number, value: number }>}
      */
     const attributeList = list=>{
-        const total = guest.u32(list);
+        const total = guest.ptr(list);
         /** @type {Map<number, { size: number, value: number }>} */
         const found = new Map();
-        for (let at = ATTRIBUTE_LIST_HEADER; at + ATTRIBUTE_SIZE <= total; at += ATTRIBUTE_SIZE)
+        for (let at = width; at + ATTRIBUTE.SIZE <= total; at += ATTRIBUTE.SIZE)
         {
-            found.set(guest.u32(list + at), {
-                size: guest.u32(list + at + 4), value: guest.u32(list + at + 8) });
+            found.set(guest.ptr(list + at + ATTRIBUTE.ATTRIBUTE), {
+                size: guest.ptr(list + at + ATTRIBUTE.LENGTH),
+                value: guest.ptr(list + at + ATTRIBUTE.VALUE) });
         }
         return found;
     };
@@ -479,12 +488,12 @@ export function createProcessFunctions(host){
         const path = named.startsWith(DOS_DEVICES) ? named.slice(DOS_DEVICES.length) : named;
         const commandLine = parameter(parameters, PARAMETERS.CommandLine) ?? '';
         const directory = parameter(parameters, PARAMETERS.CurrentDirectory) ?? '';
-        const environment = guest.u32(parameters + PARAMETERS.Environment);
+        const environment = guest.ptr(parameters + PARAMETERS.Environment);
 
         const application = heapString(path);
         const line = heapString(commandLine);
         const folder = directory === '' ? 0 : heapString(directory);
-        const scratch = wholeAddress(host.allocate(STARTUPINFO_SIZE + 16));
+        const scratch = wholeAddress(host.allocate(STARTUP.SIZE + CREATED.SIZE));
         const held = [application, line, folder, scratch].filter(at=>at !== 0);
         const release = ()=>held.forEach(at=>host.free(at));
         if (application === 0 || line === 0 || scratch === 0)
@@ -492,17 +501,17 @@ export function createProcessFunctions(host){
             release();
             return { status: STATUS.NO_MEMORY };
         }
-        const startup = new Uint8Array(STARTUPINFO_SIZE + 16);
-        new DataView(startup.buffer).setUint32(0, STARTUPINFO_SIZE, true);
+        const startup = new Uint8Array(STARTUP.SIZE + CREATED.SIZE);
+        new DataView(startup.buffer).setUint32(0, STARTUP.SIZE, true);
         guest.setBytes(scratch, startup);
         const before = kernel32.GetLastError?.handler([]) ?? 0;
         const created = create.handler([application, line, 0, 0,
             inherit ? 1 : 0,
             CREATE_SUSPENDED | (environment !== 0 ? CREATE_UNICODE_ENVIRONMENT : 0),
-            environment, folder, scratch, scratch + STARTUPINFO_SIZE]);
+            environment, folder, scratch, scratch + STARTUP.SIZE]);
         /** @param {number} result @returns {Spawned} */
         const settle = result=>{
-            const information = scratch + STARTUPINFO_SIZE;
+            const information = scratch + STARTUP.SIZE;
             const error = kernel32.GetLastError?.handler([]) ?? 0;
             kernel32.SetLastError?.handler([before]);
             if ((result >>> 0) === 0)
@@ -510,8 +519,10 @@ export function createProcessFunctions(host){
                 release();
                 return { status: ERROR_TO_STATUS.get(error) ?? STATUS.UNSUCCESSFUL };
             }
-            const child = { process: guest.u32(information), thread: guest.u32(information + 4),
-                processId: guest.u32(information + 8), threadId: guest.u32(information + 12) };
+            const child = { process: guest.ptr(information + CREATED.PROCESS),
+                thread: guest.ptr(information + CREATED.THREAD),
+                processId: guest.u32(information + CREATED.PROCESS_ID),
+                threadId: guest.u32(information + CREATED.THREAD_ID) };
             release();
             return child;
         };
@@ -562,18 +573,18 @@ export function createProcessFunctions(host){
      * THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH, in its block, where Windows
      * keeps it and the loader reads it: SameTebFlags' SkipThreadAttach set,
      * and no thread-local storage array, which only the libraries' attach
-     * would have filled. Another process's thread, or a 64-bit one, is told
-     * of as any thread, and that is said.
+     * would have filled. Another process's thread is told of as any thread, and
+     * that is said.
      *
      * @param {number} process @param {number} handle
      */
     const markSkipThreadAttach = (process, handle)=>{
-        const scratch = (process >>> 0) === OWN_PROCESS && (host.pointerSize ?? 4) === 4
-            ? wholeAddress(host.allocate(THREAD_BASIC_INFORMATION_BYTES)) : 0;
+        const scratch = (process >>> 0) === OWN_PROCESS
+            ? wholeAddress(host.allocate(BASIC.SIZE)) : 0;
         const asked = scratch === 0 ? null : host.native?.('NtQueryInformationThread')
-            ?.handler([handle, THREAD_BASIC_INFORMATION, scratch, THREAD_BASIC_INFORMATION_BYTES,
+            ?.handler([handle, THREAD_BASIC_INFORMATION, scratch, BASIC.SIZE,
                 0]);
-        const teb = asked === STATUS.SUCCESS ? guest.u32(scratch + THREAD_BASIC_TEB) : 0;
+        const teb = asked === STATUS.SUCCESS ? guest.ptr(scratch + BASIC.TEB) : 0;
         if (scratch !== 0)
         {
             host.free(scratch);
@@ -586,7 +597,7 @@ export function createProcessFunctions(host){
         }
         const word = guest.u16(teb + TEB.SAME_TEB_FLAGS) | SKIP_THREAD_ATTACH;
         guest.set16(teb + TEB.SAME_TEB_FLAGS, word);
-        guest.set32(teb + TEB.TLS_POINTER, 0);
+        guest.setPtr(teb + TEB.TLS_POINTER, 0);
     };
 
     /**
@@ -786,7 +797,7 @@ export function createProcessFunctions(host){
                             quietly('ResumeThread', [thread.handle]);
                         }
                     }
-                    guest.set32(out, thread.handle);
+                    guest.setPtr(out, thread.handle);
                     return STATUS.SUCCESS;
                 };
                 return made instanceof Promise ? made.then(settle) : settle(made);
@@ -816,7 +827,7 @@ export function createProcessFunctions(host){
                     }
                     if (wholeAddress(out) !== 0)
                     {
-                        guest.set32(out, thread.handle);
+                        guest.setPtr(out, thread.handle);
                     }
                     else
                     {
@@ -824,9 +835,9 @@ export function createProcessFunctions(host){
                     }
                     if (wholeAddress(client) !== 0)
                     {
-                        guest.set32(client,
-                            quietly('GetProcessIdOfThread', [thread.handle]).result);
-                        guest.set32(client + 4, thread.id);
+                        writeClient(wholeAddress(client),
+                            quietly('GetProcessIdOfThread', [thread.handle]).result >>> 0,
+                            thread.id);
                     }
                     return STATUS.SUCCESS;
                 };
@@ -888,12 +899,12 @@ export function createProcessFunctions(host){
                 {
                     return STATUS.INVALID_PARAMETER_MIX;
                 }
-                const { result } = quietly('OpenProcess', [access, 0, guest.u32(client)]);
+                const { result } = quietly('OpenProcess', [access, 0, guest.ptr(client)]);
                 if ((result >>> 0) === 0)
                 {
                     return STATUS.INVALID_CID;
                 }
-                guest.set32(out, result);
+                guest.setPtr(out, result);
                 return STATUS.SUCCESS;
             },
         },
@@ -930,7 +941,7 @@ export function createProcessFunctions(host){
                 const id = quietly('GetProcessId', [process]).result >>> 0;
                 if (id === 0)
                 {
-                    guest.set32(out, 0);
+                    guest.setPtr(out, 0);
                     return STATUS.INVALID_HANDLE;
                 }
                 return nextOpened(()=>(host.processes?.() ?? [])
@@ -996,7 +1007,7 @@ export function createProcessFunctions(host){
 
         /**
          * One block in the process heap: the fixed part, then each string
-         * terminated and four-aligned, its pointer an offset from the block
+         * terminated and pointer-aligned, its pointer an offset from the block
          * -- the form the system hands back, normalised by whoever starts
          * the process with it. The DLL path, the directory and the
          * environment are the running process's when none is given; the
@@ -1069,12 +1080,12 @@ export function createProcessFunctions(host){
                         return child.status;
                     }
                     const answer = new Uint8Array(PROCESS_INFORMATION.SIZE);
-                    const view = new DataView(answer.buffer);
-                    view.setUint32(PROCESS_INFORMATION.Size, PROCESS_INFORMATION.SIZE, true);
-                    view.setUint32(PROCESS_INFORMATION.ProcessHandle, child.process, true);
-                    view.setUint32(PROCESS_INFORMATION.ThreadHandle, child.thread, true);
-                    view.setUint32(PROCESS_INFORMATION.UniqueProcess, child.processId, true);
-                    view.setUint32(PROCESS_INFORMATION.UniqueThread, child.threadId, true);
+                    const port = bufferPort(answer, width);
+                    port.set32(PROCESS_INFORMATION.Size, PROCESS_INFORMATION.SIZE);
+                    port.setPtr(PROCESS_INFORMATION.ProcessHandle, child.process);
+                    port.setPtr(PROCESS_INFORMATION.ThreadHandle, child.thread);
+                    port.setPtr(PROCESS_INFORMATION.UniqueProcess, child.processId);
+                    port.setPtr(PROCESS_INFORMATION.UniqueThread, child.threadId);
                     guest.setBytes(wholeAddress(information), answer);
                     return STATUS.SUCCESS;
                 };
@@ -1124,17 +1135,16 @@ export function createProcessFunctions(host){
                     {
                         return child.status;
                     }
-                    guest.set32(processOut, child.process);
-                    guest.set32(threadOut, child.thread);
+                    guest.setPtr(processOut, child.process);
+                    guest.setPtr(threadOut, child.thread);
                     const client = list.get(PS_ATTRIBUTE_CLIENT_ID);
-                    if (client && client.size >= 8)
+                    if (client && client.size >= 2 * width)
                     {
-                        guest.set32(client.value, child.processId);
-                        guest.set32(client.value + 4, child.threadId);
+                        writeClient(client.value, child.processId, child.threadId);
                     }
                     if (wholeAddress(createInfo) !== 0)
                     {
-                        guest.set32(createInfo + CREATE_INFO_STATE, PS_CREATE_SUCCESS);
+                        guest.set32(wholeAddress(createInfo) + width, PS_CREATE_SUCCESS);
                     }
                     if (((threadFlags >>> 0) & THREAD_CREATE_FLAGS_CREATE_SUSPENDED) === 0)
                     {

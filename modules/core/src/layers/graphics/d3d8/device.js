@@ -269,6 +269,9 @@ function isTransformType(type){
  *     Which pages of a range were written since a look: what a dynamic buffer
  *     uploads, compared against nothing. Absent where nothing can say.
  *     The same bytes without the copy, for a reader done with them at once.
+ * @property {(base: number, length: number) => void} [tookIn]
+ *     Told the range of the program's memory the renderer has copied and reads no more
+ *     during this call (`remote/in-place.js`).
  * @property {(descriptor: any)=>any} [createSampler]
  * @property {(bytes: number, cleared?: boolean)=>number} [allocate]
  *     Guest memory for a resource's bytes. A lock hands the program an address
@@ -455,7 +458,7 @@ export function createDirect3D8(options = {}){
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         drawReads, playedFirst, occlusionCounted, leftStorage,
-        rectangleBump, renderedElsewhere, watchWrites, verifyDynamic, texelCache,
+        rectangleBump, renderedElsewhere, watchWrites, tookIn, verifyDynamic, texelCache,
         scratches, holds,
         ...caps
     } = options;
@@ -467,7 +470,7 @@ export function createDirect3D8(options = {}){
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         drawReads, playedFirst, occlusionCounted, leftStorage,
-        rectangleBump, renderedElsewhere, watchWrites, verifyDynamic, texelCache,
+        rectangleBump, renderedElsewhere, watchWrites, tookIn, verifyDynamic, texelCache,
         scratches, holds,
     };
     if (backend && !guest)
@@ -883,6 +886,8 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             backend: services.backend,
             guest: /** @type {import('../../../system/port.js').Port} */ (services.guest),
             watchWrites: services.watchWrites,
+            tookIn: services.tookIn,
+            textureStorage: ()=>videoMemory.textures(),
             createSampler: services.createSampler ?? null,
             dumpDraws: services.dumpDraws === true,
             dumpEvery: services.dumpEvery,
@@ -1059,6 +1064,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             },
         });
     };
+    /** A texture's, its bytes counted by pool. @param {number} pool @param {number} usage @param {number} bytes */
+    const textureCount = (pool, usage, bytes)=>explicitCount(pool,
+        videoMemory.takeTexture(pool, usage, bytes), bytes);
 
     /**
      * A surface made on its own, not a level of anything: its storage goes
@@ -2439,7 +2447,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          *
          * @param {number} type
          * @param {number} primitiveCount
-         * @param {import('../internal/guest-span.js').ByteSource} vertexData
+         * @param {import('../internal/guest-span.js').ByteData} vertexData
          * @param {number} stride
          */
         DrawPrimitiveUP(type, primitiveCount, vertexData, stride){
@@ -2469,9 +2477,9 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          * @param {number} minIndex
          * @param {number} numVertices  How many vertices `vertexData` holds.
          * @param {number} primitiveCount
-         * @param {import('../internal/guest-span.js').ByteSource} indexData
+         * @param {import('../internal/guest-span.js').ByteData} indexData
          * @param {number} indexFormat  D3DFMT_INDEX
-         * @param {import('../internal/guest-span.js').ByteSource} vertexData
+         * @param {import('../internal/guest-span.js').ByteData} vertexData
          * @param {number} stride
          */
         DrawIndexedPrimitiveUP(
@@ -3068,7 +3076,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 format,
                 pool,
                 usage,
-                count: explicitCount(pool, undefined, chainBytes(format, width, height, 1, chain)),
+                count: textureCount(pool, usage, chainBytes(format, width, height, 1, chain)),
                 allocate: storageFor(usage),
                 free,
                 // Video memory checks a lock's rectangle (Wine's d3d8
@@ -3105,7 +3113,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
             const chain = levels || volumeLevelCount(width, height, depth);
             const texture = createVolumeTexture({
                 width, height, depth, levels: chain, format, pool, usage,
-                count: explicitCount(pool, undefined,
+                count: textureCount(pool, usage,
                     chainBytes(format, width, height, depth, chain)), allocate, free,
             });
             renderer?.trackTexture(texture, { width, height, depth, format, levels: chain, usage });
@@ -3139,7 +3147,7 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
                 format,
                 pool,
                 usage,
-                count: explicitCount(pool, undefined,
+                count: textureCount(pool, usage,
                     chainBytes(format, edgeLength, edgeLength, 1, chain) * 6),
                 allocate: storageFor(usage),
                 free,

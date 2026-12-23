@@ -108,6 +108,40 @@ test('a 64-bit handle is sign-extended, an address zero-extended and kept whole'
     assert.equal(words.getUint32(8, true), 0xaaaaaaaa);
 });
 
+test('a handle dword widens by sign as a bigint too, but a wide value keeps both words', ()=>{
+    const table = struct([['h', 'handle'], ['p', 'ptr']]).at(8);
+    const port = bufferPort(new Uint8Array(table.SIZE), 8);
+    for (const value of [0x7fffffffn, 0x80000000n, 0xffffffffn])
+    {
+        write(port, 0, table, 'h', value);
+        write(port, 0, table, 'p', value);
+        assert.equal(port.i64(table.h), BigInt.asIntN(32, value));
+        assert.equal(port.u64(table.p), value);
+    }
+    const wide = 0xfedcba98ffffffffn;
+    write(port, 0, table, 'h', wide);
+    assert.equal(port.u64(table.h), wide);
+});
+
+test('a LONG_PTR the program owns goes back whole and signed at either width', ()=>{
+    const item = struct([['mask', 'u32'], ['lParam', 'iptr']]);
+    for (const [width, values] of /** @type {[4 | 8, number[]][]} */ ([
+        [4, [0, 7, -1, -0x80000000]], [8, [0, 7, -1, 0x1_4000_0010, -0x1_4000_0010]]]))
+    {
+        const table = item.at(width);
+        const port = bufferPort(new Uint8Array(table.SIZE), width);
+        for (const value of values)
+        {
+            write(port, 0, table, 'lParam', value);
+            assert.equal(read(port, 0, table, 'lParam'), value);
+            assert.equal(port.iptr(table.lParam), value, 'as the port reads one');
+        }
+        // An address above 2 GiB in a 32-bit process, kept as its dword.
+        write(port, 0, table, 'lParam', 0x90000000);
+        assert.equal(port.u32(table.lParam), 0x90000000);
+    }
+});
+
 test('a field that is no scalar is not read or written as one', ()=>{
     const table = struct([['where', POINT], ['name', 'u16', 4]]).at(4);
     const view = bufferPort(new Uint8Array(16));
@@ -125,5 +159,24 @@ test('windef.h: POINT is 8 and RECT 16 at both widths; guiddef.h: GUID 16, on fo
         assert.deepEqual({ ...GUID.at(width) },
             { Data1: 0, Data2: 4, Data3: 6, Data4: 8, SIZE: 16 });
         assert.equal(GUID.alignOf(width), 4);
+    }
+});
+
+test('a LONG_PTR of the program\'s own comes back every bit of it', ()=>{
+    // A double, a hash or two packed words: past 2^53 a number would drop the low bits.
+    const table = struct([['own', 'iptr']]).at(8);
+    const port = bufferPort(new Uint8Array(8), 8);
+    for (const value of [0x1234_5678_9abc_def1n, -0x1234_5678_9abc_def1n, 0x7fff_ffff_ffff_ffffn])
+    {
+        port.set64(0, value);
+        const held = read(port, 0, table, 'own');
+        port.set64(0, 0n);
+        write(port, 0, table, 'own', held);
+        assert.equal(port.i64(0), value);
+    }
+    for (const value of [-1, 0, 5, 0x7ff6_0000_1000, -(2 ** 40)])
+    {
+        write(port, 0, table, 'own', value);
+        assert.equal(read(port, 0, table, 'own'), value, 'a number, wherever a number holds it');
     }
 });

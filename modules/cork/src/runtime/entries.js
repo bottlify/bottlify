@@ -68,6 +68,53 @@ const ROWS_SHIFT = PAGE_SHIFT - ROW_SHIFT;
 const INDEX_ROWS = 22;
 const ROW_OF = (1 << INDEX_ROWS) - 1;
 const GENERATIONS = 0xff;
+/** Over the generation in LIFE, one more than where the region's facts lie. */
+const FACTS_SHIFT = 8;
+const FACTS_MOST = 2 ** (32 - FACTS_SHIFT) - 1;
+/** The keys a look goes over at most: one racing the tables' writer may find no end. */
+const PROBES_MOST = 1 << 12;
+
+/** Rows of one address lie in one probe, whatever their tops.
+ * @param {number} eip @param {number} mask */
+const homeOf = (eip, mask)=>{
+    const mixed = Math.imul(eip, 0x9e3779b1);
+    return (mixed ^ mixed >>> 15) & mask;
+};
+
+/**
+ * The row of an address at a top, else at `other`, in the tables of `createEntries`; -1 for
+ * none, and where they hold what no entry left there.
+ * @param {Uint32Array[]} keys @param {Uint32Array[]} rows @param {number} mask
+ * @param {number} eip @param {number} top @param {number} other
+ */
+export function rowIn(keys, rows, mask, eip, top, other){
+    let second = -1;
+    for (let at = homeOf(eip, mask), tried = 0; tried < PROBES_MOST; at = at + 1 & mask, tried++)
+    {
+        const row = keys[at >>> PAGE_SHIFT][at & PAGE_MASK] - 1;
+        const words = rows[row >>> ROWS_SHIFT];
+        if (row < 0 || words === undefined)
+        {
+            return second;
+        }
+        const place = (row & ROWS_MASK) << ROW_SHIFT;
+        if (words[place | EIP] === eip)
+        {
+            const its = words[place | MARKS] >>> 16 & 0xff;
+            if (its === top)
+            {
+                return row;
+            }
+            second = its === other ? row : second;
+        }
+    }
+    return second;
+}
+
+/** Where the facts of a row's region lie, -1 where it says none.
+ * @param {Uint32Array[]} rows @param {number} row */
+export const factsIn = (rows, row)=>
+    (rows[row >>> ROWS_SHIFT][(row & ROWS_MASK) << ROW_SHIFT | LIFE] >>> FACTS_SHIFT) - 1;
 
 /**
  * @param {{ memory?: WebAssembly.Memory, hashBase?: number, shift?: number,
@@ -157,10 +204,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         pages[row >>> ROWS_SHIFT][(row & ROWS_MASK) << ROW_SHIFT | word] = value;
     };
     /** Rows of one address lie in one probe, whatever their tops. @param {number} eip */
-    const home = eip=>{
-        const mixed = Math.imul(eip, 0x9e3779b1);
-        return (mixed ^ mixed >>> 15) & keyMask;
-    };
+    const home = eip=>homeOf(eip, keyMask);
     /** @param {number} at @returns {number} -1 for none */
     const keyRow = at=>keys.pages[at >>> PAGE_SHIFT][at & PAGE_MASK] - 1;
     /** @param {number} at @param {number} value */
@@ -170,33 +214,11 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
     /** @param {number} row */
     const topOf = row=>get(row, MARKS) >>> 16 & 0xff;
     /** @param {number} row */
-    const indexOf = row=>get(row, LIFE) - 1 << INDEX_ROWS | row;
+    const indexOf = row=>(get(row, LIFE) & GENERATIONS) - 1 << INDEX_ROWS | row;
     /** The row of an address at a top, else at `other`; -1 for none.
      * @param {number} eip @param {number} top @param {number} [other] */
-    const rowAt = (eip, top, other = top)=>{
-        let second = -1;
-        if (live === 0)
-        {
-            return second;
-        }
-        for (let at = home(eip); ; at = at + 1 & keyMask)
-        {
-            const row = keyRow(at);
-            if (row < 0)
-            {
-                return second;
-            }
-            if (get(row, EIP) === eip)
-            {
-                const its = topOf(row);
-                if (its === top)
-                {
-                    return row;
-                }
-                second = its === other ? row : second;
-            }
-        }
-    };
+    const rowAt = (eip, top, other = top)=>(live === 0 ? -1
+        : rowIn(keys.pages, pages, keyMask, eip, top, other));
     /** @param {number} row */
     const placeKey = row=>{
         let at = home(get(row, EIP));
@@ -381,7 +403,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             set(row, MARKS, label | top << 16 | empty << 24);
             set(row, SLOT, insert(eip, table, label, top, empty));
             set(row, HEAT, 0);
-            set(row, LIFE, get(row, LIFE) % GENERATIONS + 1);
+            set(row, LIFE, (get(row, LIFE) & GENERATIONS) % GENERATIONS + 1);
             const page = eip >>> 12;
             const next = byPage.get(page) ?? 0;
             set(row, NEXT, next);
@@ -441,6 +463,21 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
         isBlocked(eip){
             return blocked.has(eip);
         },
+        /** Where the facts of the region it enters lie, for a reader with these tables alone
+         * (`held-reader.js`). @param {number} index @param {number} facts */
+        hold(index, facts){
+            const row = rowOf(index);
+            set(row, LIFE, get(row, LIFE) & GENERATIONS
+                | (facts < FACTS_MOST ? facts + 1 << FACTS_SHIFT : 0));
+        },
+        /** The facts of the region with an entry at an address and top, or `NO_FACTS`.
+         * @param {number} eip @param {number} top */
+        holderAt(eip, top){
+            const row = rowAt(eip, top, ANY_TOP);
+            return row < 0 ? -1 : factsIn(pages, row);
+        },
+        /** The pages of the rows and of their keys, and the keys' mask. */
+        tables: ()=>({ rows: pages, keys: keys.pages, keyMask }),
         /** @param {number} index */
         fnOf: index=>/** @type {EntryFunction} */ (fns[rowOf(index)]),
         /** @param {number} index */
@@ -456,7 +493,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
             const words = pages[row >>> ROWS_SHIFT];
             const at = (row & ROWS_MASK) << ROW_SHIFT;
             const fn = fns[row];
-            if (!fn || words[at | LIFE] - 1 !== index >> INDEX_ROWS)
+            if (!fn || (words[at | LIFE] & GENERATIONS) - 1 !== index >> INDEX_ROWS)
             {
                 throw new Error(`cork: entry ${index} is not live`);
             }

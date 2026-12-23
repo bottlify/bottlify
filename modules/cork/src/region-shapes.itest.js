@@ -43,7 +43,18 @@ import * as engine from './index.js';
 /** The ways between regions that say how a workload's regions are formed. */
 const KEYS = ['TRANSFER', 'RET_LEFT', 'CALL_LEFT', 'CALL_LINKED', 'CALL_FORMED', 'RET_FORMED',
     'RET_TO_CALL', 'JUMP_DISPATCH', 'APART_FULL', 'APART_NESTED', 'APART_BLOCKS',
-    'APART_UNPREDICTED', 'APART_TRANSLATED'];
+    'APART_UNPREDICTED', 'APART_TRANSLATED', 'CALLS_ASIDE'];
+/** Counts read together: calls that are no jump and no link, whichever way each goes. How they
+ * part follows the samples callees are predicted by, their sum the program alone. */
+const SUMS = { CALLS_ASIDE: ['CALL_PREDICTED', 'CALL_INDIRECT', 'CALL_LEFT'] };
+/** The most a sum may move by. */
+const SUM_FACTOR = 1.1;
+/** By workload, a count that says nothing there, and why. */
+const LEFT_OUT = {
+    'lua-x87': { APART_UNPREDICTED: 'one call, of a C function by the interpreter, has no main'
+        + ' callee: which few are formed in follows when its samples fall due, 5 372 to 8 569'
+        + ' from tree to tree; CALLS_ASIDE holds the calls themselves' },
+};
 const ITERATIONS = 4;
 /** Added to both counts of a ratio, so that 2 against 4 is no change. */
 const SMOOTHING = 64;
@@ -102,7 +113,8 @@ async function countsOf(bits, name){
     host.writePhysical(ENTRY_VECTOR, vector);
     const counted = ()=>{
         const { mechanisms } = host.cork().diagnostics();
-        return Object.fromEntries(KEYS.map(key=>[key, Number(mechanisms[key] ?? 0)]));
+        return Object.fromEntries(Object.entries(mechanisms ?? {})
+            .map(([key, count])=>[key, Number(count)]));
     };
     /** @type {Record<string, number>} */
     let warm = {};
@@ -120,11 +132,30 @@ async function countsOf(bits, name){
         }
     }
     const all = counted();
-    return Object.fromEntries(KEYS.map(key=>[key, all[key] - warm[key]]));
+    /** @param {string} key */
+    const grown = key=>(SUMS[/** @type {keyof typeof SUMS} */ (key)] ?? [key]).reduce((sum, one)=>{
+        // A count the runtime no longer has would make the sum NaN, which passes every comparison.
+        assert.ok(one in all, `the runtime counts no ${one}`);
+        return sum + all[one] - warm[one];
+    }, 0);
+    return Object.fromEntries(KEYS.map(key=>[key, grown(key)]));
 }
 
 /** @param {number} a @param {number} b */
 const ratio = (a, b)=>Math.max((a + SMOOTHING) / (b + SMOOTHING), (b + SMOOTHING) / (a + SMOOTHING));
+
+/**
+ * The counts of a workload that moved past what its record allows.
+ *
+ * @param {string} name @param {Record<string, number>} counts
+ * @param {{ counts: Record<string, number>, factor: number }} recorded
+ */
+const movedOf = (name, counts, recorded)=>{
+    const out = /** @type {Record<string, Record<string, string>>} */ (LEFT_OUT)[name] ?? {};
+    return KEYS.filter(key=>!(key in out) && ratio(counts[key], recorded.counts[key])
+        > (key in SUMS ? SUM_FACTOR : recorded.factor))
+        .map(key=>`${key} ${counts[key]} (recorded ${recorded.counts[key]})`);
+};
 
 /** @param {32 | 64} bits */
 const namesOf = bits=>readdirSync(imagesOf(bits)).filter(file=>file.endsWith('.bin'))
@@ -196,12 +227,18 @@ else
                 assert.ok(recorded, `${key} has no recorded shape: record them again`
                     + ' (CORK_SHAPES_WRITE=5)');
                 const counts = await countsOf(bits, name);
-                const off = KEYS.filter(one=>ratio(counts[one], recorded.counts[one])
-                    > recorded.factor).map(one=>`${one} ${counts[one]} (recorded ${
-                    recorded.counts[one]})`);
-                assert.deepEqual(off, [], `${key} moves otherwise than recorded, beyond x${
-                    recorded.factor}`);
+                assert.deepEqual(movedOf(name, counts, recorded), [],
+                    `${key} moves otherwise than recorded, beyond x${recorded.factor}`);
             });
         }
     }
 }
+
+test('a count left out for a workload hides no change of the calls it is a part of', ()=>{
+    const recorded = { factor: 2, counts: Object.fromEntries(KEYS.map(key=>[key, 10_000])) };
+    const parted = { ...recorded.counts, APART_UNPREDICTED: 1000 };
+    assert.deepEqual(movedOf('lua-x87', parted, recorded), []);
+    assert.equal(movedOf('vm-x87', parted, recorded).length, 1, 'elsewhere it counts');
+    assert.deepEqual(movedOf('lua-x87', { ...parted, CALLS_ASIDE: 11_500 }, recorded),
+        ['CALLS_ASIDE 11500 (recorded 10000)']);
+});

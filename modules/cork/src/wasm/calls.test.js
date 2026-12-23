@@ -37,7 +37,7 @@ test('the function indices a body names, past immediates that hold their bytes',
     const body = bytesOf(b);
     /** @type {number[]} */
     const found = [];
-    assert.equal(functionReferences(body, found), true);
+    assert.equal(functionReferences(body, found), 3);
     assert.deepEqual(found.filter((_, k)=>k % 3 === 2), [300, 5, 70000]);
     for (let k = 0; k < found.length; k += 3)
     {
@@ -49,24 +49,26 @@ test('the function indices a body names, past immediates that hold their bytes',
 test('a body with an instruction it does not know is not walked', ()=>{
     /** @type {number[]} */
     const found = [];
-    assert.equal(functionReferences(new Uint8Array([0x06, 0x40, 0x0b, 0x0b]), found), false);
-    assert.equal(functionReferences(new Uint8Array([0xfd, 0xff, 0x7f, 0x0b]), found), false);
+    assert.equal(functionReferences(new Uint8Array([0x06, 0x40, 0x0b, 0x0b]), found), -1);
+    assert.equal(functionReferences(new Uint8Array([0xfd, 0xff, 0x7f, 0x0b]), found), -1);
 });
 
 test('call positions follow a draft through inserted exits and index widths', ()=>{
     const m = new ModuleBuilder();
-    m.relocateFrom = 5;
     let seed = 37;
     for (let run = 0; run < 64; run++)
     {
         const draft = m.draft(64);
         const cuts = [];
+        /** @type {number[]} */
+        const written = [];
         for (let i = 0; i < 32; i++)
         {
             seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
             draft.i32const(seed | 0).drop().call(seed % 256);
             cuts.push(draft.length);
             draft.returnCall(seed >>> 12);
+            written.push(seed % 256, 4, 128, seed >>> 12);
         }
         const body = m.layout(draft);
         for (const cut of cuts)
@@ -77,8 +79,7 @@ test('call positions follow a draft through inserted exits and index widths', ()
         const index = m.function(0, [], body);
         /** @type {number[]} */
         const found = [];
-        assert.ok(functionReferences(m.bodyOf(index), found));
-        assert.deepEqual(m.functions[index].calls,
-            found.filter((_, i)=>found[i - i % 3 + 2] >= 5));
+        assert.equal(functionReferences(m.bodyOf(index), found), written.length);
+        assert.deepEqual(found.filter((_, i)=>i % 3 === 2), written);
     }
 });

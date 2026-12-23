@@ -110,7 +110,9 @@ function processOn(table, id = 1, extra = {}, bytes = new Uint8Array(0x10000)){
                 return true;
             },
             onTimeout: (/** @type {(thread: any) => void} */ handler)=>timeouts.push(handler),
-            clock: { virtualTime: ()=>now },
+            timeNow: ()=>now,
+            // As last credited: behind, and no deadline is counted from it.
+            clock: { virtualTime: ()=>now - 3 },
             createEvent: (/** @type {any} */ options)=>({ ...options }),
             createTimer: ()=>({}),
             armTimer: (/** @type {any} */ timer, /** @type {number} */ due,

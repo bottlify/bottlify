@@ -91,6 +91,12 @@ const lendHeld = (model, address, length, kind)=>{
     const hold = model.holds.hold(first, end - first, model.reader);
     assert.ok(hold);
     const one = model.lend(address, length, kind);
+    if ('rewritten' in hold)
+    {
+        // Copied as it is lent: read in place by nothing.
+        one.read = true;
+        return one;
+    }
     // Told its lend, as `fence.js` tells it: the cheap look first.
     hold.lend = one.id;
     return one;
@@ -104,7 +110,8 @@ test('a store that waits on a held page is counted with how long it waited and b
     const holds = createPageHolds({ close: ()=>closable, open: ()=>{},
         lost: detail=>void lost.push(detail) });
     assert.deepEqual(holds.figures(), { held: 0, waited: 0, waitedMs: 0, maxWaitMs: 0,
-        timedOut: 0, refused: 0, untested: 0, holds: 0, waitedBy: '' });
+        timedOut: 0, refused: 0, untested: 0, faulted: 0, rewritten: 0, holds: 0,
+        waitedBy: '' });
     const { reader, lend } = lendsReader();
     const slow = lend(0x1000, 0x2000, 'texels');
     const claim = reader.claim;
@@ -155,6 +162,30 @@ test('a store whose reader never finishes is said, by what it was and where it w
     assert.match(lost[1], /^a free of 16 bytes at 0x5000 waited for the graphics worker/);
 });
 
+for (const base of [0x10000, 2 ** 33 + 0x10000])
+{
+    test(`at 0x${base.toString(16)}: a short range the program came back to while it was held is`
+        + ' not held again but for the asking, one beside it or a long one is', ()=>{
+        const model = modelled();
+        const { holds, closed, reader } = model;
+        lendHeld(model, base + 0x100, 0x1000);
+        assert.equal(holds.faulted(base + 0x1010), true);
+        assert.equal(closed.size, 0);
+        const rewritten = (/** @type {number} */ at, /** @type {number} */ length, anyway = false)=>
+            'rewritten' in (holds.hold(at, length, reader, anyway) ?? {});
+        assert.equal(rewritten(base, 0x2000), true);
+        assert.equal(closed.size, 0, 'no page closed');
+        assert.equal(rewritten(base, 0x1000), false, 'the page before it');
+        assert.equal(rewritten(base + 0x1000, 0x1000, true), false);
+        assert.equal(rewritten(base, 0x11000), false, 'a long one');
+        assert.deepEqual([holds.figures().faulted, holds.figures().rewritten], [1, 1]);
+        // A host's write waits without a fault, and is none the next lend is to spare.
+        lendHeld(model, base + 0x40000, 0x1000);
+        holds.writing(base + 0x40000, 4);
+        assert.equal(rewritten(base + 0x40000, 0x1000), false);
+    });
+}
+
 test('a range whose stores test no page is answered untested, none of it closed, and counted',
     ()=>{
         /** @type {number[]} */
@@ -164,9 +195,10 @@ test('a range whose stores test no page is answered untested, none of it closed,
             untested: (address, length)=>address < 0x20000 && address + length > 0x10000 });
         const { reader } = lendsReader();
         const hold = holds.hold(0x1f000, 0x2000, reader);
-        assert.equal(hold?.untested, true);
+        assert.equal(hold && 'untested' in hold && hold.untested, true);
         assert.deepEqual(closed, [], 'no page closed');
-        assert.equal(holds.hold(0x20000, 0x1000, reader)?.untested, undefined, 'a range past it');
+        assert.equal('untested' in (holds.hold(0x20000, 0x1000, reader) ?? {}), false,
+            'a range past it');
         assert.deepEqual(closed, [0x20000]);
         assert.deepEqual([holds.figures().untested, holds.figures().held], [1, 0x1000]);
     });

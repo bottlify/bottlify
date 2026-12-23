@@ -18,7 +18,7 @@ import { buffersTable } from '../system/buffers.js';
 import { toBase64 } from '../system/base64.js';
 import { captureTrace, formatTrace } from '../trace.js';
 import {
-    HOST_ANSWER_TICKS, IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait,
+    IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait, lookingForAnswer,
 } from './run-waits.js';
 
 /**
@@ -137,6 +137,7 @@ export function processController(deps){
                 wakes };
             const idle = { ...pending, others: false };
             const guest = { instructions: 0 };
+            const looking = lookingForAnswer(bridge);
             const answerExecutors = ()=>kernel.answerExecutors?.();
             /** The executors' bell the yields answer on, and how (`answeringWhile`). */
             let answeringBell = null;
@@ -203,36 +204,8 @@ export function processController(deps){
                     }
                     journal.end('microtasks');
 
-                    // And a real one when the host says so, because that one
-                    // is a microtask and microtasks do not let anything else
-                    // happen. A program running hot never leaves the microtask
-                    // queue, so nothing outside gets a turn: a click on a pause
-                    // button is not delivered, a timer does not fire, a
-                    // presented frame is not composed, and a page looks hung
-                    // while the guest is working perfectly. When is the host's
-                    // call -- by what is pending and by a clock, never by turn:
-                    // a trip round the event loop is paid for whatever the
-                    // browser runs in the gap, and one per turn was the largest
-                    // host phase of a run.
-                    //
-                    // Sound is written ahead before the turn yields to the
-                    // browser, not after: the device reads on a thread of its
-                    // own, and a yield is where the browser may take the thread
-                    // to compose a frame or collect its garbage. Topping the
-                    // ring up first is what keeps it from draining empty in that
-                    // gap -- heard as a click in otherwise steady sound.
-                    //
-                    // Once a SOUND_PUMP_MS, though, not once a turn: a ring
-                    // topped up a millisecond ago is as full as it gets, and
-                    // a machine whose threads wait out a deadline turns --
-                    // and yields -- tens of thousands of times a second, a
-                    // pump each, 8 % of a game's thread, all doing nothing.
-                    //
-                    // A caller parked on a queue of the guest's own is a
-                    // suspended call too, but the guest answers it, at the look
-                    // every turn gives it below: what is left waits on the
-                    // host. Counted before the look, when every such caller is
-                    // parked rather than halfway through looking.
+                    // A suspended call waiting on the guest can resume below. Only
+                    // one waiting on the host needs a trip to the event loop.
                     const queued = idlers.value.length;
                     // A call running guest code it called back -- a window procedure,
                     // a COM method a server's message window dispatches -- is not
@@ -244,14 +217,20 @@ export function processController(deps){
                     pending.idlers = queued;
                     pending.spun = spun;
                     const turnYield = pacing.yield(pending);
-                    const pumpAt = pacing.now?.() ?? performance.now();
+                    // Top up before a yield can drain the ring. A machine waiting
+                    // for a deadline can turn tens of thousands of times a second.
+                    // Pumping a full ring each turn took 8 % of a game's thread.
                     const sound = soundOutput();
-                    if (sound && pumpAt - pumpedAt >= SOUND_PUMP_MS)
+                    if (sound)
                     {
-                        pumpedAt = pumpAt;
-                        journal.begin('pump', journal.PhaseKind.HOST);
-                        sound.pump();
-                        journal.end('pump');
+                        const at = pacing.now?.() ?? performance.now();
+                        if (at - pumpedAt >= SOUND_PUMP_MS)
+                        {
+                            pumpedAt = at;
+                            journal.begin('pump', journal.PhaseKind.HOST);
+                            sound.pump();
+                            journal.end('pump');
+                        }
                     }
                     if (turnYield)
                     {
@@ -267,6 +246,7 @@ export function processController(deps){
                         try
                         {
                             await turnYield;
+                            pacing.resumed?.();
                         }
                         finally
                         {
@@ -516,13 +496,14 @@ export function processController(deps){
                     // thread had nothing to do.
                     if (step.ran?.awaitingHost)
                     {
-                        let tick = 0;
-                        while (tick < HOST_ANSWER_TICKS && step.ran.awaitingHost)
+                        const { ran } = step;
+                        let ticks = 0;
+                        while (looking(ran, ticks))
                         {
                             await SETTLED;
-                            tick++;
+                            ticks++;
                         }
-                        kernel.noteHostAnswer?.(tick, !step.ran.awaitingHost);
+                        kernel.noteHostAnswer?.(ticks, !ran.awaitingHost);
                     }
 
                     // A turn spent waiting on the process's other executors is
@@ -782,7 +763,7 @@ export function processController(deps){
              * @param {'error' | 'warn' | 'info'} level
              * @param {string} category @param {string} text
              */
-            write: (level, category, text)=>core.api('log').write(level, category, '{0}', text),
+            write: (level, category, text)=>core.api('log')[level](category, '{0}', text),
             /** @param {number} [since] @param {number} [limit] */
             drain: (since, limit)=>core.api('log').drain(since, limit),
             /** @param {number} [count] */
@@ -931,6 +912,13 @@ export function processController(deps){
              * @param {number} [count]
              */
             ringTrace: count=>core.api('graphics').ringTrace?.(count) ?? [],
+            /**
+             * A stretch of the run recorded, to be run again with nothing of the engine
+             * around it (the cpu layer's `stretch`; a run begun with `cpu.stretch`).
+             *
+             * @param {{ instructions: number, from?: number, proof?: number, post?: string }} asked
+             */
+            stretch: asked=>core.api('cpu').stretch(asked),
             /**
              * The draw check (`graphics.checkDraws`) switched on or off as the
              * program runs: from the moment it is on, each draw recorded for
@@ -1244,7 +1232,8 @@ export function processController(deps){
                 }
                 try
                 {
-                    filesystem.write(handle, bytes);
+                    // Between two turns of the program: none of its memory is lent.
+                    filesystem.write(handle, bytes, true);
                 }
                 finally
                 {

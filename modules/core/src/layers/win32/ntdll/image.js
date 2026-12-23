@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { wholeAddress } from '../common/pointers.js';
+import { lowDword, wholeAddress } from '../common/pointers.js';
 
 /**
  * Walking a PE image's headers in guest memory, as the Rtl image helpers do.
@@ -83,7 +83,7 @@ export function createImageFunctions(host){
         }
         if (mapped || rva < guest.u32(optional + OPTIONAL_SIZE_OF_HEADERS))
         {
-            return (base + rva) >>> 0;
+            return base + rva;
         }
         // A file laid out as on disk: the RVA is found through the section
         // that holds it, and the answer is where that section's bytes sit.
@@ -96,7 +96,7 @@ export function createImageFunctions(host){
                 guest.u32(section + SECTION_RAW_SIZE));
             if (rva >= start && rva < start + span)
             {
-                return (base + guest.u32(section + SECTION_RAW_POINTER) + rva - start) >>> 0;
+                return base + guest.u32(section + SECTION_RAW_POINTER) + rva - start;
             }
         }
         return 0;
@@ -107,24 +107,25 @@ export function createImageFunctions(host){
      * image moved: a dword, a word's high or low half, a qword, or nothing.
      * Answers whether the type was one the block may hold.
      *
-     * @param {number} type @param {number} at @param {number} delta
+     * @param {number} type @param {number} at @param {number | bigint} delta
      */
     const relocate = (type, at, delta)=>{
+        const low = lowDword(delta);
         switch (type)
         {
             case REL_ABSOLUTE:
                 return true;
             case REL_HIGH:
-                guest.set16(at, guest.u16(at) + (delta >>> 16));
+                guest.set16(at, guest.u16(at) + (low >>> 16));
                 return true;
             case REL_LOW:
-                guest.set16(at, guest.u16(at) + delta);
+                guest.set16(at, guest.u16(at) + low);
                 return true;
             case REL_HIGHLOW:
-                guest.set32(at, guest.u32(at) + delta);
+                guest.set32(at, guest.u32(at) + low);
                 return true;
             case REL_DIR64:
-                guest.set64(at, guest.u64(at) + BigInt(delta | 0));
+                guest.set64(at, guest.u64(at) + BigInt(delta));
                 return true;
             default:
                 return false;
@@ -142,11 +143,12 @@ export function createImageFunctions(host){
             sig: 'PIMAGE_BASE_RELOCATION LdrProcessRelocationBlock(ULONG_PTR Page, UINT Count, '
                 + 'PUSHORT TypeOffset, LONG_PTR Delta)',
             /** @param {number[]} args */
-            handler: ([page, count, entries, delta])=>{
+            handler: ([given, count, entries, delta])=>{
+                const page = wholeAddress(Number(given));
                 for (let i = 0; i < (count >>> 0); i++)
                 {
                     const entry = guest.u16(wholeAddress(entries) + i * 2);
-                    if (!relocate(entry >>> 12, (page + (entry & 0xfff)) >>> 0, delta | 0))
+                    if (!relocate(entry >>> 12, page + (entry & 0xfff), delta))
                     {
                         return 0;
                     }

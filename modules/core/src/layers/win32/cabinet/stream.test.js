@@ -9,7 +9,9 @@ import assert from 'node:assert/strict';
 import { deflateRawSync } from 'node:zlib';
 import { COMPRESSION, CabinetError, decodeFolder, readCabinet } from './cabinet.js';
 import { buildCabinet } from './cabinet.fixture.js';
-import { extractCabinet } from './stream.js';
+import { NoRoom } from '@bottlify/cellar';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
+import { extractCabinet, fileSource } from './stream.js';
 
 /** @param {number} length @param {number} seed */
 const pattern = (length, seed)=>Uint8Array.from({ length }, (_, at)=>(at * 7 + seed) % 251);
@@ -125,4 +127,68 @@ test('bytes that are not a cabinet are refused after their first read', async()=
         return new Uint8Array(length);
     } }, ()=>null), CabinetError);
     assert.deepEqual(reads, [64 * 1024], 'one read of the head, and no more');
+});
+
+test('LZX folders are decoded in one range of the process\'s memory, given back however it ends',
+    async()=>{
+        // One uncompressed LZX block of four bytes, as `cabinet.test.js` lays it out.
+        const packed = (/** @type {number[]} */ ...payload)=>Uint8Array.from([
+            0x00, 0x30, 0x40, 0x00, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, ...payload]);
+        const bytes = buildCabinet({
+            folders: [15, 21].map(bits=>({ compression: COMPRESSION.LZX | (bits << 8),
+                blocks: [{ packed: packed(bits, 2, 3, 4), size: 4 }] })),
+            files: [0, 1].map(folder=>({ name: `${folder}`, size: 4, offset: 0, folder })),
+        });
+        const source = { size: bytes.length, read: (/** @type {number} */ offset,
+            /** @type {number} */ length)=>bytes.subarray(offset, offset + length) };
+        const run = await trackedRun();
+        /** @type {number[][]} */
+        const out = [];
+        /** @param {number} _at @param {Uint8Array} part */
+        const write = (_at, part)=>{
+            assert.equal(part.buffer, run.memory.buffer, 'handed where it was decoded');
+            assert.equal(run.count(), 1);
+            out.push([...part]);
+        };
+        const sink = ()=>({ close: ()=>{}, write });
+        await extractCabinet(source, sink, { run });
+        assert.deepEqual(out, [[15, 2, 3, 4], [21, 2, 3, 4]]);
+        assert.equal(run.count(), 0);
+
+        const { folders } = readCabinet(bytes);
+        bytes[folders[1].dataOffset + 9] ^= 0xff;
+        await assert.rejects(extractCabinet(source, sink, { run }), CabinetError);
+        assert.equal(run.count(), 0);
+        await assert.rejects(extractCabinet(source, sink, { run: { ...run, place(){
+            throw new NoRoom('test', 1, 'held');
+        } } }), NoRoom);
+        run.close();
+    });
+
+test('a cabinet on the volume is read into one range, its directory kept past it', async()=>{
+    const bytes = sample();
+    const run = await trackedRun();
+    /**
+     * In two parts, the first handed again as after a miss.
+     *
+     * @param {any} _node @param {number} offset @param {number} length @param {any} put
+     */
+    const readInto = async(_node, offset, length, put)=>{
+        const part = bytes.subarray(offset, offset + length);
+        put(part.subarray(0, 100), 0);
+        await Promise.resolve();
+        put(part.subarray(0, 100), 0);
+        put(part.subarray(100), 100);
+        return part.length;
+    };
+    const source = fileSource({ readInto }, {}, bytes.length, run);
+    let size = 0;
+    await extractCabinet(source, ()=>({ close: ()=>{}, write: (_at, part)=>{
+        size += part.length;
+    } }), { run });
+    assert.equal(size, 30000 + 7768 + 300);
+    assert.equal(run.count(), 1, 'the packed bytes alone');
+    source.release();
+    assert.equal(run.count(), 0);
+    run.close();
 });

@@ -226,6 +226,23 @@ test('a viewport converts between its scale form and its clip-volume form as Win
     assert.equal(f.root.release('IDirectDraw4'), 0);
 });
 
+test('a viewport of no scale has an infinite one, and is drawn through as given', ()=>{
+    // Wine's d3d ViewportTest.
+    const f = fixture();
+    const viewport = f.legacy.createViewport();
+    assert.equal(f.device.addViewport(viewport), D3D_OK);
+    assert.equal(viewport.setViewport({ x: 0, y: 1, width: 32, height: 33, scaleX: 0, scaleY: 0,
+        maxX: 0, maxY: 0, minZ: 0.25, maxZ: 0.75 }), D3D_OK);
+    const { scaleX, scaleY, maxX, maxY } = /** @type {any} */ (viewport.getViewport().viewport);
+    assert.deepEqual([scaleX, scaleY, maxX, maxY], [Infinity, Infinity, 0, 0]);
+    const volume = /** @type {any} */ (viewport.getViewport2().viewport);
+    assert.deepEqual([volume.clipX, volume.clipY, volume.clipWidth, volume.clipHeight],
+        [0, 0, 0, 0]);
+    // Adding zero makes a negative one plain.
+    assert.deepEqual([...clipVolumeMatrix(volume)].map(value=>value + 0),
+        [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+});
+
 test('the current viewport is held by the device, and the third generation lets go of it on delete',
     ()=>{
         const f = fixture();

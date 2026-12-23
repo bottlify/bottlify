@@ -23,6 +23,10 @@ const SMALLEST_COMPRESSED = 1024;
 /** The kind byte and the record's length ahead of the compressed bytes. */
 const HEAD = 5;
 
+/** How many earlier places a match is looked for at. A translator packs as code waits for it:
+ * four times as many took half as long again, for 3 % fewer bytes. */
+const TRIES = 16;
+
 /** @typedef {{ length: number, write: (into: Uint8Array) => void }} Framed */
 
 /** An uncompressed record, written before returning borrowed bytes. @param {Uint8Array} bytes
@@ -700,7 +704,7 @@ class Deflater {
         }
         let from = this.insert(input, at);
         let best = 2;
-        let tries = 64;
+        let tries = TRIES;
         while (from >= 0 && at - from <= WINDOW && tries-- > 0)
         {
             if (input[from + best] === input[at + best] && input[from] === input[at])

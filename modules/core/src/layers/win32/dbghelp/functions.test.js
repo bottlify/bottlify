@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createDbghelpFunctions } from './functions.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, recordingGuest } from '../common/guest.fixture.js';
 import { argBytesOf, shapeOf } from '../../../system/signature.js';
 
 /**
@@ -169,6 +169,17 @@ test('StackWalk64 walks the same chain in STACKFRAME64\'s wider layout', ()=>{
     assert.equal(fns.SymGetModuleBase64.handler([-1, 0x400123, 0]), 0x400000);
 });
 
+test('ImageNtHeader is where the DOS header points, NULL for what is no image', ()=>{
+    const { fns, put } = machine();
+    assert.equal(fns.ImageNtHeader.handler([0x1000]), 0, 'no DOS header');
+    put(0x1000, 0x5a4d);
+    put(0x103c, 0x80);
+    assert.equal(fns.ImageNtHeader.handler([0x1000]), 0, 'no signature where it points');
+    put(0x1080, 0x4550);
+    assert.equal(fns.ImageNtHeader.handler([0x1000]), 0x1080);
+    assert.equal(fns.ImageNtHeader.handler([0]), 0);
+});
+
 test('ImageDirectoryEntryToData finds a directory as the image is mapped or as its file is '
     + 'laid out',
 ()=>{
@@ -227,3 +238,57 @@ test('a 64-bit image past 4 GiB has its directory answered whole, its section he
             [0x40, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0],
             'its size, and PIMAGE_SECTION_HEADER cleared at eight bytes');
     });
+
+for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
+{
+    test(`a session's modules are told by name, and one described, in a ${width * 8}-bit process`,
+        async()=>{
+            const BASE = width === 8 ? 0x1_4000_0000 : 0x40_0000;
+            const { guest } = recordingGuest({ pointerSize: width });
+            let lastError = 0;
+            /** @type {unknown[][]} */
+            const told = [];
+            const fns = createDbghelpFunctions({ guest,
+                modules: ()=>[
+                    { base: BASE, size: 0x1000, name: 'Game.exe', path: 'C:\\g\\Game.exe' },
+                    { base: 0x7000_0000, size: 0x2000, name: 'kernel32.dll' }],
+                setLastError: code=>{ lastError = code; },
+                allocate: ()=>0x5000_0000,
+                call: (entry, [name, ...rest])=>{
+                    told.push([entry, guest.cstr(Number(name), 64), ...rest.map(Number)]);
+                    return told.length === 3 ? 0 : 1;
+                },
+            });
+            const [CALLBACK, CONTEXT, INFO] = [0x401000, 7, 0x2000_0000];
+            // A DWORD64 is two arguments of a 32-bit call.
+            const high = width === 8 ? [] : [0];
+            fns.SymInitialize.handler([-1, 0, 0]);
+            await fns.SymEnumerateModules.handler([-1, CALLBACK, CONTEXT]);
+            assert.deepEqual(told, [], 'a session that took none in');
+            fns.SymInitialize.handler([-1, 0, 1]);
+            assert.equal(await fns.SymEnumerateModules.handler([-1, CALLBACK, CONTEXT]), 1);
+            assert.equal(await fns.SymEnumerateModules64.handler([-1, CALLBACK, CONTEXT]), 1);
+            assert.deepEqual(told, [[CALLBACK, 'Game', BASE, CONTEXT],
+                [CALLBACK, 'kernel32', 0x7000_0000, CONTEXT],
+                [CALLBACK, 'Game', BASE, ...high, CONTEXT]], 'until the routine says no');
+            // IMAGEHLP_MODULE64: BaseOfImage at 8, ImageSize at 16, ModuleName at 36, ImageName 68.
+            guest.set32(INFO, 324);
+            assert.equal(fns.SymGetModuleInfo64.handler([-1, 0x123, 0, INFO]), 0);
+            assert.equal(lastError, 126);
+            assert.equal(fns.SymGetModuleInfo64.handler([-1, (BASE + 0x123) % 2 ** 32,
+                Math.floor(BASE / 2 ** 32), INFO]), 1);
+            assert.deepEqual([guest.u64(INFO + 8), guest.u32(INFO + 16), guest.cstr(INFO + 36, 32),
+                guest.cstr(INFO + 68, 256), guest.u8(INFO + 324)],
+            [BigInt(BASE), 0x1000, 'Game', 'C:\\g\\Game.exe', 0]);
+            // IMAGEHLP_MODULE: BaseOfImage at 4, ImageSize at 8, ModuleName at 28.
+            guest.set32(INFO, 572);
+            assert.equal(fns.SymGetModuleInfo.handler([-1, 0x7000_1000, INFO]), 1);
+            assert.deepEqual([guest.u32(INFO + 4), guest.u32(INFO + 8), guest.cstr(INFO + 28, 32)],
+                [0x7000_0000, 0x2000, 'kernel32']);
+            guest.set32(INFO, 8);
+            assert.equal(fns.SymGetModuleInfo.handler([-1, 0x7000_1000, INFO]), 0);
+            assert.equal(lastError, 87, 'too small a structure');
+            assert.equal(fns.SymEnumerateSymbols.handler([-1, 0x7000_0000, CALLBACK, 0]), 1);
+            assert.equal(fns.SymEnumerateSymbols.handler([-1, 0x1000, CALLBACK, 0]), 0);
+        });
+}

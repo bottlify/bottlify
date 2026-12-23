@@ -5,6 +5,7 @@
  */
 
 import { createConsoleFunctions } from './kernel32/console.js';
+import { processInformationLayout, startupInfoLayout } from './kernel32/startup-info.js';
 import { createThreadingFunctions, listProcesses } from './kernel32/threading.js';
 import { createFiberFunctions } from './kernel32/fibers.js';
 import { createFiberLocalStorage } from './kernel32/fls.js';
@@ -13,8 +14,8 @@ import { createRunRegistry, directxOf } from './run-registry.js';
 import { createDebugFunctions } from './kernel32/debug.js';
 import { DEBUG_EVENT, attachEvents, createDebuggerFunctions } from './kernel32/debug-events.js';
 import {
-    ALIGNMENT_64, GLOBAL_MEMORY, GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, STACKS, TABLES,
-    createHeapAllocator, createHeapFunctions,
+    ALIGNMENT_64, GLOBAL_MEMORY, GUARD_PAGES, IMAGE_MAPPED, PAGE_STATE, PROCESS_ALLOCATE, STACKS,
+    TABLES, createHeapAllocator, createHeapFunctions,
 } from './kernel32/heap.js';
 import { createProcessFunctions, createThreadState, PERFORMANCE_FREQUENCY }
     from './kernel32/process.js';
@@ -28,7 +29,8 @@ import { D3DX10_VERSIONS, D3DX11_VERSIONS, D3DX9_VERSIONS, LIBRARY_CODE } from '
 import { WAIT_WITH_INPUT, createSyncFunctions } from './kernel32/sync.js';
 import { createCodeArena } from './kernel32/code-arena.js';
 import { createGuestHeap } from './kernel32/guest-heap.js';
-import { createCriticalSections, criticalLayout } from './kernel32/critical.js';
+import { createCriticalSections } from './kernel32/critical.js';
+import { CRITICAL_SECTION } from './kernel32/lock-code.js';
 import { createLocaleFunctions, decodeAnsi, encodeAnsi } from './kernel32/locale.js';
 import { createGuest } from './common/guest.js';
 import { guestEntry } from './msvcrt/guest-code.js';
@@ -113,8 +115,9 @@ import { createCommonControls } from './comctl32/controls.js';
 import { createImageLists } from './comctl32/imagelist.js';
 import { registerShellLinkClasses } from './shell32/shelllink.js';
 import { registerDragDropHelperClass } from './shell32/dragdrop.js';
+import { ITEMS_OF_PATHS } from './shell32/shellitem.js';
 import { registerTaskbarListClass } from './shell32/taskbar.js';
-import { registerFileDialogClasses } from './comdlg32/itemdialog.js';
+import { ITEM_DIALOGS, registerFileDialogClasses } from './comdlg32/itemdialog.js';
 import { registerInternetShortcutClass } from './shell32/internet-shortcut.js';
 import { registerMsxmlClasses } from './msxml/dom.js';
 import { browserClasses } from './ieframe/classes.js';
@@ -163,7 +166,6 @@ import { safeArrayLayout } from './common/safearray.js';
 import { utf16z } from './common/utf16.js';
 import { runTables } from './common/run-tables.js';
 import { fromBase64 } from '../../system/base64.js';
-import { struct } from '../../system/layout.js';
 import { utf16le, utf8 } from '../../system/text.js';
 import { signed } from '../../system/signature.js';
 
@@ -266,15 +268,6 @@ const VCRUNTIME_EXPORTS = [
 ];
 
 const HANDLE_FLAG_INHERIT = 0x1;
-/** STARTUPINFOW, which a custom action's program is started with. */
-const STARTUPINFOW = struct([['cb', 'u32'], ['lpReserved', 'ptr'], ['lpDesktop', 'ptr'],
-    ['lpTitle', 'ptr'], ['dwX', 'u32'], ['dwY', 'u32'], ['dwXSize', 'u32'], ['dwYSize', 'u32'],
-    ['dwXCountChars', 'u32'], ['dwYCountChars', 'u32'], ['dwFillAttribute', 'u32'],
-    ['dwFlags', 'u32'], ['wShowWindow', 'u16'], ['cbReserved2', 'u16'], ['lpReserved2', 'ptr'],
-    ['hStdInput', 'handle'], ['hStdOutput', 'handle'], ['hStdError', 'handle']]);
-/** PROCESS_INFORMATION, which CreateProcessW answers into. */
-const PROCESS_INFORMATION = struct([['hProcess', 'handle'], ['hThread', 'handle'],
-    ['dwProcessId', 'u32'], ['dwThreadId', 'u32']]);
 /** The reason a DllMain is called with when its library is unloaded, or the process ends. */
 const DLL_PROCESS_DETACH = 0;
 
@@ -384,7 +377,8 @@ const IMAGEHLP_EXPORTS = new Set([
     'SymSetOptions', 'UnDecorateSymbolName', 'MakeSureDirectoryPathExists',
     'StackWalk64', 'SymGetModuleBase64', 'SymFunctionTableAccess64', 'SymFromAddr',
     'SymGetLineFromAddr64', 'SymGetModuleInfo64', 'SymEnumerateModules64',
-    'SearchTreeForFile',
+    'SymEnumerateModules', 'SymEnumerateSymbols', 'SymGetModuleInfo',
+    'SearchTreeForFile', 'ImageNtHeader',
 ]);
 
 /** The guest milliseconds a Sleep(0) that gives its turn away sits out. */
@@ -1246,7 +1240,8 @@ export function createWin32Module(){
             // Every file call's volume, with the engine's libraries standing in
             // their folders as files of their images (A41).
             // The volume as its files have it, no library of the engine's in it.
-            const filesOnly = createVolume(filesystem, config?.fetchBlocks ?? null);
+            const filesOnly = createVolume(filesystem, config?.fetchBlocks ?? null,
+                memory.outsideFrames, memory.makeRuns);
             // The constant tables (code pages, string types), one of each for the
             // run, leaving only when their room is wanted: each costs a make.
             const tables = runTables(host.requireApi('cache').space('tables', { idle: 'stay' }));
@@ -1361,6 +1356,7 @@ export function createWin32Module(){
             const queue = createMessageQueue({
                 onThreadEnd: kernel.onThreadEnd,
                 now: ()=>kernel.clock.virtualTime(),
+                timeNow: ()=>kernel.timeNow(),
                 keyState: config?.keyState,
                 currentThread: ()=>kernel.currentThread(),
             });
@@ -2242,6 +2238,26 @@ export function createWin32Module(){
                 withHeldFile: (path, use)=>withHeldFile(volume, { heap, guest }, path, use),
                 fullPath: path=>filesystem.resolve(path).path || path,
             });
+            /**
+             * Device contexts over pixels this layer did not allocate.
+             *
+             * Not part of any library, because no program calls it: it is how a
+             * drawing surface owned elsewhere becomes something GDI can draw
+             * into, which is what a program is really asking for when it takes
+             * a device context on a surface and then uses GDI on it.
+             */
+            const surfaceDcs = {
+                /** @param {any} attributes */
+                createSurfaceDc: attributes=>gdi.createSurfaceDc(attributes),
+                /** @param {number} handle */
+                deleteSurfaceDc: handle=>gdi.deleteSurfaceDc(handle),
+                /** @param {number} width @param {number} height */
+                createPbufferDc: (width, height)=>gdi.createPbufferDc(width, height),
+                /** @param {number} hdc */
+                describeDrawable: hdc=>gdi.describeDrawable(hdc),
+                /** @param {number} hdc */
+                bitmapSurface: hdc=>gdi.bitmapSurface(hdc),
+            };
 
             // The transport is injected, as the GPU device and the block store are.
             // Without one this is a machine with a network card and no cable: every
@@ -2339,9 +2355,9 @@ export function createWin32Module(){
                 block: (thread, reason)=>kernel.block(thread, reason),
                 /** @param {any} thread @param {number} [result] */
                 wake: (thread, result)=>kernel.wake(thread, result),
-                /** @param {any} thread @param {string} reason */
-                rewait: (thread, reason)=>kernel.rewait(thread, reason),
                 now: ()=>kernel.clock.virtualTime(),
+                compareExchangeU32: (address, expected, value)=>
+                    memory.compareExchangeU32(address, expected, value),
                 /** @param {any} thread */
                 park: thread=>bridge.park(thread),
                 /** @param {number} bytes */
@@ -2485,7 +2501,6 @@ export function createWin32Module(){
             /** The WASAPI endpoint's account, once registered. @type {{ streams: () => any[] } | undefined} */
             let mmDevApi;
             const mmTimers = createTimerService({
-                long: pointerSize === 8,
                 /** @param {number} bytes */
                 allocate: bytes=>heap.allocate(bytes),
                 guest,
@@ -2505,6 +2520,7 @@ export function createWin32Module(){
                 /** @param {any} thread */
                 park: thread=>bridge.park(thread),
                 now: ()=>kernel.clock.virtualTime(),
+                timeNow: ()=>kernel.timeNow(),
                 clockTimer: ()=>kernel.createTimer({ name: 'multimedia timer' }),
                 /** @param {any} timer @param {number} due @param {number} period
                  *  @param {(at: number) => void} fired */
@@ -2549,7 +2565,7 @@ export function createWin32Module(){
                 // The guest's clock, never the host's. A frame loop that timed an
                 // interval with one and read it with another would disagree with
                 // itself about how long its own frame took.
-                now: ()=>kernel.clock.virtualTime(),
+                now: ()=>kernel.timeNow(),
                 // Where the samples go, when anything is listening. The audio layer
                 // is above this one and cannot be imported from here, so the
                 // assembling caller hands it down -- as a thunk, because audio is
@@ -2698,9 +2714,12 @@ export function createWin32Module(){
                     callFunclet: ({ entry, rcx = 0, rdx = 0, r8 = 0, r9 = 0, stack, thread })=>
                         raxOf(bridge.callGuest({ entry, args: [rcx, rdx, r8, r9], thread,
                             stackAtRest: stack })),
+                    callGuest: call=>bridge.callGuest(call),
+                    stackPointer: thread=>restingStack(thread),
+                    callbackFrame: thread=>thread.callbackFrames.at(-1).frameBase >>> 0,
                     /** @param {any} where */
                     continueAt: where=>bridge.continueAt({ eip: where.rip, esp: where.rsp,
-                        long: where.long }, { below: where.rsp }),
+                        long: where.long }, { below: where.below ?? where.rsp }),
                     currentThread: ()=>kernel.currentThread(),
                     isMapped,
                     stackOverflowed: (/** @type {number} */ rsp)=>kernel.stackOverflowed(rsp),
@@ -2935,7 +2954,12 @@ export function createWin32Module(){
             registerShellLinkClasses(com, shortcutHost);
             registerDragDropHelperClass(com);
             registerTaskbarListClass(com);
-            registerFileDialogClasses(com, { ...shortcutHost, publish: comVtables.publish });
+            registerFileDialogClasses(com, { ...shortcutHost, publish: comVtables.publish,
+                callerThread: ()=>bridge.callerThread(),
+                behind: use=>arrived('COMDLG32.dll', comdlg32=>use(comdlg32[ITEM_DIALOGS])),
+                callMethod: (object, slot, args, thread = bridge.callerThread())=>
+                    bridge.callGuest({ entry: guest.method(object, slot),
+                        args: [object, ...args], thread }) });
             // The `.url` beside it: a setup's link to its publisher's site.
             registerInternetShortcutClass(com, /** @type {any} */ (shortcutHost));
 
@@ -3034,7 +3058,7 @@ export function createWin32Module(){
             lazyLibraries.serve('MMDevAPI.dll', ({ registerMmDevApiClasses })=>{
                 mmDevApi = registerMmDevApiClasses({
                     registry: com, vtables: comVtables, heap, guest,
-                    pointerSize, divergence: config?.divergence,
+                    divergence: config?.divergence,
                     // A stream plays into the mixer waveOut writes to, against the
                     // guest's clock where nothing listens, and an event-driven one is
                     // woken by the multimedia timers.
@@ -3286,6 +3310,10 @@ export function createWin32Module(){
                 currentDirectory: ()=>filesystem.currentDirectory(),
             });
 
+            /** @param {number} bytes @param {number} [flags] */
+            const processHeapAllocate = (bytes, flags = 0)=>
+                /** @type {any} */ (libraries['KERNEL32.dll'])[PROCESS_ALLOCATE](bytes, flags);
+
             // The thread pool: timer queues, registered waits, work items and
             // the thread pool API, on threads of its own; ntdll's pool calls
             // are its, answered as statuses (`native`).
@@ -3304,12 +3332,7 @@ export function createWin32Module(){
                 // The objects a program is handed, where Windows makes them.
                 processHeap: {
                     /** @param {number} bytes */
-                    allocate: bytes=>{
-                        const kernel32 = libraries['KERNEL32.dll'];
-                        // Whole past 4 GiB: a pool's object is its address there.
-                        return wholeAddress(kernel32.HeapAlloc.handler([
-                            kernel32.GetProcessHeap.handler([]), HEAP_ZERO_MEMORY, bytes >>> 0]));
-                    },
+                    allocate: bytes=>processHeapAllocate(bytes, HEAP_ZERO_MEMORY),
                     /** @param {number} address */
                     free: address=>{
                         const kernel32 = libraries['KERNEL32.dll'];
@@ -3356,7 +3379,7 @@ export function createWin32Module(){
                 /** @param {any} call */
                 callGuest: call=>bridge.callGuest(call),
                 currentThread: ()=>kernel.currentThread(),
-                writeU32: (address, value)=>memory.writeU32(address, value),
+                guest,
                 setLastError: setError,
                 call: name=>{
                     const entry = libraries['KERNEL32.dll']?.[name]
@@ -3376,11 +3399,10 @@ export function createWin32Module(){
                 thread?.hostCalls?.at(-1)?.restingStack ?? Infinity,
                 Infinity) >>> 0 || cpuRegisters.read('esp') >>> 0;
 
-            // Every DllMain and TLS callback this layer or the loader calls
-            // with DLL_PROCESS_DETACH goes through the loader's own frame, so
-            // an exception out of one ends it rather than reaching the
-            // program's handlers.
-            const callEntryPoint = createEntryPointCaller({
+            // A routine called inside a frame of the host's own, which takes what it raises:
+            // a method a COM stub runs for another process is answered to the caller as
+            // RPC_E_SERVERFAULT rather than ending the server.
+            const callGuarded = seh64?.guarded ?? createGuardedCaller({
                 register: (name, fn)=>bridge.register(name, fn),
                 callGuest: call=>bridge.callGuest(call),
                 continueAt: (registers, options)=>bridge.continueAt(registers, options),
@@ -3389,23 +3411,13 @@ export function createWin32Module(){
                 writeU32: (address, value)=>memory.writeU32(address, value),
                 stackPointer: restingStack,
                 teb: thread=>(thread?.tebAddress ?? kernel.currentThread()?.tebAddress ?? 0) >>> 0,
-                divergence: detail=>config?.divergence?.('DllMain', detail),
             });
 
-            // And every method a COM stub runs for another process, whose
-            // exception is answered to the caller as RPC_E_SERVERFAULT rather
-            // than ending the server. The stub has awaited by then, so the
-            // thread's stack is where its suspended calls left it.
-            const callGuarded = createGuardedCaller({
-                register: (name, fn)=>bridge.register(name, fn),
-                callGuest: call=>bridge.callGuest(call),
-                continueAt: (registers, options)=>bridge.continueAt(registers, options),
-                unwind: (frame, address, options)=>seh.unwind(frame, address, options),
-                readU32: address=>memory.readU32(address),
-                writeU32: (address, value)=>memory.writeU32(address, value),
-                stackPointer: restingStack,
-                teb: thread=>(thread?.tebAddress ?? kernel.currentThread()?.tebAddress ?? 0) >>> 0,
-            });
+            // Every DllMain and TLS callback this layer or the loader calls with
+            // DLL_PROCESS_DETACH goes through it, so an exception out of one ends it rather
+            // than reaching the program's handlers.
+            const callEntryPoint = createEntryPointCaller({ call: callGuarded,
+                divergence: detail=>config?.divergence?.('DllMain', detail) });
 
             /** Set once the process has begun to end, so that it ends only once. */
             let ending = false;
@@ -3635,11 +3647,11 @@ export function createWin32Module(){
                 };
                 const line = wideCopy(commandLine);
                 const folder = directory ? wideCopy(directory) : 0;
-                const S = STARTUPINFOW.at(pointerSize);
-                const P = PROCESS_INFORMATION.at(pointerSize);
+                const S = startupInfoLayout.at(pointerSize);
+                const P = processInformationLayout.at(pointerSize);
                 const startup = heap.allocate(S.SIZE + P.SIZE);
                 guest.fill(startup, 0, S.SIZE + P.SIZE);
-                guest.set32(startup + S.cb, S.SIZE);
+                guest.set32(startup + S.CB, S.SIZE);
                 const information = startup + S.SIZE;
                 try
                 {
@@ -3648,8 +3660,8 @@ export function createWin32Module(){
                     {
                         return null;
                     }
-                    const process = memory.readU32(information + P.hProcess);
-                    const mainThread = memory.readU32(information + P.hThread);
+                    const process = memory.readU32(information + P.PROCESS);
+                    const mainThread = memory.readU32(information + P.THREAD);
                     const close = async()=>{
                         await call('CloseHandle', [process]);
                         await call('CloseHandle', [mainThread]);
@@ -3975,6 +3987,7 @@ export function createWin32Module(){
                         /** @param {number} address @param {number} length @param {boolean} open */
                         pageAccess: (address, length, open)=>
                             memory.pageAccess(address, length, open) === true,
+                        readsDenied: ()=>memory.readsDenied(),
                         /** @param {number} bytes */
                         charge: bytes=>memory.charge(bytes) !== false,
                         /** @param {number} address @param {number} length */
@@ -3998,6 +4011,8 @@ export function createWin32Module(){
                         currentThread: ()=>kernel.currentThread(),
                         now: ()=>kernel.clock.virtualTime(),
                         systemTimeMs: ()=>kernel.clock.wallClock(),
+                        timeNow: ()=>kernel.timeNow(),
+                        wallNow: ()=>kernel.wallNow(),
                         // The clock a program reads without calling us: the block
                         // is refreshed wherever guest time moves, so a routine that
                         // reads it answers what a call would have answered.
@@ -4033,35 +4048,24 @@ export function createWin32Module(){
                         reschedule: (reason, result)=>kernel.block(kernel.currentThread(), reason,
                             { deadline: kernel.clock.virtualTime(), result }),
                         // Sleep(0): the rest of the turn to another thread ready to
-                        // run at the caller's priority or above, the caller behind
-                        // it; false, and nothing given, when there is none. The
-                        // caller sits out a millisecond of guest time, as
-                        // SwitchToThread does beside lower threads: the guest's
-                        // clock moves with what runs, and two threads handing
-                        // each other turns of a few instructions would move it
-                        // not at all -- every timed wait of theirs stood still.
-                        // Where Sleep's guest code reads how many threads wait
-                        // to run: the kernel keeps the word (`mirrorReady`).
+                        // run, one of lower priority too (decisions.md A314); false,
+                        // and nothing given, when there is none. The caller sits out
+                        // a millisecond of guest time, as SwitchToThread does beside
+                        // lower threads: two threads handing each other turns of a
+                        // few instructions would else hold the guest's clock still.
+                        // Sleep's guest code reads how many threads wait to run in
+                        // the word the kernel keeps (`mirrorReady`).
                         readyWord: (/** @type {number} */ address)=>kernel.mirrorReady(address),
                         yieldTurn: ()=>{
                             const self = kernel.currentThread();
-                            if (!self)
+                            if (!self || kernel.readyNow() === 0)
                             {
                                 return false;
                             }
-                            const mine = self.priority ?? 0;
-                            for (const thread of kernel.threads('walk'))
-                            {
-                                if (thread !== self && thread.state === 'ready'
-                                    && !thread.awaitingHost && (thread.priority ?? 0) >= mine)
-                                {
-                                    kernel.block(self, 'Sleep', {
-                                        deadline: kernel.clock.virtualTime() + SLEEP_ZERO_ASIDE_MS,
-                                        result: 0 });
-                                    return true;
-                                }
-                            }
-                            return false;
+                            kernel.block(self, 'Sleep', {
+                                deadline: kernel.timeNow() + SLEEP_ZERO_ASIDE_MS,
+                                result: 0, yields: true });
+                            return true;
                         },
                         // Where the running thread keeps its TLS slots: TlsSlots in
                         // its own block, where the guest reaches them through FS.
@@ -4213,7 +4217,7 @@ export function createWin32Module(){
                         /** @param {number} ms @param {() => void} tick */
                         every: (ms, tick)=>{
                             const timer = kernel.createTimer({ name: 'section watch' });
-                            kernel.armTimer(timer, kernel.clock.virtualTime() + ms, ms, tick);
+                            kernel.armTimer(timer, kernel.timeNow() + ms, ms, tick);
                             return ()=>kernel.cancelTimer(timer);
                         },
                         /** @param {number} bytes @param {{ alignment?: number }} [options] */
@@ -4306,7 +4310,6 @@ export function createWin32Module(){
                     }),
                     ...createEnvironmentFunctions({
                         guest,
-                        pointerSize,
                         setLastError: setError,
                         allocate: bytes=>allocator.allocate(bytes),
                         // What a program believes it was started with. Kept stable
@@ -4434,7 +4437,6 @@ export function createWin32Module(){
                         breakawayRefused: ()=>jobEvents?.refusesBreakaway() ?? false,
                         jobsListed: listed=>jobEvents?.listed(listed) ?? null,
                         spawner,
-                        pointerSize,
                         patchMemory: (address, source, length)=>writeThroughProtection(
                             /** @type {any} */ (memory), address, source, length, guest.copy),
                         pageState,
@@ -4622,8 +4624,8 @@ export function createWin32Module(){
                         heapHandle: ()=>crtHeap(),
                         allocateCode: bytes=>heap.allocateCode(bytes),
                         sharedPart: config?.sharedPart,
-                        systemTimeMs: ()=>kernel.clock.wallClock(),
-                        now: ()=>kernel.clock.virtualTime(),
+                        systemTimeMs: ()=>kernel.wallNow(),
+                        now: ()=>kernel.timeNow(),
                         // The same command line GetCommandLineA reports, because a
                         // program is free to read either and compare them.
                         commandLine: ()=>config?.commandLine ?? `"${modules.imagePath()}"`,
@@ -4944,19 +4946,33 @@ export function createWin32Module(){
                     /** @param {number} hwnd */
                     isWindow: hwnd=>libraries['USER32.dll'].IsWindow.handler([hwnd]) === 1,
                     divergence: config?.divergence,
+                    unattended: config?.unattended === true,
+                    dialogs: {
+                        guest,
+                        files: volume,
+                        drives: ()=>filesystem.drives(),
+                        user32: (name, args, thread)=>bridge.answering(thread, ()=>
+                            /** @type {any} */ (libraries['USER32.dll'])[name].handler(args)),
+                        callerThread: ()=>bridge.callerThread(),
+                        allocate: bytes=>heap.allocate(bytes),
+                        release: address=>heap.free(address),
+                        procedure: (name, handler)=>bridge.register(`<${name}>`,
+                            { argBytes: 16, handler }),
+                    },
+                    // The item dialogs' shell items, and the program's objects they call.
+                    items: {
+                        items: ()=>arrived('SHELL32.dll', shell32=>shell32[ITEMS_OF_PATHS]),
+                        callMethod: (object, slot, args, thread)=>bridge.callGuest({
+                            entry: guest.method(object, slot), args: [object, ...args], thread }),
+                    },
                 }),
 
                 'IMM32.dll': ({ createImmFunctions })=>createImmFunctions({
                     guest, setLastError: setError,
                     // ImmIsUIMessage hands an IME message to the window named,
                     // through user32's SendMessageA, looked up when called.
-                    /**
-                     * @param {number} hwnd @param {number} message
-                     * @param {number} wParam @param {number} lParam
-                     */
-                    sendMessage: (hwnd, message, wParam, lParam)=>
-                        libraries['USER32.dll'].SendMessageA
-                            .handler([hwnd, message, wParam, lParam]),
+                    /** @param {number[]} args */
+                    sendMessage: args=>libraries['USER32.dll'].SendMessageA.handler(args),
                 }),
 
                 'SHLWAPI.dll': ({ createShlwapiFunctions, createUnknownFunctions })=>
@@ -5080,6 +5096,9 @@ export function createWin32Module(){
                     guest, files: volume, setRegisters,
                     modules: ()=>modules.list?.() ?? [],
                     setLastError: setError,
+                    call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
+                    callerThread: ()=>bridge.callerThread(),
+                    allocate: bytes=>heap.allocate(bytes), release: at=>heap.free(at),
                 }),
 
                 'CRYPT32.dll': ({ createCrypt32Functions, defaultTrustedRoots })=>
@@ -5925,7 +5944,7 @@ export function createWin32Module(){
                     later: (/** @type {number} */ delay, /** @type {() => void} */ fire)=>{
                         desktopClock ??= kernel.createTimer({ name: 'desktop' });
                         return desktopClock !== null && kernel.armTimer(desktopClock,
-                            kernel.clock.virtualTime() + delay, 0, ()=>fire()) === true;
+                            kernel.timeNow() + delay, 0, ()=>fire()) === true;
                     },
                     dispatching,
                     // Every structure user32 reads or writes is laid out at
@@ -5941,7 +5960,7 @@ export function createWin32Module(){
                         {
                             return;
                         }
-                        journal.write('trace', 'input.message',
+                        journal.trace('input.message',
                             'hwnd=0x{0} msg=0x{1} wParam=0x{2} lParam=0x{3}',
                             message.hwnd.toString(16), message.message.toString(16),
                             message.wParam.toString(16), message.lParam.toString(16));
@@ -5949,7 +5968,7 @@ export function createWin32Module(){
                     traceActivation: text=>{
                         if (journal.enabled('input.activate', journal.Level.TRACE))
                         {
-                            journal.write('trace', 'input.activate', '{0}', text);
+                            journal.trace('input.activate', '{0}', text);
                         }
                     },
                     dispatch: (wndProc, message, thread, guarded)=>{
@@ -6022,6 +6041,7 @@ export function createWin32Module(){
                     /** @param {number} thread @param {any} event */
                     inputArrived: (thread, event)=>kernel.setEvent(event),
                     now: ()=>kernel.clock.virtualTime(),
+                    timeNow: ()=>kernel.timeNow(),
                     created: config?.created ?? (()=>{}),
                     /** @param {number} instance @param {number} id */
                     loadString: (instance, id)=>modules.loadString?.(instance, id) ?? null,
@@ -6082,25 +6102,7 @@ export function createWin32Module(){
                     // GDI's under the window's name: a program that takes a DC on
                     // its window to ask the display about itself must get one, or
                     // it reads a null context's answers as facts about the screen.
-                    dc: ()=>({
-                        /**
-                         * @param {number} hwnd
-                         * @param {{ left: number, top: number, right: number,
-                         *     bottom: number } | null} [bounds]
-                         *     Where on the screen the window's client area is.
-                         */
-                        get: (hwnd, bounds = null)=>gdi.windowContext(hwnd, bounds),
-                        /** A context on the desktop's own background, under every window. */
-                        background: ()=>gdi.windowContext(0, null, true),
-                        /**
-                         * @param {number} hdc
-                         * @param {{ left: number, top: number, right: number,
-                         *     bottom: number }} bounds
-                         */
-                        rebind: (hdc, bounds)=>gdi.rebindWindowContext(hdc, bounds),
-                        /** @param {number} hwnd @param {number} hdc */
-                        release: (hwnd, hdc)=>gdi.table.ReleaseDC.handler([hwnd, hdc]),
-                    }),
+                    dc: ()=>gdi.windowDcs,
                     // The window manager's own painting -- frames, captions and
                     // the controls of the system classes -- through GDI's engine.
                     draw: gdi.draw,
@@ -6227,6 +6229,7 @@ export function createWin32Module(){
                     clipboard: text=>config?.onClipboard?.(text),
                     pasteboard,
                     say: (/** @type {string} */ text)=>trace(text),
+                    note: (/** @type {string} */ text)=>journal.write('info', 'windows', '{0}', text),
                     // A CREATESTRUCT has to live where the guest can read it, and
                     // only for the length of the two messages that carry it.
                     /** @param {number} bytes */
@@ -6287,7 +6290,7 @@ export function createWin32Module(){
                         handles,
                         // A program's error event in the run's journal, as Event
                         // Viewer would show it: a runtime says there why it stops.
-                        reportError: (source, id, strings)=>journal.write('error', 'eventlog',
+                        reportError: (source, id, strings)=>journal.error('eventlog',
                             '{0} event {1}: {2}', source, id, strings.join(' | ')),
                         // The logs and their sources are named in the registry,
                         // and a backup is a file of the volume.
@@ -6631,7 +6634,7 @@ export function createWin32Module(){
                     files: volume,
                     vtables: comVtables,
                     hive,
-                    /** @param {number} entry @param {number[]} args @param {unknown} [thread] */
+                    /** @param {number} entry @param {(number | bigint)[]} args @param {unknown} [thread] */
                     call: (entry, args, thread)=>bridge.callGuest({ entry, args, thread }),
                     callerThread: ()=>bridge.callerThread(),
                     // A picture is drawn and made with GDI and user32's calls.
@@ -7292,7 +7295,7 @@ export function createWin32Module(){
                 loaderLockTaken: thread=>{
                     const lock = loaderLock();
                     const owner = lock === null ? 0 : guest.u32(lock.address
-                        + criticalLayout(pointerSize).OWNING_THREAD);
+                        + CRITICAL_SECTION.at(pointerSize).OwningThread);
                     return owner !== 0 && owner !== thread?.id >>> 0;
                 },
 
@@ -7328,26 +7331,7 @@ export function createWin32Module(){
                  */
                 activationContexts: ()=>activation.loaderApi,
 
-                /**
-                 * Device contexts over pixels this layer did not allocate.
-                 *
-                 * Not part of any library, because no program calls it: it is how a
-                 * drawing surface owned elsewhere becomes something GDI can draw
-                 * into, which is what a program is really asking for when it takes
-                 * a device context on a surface and then uses GDI on it.
-                 */
-                gdi: ()=>({
-                    /** @param {any} attributes */
-                    createSurfaceDc: attributes=>gdi.createSurfaceDc(attributes),
-                    /** @param {number} handle */
-                    deleteSurfaceDc: handle=>gdi.deleteSurfaceDc(handle),
-                    /** @param {number} width @param {number} height */
-                    createPbufferDc: (width, height)=>gdi.createPbufferDc(width, height),
-                    /** @param {number} hdc */
-                    describeDrawable: hdc=>gdi.describeDrawable(hdc),
-                    /** @param {number} hdc */
-                    bitmapSurface: hdc=>gdi.bitmapSurface(hdc),
-                }),
+                gdi: ()=>surfaceDcs,
 
                 /**
                  * The libraries an assembly the engine's store holds carries in
@@ -7432,23 +7416,12 @@ export function createWin32Module(){
                 waveTick: ()=>winmm.tick(),
 
                 /**
-                 * Moves every playing filter graph to `nowMs` and hands back the
-                 * frame to show, with whatever sound came with it.
-                 *
-                 * Out here rather than inside, for the same reason the wave cursor
-                 * is: nothing in the guest advances a film, and what a frame is
-                 * shown on belongs to the graphics layer, which this one may not
-                 * reach.
-                 *
-                 * @param {number} nowMs
-                 * @param {number | null} [soundOwedMs]
-                 *        Milliseconds of the running film's sound handed over and
-                 *        not played yet, which is what holds the picture back to
-                 *        it. Only whoever plays it knows.
-                 * @param {import('./quartz/clip.js').FilmAudio} [play]
+                 * Only a loaded filter graph needs the loop to read the film
+                 * clock and the sound still queued at every turn.
                  */
-                videoTick: (nowMs, soundOwedMs, play)=>
-                    quartz?.tick(nowMs, soundOwedMs ?? null, play),
+                get videoTick(){
+                    return quartz?.tick;
+                },
 
                 /** The registry, whose contents outlive the process (§9). */
                 registry: ()=>runHive,
@@ -7542,11 +7515,7 @@ export function createWin32Module(){
                  *
                  * @param {number} bytes
                  */
-                processHeapAllocate: bytes=>{
-                    const kernel32 = libraries['KERNEL32.dll'];
-                    return kernel32.HeapAlloc.handler(
-                        [kernel32.GetProcessHeap.handler([]), 0, bytes >>> 0]) >>> 0;
-                },
+                processHeapAllocate: bytes=>processHeapAllocate(bytes),
                 /**
                  * Sets the calling thread's last error, as SetLastError does:
                  * for a layer outside win32 whose calls a program checks with

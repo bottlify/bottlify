@@ -34,7 +34,7 @@ import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16, utf16z } from '../common/utf16.js';
 import { foldName, sameName, upcaseUnit } from '../../../system/text.js';
-import { signed } from '../../../system/signature.js';
+import { signed, partsOf } from '../../../system/signature.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -450,7 +450,7 @@ export function createMonikerFunctions(env){
      */
     const call = (pointer, slot, args,
         thread)=>Promise.resolve(env.callMethod(wholeAddress(pointer),
-        slot, args.map(value=>value >>> 0), thread)).then(hr=>hr | 0);
+        slot, args.map(wholeAddress), thread)).then(hr=>hr | 0);
     /** @param {number} pointer @param {unknown} thread */
     const addRef = (pointer, thread)=>call(pointer, SLOT.ADD_REF, [], thread);
     /** @param {number} pointer @param {unknown} thread */
@@ -539,7 +539,7 @@ export function createMonikerFunctions(env){
      * @param {string} text @param {number} out
      */
     const answerString = (text, out)=>{
-        const block = env.taskAlloc((text.length + 1) * 2) >>> 0;
+        const block = wholeAddress(env.taskAlloc((text.length + 1) * 2));
         if (block === 0)
         {
             return E_OUTOFMEMORY;
@@ -3062,21 +3062,21 @@ export function createMonikerFunctions(env){
      * One IMoniker method: the arguments unsigned, the moniker known by its
      * pointer, and the caller's thread for whatever it calls.
      *
-     * @param {string} name @param {number} argBytes
+     * @param {string} sig
      * @param {(state: MonikerState, args: number[], thread: unknown) => Promise<number>
      *          | number} body
      * @returns {import('./objects.js').ComMethod}
      */
-    const monikerMethod = (name, argBytes, body)=>({
-        name,
-        argBytes,
+    const monikerMethod = (sig, body)=>({
+        sig,
+        name: partsOf(sig).name,
         invoke: (object, args)=>Promise.resolve(body(adopt(object),
-            args.map(value=>value >>> 0), env.callerThread())).then(hr=>hr | 0),
+            args.map(wholeAddress), env.callerThread())).then(hr=>hr | 0),
     });
 
     /** IMoniker after IUnknown: IPersist's, IPersistStream's, then its own. */
     const MONIKER_METHODS = [
-        monikerMethod('GetClassID', 8, (state, [out])=>{
+        monikerMethod('HRESULT GetClassID(CLSID *pClassID)', (state, [out])=>{
             if (out === 0)
             {
                 return E_POINTER;
@@ -3085,25 +3085,49 @@ export function createMonikerFunctions(env){
             return S_OK;
         }),
         // Windows' monikers never change once made, so none is ever dirty.
-        monikerMethod('IsDirty', 4, ()=>S_FALSE),
-        monikerMethod('Load', 8, (state, [stream], thread)=>load(state, stream, thread)),
-        monikerMethod('Save', 12, (state, [stream], thread)=>save(state, stream, thread)),
-        monikerMethod('GetSizeMax', 8, (state, [out], thread)=>sizeMax(state, out, thread)),
-        monikerMethod('BindToObject', 20, bindToObject),
-        monikerMethod('BindToStorage', 20, bindToStorage),
-        monikerMethod('Reduce', 20, reduce),
-        monikerMethod('ComposeWith', 16, composeWith),
-        monikerMethod('Enum', 12, enumerate),
-        monikerMethod('IsEqual', 8, (state, [other], thread)=>isEqual(state, other, thread)),
-        monikerMethod('Hash', 8, (state, [out], thread)=>hash(state, out, thread)),
-        monikerMethod('IsRunning', 16, isRunning),
-        monikerMethod('GetTimeOfLastChange', 16, timeOfLastChange),
-        monikerMethod('Inverse', 8, (state, [out], thread)=>inverse(state, out, thread)),
-        monikerMethod('CommonPrefixWith', 12, commonPrefixWith),
-        monikerMethod('RelativePathTo', 12, relativePathTo),
-        monikerMethod('GetDisplayName', 16, getDisplayName),
-        monikerMethod('ParseDisplayName', 24, parseDisplayName),
-        monikerMethod('IsSystemMoniker', 8, (state, [out])=>{
+        monikerMethod('HRESULT IsDirty(void)', ()=>S_FALSE),
+        monikerMethod('HRESULT Load(IStream *pStm)',
+            (state, [stream], thread)=>load(state, stream, thread)),
+        monikerMethod('HRESULT Save(IStream *pStm, BOOL fClearDirty)',
+            (state, [stream], thread)=>save(state, stream, thread)),
+        monikerMethod('HRESULT GetSizeMax(ULARGE_INTEGER *pcbSize)',
+            (state, [out], thread)=>sizeMax(state, out, thread)),
+        monikerMethod('HRESULT BindToObject(IBindCtx *pbc, IMoniker *pmkToLeft, REFIID '
+            + 'riidResult, void **ppvResult)',
+        bindToObject),
+        monikerMethod('HRESULT BindToStorage(IBindCtx *pbc, IMoniker *pmkToLeft, REFIID riid, '
+            + 'void **ppvObj)',
+        bindToStorage),
+        monikerMethod('HRESULT Reduce(IBindCtx *pbc, DWORD dwReduceHowFar, IMoniker '
+            + '**ppmkToLeft, IMoniker **ppmkReduced)',
+        reduce),
+        monikerMethod('HRESULT ComposeWith(IMoniker *pmkRight, BOOL fOnlyIfNotGeneric, '
+            + 'IMoniker **ppmkComposite)',
+        composeWith),
+        monikerMethod('HRESULT Enum(BOOL fForward, IEnumMoniker **ppenumMoniker)', enumerate),
+        monikerMethod('HRESULT IsEqual(IMoniker *pmkOtherMoniker)',
+            (state, [other], thread)=>isEqual(state, other, thread)),
+        monikerMethod('HRESULT Hash(DWORD *pdwHash)',
+            (state, [out], thread)=>hash(state, out, thread)),
+        monikerMethod('HRESULT IsRunning(IBindCtx *pbc, IMoniker *pmkToLeft, IMoniker '
+            + '*pmkNewlyRunning)',
+        isRunning),
+        monikerMethod('HRESULT GetTimeOfLastChange(IBindCtx *pbc, IMoniker *pmkToLeft, '
+            + 'FILETIME *pFileTime)',
+        timeOfLastChange),
+        monikerMethod('HRESULT Inverse(IMoniker **ppmk)',
+            (state, [out], thread)=>inverse(state, out, thread)),
+        monikerMethod('HRESULT CommonPrefixWith(IMoniker *pmkOther, IMoniker **ppmkPrefix)',
+            commonPrefixWith),
+        monikerMethod('HRESULT RelativePathTo(IMoniker *pmkOther, IMoniker **ppmkRelPath)',
+            relativePathTo),
+        monikerMethod('HRESULT GetDisplayName(IBindCtx *pbc, IMoniker *pmkToLeft, LPOLESTR '
+            + '*ppszDisplayName)',
+        getDisplayName),
+        monikerMethod('HRESULT ParseDisplayName(IBindCtx *pbc, IMoniker *pmkToLeft, LPOLESTR '
+            + 'pszDisplayName, ULONG *pchEaten, IMoniker **ppmkOut)',
+        parseDisplayName),
+        monikerMethod('HRESULT IsSystemMoniker(DWORD *pdwMksys)', (state, [out])=>{
             if (out === 0)
             {
                 return E_POINTER;
@@ -3113,7 +3137,9 @@ export function createMonikerFunctions(env){
         }),
     ];
 
-    const ROT_DATA_METHODS = [monikerMethod('GetComparisonData', 16, getComparisonData)];
+    const ROT_DATA_METHODS = [monikerMethod('HRESULT GetComparisonData(BYTE *pbData, ULONG '
+        + 'cbMax, ULONG *pcbData)',
+    getComparisonData)];
 
     /**
      * A composite's halves as it marshals them: its first component, and the
@@ -3142,7 +3168,9 @@ export function createMonikerFunctions(env){
      * Windows answers for two item monikers (moniker.c: 300 for two of 102).
      */
     const COMPOSITE_MARSHAL_METHODS = [
-        monikerMethod('GetUnmarshalClass', 28, (state, [, , , , , out])=>{
+        monikerMethod('HRESULT GetUnmarshalClass(REFIID riid, void *pv, DWORD dwDestContext, '
+            + 'void *pvDestContext, DWORD mshlflags, CLSID *pCid)',
+        (state, [, , , , , out])=>{
             if (out === 0)
             {
                 return E_POINTER;
@@ -3150,7 +3178,9 @@ export function createMonikerFunctions(env){
             guest.setBytes(out, guidBytes(classOf(state)));
             return S_OK;
         }),
-        monikerMethod('GetMarshalSizeMax', 28, async(state, args, thread)=>{
+        monikerMethod('HRESULT GetMarshalSizeMax(REFIID riid, void *pv, DWORD dwDestContext, '
+            + 'void *pvDestContext, DWORD mshlflags, DWORD *pSize)',
+        async(state, args, thread)=>{
             const [, , context, destination, flags, out] = args;
             if (out === 0)
             {
@@ -3187,7 +3217,9 @@ export function createMonikerFunctions(env){
             }
             return hr;
         }),
-        monikerMethod('MarshalInterface', 28, async(state, args, thread)=>{
+        monikerMethod('HRESULT MarshalInterface(IStream *pStm, REFIID riid, void *pv, DWORD '
+            + 'dwDestContext, void *pvDestContext, DWORD mshlflags)',
+        async(state, args, thread)=>{
             const [stream, , , context, destination, flags] = args;
             if (state.parts.length < 2 || !env.marshaling)
             {
@@ -3207,43 +3239,44 @@ export function createMonikerFunctions(env){
             }
             return hr;
         }),
-        monikerMethod('UnmarshalInterface', 16, (state, [stream, iid, out], thread)=>lend(
-            new Uint8Array(2 * P), async slot=>{
-                const marshaling = env.marshaling;
-                if (!marshaling)
-                {
-                    return E_UNEXPECTED;
-                }
-                let hr = (await marshaling.unmarshal(stream, IID_IMONIKER, slot)) | 0;
-                if (hr >= 0)
-                {
-                    hr = (await marshaling.unmarshal(stream, IID_IMONIKER, slot + P)) | 0;
+        monikerMethod('HRESULT UnmarshalInterface(IStream *pStm, REFIID riid, void **ppv)',
+            (state, [stream, iid, out], thread)=>lend(
+                new Uint8Array(2 * P), async slot=>{
+                    const marshaling = env.marshaling;
+                    if (!marshaling)
+                    {
+                        return E_UNEXPECTED;
+                    }
+                    let hr = (await marshaling.unmarshal(stream, IID_IMONIKER, slot)) | 0;
+                    if (hr >= 0)
+                    {
+                        hr = (await marshaling.unmarshal(stream, IID_IMONIKER, slot + P)) | 0;
+                        if (hr < 0)
+                        {
+                            await release(guest.ptr(slot), thread);
+                        }
+                    }
                     if (hr < 0)
                     {
-                        await release(guest.ptr(slot), thread);
+                        return hr;
                     }
-                }
-                if (hr < 0)
-                {
-                    return hr;
-                }
-                const left = guest.ptr(slot);
-                const right = guest.ptr(slot + P);
-                const parts = [...await componentsOf(left, thread),
-                    ...await componentsOf(right, thread)];
-                for (const part of parts)
-                {
-                    await addRef(part, thread);
-                }
-                await releaseAll([...state.parts, left, right], thread);
-                state.parts = parts;
-                return env.callMethod(state.self, SLOT.QUERY_INTERFACE, [iid, out], thread);
-            }, E_OUTOFMEMORY)),
-        monikerMethod('ReleaseMarshalData', 8, async(_state, [stream])=>{
+                    const left = guest.ptr(slot);
+                    const right = guest.ptr(slot + P);
+                    const parts = [...await componentsOf(left, thread),
+                        ...await componentsOf(right, thread)];
+                    for (const part of parts)
+                    {
+                        await addRef(part, thread);
+                    }
+                    await releaseAll([...state.parts, left, right], thread);
+                    state.parts = parts;
+                    return env.callMethod(state.self, SLOT.QUERY_INTERFACE, [iid, out], thread);
+                }, E_OUTOFMEMORY)),
+        monikerMethod('HRESULT ReleaseMarshalData(IStream *pStm)', async(_state, [stream])=>{
             const first = (await env.marshaling?.releaseData(stream)) ?? E_UNEXPECTED;
             return first < 0 ? first : (await env.marshaling?.releaseData(stream)) ?? E_UNEXPECTED;
         }),
-        monikerMethod('DisconnectObject', 8, ()=>S_OK),
+        monikerMethod('HRESULT DisconnectObject(DWORD dwReserved)', ()=>S_OK),
     ];
 
     /**
@@ -3252,7 +3285,9 @@ export function createMonikerFunctions(env){
      * GetSizeMax says (moniker.c test_moniker's marshal data).
      */
     const BY_VALUE_MARSHAL_METHODS = [
-        monikerMethod('GetUnmarshalClass', 28, (state, [, , , , , out])=>{
+        monikerMethod('HRESULT GetUnmarshalClass(REFIID riid, void *pv, DWORD dwDestContext, '
+            + 'void *pvDestContext, DWORD mshlflags, CLSID *pCid)',
+        (state, [, , , , , out])=>{
             if (out === 0)
             {
                 return E_POINTER;
@@ -3260,7 +3295,9 @@ export function createMonikerFunctions(env){
             guest.setBytes(out, guidBytes(classOf(state)));
             return S_OK;
         }),
-        monikerMethod('GetMarshalSizeMax', 28, (state, [, , , , , out], thread)=>{
+        monikerMethod('HRESULT GetMarshalSizeMax(REFIID riid, void *pv, DWORD dwDestContext, '
+            + 'void *pvDestContext, DWORD mshlflags, DWORD *pSize)',
+        (state, [, , , , , out], thread)=>{
             if (out === 0)
             {
                 return E_POINTER;
@@ -3274,15 +3311,18 @@ export function createMonikerFunctions(env){
                 return hr;
             }, E_OUTOFMEMORY);
         }),
-        monikerMethod('MarshalInterface', 28, (state, [stream], thread)=>
+        monikerMethod('HRESULT MarshalInterface(IStream *pStm, REFIID riid, void *pv, DWORD '
+            + 'dwDestContext, void *pvDestContext, DWORD mshlflags)',
+        (state, [stream], thread)=>
             save(state, stream, thread)),
-        monikerMethod('UnmarshalInterface', 16, async(state, [stream, iid, out], thread)=>{
-            const hr = (await load(state, stream, thread)) | 0;
-            return hr < 0 ? hr
-                : env.callMethod(state.self, SLOT.QUERY_INTERFACE, [iid, out], thread);
-        }),
-        monikerMethod('ReleaseMarshalData', 8, ()=>S_OK),
-        monikerMethod('DisconnectObject', 8, ()=>S_OK),
+        monikerMethod('HRESULT UnmarshalInterface(IStream *pStm, REFIID riid, void **ppv)',
+            async(state, [stream, iid, out], thread)=>{
+                const hr = (await load(state, stream, thread)) | 0;
+                return hr < 0 ? hr
+                    : env.callMethod(state.self, SLOT.QUERY_INTERFACE, [iid, out], thread);
+            }),
+        monikerMethod('HRESULT ReleaseMarshalData(IStream *pStm)', ()=>S_OK),
+        monikerMethod('HRESULT DisconnectObject(DWORD dwReserved)', ()=>S_OK),
     ];
 
     /**
@@ -3291,7 +3331,9 @@ export function createMonikerFunctions(env){
      * objref moniker of its own over what it got.
      */
     const OBJREF_MARSHAL_METHODS = [
-        monikerMethod('GetUnmarshalClass', 28, (state, [, , , , , out])=>{
+        monikerMethod('HRESULT GetUnmarshalClass(REFIID riid, void *pv, DWORD dwDestContext, '
+            + 'void *pvDestContext, DWORD mshlflags, CLSID *pCid)',
+        (state, [, , , , , out])=>{
             if (out === 0)
             {
                 return E_POINTER;
@@ -3299,35 +3341,40 @@ export function createMonikerFunctions(env){
             guest.setBytes(out, guidBytes(classOf(state)));
             return S_OK;
         }),
-        monikerMethod('GetMarshalSizeMax', 28, (state, [, , context, destination, flags, out])=>
+        monikerMethod('HRESULT GetMarshalSizeMax(REFIID riid, void *pv, DWORD dwDestContext, '
+            + 'void *pvDestContext, DWORD mshlflags, DWORD *pSize)',
+        (state, [, , context, destination, flags, out])=>
             (state.target === 0 || !env.marshaling ? E_UNEXPECTED
                 : env.marshaling.sizeMax(out, IID_IUNKNOWN, state.target, context, destination,
                     flags))),
-        monikerMethod('MarshalInterface', 28, (state, [stream, , , context, destination, flags])=>
+        monikerMethod('HRESULT MarshalInterface(IStream *pStm, REFIID riid, void *pv, DWORD '
+            + 'dwDestContext, void *pvDestContext, DWORD mshlflags)',
+        (state, [stream, , , context, destination, flags])=>
             (state.target === 0 || !env.marshaling ? E_UNEXPECTED
                 : env.marshaling.marshal(stream, IID_IUNKNOWN, state.target, context, destination,
                     flags))),
-        monikerMethod('UnmarshalInterface', 16, (state, [stream, iid, out])=>lend(P,
-            async slot=>{
-                const hr = env.marshaling
-                    ? (await env.marshaling.unmarshal(stream, IID_IUNKNOWN, slot)) | 0
-                    : E_UNEXPECTED;
-                if (hr < 0)
-                {
-                    return hr;
-                }
-                const previous = state.target;
-                state.target = guest.ptr(slot);
-                if (previous !== 0)
-                {
-                    await release(previous, env.callerThread());
-                }
-                return env.callMethod(state.self, SLOT.QUERY_INTERFACE, [iid, out],
-                    env.callerThread());
-            }, E_OUTOFMEMORY)),
-        monikerMethod('ReleaseMarshalData', 8, (_state, [stream])=>
+        monikerMethod('HRESULT UnmarshalInterface(IStream *pStm, REFIID riid, void **ppv)',
+            (state, [stream, iid, out])=>lend(P,
+                async slot=>{
+                    const hr = env.marshaling
+                        ? (await env.marshaling.unmarshal(stream, IID_IUNKNOWN, slot)) | 0
+                        : E_UNEXPECTED;
+                    if (hr < 0)
+                    {
+                        return hr;
+                    }
+                    const previous = state.target;
+                    state.target = guest.ptr(slot);
+                    if (previous !== 0)
+                    {
+                        await release(previous, env.callerThread());
+                    }
+                    return env.callMethod(state.self, SLOT.QUERY_INTERFACE, [iid, out],
+                        env.callerThread());
+                }, E_OUTOFMEMORY)),
+        monikerMethod('HRESULT ReleaseMarshalData(IStream *pStm)', (_state, [stream])=>
             env.marshaling?.releaseData(stream) ?? E_UNEXPECTED),
-        monikerMethod('DisconnectObject', 8, ()=>S_OK),
+        monikerMethod('HRESULT DisconnectObject(DWORD dwReserved)', ()=>S_OK),
     ];
 
     /** @type {{ items: number[], position: number } | null} */
@@ -3337,52 +3384,56 @@ export function createMonikerFunctions(env){
         return {
             state,
             interfaces: [{ id: IID_IENUMMONIKER, methods: [
-                { name: 'Next', argBytes: 16, invoke: async(_object, [count, array, fetched])=>{
-                    if ((array >>> 0) === 0)
-                    {
-                        return E_INVALIDARG;
-                    }
-                    const thread = env.callerThread();
-                    guest.set32(array, 0);
-                    let given = 0;
-                    while (given < (count >>> 0) && state.position < state.items.length)
-                    {
-                        const item = state.items[state.position++];
-                        await addRef(item, thread);
-                        guest.set32(array + given * 4, item);
-                        given++;
-                    }
-                    if ((fetched >>> 0) !== 0)
-                    {
-                        guest.set32(fetched, given);
-                    }
-                    return given === (count >>> 0) ? S_OK : S_FALSE;
-                } },
-                { name: 'Skip', argBytes: 8, invoke: (_object, [count])=>{
-                    if ((count >>> 0) === 0)
-                    {
+                { sig: 'HRESULT Next(ULONG celt, IMoniker **rgelt, ULONG *pceltFetched)',
+                    name: 'Next', invoke: async(_object, [count, array, fetched])=>{
+                        if (array === 0)
+                        {
+                            return E_INVALIDARG;
+                        }
+                        const thread = env.callerThread();
+                        guest.setPtr(array, 0);
+                        let given = 0;
+                        while (given < (count >>> 0) && state.position < state.items.length)
+                        {
+                            const item = state.items[state.position++];
+                            await addRef(item, thread);
+                            guest.setPtr(array + given * P, item);
+                            given++;
+                        }
+                        if (fetched !== 0)
+                        {
+                            guest.set32(fetched, given);
+                        }
+                        return given === (count >>> 0) ? S_OK : S_FALSE;
+                    } },
+                { sig: 'HRESULT Skip(ULONG celt)',
+                    name: 'Skip', invoke: (_object, [count])=>{
+                        if ((count >>> 0) === 0)
+                        {
+                            return S_OK;
+                        }
+                        if (state.position + (count >>> 0) >= state.items.length)
+                        {
+                            return S_FALSE;
+                        }
+                        state.position += count >>> 0;
                         return S_OK;
-                    }
-                    if (state.position + (count >>> 0) >= state.items.length)
-                    {
-                        return S_FALSE;
-                    }
-                    state.position += count >>> 0;
-                    return S_OK;
-                } },
-                { name: 'Reset', argBytes: 4, invoke: ()=>{
-                    state.position = 0;
-                    return S_OK;
-                } },
+                    } },
+                { sig: 'HRESULT Reset(void)',
+                    name: 'Reset', invoke: ()=>{
+                        state.position = 0;
+                        return S_OK;
+                    } },
                 // Windows' composite enumerator does not clone.
-                { name: 'Clone', argBytes: 8, invoke: (_object, [out])=>{
-                    if (out === 0)
-                    {
-                        return E_INVALIDARG;
-                    }
-                    guest.setPtr(out, 0);
-                    return E_NOTIMPL;
-                } },
+                { sig: 'HRESULT Clone(IEnumMoniker **ppenum)',
+                    name: 'Clone', invoke: (_object, [out])=>{
+                        if (out === 0)
+                        {
+                            return E_INVALIDARG;
+                        }
+                        guest.setPtr(out, 0);
+                        return E_NOTIMPL;
+                    } },
             ] }],
             lastRelease(){
                 const items = state.items;
@@ -3426,133 +3477,143 @@ export function createMonikerFunctions(env){
 
     /** @type {import('./objects.js').ComMethod[]} */
     const BIND_CONTEXT_METHODS = [
-        { name: 'RegisterObjectBound', argBytes: 8, invoke: async(object, [unknown])=>{
-            if (unknown === 0)
-            {
+        { sig: 'HRESULT RegisterObjectBound(IUnknown *punk)',
+            name: 'RegisterObjectBound', invoke: async(object, [unknown])=>{
+                if (unknown === 0)
+                {
+                    return S_OK;
+                }
+                await addRef(unknown, env.callerThread());
+                object.state.bound.push(unknown);
                 return S_OK;
-            }
-            await addRef(wholeAddress(unknown), env.callerThread());
-            object.state.bound.push(wholeAddress(unknown));
-            return S_OK;
-        } },
-        { name: 'RevokeObjectBound', argBytes: 8, invoke: async(object, [unknown])=>{
-            if (unknown === 0)
-            {
-                return E_INVALIDARG;
-            }
-            /** @type {BindContextState} */
-            const state = object.state;
-            const index = state.bound.indexOf(wholeAddress(unknown));
-            if (index < 0)
-            {
-                return MK_E_NOTBOUND;
-            }
-            state.bound.splice(index, 1);
-            await release(wholeAddress(unknown), env.callerThread());
-            return S_OK;
-        } },
-        { name: 'ReleaseBoundObjects', argBytes: 4, invoke: async object=>{
-            await releaseHeld(object.state, false, env.callerThread());
-            return S_OK;
-        } },
-        { name: 'SetBindOptions', argBytes: 8, invoke: (object, [options])=>{
-            if ((options >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            const size = guest.u32(options);
-            if (size > BIND_OPTS.SIZE_OF)
-            {
-                return E_INVALIDARG;
-            }
-            if (size > BIND_OPTS.FLAGS)
-            {
-                guest.copy(object.state.options + BIND_OPTS.FLAGS,
-                    options + BIND_OPTS.FLAGS, size - BIND_OPTS.FLAGS);
-            }
-            return S_OK;
-        } },
-        { name: 'GetBindOptions', argBytes: 8, invoke: (object, [options])=>{
-            if ((options >>> 0) === 0)
-            {
-                return E_POINTER;
-            }
-            const size = Math.min(guest.u32(options), BIND_OPTS.SIZE_OF);
-            if (size > BIND_OPTS.FLAGS)
-            {
-                guest.copy(options + BIND_OPTS.FLAGS,
-                    object.state.options + BIND_OPTS.FLAGS, size - BIND_OPTS.FLAGS);
-            }
-            guest.set32(options, size);
-            return S_OK;
-        } },
-        { name: 'GetRunningObjectTable', argBytes: 8, invoke: (_object, [out])=>{
-            if (out === 0)
-            {
-                return E_POINTER;
-            }
-            return env.runningObjectTable(wholeAddress(out), env.callerThread());
-        } },
-        { name: 'RegisterObjectParam', argBytes: 12, invoke: async(object, [keyAt, unknown])=>{
-            if (unknown === 0)
-            {
-                return E_INVALIDARG;
-            }
-            /** @type {BindContextState} */
-            const state = object.state;
-            const thread = env.callerThread();
-            const key = oleString(keyAt);
-            await addRef(wholeAddress(unknown), thread);
-            const index = paramIndex(state, key);
-            if (index >= 0)
-            {
-                const previous = state.params[index].object;
-                state.params[index].object = wholeAddress(unknown);
-                await release(previous, thread);
+            } },
+        { sig: 'HRESULT RevokeObjectBound(IUnknown *punk)',
+            name: 'RevokeObjectBound', invoke: async(object, [unknown])=>{
+                if (unknown === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                /** @type {BindContextState} */
+                const state = object.state;
+                const index = state.bound.indexOf(unknown);
+                if (index < 0)
+                {
+                    return MK_E_NOTBOUND;
+                }
+                state.bound.splice(index, 1);
+                await release(unknown, env.callerThread());
                 return S_OK;
-            }
-            state.params.push({ key, object: wholeAddress(unknown) });
-            return S_OK;
-        } },
-        { name: 'GetObjectParam', argBytes: 12, invoke: async(object, [keyAt, out])=>{
-            if (out === 0)
-            {
-                return E_POINTER;
-            }
-            guest.setPtr(out, 0);
-            /** @type {BindContextState} */
-            const state = object.state;
-            const index = paramIndex(state, oleString(keyAt));
-            if (index < 0)
-            {
-                return E_FAIL;
-            }
-            const found = state.params[index].object;
-            await addRef(found, env.callerThread());
-            guest.setPtr(out, found);
-            return S_OK;
-        } },
+            } },
+        { sig: 'HRESULT ReleaseBoundObjects(void)',
+            name: 'ReleaseBoundObjects', invoke: async object=>{
+                await releaseHeld(object.state, false, env.callerThread());
+                return S_OK;
+            } },
+        { sig: 'HRESULT SetBindOptions(BIND_OPTS *pbindopts)',
+            name: 'SetBindOptions', invoke: (object, [options])=>{
+                if (options === 0)
+                {
+                    return E_POINTER;
+                }
+                const size = guest.u32(options);
+                if (size > BIND_OPTS.SIZE_OF)
+                {
+                    return E_INVALIDARG;
+                }
+                if (size > BIND_OPTS.FLAGS)
+                {
+                    guest.copy(object.state.options + BIND_OPTS.FLAGS,
+                        options + BIND_OPTS.FLAGS, size - BIND_OPTS.FLAGS);
+                }
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetBindOptions(BIND_OPTS *pbindopts)',
+            name: 'GetBindOptions', invoke: (object, [options])=>{
+                if (options === 0)
+                {
+                    return E_POINTER;
+                }
+                const size = Math.min(guest.u32(options), BIND_OPTS.SIZE_OF);
+                if (size > BIND_OPTS.FLAGS)
+                {
+                    guest.copy(options + BIND_OPTS.FLAGS,
+                        object.state.options + BIND_OPTS.FLAGS, size - BIND_OPTS.FLAGS);
+                }
+                guest.set32(options, size);
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetRunningObjectTable(IRunningObjectTable **pprot)',
+            name: 'GetRunningObjectTable', invoke: (_object, [out])=>{
+                if (out === 0)
+                {
+                    return E_POINTER;
+                }
+                return env.runningObjectTable(out, env.callerThread());
+            } },
+        { sig: 'HRESULT RegisterObjectParam(LPOLESTR pszKey, IUnknown *punk)',
+            name: 'RegisterObjectParam', invoke: async(object, [keyAt, unknown])=>{
+                if (unknown === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                /** @type {BindContextState} */
+                const state = object.state;
+                const thread = env.callerThread();
+                const key = oleString(keyAt);
+                await addRef(unknown, thread);
+                const index = paramIndex(state, key);
+                if (index >= 0)
+                {
+                    const previous = state.params[index].object;
+                    state.params[index].object = unknown;
+                    await release(previous, thread);
+                    return S_OK;
+                }
+                state.params.push({ key, object: unknown });
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetObjectParam(LPOLESTR pszKey, IUnknown **ppunk)',
+            name: 'GetObjectParam', invoke: async(object, [keyAt, out])=>{
+                if (out === 0)
+                {
+                    return E_POINTER;
+                }
+                guest.setPtr(out, 0);
+                /** @type {BindContextState} */
+                const state = object.state;
+                const index = paramIndex(state, oleString(keyAt));
+                if (index < 0)
+                {
+                    return E_FAIL;
+                }
+                const found = state.params[index].object;
+                await addRef(found, env.callerThread());
+                guest.setPtr(out, found);
+                return S_OK;
+            } },
         // Not implemented on Windows either, where the conformance tests
         // pin E_NOTIMPL.
-        { name: 'EnumObjectParam', argBytes: 8, invoke: (_object, [out])=>{
-            if (out !== 0)
-            {
-                guest.setPtr(out, 0);
-            }
-            return E_NOTIMPL;
-        } },
-        { name: 'RevokeObjectParam', argBytes: 8, invoke: async(object, [keyAt])=>{
+        { sig: 'HRESULT EnumObjectParam(IEnumString **ppenum)',
+            name: 'EnumObjectParam', invoke: (_object, [out])=>{
+                if (out !== 0)
+                {
+                    guest.setPtr(out, 0);
+                }
+                return E_NOTIMPL;
+            } },
+        { sig: 'HRESULT RevokeObjectParam(LPOLESTR pszKey)',
+            name: 'RevokeObjectParam', invoke: async(object, [keyAt])=>{
             /** @type {BindContextState} */
-            const state = object.state;
-            const index = paramIndex(state, oleString(keyAt));
-            if (index < 0)
-            {
-                return E_FAIL;
-            }
-            const [{ object: held }] = state.params.splice(index, 1);
-            await release(held, env.callerThread());
-            return S_OK;
-        } },
+                const state = object.state;
+                const index = paramIndex(state, oleString(keyAt));
+                if (index < 0)
+                {
+                    return E_FAIL;
+                }
+                const [{ object: held }] = state.params.splice(index, 1);
+                await release(held, env.callerThread());
+                return S_OK;
+            } },
     ];
 
     env.registry.registerClass(CLSID_BIND_CONTEXT, ()=>{

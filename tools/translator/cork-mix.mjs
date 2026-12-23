@@ -15,10 +15,15 @@
  * start and how often it ran. Each block of the bundle's entry image is decoded
  * from its start to the next counted block or the first control transfer, and
  * every instruction is weighted by its block's executions -- the mix the
- * program actually ran, by operation and by operand form. Beside each, the
- * wasm operations cork emits for that form alone (the instruction formed into
- * a region of its own, less an empty one: a static count, cold paths
- * included), so `weighted ops` ranks where translated code spends its work.
+ * program actually ran, by operation and by operand form.
+ *
+ * Beside each, the wasm bytes the form took where it stands: the regions that hold most of
+ * the executions are formed again from the images and emitted as a run emits them (flat, the
+ * stack loose), and `profileForms` weighs each instruction's bytes by how often it ran, as a
+ * game's own report does. An instruction priced as a region of its own pays the entry, the
+ * exit and flags nobody reads, up to thirty times what it costs in its block. The report's
+ * table is of the run's own regions and is the better one where both are had; this one takes
+ * any image and tells stack slots from other memory. 32-bit images only.
  * Blocks outside the entry image and the `--image` ones are counted only.
  *
  * `--runs` adds the runs of two and three forms in a row within a block, by how
@@ -39,8 +44,10 @@ import { fileURLToPath } from 'node:url';
 import { openBundle } from '../lib/btl.mjs';
 import { decode } from '../../modules/cork/src/decode/decoder.js';
 import { formRegion } from '../../modules/cork/src/region.js';
-import { emitBuilt } from '../../modules/cork/src/runtime/emit-built.js';
-import { ownLayout } from '../../modules/cork/src/runtime/layout.js';
+import { emitBatch } from '../../modules/cork/src/runtime/emit-built.js';
+import { flatLayout, inRun, ownLayout } from '../../modules/cork/src/runtime/layout.js';
+import { profileForms } from '../../modules/cork/src/runtime/profile-forms.js';
+import { placeTestWorkspace } from '../../modules/cork/src/testing/workspace.fixture.js';
 import { features } from '../../modules/cork/src/wasm/features.js';
 import { bundleDir } from '../lib/common.mjs';
 
@@ -54,10 +61,14 @@ if (process.argv.includes('--calls'))
     process.exit(process.exitCode ?? 0);
 }
 
+// This thread translates in a workspace of a run of its own (`emit/workspace.js`).
+await placeTestWorkspace();
+
 const args = process.argv.slice(2);
 const flag = (/** @type {string} */ name, /** @type {string} */ fallback)=>(args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
 const profile = JSON.parse(readFileSync(args[0], 'utf8'));
-/** @type {[number, number][]} */
+/** Each block's start, its executions, what it was entered by and its region's entry.
+ * @type {[number, number, number, number][]} */
 const blocks = profile.blocks ?? profile.blockCounts;
 const bundleId = flag('--bundle', profile.bundle);
 const top = Number(flag('--top', '30'));
@@ -75,6 +86,10 @@ const sections = [];
 const place = async(path, base, onDisk = false)=>{
     const bytes = onDisk ? readFileSync(path) : await opened.read(path);
     const pe = bytes.readUInt32LE(0x3c);
+    if (bytes.readUInt16LE(pe + 24) !== 0x10b)
+    {
+        throw new Error(`cork-mix: ${path} is not a 32-bit image: not measured`);
+    }
     const imageBase = base ?? bytes.readUInt32LE(pe + 52);
     const optional = bytes.readUInt16LE(pe + 20);
     for (let i = 0, at = pe + 24 + optional; i < bytes.readUInt16LE(pe + 6); i++, at += 40)
@@ -99,30 +114,18 @@ for (const one of args.flatMap((arg, at)=>(arg === '--file' ? [args[at + 1]] : [
 await opened.close();
 /** @param {number} address */
 const section = address=>sections.find(one=>address >= one.va && address < one.va + one.size);
+/** What code outside the images reads as, so that no region runs on into it. */
+const HALT = 0xf4;
 /** @param {number} address */
 const read = address=>{
     const one = section(address);
-    return one ? one.bytes[one.raw + address - one.va] : 0;
+    return one ? one.bytes[one.raw + address - one.va] : HALT;
 };
-
-/** Static wasm operations of a byte sequence formed into a region, then halted. */
-const layout = ownLayout({ ramSize: 1 << 30 });
-const found = features();
-/** @param {number[]} bytes */
-const opsOf = bytes=>{
-    const at = 0x1000;
-    const code = [...bytes, 0xf4];
-    const region = formRegion(a=>(a >= at && a < at + code.length ? code[a - at] : 0xf4), at, {});
-    return countOps(emitBuilt(region, 0, layout, found, { hash: true, trapPort: 0xff77 }).module);
-};
-/** @type {Map<string, number>} */
-const costOf = new Map();
-const empty = opsOf([]);
 
 const counted = new Set(blocks.map(([address])=>address));
 /** Runs of two and three forms in a row (`--runs`), by key. @type {Map<string, number>[]} */
 const runs = [new Map(), new Map()];
-/** @type {Map<string, { executions: number, cost: number }>} */
+/** Executions by form. @type {Map<string, number>} */
 const mix = new Map();
 let executed = 0;
 let outside = 0;
@@ -142,20 +145,9 @@ for (const [address, count] of blocks)
         {
             break;
         }
-        const key = `${instruction.op} ${instruction.operands.map(formOf).join(',')}`;
+        const key = formOf(instruction);
         keys.push(key);
-        if (!costOf.has(key))
-        {
-            const bytes = [];
-            for (let i = 0; i < instruction.length; i++)
-            {
-                bytes.push(read(eip + i));
-            }
-            costOf.set(key, Math.max(0, opsOf(bytes) - empty));
-        }
-        const row = mix.get(key) ?? { executions: 0, cost: /** @type {number} */ (costOf.get(key)) };
-        row.executions += count;
-        mix.set(key, row);
+        mix.set(key, (mix.get(key) ?? 0) + count);
         executed += count;
         eip += instruction.length;
         if (/^(j|call|ret|loop|int|iret|hlt)/.test(instruction.op) || counted.has(eip))
@@ -173,24 +165,78 @@ for (const [address, count] of blocks)
     }
 }
 
-let weighted = 0;
-for (const row of mix.values())
+/**
+ * The regions formed again, the most executed first, until they hold this share of the
+ * executions in the images.
+ */
+const PRICED_SHARE = 0.95;
+/** Where a region is formed, as in a run whose memory is one: guest RAM, its place, executors. */
+const RAM_BYTES = 2 ** 31;
+const RUN = { at: 0x10000, bytes: RAM_BYTES };
+/** @type {Map<number, number>} */
+const executions = new Map();
+/** @type {Map<number, number>} */
+const byEntry = new Map();
+let inside = 0;
+for (const [address, count, , entry] of blocks)
 {
-    weighted += row.executions * row.cost;
+    if (section(address))
+    {
+        executions.set(address, count);
+        inside += count;
+        if (entry !== undefined && section(entry))
+        {
+            byEntry.set(entry, (byEntry.get(entry) ?? 0) + count);
+        }
+    }
 }
-const rows = [...mix].sort((one, two)=>two[1].executions * two[1].cost
-    - one[1].executions * one[1].cost);
+if (byEntry.size === 0)
+{
+    throw new Error('cork-mix: no counted block names a region in the images given:'
+        + ' nothing to price (another image, `--image`, or a profile of an older run)');
+}
+/** @type {{ region: import('../../modules/cork/src/region.js').Region, entryTop: number,
+ *     checked: boolean }[]} */
+const jobs = [];
+let held = 0;
+for (const [entry, count] of [...byEntry].sort((one, two)=>two[1] - one[1]))
+{
+    if (held >= PRICED_SHARE * inside)
+    {
+        break;
+    }
+    held += count;
+    jobs.push({ region: formRegion(read, entry, { records: true }), entryTop: 0, checked: false });
+}
+const layout = flatLayout(inRun(ownLayout({ ramSize: RAM_BYTES, ramBase: 0,
+    stateAt: RAM_BYTES }), RUN));
+const priced = profileForms(jobs.map(job=>job.region), executions, note=>emitBatch(jobs, layout,
+    features(), { hash: true, trapPort: 0xff77, callReturn: true, looseStacks: true, flat: true,
+        wide: true, expansion: note }), Infinity, formOf);
+/** By form, the bytes an execution of it took. @type {Map<string, number>} */
+const costOf = new Map(priced.forms.map(row=>[row.form, row.perInstruction]));
+let weighted = 0;
+for (const [key, count] of mix)
+{
+    weighted += count * (costOf.get(key) ?? 0);
+}
+const rows = [...mix].sort((one, two)=>two[1] * (costOf.get(two[0]) ?? 0)
+    - one[1] * (costOf.get(one[0]) ?? 0));
 const files = args.flatMap((one, at)=>(one === '--file'
     ? [args[at + 1].split(/[\\/]/).pop()] : []));
 const images = [manifest.entry, ...extra, ...files].join(', ');
 console.log(`${blocks.length} blocks, ${executed} instructions in ${images}`
     + `, ${outside} block executions outside them`);
-console.log('share  ops-share  ops/insn  form');
-for (const [key, row] of rows.slice(0, top))
+console.log(`priced in ${jobs.length} regions formed again, which hold ${
+    (100 * priced.executed / executed).toFixed(0)}% of them`);
+console.log('share  cost-share  bytes/insn  form');
+for (const [key, count] of rows.slice(0, top))
 {
-    console.log(`${(100 * row.executions / executed).toFixed(1).padStart(5)}%`
-        + `  ${(100 * row.executions * row.cost / weighted).toFixed(1).padStart(8)}%`
-        + `  ${String(row.cost).padStart(8)}  ${key}`);
+    const cost = costOf.get(key);
+    console.log(`${(100 * count / executed).toFixed(1).padStart(5)}%`
+        + `  ${cost === undefined ? 'not measured' : `${
+            (100 * count * cost / weighted).toFixed(1).padStart(9)}%`}`
+        + `  ${cost === undefined ? '' : cost.toFixed(0).padStart(10)}  ${key}`);
 }
 
 if (args.includes('--runs'))
@@ -206,154 +252,21 @@ if (args.includes('--runs'))
 }
 
 /**
- * An operand's form: register, memory (a stack slot, through esp or ebp, apart),
- * immediate, x87 stack or vector register.
+ * An instruction's form: its operation and each operand's kind and width, a stack slot
+ * (through esp or ebp) apart from other memory.
  *
- * @param {import('../../modules/cork/src/decode/decoder.js').Operand} operand
+ * @param {import('../../modules/cork/src/decode/decoder.js').Instruction} instruction
  */
-function formOf(operand){
-    switch (operand.kind)
-    {
-        case 'reg': return `r${operand.size * 8}`;
-        case 'mem':
-            return `${operand.base === 4 || operand.base === 5 ? 'stack' : 'm'}${operand.size * 8}`;
-        case 'imm': return 'i';
-        default: return operand.kind;
-    }
-}
-
-/**
- * The code section's operations, counted by walking each function body.
- *
- * @param {Uint8Array} bytes
- */
-function countOps(bytes){
-    let at = 8;
-    const leb = ()=>{
-        let result = 0;
-        let shift = 0;
-        let byte;
-        for (;;)
+function formOf(instruction){
+    return `${instruction.op} ${instruction.operands.map(operand=>{
+        switch (operand.kind)
         {
-            byte = bytes[at++];
-            result |= (byte & 0x7f) << shift;
-            shift += 7;
-            if (!(byte & 0x80))
-            {
-                break;
-            }
+            case 'reg': return `r${operand.size * 8}`;
+            case 'mem':
+                return `${operand.base === 4 || operand.base === 5 ? 'stack' : 'm'}${
+                    operand.size * 8}`;
+            case 'imm': return 'i';
+            default: return operand.kind;
         }
-        return result >>> 0;
-    };
-    const skipLeb = ()=>{
-        while (bytes[at++] & 0x80)
-        {
-            // continuation bytes
-        }
-    };
-    let ops = 0;
-    while (at < bytes.length)
-    {
-        const id = bytes[at++];
-        const size = leb();
-        const end = at + size;
-        if (id === 10)
-        {
-            for (let functions = leb(); functions > 0; functions--)
-            {
-                const bodyEnd = leb() + at;
-                for (let groups = leb(); groups > 0; groups--)
-                {
-                    leb();
-                    at++;
-                }
-                while (at < bodyEnd)
-                {
-                    const op = bytes[at++];
-                    ops++;
-                    if (op >= 0x02 && op <= 0x04)
-                    {
-                        if (bytes[at] === 0x40 || bytes[at] >= 0x6f)
-                        {
-                            at++;
-                        }
-                        else
-                        {
-                            skipLeb();
-                        }
-                    }
-                    else if (op === 0x0c || op === 0x0d || op === 0x10 || op === 0x12
-                        || (op >= 0x20 && op <= 0x24))
-                    {
-                        leb();
-                    }
-                    else if (op === 0x0e)
-                    {
-                        for (let targets = leb(); targets >= 0; targets--)
-                        {
-                            leb();
-                        }
-                    }
-                    else if (op === 0x11 || op === 0x13 || (op >= 0x28 && op <= 0x3e))
-                    {
-                        leb();
-                        leb();
-                    }
-                    else if (op === 0x3f || op === 0x40)
-                    {
-                        at++;
-                    }
-                    else if (op === 0x41 || op === 0x42)
-                    {
-                        skipLeb();
-                    }
-                    else if (op === 0x43)
-                    {
-                        at += 4;
-                    }
-                    else if (op === 0x44)
-                    {
-                        at += 8;
-                    }
-                    else if (op === 0xfc || op === 0xfd)
-                    {
-                        const sub = leb();
-                        if (op === 0xfd)
-                        {
-                            if (sub <= 11 || sub === 92 || sub === 93)
-                            {
-                                leb();
-                                leb();
-                            }
-                            else if (sub >= 84 && sub <= 91)
-                            {
-                                leb();
-                                leb();
-                                at++;
-                            }
-                            else if (sub === 12 || sub === 13)
-                            {
-                                at += 16;
-                            }
-                            else if (sub >= 21 && sub <= 34)
-                            {
-                                at++;
-                            }
-                        }
-                        else if (sub === 10)
-                        {
-                            at += 2;
-                        }
-                        else if (sub === 11)
-                        {
-                            at++;
-                        }
-                    }
-                }
-                at = bodyEnd;
-            }
-        }
-        at = end;
-    }
-    return ops;
+    }).join(',')}`;
 }

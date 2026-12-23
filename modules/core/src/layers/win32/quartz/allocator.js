@@ -22,7 +22,9 @@
  * the pool is the buffers, and an object is made each time one leaves it.
  */
 
-import { describe } from './describe.js';
+import { describe } from '../common/com-interface.js';
+import { pointerWidth } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 import {
     CLSID_MEMORY_ALLOCATOR, IID_IMEDIA_SAMPLE, IID_IMEDIA_SAMPLE2, IID_IMEM_ALLOCATOR,
     IMEDIA_SAMPLE_SLOTS,
@@ -60,11 +62,10 @@ const AM_SAMPLE_STOPVALID = 0x100;
 /** ALLOCATOR_PROPERTIES: four LONGs. */
 const PROPERTIES = { BUFFERS: 0, SIZE: 4, ALIGN: 8, PREFIX: 12, BYTES: 16 };
 
-/** AM_SAMPLE2_PROPERTIES as a 32-bit process lays it out. */
-const SAMPLE2 = {
-    DATA: 0, TYPE_FLAGS: 4, FLAGS: 8, ACTUAL: 12, START: 16, STOP: 24, STREAM: 32,
-    MEDIA_TYPE: 36, BUFFER: 40, BUFFER_BYTES: 44, BYTES: 48,
-};
+/** AM_SAMPLE2_PROPERTIES (strmif.h). */
+const AM_SAMPLE2_PROPERTIES = struct([['cbData', 'u32'], ['dwTypeSpecificFlags', 'u32'],
+    ['dwSampleFlags', 'u32'], ['lActual', 'i32'], ['tStart', 'i64'], ['tStop', 'i64'],
+    ['dwStreamId', 'u32'], ['pMediaType', 'ptr'], ['pbBuffer', 'ptr'], ['cbBuffer', 'i32']]);
 
 
 /**
@@ -114,6 +115,8 @@ const SAMPLE2 = {
  */
 export function createMemoryAllocator(host){
     const { guest } = host;
+    const width = pointerWidth(guest.pointerSize);
+    const SAMPLE2 = AM_SAMPLE2_PROPERTIES.at(guest.pointerSize);
 
     const media = mediaTypes(guest, host);
     /**
@@ -162,7 +165,7 @@ export function createMemoryAllocator(host){
     const sample = {
         /** HRESULT GetPointer(BYTE **ppBuffer) */
         GetPointer: (state, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -177,7 +180,7 @@ export function createMemoryAllocator(host){
             {
                 return VFW_E_SAMPLE_TIME_NOT_SET;
             }
-            if ((start >>> 0) === 0 || (end >>> 0) === 0)
+            if (start === 0 || end === 0)
             {
                 return E_POINTER;
             }
@@ -190,11 +193,11 @@ export function createMemoryAllocator(host){
         /** HRESULT SetTime(REFERENCE_TIME *pTimeStart, REFERENCE_TIME *pTimeEnd) */
         SetTime: (state, [start, end])=>{
             state.flags &= ~(AM_SAMPLE_TIMEVALID | AM_SAMPLE_STOPVALID);
-            if ((start >>> 0) !== 0)
+            if (start !== 0)
             {
                 state.start = Number(guest.i64(start));
                 state.flags |= AM_SAMPLE_TIMEVALID;
-                if ((end >>> 0) !== 0)
+                if (end !== 0)
                 {
                     state.stop = Number(guest.i64(end));
                     state.flags |= AM_SAMPLE_STOPVALID;
@@ -219,7 +222,7 @@ export function createMemoryAllocator(host){
         },
         /** HRESULT GetMediaType(AM_MEDIA_TYPE **ppMediaType) */
         GetMediaType: (state, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -251,7 +254,7 @@ export function createMemoryAllocator(host){
             {
                 return VFW_E_MEDIA_TIME_NOT_SET;
             }
-            if ((start >>> 0) === 0 || (end >>> 0) === 0)
+            if (start === 0 || end === 0)
             {
                 return E_POINTER;
             }
@@ -262,7 +265,7 @@ export function createMemoryAllocator(host){
         /** HRESULT SetMediaTime(LONGLONG *pTimeStart, LONGLONG *pTimeEnd) */
         SetMediaTime: (state, [start, end])=>{
             // Both or neither: one alone leaves the media time unset.
-            const both = (start >>> 0) !== 0 && (end >>> 0) !== 0;
+            const both = start !== 0 && end !== 0;
             state.mediaStart = both ? Number(guest.i64(start)) : null;
             state.mediaStop = both ? Number(guest.i64(end)) : null;
             return S_OK;
@@ -279,45 +282,45 @@ export function createMemoryAllocator(host){
     const sample2 = {
         /** HRESULT GetProperties(DWORD cbProperties, BYTE *pbProperties) */
         GetProperties: (state, [bytes, out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            const props = new Uint8Array(SAMPLE2.BYTES);
+            const props = new Uint8Array(SAMPLE2.SIZE);
             const view = new DataView(props.buffer);
-            view.setUint32(SAMPLE2.DATA, SAMPLE2.BYTES, true);
-            view.setUint32(SAMPLE2.TYPE_FLAGS, state.typeFlags, true);
-            view.setUint32(SAMPLE2.FLAGS, state.flags, true);
-            view.setInt32(SAMPLE2.ACTUAL, state.buffer.actual, true);
-            view.setBigInt64(SAMPLE2.START, BigInt(state.start), true);
-            view.setBigInt64(SAMPLE2.STOP, BigInt(state.stop), true);
-            view.setUint32(SAMPLE2.STREAM, state.stream, true);
-            view.setUint32(SAMPLE2.MEDIA_TYPE, state.mediaType, true);
-            view.setUint32(SAMPLE2.BUFFER, state.buffer.data, true);
-            view.setInt32(SAMPLE2.BUFFER_BYTES, state.pool.properties.size, true);
+            view.setUint32(SAMPLE2.cbData, SAMPLE2.SIZE, true);
+            view.setUint32(SAMPLE2.dwTypeSpecificFlags, state.typeFlags, true);
+            view.setUint32(SAMPLE2.dwSampleFlags, state.flags, true);
+            view.setInt32(SAMPLE2.lActual, state.buffer.actual, true);
+            view.setBigInt64(SAMPLE2.tStart, BigInt(state.start), true);
+            view.setBigInt64(SAMPLE2.tStop, BigInt(state.stop), true);
+            view.setUint32(SAMPLE2.dwStreamId, state.stream, true);
+            width.set(view, SAMPLE2.pMediaType, state.mediaType);
+            width.set(view, SAMPLE2.pbBuffer, state.buffer.data);
+            view.setInt32(SAMPLE2.cbBuffer, state.pool.properties.size, true);
             guest.setBytes(out, props.subarray(0, Math.min(bytes >>> 0,
-                SAMPLE2.BYTES)));
+                SAMPLE2.SIZE)));
             return S_OK;
         },
         /** HRESULT SetProperties(DWORD cbProperties, const BYTE *pbProperties) */
         SetProperties: (state, [bytes, from])=>{
-            if ((from >>> 0) === 0)
+            if (from === 0)
             {
                 return E_POINTER;
             }
-            if ((bytes >>> 0) < SAMPLE2.MEDIA_TYPE)
+            if ((bytes >>> 0) < SAMPLE2.pMediaType)
             {
                 return E_INVALIDARG;
             }
-            const at = from >>> 0;
-            state.typeFlags = guest.u32(at + SAMPLE2.TYPE_FLAGS);
+            const at = from;
+            state.typeFlags = guest.u32(at + SAMPLE2.dwTypeSpecificFlags);
             // The type-changed flag is SetMediaType's to give or take.
-            state.flags = guest.u32(at + SAMPLE2.FLAGS) & ~AM_SAMPLE_TYPECHANGED
+            state.flags = guest.u32(at + SAMPLE2.dwSampleFlags) & ~AM_SAMPLE_TYPECHANGED
                 | state.flags & AM_SAMPLE_TYPECHANGED;
-            state.buffer.actual = guest.u32(at + SAMPLE2.ACTUAL) | 0;
-            state.start = Number(guest.i64(at + SAMPLE2.START));
-            state.stop = Number(guest.i64(at + SAMPLE2.STOP));
-            state.stream = guest.u32(at + SAMPLE2.STREAM);
+            state.buffer.actual = guest.u32(at + SAMPLE2.lActual) | 0;
+            state.start = Number(guest.i64(at + SAMPLE2.tStart));
+            state.stop = Number(guest.i64(at + SAMPLE2.tStop));
+            state.stream = guest.u32(at + SAMPLE2.dwStreamId);
             return S_OK;
         },
     };
@@ -361,7 +364,7 @@ export function createMemoryAllocator(host){
     const allocator = {
         /** HRESULT SetProperties(ALLOCATOR_PROPERTIES *pRequest, ALLOCATOR_PROPERTIES *pActual) */
         SetProperties: (pool, [request, actual])=>{
-            if ((request >>> 0) === 0 || (actual >>> 0) === 0)
+            if (request === 0 || actual === 0)
             {
                 return E_POINTER;
             }
@@ -393,7 +396,7 @@ export function createMemoryAllocator(host){
         },
         /** HRESULT GetProperties(ALLOCATOR_PROPERTIES *pProps) */
         GetProperties: (pool, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
@@ -444,7 +447,7 @@ export function createMemoryAllocator(host){
          *                   REFERENCE_TIME *pEndTime, DWORD dwFlags)
          */
         GetBuffer: (pool, [out, , , flags])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }

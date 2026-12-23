@@ -68,8 +68,6 @@ class FrameRecord {
     offscreenTargets = 0;
     fogged = 0;
     fog = '';
-    /** What its draws took this side as the program made them, some timed for them all. */
-    drawMs = 0;
     /** The draws that found bytes written since the last to send first. */
     heldDraws = 0;
     /** What its replay onto the device took, -1 until it has. */
@@ -107,7 +105,6 @@ class FrameRecord {
         this.offscreenTargets = 0;
         this.fogged = 0;
         this.fog = '';
-        this.drawMs = 0;
         this.heldDraws = 0;
         this.replayMs = -1;
         this.viewportX = 0;
@@ -193,7 +190,7 @@ class FrameRecord {
         fogDraws.push(1);
     }
 
-    /** As the report gives it. @param {boolean} timed  whether the build times its draws */
+    /** As the report gives it. @param {boolean} timed  whether the build measures */
     told(timed){
         const { lights } = this;
         const lit = [];
@@ -236,8 +233,7 @@ class FrameRecord {
             // A scene that brightens and darkens on its own is either lit differently frame to
             // frame or drawn differently, and this is what separates the two.
             lights: lit.join(' '),
-            ...(timed ? { drawMs: Math.round(this.drawMs * 100) / 100,
-                heldDraws: this.heldDraws } : {}),
+            ...(timed ? { heldDraws: this.heldDraws } : {}),
             ...(this.replayMs < 0 ? {} : { replayMs: Math.round(this.replayMs * 100) / 100 }),
         };
     }
@@ -246,7 +242,7 @@ class FrameRecord {
 /**
  * The last `limit` frames presented and the one being recorded.
  *
- * @param {number} limit @param {boolean} timed  whether the build times a frame's draws
+ * @param {number} limit @param {boolean} timed  whether the build measures
  */
 export function createFrameHistory(limit, timed){
     /** In a ring, the one being recorded among them. @type {FrameRecord[]} */

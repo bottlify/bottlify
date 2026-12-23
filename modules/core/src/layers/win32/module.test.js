@@ -27,6 +27,7 @@ import { trackedRun } from '../../system/byte-range.fixture.js';
 import { createLoopbackAdapter } from './wsock32/loopback.js';
 import { addressKey } from './wsock32/sockaddr.js';
 import { createBrought } from './brought.fixture.js';
+import { CLSID_FILTER_GRAPH } from './quartz/interfaces.js';
 import { win32Module } from './module.js';
 import { roomy } from '../cache/testing.fixture.js';
 import { memoryLayerAnswers } from './memory.fixture.js';
@@ -87,7 +88,7 @@ function stubHost(){
                 /** @param {number} handle */
                 typeOf: handle=>opened.get(handle)?.type ?? null,
             },
-            clock: { virtualTime: ()=>0 },
+            timeNow: ()=>0, clock: { virtualTime: ()=>0 },
             currentThread: ()=>null,
             exitThread: ()=>{},
             setEvent: ()=>{},
@@ -122,6 +123,36 @@ function stubHost(){
         provide: ()=>{},
     });
 }
+
+test('a process without a filter graph never samples the film clock', async t=>{
+    const api = await win32Module.create({}, stubHost());
+    t.after(()=>win32Module.dispose());
+    let samples = 0;
+    const now = ()=>++samples + 0.125;
+    api.videoTick?.(now());
+    assert.equal(samples, 0);
+    await api.com().bring(CLSID_FILTER_GRAPH);
+    assert.equal(api.videoTick?.(now()), null, 'the graph has no frame to show');
+    assert.equal(samples, 1);
+});
+
+test('the system libraries allocate from the same heap the guest can inspect and free', async()=>{
+    const api = await createBrought({ arena: { base: 0x100000, size: 0x1000000 } }, stubHost());
+    try
+    {
+        const dll = api.libraries()['KERNEL32.dll'];
+        const heap = dll.GetProcessHeap.handler([]);
+        const block = api.processHeapAllocate(79);
+        assert.ok(block);
+        assert.equal(dll.HeapSize.handler([heap, 0, block]), 79);
+        assert.equal(dll.HeapFree.handler([heap, 0, block]), 1);
+        assert.equal(api.processHeapAllocate(2 ** 32 + 79), 0);
+    }
+    finally
+    {
+        await win32Module.dispose();
+    }
+});
 
 test('a configured screen reaches the libraries that answer for one', async()=>{
     const api = await createBrought({ screen: SCREEN }, stubHost());

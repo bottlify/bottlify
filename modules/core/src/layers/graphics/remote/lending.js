@@ -82,6 +82,11 @@ export function placeOf(memory, frames, base, address, length, entryBytes = 4,
         : placeIn(tableAt(memory.buffer, frames, entryBytes, frameCount), base, address, length);
 }
 
+/** The view of each table by its memory's buffer and its place there: a table is one, and is
+ * asked at every look for where an address lies.
+ * @type {WeakMap<ArrayBufferLike, Map<number, Int32Array | BigInt64Array>>} */
+const tables = new WeakMap();
+
 /**
  * A space's frame table at `frames` of `buffer`, `count` entries of `entryBytes` each.
  *
@@ -89,8 +94,23 @@ export function placeOf(memory, frames, base, address, length, entryBytes = 4,
  * @param {number} count
  * @returns {Int32Array | BigInt64Array}
  */
-const tableAt = (buffer, frames, entryBytes, count)=>(entryBytes === 8
-    ? new BigInt64Array(buffer, frames, count) : new Int32Array(buffer, frames, count));
+const tableAt = (buffer, frames, entryBytes, count)=>{
+    let made = tables.get(buffer);
+    if (made === undefined)
+    {
+        made = new Map();
+        tables.set(buffer, made);
+    }
+    let table = made.get(frames);
+    // A place given back and taken again may hold a table of another width.
+    if (table === undefined || table.BYTES_PER_ELEMENT !== entryBytes || table.length !== count)
+    {
+        table = entryBytes === 8 ? new BigInt64Array(buffer, frames, count)
+            : new Int32Array(buffer, frames, count);
+        made.set(frames, table);
+    }
+    return table;
+};
 
 /** Why a frame with FRAME_CHECK has it, where its bytes are not to be read by its delta. */
 const NOT_THERE = FRAME_OUT | FRAME_TRIMMED;
@@ -180,7 +200,7 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  *     (`lost` said)
  * @property {PageReader} reader  the same lends, as the memory layer's held pages ask
  * @property {() => void} close  lends not begun withdrawn, those being read waited out; once
- * @property {() => Record<string, number>} diagnostics  the lending's figures (the bytes
+ * @property {() => Record<string, any>} diagnostics  the lending's figures (the bytes
  *     lent are the transport's, `lent`)
  */
 
@@ -442,12 +462,12 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
 }
 
 /**
- * @typedef {Object} Borrower
- * @property {ReturnType<typeof createWriteStamps>} stamps
+ * @typedef {Object} Borrower @property {ReturnType<typeof createWriteStamps>} stamps
  * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places
- * @property {(address: number, length: number) => number} placed  where a span of guest
- *     memory lies whole in the lending's memory, or -1
+ * @property {(address: number, length: number) => number} placed  a span's place, or -1
  * @property {() => Uint8Array} memory  the lending's memory whole, a place an offset of it
+ * @property {number} from  where the program's memory begins in the lending's
+ * @property {() => Uint8Array} past  its memory from there on, where a place is a small number
  * @property {(detail: string) => void} lost  told what a call was to read and no place has
  * @property {() => void} close  the side ended and the lending given back to the run
  */
@@ -466,16 +486,22 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  * @param {Borrower['placed']} placed  as the lender found it (`placeOf`): the frame table
  *     holds while a range is lent
  * @param {BorrowerRun} run  this thread's part of the run, which takes the lending back
- * @param {Borrower['lost']} [lost]
+ * @param {Borrower['lost']} [lost] @param {number} [from]  `Borrower.from`
  * @returns {Borrower}
  */
-export function createBorrower(lending, placed, run, lost = ()=>{}){
+export function createBorrower(lending, placed, run, lost = ()=>{}, from = 0){
     const stamps = createWriteStamps(run);
     const lends = openBorrower(lending, { base: 0 }, { identity: run.identity });
     /** @type {Uint8Array} */
     let whole = new Uint8Array(0);
+    let past = whole;
     return {
         lends,
+        from,
+        past(){
+            const { buffer } = this.memory();
+            return past.buffer === buffer ? past : (past = new Uint8Array(buffer, from));
+        },
         lost,
         stamps,
         placed,

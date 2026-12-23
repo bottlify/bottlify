@@ -8,14 +8,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-    KEPT_BYTES, WATCHED_RANGES, createKeptRanges, keptLooks, recordedKeep,
+    KEPT_BYTES, WATCHED_RANGES, createKeptRanges, keptLooks, localKeep, playedKeep, recordedKeep,
 } from './kept-ranges.js';
 import { GuestSpan } from '../internal/guest-span.js';
 import { portOver } from '../../memory/pointers.fixture.js';
-import { bytesAllocatedBy } from './allocation.fixture.js';
+import { bytesMadeIn } from './allocation-by-file.fixture.js';
 import { lendingOver } from '../remote/lending.fixture.js';
 import { createWriteStamps } from '../remote/write-stamps.js';
 
+const port = portOver(new Uint8Array(0x10000));
 const AT = 0x4000;
 const LENGTH = 12;
 
@@ -24,9 +25,9 @@ const side = ()=>{
     /** @type {Set<number>} */
     const written = new Set();
     let taken = 0;
-    const keep = createKeptRanges(()=>{
+    const keep = createKeptRanges(port, ()=>{
         taken++;
-        return null;
+        return false;
     }, address=>({
         take: at=>(written.delete(at) ? [at >>> 12] : []),
         address,
@@ -66,20 +67,20 @@ test('a range kept from a handed copy is named by address until it is written', 
 });
 
 test('a side with no write watch never names a range by address', ()=>{
-    const keep = createKeptRanges(()=>null);
+    const keep = createKeptRanges(port, ()=>false);
     keep.stillAt('indices', AT, LENGTH, 0);
     assert.equal(keep.stillAt('indices', AT, LENGTH, keptLooks()), null);
 });
 
 test('past their bytes the least recently drawn ranges go, and only then', ()=>{
-    const keep = createKeptRanges(()=>null);
+    const keep = createKeptRanges(port, ()=>false);
     const quarter = KEPT_BYTES / 4;
     /** @type {number[]} */
     const dropped = [];
     /** @param {number} address */
     const draw = address=>{
         const entry = keep('indices', address, quarter);
-        entry.drop ??= ()=>dropped.push(address);
+        entry.drop ??= range=>dropped.push(range.address);
     };
     for (const address of [0, 1, 2, 3, 0, 1, 2, 3])
     {
@@ -95,7 +96,7 @@ test('past their bytes the least recently drawn ranges go, and only then', ()=>{
 });
 
 test('a range is its kind, address and length: one let go is not found again', ()=>{
-    const keep = createKeptRanges(()=>null);
+    const keep = createKeptRanges(port, ()=>false);
     const quarter = KEPT_BYTES / 4;
     /** @type {string[]} */
     const dropped = [];
@@ -124,7 +125,7 @@ test('a range is its kind, address and length: one let go is not found again', (
 test('ranges watched past the bytes watched, each new one in a record another let go, are '
     + 'each watched from their own first ask, by their own watch', ()=>{
     const length = KEPT_BYTES / 8;
-    const keep = createKeptRanges(()=>null, address=>({
+    const keep = createKeptRanges(port, ()=>false, address=>({
         take: (/** @type {number} */ at)=>{
             assert.equal(at, address, 'a range looked at through its own watch');
             return [];
@@ -198,7 +199,7 @@ test('a range written and asked about again through Cellar\'s write stamps asks 
             return one.take(from, bytes);
         }, changed: one.changed };
     };
-    const keep = createKeptRanges(()=>null, watch);
+    const keep = createKeptRanges(port, ()=>false, watch);
     const at = 0x10000;
     keep.stillAt('indices', at, 0x8000, keptLooks());
     for (let n = 0; n < 64; n++)
@@ -214,6 +215,43 @@ test('a range written and asked about again through Cellar\'s write stamps asks 
     stamps.close();
     run.close();
 });
+
+test('a client range is the span read on either side, also after a draw needed no bytes',
+    async()=>{
+        const guest = portOver(new Uint8Array(0x10000));
+        let tick = 0;
+        let lent = true;
+        const local = localKeep(guest, ()=>tick);
+        const played = playedKeep(guest, ()=>lent);
+        const draws = ()=>{
+            for (let at = 0; at < 1000; at++)
+            {
+                tick++;
+                lent = true;
+                local('v', AT, LENGTH);
+                played('v', AT, LENGTH);
+                lent = false;
+                local('v', AT, LENGTH);
+                played('v', AT, LENGTH);
+            }
+        };
+        draws();
+        const bytes = await bytesMadeIn('opengl/kept-ranges.js', draws,
+            { windows: 5, interval: 128 });
+        assert.ok(bytes < 8192, `${bytes} bytes for 1000 writes and reads`);
+        for (const keep of [local, played])
+        {
+            assert.equal(keep('v', AT, LENGTH).bytes, null);
+            tick++;
+            lent = true;
+            const range = keep('v', AT, LENGTH);
+            assert.equal(range.bytes, range);
+            assert.ok(range.bytes instanceof GuestSpan);
+            assert.equal(range.bytes.address, AT);
+            assert.equal(range.bytes.guest, guest);
+            lent = false;
+        }
+    });
 
 test('a range kept again is handed the span it was handed before, and lent only once written',
     async()=>{
@@ -236,8 +274,7 @@ test('a range kept again is handed the span it was handed before, and lent only 
         {
             keeps();
         }
-        const bytes = await bytesAllocatedBy(keeps, { within: 'opengl/kept-ranges.js',
-            windows: 5 });
+        const bytes = await bytesMadeIn('opengl/kept-ranges.js', keeps, { windows: 5 });
         // A span made at every keep came to 170 KB here.
         assert.ok(bytes < 8192, `${bytes} bytes for 2000 keeps`);
         assert.equal(keep('indices', 0x10000, 0x400).bytes, first);
@@ -246,3 +283,15 @@ test('a range kept again is handed the span it was handed before, and lent only 
         keep('indices', 0x10000, 0x400);
         assert.deepEqual(lent, [0x10000, 0x10000], 'lent again once written');
     });
+
+test('a whole range takes a write tick through the ring and notices a later store', ()=>{
+    let tick = 0;
+    const keep = createKeptRanges(port, ()=>false, ()=>tick);
+    assert.equal(keep.stillAt('i', AT, LENGTH, 0), null);
+    assert.equal(keep.stillAt('i', AT, LENGTH, keptLooks()), 'handed');
+    keep('i', AT, LENGTH, { at: AT, copy: new Uint8Array(LENGTH), from: 0 });
+    assert.equal(keep.stillAt('i', AT, LENGTH, keptLooks()), 'kept');
+    tick++;
+    assert.equal(keep.stillAt('i', AT, LENGTH, keptLooks()), 'written');
+    assert.equal(keep.stillAt('i', AT, LENGTH, keptLooks()), 'handed');
+});

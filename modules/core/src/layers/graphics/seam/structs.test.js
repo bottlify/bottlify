@@ -19,6 +19,7 @@ import {
     dwordsAt, floatsAt, intsAt, intsOf, lockRectInto, putLight, transformInto,
 } from './structs.js';
 import { D3DDEVICE_CREATION_PARAMETERS64 } from '../d3d8/structs.js';
+import { struct } from '../../../system/layout.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { stagingRun } from './staging.fixture.js';
 
@@ -317,6 +318,20 @@ test('a rectangle lock in a 64-bit process writes the address whole', ()=>{
     assert.equal(view.getUint32(0x100 + D3DDEVICE_CREATION_PARAMETERS64.BehaviorFlags, true),
         0x40);
     assert.equal(view.getUint32(0x100 + 0x14, true), 0xcdcdcdcd, 'the tail padding is left');
+});
+
+test('a pointer in a structure of a 64-bit process is read whole, a handle by its low dword', ()=>{
+    const bytes = new Uint8Array(0x40);
+    const guest = portOver(bytes, {}, 8);
+    const layout = struct([['Name', 'ptr'], ['Count', 'u32'], ['Window', 'handle']]);
+    guest.setPtr(0, 0x1_2345_6780);
+    guest.set32(8, 7);
+    guest.setPtr(16, 0x1_0000_0044);
+    const fields = createFields({ guest, run: stagingRun });
+    assert.deepEqual(fields.readStruct(0, layout.at(8)),
+        { Name: 0x1_2345_6780, Count: 7, Window: 0x44 });
+    assert.deepEqual(fields.readStruct(0, layout.at(4)),
+        { Name: 0x2345_6780, Count: 1, Window: 7 }, 'a 32-bit process\'s are dwords');
 });
 
 test('the Direct3D and DirectDraw structures have their headers\' sizes', ()=>{

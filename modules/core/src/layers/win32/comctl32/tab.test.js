@@ -23,12 +23,17 @@ import {
     TCM_SETITEMEXTRA, TCM_ADJUSTRECT, TCM_SETITEMSIZE, TCM_GETITEMRECT, TCM_SETMINTABWIDTH,
     TCM_GETROWCOUNT, TCM_SETEXTENDEDSTYLE, TCM_GETEXTENDEDSTYLE, TCM_SETUNICODEFORMAT,
     TCM_GETUNICODEFORMAT, TCM_HITTEST, TCM_REMOVEIMAGE, TCM_SETIMAGELIST, TCM_SETPADDING,
-    TCITEM, TCIF_TEXT, TCIF_IMAGE, TCIF_PARAM, TCIF_STATE, TCIS_BUTTONPRESSED,
-    TCIS_HIGHLIGHTED, TCHITTESTINFO, TCHT_ONITEM, TCHT_NOWHERE,
+    TCIF_TEXT, TCIF_IMAGE, TCIF_PARAM, TCIF_STATE, TCIS_BUTTONPRESSED,
+    TCIS_HIGHLIGHTED, TCHT_ONITEM, TCHT_NOWHERE,
     WM_NOTIFY, NM_CLICK, TCN_SELCHANGE, TCN_SELCHANGING, TCN_FOCUSCHANGE,
 } from './tab.js';
+import * as structs from './structs.js';
+import { HIGH, wideControl } from './wide.fixture.js';
+import { createTabProcedure } from './tab.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { testHold } from '../../cache/testing.fixture.js';
+
+const [TCITEM, TCHITTESTINFO] = [structs.TCITEM.at(4), structs.TCHITTESTINFO.at(4)];
 
 /**
  * The window manager over the real drawing engine, the common controls
@@ -892,11 +897,11 @@ test('a hit test names the tab under a point, and a click chooses it through the
         const x = (second.left + second.right) >> 1;
         const y = (second.top + second.bottom) >> 1;
         const { memory } = context;
-        memory.put32(OUT + TCHITTESTINFO.x, x);
-        memory.put32(OUT + TCHITTESTINFO.y, y);
+        memory.put32(OUT + TCHITTESTINFO.pt, x);
+        memory.put32(OUT + TCHITTESTINFO.pt + 4, y);
         assert.equal(context.send([hwnd, TCM_HITTEST, 0, OUT]), 1);
         assert.equal(memory.u32(OUT + TCHITTESTINFO.flags), TCHT_ONITEM);
-        memory.put32(OUT + TCHITTESTINFO.y, 150);
+        memory.put32(OUT + TCHITTESTINFO.pt + 4, 150);
         assert.equal(context.send([hwnd, TCM_HITTEST, 0, OUT]) | 0, -1);
         assert.equal(memory.u32(OUT + TCHITTESTINFO.flags), TCHT_NOWHERE);
 
@@ -1104,3 +1109,36 @@ test('more extra bytes than a pointer are kept in a block of the heap, given bac
     assert.equal(context.send([tabs, TCM_DELETEITEM, 0, 0]), 1);
     assert.equal(live.has(blocks[0][0]), false, 'given back with the tab');
 });
+
+test('a 64-bit tab reads its text and lParam where the program put them, and tells its parent',
+    async()=>{
+        // commctrl.h under _WIN64: TCITEM's pszText at 16, lParam at 32, 40 bytes; NMHDR's code
+        // at 16.
+        const ITEM64 = HIGH + 0x1000;
+        const PARAM = 0x1_4000_0010;
+        /** @type {[number, number, number][]} */
+        const told = [];
+        /** @type {ReturnType<typeof wideControl>} */
+        const wide = wideControl(createTabProcedure, (hwnd, message, id, at)=>{
+            told.push([message, wide.guest.u32(at), wide.guest.i32(at + 16)]);
+            return 0;
+        });
+        for (const [index, text] of ['new 1', 'a.c'].entries())
+        {
+            wide.guest.set32(ITEM64, TCIF_TEXT | TCIF_PARAM);
+            wide.guest.setPtr(ITEM64 + 16, ITEM64 + 0x100);
+            wide.guest.setPtr(ITEM64 + 32, PARAM + index);
+            wide.putWide(ITEM64 + 0x100, text);
+            assert.equal(await wide.send(TCM_INSERTITEMW, index, ITEM64), index);
+        }
+        wide.guest.set32(ITEM64, TCIF_TEXT | TCIF_PARAM);
+        wide.guest.setPtr(ITEM64 + 16, ITEM64 + 0x200);
+        wide.guest.set32(ITEM64 + 24, 20);
+        wide.guest.setPtr(ITEM64 + 32, 0);
+        assert.equal(await wide.send(0x133c, 1, ITEM64), 1, 'TCM_GETITEMW');
+        assert.deepEqual([wide.guest.wstr(ITEM64 + 0x200, 40), wide.guest.ptr(ITEM64 + 32)],
+            ['a.c', PARAM + 1]);
+        await wide.send(TCM_SETCURFOCUS, 1, 0);
+        assert.deepEqual(told.filter(([message])=>message === 0x4e), [[0x4e, 0x10010, -552],
+            [0x4e, 0x10010, -551]], 'TCN_SELCHANGING and TCN_SELCHANGE');
+    });

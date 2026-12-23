@@ -73,25 +73,31 @@ export function createTaskAllocator({ heap, registry, vtables, guest }){
         interfaces: [{
             id: IID_IMALLOC,
             methods: [
-                { name: 'Alloc', argBytes: 8,
+                { sig: 'LPVOID Alloc(SIZE_T cb)',
+                    name: 'Alloc',
                     invoke: (object, [bytes])=>heap.allocate(bytes >>> 0) },
-                { name: 'Realloc', argBytes: 12,
+                { sig: 'LPVOID Realloc(void *pv, SIZE_T cb)',
+                    name: 'Realloc',
                     invoke: (object, [pointer, size])=>reallocate(heap, guest, pointer, size) },
-                { name: 'Free', argBytes: 8, invoke: (object, [pointer])=>{
-                    if (pointer !== 0)
-                    {
-                        heap.free(wholeAddress(pointer));
-                    }
-                    return 0;
-                } },
-                { name: 'GetSize', argBytes: 8,
+                { sig: 'VOID Free(void *pv)',
+                    name: 'Free', invoke: (object, [pointer])=>{
+                        if (pointer !== 0)
+                        {
+                            heap.free(pointer);
+                        }
+                        return 0;
+                    } },
+                { sig: 'SIZE_T GetSize(void *pv)',
+                    name: 'GetSize',
                     invoke: (object,
-                        [pointer])=>heap.block(wholeAddress(pointer))?.size ?? 0xffffffff },
+                        [pointer])=>heap.block(pointer)?.size ?? 0xffffffff },
                 // 1 when the block is this allocator's, 0 when not: there is
                 // one heap, so a block it knows is one it made.
-                { name: 'DidAlloc', argBytes: 8,
-                    invoke: (object, [pointer])=>(heap.block(wholeAddress(pointer)) ? 1 : 0) },
-                { name: 'HeapMinimize', argBytes: 4, invoke: ()=>0 },
+                { sig: 'int DidAlloc(void *pv)',
+                    name: 'DidAlloc',
+                    invoke: (object, [pointer])=>(heap.block(pointer) ? 1 : 0) },
+                { sig: 'VOID HeapMinimize(void)',
+                    name: 'HeapMinimize', invoke: ()=>0 },
             ],
         }],
     }));

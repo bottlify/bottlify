@@ -92,7 +92,7 @@ export function createByteStreams(kit, host, attributes, files){
      * @param {number} out @param {bigint} value
      */
     const answerQword = (out, value)=>{
-        if ((out >>> 0) === 0)
+        if (out === 0)
         {
             return E_INVALIDARG;
         }
@@ -112,19 +112,19 @@ export function createByteStreams(kit, host, attributes, files){
         {
             return E_ACCESSDENIED;
         }
-        if ((buffer >>> 0) === 0 && (length >>> 0) !== 0)
+        if (buffer === 0 && (length >>> 0) !== 0)
         {
             return E_INVALIDARG;
         }
         return drive((function* (){
             const result = yield /** @type {FileCalls} */ (files).transfer(state.handle,
-                state.position, buffer >>> 0, length >>> 0, write);
+                state.position, buffer, length >>> 0, write);
             if ('error' in result)
             {
                 return fromWin32(result.error);
             }
             state.position += BigInt(result.done);
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
                 putU32s(out, [result.done]);
             }
@@ -141,58 +141,72 @@ export function createByteStreams(kit, host, attributes, files){
 
     /** @type {import('../ole32/objects.js').ComMethod[]} */
     const streamMethods = [
-        { name: 'GetCapabilities', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const { access } = stateOf(object);
-            putU32s(out, [SEEKABLE | ((access & ACCESS.READ) !== 0 ? READABLE : 0)
+        { sig: 'HRESULT GetCapabilities(DWORD *pdwCapabilities)',
+            name: 'GetCapabilities', invoke: (object, [out])=>{
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const { access } = stateOf(object);
+                putU32s(out, [SEEKABLE | ((access & ACCESS.READ) !== 0 ? READABLE : 0)
                     | ((access & ACCESS.WRITE) !== 0 ? WRITABLE : 0)]);
-            return S_OK;
-        } },
-        { name: 'GetLength', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            return drive((function* (){
-                return answerQword(out,
-                    yield /** @type {FileCalls} */ (files).size(stateOf(object).handle));
-            })());
-        } },
-        { name: 'SetLength', argBytes: 12, quadwords: [1],
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetLength(QWORD *pqwLength)',
+            name: 'GetLength', invoke: (object, [out])=>{
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                return drive((function* (){
+                    return answerQword(out,
+                        yield /** @type {FileCalls} */ (files).size(stateOf(object).handle));
+                })());
+            } },
+        { sig: 'HRESULT SetLength(QWORD qwLength)',
+            name: 'SetLength',
             invoke: (object, [low, high])=>drive((function* (){
                 const ok = yield /** @type {FileCalls} */ (files).setSize(stateOf(object).handle,
                     kit.wide(low, high));
                 return ok ? S_OK : E_ACCESSDENIED;
             })()) },
-        { name: 'GetCurrentPosition', argBytes: 8,
+        { sig: 'HRESULT GetCurrentPosition(QWORD *pqwPosition)',
+            name: 'GetCurrentPosition',
             invoke: (object, [out])=>answerQword(out, stateOf(object).position) },
-        { name: 'SetCurrentPosition', argBytes: 12, quadwords: [1], invoke: (object, [low, high])=>{
-            stateOf(object).position = kit.wide(low, high);
-            return S_OK;
-        } },
-        { name: 'IsEndOfStream', argBytes: 8, invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
-            {
-                return E_INVALIDARG;
-            }
-            const state = stateOf(object);
-            return drive((function* (){
-                const size = yield /** @type {FileCalls} */ (files).size(state.handle);
-                putU32s(out, [state.position >= size ? 1 : 0]);
+        { sig: 'HRESULT SetCurrentPosition(QWORD qwPosition)',
+            name: 'SetCurrentPosition', invoke: (object, [low, high])=>{
+                stateOf(object).position = kit.wide(low, high);
                 return S_OK;
-            })());
-        } },
-        { name: 'Read', argBytes: 16, invoke: (object, [buffer, length, out])=>
-            transfer(object, buffer, length, out, false) },
-        { name: 'BeginRead', argBytes: 20, invoke: noQueue('BeginRead') },
-        { name: 'EndRead', argBytes: 12, invoke: noQueue('EndRead') },
-        { name: 'Write', argBytes: 16, invoke: (object, [buffer, length, out])=>
-            transfer(object, buffer, length, out, true) },
-        { name: 'BeginWrite', argBytes: 20, invoke: noQueue('BeginWrite') },
-        { name: 'EndWrite', argBytes: 12, invoke: noQueue('EndWrite') },
+            } },
+        { sig: 'HRESULT IsEndOfStream(BOOL *pfEndOfStream)',
+            name: 'IsEndOfStream', invoke: (object, [out])=>{
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                const state = stateOf(object);
+                return drive((function* (){
+                    const size = yield /** @type {FileCalls} */ (files).size(state.handle);
+                    putU32s(out, [state.position >= size ? 1 : 0]);
+                    return S_OK;
+                })());
+            } },
+        { sig: 'HRESULT Read(BYTE *pb, ULONG cb, ULONG *pcbRead)',
+            name: 'Read', invoke: (object, [buffer, length, out])=>
+                transfer(object, buffer, length, out, false) },
+        { sig: 'HRESULT BeginRead(BYTE *pb, ULONG cb, IMFAsyncCallback *pCallback, IUnknown '
+                + '*punkState)',
+        name: 'BeginRead', invoke: noQueue('BeginRead') },
+        { sig: 'HRESULT EndRead(IMFAsyncResult *pResult, ULONG *pcbRead)',
+            name: 'EndRead', invoke: noQueue('EndRead') },
+        { sig: 'HRESULT Write(const BYTE *pb, ULONG cb, ULONG *pcbWritten)',
+            name: 'Write', invoke: (object, [buffer, length, out])=>
+                transfer(object, buffer, length, out, true) },
+        { sig: 'HRESULT BeginWrite(const BYTE *pb, ULONG cb, IMFAsyncCallback *pCallback, '
+                + 'IUnknown *punkState)',
+        name: 'BeginWrite', invoke: noQueue('BeginWrite') },
+        { sig: 'HRESULT EndWrite(IMFAsyncResult *pResult, ULONG *pcbWritten)',
+            name: 'EndWrite', invoke: noQueue('EndWrite') },
         { sig: 'HRESULT Seek(MFBYTESTREAM_SEEK_ORIGIN origin, LONGLONG offset, DWORD flags, '
               + 'QWORD *current)',
         name: 'Seek', invoke: (object, [origin, low, high, , out])=>{
@@ -204,25 +218,27 @@ export function createByteStreams(kit, host, attributes, files){
                 return E_INVALIDARG;
             }
             state.position = position;
-            if ((out >>> 0) !== 0)
+            if (out !== 0)
             {
                 putU64(out, position);
             }
             return S_OK;
         } },
-        { name: 'Flush', argBytes: 4, invoke: object=>drive((function* (){
-            const ok = yield /** @type {FileCalls} */ (files).flush(stateOf(object).handle);
-            return ok ? S_OK : E_ACCESSDENIED;
-        })()) },
-        { name: 'Close', argBytes: 4, invoke: object=>{
-            const state = stateOf(object);
-            if (!state.closed)
-            {
-                state.closed = true;
-                files?.close(state.handle);
-            }
-            return S_OK;
-        } },
+        { sig: 'HRESULT Flush(void)',
+            name: 'Flush', invoke: object=>drive((function* (){
+                const ok = yield /** @type {FileCalls} */ (files).flush(stateOf(object).handle);
+                return ok ? S_OK : E_ACCESSDENIED;
+            })()) },
+        { sig: 'HRESULT Close(void)',
+            name: 'Close', invoke: object=>{
+                const state = stateOf(object);
+                if (!state.closed)
+                {
+                    state.closed = true;
+                    files?.close(state.handle);
+                }
+                return S_OK;
+            } },
     ];
     const byteStream = { id: IID_IMFBYTESTREAM, methods: streamMethods };
 
@@ -232,11 +248,11 @@ export function createByteStreams(kit, host, attributes, files){
         methods: /** @type {import('../ole32/objects.js').ComMethod[]} */ ([
             { sig: 'HRESULT GetService(REFGUID service, REFIID riid, LPVOID *object)',
                 name: 'GetService', invoke: (object, [, , out])=>{
-                    if ((out >>> 0) === 0)
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
-                    putU32s(out, [0]);
+                    host.guest.setPtr(out, 0);
                     return MF_E_UNSUPPORTED_SERVICE;
                 } },
         ]),

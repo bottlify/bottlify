@@ -4,8 +4,9 @@
  * See LICENSE for details
  */
 
-import { createRingMemory, createSeqlockMemory, createTableMemory, openByteRing, openSeqlock,
-    openTable, ringBytes, ringMemoryAt, seqlockBytes, tableBytes } from '@bottlify/cellar';
+import { bufferReaching, createRingMemory, createSeqlockMemory, createTableMemory, openByteRing,
+    openSeqlock, openTable, ringBytes, ringMemoryAt, seqlockBytes,
+    tableBytes } from '@bottlify/cellar';
 
 /**
  * The track table's layout and the arithmetic that reads it: resampling and
@@ -107,7 +108,9 @@ export const STREAMS = 21;
  * thread said gone left open is closed by the table's maker (`MAKER`).
  */
 export const PLACER = 22;
-export const ENGINE_WORDS = 23;
+/** Set where the whole sound is at hand as the track opens: it waits for no lead. */
+export const WHOLE = 23;
+export const ENGINE_WORDS = 24;
 
 /** The device's words of a slot, a seqlock only the audio thread writes. */
 /** The last opening the device saw closed, emptied and released. */
@@ -359,8 +362,10 @@ export function createTable(table, outputRate, arena, maker){
  * there, which a voice's `BASE` counts from.
  *
  * @param {Uint8Array} table
+ * @param {{ buffer: ArrayBufferLike } | null} [memory]  the table's, for a thread
+ *     whose view of it may end before the arena: the memory grew since the thread last looked
  */
-export function tableViews(table){
+export function tableViews(table, memory = null){
     const buffer = sharedOf(table);
     const { byteOffset } = table;
     const slots = [];
@@ -379,7 +384,8 @@ export function tableViews(table){
         arenaAt: words[ARENA_HEAD] * ARENA_UNIT,
         maker: words[MAKER],
         arenaStart,
-        arena: new Uint8Array(buffer, arenaStart, ARENA_BYTES),
+        arena: new Uint8Array(memory === null ? buffer
+            : bufferReaching(memory, arenaStart + ARENA_BYTES), arenaStart, ARENA_BYTES),
     };
 }
 
@@ -405,7 +411,8 @@ const createSource = ()=>({ bytes: new Uint8Array(0), mask: -1, origin: 0, start
  *
  * @typedef {{ engine: ReturnType<typeof wordsOf>, device: ReturnType<typeof writerOf>,
  *     ring: ReturnType<typeof openByteRing>, pcm: Uint8Array, seam: Seam,
- *     source: Source }} PlayedSlot
+ *     source: Source, led: boolean, waited: number }} PlayedSlot  `led`: a queue plays with
+ *     its lead behind it; `waited`: the output frames what came to an empty one has waited
  */
 
 /**
@@ -421,18 +428,18 @@ const createSource = ()=>({ bytes: new Uint8Array(0), mask: -1, origin: 0, start
  * A track table as the device opens it, once: everything a block reads,
  * made here so that a block makes nothing.
  *
- * @param {Uint8Array} table
+ * @param {Uint8Array} table @param {Parameters<typeof tableViews>[1]} [memory]
  * @returns {PlayedTable}
  */
-export function playedTable(table){
-    const views = tableViews(table);
+export function playedTable(table, memory = null){
+    const views = tableViews(table, memory);
     return {
         rate: wordsOf(views.rate),
         counts: writerOf(views.counts),
         claims: views.claims,
         slots: views.slots.map(({ engine, device, ring, pcm })=>({
             engine: wordsOf(engine), device: writerOf(device), ring, pcm,
-            seam: createSeam(), source: createSource(),
+            seam: createSeam(), source: createSource(), led: false, waited: 0,
         })),
         arena: views.arena,
     };
@@ -539,6 +546,25 @@ export function pcmSample(bytes, at, code, mask){
 
 
 /**
+ * Whether a queue plays now. What arrives at an empty one is played once the adapter's lead
+ * (`DEVICE_LEAD_MS`) is behind it, or that long after it came: played at once, a stream had no
+ * lead until its program had written ahead, and the engine's first slow turns were heard as
+ * gaps 10 ms into its sound. A sound at hand whole (`WHOLE`) has nothing to wait for.
+ *
+ * @param {PlayedSlot} slot @param {number} frames  queued @param {number} rate  theirs
+ * @param {number} blockFrames @param {number} outputRate @param {boolean} whole
+ */
+function hasLead(slot, frames, rate, blockFrames, outputRate, whole){
+    if (!slot.led)
+    {
+        slot.led = whole || frames * 1000 >= rate * DEVICE_LEAD_MS
+            || slot.waited * 1000 >= outputRate * DEVICE_LEAD_MS;
+        slot.waited = slot.led ? 0 : slot.waited + blockFrames;
+    }
+    return slot.led;
+}
+
+/**
  * One slot into an output block of interleaved stereo float, added into what
  * is there: a queue's PCM resampled off its ring and consumed by what it read,
  * or a voice played from its mirror. A slot closed is emptied and said freed
@@ -592,6 +618,8 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
         seam.generation = engine[GENERATION];
         seam.pos = 0;
         seam.tail = null;
+        slot.led = false;
+        slot.waited = 0;
         // Counts that wrap at 2^32, so the difference is formed in 32 bits.
         const behind = (engine[DROP_TO] - ring.consumed()) | 0;
         if (behind > 0)
@@ -610,6 +638,12 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
     const there = ring.available();
     const availableFrames = Math.floor(there / stride);
     if (availableFrames === 0)
+    {
+        slot.led = false;
+        slot.waited = 0;
+        return 0;
+    }
+    if (!hasLead(slot, availableFrames, rate, blockFrames, outputRate, engine[WHOLE] !== 0))
     {
         return 0;
     }
@@ -690,6 +724,8 @@ export function resampleInto(slot, claims, block, blockFrames, arena, outputRate
     {
         ring.consume(consumedFrames * stride);
     }
+    // Run dry inside the block: what comes next waits for a lead again.
+    slot.led = produced === blockFrames;
     if (produced > 0)
     {
         device.set(MIXED_FRAMES, device.words[MIXED_FRAMES] + produced);

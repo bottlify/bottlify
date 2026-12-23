@@ -43,12 +43,12 @@ errors -- what the engine did not do:
 
 frames: 4 mapped (1 paged out) in 2 runs of one delta, 1 distinct deltas; the largest 4 at 0xc1710000; frames/runs by kind: own 4/2, lent 0/0, shared 0/0, unknown 0/0, past 0/0, null 65531/3; backed since open: map 3, ZERO 1, fill 1, disk 0, lend 0; placement: alternate 0, single takes 0, spaces 1
 frame audit: 0 of 3890 entries disagree with their frame
-    kept functions: batches 2585: kept 2585; relinks 2584: taken 2584; puts refused for room 0
+    relinked functions: 40: taken 40; held for records on the disk 1 chunks, 10 ms, longest 10 ms; 0 records not there, 0 not waited for
     module lives: instances 41 made, 0 collected, 41 alive, 31 past the 10 held; compiled 41 made, 41 alive; held by kind: batch 4 (5 regions), relinked 5 (35 regions), adopted 1 (16 regions)
   store modules: 12 held (0.0 MiB), 30 added, 5 sent again, 18 let go, of them 18 retired after replacement or eviction
 ```
 
-From `tools/cdp_test/reports/game-2026-11-14T03-28-29-645Z.txt (a run of steam-231160 without its .NET runtime; it printed "undefined" for the missing version, which the title line now leaves out). Separate frames line from Node 26.15.0, image-frames.fixture.js host with 64 MiB RAM, three pages mapped, one discarded and read, one of two source pages read; the frame audit line from a Doom 3 demo run (3f84befac918afe335547b36, --memory 512, 300 s) on core e108ce089 with Cellar 1a915de, 2026-12-19; the kept functions line from the cork host on the load-x87 micro workload (30 iterations, a Map as the run's cache, relinkAfter 2, relinkQuiet 100000), Node 26.15.0, 2026-12-19; the module lives line from the second of two executors meeting new code every turn while the first relinks (shared-code.test.js, no collection run), Node 26.15.0, 2026-12-19; the store modules line from the same pieces in 6 waves run by a process over a link to a store that keeps its modules (store-link.test.js), Node 26.15.0, 2026-12-19`. The first lines are how the run ended (exit 0xC0000005 here); "errors" and "imports nothing claimed" are what the engine lacked, the first thing to implement. The rest of a report is the address space, the last host calls and, with flags, profiles and frames. The frames line shows frames/runs by kind. Changes of kind split local runs only. Null counts holes and past means physical offsets beyond RAM. Backing and placement count events since open, spaces counts the open spaces now. The frame audit line is Cellar's frames.audit at the run's end: entries that map a page not their frame's, or a frame away read with no check; any above 0 is a frame reading another's bytes or a page given back, named with its kind, bits, place and owner. The kept functions line (cork section) counts a batch's regions as kept, taken or not kept and why, and a relink's or merge's as taken from the run's cache or emitted again and why (never emitted in this run: from the store; not kept: the batch could not keep it; context or job differs; on the run's disk, not back in time: cold, and the relink waited no longer; gone from the run's cache: dropped, or its put refused for room). The module lives line counts the translator's wasm instances and compiled modules made and collected: alive past held is code a relink replaced that something still keeps; it falls only after a collection, so a report read early overstates it; held by kind splits the held modules into batch (no relink gathered them), relinked here and adopted from another executor's relink, with their regions: many batch modules of a region or two are code no relink reached. The store modules line is what the run's thread keeps compiled for its processes (app.storeModules()): the retired count includes modules the holder dropped on request after replacement or eviction. A module another runtime still uses can stay charged until its last release.
+From `tools/cdp_test/reports/game-2026-11-14T03-28-29-645Z.txt (a run of steam-231160 without its .NET runtime; it printed "undefined" for the missing version, which the title line now leaves out). Separate frames line from Node 26.15.0, image-frames.fixture.js host with 64 MiB RAM, three pages mapped, one discarded and read, one of two source pages read; the frame audit line from a Doom 3 demo run (3f84befac918afe335547b36, --memory 512, 300 s) on core e108ce089 with Cellar 1a915de, 2026-12-19; the relinked functions line from 40 seeded functions in batches of 3, one translation worker, a store in a run's cache (as stored-functions.test.js runs them), Node 24.22.3 x64, 2026-12-22; the module lives line from the second of two executors meeting new code every turn while the first relinks (shared-code.test.js, no collection run), Node 26.15.0, 2026-12-19; the store modules line from the same pieces in 6 waves run by a process over a link to a store that keeps its modules (store-link.test.js), Node 26.15.0, 2026-12-19`. The first lines are how the run ended (exit 0xC0000005 here); "errors" and "imports nothing claimed" are what the engine lacked, the first thing to implement. The rest of a report is the address space, the last host calls and, with flags, profiles and frames. The frames line shows frames/runs by kind. Changes of kind split local runs only. Null counts holes and past means physical offsets beyond RAM. Backing and placement count events since open, spaces counts the open spaces now. The frame audit line is Cellar's frames.audit at the run's end: entries that map a page not their frame's, or a frame away read with no check; any above 0 is a frame reading another's bytes or a page given back, named with its kind, bits, place and owner. The relinked functions line (cork section) counts a relink's or merge's regions as taken from the store's modules, or emitted again and why (no store to read: its records do not lie in the run's cache; no record or no module: gone, or still on the disk past the wait; other code, other options, another module since: the record is no longer of what runs), and how long relinks were held for records on the disk. The module lives line counts the translator's wasm instances and compiled modules made and collected: alive past held is code a relink replaced that something still keeps; it falls only after a collection, so a report read early overstates it; held by kind splits the held modules into batch (no relink gathered them), relinked here and adopted from another executor's relink, with their regions: many batch modules of a region or two are code no relink reached. The store modules line is what the run's thread keeps compiled for its processes (app.storeModules()): the retired count includes modules the holder dropped on request after replacement or eviction. A module another runtime still uses can stay charged until its last release.
 
 ### Where is a Chromium whose native frames have names - the Electron release with public breakpad symbols - and is it fetched?
 
@@ -246,6 +246,30 @@ From `node tools/run/vcredist-matrix.mjs --fetch (21 rows, 0 DIFF)`. A row a run
 
 Needs the shared browser, a GPU or a phone: no sample yet from this
 machine's data. Run `open tools/run/webkit-probe/tail-calls.html or storage.html from the launcher on the phone` and put what it prints here.
+
+### At which quantum does a race between a program's threads show - every time, so it can be hunted?
+
+[`run/quantum-sweep.mjs`](run/quantum-sweep.mjs): `node tools/run/quantum-sweep.mjs <program.exe> [--args S] [--file HOST=GUEST]... | --game <bundle-id> --count REGEX [-- game.mjs flags]  [--quanta N,N,...] [--count REGEX]... [--jobs N]`
+
+```
+quantum    20011  100308593 instructions  exit 0, ^wrong (\d+): 0
+quantum    30011  100308593 instructions  exit 0, ^wrong (\d+): 0
+quantum    50021  100308593 instructions  exit 0, ^wrong (\d+): 0
+quantum    70001  100308593 instructions  exit 0, ^wrong (\d+): 0
+quantum   100003  100308593 instructions  exit 0, ^wrong (\d+): 2
+quantum   130003  100308575 instructions  exit 0, ^wrong (\d+): 1
+quantum   170003  100308575 instructions  exit 0, ^wrong (\d+): 0
+quantum   250007  100308575 instructions  exit 0, ^wrong (\d+): 1
+quantum   500009  100308575 instructions  exit 0, ^wrong (\d+): 0
+quantum  1000003  100308575 instructions  exit 0, ^wrong (\d+): 0
+
+10 runs, outcomes: 3
+  7 x exit 0, ^wrong (\d+): 0: --quantum 20011 repeats it
+  1 x exit 0, ^wrong (\d+): 2: --quantum 100003 repeats it
+  2 x exit 0, ^wrong (\d+): 1: --quantum 130003 repeats it
+```
+
+From `node tools/run/quantum-sweep.mjs modules/core/test/fixtures/archive.exe --args '|opens 500 20000 1' --file archive.iwd='C:\Game\archive.iwd' --count '^wrong (\d+)' (the archive as repeatable-run.itest.js makes it)`. A line a quantum: the instructions run and what the counts came to. Then each outcome once, with a quantum that gives it: that one is run a second time, and `came out OTHERWISE` (exit code 1) says the program does not repeat, so no line above can be relied on. Here two threads share an archive with no lock, and a wrong lookup shows at three quanta of ten. One executor and one process only.
 
 ### What is a game a person plays doing right now, on every worker of the run: console, phases, profile, memory, picture, sound?
 
@@ -526,15 +550,17 @@ From `node tools/translator/launch-probe.mjs wine-d3d8 --turns 20000`. The head 
 [`translator/cork-mix.mjs`](translator/cork-mix.mjs): `node tools/translator/cork-mix.mjs <blocks.json> [--file DLL@BASE]... [--calls]`
 
 ```
-114795 blocks, 5435328071 instructions in TheSwapper.exe, clr.dll@0x2dea000, 1082654156 block executions outside them
-share  ops-share  ops/insn  form
-  9.6%      14.1%        48  push r32
-  3.3%       9.7%        95  mov m32,r32
-  4.0%       7.2%        59  call rel
-  4.8%       7.0%        48  jne rel
+18719 blocks, 714517292 instructions in scenes.exe, 39965 block executions outside them
+priced in 3376 regions formed again, which hold 96% of them
+share  cost-share  bytes/insn  form
+  2.2%       20.0%         211  xor m32,r32
+  2.1%       11.9%         128  fst m32,x87
+  4.3%        8.8%          47  add r32,m32
+  2.1%        6.3%          67  fadd x87,m32
+ 13.3%        2.3%           4  mov r32,r32
 ```
 
-From `cork-mix.mjs dbg/leak/swapper-ngen-load-blocks.json --file clr.dll@0x2dea000`. share is of the executed instructions, ops-share of the wasm operations they cost, ops/insn what one form costs: a form whose ops-share is far above its share (push stack32, 147 ops) is where the translator spends. --calls prints the calls' shape as JSON (direct, indirect, import; registers live around them).
+From `cork-mix.mjs scenes-blocks.json --bundle scenes, the profile from launch-probe.mjs scenes --turns 60000 --cork-config '{"blockProfile":true}' --cork-out, cork 241, node 24.24.0, 2026-12-23`. share is of the executed instructions, bytes/insn the wasm bytes one execution of the form takes inside its region, cost-share those bytes weighed by how often they ran: a form whose cost-share is far above its share is where the translator spends. Bytes of wasm, not machine instructions: V8 folds a local's get and set away, so check a form at the top with cork-asm.mjs. The second line is how much of the run was priced; a form in none of those regions says not measured. A game's own report has the same table for the regions the run made (forms). --runs adds the runs of two and three forms by how often they ran, --calls prints the calls' shape as JSON (direct, indirect, import; registers live around them).
 
 ### What machine code, wasm text or wasm bytes does a region become, weighed by how often it ran?
 
@@ -579,14 +605,45 @@ From `run-count.mjs --bits 32 str switch vcall under qemu 8.2.2 with tools/lib/q
 
 ### What does one of a program's own instructions cost once its code has settled, with the whole app around it and the machine's time taken out, arm against arm?
 
-[`translator/pe-count.mjs`](translator/pe-count.mjs): `node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64] [--from MILLIONS] [--to MILLIONS] [--cork JSON] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] workload...`
+[`translator/pe-count.mjs`](translator/pe-count.mjs): `node tools/translator/pe-count.mjs --qemu DIR [--root DIR]... [--variant x87|sse|x64] [--windows FROM-TO[,FROM-TO...]|whole] [--cork JSON] [--app JSON] [--jobs N] [--json] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] workload... | --exe FILE [--args TEXT] [--file FILE] | --stretch FILE`
 
 ```
-machine instructions a guest instruction between 150 and 250 million of the guest's (in V8's code, then the whole process but V8's optimising compiles), arms: <657107ac>, <657107ac>
-  entities-sse     7.2629 7.3135 [115 regions, 0 formed again, 0 callees]  7.2629 7.3135 (1.0000) [115 regions, 0 formed again, 0 callees]
+machine instructions a guest instruction in 100-200,200-300,300-400,400-500,500-650,650-1100 million of the guest's (in V8's code, then the whole process but V8's optimising compiles), exits to the host a million of them, arms: <02baf440>, <665ffb01>
+  sqlite64         arm 1  25.7979 27.8828 10.9 exits  17.8480 18.6724 4.1 exits  14.4487 14.7498 1.8 exits  13.9100 14.1102 0.8 exits  14.0583 14.4616 1.9 exits  17.1032 17.5770 3.6 exits  [308 regions, 16 formed again, 1 callees]
+  sqlite64         arm 2  25.0049 26.7551 (0.9596) 11.0 exits  17.6071 18.3895 (0.9849) 4.3 exits  14.0926 14.4316 (0.9784) 2.0 exits  13.4342 13.5956 (0.9635) 1.0 exits  13.4639 13.8786 (0.9597) 2.0 exits  17.2614 17.7553 (1.0101) 3.7 exits  [314 regions, 16 formed again, 1 callees]
 ```
 
-From `pe-count.mjs --variant sse --from 150 --to 250 entities under qemu 8.2.2 with tools/lib/qemu-count.c, node 26.13.1, one tree (cork 657107ac, 2026-11-15) as both arms. An early window, taken for the sample's length: no callee is formed in yet. The settled windows of that tree: entities-sse 2800-2900 million 4.2225 4.2459 (5 formed again, 24 callees), spread-x87 1200-1300 million 4.1643 4.1926, each twice the same to the last digit`. Each arm's first figure is machine instructions in V8's code (the translated code, cork's runtime, the app) over the guest instructions of the window, the second the whole process but V8's optimising compiles, the round bracket that against the first arm; a processor running the program takes 1. The square bracket says where the translator was at the second mark: its regions, how many it formed again with callees, the most callees one call has formed in - a window with regions still being formed again is not settled. Both marks are in one run and the run is on a closed clock (tools/lib/closed-clock.mjs), so one tree gives the same figures every time; the counts taken before this tool as the difference of two runs on the machine's clock differed by a tenth on one tree.
+From `pe-count.mjs --windows 100-200,200-300,300-400,400-500,500-650,650-1100 --exe sqlite64.exe --args "--verify --size 50 t.db" under qemu 8.2.2 with tools/lib/qemu-count.c, node 24.24.0, cork 02baf440 and a change of its loops, 2026-12-22`. Of each window an arm's first figure is machine instructions in V8's code (the translated code, cork's runtime, the app) over the guest instructions of the window, the second the whole process but V8's optimising compiles, the round bracket that against the first arm; a processor running the program takes 1. The square bracket says where the translator was at the last mark: its regions, how many it formed again with callees, the most callees one call has formed in - a window with regions still being formed again is not settled. All marks are in one run and the run is on a closed clock (tools/lib/closed-clock.mjs), so one tree gives the same figures every time; the counts taken before this tool as the difference of two runs on the machine's clock differed by a tenth on one tree. Before the exits: how often translated code left for the host in a million guest instructions, a spent budget apart - a handful is a settled program, thousands an access or a jump that leaves each time it runs. One window of a whole program can part by some 5 % between two trees that differ by little, up in one and down in the next: a change is judged by the whole span, each window weighed by its length (here 0.987).
+
+### Is this tree's translator better than that one's: a table of whole programs at both widths, and a verdict?
+
+[`translator/translator-bench.mjs`](translator/translator-bench.mjs): `node tools/translator/translator-bench.mjs --stand DIR --base TREE [--new TREE] [--cork-base JSON] [--cork-new JSON] [--rows PATTERN] [--jobs N] [--time [LAUNCHES]] [--json FILE] [--stretch FILE]...`
+
+```
+program                   all   n/b         start   n/b          rest   n/b  code     compiles   n/b       exits    regions      wasm KB
+frames9           13.76 13.76 1.000   14.48 14.48 1.000   11.60 11.60 1.000 1.000    1.33 1.33 1.000     1.1 1.1        9 9        33 33  level
+vm-x87              7.23 7.23 1.000   10.72 10.72 1.000     5.89 5.89 1.000 1.000    1.24 1.24 1.000     0.9 0.9      10 10      155 155  level
+math-sse            3.90 3.90 1.000     7.15 7.15 1.000     2.49 2.49 1.000 1.000    1.08 1.08 1.000     0.4 0.4      13 13        86 86  level
+lua-frame32       39.90 39.90 1.000   94.39 94.39 1.000   19.37 19.37 1.000 1.000  29.75 29.75 1.000   12.0 12.0    336 336    5752 5752  level
+32-bit, geomean               1.000
+4 level
+```
+
+From `translator-bench.mjs --stretch frames9.stretch of one tree against itself (cork 241), node 24.24.0 under qemu 8.2.2, 4 cores, 2026-12-23; a recorded stretch and three of its 28 rows`. A row is a program from its start to its end, about a thousand million of its own instructions, or a stretch of a run recorded by game.mjs --stretch (frames9 here): a game's own code alone, from an empty translator. A figure is machine instructions over the guest's; a processor running the program itself takes 1. `all`, `start` and `rest` are the process but V8's optimising compiles over all of it, its first 300 million instructions - the way to good code - and what follows, each base and new, then new over base; `code` is new over base in V8's code alone (the translated code, cork's runtime, the app); `compiles` those compiles. The verdict is by `all`: under 0.0005 a row is level. This sample is one tree in both columns, run apart, which parts by 0.000026 at most, whatever else the machine did. A change that makes more code shows in `start` and in the KB of wasm before it pays in `rest`: read the two apart. With --time two more columns: new over base by turns, and base over itself, which says how far the first is to be believed; a count and a time on two sides of 1 read `count and time part`. A program that ended otherwise, or ran other instructions, in the two trees stops the run with an error, and so does a stretch whose crossing is met elsewhere than it was recorded.
+
+### Is a recorded stretch of a game's run whole, and what does the game's own code take a frame with no engine and no graphics around it?
+
+[`translator/stretch-play.mjs`](translator/stretch-play.mjs): `node tools/translator/stretch-play.mjs FILE [--root TREE] [--cork JSON] (FILE from game.mjs --stretch)`
+
+```
+frames9.stretch: 400 M instructions, 40 frames, 120 of the guest's 64 KB frames backed at its start
+met as recorded: 56759 crossings
+the program's code alone: 426 ms, 939 M instructions a second
+a frame: 10.00 M instructions, the most 10.00; 9.35 ms, the longest 28.20
+not in it: the engine's work at the crossings and between turns, 5456 of the recorded run's 5815 ms, and the graphics
+```
+
+From `stretch-play.mjs frames9.stretch, a Direct3D 9 program of our own (tools/fixtures/d3d9-frames-program.mjs) recorded in headless Chrome over the fake GPU with --stretch-millions 400 --stretch-proof 300, node 24.24.0, 4 cores, 2026-12-23`. The first line is what the record holds. `met as recorded` is the check: every crossing came in its order, at its address and, recorded with --stretch-proof, with the guest's memory as it was; anything else ends in `not measured` and where. Then the program's code alone, from an empty translator, by this machine's clock: noise is in it, so two trees are compared by pe-count.mjs --stretch. A frame is from one present to the next; the times are taken at the first crossing after each. The last line is what is missing: the engine's JavaScript, by the share it had in the recorded run (which ran on the virtual clock with its translator on the same thread, so not the share of a run as played), and the graphics.
 
 ### How much resident memory does a translated module cost past its bytes, compiled lazily, by the baseline compiler or by the optimising one?
 
@@ -605,7 +662,7 @@ From `module-memory.mjs under node 26.13.1 (V8 14.6) with each set of flags, the
 [`translator/live-modules.mjs`](translator/live-modules.mjs): `node --expose-gc tools/translator/live-modules.mjs [--bits 32|64|both] [--executors 1|2|both] [--scale X] [--share] [--json] [--set key=value ...]`
 
 ```
-inputs: kept functions, translation zone, store a process (in memory, alone an executor), atomics with several executors; no translation worker, no disk
+inputs: translation zone, store a process (in memory, alone an executor), atomics with several executors; no translation worker, no disk
 32-bit, 1 executor, scale 0.25
  phase    published   held  alive  before    made modules  held KiB  made KiB
  load          1028   1028   1028    1029    1029      15       746       757
@@ -626,7 +683,7 @@ inputs: kept functions, translation zone, store a process (in memory, alone an e
  peak held 9615 functions, 6760 KiB; peak alive before a collection 13905; made 28322 for 9110 published at most (3.11x); relinks 8, adoptions 4, let go cold 77; compiled in the process 28322 functions in 375 modules; 212.0 s of this machine
 ```
 
-From `live-modules.mjs --bits 32 --executors both, default scale 0.25, one run per configuration, Node 26.15.0 on macOS arm64 (Apple M1) with tests running alongside, 2026-12-21`. Each row sums the executors at a phase end. `published` counts running regions. `held` counts all region functions in their modules. `before` and `alive` count functions in live compiled modules before and after a forced collection. The engine's collection timing affects `before`. `made` includes recompilations from the store and relinks, even when the body came from `kept`. The multiple divides `made` by the largest published total sampled about every 3 ms of guest work and at each phase end (`peak.published` in JSON). With two executors, the peak was 9,110 regions. No phase ended with more than 6,763. The process count includes a compilation just once even when both executors use the module with `--share`. Run measurements one at a time because they count compilations across the process.
+From `live-modules.mjs --bits 32 --executors both, default scale 0.25, one run per configuration, Node 26.15.0 on macOS arm64 (Apple M1) with tests running alongside, 2026-12-21`. Each row sums the executors at a phase end. `published` counts running regions. `held` counts all region functions in their modules. `before` and `alive` count functions in live compiled modules before and after a forced collection. The engine's collection timing affects `before`. `made` includes recompilations from the store and relinks. The multiple divides `made` by the largest published total sampled about every 3 ms of guest work and at each phase end (`peak.published` in JSON). With two executors, the peak was 9,110 regions. No phase ended with more than 6,763. The process count includes a compilation just once even when both executors use the module with `--share`. Run measurements one at a time because they count compilations across the process.
 
 ### What are the wasm bytes a run translates made of: the guest's own work, the memory path, flags, exits, x87 bookkeeping, dispatch, against the guest bytes they cover?
 
@@ -762,7 +819,7 @@ allocated a frame, sampled: engine 493 KB, worker 2018 KB
   worker  125 KB  typed wire.js:753
 ```
 
-From `node tools/bench/gl-ring-draws.mjs --runs 3 (the sites from a run more under --no-turbo-inlining --no-maglev-inlining) on core 052a1f213 with the ring's pieces, marks and kept ranges reused and the draw's state key and bindings found without being made, an 8 GB M-series Mac shared with other jobs (load average above 20), 2026-12-18`. A line a run: the median over the frames of the engine's time a draw in playRing, its fastest and slowest frame, the wire's bytes a draw, the holds a frame asks the run's cache for on both sides (Doom 3's two vertex stores made anew every frame; a graphics worker's hold waits for the engine's thread, so it should be 0), then the played side's time a draw, measured apart. Then one run more under V8's sampling heap profiler: the bytes each side allocates a frame, garbage included, which is what fills a worker's young generation, and the functions that allocate most of them on each side (a function's own bytes; a profile's stacks lose what V8 inlined, so run node with --no-turbo-inlining --no-maglev-inlining for the exact site). A side is told by marks in the samples' order. The frame is Doom 3's lit room (30 lights, 690 draws: depth, stencil shadows, interactions, GUI). The processor's write clock watches the ranges, as a run's engine does, with another executor running at every other ring read (--watch cellar-stamps watches by Cellar's write stamps instead); --dynamic gives it what a Doom 3 run has besides: the shadow volumes' vertices put by glBufferSubDataARB and their indices written again each frame. Doom 3's run on 052a1f213 allocated 1.3 MB a frame in the graphics worker and 0.55 MB in the engine; the bench on 052a1f213 gives 2.4 MB and 0.8 MB, of which the fake GPU's own (fake-device.js, about 0.65 MB) and the test port's reads of guest memory (subarray, about 0.3 MB on the engine) are the bench's, not the engine's. On a loaded machine the min is the steadier figure. Here the worker's 2 MB a frame is mostly the fake GPU, the recorded draw itself (record), which lives until the replay, and the wire's typed views. The run's cache lies in the run's memory, as a run's does. --models spreads the static vertices over that many buffer objects; --fresh makes that many textures anew each frame, and each run's bind groups line says what the backend's bind-group cache made, found again, holds and let go of: with --fresh 4 it made about 16 groups a frame, 9822 in 600 frames, holding 5756 of them (two generations of 4096 at most); before the cache had generations it held every one it made.
+From `node tools/bench/gl-ring-draws.mjs --runs 3 (the sites from a run more under --no-turbo-inlining --no-maglev-inlining) on core 052a1f213 with the ring's pieces, marks and kept ranges reused and the draw's state key and bindings found without being made, an 8 GB M-series Mac shared with other jobs (load average above 20), 2026-12-18`. A line a run: the median over the frames of the engine's time a draw in playRing, its fastest and slowest frame, the wire's bytes a draw, the holds a frame asks the run's cache for on both sides (Doom 3's two vertex stores made anew every frame; a graphics worker's hold waits for the engine's thread, so it should be 0), then the played side's time a draw, measured apart. Then one run more under V8's sampling heap profiler: the bytes each side allocates a frame, garbage included, which is what fills a worker's young generation, and the functions that allocate most of them on each side (a function's own bytes). A line before them says whether each is booked on the function that allocated, which the run proves by garbage of its own: V8 books what a small function makes on the caller it was compiled into, and only node's --no-turbo-inlining --no-maglev-inlining keeps them apart. A side is told by marks in the samples' order. The frame is Doom 3's lit room (30 lights, 690 draws: depth, stencil shadows, interactions, GUI). The processor's write clock watches the ranges, as a run's engine does, with another executor running at every other ring read (--watch cellar-stamps watches by Cellar's write stamps instead); --dynamic gives it what a Doom 3 run has besides: the shadow volumes' vertices put by glBufferSubDataARB and their indices written again each frame. Doom 3's run on 052a1f213 allocated 1.3 MB a frame in the graphics worker and 0.55 MB in the engine; the bench on 052a1f213 gives 2.4 MB and 0.8 MB, of which the fake GPU's own (fake-device.js, about 0.65 MB) and the test port's reads of guest memory (subarray, about 0.3 MB on the engine) are the bench's, not the engine's. On a loaded machine the min is the steadier figure. Here the worker's 2 MB a frame is mostly the fake GPU, the recorded draw itself (record), which lives until the replay, and the wire's typed views. The run's cache lies in the run's memory, as a run's does. --models spreads the static vertices over that many buffer objects; --fresh makes that many textures anew each frame, and each run's bind groups line says what the backend's bind-group cache made, found again, holds and let go of: with --fresh 4 it made about 16 groups a frame, 9822 in 600 frames, holding 5756 of them (two generations of 4096 at most); before the cache had generations it held every one it made.
 
 ### How much does one executor range lookup, quiet spin poll or page event cost?
 
@@ -804,62 +861,68 @@ allocated a frame, sampled: engine 44 KB, worker 175 KB; a draw: engine 74 bytes
   worker    3 KB  sleptAsync bell.js:876
 ```
 
-From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on 59ac02d38 with the engine's time as of this change, node 24.22.3 on a 4-core Linux VM, 2026-12-22`. A line a run: the median over the frames after the warm ones of the engine's time a frame (in the device's calls, less the worker's takes made in them, and without what the bench spends writing the ring) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer, the fake GPU's work). Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller; the fake GPU's own (fake-device.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.
+From `node tools/bench/d3d9-ring-draws.mjs --runs 3 --sites 40 (the first 6 of each side) on 59ac02d38 with the engine's time as of this change, node 24.22.3 on a 4-core Linux VM, 2026-12-22`. A line a run: the median over the frames after the warm ones of the engine's time a frame (in the device's calls, less the worker's takes made in them, and without what the bench spends writing the ring) with its fastest and slowest, and the worker's time a frame, which is the time in the receiver's takes (the played calls, the renderer, the fake GPU's work). Then one run more under V8's sampling heap profiler (every 256 bytes, collected objects included): the bytes each side allocates a frame and a draw, and the functions that allocate most of them on each side, a built-in named with its caller, under a line that says whether each site is told from the caller it may have been compiled into (it is under node's --no-turbo-inlining --no-maglev-inlining: 99 KB a frame made in a one-line function read as 0 without them); the fake GPU's own (fake-device.js) is no side's. A side is told by marks in the samples' order (tools/lib/side-allocations.mjs). A frame is seeded: 70% shader draws (constants, a texture, one of eight models), 20% fixed-function (a world matrix), 10% from a dynamic buffer the frame fills under DISCARD (256 vertices from one of 64 offsets, through an index buffer of their own that reaches no further), and one texture written again through its lock; the ring holds 64 draws when it is read. The recording device has the run's write watch (watchWrites), as an engine has, so a draw from the dynamic buffer sends only the vertices its static indices name. --cases n adds n draws a frame of the kinds the renderer takes apart or puts together itself (strips, fans, points, wireframe, user pointers, one shader without the other, fog under a shader, a further stream, a texture written between two draws), called on the device rather than through the ring. --digest prints a hash a frame of every call the frame asked of the GPU (the fake GPU keeping its log; --dump writes them as text to compare two runs): remote and direct agree from the second frame on, the first making the devices.
 
-### How much JS heap and time does each translation stage cost per region, how many bytes of buffers are made and copied per wasm byte from emitting to stored, and how much of a kept relink still goes to forming?
+### How much JS heap and time does each translation stage cost per region, how many bytes of buffers are made and copied per wasm byte from emitting to stored, and how much a relink from stored modules costs beside one that emits?
 
 [`bench/emit-stages.mjs`](bench/emit-stages.mjs): `node tools/bench/emit-stages.mjs [--runs 3] [--json FILE] [--check | --write | --buffers]`
 
 ```
 Median of 3 sweeps after warmup, JS heap budget +5%
 bits stage         regions   us/region    B/region   hits   form share
-32   decode           6486       53.29     23650.4
-32   unrecorded       6486      129.53     14516.3
-32   form             6486      121.52     40540.0
-32   prepare          6486       13.46     10488.7
-32   emit             6486      360.88    117435.8
-32   encode           6486        6.71       384.0
-32   compile          6486       62.66       290.1
-32   instantiate      6486       11.14      3185.8
-32   freshForm         681      146.29     10568.3
-32   fresh             681      788.78    198966.9      0   18.5%
-32   replay            681       28.09      9416.9    674   5.1%
-32   fresh+copies      681      855.02    210906.5      0   16.5%
-32   replay+copies     681       25.44     10430.8    674   5.5%
-32   shared            681      862.02    189065.7
-32   answer            681        0.46        96.4
-32   worker            681        0.18       353.9
-32   executor          681        1.07      3729.8
-us/job                   form        lookup       prepare          emit        encode       compile   instantiate
-fresh                  146.29          3.28          1.03        573.58          3.13         23.94          2.25
-replay                   1.37         10.88          0.52          6.18          2.15          5.61          1.21
-fresh+copies           142.33          3.13          0.95        649.47          3.55         21.55          2.28
-replay+copies            1.40          8.03          0.48          7.07          2.80          6.87          1.12
-64   decode           3258      105.48     35306.8
-64   unrecorded       3258      252.05     23558.2
-64   form             3258      253.36     62029.5
-64   prepare          3258       17.43     10327.2
-64   emit             3258      481.36    154598.2
-64   encode           3258        8.82       415.4
-64   compile          3258       77.83       284.5
-64   instantiate      3258       13.56      3198.1
-64   freshForm         543      180.60     11614.1
-64   fresh             543      767.01    182474.1      0   23.5%
-64   replay            543       23.18      8847.7    540   2.9%
-64   fresh+copies      543      790.76    194783.2      0   21.8%
-64   replay+copies     543       20.58      9708.1    540   3.0%
-64   shared            543      953.66    170301.9
-64   answer            543        0.70       160.5
-64   worker            543        0.36       377.0
-64   executor          543        1.36      3897.6
-us/job                   form        lookup       prepare          emit        encode       compile   instantiate
-fresh                  180.60          3.07          1.31        513.68          3.33         23.97          2.43
-replay                   0.67         13.33          0.58          1.11          2.31          4.97          1.16
-fresh+copies           172.08          2.87          1.22        554.04          3.82         19.21          2.25
-replay+copies            0.67          9.12          0.59          1.09          2.76          6.08          1.12
+32   decode           6486       76.13     23770.2
+32   unrecorded       6486      217.08     15041.0
+32   form             6486      232.33     40877.1
+32   prepare          6486       38.48     10595.2
+32   emit             6486      752.19    116895.8
+32   encode           6486       20.73       406.0
+32   compile          6486      168.38       283.0
+32   instantiate      6486       44.84      3285.2
+32   freshForm         681      314.02     10745.8
+32   fresh             681     1561.46    189224.9      0   19.7%
+32   replay            681      166.96      4617.5    681   not measured
+32   fresh+copies      681     1852.46    208943.8      0   17.2%
+32   replay+copies     681      203.33      4585.2    681   not measured
+32   shared            681     1567.14    185374.5
+32   answer            681        1.36        28.3
+32   worker            681        0.65       356.3
+32   executor          681        2.25      1237.2
+bits buffers   modules  wasm bytes  made B/wasm B  copied B/wasm B
+32   worker         33     8927684          0.520            1.251
+32   inline         33     8927684          0.067            1.251
+us/job                   form       prepare          emit        encode       compile   instantiate
+fresh                  314.02          2.02       1200.40          7.89         51.13          5.24
+replay           not measured          1.75          1.85          5.50          8.29          5.05
+fresh+copies           329.72          2.25       1475.97         11.93         52.74          5.44
+replay+copies    not measured          1.60          1.96          5.59          8.40          4.35
+64   decode           3258      201.55     35023.9
+64   unrecorded       3258      389.51     24499.9
+64   form             3258      451.29     62564.5
+64   prepare          3258       48.11     10482.9
+64   emit             3258      967.64    151003.5
+64   encode           3258       26.00       431.4
+64   compile          3258      221.86       278.6
+64   instantiate      3258       51.54      3264.0
+64   freshForm         543      312.14     11827.5
+64   fresh             543     1303.90    172306.8      0   23.4%
+64   replay            543      176.53      4406.7    543   not measured
+64   fresh+copies      543     1671.35    183130.7      0   21.6%
+64   replay+copies     543      269.47      4442.1    543   not measured
+64   shared            543     2700.93    167154.5
+64   answer            543        1.12       100.2
+64   worker            543        0.53       382.6
+64   executor          543        1.17      1295.0
+bits buffers   modules  wasm bytes  made B/wasm B  copied B/wasm B
+64   worker         27     7360089          0.600            1.276
+64   inline         27     7360089          0.069            1.276
+us/job                   form       prepare          emit        encode       compile   instantiate
+fresh                  312.14          2.50        951.11         14.20         35.73          7.90
+replay           not measured          1.82          1.69          5.19          8.34          4.35
+fresh+copies           360.45          2.65       1173.99         10.16         46.76          5.96
+replay+copies    not measured          2.26          2.40          7.73          9.37          6.26
 ```
 
-From `node --max-old-space-size=512 tools/bench/emit-stages.mjs --check on c651fdc2f with per-profile warmup, Node 26.15.0, shared 8 GB arm64 Mac, 2026-12-20`. The digest walk uses six configurations per entry and adds seeded sequences only at 32 bits. Decode replays recorded regular and scratch calls on a plain reader. Unrecorded is forming as an executor does it, without instruction records (formRegion's records: false), in a sampling pass of its own: sampled in the same pass as form, the two shared sites and form read 7% high. Form includes decoding, so the two rows overlap. Host features come from the corpus. Probing the engine would compile a module during setup. Standalone prepare includes the builder, layout and prepareModule. Emit includes finish and export. Encode is toBytes. Compile constructs a WebAssembly.Module and can hit the engine cache. Instantiate constructs an Instance over existing memory, table and helper exports. It excludes publication and execution. Time is the median sweep divided by its region count. A separate V8 sampling pass uses markers in allocation order and includes collected objects. Those bytes cover the JS heap only, excluding native compiler memory. The buffers behind arrays are counted exactly instead (external-bytes.mjs), per wasm byte, from emitting to stored in a run's cache: worker is a batch in a range its executor lent with its functions handed over, inline one made on the storing thread. A range of the run's memory is not a buffer made; a loop writing byte by byte is not seen. --buffers prints only these, with the lines that make and copy most, in under a minute. On Node 24.22.3 x64: 32 bits worker 0.546 made and 3.548 copied, inline 0.064 and 2.397; 64 bits worker 0.732 and 3.586, inline 0.066 and 2.424. Relink uses image jobs in batches of up to 32, first with an empty store and then with the same store. The freshForm row measures the part of fresh spent forming worker misses. Its bytes and time are included in fresh. +copies requests all function copies. Hits count reused functions and form share is the median fraction of relink time spent inside formRegion, including any misses and excluding compilation and instantiation. The us/job rows time formRegion, withFunction up to a hit or miss, prepareModule, emitRegion plus finishModule, encoding, compilation and instantiation separately. Their sum omits bookkeeping, installation and storage. Lookup includes loan validation. It only applies to relinks. A missing clock reads "not measured". Worker and executor measure receiving the shared request and fresh answer on a local MessagePort, including record decoding. They exclude sender work and scheduling. Delivery time uses five passes. --runs controls timing alone. Each allocation profile warms its workload after the preceding collection, except compilation, which averages three separate profiles to limit cache reuse. Relinks average three passes, delivery six. Compilation, instantiation and delivery sample at 128 B and the rest at 4096 B. JSON includes sweep totals in ms, per-pass byte estimates by stage and site, and wasm digests. --check gates bytes alone against emit-stages.json. See the [calibration](bench/emit-stages.md) for spread and sensitivity. Use --write to replace the budget after verifying a change.
+From `node --max-old-space-size=2048 tools/bench/emit-stages.mjs --runs 3, Node 24.22.3, shared 4-core x86-64 VM, tests running alongside, 2026-12-22; the budgets of replay, answer, executor and of the buffers are from it, the rest from Node 26.15.0 on arm64 (emit-stages.md)`. The digest walk uses six configurations per entry and adds seeded sequences only at 32 bits. Decode replays recorded regular and scratch calls on a plain reader. Unrecorded is forming as an executor does it, without instruction records (formRegion's records: false), in a sampling pass of its own: sampled in the same pass as form, the two shared sites and form read 7% high. Form includes decoding, so the two rows overlap. Host features come from the corpus. Probing the engine would compile a module during setup. Standalone prepare includes the builder, layout and prepareModule. Emit includes finish and export. Encode is toBytes. Compile constructs a WebAssembly.Module and can hit the engine cache. Instantiate constructs an Instance over existing memory, table and helper exports. It excludes publication and execution. Time is the median sweep divided by its region count. A separate V8 sampling pass uses markers in allocation order and includes collected objects. Those bytes cover the JS heap only, excluding native compiler memory. The buffers behind arrays are counted exactly instead (external-bytes.mjs), per wasm byte, from emitting to stored in a run's cache: worker is a batch in a range its executor lent, inline one made on the storing thread. A range of the run's memory is not a buffer made; a loop writing byte by byte is not seen. --buffers prints only these, with the lines that make and copy most, in under a minute. On Node 24.22.3 x64: 32 bits worker 0.520 made and 1.251 copied, inline 0.067 and 1.251; 64 bits worker 0.600 and 1.276, inline 0.069 and 1.276. Relink uses image jobs in batches of up to 32, first emitting every region (fresh) and then taking each function out of the modules just made, framed as a store keeps them (replay). The freshForm row measures the part of fresh spent forming. Its bytes and time are included in fresh. +copies requests all function copies. Hits count the functions taken and form share is the median fraction of relink time spent inside formRegion, excluding compilation and instantiation; a replay forms nothing. The us/job rows time formRegion, prepareModule, emitRegion plus finishModule, encoding, compilation and instantiation separately. Their sum omits bookkeeping, reading the stored modules, installation and storage. A missing clock reads "not measured". Worker and executor measure receiving the shared request and fresh answer on a local MessagePort, including record decoding. They exclude sender work and scheduling. Delivery time uses five passes. --runs controls timing alone. Each allocation profile warms its workload after the preceding collection, except compilation, which averages three separate profiles to limit cache reuse. Relinks average three passes, delivery six. Compilation, instantiation and delivery sample at 128 B and the rest at 4096 B. JSON includes sweep totals in ms, per-pass byte estimates by stage and site, and wasm digests. --check gates bytes alone against emit-stages.json. See the [calibration](bench/emit-stages.md) for spread and sensitivity. Use --write to replace the budget after verifying a change.
 
 ### How many 64 KiB frames does a heap map and give back while a load's temporaries come and go, by the caller the space's frames line names, with and without the frames a heap keeps backed?
 
@@ -881,7 +944,7 @@ machine's data. Run `node tools/bench/serve.mjs, then open the address it prints
 
 ### What does a title import, or look up by name, that this build does not export?
 
-[`bundles/import-audit.mjs`](bundles/import-audit.mjs): `node tools/bundles/import-audit.mjs <file|dir|bundle.btl|disc.iso>... [--dynamic --specs DIR]`
+[`bundles/import-audit.mjs`](bundles/import-audit.mjs): `node tools/bundles/import-audit.mjs <file|dir|bundle.btl|disc.iso>... [--dynamic --specs DIR] [--windows NAME]`
 
 ```
 15 images read
@@ -1023,6 +1086,10 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`run/test-stages.mjs`](run/test-stages.mjs) - How far is the run of the checks before main - lint, unit, integration - and which test file is running now, and for how long? A test past 30 s is ended and said as failed. (`node tools/run/test-stages.mjs [lint] [unit] [integration] [--limit 30]  (state: tools/run/reports/test-progress.txt)`)
 - [`run/copy-guard.mjs`](run/copy-guard.mjs) - Where, while core's tests run, does core copy the program's bytes out of guest memory or pour bytes it made into it - by the function that does it, with count and bytes? A view run by hand, not a check: nothing runs it by default. (`node tools/run/copy-guard.mjs [--out FILE] [test files or globs ...]  (list: tools/run/reports/copy-guard.txt)`)
 
+### `translator/`
+
+- [`translator/translator-bench-setup.mjs`](translator/translator-bench-setup.mjs) - Where do translator-bench's QEMU and programs come from? (`node tools/translator/translator-bench-setup.mjs DIR [--qemu | --programs]`)
+
 ### `bench/`
 
 - [`bench/serve.mjs`](bench/serve.mjs) - Does the stand's page run in Chromium and do the work recorded there, as in Node? (`npm run cdp:bench  (node tools/bench/serve.mjs [--dir DIR] --check [--timed] [--runs N] [--bits 32|64] [--only NAME,NAME] [--agent STRING])`)
@@ -1037,6 +1104,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`gates/gs-gate.mjs`](gates/gs-gate.mjs) - Do geometry shaders and stream output write what Direct3D writes? (CI) (`npm run cdp:gs`)
 - [`gates/vertex-pull-gate.mjs`](gates/vertex-pull-gate.mjs) - Do vertex streams a stage pulls itself match WebGPU's own fetch? (CI) (`npm run cdp:pull`)
 - [`gates/arb-frames-gate.mjs`](gates/arb-frames-gate.mjs) - Does an OpenGL program that loads an ARB vertex program show its frames in a browser through the launcher's path (engine worker, process worker, graphics worker, page), the run not stopped? (CI) (`npm run cdp:arb`)
+- [`gates/high-address-gate.mjs`](gates/high-address-gate.mjs) - Does a frame leave the same garbage in Chromium wherever the program's memory lies, below 1 GB or above it? (`npm run cdp:high`)
 - [`gates/gl-lighting-gate.mjs`](gates/gl-lighting-gate.mjs) - Does the GPU light a fixed-function OpenGL vertex as the CPU does? (`npm run cdp:lighting`)
 - [`gates/spirv-gate.mjs`](gates/spirv-gate.mjs) - Does OpenGL's SPIR-V path compute what its GLSL source does? (`npm run cdp:spirv`)
 
@@ -1051,6 +1119,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-emit-options.mjs`](checks/check-emit-options.mjs) - Every emit option reaches the cache key (`npm run check:boundaries`)
 - [`checks/check-guest-pointers.mjs`](checks/check-guest-pointers.mjs) - A handler faults on a bad guest pointer only as Windows does, and makes no host buffer of a wrong length first (`npm run check:boundaries`)
 - [`checks/check-guest-access.mjs`](checks/check-guest-access.mjs) - Does a layer read or write guest memory past the memory port (memory.port, host.guest): a local accessor or string helper of its own, a read copied again? (`node tools/checks/check-guest-access.mjs [--write] [--list]`)
+- [`checks/check-code-width.mjs`](checks/check-code-width.mjs) - Does a place in core put machine code into guest memory without saying for which width (i386 code in a 64-bit process)? (`node tools/checks/check-code-width.mjs [--list]`)
 - [`checks/check-machine-buffer.mjs`](checks/check-machine-buffer.mjs) - Does a site in core or cork make shared or large memory outside the machine buffer (a SharedArrayBuffer, a WebAssembly.Memory, a Cellar maker, an ArrayBuffer past 1 MiB) beyond the baseline? (`node tools/checks/check-machine-buffer.mjs [--write] [--list]`)
 - [`checks/check-copies.mjs`](checks/check-copies.mjs) - Does core make a new copy of bytes the machine already holds: a guest block read into a new array and handed on, kept beside guest memory in a field, read for one value, or a typed array duplicated into a message or a GPU write? (`node tools/checks/check-copies.mjs [--write] [--list [--under layers/graphics]]`)
 - [`checks/copy-inventory.mjs`](checks/copy-inventory.mjs) - Where in core's source are bytes made again instead of read where they lie - a guest read into a new array, host bytes written into the guest, a typed array sliced, copied, spread, cloned or posted - by the compiler's types, so the board's copy inventory can be matched to the tree as it is now? (`node tools/checks/copy-inventory.mjs [--write] [--summary] [--json FILE] [--under layers/win32]`)
@@ -1065,6 +1134,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-frame-writes.mjs`](checks/check-frame-writes.mjs) - Every write of the frame table is told to the runtime (flat addressing holds) (`npm run check:boundaries`)
 - [`checks/check-overlapped-layout.mjs`](checks/check-overlapped-layout.mjs) - OVERLAPPED's offsets are written in one file (`npm run check:boundaries`)
 - [`checks/check-struct-tables.mjs`](checks/check-struct-tables.mjs) - no structure's offsets are written down by hand past the baseline (`node tools/checks/check-struct-tables.mjs [--write] [--list]`)
+- [`checks/check-control-structs.mjs`](checks/check-control-structs.mjs) - no common control reads a structure in guest memory by a number past the baseline (`node tools/checks/check-control-structs.mjs [--list]`)
 - [`checks/check-bundle-characters.mjs`](checks/check-bundle-characters.mjs) - Every built Core JavaScript file fits in Latin-1, including regular expressions (`npm run build && node tools/checks/check-bundle-characters.mjs`)
 - [`checks/check-package-files.mjs`](checks/check-package-files.mjs) - Core's package ships what its files import (`npm run check:boundaries`)
 - [`checks/check-routine-leaves.mjs`](checks/check-routine-leaves.mjs) - A 64-bit process's graphics routine, and each compiled function the build marks one, is a leaf to the unwinder (`npm run check:boundaries`)
@@ -1076,17 +1146,20 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`checks/check-volume-spread.mjs`](checks/check-volume-spread.mjs) - No volume is copied by object spread (`npm run check:boundaries`)
 - [`checks/check-wall-bounds.mjs`](checks/check-wall-bounds.mjs) - No test bounds a wall-clock time (`npm run check:boundaries`)
 - [`checks/check-wide-limits.mjs`](checks/check-wide-limits.mjs) - A UTF-16 read's limit is in bytes (`npm run check:boundaries`)
+- [`checks/check-buffer-words.mjs`](checks/check-buffer-words.mjs) - No buffer's length is cut to 32 bits, where a memory of 4 GiB has none (`npm run check:boundaries`)
 - [`checks/check-wide-arguments.mjs`](checks/check-wide-arguments.mjs) - A host function or COM method taking a 64-bit, floating or wide structure argument by value says so to the bridge, for an x86-64 caller, and keeps an address the bridge hands it whole (`npm run check:boundaries`)
 - [`checks/check-pointer-writes.mjs`](checks/check-pointer-writes.mjs) - Every guest pointer is read and written whole by the memory layer's reader and writer (or win32's guest ptr/setPtr), never as a dword and a zero made by hand (`npm run check:boundaries`)
+- [`checks/check-method-signatures.mjs`](checks/check-method-signatures.mjs) - Every COM method is declared by its signature, which names the addresses it is handed whole; what is not yet is a baseline that only shrinks (`npm run check:boundaries`)
 - [`checks/check-decision-numbers.mjs`](checks/check-decision-numbers.mjs) - Each decision number is one heading, and every citation of one is carried (`npm run check:boundaries`)
 - [`checks/emit-digest.mjs`](checks/emit-digest.mjs) - The 32-bit translation is unchanged (--check against emit-digest.json) (`npm run check:boundaries`)
 - [`checks/check-emit-density.mjs`](checks/check-emit-density.mjs) - The wasm bytes a guest byte takes did not grow, at 32 and at 64 bits (against emit-density.json; --write keeps a gain) (`npm run check:boundaries`)
 - [`checks/check-catalog.mjs`](checks/check-catalog.mjs) - Every file under tools/ is in this catalog, in its category, and every instrument has a real sample (`npm run check:boundaries`)
 - [`checks/check-cork-settings.mjs`](checks/check-cork-settings.mjs) - cork's settings, its docs and the core's EngineConfig are one table (`npm run check:boundaries`)
-- [`checks/check-garbage.mjs`](checks/check-garbage.mjs) - Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, sound, OpenGL, Direct3D 8 and 9? (`node tools/checks/check-garbage.mjs [scenario...] [--write] [--list]`)
+- [`checks/check-garbage.mjs`](checks/check-garbage.mjs) - Does a settled run make garbage at a site not listed, on any thread: the scheduler, input, sound, OpenGL, Direct3D 8 and 9? A listed site has grown past 4 times its bytes and by more than 2 % of its thread's list (`node tools/checks/check-garbage.mjs [scenario...] [--write | --anew] [--list]`)
 
 ### `generators/`
 
+- [`generators/com-interfaces.mjs`](generators/com-interfaces.mjs) - Rewrite what the public headers say of each COM interface the engine names (methods in order, how each argument is passed) (`node tools/generators/com-interfaces.mjs <directory of Wine's include files> [--check]`)
 - [`generators/x86-corpus.mjs`](generators/x86-corpus.mjs) - Rewrite the 32-bit instruction corpus a real processor answered (gcc -m32) (`node tools/generators/x86-corpus.mjs`)
 - [`generators/x64-corpus.mjs`](generators/x64-corpus.mjs) - Rewrite the 64-bit instruction corpus (clang) (`node tools/generators/x64-corpus.mjs`)
 - [`generators/mp3-fixtures.mjs`](generators/mp3-fixtures.mjs) - Rewrite the reference samples the MPEG layer III decoder is held to (minimp3 from git history) (`node tools/generators/mp3-fixtures.mjs --reference <dir>/minimp3.js`)
@@ -1119,6 +1192,8 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/side-allocations.mjs`](lib/side-allocations.mjs) - which side of a command path allocated a sampled byte, the engine's or the graphics worker's, when both run in one thread: marks in the samples' order, the fake GPU's left out
 - [`lib/closed-clock.mjs`](lib/closed-clock.mjs) - the machine's time taken out of a counted run: the clock and the timers moved by what the program does
 - [`lib/thread-profile.mjs`](lib/thread-profile.mjs) - a V8 CPU profile of the Node thread a tool runs the engine on, over a window of the run (install-watch and launch-probe --cpu-profile FILE:FROM:FOR)
+- [`lib/stretch-host.mjs`](lib/stretch-host.mjs) - A tree's bare cpu host, made to play a recorded stretch of a run.
+- [`lib/by-turns.mjs`](lib/by-turns.mjs) - The time of one program under two trees that run by turns, a process each.
 - [`lib/qemu-count.mjs`](lib/qemu-count.mjs) - node under qemu-x86_64 with the counting plugin: marks, totals by kind of code, the plugin built
 - [`lib/btl.mjs`](lib/btl.mjs) - The tools' path to core's bundle reader and writer
 - [`lib/relay-option.mjs`](lib/relay-option.mjs) - --network and --roots for the runners
@@ -1135,7 +1210,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`lib/native-heap.mjs`](lib/native-heap.mjs) - A renderer's native heap sampled over CDP (Memory.startSampling), its frames named from breakpad .sym files and atos, and the live bytes by the first frame that is not an allocator, for game.mjs --native-heap and tools/read/native-heap.mjs
 - [`lib/electron-sym/chromium-sym.mjs`](lib/electron-sym/chromium-sym.mjs) - A Chrome-compatible launcher (CDP_TEST_CHROME) for the Electron build whose symbols are public: an Electron app that opens pages in windows (hidden under --headless) and a CDP proxy that adds Target.createTarget; where.mjs says where tools/run/electron-sym.mjs put it
 - [`lib/device-lag.mjs`](lib/device-lag.mjs) - How far the device is behind the engine, for game.mjs
-- [`lib/run-report.mjs`](lib/run-report.mjs) - Which process a game report is of, the run's cache as its keeper stood, where the translator's kept functions came from and how many of its modules are alive, for game.mjs
+- [`lib/run-report.mjs`](lib/run-report.mjs) - Which process a game report is of, the run's cache as its keeper stood, whence its relinks' functions came and how many of its modules are alive, for game.mjs
 - [`lib/frame-window.mjs`](lib/frame-window.mjs) - The frames a watched window holds, for frames.mjs
 - [`lib/png.mjs`](lib/png.mjs) - Pixels as a PNG - a frame opaque as the page shows it, a texture with its alpha - for game.mjs, install-watch.mjs and the live snapshot
 - [`lib/timeout-report.mjs`](lib/timeout-report.mjs) - What a run that did not answer leaves, for game.mjs and drive
@@ -1144,6 +1219,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 ### `fixtures/`
 
 - [`fixtures/allocation.mjs`](fixtures/allocation.mjs) - How many bytes a function allocates a call, JS heap and ArrayBuffer backing stores apart, for the tests that hold a hot path to making no garbage
+- [`fixtures/call-program.mjs`](fixtures/call-program.mjs) - Build a PE program of either width from the calls it makes, with routines and COM objects of its own for the system to call
 - [`fixtures/make-pe.mjs`](fixtures/make-pe.mjs) - Build PE programs for the packages' tests
 - [`fixtures/tone-program.mjs`](fixtures/tone-program.mjs) - Programs that play a tone of a known pitch and length through WASAPI, waveOut and DirectSound, for the sound delivery test
 - [`fixtures/sound-delivery-run.mjs`](fixtures/sound-delivery-run.mjs) - One run of the sound delivery test in a worker of its own: the engine, the real audio worklet on its own clock, and what it played measured
@@ -1154,6 +1230,7 @@ From `page-file.test.js of 73bb4be9a (as page-file.old.test.js) and of c6db92840
 - [`fixtures/gl-frames-program.mjs`](fixtures/gl-frames-program.mjs) - An OpenGL 1.x program shaped like a game's frame: a matrix, a colour, a texture, an immediate-mode triangle and a client-array draw a draw, then SwapBuffers (`node tools/fixtures/gl-frames-program.mjs OUT.exe [FRAMES] [DRAWS] [vsync]`)
 - [`fixtures/gl-arb-program.mjs`](fixtures/gl-arb-program.mjs) - An OpenGL program shaped like the start of Doom 3: a context, one ARB vertex program loaded by glProgramStringARB from the guest's memory, then a clear and a swap every frame without end (`node tools/fixtures/gl-arb-program.mjs OUT.exe`)
 - [`fixtures/file-programs.mjs`](fixtures/file-programs.mjs) - Programs over files and their views at either width, written as a list of calls, reads and writes, each leaving a journal of what it saw; a bundle that counts the bytes read of it
+- [`fixtures/scan-program.mjs`](fixtures/scan-program.mjs) - A program that measures a text over and over: bytes through al and cl, a table look-up and a pointer in a short loop of several blocks, as a game's own code has them (`node tools/fixtures/scan-program.mjs OUT.exe [ROUNDS] [LENGTH]`)
 - [`fixtures/threads-program.mjs`](fixtures/threads-program.mjs) - A program of worker threads calling the host while the main thread waits on them a millisecond at a time: a process waiting on and answering its other executors (`node tools/fixtures/threads-program.mjs OUT.exe [ROUNDS] [THREADS]`)
 - [`fixtures/big-library.mjs`](fixtures/big-library.mjs) - A library of so many megabytes mapped and nothing on disk, as a big DLL's data is
 - [`fixtures/gl-program.mjs`](fixtures/gl-program.mjs) - The pieces of an OpenGL test program

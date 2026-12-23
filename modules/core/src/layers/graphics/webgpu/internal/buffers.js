@@ -206,6 +206,12 @@ let nextDynamicId = 1;
  *     shadow is kept, a lock's `data` is a view on it, and what an unlock names
  *     goes to the queue at once - the caller may change its copy after, and
  *     the queue keeps the bytes as they were at the unlock.
+ * @param {() => number} [options.sourceSize]  The store's length when its room can be
+ *     larger. A rename sends only the store, padded through its last word.
+ * @param {{ frame: number, sameOver: number, sameOverBytes: number }} [options.copied]
+ *     what a backend counts over its buffers that keep a copy: the bytes written into the
+ *     copies this frame, and the writes, with their bytes, over what a draw not submitted
+ *     reads that changed none of it
  * @param {{ presents: number, submits: number, aside: number }} [options.frames]  The frames
  *     presented and submitted, counted once for every buffer of a backend; without
  *     it the buffer counts its own `markPresent` and `endFrame` calls.
@@ -238,16 +244,8 @@ export function createDynamicBuffer(options){
     };
     const content = source ?? shadowed;
 
-    /** @type {any[]} */
-    const available = [];
-    // A backing retired by a rename is still read by the draws recorded before
-    // it, which submit when their frame does. So it is tagged with the number
-    // of frames presented before it was retired, and returns to the pool only
-    // once that many frames have been submitted -- not at the next submit,
-    // which with several frames in flight is one belonging to a later frame
-    // that has not been drawn yet. Reusing it then is what made a textured
-    // model flicker: the draw that still pointed at it read the next frame's
-    // vertices instead.
+    // The device owns one backing per outstanding version. Renames
+    // retire them in frame order, so only the oldest need be checked.
     /** @type {{ gpu: any, at: number }[]} */
     const retired = [];
     // A backend's frames when it counts them for all its buffers, else this
@@ -257,6 +255,7 @@ export function createDynamicBuffer(options){
     /** @type {any} */
     let self = null;
     const touch = ()=>options.touched?.(self);
+    const copied = options.room ? options.copied : undefined;
     let generation = 0;
     let renames = 0;
     // The submits counted at the last rename, and the spares given back.
@@ -390,14 +389,21 @@ export function createDynamicBuffer(options){
         return false;
     };
 
-    const allocate = ()=>options.device.createBuffer({
-        label: `${label}#${generation++}`,
-        size: capacity,
-        // The source of a carry is read by a copy.
-        usage: options.carry ? options.usage | COPY_SRC : options.usage,
+    const allocate = ()=>({
+        gpu: options.device.createBuffer({
+            label: `${label}#${generation++}`,
+            size: capacity,
+            usage: options.carry ? options.usage | COPY_SRC : options.usage,
+        }),
+        at: -1,
     });
+    let live = allocate();
 
-    let gpu = allocate();
+    /** @param {Uint8Array} part @param {number} at @param {number} run @param {number} first */
+    const upload = (part, at, run, first)=>{
+        options.queue.writeBuffer(live.gpu, first * alignment, part, at, run);
+        writes++;
+    };
 
     /** The range a flush writes, filled again by each. */
     const flushed = { start: 0, end: 0 };
@@ -411,18 +417,21 @@ export function createDynamicBuffer(options){
         const data = content();
         // Past a source's last whole word: its partial word from the padded
         // tail, and nothing beyond it, which no draw of the caller's reads.
-        const whole = Math.min(range.start + bytes, data.length - data.length % alignment);
+        // A shadow still holds the previous draw's bytes when the caller has resized its store.
+        const length = source && options.sourceSize ? options.sourceSize() : data.length;
+        const whole = Math.min(range.start + bytes, length - length % alignment);
         if (whole > range.start)
         {
-            options.queue.writeBuffer(gpu, range.start, data, range.start, whole - range.start);
+            options.queue.writeBuffer(live.gpu, range.start, data, range.start,
+                whole - range.start);
         }
         if (whole < range.start + bytes)
         {
             bytes = whole - range.start;
-            if (data.length > whole)
+            if (length > whole)
             {
-                const padded = paddedTail(data, whole, alignment);
-                options.queue.writeBuffer(gpu, whole, padded, 0, alignment);
+                const padded = paddedTail(data, whole, alignment, length);
+                options.queue.writeBuffer(live.gpu, whole, padded, 0, alignment);
                 bytes += alignment;
             }
         }
@@ -442,11 +451,15 @@ export function createDynamicBuffer(options){
         // Whatever is still dirty belongs to the generation being retired: draws
         // already recorded read that buffer object, not the new one.
         flush();
-        const old = gpu;
-        retired.push({ gpu, at: frames.presents });
+        const old = live;
+        old.at = frames.presents;
+        retired.push(old);
         frames.aside += options.size;
         touch();
-        gpu = available.length > 0 ? available.shift() : allocate();
+        // A draw recorded before a rename must still see its original
+        // backing until its frame has reached the queue.
+        const ready = retired[0].at < frames.submits ? retired.shift() : null;
+        live = ready ?? allocate();
         renames++;
         renamedAt = frames.submits;
         // Nothing has read the replacement yet.
@@ -459,7 +472,7 @@ export function createDynamicBuffer(options){
         }
         if (options.carry)
         {
-            carryInto = { from: old, to: gpu, size: capacity, written: [] };
+            carryInto = { from: old.gpu, to: live.gpu, size: capacity, written: [] };
             options.carry(carryInto);
             return;
         }
@@ -515,7 +528,7 @@ export function createDynamicBuffer(options){
         /** Whether its backend's list of buffers touched this frame holds it (`touched`). */
         touched: false,
         get gpu(){
-            return gpu;
+            return live.gpu;
         },
         /**
          * Whether the frame's end has work for it: a retired backing waiting
@@ -523,14 +536,14 @@ export function createDynamicBuffer(options){
          * to go back to the GPU.
          */
         get retiring(){
-            return retired.length > 0 || available.length > 0;
+            return retired.length > 0;
         },
         get renames(){
             return renames;
         },
         /** What it holds: the live backing's bytes, its copy on the processor, its spares. */
         get held(){
-            return { capacity, shadow: shadow.length, spares: available.length + retired.length,
+            return { capacity, shadow: shadow.length, spares: retired.length,
                 sparesFreed };
         },
         size: options.size,
@@ -588,20 +601,17 @@ export function createDynamicBuffer(options){
             if (whole && bytes instanceof GuestSpan)
             {
                 visitRecordRanges(bytes.guest.foldRuns, bytes.address + from,
-                    whole / alignment, alignment, (part, at, run, first)=>{
-                        options.queue.writeBuffer(gpu, first * alignment, part, at, run);
-                        writes++;
-                    });
+                    whole / alignment, alignment, upload);
             }
             else if (whole && bytes instanceof Uint8Array)
             {
-                options.queue.writeBuffer(gpu, 0, bytes, from, whole);
+                options.queue.writeBuffer(live.gpu, 0, bytes, from, whole);
                 writes++;
             }
             if (whole < length)
             {
                 const padded = paddedTail(bytes, from + whole, alignment, from + length);
-                options.queue.writeBuffer(gpu, whole, padded, 0, alignment);
+                options.queue.writeBuffer(live.gpu, whole, padded, 0, alignment);
                 writes++;
             }
             written += capacity;
@@ -630,6 +640,10 @@ export function createDynamicBuffer(options){
             if (end > start)
             {
                 marked += end - start;
+                if (copied)
+                {
+                    copied.frame += end - start;
+                }
                 dirtyStart = dirtyStart < 0 ? start : Math.min(dirtyStart, start);
                 dirtyEnd = Math.max(dirtyEnd, end);
             }
@@ -660,8 +674,17 @@ export function createDynamicBuffer(options){
                 overwrites++;
                 rename();
             }
+            else if (copied && readUnsubmitted(offset, offset + bytes.length))
+            {
+                copied.sameOver++;
+                copied.sameOverBytes += bytes.length;
+            }
             shadowed().set(bytes, offset);
             marked += bytes.length;
+            if (copied)
+            {
+                copied.frame += bytes.length;
+            }
             dirtyStart = dirtyStart < 0 ? offset : Math.min(dirtyStart, offset);
             dirtyEnd = Math.max(dirtyEnd, offset + bytes.length);
             touch();
@@ -701,14 +724,7 @@ export function createDynamicBuffer(options){
             }
         },
 
-        /**
-         * Buffers retired during a frame may still be read by draws recorded in
-         * it, so they only become reusable once that frame has been submitted.
-         */
-        /**
-         * A frame was recorded and handed to the chain. What renames retire
-         * from here on belongs to it, not to the frames already in flight.
-         */
+        /** A rename from here on belongs to the next frame. */
         markPresent(){
             if (own)
             {
@@ -717,22 +733,16 @@ export function createDynamicBuffer(options){
         },
 
         /**
-         * The buffer is done with: what is still dirty goes to the queue --
-         * draws recorded before this read it at the frame's submit -- and
-         * every backing it holds is handed back, each with the presents
-         * counted when it was last read, to be destroyed once that many
-         * frames are submitted. The buffer is not used again.
-         *
+         * A recorded draw may still need each backing through its last frame.
          * @returns {{ gpu: any, at: number }[]}
          */
         release(){
             flush();
             options.room?.release();
             shadow = new Uint8Array(0);
-            const backings = [{ gpu, at: frames.presents }, ...retired,
-                ...available.map(one=>({ gpu: one, at: -1 }))];
+            live.at = frames.presents;
+            const backings = [live, ...retired];
             retired.length = 0;
-            available.length = 0;
             return backings;
         },
 
@@ -759,22 +769,13 @@ export function createDynamicBuffer(options){
                 }
             }
             readCount = kept;
-            for (let index = retired.length - 1; index >= 0; index--)
+            if (submits - renamedAt >= SPARE_FRAMES)
             {
-                if (retired[index].at < submits)
+                while (retired.length && retired[0].at < submits)
                 {
-                    available.push(retired[index].gpu);
-                    retired.splice(index, 1);
+                    retired.shift()?.gpu.destroy?.();
+                    sparesFreed++;
                 }
-            }
-            if (available.length > 0 && submits - renamedAt >= SPARE_FRAMES)
-            {
-                for (const spare of available)
-                {
-                    spare.destroy?.();
-                }
-                sparesFreed += available.length;
-                available.length = 0;
             }
         },
 
@@ -793,7 +794,7 @@ export function createDynamicBuffer(options){
                 marked,
                 locks,
                 wholeLocks,
-                pooled: available.length + retired.length,
+                pooled: retired.length,
                 capacity,
                 sparesFreed,
                 dirty: dirtyStart < 0 ? 0 : dirtyEnd - dirtyStart,

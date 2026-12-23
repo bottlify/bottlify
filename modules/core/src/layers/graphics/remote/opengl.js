@@ -74,16 +74,15 @@ export function recordedOpengl(factory, services, transport, holdPages){
             read: (address, length)=>recording?.read(address, length),
             wrote: (address, length)=>recording?.wrote(address, length),
         }), guest.pointerSize),
-        // What the played context writes in its own memory the same: a map's
-        // bytes, the store's, which the played map writes there too.
-        twin: (/** @type {() => void} */ work)=>(recording ? recording.twin(work) : work()),
+        // Both contexts know the buffer's contents. Only the guest needs the initial bytes.
+        fillMap: guest?.setBytes,
         // The client ranges a draw reads, lent once until written.
         keep: guest && recordedKeep(guest, services.watchWrites,
             (address, length)=>recording?.read(address, length)),
         allocate: allocate && ((/** @type {number} */ bytes)=>{
-            // A refusal too: the played context is given the same answer.
+            // GL lends the exact mapped range on flush or unmap. No lock needs its block.
             const address = allocate(bytes);
-            recording?.allocated(address, Math.max(bytes, 1));
+            recording?.allocated(address);
             return address;
         }),
     });
@@ -128,6 +127,13 @@ export function playedOpengl(factory, services){
         free: memory.free,
     }), { write: services.writeBack, pointerSize: services.pointerSize,
         borrower: services.borrower });
+    /** Apart from `spent`, which made what this closes over at every batch.
+     * @param {Promise<any>} sent @param {ArrayBufferLike} buffer @param {() => void} give */
+    const spentAfter = (sent, buffer, give)=>{
+        // Whatever became of it: a batch never given back stops the ring for good.
+        const spent = ()=>played.spent(buffer, give);
+        sent.then(spent, spent);
+    };
     return {
         ...played,
         /**
@@ -140,9 +146,7 @@ export function playedOpengl(factory, services){
             const sent = played.root.filled?.();
             if (sent)
             {
-                // Whatever became of it: a batch never given back stops the ring for good.
-                const spent = ()=>played.spent(buffer, give);
-                sent.then(spent, spent);
+                spentAfter(sent, buffer, give);
                 return;
             }
             played.spent(buffer, give);

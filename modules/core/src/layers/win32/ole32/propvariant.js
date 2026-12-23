@@ -9,13 +9,12 @@
  * audio engine's settings pass around, and the two calls that make one a
  * value of its own and let it go.
  *
- * A PROPVARIANT is sixteen bytes: the type, three reserved words, and eight
- * bytes of value -- a number, a pointer, or a count and a pointer for a
- * vector. What the pointer reaches belongs to the PROPVARIANT, so a copy is
- * deep: strings, blobs, clipboard data and CLSIDs are duplicated in task
- * memory, BSTRs and SAFEARRAYs through oleaut32's own calls, and an
- * interface pointer is shared with a reference of its own taken. A clear
- * gives back all of that and leaves the record zero, VT_EMPTY.
+ * A PROPVARIANT is a VARIANT (common/variant.js): the type, three reserved words, and the
+ * value - a number, a pointer, or a count and a pointer for a vector. What the pointer reaches
+ * belongs to the PROPVARIANT, so a copy is deep: strings, blobs, clipboard data and CLSIDs are
+ * duplicated in task memory, BSTRs and SAFEARRAYs through oleaut32's own calls, and an
+ * interface pointer is shared with a reference of its own taken. A clear gives back all of that
+ * and leaves the record zero, VT_EMPTY.
  *
  * Which types may be held, and in which form -- by value, as a SAFEARRAY,
  * as a counted vector, by reference -- is a fixed table, the one ole32's
@@ -26,6 +25,8 @@
 
 import { WHOLE } from '../common/guest.js';
 import { wholeAddress } from '../common/pointers.js';
+import { VARIANT } from '../common/variant.js';
+import { struct } from '../../../system/layout.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057 | 0;
@@ -73,12 +74,8 @@ const VT_ARRAY = 0x2000;
 const VT_BYREF = 0x4000;
 const VT_TYPEMASK = 0x0fff;
 
-/** The bytes of a PROPVARIANT, and where its value starts. */
-const PROPVARIANT_SIZE = 16;
-const VALUE = 8;
-
-/** CLIPDATA: a size that counts the format as well as the bytes, the format, the bytes. */
-const CLIPDATA_SIZE = 12;
+/** CLIPDATA (propidlbase.h): a size that counts the format as well as the bytes. */
+export const CLIPDATA = struct([['cbSize', 'u32'], ['ulClipFmt', 'i32'], ['pClipData', 'ptr']]);
 const FORMAT_BYTES = 4;
 
 const GUID_BYTES = 16;
@@ -86,6 +83,9 @@ const GUID_BYTES = 16;
 /** A pointer to an interface, whose copy shares it and takes a reference. */
 const INTERFACES = new Set([VT_DISPATCH, VT_UNKNOWN, VT_STREAM, VT_STORAGE,
     VT_STREAMED_OBJECT, VT_STORED_OBJECT]);
+
+/** A vector's elements that are pointers to what it owns. */
+const POINTED = new Set([VT_BSTR, VT_LPSTR, VT_LPWSTR]);
 
 /** The numbers, which are only bytes to copy, a simple value or a SAFEARRAY's element. */
 const NUMBERS = [VT_I2, VT_I4, VT_R4, VT_R8, VT_CY, VT_DATE, VT_ERROR, VT_BOOL, VT_I1, VT_UI1,
@@ -98,13 +98,19 @@ const SIMPLE = new Set([VT_EMPTY, VT_NULL, ...NUMBERS, VT_BSTR, VT_DISPATCH, VT_
 const REFERENCED = new Set([...NUMBERS, VT_BSTR, VT_DISPATCH, VT_VARIANT, VT_UNKNOWN,
     VT_DECIMAL, VT_INT, VT_UINT, VT_RECORD]);
 
-/** A vector's element types, and the bytes each takes. */
-const VECTOR_ELEMENT = new Map([
+/**
+ * A vector's element types, and the bytes each takes in a process's memory.
+ *
+ * @param {number} pointer  its pointers' size
+ */
+const vectorElements = pointer=>new Map([
     [VT_I1, 1], [VT_UI1, 1], [VT_I2, 2], [VT_UI2, 2], [VT_BOOL, 2], [VT_I4, 4], [VT_UI4, 4],
     [VT_R4, 4], [VT_ERROR, 4], [VT_I8, 8], [VT_UI8, 8], [VT_R8, 8], [VT_CY, 8], [VT_DATE, 8],
-    [VT_FILETIME, 8], [VT_CLSID, GUID_BYTES], [VT_CF, CLIPDATA_SIZE], [VT_BSTR, 4],
-    [VT_LPSTR, 4], [VT_LPWSTR, 4], [VT_VARIANT, PROPVARIANT_SIZE],
+    [VT_FILETIME, 8], [VT_CLSID, GUID_BYTES], [VT_CF, CLIPDATA.at(pointer).SIZE],
+    [VT_BSTR, pointer], [VT_LPSTR, pointer], [VT_LPWSTR, pointer],
+    [VT_VARIANT, VARIANT.at(pointer).SIZE],
 ]);
+const VECTORS = new Set(vectorElements(4).keys());
 
 /**
  * Whether a type is one a PROPVARIANT may hold: one form at most, of a
@@ -122,7 +128,7 @@ const holdable = vt=>{
         case VT_BYREF:
             return REFERENCED.has(type);
         case VT_VECTOR:
-            return VECTOR_ELEMENT.has(type);
+            return VECTORS.has(type);
         default:
             return false;
     }
@@ -171,11 +177,35 @@ const after = (value, then)=>(typeof value?.then === 'function' ? value.then(the
  */
 export function createPropVariantFunctions(host){
     const { guest } = host;
-    /** @param {Uint8Array} bytes @param {number} at @param {number} value */
-    const setField = (bytes, at, value)=>new DataView(bytes.buffer, bytes.byteOffset)
-        .setUint32(at, value >>> 0, true);
-    /** @param {Uint8Array} bytes @param {number} at */
-    const fieldOf = (bytes, at)=>new DataView(bytes.buffer, bytes.byteOffset).getUint32(at, true);
+    const PV = VARIANT.at(guest.pointerSize);
+    const CD = CLIPDATA.at(guest.pointerSize);
+    const elementBytes = vectorElements(guest.pointerSize);
+    /** The value's own pointer, and the one after a count or a record's data. */
+    const FIRST = PV.pvRecord;
+    const SECOND = PV.pElems;
+
+    /**
+     * An address into made bytes.
+     *
+     * @param {Uint8Array} bytes @param {number} at @param {number} address
+     */
+    const setField = (bytes, at, address)=>{
+        const view = new DataView(bytes.buffer, bytes.byteOffset);
+        if (guest.pointerSize === 8)
+        {
+            view.setBigUint64(at, BigInt(address), true);
+        }
+        else
+        {
+            view.setUint32(at, address >>> 0, true);
+        }
+    };
+    /** @param {number} address */
+    const pointerBytes = address=>{
+        const bytes = new Uint8Array(guest.pointerSize);
+        setField(bytes, 0, address);
+        return bytes;
+    };
 
     /**
      * The length of a terminated string in bytes, its terminator included,
@@ -214,6 +244,14 @@ export function createPropVariantFunctions(host){
     };
 
     /**
+     * What a vector's element at `at` points at; 0 for one that is no pointer, which can be
+     * narrower than a pointer and the last thing in memory.
+     *
+     * @param {number} type @param {number} at
+     */
+    const elementPointer = (type, at)=>(POINTED.has(type) ? guest.ptr(at) : 0);
+
+    /**
      * The value bytes of a copy of the PROPVARIANT at `source`, or the
      * HRESULT that refuses it.
      *
@@ -227,9 +265,11 @@ export function createPropVariantFunctions(host){
             return DISP_E_BADVARTYPE;
         }
         // The copy's record, built here and then written: made bytes, not a reread.
-        const record = guest.snapshot(source, PROPVARIANT_SIZE);
+        const record = guest.snapshot(source, PV.SIZE);
         const type = vt & VT_TYPEMASK;
-        const pointer = fieldOf(record, VALUE);
+        const pointer = guest.ptr(source + FIRST);
+        const second = guest.ptr(source + SECOND);
+        const count = guest.u32(source + PV.cElems);
         const form = vt & ~VT_TYPEMASK;
         if (form === VT_BYREF)
         {
@@ -238,12 +278,12 @@ export function createPropVariantFunctions(host){
         if (form === VT_ARRAY)
         {
             // A SAFEARRAY pointer is all the value holds.
-            setField(record, VALUE + 4, 0);
+            record.fill(0, FIRST + guest.pointerSize);
             if (pointer === 0)
             {
                 return record;
             }
-            const slot = wholeAddress(host.heap.allocate(4));
+            const slot = wholeAddress(host.heap.allocate(guest.pointerSize));
             if (!host.safeArray || slot === 0)
             {
                 if (slot !== 0)
@@ -253,7 +293,7 @@ export function createPropVariantFunctions(host){
                 return E_OUTOFMEMORY;
             }
             const answer = host.safeArray.copy(pointer, slot);
-            const array = guest.u32(slot);
+            const array = guest.ptr(slot);
             host.heap.free(slot);
             // A copy of interfaces is answered once their references are
             // taken, calls into the program: the copy is made and named
@@ -267,30 +307,28 @@ export function createPropVariantFunctions(host){
                 return answer;
             }
             made.arrays.push(array);
-            setField(record, VALUE, array);
+            setField(record, FIRST, array);
             return record;
         }
         if (form === VT_VECTOR)
         {
-            const count = pointer;
-            const elements = fieldOf(record, VALUE + 4);
-            const size = /** @type {number} */ (VECTOR_ELEMENT.get(type));
-            if (count === 0 || elements === 0)
+            const size = /** @type {number} */ (elementBytes.get(type));
+            if (count === 0 || second === 0)
             {
-                setField(record, VALUE + 4, 0);
+                setField(record, SECOND, 0);
                 return record;
             }
-            const copied = duplicate(elements, count * size, made);
+            const copied = duplicate(second, count * size, made);
             if (copied === 0)
             {
                 return E_OUTOFMEMORY;
             }
-            setField(record, VALUE + 4, copied);
+            setField(record, SECOND, copied);
             for (let index = 0; index < count; index++)
             {
                 const at = copied + index * size;
-                const answer = type === VT_VARIANT ? copyOf(elements + index * size, made, owed)
-                    : copyOwned(type, guest.u32(at), at, made);
+                const answer = type === VT_VARIANT ? copyOf(second + index * size, made, owed)
+                    : copyOwned(type, elementPointer(type, at), at, made);
                 if (typeof answer === 'number' && answer !== S_OK)
                 {
                     return answer;
@@ -306,7 +344,7 @@ export function createPropVariantFunctions(host){
         {
             // A record is its data and the IRecordInfo that knows it; the
             // copy shares both, and the reference it takes is on the second.
-            const shared = type === VT_RECORD ? fieldOf(record, VALUE + 4) : pointer;
+            const shared = type === VT_RECORD ? second : pointer;
             if (shared !== 0)
             {
                 owed.addRef.push(shared);
@@ -321,14 +359,12 @@ export function createPropVariantFunctions(host){
         if (type === VT_BLOB || type === VT_BLOB_OBJECT)
         {
             // A size, and then the bytes it counts.
-            const size = pointer;
-            const data = fieldOf(record, VALUE + 4);
-            const copied = size === 0 || data === 0 ? 0 : duplicate(data, size, made);
-            if (size !== 0 && data !== 0 && copied === 0)
+            const copied = count === 0 || second === 0 ? 0 : duplicate(second, count, made);
+            if (count !== 0 && second !== 0 && copied === 0)
             {
                 return E_OUTOFMEMORY;
             }
-            setField(record, VALUE + 4, copied);
+            setField(record, SECOND, copied);
             return record;
         }
         const answer = copyOwned(type, pointer, -1, made);
@@ -338,7 +374,7 @@ export function createPropVariantFunctions(host){
         }
         if (typeof answer !== 'number')
         {
-            record.set(answer, VALUE);
+            record.set(answer, FIRST);
         }
         return record;
     };
@@ -356,12 +392,6 @@ export function createPropVariantFunctions(host){
      * @returns {Uint8Array | number}
      */
     const copyOwned = (type, pointer, at, made)=>{
-        /** @param {number} value */
-        const one = value=>{
-            const bytes = new Uint8Array(4);
-            setField(bytes, 0, value);
-            return bytes;
-        };
         switch (type)
         {
             case VT_BSTR: {
@@ -369,13 +399,13 @@ export function createPropVariantFunctions(host){
                 {
                     return S_OK;
                 }
-                const copy = host.bstr ? host.bstr.copy(pointer) >>> 0 : 0;
+                const copy = host.bstr ? wholeAddress(host.bstr.copy(pointer)) : 0;
                 if (copy === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
                 made.strings.push(copy);
-                return one(copy);
+                return pointerBytes(copy);
             }
             case VT_LPSTR:
             case VT_LPWSTR: {
@@ -385,7 +415,7 @@ export function createPropVariantFunctions(host){
                 }
                 const copy = duplicate(pointer,
                     terminatedBytes(pointer, type === VT_LPWSTR ? 2 : 1), made);
-                return copy === 0 ? E_OUTOFMEMORY : one(copy);
+                return copy === 0 ? E_OUTOFMEMORY : pointerBytes(copy);
             }
             case VT_CF: {
                 // A vector holds CLIPDATA records themselves; a simple
@@ -396,28 +426,28 @@ export function createPropVariantFunctions(host){
                     return S_OK;
                 }
                 // The copy's header, built here and then written: made bytes, not a reread.
-                const header = guest.snapshot(clip, CLIPDATA_SIZE);
-                const data = fieldOf(header, 8);
-                const length = Math.max(0, fieldOf(header, 0) - FORMAT_BYTES);
+                const header = guest.snapshot(clip, CD.SIZE);
+                const data = guest.ptr(clip + CD.pClipData);
+                const length = Math.max(0, guest.u32(clip + CD.cbSize) - FORMAT_BYTES);
                 const copy = data === 0 || length === 0 ? 0 : duplicate(data, length, made);
                 if (data !== 0 && length !== 0 && copy === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
-                setField(header, 8, copy);
+                setField(header, CD.pClipData, copy);
                 if (at >= 0)
                 {
                     guest.setBytes(at, header);
                     return S_OK;
                 }
-                const block = wholeAddress(host.heap.allocate(CLIPDATA_SIZE));
+                const block = wholeAddress(host.heap.allocate(CD.SIZE));
                 if (block === 0)
                 {
                     return E_OUTOFMEMORY;
                 }
                 made.blocks.push(block);
                 guest.setBytes(block, header);
-                return one(block);
+                return pointerBytes(block);
             }
             case VT_CLSID: {
                 if (at >= 0 || pointer === 0)
@@ -425,7 +455,7 @@ export function createPropVariantFunctions(host){
                     return S_OK;
                 }
                 const copy = duplicate(pointer, GUID_BYTES, made);
-                return copy === 0 ? E_OUTOFMEMORY : one(copy);
+                return copy === 0 ? E_OUTOFMEMORY : pointerBytes(copy);
             }
             default:
                 return S_OK;
@@ -447,8 +477,8 @@ export function createPropVariantFunctions(host){
         }
         const type = vt & VT_TYPEMASK;
         const form = vt & ~VT_TYPEMASK;
-        const pointer = guest.u32(address + VALUE);
-        const second = guest.u32(address + VALUE + 4);
+        const pointer = guest.ptr(address + FIRST);
+        const second = guest.ptr(address + SECOND);
         if (form === VT_BYREF)
         {
             return true;
@@ -463,12 +493,13 @@ export function createPropVariantFunctions(host){
         }
         if (form === VT_VECTOR)
         {
-            const size = /** @type {number} */ (VECTOR_ELEMENT.get(type));
+            const size = /** @type {number} */ (elementBytes.get(type));
             if (second === 0)
             {
                 return true;
             }
-            for (let index = 0; index < pointer; index++)
+            const count = guest.u32(address + PV.cElems);
+            for (let index = 0; index < count; index++)
             {
                 const at = second + index * size;
                 if (type === VT_VARIANT)
@@ -477,7 +508,7 @@ export function createPropVariantFunctions(host){
                 }
                 else
                 {
-                    releaseOwned(type, guest.u32(at), at);
+                    releaseOwned(type, elementPointer(type, at), at);
                 }
             }
             host.heap.free(second);
@@ -536,7 +567,7 @@ export function createPropVariantFunctions(host){
                 {
                     break;
                 }
-                const data = guest.u32(clip + 8);
+                const data = guest.ptr(clip + CD.pClipData);
                 if (data !== 0)
                 {
                     host.heap.free(data);
@@ -589,7 +620,7 @@ export function createPropVariantFunctions(host){
             return S_OK;
         }
         return calls.reduce((before, [object, slot])=>before.then(()=>
-            call(guest.u32(guest.u32(object) + slot * 4), [object], thread)),
+            call(guest.method(object, slot), [object], thread)),
         Promise.resolve(0)).then(()=>S_OK);
     };
 
@@ -651,7 +682,7 @@ export function createPropVariantFunctions(host){
                 /** @type {Owed} */
                 const owed = { addRef: [], release: [] };
                 const known = release(wholeAddress(pvar), owed);
-                guest.fill(pvar, 0, PROPVARIANT_SIZE);
+                guest.fill(pvar, 0, PV.SIZE);
                 if (!known)
                 {
                     return STG_E_INVALIDPARAMETER;
@@ -683,7 +714,7 @@ export function createPropVariantFunctions(host){
                     for (let index = start; index < (count >>> 0); index++)
                     {
                         const answer = table.PropVariantClear.handler(
-                            [wholeAddress(rgvars) + index * PROPVARIANT_SIZE]);
+                            [wholeAddress(rgvars) + index * PV.SIZE]);
                         if (answer instanceof Promise)
                         {
                             return answer.then(()=>clear(index + 1));

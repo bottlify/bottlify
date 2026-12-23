@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import { WaitResult, createSyncObjects } from './sync.js';
 
 /** A scheduler stand-in that just records who was blocked and woken. */
@@ -14,6 +15,7 @@ function fakeScheduler(){
     const log = [];
     return {
         log,
+        wakes: ()=>log.filter(line=>line.startsWith('wake ')),
         /** @param {any} thread @param {string} reason */
         block: (thread, reason)=>log.push(`block ${thread.name}: ${reason}`),
         /** @param {any} thread */
@@ -35,6 +37,26 @@ function setup(){
     return { scheduler, sync: createSyncObjects({ scheduler }) };
 }
 
+test('a single wait and its signal make no lists of objects or threads', async()=>{
+    let wakes = 0;
+    const sync = createSyncObjects({ scheduler: {
+        block(){},
+        wake(){
+            wakes++;
+            return true;
+        },
+    } });
+    const event = sync.createEvent();
+    const caller = thread('one');
+    const made = await bytesPerCall(()=>{
+        sync.wait(event, caller);
+        sync.setEvent(event);
+    });
+    assert.ok(wakes > 0);
+    assert.equal(caller.waitResult, WaitResult.OBJECT_0);
+    assert.ok(made < 4, `${made} bytes a handoff`);
+});
+
 test('an auto-reset event releases one waiter and closes again', ()=>{
     const { scheduler, sync } = setup();
     const event = sync.createEvent({ name: 'work-ready' });
@@ -43,22 +65,21 @@ test('an auto-reset event releases one waiter and closes again', ()=>{
     assert.equal(sync.wait(event, a), null, 'nothing signalled yet, so a blocks');
     assert.equal(sync.wait(event, b), null);
 
-    const woken = sync.setEvent(event);
-    assert.deepEqual(woken.map(t=>t.name), ['a'], 'exactly one waiter is released');
+    sync.setEvent(event);
+    assert.deepEqual(scheduler.wakes(), ['wake a'], 'exactly one waiter is released');
     assert.equal(sync.diagnostics()[0].state, 'unsignalled', 'and the event closes behind it');
-    assert.ok(scheduler.log.includes('wake a'));
 });
 
 test('a manual-reset event releases everyone and stays open', ()=>{
-    const { sync } = setup();
+    const { scheduler, sync } = setup();
     const event = sync.createEvent({ manualReset: true, name: 'go' });
     const [a, b, c] = [thread('a'), thread('b'), thread('c')];
 
     sync.wait(event, a);
     sync.wait(event, b);
-    const woken = sync.setEvent(event);
+    sync.setEvent(event);
 
-    assert.deepEqual(woken.map(t=>t.name), ['a', 'b'], 'everyone waiting is released');
+    assert.deepEqual(scheduler.wakes(), ['wake a', 'wake b'], 'everyone waiting is released');
     assert.equal(sync.wait(event, c), WaitResult.OBJECT_0, 'and it stays open for latecomers');
 
     sync.resetEvent(event);
@@ -271,7 +292,7 @@ test('a thread released from a set leaves the queues of the rest of it', ()=>{
     // A queue that still holds a thread which has stopped waiting hands the
     // object to it later: the signal is spent on nobody and whoever is still
     // waiting never gets it.
-    const { sync } = setup();
+    const { scheduler, sync } = setup();
     const first = sync.createEvent({ name: 'first' });
     const second = sync.createEvent({ name: 'second' });
     const a = thread('a');
@@ -281,9 +302,9 @@ test('a thread released from a set leaves the queues of the rest of it', ()=>{
     sync.wait(first, b);
 
     sync.setEvent(second);
-    const woken = sync.setEvent(first);
+    sync.setEvent(first);
 
-    assert.deepEqual(woken.map(t=>t.name), ['b'],
+    assert.deepEqual(scheduler.wakes(), ['wake a', 'wake b'],
         'a is no longer waiting on first, so first goes to b');
     assert.equal(b.waitResult, WaitResult.OBJECT_0);
 });
@@ -295,17 +316,19 @@ test('one object of a set does not release a thread waiting for all of them', ()
     const a = thread('a');
 
     assert.equal(sync.waitAll([first, second], a), null);
-    assert.deepEqual(sync.setEvent(first), [], 'one of two is not the set');
+    sync.setEvent(first);
+    assert.deepEqual(scheduler.wakes(), [], 'one of two is not the set');
     assert.equal(a.waitResult, null, 'and nothing was reported to it');
 
-    assert.deepEqual(sync.setEvent(second).map(t=>t.name), ['a'], 'both, and it goes');
+    sync.setEvent(second);
+    assert.deepEqual(scheduler.wakes(), ['wake a'], 'both, and it goes');
     assert.equal(a.waitResult, WaitResult.OBJECT_0);
     assert.ok(scheduler.log.includes('block a: all of event "first", event "second"'),
         'a stalled thread names the objects it is waiting on, not how many');
 });
 
 test('a thread waiting for all of a set is passed over rather than starving the queue', ()=>{
-    const { sync } = setup();
+    const { scheduler, sync } = setup();
     const first = sync.createEvent({ name: 'first' });
     const second = sync.createEvent({ name: 'second' });
     const greedy = thread('greedy');
@@ -314,7 +337,8 @@ test('a thread waiting for all of a set is passed over rather than starving the 
     sync.waitAll([first, second], greedy);
     sync.wait(first, single);
 
-    assert.deepEqual(sync.setEvent(first).map(t=>t.name), ['single'],
+    sync.setEvent(first);
+    assert.deepEqual(scheduler.wakes(), ['wake single'],
         'the one that can take it does, rather than the signal being spent on nobody');
 });
 
@@ -494,7 +518,7 @@ test('a poll of a set holding another process\'s object asks that object there, 
 // (a custom action's program, a library action's thread): settled when it is signalled,
 // taking nothing from a waiter, never by looking again on a timer.
 test('the host is told when an event is set or a thread ends, taking nothing', async()=>{
-    const { sync } = setup();
+    const { scheduler, sync } = setup();
     const event = sync.createEvent({ name: 'one' });
     const waiter = thread('waiter');
     assert.equal(sync.wait(event, waiter), null);
@@ -504,7 +528,8 @@ test('the host is told when an event is set or a thread ends, taking nothing', a
     });
     await Promise.resolve();
     assert.equal(set, false, 'not before it is set');
-    assert.deepEqual(sync.setEvent(event).map(t=>t.name), ['waiter'], 'the waiter takes it');
+    sync.setEvent(event);
+    assert.deepEqual(scheduler.wakes(), ['wake waiter'], 'the waiter takes it');
     await whenSet;
     assert.equal(set, true, 'and the host was told');
     const ended = { kind: 'thread', name: 'worker', exitCode: /** @type {number | null} */ (null),
@@ -592,7 +617,7 @@ test('retry checks only queues still holding the thread, in wait order', ()=>{
     assert.equal(sync.waitAny([first, second], caller), null);
     sync.setEvent(first);
     sync.setEvent(second);
-    Object.defineProperty(/** @type {any} */ (caller).queuedOn, 'filter', {
+    Object.defineProperty(/** @type {any} */ (caller).waitSet.objects, 'filter', {
         value: ()=>assert.fail('copied the wait list'),
     });
     caller.suspendCount = 0;

@@ -11,8 +11,8 @@ import { createSyncWords } from './internal/sync-words.js';
 import { createHandleTable } from './internal/handles.js';
 import { createSwitcher } from './internal/switch.js';
 import {
-    EXECUTORS_WAIT_MS, SCHEDULER_COUNTERS, SLOW_SLICE_COLUMNS, THREAD_COLUMNS, THREAD_ROWS,
-    ThreadState, createScheduler,
+    EXECUTORS_WAIT_MS, SCHEDULER_COUNTERS, SCHEDULER_COUNTING, SLOW_SLICE_COLUMNS,
+    THREAD_COLUMNS, THREAD_ROWS, ThreadState, createScheduler,
 } from './internal/threads.js';
 import { SyncKind, WaitResult, createSyncObjects } from './internal/sync.js';
 import { STILL_ACTIVE, createProcessTable, observedProcesses } from './internal/processes.js';
@@ -21,8 +21,21 @@ import { createStackPool } from './internal/stacks.js';
 import { wholeAddress } from '../../system/address.js';
 import { noteRing } from '../../system/note-ring.js';
 
-/** Host ms a turn among ready threads lasts at least (`createScheduler`'s `turnMs`). */
+/** Host ms a turn among ready threads lasts (`createScheduler`'s `turnMs`). */
 const TURN_MS = 0.25;
+
+/**
+ * Host ms of the processor a thread is owed before its equals, whatever number of turns that
+ * is (`createScheduler`'s `quantumMs`, `roadmap/decisions.md` A311). Windows' is some 30 ms: that
+ * long, a renderer beside a thread that computes misses frames.
+ */
+const QUANTUM_MS = 5;
+
+/**
+ * Host ms of the processor a starved thread is raised for: two quanta of a Windows client, two
+ * clock ticks of 15.625 ms each (`roadmap/decisions.md` A305).
+ */
+const BOOST_MS = 62.5;
 
 /** How long a flush looks on the engine's thread before it goes on through its event loop, ms. */
 const FLUSH_LOOK_MS = 20;
@@ -124,7 +137,7 @@ function published(cpu, log){
     return {
         pages: metrics.table('kernel', 'pages', { rows: pageRows, columns: ['instructions'],
             counting: ['instructions'] }),
-        counters: metrics.counters('kernel', SCHEDULER_COUNTERS),
+        counters: metrics.counters('kernel', SCHEDULER_COUNTERS, SCHEDULER_COUNTING),
         threadTable: metrics.table('kernel', 'threads',
             { rows: THREAD_ROWS, columns: THREAD_COLUMNS }),
         slowSliceTable: metrics.table('kernel', 'slowSlices',
@@ -332,12 +345,14 @@ export function createKernelModule(){
 
             state.switcher = createSwitcher({ cpu, memory });
             const hostClock = createHostClock(()=>cpu.virtualNow());
-            state.clock = createClock({ now: hostClock.now, ...config?.clock });
+            // A clock a test moves has no date to be held to but its own.
+            state.clock = createClock({ now: hostClock.now,
+                date: config?.clock?.now ? null : hostClock.date, ...config?.clock });
             // The time-stamp counter counts the same time QueryPerformanceCounter
             // reads, so a program calibrating one against the other measures the
             // frequency CPUID states, on whichever executor it reads it.
-            cpu.useGuestClock(()=>state.clock.virtualTime(),
-                (/** @type {() => void} */ listener)=>state.clock.whenMoved(listener));
+            cpu.useGuestClock(state.clock.virtualTime, state.clock.whenMoved,
+                ()=>state.refreshClock?.());
             state.scheduler = createScheduler({
                 run: config?.run,
                 cpu,
@@ -369,6 +384,8 @@ export function createKernelModule(){
                 quantum: config?.quantum ?? 100_000,
                 // A quantum asked for is kept to the instruction: a test's, a profile's.
                 turnMs: config?.quantum === undefined ? TURN_MS : undefined,
+                quantumMs: config?.quantum === undefined ? QUANTUM_MS : undefined,
+                boostMs: config?.quantum === undefined ? BOOST_MS : undefined,
                 // Where a process of several executors runs its ready threads:
                 // spread, unless a debugging run concentrates them.
                 placement: config?.placement === 'concentrate' ? 'concentrate' : null,
@@ -778,6 +795,20 @@ export function createKernelModule(){
                     state.refreshClock = refresh;
                 },
                 /**
+                 * Milliseconds of guest time as a program asks for it by a call: the clock
+                 * brought up to the host's first, which moves it alone and wakes nobody. Not
+                 * for whoever the clock tells of its moves.
+                 */
+                timeNow(){
+                    state.refreshClock?.();
+                    return state.clock.virtualTime();
+                },
+                /** The guest's wall clock the same way, in milliseconds since 1970. */
+                wallNow(){
+                    state.refreshClock?.();
+                    return state.clock.wallClock();
+                },
+                /**
                  * Whether another process of the run is running beside this
                  * one: while it answers true the clock is not moved to a
                  * deadline, and a timed wait is sat through in real time.
@@ -1136,15 +1167,6 @@ export function createKernelModule(){
                 },
 
                 /**
-                 * Takes the wake from the wait `reason` names back from a thread
-                 * that has not run since it.
-                 *
-                 * @param {any} thread @param {string} reason
-                 * @returns {boolean} whether it waits again
-                 */
-                rewait: (thread, reason)=>live() && state.scheduler.rewait(thread, reason),
-
-                /**
                  * Told when a thread's timed wait ran out, so a queue kept outside
                  * the kernel can drop a thread that has stopped waiting.
                  *
@@ -1267,6 +1289,9 @@ export function createKernelModule(){
                     {
                         return;
                     }
+                    // From now: from the clock as last credited, a sleep ended early by
+                    // what ran since, on the clock the program reads.
+                    state.refreshClock?.();
                     state.scheduler.block(thread, `${milliseconds} ms`, {
                         deadline: state.clock.virtualTime() + milliseconds,
                         result: 0,
@@ -1289,7 +1314,12 @@ export function createKernelModule(){
                 pollAny: (objects, thread)=>(live()
                     ? state.sync.pollAny(objects, thread)
                     : { index: -1, result: WaitResult.FAILED }),
-                setEvent: (/** @type {any} */ object)=>live() ? state.sync.setEvent(object) : [],
+                setEvent: (/** @type {any} */ object)=>{
+                    if (live())
+                    {
+                        state.sync.setEvent(object);
+                    }
+                },
                 resetEvent: (/** @type {any} */ object)=>{
                     if (live())
                     {
@@ -1370,11 +1400,14 @@ export function createKernelModule(){
                     return mirror.attached();
                 },
 
+                /** How many ready threads a Sleep(0) could give its turn to. */
+                readyNow: ()=>(live() ? state.scheduler.readyNow() : 0),
+
                 /**
                  * Keeps the word at `address` in guest memory saying how many
-                 * threads are ready to run with no executor running them
-                 * (the scheduler's `readyCount`): the guest's Sleep(0) returns
-                 * at once while it is zero.
+                 * ready threads a Sleep(0) could give its turn to (the
+                 * scheduler's `readyCount`): the guest's returns at once while
+                 * it is zero.
                  *
                  * @param {number} address
                  */

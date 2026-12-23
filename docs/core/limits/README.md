@@ -181,6 +181,12 @@ event, an error. Neither stops the program.
   synchronous handle on the origin's file system (a run on the page's own thread, a browser
   without one, WebKit before 16.4): an installer that unpacks gigabytes needs them in the tab.
   Elsewhere 64 MiB of it stays in memory and the rest goes to the run's page file.
+- A write larger than the memory left for it is ERROR_DISK_FULL where the run's cache has no disk.
+  The unwritten pages of a mapped file make way for it, but it is held in runs of about 1 MiB,
+  and pages the program keeps in place cut those short. One WriteFile of a whole mapped file, a
+  machine of 128 MiB, measured in Node with no disk: 36 MiB was written and 44 MiB (64-bit) refused in a
+  process in a worker of its own; 80 MiB (32-bit) and 64 MiB (64-bit) written and 88 MiB (64-bit)
+  refused with one executor on the engine's thread.
 - A view of 64 KiB or more of a bundle's file takes memory only for what the program touches,
   where a missing block can be had without parking: a bundle on this device, or a process in a
   worker. A smaller view, a file the program wrote and a bundle from a server read on the engine's

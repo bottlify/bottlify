@@ -7,9 +7,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
-import { STARTUPINFO, readStartupInfo, writeStartupInfo } from './startup-info.js';
+import { readStartupInfo, startupInfoLayout, writeStartupInfo } from './startup-info.js';
 import { createEnvironmentFunctions } from './environment.js';
 import { argBytesOf } from '../../../system/signature.js';
+
+const STARTUPINFO = startupInfoLayout.at(4);
 
 /** A parent's STARTUPINFO, as Wine's kernel32 test_Startup fills it. */
 function parentStartup({ flags = 1, desktop = 0, title = 0, handles = [0, 0, 0] } = {}){
@@ -30,7 +32,7 @@ function parentStartup({ flags = 1, desktop = 0, title = 0, handles = [0, 0, 0] 
     view.setUint32(STARTUPINFO.STD_INPUT, handles[0], true);
     view.setUint32(STARTUPINFO.STD_OUTPUT, handles[1], true);
     view.setUint32(STARTUPINFO.STD_ERROR, handles[2], true);
-    return bytes;
+    return /** @type {const} */ ([guestOver(bytes), 0]);
 }
 
 const strings = new Map([[0x100, 'winsta0\\default'], [0x200, 'I\'m the title string'],
@@ -39,7 +41,7 @@ const strings = new Map([[0x100, 'winsta0\\default'], [0x200, 'I\'m the title st
 const readText = address=>/** @type {string} */ (strings.get(address));
 
 test('the child reads back every field its parent handed CreateProcess', ()=>{
-    const record = readStartupInfo(parentStartup({ desktop: 0x100, title: 0x200 }), readText,
+    const record = readStartupInfo(...parentStartup({ desktop: 0x100, title: 0x200 }), readText,
         null);
     assert.deepEqual(record, {
         flags: 1, x: 0x34343434, y: 0x45454545, xSize: 0x56565656, ySize: 0x67676767,
@@ -51,12 +53,12 @@ test('the child reads back every field its parent handed CreateProcess', ()=>{
     const bytes = new Uint8Array(STARTUPINFO.SIZE);
     writeStartupInfo(guestOver(bytes), 0, record, { desktop: 0x900, title: 0x980 });
     const view = new DataView(bytes.buffer);
-    const original = new DataView(parentStartup().buffer);
+    const [original] = parentStartup();
     for (const at of [STARTUPINFO.CB, STARTUPINFO.X, STARTUPINFO.Y, STARTUPINFO.X_SIZE,
         STARTUPINFO.Y_SIZE, STARTUPINFO.X_COUNT_CHARS, STARTUPINFO.Y_COUNT_CHARS,
         STARTUPINFO.FILL_ATTRIBUTE, STARTUPINFO.FLAGS])
     {
-        assert.equal(view.getUint32(at, true), original.getUint32(at, true), `at ${at}`);
+        assert.equal(view.getUint32(at, true), original.u32(at), `at ${at}`);
     }
     assert.equal(view.getUint16(STARTUPINFO.SHOW_WINDOW, true), 1);
     assert.equal(view.getUint32(STARTUPINFO.DESKTOP, true), 0x900);
@@ -64,11 +66,11 @@ test('the child reads back every field its parent handed CreateProcess', ()=>{
 });
 
 test('a NULL desktop is the parent\'s, a NULL title none, an empty string itself', ()=>{
-    assert.equal(readStartupInfo(parentStartup(), readText, 'winsta0\\default').desktop,
+    assert.equal(readStartupInfo(...parentStartup(), readText, 'winsta0\\default').desktop,
         'winsta0\\default');
-    assert.equal(readStartupInfo(parentStartup(), readText, null).desktop, null);
-    assert.equal(readStartupInfo(parentStartup(), readText, null).title, null);
-    const empty = readStartupInfo(parentStartup({ desktop: 0x300, title: 0x300 }), readText,
+    assert.equal(readStartupInfo(...parentStartup(), readText, null).desktop, null);
+    assert.equal(readStartupInfo(...parentStartup(), readText, null).title, null);
+    const empty = readStartupInfo(...parentStartup({ desktop: 0x300, title: 0x300 }), readText,
         'winsta0\\default');
     assert.equal(empty.desktop, '');
     assert.equal(empty.title, '');
@@ -76,16 +78,16 @@ test('a NULL desktop is the parent\'s, a NULL title none, an empty string itself
 
 test('the standard handles are the child\'s only with STARTF_USESTDHANDLES', ()=>{
     const handles = [0xffffffff, 0x44, 0x48];
-    assert.deepEqual(readStartupInfo(parentStartup({ flags: 0x101, handles }), readText, null)
+    assert.deepEqual(readStartupInfo(...parentStartup({ flags: 0x101, handles }), readText, null)
         .stdInput, 0xffffffff);
-    const without = readStartupInfo(parentStartup({ flags: 1, handles }), readText, null);
+    const without = readStartupInfo(...parentStartup({ flags: 1, handles }), readText, null);
     assert.deepEqual([without.stdInput, without.stdOutput, without.stdError], [0, 0, 0]);
 });
 
 test('GetStartupInfoA and W answer the record, their strings in their width and kept', ()=>{
     const memory = new Uint8Array(0x2000);
     let next = 0x1000;
-    const record = readStartupInfo(parentStartup({ desktop: 0x100, title: 0x200 }), readText,
+    const record = readStartupInfo(...parentStartup({ desktop: 0x100, title: 0x200 }), readText,
         null);
     const fns = createEnvironmentFunctions({
         guest: guestOver(memory),
@@ -125,4 +127,35 @@ test('GetStartupInfoA and W answer the record, their strings in their width and 
     assert.equal(text(view.getUint32(0x100 + STARTUPINFO.TITLE, true), true),
         'I\'m the title string');
     assert.equal(argBytesOf(fns.GetStartupInfoW), 4);
+});
+
+test('a 64-bit child reads at its width what its parent handed it at that width', ()=>{
+    // winbase.h under _WIN64: the strings at 16 and 24, dwX at 32, dwFlags at 60, the standard
+    // handles at 80, 88 and 96, 104 bytes in all.
+    const S = startupInfoLayout.at(8);
+    assert.deepEqual([S.DESKTOP, S.TITLE, S.X, S.FLAGS, S.SHOW_WINDOW, S.STD_INPUT, S.STD_OUTPUT,
+        S.STD_ERROR, S.SIZE], [16, 24, 32, 60, 64, 80, 88, 96, 104]);
+    const guest = guestOver(new Uint8Array(0x2000), 8);
+    guest.setPtr(S.TITLE, 0x200);
+    guest.set32(S.X, 7);
+    guest.set32(S.FLAGS, 0x101);
+    guest.set16(S.SHOW_WINDOW, 1);
+    guest.setIptr(S.STD_INPUT, -1);
+    guest.setPtr(S.STD_OUTPUT, 0x44);
+    guest.setPtr(S.STD_ERROR, 0x48);
+    const record = readStartupInfo(guest, 0, readText, null);
+    let next = 0x1000;
+    const fns = createEnvironmentFunctions({
+        guest, setLastError: ()=>{}, commandLine: ()=>'', environment: ()=>({}),
+        startup: ()=>record,
+        allocate: bytes=>(next += bytes) - bytes,
+    });
+    const at = 0x400;
+    guest.fill(at, 0xee, S.SIZE + 1);
+    fns.GetStartupInfoW.handler([at]);
+    assert.deepEqual([guest.u32(at), guest.ptr(at + S.DESKTOP), guest.u32(at + S.X),
+        guest.u16(at + S.SHOW_WINDOW), guest.u8(at + S.SIZE)], [104, 0, 7, 1, 0xee]);
+    assert.equal(guest.wstr(guest.ptr(at + S.TITLE), 80), 'I\'m the title string');
+    assert.deepEqual([S.STD_INPUT, S.STD_INPUT + 4, S.STD_OUTPUT, S.STD_OUTPUT + 4, S.STD_ERROR]
+        .map(field=>guest.u32(at + field)), [0xffffffff, 0xffffffff, 0x44, 0, 0x48]);
 });

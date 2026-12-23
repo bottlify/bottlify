@@ -13,20 +13,15 @@
  * Reading and writing them lives here too, so that the layouts and the code
  * that uses them cannot drift apart.
  */
-import { paramsOf, wideParams } from '../common/pointers.js';
-import { POINT, RECT as RECT_LAYOUT, fieldOf, highOf, struct, union }
-    from '../../../system/layout.js';
+import { carried, wideParams } from '../common/pointers.js';
+import { verifyGuestRange } from '../../../system/port.js';
+import {
+    POINT, RECT as RECT_LAYOUT, WNDCLASSA as WNDCLASSA_LAYOUT, WNDCLASS_FIELDS, fieldOf, highOf,
+    struct, union, read, write,
+} from '../../../system/layout.js';
 
 /** @typedef {import('../../../system/layout.js').Table} Table */
 
-/** WNDCLASSA's fields, which WNDCLASSEXA has between its cbSize and its hIconSm. */
-const WNDCLASS_FIELDS = /** @type {const} */ ([
-    ['style', 'u32'], ['lpfnWndProc', 'ptr'], ['cbClsExtra', 'i32'], ['cbWndExtra', 'i32'],
-    ['hInstance', 'ptr'], ['hIcon', 'handle'], ['hCursor', 'handle'],
-    ['hbrBackground', 'handle'], ['lpszMenuName', 'ptr'], ['lpszClassName', 'ptr'],
-]);
-/** WNDCLASSA, the classic form RegisterClassA takes. */
-const WNDCLASSA_LAYOUT = struct(WNDCLASS_FIELDS);
 /**
  * WNDCLASSEXA. Not WNDCLASSA with two fields bolted on: cbSize comes first, so
  * at 32 bits every other field sits four bytes further along than its classic
@@ -155,8 +150,13 @@ const wideField = (layout, name)=>fieldOf(layout, name)?.size === 8;
  * @param {Table} layout @param {Record<string, number>} values
  */
 export function putFields(view, base, layout, values){
-    for (const [name, value] of Object.entries(values))
+    for (const name in values)
     {
+        if (!Object.hasOwn(values, name))
+        {
+            continue;
+        }
+        const value = values[name];
         const at = base + layout[name];
         view.setUint32(at, value >>> 0, true);
         if (wideField(layout, name))
@@ -175,9 +175,19 @@ export function putFields(view, base, layout, values){
  * @param {Table} layout @param {Record<string, number>} values
  */
 export function writeFields(memory, address, layout, values){
-    for (const [name, value] of Object.entries(values))
+    for (const name in values)
     {
+        if (!Object.hasOwn(values, name))
+        {
+            continue;
+        }
+        const value = values[name];
         const at = address + layout[name];
+        if (typeof value === 'bigint')
+        {
+            memory.setIptr(at, value);
+            continue;
+        }
         memory.set32(at, value);
         if (wideField(layout, name))
         {
@@ -185,6 +195,20 @@ export function writeFields(memory, address, layout, values){
                 /** @type {'ptr' | 'handle'} */ (fieldOf(layout, name)?.kind)));
         }
     }
+}
+
+/**
+ * An MSLLHOOKSTRUCT or KBDLLHOOKSTRUCT put together before its process's width is known: its
+ * dwords, then dwExtraInfo in eight bytes (`lowLevelLayout`, windows.js, lays it out).
+ *
+ * @param {number[]} dwords @param {number | bigint} [extra]
+ */
+export function lowLevelBytes(dwords, extra = 0){
+    const bytes = new Uint8Array(dwords.length * 4 + 8);
+    const view = new DataView(bytes.buffer);
+    dwords.forEach((value, at)=>view.setUint32(at * 4, value, true));
+    view.setBigUint64(dwords.length * 4, BigInt.asUintN(64, BigInt(extra)), true);
+    return bytes;
 }
 
 /** @typedef {import('../../../system/port.js').Port} StructMemory */
@@ -273,6 +297,41 @@ export function writeWindowClass(memory, address, fields, layouts = userLayouts(
 }
 
 /**
+ * The window losing activation and whether a click caused the change.
+ * @param {StructMemory} memory @param {number} address @param {UserLayouts} layouts
+ * @param {boolean} mouse @param {number} active
+ */
+export function writeActivation(memory, address, layouts, mouse, active){
+    const layout = layouts.CBTACTIVATESTRUCT;
+    verifyGuestRange(memory, address, layout.SIZE, 'write');
+    memory.set32(address + layout.fMouse, mouse ? 1 : 0);
+    if (layouts.pointerSize === 8)
+    {
+        memory.set32(address + layout.fMouse + 4, 0);
+    }
+    write(memory, address, layout, 'hWndActive', active);
+}
+
+/**
+ * A WH_MOUSE hook reads the point and the hit in its own process.
+ * @param {StructMemory} memory @param {number} address @param {UserLayouts} layouts
+ * @param {{ x: number, y: number, hwnd: number }} entry @param {number} hit
+ */
+export function writeMouseHook(memory, address, layouts, entry, hit){
+    const layout = layouts.MOUSEHOOKSTRUCT;
+    verifyGuestRange(memory, address, layout.SIZE, 'write');
+    memory.set32(address + layout.ptX, entry.x | 0);
+    memory.set32(address + layout.ptY, entry.y | 0);
+    write(memory, address, layout, 'hwnd', entry.hwnd >>> 0);
+    memory.set32(address + layout.wHitTestCode, hit);
+    if (layouts.pointerSize === 8)
+    {
+        memory.set32(address + layout.wHitTestCode + 4, 0);
+    }
+    write(memory, address, layout, 'dwExtraInfo', 0);
+}
+
+/**
  * @typedef {Object} MessageFields
  * @property {number} hwnd
  * @property {number} message
@@ -292,30 +351,32 @@ export function writeWindowClass(memory, address, fields, layouts = userLayouts(
  */
 export function writeMessage(memory, address, message, layouts = userLayouts(4)){
     const layout = layouts.MSG;
-    const bytes = new Uint8Array(layout.SIZE);
-    putFields(new DataView(bytes.buffer), 0, layout, {
-        hwnd: message.hwnd,
-        message: message.message,
-        wParam: message.wParam,
-        lParam: message.lParam,
-        time: message.time,
-        ptX: message.x,
-        ptY: message.y,
-    });
-    // What a 64-bit poster passed that the dwords do not say goes back whole.
-    const [w, l] = layouts.pointerSize === 8 ? paramsOf(message) : [0, 0];
-    const view = new DataView(bytes.buffer);
-    if (typeof w === 'bigint')
+    // Check the destination before the first store. Clear the alignment gap
+    // after message at 64 bits. The system owns lPrivate after ptY.
+    verifyGuestRange(memory, address, layout.ptY + 4, 'write');
+    const wide = layouts.pointerSize === 8;
+    write(memory, address, layout, 'hwnd', message.hwnd);
+    memory.set32(address + layout.message, message.message);
+    if (wide)
     {
-        view.setBigUint64(layout.wParam, w, true);
+        memory.set32(address + layout.message + 4, 0);
     }
-    if (typeof l === 'bigint')
+    write(memory, address, layout, 'wParam', wide
+        ? carried(message.wParam, message.wide?.w) ?? message.wParam : message.wParam);
+    // A carried LPARAM supplies both words, even a zero high word for
+    // an address above 2 GiB. Only a lone dword widens like a handle.
+    const whole = wide ? carried(message.lParam, message.wide?.l) : undefined;
+    if (whole !== undefined)
     {
-        view.setBigUint64(layout.lParam, l, true);
+        memory.set64(address + layout.lParam, whole);
     }
-    // The 32-bit MSG ends at the point; a 64-bit one's lPrivate after it is
-    // the system's, and left as the caller had it.
-    memory.setBytes(address, bytes.subarray(0, layout.ptY + 4));
+    else
+    {
+        write(memory, address, layout, 'lParam', message.lParam);
+    }
+    memory.set32(address + layout.time, message.time);
+    memory.set32(address + layout.ptX, message.x);
+    memory.set32(address + layout.ptY, message.y);
 }
 
 /**
@@ -449,3 +510,50 @@ export function readRect(memory, address){
 /** ICONINFO, what GetIconInfo fills: the two bitmaps are handles at the process's width. */
 export const ICONINFO = struct([['fIcon', 'i32'], ['xHotspot', 'u32'], ['yHotspot', 'u32'],
     ['hbmMask', 'handle'], ['hbmColor', 'handle']]);
+
+/** MENUITEMINFO in either spelling; a program compiled before hbmpItem ends there. */
+export const MENUITEMINFO = struct([['cbSize', 'u32'], ['fMask', 'u32'], ['fType', 'u32'],
+    ['fState', 'u32'], ['wID', 'u32'], ['hSubMenu', 'handle'], ['hbmpChecked', 'handle'],
+    ['hbmpUnchecked', 'handle'], ['dwItemData', 'iptr'], ['dwTypeData', 'ptr'], ['cch', 'u32'],
+    ['hbmpItem', 'handle']]);
+/** MENUBARINFO, whose last member is two bits: the bar and an item of it have the focus. */
+export const MENUBARINFO = struct([['cbSize', 'u32'], ['rcBar', RECT_LAYOUT],
+    ['hMenu', 'handle'], ['hwndMenu', 'handle'], ['focused', 'u32']]);
+export const TRACKMOUSEEVENT = struct([['cbSize', 'u32'], ['dwFlags', 'u32'],
+    ['hwndTrack', 'handle'], ['dwHoverTime', 'u32']]);
+export const CURSORINFO = struct([['cbSize', 'u32'], ['flags', 'u32'], ['hCursor', 'handle'],
+    ['ptScreenPos', POINT]]);
+export const HIGHCONTRAST = struct([['cbSize', 'u32'], ['dwFlags', 'u32'],
+    ['lpszDefaultScheme', 'ptr']]);
+export const FLASHWINFO = struct([['cbSize', 'u32'], ['hwnd', 'handle'], ['dwFlags', 'u32'],
+    ['uCount', 'u32'], ['dwTimeout', 'u32']]);
+export const COPYDATASTRUCT = struct([['dwData', 'iptr'], ['cbData', 'u32'], ['lpData', 'ptr']]);
+export const BSMINFO = struct([['cbSize', 'u32'], ['hdesk', 'handle'], ['hwnd', 'handle'],
+    ['luid', 'u32', 2]]);
+export const RAWINPUTDEVICE = struct([['usUsagePage', 'u16'], ['usUsage', 'u16'],
+    ['dwFlags', 'u32'], ['hwndTarget', 'handle']]);
+export const RAWINPUTHEADER = struct([['dwType', 'u32'], ['dwSize', 'u32'], ['hDevice', 'handle'],
+    ['wParam', 'ptr']]);
+export const RAWINPUTDEVICELIST = struct([['hDevice', 'handle'], ['dwType', 'u32']]);
+
+/**
+ * A structure's fields in guest memory by name, laid out at the process's width. An `iptr` past
+ * 2^53 is a bigint, the program's own word, which is kept and handed back and never counted with.
+ *
+ * @param {StructMemory} memory @param {import('../../../system/layout.js').Layout} layout
+ * @returns {{ readonly at: Table, readonly SIZE: number,
+ *     get: (address: number, name: string) => number,
+ *     put: (address: number, values: Record<string, number>) => void }}  `at`: each field's offset.
+ */
+export const structIn = (memory, layout)=>{
+    const table = layout.at(memory.pointerSize);
+    return {
+        at: table,
+        SIZE: table.SIZE,
+        /** @param {number} address @param {string} name @returns {number} */
+        get: (address, name)=>/** @type {number} */ (read(memory, address, table, name)),
+        /** @param {number} address @param {Record<string, number>} values */
+        put: (address, values)=>Object.entries(values)
+            .forEach(([name, value])=>write(memory, address, table, name, value)),
+    };
+};

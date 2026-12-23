@@ -156,9 +156,9 @@ function writeVector(state, operand, width, address, value){
  * @param {number} at @param {number} width @param {Uint8Array} value
  * @param {import('./ir.js').Memory} memory */
 export function storeVector(at, width, value, memory){
-    // Both ends first: a store over a page edge that faults writes nothing.
-    memory.read(at, 1);
-    memory.read((at + width - 1) >>> 0, 1);
+    // The whole of it first: a store over a page edge that faults writes nothing, and its
+    // fault says a store, at the first byte it could not reach.
+    memory.probeStore?.(at, width);
     for (let i = 0; i < width; i++)
     {
         memory.write(at + i, 1, value[i] & 0xff);

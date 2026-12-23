@@ -27,7 +27,7 @@ import { Local, STATE_PARAMS } from './region.js';
 import { registerLocal } from './width.js';
 import { belowFourGiB, inFrame, ramAt, takeFrames } from './memory.js';
 import { pageFlagsAt } from './bases.js';
-import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
+import { STORE_FLAGS } from '../runtime/pages.js';
 
 /** @typedef {import('./region.js').RegionEmitter} E */
 /** @typedef {import('../region.js').Block} Block */
@@ -146,9 +146,9 @@ export function emitCopyAtOnce(e, block, loop, doneLabel, emitCompare, profile){
     b.op(I32.leS);
     out();
     rangeFlags(e, esi, bytes);
-    b.i32const(PageFlag.INACCESSIBLE).op(I32.and);
+    b.i32const(e.context.shut).op(I32.and);
     rangeFlags(e, edi, bytes);
-    b.i32const(PageFlag.INACCESSIBLE | STORE_FLAGS).op(I32.and).op(I32.or);
+    b.i32const(e.context.shut | STORE_FLAGS).op(I32.and).op(I32.or);
     out();
     takeFrames(e, esi, bytes);
     takeFrames(e, edi, bytes);
@@ -338,9 +338,9 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
     b.op(I32.leS);
     out();
     rangeFlags(e, from, turns);
-    b.i32const(PageFlag.INACCESSIBLE).op(I32.and);
+    b.i32const(e.context.shut).op(I32.and);
     rangeFlags(e, to, turns);
-    b.i32const(PageFlag.INACCESSIBLE | STORE_FLAGS).op(I32.and).op(I32.or);
+    b.i32const(e.context.shut | STORE_FLAGS).op(I32.and).op(I32.or);
     out();
     // Both runs lie below 4 GiB, as tested above.
     belowFourGiB(e, ()=>{

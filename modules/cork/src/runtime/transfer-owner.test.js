@@ -6,7 +6,6 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMemory } from '@bottlify/cellar';
 import { eflagsOf } from '../emit/flags.js';
 import { machine, random, translateUntil, untilTranslatorsLoaded }
     from '../testing/seeded-pieces.js';
@@ -16,7 +15,7 @@ import { createEntries, slotOf } from './entries.js';
 import { PAGE, Tables, executorBytes, executorLayout, ownLayout, pagesFor, sharedLayout,
     tablesSize } from './layout.js';
 import { createCorkRuntime } from './runtime.js';
-import { SHARED_CODE_BYTES } from './shared-code.js';
+import { sharedCodeBytes } from './shared-code.js';
 
 const CALLER = 0x1000;
 const TARGET = 0x2100;
@@ -25,7 +24,6 @@ const STACK = 0x80000;
 const JUMP = [0xff, 0xe1]; // jmp ecx
 const placed = { dispatch: true, relinkQuiet: 0, relinkRegions: 1 };
 const requiresTable = { skip: !features().tailCalls && 'no wasm function table' };
-const run = await createMemory({ memory: { hot: 4 << 20 } });
 
 /** @param {number} n */
 const le = n=>[0, 8, 16, 24].map(shift=>n >>> shift & 255);
@@ -36,7 +34,7 @@ function machines(bits, config, count = 1){
     const base = pagesFor(own, tablesSize(own)) * PAGE;
     const at = base + (count - 1) * executorBytes(own);
     const shared = count > 1;
-    const initial = Math.ceil((at + (shared ? SHARED_CODE_BYTES : 0)) / PAGE);
+    const initial = Math.ceil((at + (shared ? sharedCodeBytes(2) : 0)) / PAGE);
     const memory = new WebAssembly.Memory({ initial, maximum: initial, shared });
     const bytes = new Uint8Array(memory.buffer, own.ramBase);
     const view = new DataView(memory.buffer);
@@ -47,7 +45,7 @@ function machines(bits, config, count = 1){
         const runtime = createCorkRuntime({
             memory, layout, sharedLayout: shared ? sharedLayout(own) : undefined,
             config: { checkTransfers: true, leafCalls: false, ...config, ...shared
-                ? { sharedCode: { at, index, identity: run.identities.join() } } : {} },
+                ? { sharedCode: { at, index } } : {} },
             read: address=>bytes[address],
             imports: { trap: ()=>0, rdtsc: ()=>0 },
         });
@@ -160,10 +158,15 @@ test('a predicted call in a loop checks its own copy of a shared callee', requir
                 assert.ok(bytes);
                 const saved = unpackRegion(bytes);
                 assert.ok(saved?.privateLabels);
-                assert.equal(saved.privateLabels.length, 2);
-                assert.equal(saved.labels.filter(([at])=>at === TARGET).length, 1);
-                saved.privateLabels[0][1] = CALLER;
-                await store.put(key, packRegion(saved));
+                assert.equal(saved.privateLabels.length, 4);
+                assert.equal(Array.from(saved.labels).filter((at, i)=>i % 2 === 0
+                    && at === TARGET).length, 1);
+                const { module, labels, cut, closed, entryTop, instructions, exportName, moduleKey,
+                    linked, shape, privateLabels: [label, , ...second] } =
+                    /** @type {{ privateLabels: Uint32Array } & typeof saved} */ (saved);
+                await store.put(key, packRegion({ module, labels, cut, closed, entryTop,
+                    instructions, exportName, moduleKey, linked, shape,
+                    privateLabels: [label, CALLER, ...second] }));
             }
         }
     });
@@ -220,14 +223,13 @@ for (const bits of /** @type {const} */ ([32, 64]))
             clean(runtime, 'tail');
         });
 
-    test(`a region reaching the stack keeps its other page watched, ${bits}-bit`, async()=>{
+    test(`a region entered on the stack keeps its other page watched, ${bits}-bit`, async()=>{
         const { runtime, translate, set, bytes, layout, view } = machines(bits, {})[0];
         runtime.noteStack(STACK, 4096);
-        bytes[STACK] = 0xf4;
+        bytes.set([0xb8, ...le(1), 0xf4], TARGET);
         await translate(0x2000, [0xf4]);
-        // The jump onto the stack drops the loose neighbour at 0x2000.
-        const target = [0xb8, ...le(1), 0xe9, ...le(STACK - TARGET - 10)];
-        await translate(TARGET, target);
+        // Code on the stack, running on at TARGET, drops the loose neighbour at 0x2000.
+        await translate(STACK, [0xe9, ...le(TARGET - STACK - 5)]);
         assert.equal(runtime.entryOf(0x2000), -1);
         await translate(CALLER, [0xbf, ...le(TARGET + 1), 0xc6, 7, 2, ...JUMP]);
         set(1, TARGET);
@@ -238,7 +240,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         bytes[TARGET + 1] = 2;
         runtime.codeWritten(TARGET + 1, 1);
         assert.equal(runtime.entryOf(TARGET), -1);
-        runtime.noteHot(STACK);
+        runtime.noteHot(TARGET);
         await runtime.translatePending();
         assert.equal(runtime.run(runtime.entryOf(TARGET), 100).kind, 'halt');
         assert.equal(view.getUint32(layout.regs, true), 2);

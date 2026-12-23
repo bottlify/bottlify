@@ -803,8 +803,8 @@ export function createTextureEnvironment(){
 }
 
 /**
- * A copy for the attribute stack: glTexEnv writes the combiner's source and
- * operand slots in place, and replaces the colour.
+ * A copy for the attribute stack. glTexEnv writes the colour and the
+ * combiner's source and operand slots in place.
  *
  * @param {TextureEnvironment} env @returns {TextureEnvironment}
  */

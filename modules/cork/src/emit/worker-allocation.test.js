@@ -9,27 +9,11 @@ import { test } from 'node:test';
 import { Session } from 'node:inspector/promises';
 import { bytesPerCall } from '../../../../tools/fixtures/allocation.mjs';
 import { MODE_64 } from '../decode/decoder.js';
-import { RUNTIME_HELPERS } from '../helpers.js';
 import { formRegion } from '../region.js';
 import { ownLayout } from '../runtime/layout.js';
-import { Writer, valueBytes } from '../runtime/values.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { closeTables, i32Table, openTables } from './workspace.js';
 import { emitRegion, finishModule, prepareModule } from './region.js';
-
-test('a relink signature walks the helper records without making field pairs', async t=>{
-    const form = { helpers: RUNTIME_HELPERS.slice(0, 64) };
-    const bytes = valueBytes(form);
-    const writer = new Writer(bytes, 0, true);
-    const allocated = await bytesPerCall(()=>{
-        writer.at = 0;
-        writer.value(form);
-    }, { calls: 100 });
-    assert.ok(writer.same);
-    assert.equal(writer.at, bytes.length);
-    t.diagnostic(`${allocated} bytes/signature`);
-    assert.ok(allocated < 1024);
-});
 
 test('a repeated workspace layout reuses its table headers', async t=>{
     const allocated = await bytesPerCall(()=>{

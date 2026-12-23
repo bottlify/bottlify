@@ -59,7 +59,7 @@ async function relinked(seed, reads, between){
     }
     await translateUntil(m, ()=>starts.every(at=>m.runtime.entryOf(at) >= 0));
     const texts = starts.map(at=>/** @type {any} */ (m.runtime)
-        .recordOf(m.runtime.entryOf(at)).summaryText);
+        .recordOf(m.runtime.entryOf(at)).summary);
     assert.equal(m.runtime.diagnostics().relinked, 0);
     between?.(whole, keys());
     await translateUntil(m, ()=>{
@@ -73,6 +73,7 @@ async function relinked(seed, reads, between){
     await m.runtime.flush();
     const said = keys().map(key=>{
         const region = unpackRegion(/** @type {Uint8Array} */ (whole.getNow?.(key)));
+        assert.match(String(region?.options), /^[0-9a-f]{16}$/, 'what it was emitted under');
         return { key, linked: region?.linked, labels: region?.labels, shape: region?.shape };
     });
     await whole.close();
@@ -85,9 +86,9 @@ test('a relink stores the summary it read from the region\'s record, as one kept
         for (const seed of [3, 17, 40])
         {
             const kept = await relinked(seed, 'never');
-            assert.ok(kept.texts.every(text=>typeof text === 'string'));
+            assert.ok(kept.texts.every(words=>words instanceof Uint32Array));
             assert.equal(kept.said.length, starts.length);
-            assert.ok(kept.said.every(one=>one.linked && one.shape?.summaryText));
+            assert.ok(kept.said.every(one=>one.linked && one.shape?.summary));
             for (const reads of /** @type {Reads[]} */ (['now', 'later']))
             {
                 const read = await relinked(seed, reads);
@@ -103,6 +104,6 @@ test('a region whose record is gone, or is of other bytes, is stored again with 
             store.forget(gone);
             store.put(other, store.getNow(rest[0]));
         });
-        assert.deepEqual(said.map(one=>[one.linked, one.shape?.summaryText !== undefined]),
+        assert.deepEqual(said.map(one=>[one.linked, one.shape?.summary !== undefined]),
             starts.map((_, i)=>[true, i > 1]));
     });

@@ -140,7 +140,7 @@ export function createWaitFunctions(host){
                 const list = wholeAddress(handles);
                 for (let at = 0; at < total; at++)
                 {
-                    if (standard(guest.u32(list + at * 4)))
+                    if (standard(guest.ptr(list + at * guest.pointerSize)))
                     {
                         return STATUS.INVALID_HANDLE;
                     }

@@ -20,7 +20,7 @@ import { writeRecords } from '../../../system/records.js';
  * with fOwn gives back its handle when the last reference goes.
  */
 
-import { after } from '../user32/controls.js';
+import { after } from '../common/after.js';
 import { ICONINFO } from '../user32/structs.js';
 import { BITMAP_LAYOUT } from '../gdi32/structs.js';
 import { decodeJpeg } from '../../media/internal/jpeg.js';
@@ -29,6 +29,10 @@ import { decodeGifIndexed, isGif } from '../../media/internal/gif.js';
 import { GuestStream } from '../common/guest-stream.js';
 import { OwnedBytes } from '../common/owned-bytes.js';
 import { wholeAddress } from '../common/pointers.js';
+import { DISPPARAMS, VARIANT } from '../common/variant.js';
+import { IUNKNOWN_METHODS } from '../ole32/objects.js';
+import { struct, union } from '../../../system/layout.js';
+import { partsOf } from '../../../system/signature.js';
 import { WHOLE, withGuestBytes } from '../common/guest.js';
 import { guestFields } from '../../../system/port.js';
 import { roomDenied } from '../../../system/byte-range.js';
@@ -75,7 +79,11 @@ const DISPATCH_PROPERTYGET = 2;
 const DISPATCH_PROPERTYPUT = 4;
 const VT_I2 = 2;
 const VT_I4 = 3;
-const VARIANT_BYTES = 16;
+/** PICTDESC (olectl.h): a bitmap's palette or a metafile's extent follows the handle. */
+const PICTDESC = struct([['cbSizeofstruct', 'u32'], ['picType', 'u32'], ['handle', 'ptr'],
+    [null, union([['hpal', 'ptr'], [['xExt', 'i32'], ['yExt', 'i32']]])]]);
+/** The least size taken: through the handle, as its 32-bit form is laid out. */
+const PICTDESC_LEAST = 12;
 
 /** The screen's pixels an inch, and HIMETRIC units an inch. */
 const PIXELS_PER_INCH = 96;
@@ -188,6 +196,9 @@ class PictureBlock extends GuestStream {
 /** @param {PictureHost} host */
 export function createPictureObjects(host){
     const { guest } = host;
+    const PV = VARIANT.at(guest.pointerSize);
+    const DP = DISPPARAMS.at(guest.pointerSize);
+    const PD = PICTDESC.at(guest.pointerSize);
     const iconLayout = ICONINFO.at(guest.pointerSize);
     /**
      * Guest memory holding `bytes` (or that many zeroes, made in the block)
@@ -571,33 +582,38 @@ export function createPictureObjects(host){
         return result;
     };
 
-    /** @param {string} name @param {number} argBytes @param {(state: PictureState) => number} get */
-    const getter = (name, argBytes, get)=>({
-        name, argBytes,
+    /**
+     * @param {string} sig  one out, a dword or a handle as the signature says
+     * @param {(state: PictureState) => number} get
+     */
+    const getter = (sig, get)=>({
+        sig, name: partsOf(sig).name,
         /** @param {{ state: PictureState }} object @param {number[]} args */
         invoke: (object, [out])=>{
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            guest.set32(out, get(object.state));
+            if (sig.includes('HDC'))
+            {
+                guest.setPtr(out, get(object.state));
+            }
+            else
+            {
+                guest.set32(out, get(object.state));
+            }
             return S_OK;
         },
     });
 
-    const IUNKNOWN = [
-        { name: 'QueryInterface', argBytes: 12, builtin: 'queryInterface' },
-        { name: 'AddRef', argBytes: 4, builtin: 'addRef' },
-        { name: 'Release', argBytes: 4, builtin: 'release' },
-    ];
-
     const PICTURE_METHODS = Object.freeze([
-        ...IUNKNOWN,
-        getter('get_Handle', 8, state=>state.handle),
-        { name: 'get_hPal', argBytes: 8,
+        ...IUNKNOWN_METHODS,
+        getter('HRESULT get_Handle(OLE_HANDLE *pHandle)', state=>state.handle),
+        { sig: 'HRESULT get_hPal(OLE_HANDLE *phPal)',
+            name: 'get_hPal',
             /** @param {{ state: PictureState }} object @param {number[]} args */
             invoke: ({ state }, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -609,22 +625,27 @@ export function createPictureObjects(host){
                 guest.set32(out, state.hpal);
                 return S_OK;
             } },
-        { name: 'get_Type', argBytes: 8,
+        { sig: 'HRESULT get_Type(SHORT *pType)',
+            name: 'get_Type',
             /** @param {{ state: PictureState }} object @param {number[]} args */
             invoke: ({ state }, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
                 guest.set16(out, state.type);
                 return S_OK;
             } },
-        getter('get_Width', 8, state=>state.width),
-        getter('get_Height', 8, state=>state.height),
-        { name: 'Render', argBytes: 44,
-            /** @param {{ state: PictureState }} object @param {number[]} args */
-            invoke: ({ state }, args)=>render(state, args) },
-        { name: 'set_hPal', argBytes: 8,
+        getter('HRESULT get_Width(OLE_XSIZE_HIMETRIC *pWidth)', state=>state.width),
+        getter('HRESULT get_Height(OLE_YSIZE_HIMETRIC *pHeight)', state=>state.height),
+        { sig: 'HRESULT Render(HDC hDC, LONG x, LONG y, LONG cx, LONG cy, OLE_XPOS_HIMETRIC '
+                + 'xSrc, OLE_YPOS_HIMETRIC ySrc, OLE_XSIZE_HIMETRIC cxSrc, OLE_YSIZE_HIMETRIC '
+                + 'cySrc, LPCRECT pRcWBounds)',
+        name: 'Render',
+        /** @param {{ state: PictureState }} object @param {number[]} args */
+        invoke: ({ state }, args)=>render(state, args) },
+        { sig: 'HRESULT set_hPal(OLE_HANDLE hPal)',
+            name: 'set_hPal',
             /** @param {{ state: PictureState }} object @param {number[]} args */
             invoke: ({ state }, [palette])=>{
                 if (state.type !== PICTYPE.BITMAP)
@@ -634,47 +655,52 @@ export function createPictureObjects(host){
                 state.hpal = palette >>> 0;
                 return S_OK;
             } },
-        getter('get_CurDC', 8, state=>state.curDC),
-        { name: 'SelectPicture', argBytes: 16,
+        getter('HRESULT get_CurDC(HDC *phDC)', state=>state.curDC),
+        { sig: 'HRESULT SelectPicture(HDC hDCIn, HDC *phDCOut, OLE_HANDLE *phBmpOut)',
+            name: 'SelectPicture',
             /** @param {{ state: PictureState }} object @param {number[]} args */
             invoke: ({ state }, [hdc, dcOut, bitmapOut])=>{
                 if (state.type !== PICTYPE.BITMAP)
                 {
                     return E_FAIL;
                 }
-                if ((dcOut >>> 0) !== 0)
+                if (dcOut !== 0)
                 {
-                    guest.set32(dcOut, state.curDC);
+                    guest.setPtr(dcOut, state.curDC);
                 }
                 host.gdi32('SelectObject', [hdc, state.handle]);
                 state.curDC = hdc >>> 0;
-                if ((bitmapOut >>> 0) !== 0)
+                if (bitmapOut !== 0)
                 {
                     guest.set32(bitmapOut, state.handle);
                 }
                 return S_OK;
             } },
-        { name: 'get_KeepOriginalFormat', argBytes: 8,
+        { sig: 'HRESULT get_KeepOriginalFormat(BOOL *pKeep)',
+            name: 'get_KeepOriginalFormat',
             /** @param {{ state: PictureState }} object @param {number[]} args */
             invoke: ({ state }, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
                 guest.set32(out, state.keep ? 1 : 0);
                 return S_OK;
             } },
-        { name: 'put_KeepOriginalFormat', argBytes: 8,
+        { sig: 'HRESULT put_KeepOriginalFormat(BOOL keep)',
+            name: 'put_KeepOriginalFormat',
             /** @param {{ state: PictureState }} object @param {number[]} args */
             invoke: ({ state }, [keep])=>{
                 state.keep = (keep >>> 0) !== 0;
                 return S_OK;
             } },
-        { name: 'PictureChanged', argBytes: 4, invoke: ()=>S_OK },
-        { name: 'SaveAsFile', argBytes: 16,
+        { sig: 'HRESULT PictureChanged(void)',
+            name: 'PictureChanged', invoke: ()=>S_OK },
+        { sig: 'HRESULT SaveAsFile(LPSTREAM pStream, BOOL fSaveMemCopy, LONG *pCbSize)',
+            name: 'SaveAsFile',
             /** @param {{ state: PictureState }} object @param {number[]} args */
             invoke: ({ state }, [stream, saveCopy, sizeOut])=>{
-                if ((stream >>> 0) === 0)
+                if (stream === 0)
                 {
                     return E_POINTER;
                 }
@@ -682,10 +708,11 @@ export function createPictureObjects(host){
                 // written as one only when the caller asks for a copy in memory.
                 return writeStream(state, stream, false, (saveCopy >>> 0) !== 0, sizeOut);
             } },
-        { name: 'get_Attributes', argBytes: 8,
+        { sig: 'HRESULT get_Attributes(DWORD *pDwAttr)',
+            name: 'get_Attributes',
             /** @param {{ state: PictureState }} object @param {number[]} args */
             invoke: ({ state }, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
@@ -697,92 +724,102 @@ export function createPictureObjects(host){
     ]);
 
     const DISPATCH_METHODS = Object.freeze([
-        ...IUNKNOWN,
-        { name: 'GetTypeInfoCount', argBytes: 8,
+        ...IUNKNOWN_METHODS,
+        { sig: 'HRESULT GetTypeInfoCount(UINT *pctinfo)',
+            name: 'GetTypeInfoCount',
             /** @param {unknown} object @param {number[]} args */
             invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.set32(out, 0);
                 return S_OK;
             } },
-        { name: 'GetTypeInfo', argBytes: 16, invoke: ()=>DISP_E_BADINDEX },
-        { name: 'GetIDsOfNames', argBytes: 24,
-            /** @param {unknown} object @param {number[]} args */
-            invoke: (object, [, names, count, , out])=>{
-                let hr = S_OK;
-                for (let index = 0; index < (count >>> 0); index++)
+        { sig: 'HRESULT GetTypeInfo(UINT iTInfo, LCID lcid, ITypeInfo **ppTInfo)',
+            name: 'GetTypeInfo', invoke: ()=>DISP_E_BADINDEX },
+        { sig: 'HRESULT GetIDsOfNames(REFIID riid, LPOLESTR *rgszNames, UINT cNames, LCID lcid, '
+                + 'DISPID *rgDispId)',
+        name: 'GetIDsOfNames',
+        /** @param {unknown} object @param {number[]} args */
+        invoke: (object, [, names, count, , out])=>{
+            let hr = S_OK;
+            for (let index = 0; index < (count >>> 0); index++)
+            {
+                const name = guest.wstr(guest.ptr(names + index * guest.pointerSize),
+                    WHOLE).toLowerCase();
+                const id = index === 0 ? DISPIDS.get(name) : undefined;
+                guest.set32(out + index * 4, id ?? -1);
+                if (id === undefined)
                 {
-                    const name = guest.wstr(guest.u32(names + index * 4), WHOLE).toLowerCase();
-                    const id = index === 0 ? DISPIDS.get(name) : undefined;
-                    guest.set32(out + index * 4, id ?? -1);
-                    if (id === undefined)
-                    {
-                        hr = DISP_E_UNKNOWNNAME;
-                    }
+                    hr = DISP_E_UNKNOWNNAME;
                 }
-                return hr;
-            } },
-        { name: 'Invoke', argBytes: 36,
-            /** @param {{ state: PictureState }} object @param {number[]} args */
-            invoke: ({ state }, [member, , , flags, params, result])=>{
-                const id = member | 0;
-                if ((flags & DISPATCH_PROPERTYGET) !== 0 && [0, 2, 3, 4, 5].includes(id))
+            }
+            return hr;
+        } },
+        { sig: 'HRESULT Invoke(DISPID dispIdMember, REFIID riid, LCID lcid, WORD wFlags, '
+                + 'DISPPARAMS *pDispParams, VARIANT *pVarResult, EXCEPINFO *pExcepInfo, UINT '
+                + '*puArgErr)',
+        name: 'Invoke',
+        /** @param {{ state: PictureState }} object @param {number[]} args */
+        invoke: ({ state }, [member, , , flags, params, result])=>{
+            const id = member | 0;
+            if ((flags & DISPATCH_PROPERTYGET) !== 0 && [0, 2, 3, 4, 5].includes(id))
+            {
+                if (result === 0)
                 {
-                    if ((result >>> 0) === 0)
-                    {
-                        return S_OK;
-                    }
-                    const value = id === 0 ? state.handle : id === 2 ? state.hpal
-                        : id === 3 ? state.type : id === 4 ? state.width : state.height;
-                    guest.fill(result, 0, VARIANT_BYTES);
-                    guest.set16(result, id === 3 ? VT_I2 : VT_I4);
-                    guest.set32(result + 8, value | 0);
                     return S_OK;
                 }
-                if ((flags & DISPATCH_PROPERTYPUT) !== 0 && id === 2)
-                {
-                    // DISPPARAMS: rgvarg, rgdispidNamedArgs, cArgs, cNamedArgs.
-                    if ((params >>> 0) === 0 || guest.u32(params + 8) < 1
+                const value = id === 0 ? state.handle : id === 2 ? state.hpal
+                    : id === 3 ? state.type : id === 4 ? state.width : state.height;
+                guest.fill(result, 0, PV.SIZE);
+                guest.set16(result, id === 3 ? VT_I2 : VT_I4);
+                guest.set32(result + PV.value, value | 0);
+                return S_OK;
+            }
+            if ((flags & DISPATCH_PROPERTYPUT) !== 0 && id === 2)
+            {
+                if (params === 0 || guest.u32(params + DP.cArgs) < 1
                         || state.type !== PICTYPE.BITMAP)
-                    {
-                        return (params >>> 0) === 0 ? E_INVALIDARG : DISP_E_BADPARAMCOUNT;
-                    }
-                    state.hpal = guest.u32(guest.u32(params) + 8);
-                    return S_OK;
-                }
-                if ((flags & DISPATCH_METHOD) !== 0 && id === 6)
                 {
-                    host.divergence?.('IPictureDisp::Invoke',
-                        'Render is called through IPicture, not through the dispinterface');
+                    return params === 0 ? E_INVALIDARG : DISP_E_BADPARAMCOUNT;
                 }
-                return DISP_E_MEMBERNOTFOUND;
-            } },
+                state.hpal = guest.u32(guest.ptr(params + DP.rgvarg) + PV.value);
+                return S_OK;
+            }
+            if ((flags & DISPATCH_METHOD) !== 0 && id === 6)
+            {
+                host.divergence?.('IPictureDisp::Invoke',
+                    'Render is called through IPicture, not through the dispinterface');
+            }
+            return DISP_E_MEMBERNOTFOUND;
+        } },
     ]);
 
     const PERSIST_STREAM_METHODS = Object.freeze([
-        ...IUNKNOWN,
-        { name: 'GetClassID', argBytes: 8,
+        ...IUNKNOWN_METHODS,
+        { sig: 'HRESULT GetClassID(CLSID *pClassID)',
+            name: 'GetClassID',
             /** @param {{ state: PictureState }} object @param {number[]} args */
             invoke: (object, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_POINTER;
                 }
                 guest.setBytes(out, CLSID_STDPICTURE_BYTES);
                 return S_OK;
             } },
-        { name: 'IsDirty', argBytes: 4, invoke: ()=>S_FALSE },
-        { name: 'Load', argBytes: 8,
+        { sig: 'HRESULT IsDirty(void)',
+            name: 'IsDirty', invoke: ()=>S_FALSE },
+        { sig: 'HRESULT Load(IStream *pStm)',
+            name: 'Load',
             /** @param {{ state: PictureState }} object @param {number[]} args */
             invoke: ({ state }, [stream])=>{
-                if ((stream >>> 0) === 0)
+                if (stream === 0)
                 {
                     return E_POINTER;
                 }
-                return readPicture(stream >>> 0, MOST_BYTES, host.callerThread()).then(loaded=>{
+                return readPicture(stream, MOST_BYTES, host.callerThread()).then(loaded=>{
                     if (!loaded || loaded === INVALID_PICTURE)
                     {
                         return loaded ? CTL_E_INVALIDPICTURE : E_FAIL;
@@ -792,31 +829,33 @@ export function createPictureObjects(host){
                     return S_OK;
                 });
             } },
-        { name: 'Save', argBytes: 12,
+        { sig: 'HRESULT Save(IStream *pStm, BOOL fClearDirty)',
+            name: 'Save',
             /** @param {{ state: PictureState }} object @param {number[]} args */
             invoke: ({ state }, [stream])=>{
-                if ((stream >>> 0) === 0)
+                if (stream === 0)
                 {
                     return E_POINTER;
                 }
                 return writeStream(state, stream, true, true);
             } },
-        { name: 'GetSizeMax', argBytes: 8,
+        { sig: 'HRESULT GetSizeMax(ULARGE_INTEGER *pcbSize)',
+            name: 'GetSizeMax',
             /** @param {{ state: PictureState }} object @param {number[]} args */
             invoke: ({ state }, [out])=>{
-                if ((out >>> 0) === 0)
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 if (state.source instanceof PictureBlock)
                 {
-                    guest.set32(wholeAddress(out), SAVED_HEADER + state.source.used);
-                    guest.set32(wholeAddress(out) + 4, 0);
+                    guest.set32(out, SAVED_HEADER + state.source.used);
+                    guest.set32(out + 4, 0);
                     return S_OK;
                 }
                 return pictureFile(state, true, true, length=>{
-                    guest.set32(wholeAddress(out), SAVED_HEADER + length);
-                    guest.set32(wholeAddress(out) + 4, 0);
+                    guest.set32(out, SAVED_HEADER + length);
+                    guest.set32(out + 4, 0);
                     return S_OK;
                 }) ?? E_FAIL;
             } },
@@ -840,7 +879,7 @@ export function createPictureObjects(host){
     const publish = (state, iid, out)=>{
         if (iid !== IID_IUNKNOWN && !(iid in interfaces))
         {
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             destroy(state);
             return E_NOINTERFACE;
         }
@@ -857,7 +896,7 @@ export function createPictureObjects(host){
                 destroy(state);
             }
         }
-        guest.set32(out, pointer);
+        guest.setPtr(out, pointer);
         return pointer === 0 ? E_OUTOFMEMORY : S_OK;
     };
 
@@ -890,12 +929,12 @@ export function createPictureObjects(host){
      * @returns {PictureState | null}
      */
     const fromDescription = desc=>{
-        if ((desc >>> 0) === 0)
+        if (desc === 0)
         {
             return made(PICTYPE.UNINITIALIZED, 0);
         }
-        const type = guest.u32(desc + 4) | 0;
-        const handle = guest.u32(desc + 8);
+        const type = guest.u32(desc + PD.picType) | 0;
+        const handle = guest.u32(desc + PD.handle);
         switch (type)
         {
             case PICTYPE.UNINITIALIZED:
@@ -904,7 +943,7 @@ export function createPictureObjects(host){
             case PICTYPE.BITMAP:
             {
                 const state = made(type, handle);
-                state.hpal = guest.u32(desc + 12);
+                state.hpal = guest.u32(desc + PD.hpal);
                 const size = bitmapSize(handle);
                 return size ? sized(state, size.width, size.height) : state;
             }
@@ -913,8 +952,8 @@ export function createPictureObjects(host){
             case PICTYPE.METAFILE:
             {
                 const state = made(type, handle);
-                state.width = guest.u32(desc + 12) | 0;
-                state.height = guest.u32(desc + 16) | 0;
+                state.width = guest.i32(desc + PD.xExt);
+                state.height = guest.i32(desc + PD.yExt);
                 return state;
             }
             case PICTYPE.ENHMETAFILE:
@@ -1483,12 +1522,12 @@ export function createPictureObjects(host){
          * @returns {number} the HRESULT
          */
         create(desc, iid, own, out){
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            guest.set32(out, 0);
-            if ((desc >>> 0) !== 0 && guest.u32(desc) < 12)
+            guest.setPtr(out, 0);
+            if (desc !== 0 && guest.u32(desc) < PICTDESC_LEAST)
             {
                 return E_INVALIDARG;
             }
@@ -1510,7 +1549,7 @@ export function createPictureObjects(host){
             let state;
             try
             {
-                guest.set32(out, 0);
+                guest.setPtr(out, 0);
                 state = fromBytes(file);
                 return state ? publish(state, iid, out) : CTL_E_INVALIDPICTURE;
             }
@@ -1539,11 +1578,11 @@ export function createPictureObjects(host){
          * @returns {number} the HRESULT
          */
         fromFile(bytes, iid, out, owned = false){
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            guest.set32(out, 0);
+            guest.setPtr(out, 0);
             let image = bytes;
             while (image.length >= SAVED_HEADER && new DataView(image.buffer, image.byteOffset, 8)
                 .getUint32(0, true) === SAVED_PICTURE)
@@ -1567,17 +1606,17 @@ export function createPictureObjects(host){
          * @returns {number | Promise<number>} the HRESULT
          */
         load(stream, size, iid, out){
-            if ((out >>> 0) === 0)
+            if (out === 0)
             {
                 return E_POINTER;
             }
-            guest.set32(out, 0);
-            if ((stream >>> 0) === 0)
+            guest.setPtr(out, 0);
+            if (stream === 0)
             {
                 return E_POINTER;
             }
             const limit = (size | 0) > 0 ? size | 0 : MOST_BYTES;
-            return readPicture(stream >>> 0, limit, host.callerThread(), true).then(state=>
+            return readPicture(stream, limit, host.callerThread(), true).then(state=>
                 !state ? E_OUTOFMEMORY : state === INVALID_PICTURE ? CTL_E_INVALIDPICTURE
                     : publish(state, iid, out));
         },

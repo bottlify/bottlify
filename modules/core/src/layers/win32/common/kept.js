@@ -89,26 +89,31 @@ export function keepBytes(guest, heap, bytes){
  * An already allocated guest block is borrowed until the callback settles.
  * Keep synchronous calls synchronous. A zero address means there is no loan.
  * @param {{ release?: (address: number) => void }} host @param {number} address
- * @param {() => number | Promise<number>} use
+ * @template T
+ * @param {() => T | PromiseLike<T>} use
+ * @returns {T | Promise<T>}
  */
 export function withGuestBlock(host, address, use){
-    if (!address)
-    {
-        return use();
-    }
     let result;
     try
     {
         result = use();
+        if (typeof (/** @type {any} */ (result))?.then === 'function')
+        {
+            const done = Promise.resolve(result);
+            return address ? done.finally(()=>host.release?.(address)) : done;
+        }
     }
     catch (e){
-        host.release?.(address);
+        if (address)
+        {
+            host.release?.(address);
+        }
         throw e;
     }
-    if (typeof result === 'number')
+    if (address)
     {
         host.release?.(address);
-        return result;
     }
-    return result.finally(()=>host.release?.(address));
+    return /** @type {T} */ (result);
 }

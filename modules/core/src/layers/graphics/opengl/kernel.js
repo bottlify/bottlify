@@ -20,9 +20,8 @@
  * @property {(bytes: number) => number} [allocate]  guest memory a program
  *           can write through, for a mapped buffer; absent when there is none
  * @property {(address: number) => void} [free]  gives back what `allocate` gave
- * @property {(work: () => void) => void} [twin]  runs `work`, writes into `guest` that
- *           a played twin of this context makes the same in its own memory, which
- *           a recording sends none of; absent, `work` is just run
+ * @property {import('../../../system/port.js').Port['setBytes']} [fillMap]
+ *           The initial store goes straight to the guest, outside the recording.
  */
 
 /**
@@ -155,7 +154,7 @@
  * @property {(length: number) => import('../../cache/scratch.js').Held} holdBlocks
  *           memory for a compressed level's kept blocks, held in the run's cache
  *           (`GlContextOptions.holds`); `NoRoom` where it has none
- * @property {(length: number) => import('../../cache/scratch.js').Held} holdBuffer
+ * @property {(length: number, whole?: boolean) => import('../../cache/scratch.js').Held} holdBuffer
  *           memory for a buffer object's store, held in the run's cache
  *           (`GlContextOptions.holds`); `NoRoom` where it has none
  * @property {(length: number) => import('../../cache/scratch.js').Held} holdUniforms

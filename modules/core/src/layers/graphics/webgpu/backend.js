@@ -11,7 +11,7 @@ import { ABSENT_PROFILER, createProfiler } from './internal/profiler.js';
 import { createGpuTimer } from './internal/gputime.js';
 import { createShaderCache } from './internal/shaders.js';
 import { blockInfo, createTextureUploader } from './internal/textures.js';
-import { fullTarget, viewportState } from './internal/viewport.js';
+import { checkExtent, fullTarget, viewportState } from './internal/viewport.js';
 import { createPipelineCache, pipelineDescriptor } from './internal/pipeline.js';
 import { generateFixedFunction } from './internal/fixedfunction.js';
 import { decodeFvf } from './internal/vertexformat.js';
@@ -53,6 +53,11 @@ const BufferUsage = {
 
 /** The most occlusion queries a frame counts: WebGPU's own limit on one set. */
 const OCCLUSION_CAPACITY = 4096;
+
+// WebGPU takes a descriptor. A label for each slot in the frame history
+// lets a refusal name its frame without making a string at every submit.
+const RING = 600;
+const FRAME_LABELS = Array.from({ length: RING }, (_, slot)=>({ label: 'frame#' + slot }));
 
 /** `GPUMapMode` bits, likewise. */
 const MapMode = {
@@ -145,7 +150,7 @@ export function createBackend(options){
     const profiler = import.meta.BOTTLIFY_DIAGNOSTICS !== false
         ? createProfiler({ now, frameHistory: options.frameHistory }) : ABSENT_PROFILER;
     // The GPU's own time per pass, where the device can stamp it.
-    const gpuTimer = createGpuTimer({ device,
+    const gpuTimer = createGpuTimer({ device, run: options.run,
         enabled: import.meta.BOTTLIFY_DIAGNOSTICS !== false });
     const shaders = createShaderCache({ device });
     /** Every cache of GPU objects by state there is, for the report. @type {Set<ObjectCache<any, any>>} */
@@ -459,9 +464,15 @@ export function createBackend(options){
      */
     const touchedBuffers = [];
     let touchedCount = 0;
+    /**
+     * What a frame writes into the copies dynamic buffers keep on the processor
+     * (`createDynamicBuffer`'s `copied`): this one so far, the most one wrote, all of them,
+     * and how many wrote any. Against `shadowBytes`, what of the copies is used.
+     */
+    const copied = { frame: 0, most: 0, total: 0, frames: 0, sameOver: 0, sameOverBytes: 0 };
     const dynamicHeld = ()=>{
         const held = { buffers: 0, bytes: 0, shadowBytes: 0, spares: 0, spareBytes: 0,
-            sparesFreed: 0 };
+            sparesFreed: 0, copied: { ...copied } };
         for (const buffer of dynamicBuffers.keys())
         {
             const { capacity, shadow, spares, sparesFreed } = buffer.held;
@@ -501,7 +512,6 @@ export function createBackend(options){
     const surfaceWrites = [];
     /** @type {{ index: number, label: string, at: number }[]} */
     const presentLog = [];
-    const RING = 600;
     /**
      * A record more for `ring`, the oldest one filled again once it holds `RING`: a pass
      * begun made one each.
@@ -706,6 +716,7 @@ export function createBackend(options){
             this.occlusion = null;
             /** @type {any} */
             this.viewportNow = null;
+            this.x = this.y = this.width = this.height = this.minDepth = this.maxDepth = 0;
             /** @type {any} */
             this.pipeline = null;
             /** @type {any[]} */
@@ -755,18 +766,28 @@ export function createBackend(options){
         }
 
         get viewport(){
-            return this.viewportNow;
+            return this.viewportNow ?? viewportState(this);
         }
 
-        /** @param {import('./contract.js').ViewportRect} rect */
+        /**
+         * A replay already carries the vertex constants. Save the hardware
+         * coordinates and derive the pair only when a caller asks for it.
+         * @param {import('./contract.js').ViewportRect} rect
+         */
         setViewport(rect){
-            return this.useViewport(viewportState(rect));
+            checkExtent(rect);
+            this.viewportNow = null;
+            this.x = rect.x;
+            this.y = rect.y;
+            this.width = rect.width;
+            this.height = rect.height;
+            this.minDepth = rect.minDepth ?? 0;
+            this.maxDepth = rect.maxDepth ?? 1;
+            this.applyViewport(this);
         }
 
-        /** @param {ReturnType<typeof viewportState>} viewport  read, never written */
-        useViewport(viewport){
-            this.viewportNow = viewport;
-            const held = viewport.rect;
+        /** @param {Required<import('./contract.js').ViewportRect>} held */
+        applyViewport(held){
             // WebGPU refuses a depth range outside 0..1, and the refusal
             // takes the frame's whole command buffer with it. Direct3D
             // takes a MaxZ past one and the depth buffer clamps what it
@@ -774,7 +795,6 @@ export function createBackend(options){
             this.raw.setViewport(held.x, held.y, held.width, held.height,
                 Math.min(1, Math.max(0, held.minDepth)), Math.min(1, Math.max(0, held.maxDepth)));
             this.scissor(held);
-            return viewport;
         }
 
         /** @param {{ x: number, y: number, width: number, height: number }} rect */
@@ -1065,7 +1085,7 @@ export function createBackend(options){
         const passLabel = descriptor.label ?? passLabelOf(target.label);
         // Named by its surface and size, which is what tells a shadow map
         // from the scene and a downsample from the picture.
-        const timestampWrites = timing?.pass(`${passLabel} ${target.width}x${target.height}`);
+        const timestampWrites = timing?.pass(passLabel, target.width, target.height);
         PASS.label = passLabel;
         PASS.depthStencilAttachment = descriptor.depthStencilAttachment;
         PASS.occlusionQuerySet = occlusion ? occlusion.set : undefined;
@@ -1078,7 +1098,8 @@ export function createBackend(options){
         // A successful target change resets both halves of the viewport to the
         // new target, so a small viewport left over from a downscale pass cannot
         // stay latched on the passes that follow it.
-        pass.useViewport(wholeViewportOf(target));
+        pass.viewportNow = wholeViewportOf(target);
+        pass.applyViewport(pass.viewportNow.rect);
         return pass;
     }
 
@@ -1613,7 +1634,8 @@ export function createBackend(options){
             profiler.phaseBegin('submit');
             if (!disposed)
             {
-                queue.submit(carried ? [carried, encoder.finish()] : [encoder.finish()]);
+                const commands = encoder.finish(FRAME_LABELS[frame.index % RING]);
+                queue.submit(carried ? [carried, commands] : [commands]);
             }
             timing?.settle();
             profiler.count('submits');
@@ -1640,11 +1662,7 @@ export function createBackend(options){
             }
             else if (replaying === undefined)
             {
-                const { cuts } = replayed;
-                for (let at = 0; at < cuts.length; at++)
-                {
-                    replayed.submitted(cuts[at], false);
-                }
+                replayed.submittedAll();
                 if (presenting !== null)
                 {
                     // A caller that records into its frames has none open past one.
@@ -1669,6 +1687,13 @@ export function createBackend(options){
             touchedBuffers.fill(null, retiring, touchedCount);
             touchedCount = retiring;
             uniforms.endFrame();
+            if (copied.frame > 0)
+            {
+                copied.most = Math.max(copied.most, copied.frame);
+                copied.total += copied.frame;
+                copied.frames++;
+                copied.frame = 0;
+            }
 
             // Nothing of the ended frame is held until the next, which showing this one
             // may begin.
@@ -1793,6 +1818,7 @@ export function createBackend(options){
                     : (/** @type {import('./internal/buffers.js').Carry} */ carry)=>
                         carries.push(carry),
                 frames: owner.frames,
+                copied,
                 touched,
             });
             dynamicBuffers.set(buffer, owner);
@@ -1966,6 +1992,19 @@ export function createBackend(options){
         uploadTexture,
 
         /**
+         * A device may report a refusal late. Once a label has been used
+         * twice, name the latest frame it could mean and keep the label.
+         * @param {string} message
+         */
+        describeRefusal(message){
+            return message.replace(/frame#(\d+)\b/g, (label, slot)=>{
+                const last = frameIndex - 1;
+                const index = last - (last - Number(slot)) % RING;
+                return index >= RING ? label + ' (last frame ' + index + ')' : label;
+            });
+        },
+
+        /**
          * @param {{ cut?: number | null }} [options]  The cut (`markPresent`)
          *     whose recording this frame replays: once it is submitted, the
          *     backings retired while it was recorded are free. Null for a
@@ -1986,7 +2025,7 @@ export function createBackend(options){
                 throw new Error('the process has ended');
             }
             profiler.beginFrame();
-            encoder = device.createCommandEncoder({ label: `frame#${frameIndex}` });
+            encoder = device.createCommandEncoder(FRAME_LABELS[frameIndex % RING]);
             timing = gpuTimer.frame();
             currentPass = null;
             presenting = null;
@@ -2106,6 +2145,7 @@ export function createBackend(options){
 
         dispose(){
             disposed = true;
+            gpuTimer.dispose();
             depthReads?.forEach(room=>room.release());
             depthReads?.clear();
             uniforms.release();

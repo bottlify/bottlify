@@ -28,14 +28,19 @@
  * calendar.
  */
 
+import { messageAddress } from '../common/pointers.js';
+import { after } from '../common/after.js';
 import {
-    WM_PAINT, WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_CHAR, WM_LBUTTONDOWN, WM_CREATE,
+    WM_PAINT, WM_PRINTCLIENT,
+    WM_ERASEBKGND, WM_GETDLGCODE, WM_KEYDOWN, WM_CHAR, WM_LBUTTONDOWN, WM_CREATE,
     WM_SETFONT, WM_GETFONT, WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH, WM_SETFOCUS, WM_KILLFOCUS,
-    after,
 } from '../user32/controls.js';
 import { CHECK_MARK } from '../user32/paint.js';
 import { NMHDR, notifyWindow, sendNotify } from './notify.js';
 import { readText, writeText } from './strings.js';
+import {
+    NMDATETIMECHANGE, NMSELCHANGE, PERIOD, STYLESTRUCT, SYSTEMTIME, fieldsIn,
+} from './structs.js';
 import { EVENT_OBJECT_VALUECHANGE, CHILDID_SELF, raiseEvent } from './winevents.js';
 import { dateTimePieces } from '../kernel32/datetime-format.js';
 import { encodeAnsi } from '../kernel32/locale.js';
@@ -262,6 +267,10 @@ export const typeField = (time, letter, number)=>{
     return fits ? withWeekday(next) : null;
 };
 
+/** The messages that point at a structure, and which. */
+export const DATETIME_STRUCTURES = new Map([[DTM_SETSYSTEMTIME, SYSTEMTIME],
+    [DTM_GETSYSTEMTIME, SYSTEMTIME], [DTM_SETRANGE, PERIOD], [DTM_GETRANGE, PERIOD]]);
+
 /**
  * Builds the window procedure of a date and time picker.
  *
@@ -273,8 +282,9 @@ export const typeField = (time, letter, number)=>{
  */
 export function createDateTimePickProcedure(host, tk, sources = {}){
     const { guest } = host;
-    const pointer = guest.pointerSize;
-    const HEADER = NMHDR.sizeOf(pointer);
+    const { get, put, getTime, putTime, getPeriod, putPeriod, amendPeriod } = fieldsIn(guest);
+    const [HEADER, CHANGE, CHOSEN, STYLES] = [NMHDR, NMDATETIMECHANGE, NMSELCHANGE, STYLESTRUCT]
+        .map(each=>each.at(guest.pointerSize));
 
     /** @param {number} type @param {string} fallback */
     const localeText = (type, fallback)=>sources.localeText?.(type) || fallback;
@@ -305,19 +315,6 @@ export function createDateTimePickProcedure(host, tk, sources = {}){
             held.focused = false;
         }
         return held;
-    };
-
-    /** @param {number} address @returns {Time} */
-    const readTime = address=>{
-        const field = (/** @type {number} */ at)=>guest.u16(address + at * 2);
-        return { year: field(0), month: field(1), dow: field(2), day: field(3), hour: field(4),
-            minute: field(5), second: field(6), ms: field(7) };
-    };
-
-    /** @param {number} address @param {Time} time */
-    const writeTime = (address, time)=>{
-        [time.year, time.month, time.dow, time.day, time.hour, time.minute, time.second, time.ms]
-            .forEach((value, at)=>guest.set16(address + at * 2, value));
     };
 
     /** @param {any} record  The picture the text is written in. */
@@ -401,9 +398,9 @@ export function createDateTimePickProcedure(host, tk, sources = {}){
      */
     const tellChange = (record, thread)=>{
         const held = state(record);
-        return notify(record, DTN_DATETIMECHANGE, HEADER + 4 + 16, block=>{
-            guest.set32(block + HEADER, held.valid ? GDT_VALID : GDT_NONE);
-            writeTime(block + HEADER + 4, held.valid ? held.time : noTime());
+        return notify(record, DTN_DATETIMECHANGE, CHANGE.SIZE, block=>{
+            put(block, CHANGE, 'dwFlags', held.valid ? GDT_VALID : GDT_NONE);
+            putTime(block + CHANGE.st, held.valid ? held.time : noTime());
         }, thread);
     };
 
@@ -549,7 +546,7 @@ export function createDateTimePickProcedure(host, tk, sources = {}){
         {
             return 0;
         }
-        return after(notify(record, DTN_DROPDOWN, HEADER, ()=>{}, thread), ()=>{
+        return after(notify(record, DTN_DROPDOWN, HEADER.SIZE, ()=>{}, thread), ()=>{
             const origin = host.clientOrigin?.(record) ?? { x: record.x ?? 0, y: record.y ?? 0 };
             const client = host.clientSize(record);
             const style = WS_POPUP | WS_BORDER | (held.calendarStyle & 0xffff);
@@ -570,17 +567,16 @@ export function createDateTimePickProcedure(host, tk, sources = {}){
                     steps.push(()=>host.send(held.calendar, WM_SETFONT, held.calendarFont, 0,
                         thread));
                 }
-                const block = host.allocate?.(32) ?? 0;
+                const block = host.allocate?.(PERIOD.sizeOf()) ?? 0;
                 if (block !== 0)
                 {
                     steps.push(()=>{
-                        writeTime(block, held.min ?? noTime());
-                        writeTime(block + 16, held.max ?? noTime());
+                        putPeriod(block, held.min ?? noTime(), held.max ?? noTime());
                         return host.send(held.calendar, MCM_SETRANGE,
                             (held.min ? GDTR_MIN : 0) | (held.max ? GDTR_MAX : 0), block, thread);
                     });
                     steps.push(()=>{
-                        writeTime(block, held.time);
+                        putTime(block, held.time);
                         return host.send(held.calendar, MCM_SETCURSEL, 0, block, thread);
                     });
                     steps.push(()=>{
@@ -614,7 +610,7 @@ export function createDateTimePickProcedure(host, tk, sources = {}){
         held.calendar = 0;
         host.invalidate(record);
         return after(host.destroy?.(calendar) ?? 0,
-            ()=>after(notify(record, DTN_CLOSEUP, HEADER, ()=>{}, thread), ()=>0));
+            ()=>after(notify(record, DTN_CLOSEUP, HEADER.SIZE, ()=>{}, thread), ()=>0));
     };
 
     /**
@@ -625,13 +621,13 @@ export function createDateTimePickProcedure(host, tk, sources = {}){
      */
     const fromCalendar = (record, block, thread)=>{
         const held = state(record);
-        const from = guest.ptr(block);
-        const code = guest.u32(block + 2 * pointer);
+        const from = get(block, HEADER, 'hwndFrom');
+        const code = get(block, HEADER, 'code') >>> 0;
         if (held.calendar === 0 || from !== held.calendar || code !== MCN_SELECT)
         {
             return 0;
         }
-        const day = readTime(block + HEADER);
+        const day = getTime(block + CHOSEN.start);
         const time = withWeekday({ ...held.time, year: day.year, month: day.month,
             day: day.day });
         return after(personSets(record, time, thread), ()=>closeUp(record, thread));
@@ -777,7 +773,7 @@ export function createDateTimePickProcedure(host, tk, sources = {}){
         {
             return 0;
         }
-        const time = readTime(address);
+        const time = getTime(address);
         if (!isDay(time) || !isTimeOfDay(time) || time.ms >= 1000)
         {
             return 0;
@@ -820,7 +816,7 @@ export function createDateTimePickProcedure(host, tk, sources = {}){
         const held = state(record);
         const id = message.message >>> 0;
         const wParam = message.wParam >>> 0;
-        const lParam = message.lParam >>> 0;
+        const lParam = messageAddress(message);
         switch (id){
             case WM_CREATE: {
                 // It starts in its parent's font, and its text is the moment's,
@@ -836,7 +832,8 @@ export function createDateTimePickProcedure(host, tk, sources = {}){
                 });
             }
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc)=>paint(record, hdc));
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc)=>paint(record, hdc));
             case WM_ERASEBKGND:
                 return 1;
             case WM_GETDLGCODE:
@@ -856,9 +853,10 @@ export function createDateTimePickProcedure(host, tk, sources = {}){
                 // (Wine's test_dts_shownone).
                 if ((message.wParam | 0) === GWL_STYLE && lParam !== 0)
                 {
-                    const old = guest.u32(lParam);
-                    const wanted = guest.u32(lParam + 4);
-                    guest.set32(lParam + 4, (wanted & ~DTS_SHOWNONE) | (old & DTS_SHOWNONE));
+                    const old = get(lParam, STYLES, 'styleOld');
+                    const wanted = get(lParam, STYLES, 'styleNew');
+                    put(lParam, STYLES, 'styleNew',
+                        (wanted & ~DTS_SHOWNONE) | (old & DTS_SHOWNONE));
                 }
                 return 0;
             case WM_STYLECHANGED:
@@ -888,15 +886,14 @@ export function createDateTimePickProcedure(host, tk, sources = {}){
                 {
                     return GDT_NONE;
                 }
-                writeTime(lParam, held.time);
+                putTime(lParam, held.time);
                 return GDT_VALID;
             case DTM_SETSYSTEMTIME:
                 return setTime(record, message.wParam | 0, lParam, thread);
             case DTM_GETRANGE:
                 if (lParam !== 0)
                 {
-                    writeTime(lParam, held.min ?? noTime());
-                    writeTime(lParam + 16, held.max ?? noTime());
+                    putPeriod(lParam, held.min ?? noTime(), held.max ?? noTime());
                 }
                 return (held.min ? GDTR_MIN : 0) | (held.max ? GDTR_MAX : 0);
             case DTM_SETRANGE: {
@@ -904,20 +901,14 @@ export function createDateTimePickProcedure(host, tk, sources = {}){
                 {
                     return 0;
                 }
-                const given = /** @type {[Time, Time]} */ ([readTime(lParam),
-                    readTime(lParam + 16)]);
+                const given = getPeriod(lParam);
                 const taken = takeRange(given, [(wParam & GDTR_MIN) !== 0,
                     (wParam & GDTR_MAX) !== 0], localNow(sources), isDay);
                 if (!taken)
                 {
                     return 0;
                 }
-                taken.given.forEach((limit, at)=>{
-                    if (limit !== given[at])
-                    {
-                        writeTime(lParam + at * 16, limit);
-                    }
-                });
+                amendPeriod(lParam, given, taken.given);
                 held.min = taken.min;
                 held.max = taken.max;
                 return 1;

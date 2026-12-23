@@ -20,7 +20,8 @@
  *                                  [--dump-draws] [--skip-texture tN] [--no-video] [--no-hooks]
  *                                  [--keep-images N,M] [--watch-import LIB.dll[#ord+ord]]
  *                                  [--click x,y[,after]] [--key Code[,after]] [--coi]
- *                                  [--mode NAME] [--executors N] [--cork-config JSON]
+ *                                  [--mode NAME] [--executors N] [--quantum N]
+ *                                  [--cork-config JSON]
  *                                  [--watch-writes ADDRESS:LENGTH]...
  *                                  [--win32-config JSON] [--cpu-config JSON]
  *                                  [--placement spread|concentrate]
@@ -68,9 +69,12 @@ import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
 import { diffLines, dumpMemory, followWorkers, memoryLines } from '../lib/memory-dump.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
-import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeKept,
+import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
+    describeRelinked,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
-    describeLaps, describeStoredModules, describeWriteWatch, liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
+    describeCodeDrops, describeCodeMarks, describeStart,
+    describeStoresOnCode, describeWriteWatch,
+    liveWriteWatch, parseWriteWatches } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
 import { windowsVersion } from '../../modules/core/src/layers/win32/kernel32/versions.js';
@@ -658,6 +662,14 @@ function parse(argv){
         graphicsCapture: argv.includes('--graphics-capture')
             ? argv[argv.indexOf('--graphics-capture') + 1]
             : null,
+        // A stretch of the run to run again without the engine: `--stretch FILE`, begun
+        // `--stretch-after` seconds in, of `--stretch-millions` million instructions.
+        stretch: argv.includes('--stretch') ? {
+            file: argv[argv.indexOf('--stretch') + 1],
+            afterSeconds: number('--stretch-after', 90),
+            instructions: number('--stretch-millions', 1000) * 1e6,
+            proof: number('--stretch-proof', 0),
+        } : null,
         // The graphics a bottle chooses in the launcher -- `directx8` leaves the
         // machine DirectDraw and Direct3D 8 and reports DirectX 8.1 -- as
         // `createApp`'s `graphicsApi` takes it.
@@ -680,13 +692,13 @@ function parse(argv){
         // asked for: a title's draws pay for it, and a measurement run should
         // not without asking.
         trace: argv.includes('--trace'),
-        // Guest instructions per scheduler turn when a profile is asked for.
+        // Guest instructions per scheduler turn: `--quantum N`, or a profile's.
         // Lowering it is what makes a sample a measurement rather than a
         // rumour: a sample lands at a turn boundary, so the turn is the
         // resolution.
-        quantum: argv.includes('--profile')
+        quantum: number('--quantum', argv.includes('--profile')
             ? number('--profile', 2000) || 2000
-            : 0,
+            : 0),
         // Executors of the program's process (`createApp`'s `cpu.cores`): past
         // one, threads that are ready together run at once.
         executors: number('--executors', mode.cores ?? 0),
@@ -799,6 +811,8 @@ const RESULT_CHUNK = 1 << 19;
 
 /** Where the page posts the graphics worker's capture (`--graphics-capture`). */
 const GRAPHICS_CAPTURE_PATH = '/__receive/graphics-capture';
+/** Where it posts a stretch of the run (`--stretch`). */
+const STRETCH_PATH = '/__receive/stretch';
 
 /**
  * How long past the run the page has to answer, at most: the wait counts from
@@ -942,17 +956,30 @@ function describeCork(cork, say){
         + (cork.relinks || cork.merges ? `, ${cork.relinked} regions relinked in ${cork.relinks}`
             + ` relinks and ${cork.merges ?? 0} merges (${((cork.relinkBytes ?? 0) / 1048576)
                 .toFixed(1)} MB made)` : '')
+        // Of a relink's or the store's, those a program was about to come to (`compiled-ahead.js`).
+        + (cork.compiledAhead ? `, ${cork.compiledAhead} functions compiled ahead` : '')
         + (cork.adopted ? `, ${cork.adopted} regions moved to modules another executor relinked`
             + ` (${cork.adoptions ?? 0} times between its own relinks)` : '')
         // Why a relink due by its count was not begun: each look that waited.
         + (cork.relinkNotQuiet || cork.relinkElsewhere ? `; a relink due waited`
             + ` ${cork.relinkNotQuiet ?? 0} looks for no new code, ${cork.relinkElsewhere ?? 0}`
             + ' for another executor\'s' : ''));
+    if (cork.hotWaits?.waited)
+    {
+        const { waited, waiting, by, slowest, medianMs, tenthMs, longestMs } = cork.hotWaits;
+        say(`    hot code waited for its translation: median ${medianMs.toFixed(1)} ms, a tenth`
+            + ` ${tenthMs.toFixed(1)} and more, ${longestMs.toFixed(0)} at most, over ${waited}`
+            + ` addresses; the longest asked for ${slowest.asks} times, at`
+            + ` 0x${slowest.address.toString(16)}; ${waiting} asked for and not translated:`
+            + ` ${Object.entries(by).sort((a, b)=>b[1] - a[1]).map(([why, n])=>
+                `${n} ${why}`).join(', ')}`);
+    }
     // Where a relink's functions came from: the run's cache, or emitted again and why.
-    say(`    ${describeKept(cork)}`);
+    say(`    ${describeRelinked(cork)}`);
     say(`    ${describeBatchRooms(cork)}`);
-    say(`    ${describeStoredModules(cork)}`);
-    say(`    ${describeLaps(cork)}`);
+    say(`    ${describeStart(cork)}`);
+    say(`    ${describeCodeMarks(cork)}`);
+    say(`    ${describeCodeDrops(cork)}`);
     // Modules alive past those held: code a relink replaced that something still keeps.
     say(`    ${describeModuleLives(cork)}`);
     // What the translated code holds, and what of it the engine stopped entering (`coldMs`).
@@ -968,6 +995,22 @@ function describeCork(cork, say){
             // Run here too, so held above as well; taken by a runtime from the keeping.
             + ` (${mib(cork.sharedHeld.activeBytes ?? 0)} MB of it run here), taken`
             + ` ${cork.sharedModules ?? 0} times` : 'none'}`);
+    if (cork.entered)
+    {
+        // Of the held code, how long ago it was last entered (`enteredMs`), and what came back.
+        const { windowMs, windows, bytes, regions, dead, returned, modules } = cork.entered;
+        /** @param {Record<string, number>} of @param {(n: number) => string} as */
+        const row = (of, as)=>Object.entries(of).map(([age, n])=>`${age}: ${as(n)}`).join(', ');
+        say(`    entered, by windows of ${windowMs / 1000} s since (${windows} read): MB held`
+            + ` ${row(bytes, mib)}, no region's any more ${mib(dead)};`
+            + ` regions ${row(regions, String)}`);
+        say(`    entries that came back, by windows idle: ${row(returned, String)}`);
+        for (const one of modules)
+        {
+            say(`      ${mib(one.bytes)} MB, ${one.regions} regions of ${one.functions}`
+                + ` functions: ${row(one.byAge, mib)}`);
+        }
+    }
     if (cork.overlap)
     {
         // Guest code the live regions hold more than once (`translated-once.js` in cork).
@@ -979,6 +1022,16 @@ function describeCork(cork, say){
             + ` ${cork.formedHeld?.held ?? 0} of the ${cork.formedHeld?.blocks ?? 0} blocks`
             + ' formed first another region held already');
     }
+    if (cork.copies)
+    {
+        // What brought each copy (`copyCauses`, `copies.js` in cork).
+        const { bytes, distinct, copies, within } = cork.copies;
+        const brought = Object.entries(copies).map(([why, one])=>
+            `${why} ${one.bytes} (${one.blocks} blocks)`).join(', ');
+        const starts = Object.entries(within).map(([why, n])=>`${why} ${n}`).join(', ');
+        say(`    copies: ${bytes - distinct} of ${bytes} bytes, by what brought them: ${brought};`
+            + ` regions that start inside another: ${starts}`);
+    }
     if (cork.framesMapped !== undefined)
     {
         // Flat addressing (no frame-table read) holds until a host maps a frame elsewhere.
@@ -988,8 +1041,11 @@ function describeCork(cork, say){
                 : at.frame === undefined ? ', the layout has a space: never flat'
                     : `, first at frame 0x${at.frame.toString(16)} after ${at.retired}`
                         + ' instructions'});`
+            + (cork.noRunFor ? ` one run asked for and not had: ${cork.noRunFor};` : '')
+            + (cork.runHomes ? ` ${describeRun(cork)};` : '')
             + ` reads ${cork.readSwitches ? 'tested' : 'untested'};`
-            + ` stores through esp ${cork.looseStacks ? 'untested' : 'tested'}`);
+            + ` stores through esp ${cork.looseStacks ? 'untested' : 'tested'}${
+                cork.stacksTestedFor ? `: ${cork.stacksTestedFor}` : ''}`);
     }
     if (cork.frameRuns)
     {
@@ -1029,6 +1085,26 @@ function describeCork(cork, say){
         {
             say(`      ${name}: ${row.blocks} ${row.bytes}; ${row.unseen} ${row.unseenBytes}`
                 + ` ${row.unseenRan}; ${row.ran}`);
+        }
+    }
+    if (cork.stopRows)
+    {
+        // Where regions stopped at code that had not run yet, and how much of it ran after all.
+        const runs = cork.stopRows.reduce((sum, row)=>sum + row[1], 0);
+        const ran = cork.stopRows.filter(row=>row[1] > 0);
+        let most = 0;
+        const hot = ran.slice(0, 1 + ran.findIndex(row=>(most += row[1]) >= 0.9 * runs));
+        /** @param {any[]} rows */
+        const kinds = rows=>['loop', 'rejoins', 'ends'].map(kind=>
+            `${kind} ${rows.filter(row=>row[4] === kind).length}`).join(', ');
+        say(`    stops at code that had not run: ${cork.stopRows.length} addresses,`
+            + ` ${cork.stopRows.filter(row=>row[3]).length} in the own function,`
+            + ` ${kinds(cork.stopRows)}; ran later ${ran.length} (${kinds(ran)});`
+            + ` 90 % of ${runs} runs in ${hot.length} (${kinds(hot)})`);
+        for (const [at, times, regions, own, kind] of hot.slice(0, 20))
+        {
+            say(`      0x${at.toString(16)} ran ${times}, ${regions} regions,`
+                + ` ${own ? 'own function' : 'elsewhere'}, ${kind}`);
         }
     }
     say(`    x87 precision: ${cork.wide ? 'wide' : 'rounding'}`
@@ -1163,7 +1239,8 @@ function describeCork(cork, say){
             .filter(([, count])=>count > 0).map(([why, count])=>`${why}=${count}`).join(' ')}` : '')
         + `  reads tested: ${cork.readSwitches ?? 'not measured'}`
         + `  stack code: ${cork.stackCode ?? 'not measured'}`
-        + `  held entries: ${cork.heldEntries ?? 'not measured'}`);
+        + `  held entries: ${cork.heldEntries ?? 'not measured'}`
+        + `  regions without windows: ${cork.windowsOwn ?? 'not measured'}`);
     if (typeof cork.translateMs === 'number')
     {
         say(`    translate ms: ${cork.translateMs.toFixed(1)}`
@@ -1240,7 +1317,7 @@ function describe(result, context, calls, symbols){
     {
         say(`  executors: REFUSED -- ${executors.refused}`);
     }
-    else if (executors?.others > 0)
+    else if (executors?.others > 0 || executors?.remotes?.length > 0)
     {
         say(`  executors: ${executors.others + 1}, ${executors.slices ?? 'not measured'} slices`
             + ` on the others, at most ${executors.mostAtOnce ?? 'not measured'} threads at once`);
@@ -1337,6 +1414,7 @@ function describe(result, context, calls, symbols){
         // made and holds counts a module once, what they took may be held by several.
         const corks = [result.cork, ...(executors.remotes ?? []).map((/** @type {any} */ one)=>
             one.cork)].filter(Boolean);
+        say(`    ${describeStoresOnCode(result.cork, executors.remotes ?? [])}`);
         if (corks.every(cork=>cork.adoptedBytes !== undefined))
         {
             const sum = (/** @type {(cork: any) => number} */ of)=>(corks.reduce((total, cork)=>
@@ -1550,12 +1628,14 @@ function describe(result, context, calls, symbols){
             if (lent)
             {
                 say(`      lends: ${lent.lent} made, ${lent.outstanding} out,`
-                    + ` ${lent.waited ?? 'not measured'} waits,`
-                    + ` ${lent.waitedMs ?? 'not measured'} ms,`
+                    + ` waits ${lent.waitedFor === undefined ? 'not measured'
+                        : Object.entries(lent.waitedFor).map(([what, one])=>`for ${what}`
+                            + ` ${one.count} (${one.ms} ms, at most ${one.msPeak} for a lend of`
+                            + ` ${one.msPeakBytes} bytes)`).join(', ')},`
                     + ` ${lent.stashed} copied into the stash by a claim`
                     + ` (${lent.pieced ?? 'not measured'} in pieces,`
-                    + ` ${lent.roomless ?? 'not measured'} that found no room and waited for the`
-                    + ` read); not lent: Cellar refused ${lent.refused} (no slot`
+                    + ` ${lent.roomless ?? 'not measured'} that found no room);`
+                    + ` not lent: Cellar refused ${lent.refused} (no slot`
                     + ` ${lent.noSlot ?? 'not measured'}, a frame that would not pin`
                     + ` ${lent.unpinned ?? 'not measured'}), not whole in the memory`
                     + ` ${lent.unplaced}, too long ${lent.tooLong ?? 'not measured'}`);
@@ -2315,8 +2395,9 @@ export async function game(options){
         coi: options.coi,
         port: options.port,
         // What the page hands back that no answer over the protocol carries.
-        receive: options.graphicsCapture
+        receive: [...options.graphicsCapture
             ? [{ path: GRAPHICS_CAPTURE_PATH, file: options.graphicsCapture }] : [],
+        ...options.stretch ? [{ path: STRETCH_PATH, file: options.stretch.file }] : []],
     });
     const browser = await launchWithGpu({ profileDir: options.userDataDir ?? undefined,
         headed: options.headed,
@@ -2424,7 +2505,9 @@ export async function game(options){
             maxMs: options.runSeconds > 0 ? options.runSeconds * 1000 : null,
             // A harness run is a diagnostic one: the translator's timings and its
             // record of long holds are on unless the run turns them off.
-            cork: { config: { timings: true, ...options.corkConfig } },
+            cork: { config: { timings: true, ...options.corkConfig,
+                // A stretch is of a run on the guest's own clock.
+                ...options.stretch ? { clock: 'virtual' } : {} } },
             steamClientUrls: steamClient ? Object.fromEntries(Object.keys(steamClient.files)
                 .map(name=>[name, `http://127.0.0.1:${server.port}/steam-client/${name}`])) : undefined,
             steamTickets: Object.fromEntries(Object.entries(tickets)
@@ -2435,9 +2518,12 @@ export async function game(options){
                 : options.win32Config,
             screen: options.screen,
             quantum: options.quantum,
-            cores: options.executors,
+            cores: options.stretch ? 1 : options.executors,
             placement: options.placement,
-            cpu: options.cpuConfig,
+            cpu: options.stretch ? { ...options.cpuConfig, stretch: true } : options.cpuConfig,
+            stretch: options.stretch ? { afterSeconds: options.stretch.afterSeconds,
+                instructions: options.stretch.instructions, proof: options.stretch.proof,
+                to: STRETCH_PATH } : undefined,
             graphicsWorker: options.graphicsWorker,
             fakeGpu: options.fakeGpu,
             fakePipelineMs: options.fakePipelineMs,
@@ -2947,6 +3033,16 @@ export async function game(options){
                 returnByValue: true, awaitPromise: true }, sessionId).catch(()=>null);
             result.storage = estimate?.result?.value ? JSON.parse(estimate.result.value)
                 : 'not measured';
+            if (options.stretch)
+            {
+                const { failed = 'the page did not say', bytes, instructions, presents, ms }
+                    = result.stretch ?? {};
+                console.log(bytes === undefined ? `stretch: not measured, ${failed}`
+                    : `stretch: ${options.stretch.file} (${(bytes / 2 ** 20).toFixed(1)} MB;`
+                        + ` ${(instructions / 1e6).toFixed(0)} M instructions, ${presents} frames,`
+                        + ` ${ms.all.toFixed(0)} ms of which the program's code ${
+                            ms.guest.toFixed(0)})`);
+            }
             if (options.graphicsCapture && result.graphicsCapture)
             {
                 const capture = result.graphicsCapture;

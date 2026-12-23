@@ -29,8 +29,8 @@ const ROUTINE_AT = 0x80;
 const STACK_TOP = CODE + 16 * FRAME + 0x8000;
 const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
 /** The data's frames: the source's and the destination's, three each. */
-const FROM = 0x40000000;
-const TO = 0x50000000;
+const FROM = 0x1000000;
+const TO = 0x2000000;
 const SPAN = 3 * FRAME;
 /** What `STOSD` writes: no byte repeated, and one repeated. */
 const MIXED = 0x12345678;
@@ -259,28 +259,61 @@ const source = {
     wait: ()=>true,
 };
 
+/**
+ * The RAM all taken but for what a frame more needs, so the space's frames may go from then
+ * on (Cellar's `windowStateAt`): until then none of a run's does.
+ *
+ * @param {any} h @param {import('@bottlify/cellar').MemoryHandle} memory
+ */
+function runShort(h, memory){
+    /** @type {number[]} */
+    const taken = [];
+    for (let one = memory.pages.take(); one !== null; one = memory.pages.take())
+    {
+        taken.push(one.page);
+    }
+    h.back(FROM, FROM + FRAME);
+    taken.forEach(page=>memory.pages.give(page));
+    h.unback(FROM, FROM + FRAME);
+    const state = new Int32Array(memory.memory.buffer, h.frames().windowStateAt, 1);
+    assert.equal(Atomics.load(state, 0), 1, 'a frame of the run may be away');
+}
+
 /** @typedef {'in its file' | 'paged out' | 'trimmed' | null} Away  null: in memory */
 
 /**
- * A process of `bits` that runs a program at a time (`run`), its data as `away` says as it
- * starts and the code translated before its first instruction; with null, interpreted.
+ * A process with the programs of `cases` in it, and what runs one from its start to its halt.
  *
- * @param {32 | 64} bits @param {Case[]} cases @param {Away} away
+ * @param {32 | 64} bits @param {{ at: number, code: number[] }[]} cases
+ * @param {boolean} translated @param {boolean} oneRun
  */
-async function processOf(bits, cases, away){
+async function hostOf(bits, cases, translated, oneRun){
     const pageFile = pageFileOf();
+    const memory = await createMemory({ memory: { hot: SPACE_RAM, limit: 2 * SPACE_RAM,
+        ...oneRun ? { window: 2 ** 31 } : {} } });
     const h = createCorkHost({ memoryBudget: testAccount(), engine, pageFile, bits,
-        run: await createMemory({ memory: { hot: SPACE_RAM } }),
+        run: memory,
         memorySize: SPACE_RAM, space: bits === 64 ? 2 ** 34 : 2 ** 31, trapPort: 0x1234,
         entryVector: 0x7000, initialStack: STACK_TOP,
-        cork: { sliceMs: Infinity, hashSlots: 1 << 16, wasmInterpreter: false,
-            hotThreshold: away === null ? 1e9 : 1,
+        // As the kernel names a thread's: stores through esp go untested on it.
+        stack: [CODE + 15 * FRAME, STACK_TOP + 0x8000],
+        // By instructions, as a second of the machine's has a run with every page back read
+        // untested again, in the middle of a program here.
+        cork: { clock: 'virtual', sliceMs: Infinity, flatSpace: oneRun,
+            hashSlots: 1 << 16, wasmInterpreter: false,
+            hotThreshold: translated ? 1 : 1e9,
             helpersAlso: Object.entries(ROUTINES[bits]).map(([name, code])=>
                 ({ name, does: name, code, bits })) } });
     assert.ok(h.back(CODE, STACK_TOP + FRAME));
     // Written before any runs: a page of code written again and again is formed otherwise.
     cases.forEach(({ at, code })=>h.writePhysical(at, Uint8Array.from(code)));
     const frames = h.frames();
+    if (oneRun)
+    {
+        runShort(h, memory);
+        // What went for it, the code and the stack, back again.
+        h.readPhysical(CODE, STACK_TOP + FRAME - CODE);
+    }
     /** @param {string} name @param {number} at */
     const run = (name, at)=>{
         REGISTERS.forEach((reg, k)=>h.writeReg32(reg, reg === 'esp' ? STACK_TOP : k));
@@ -293,10 +326,35 @@ async function processOf(bits, cases, away){
         }
         assert.ok(h.halted(), `${name}: ran to its end`);
     };
+    return { h, frames, pageFile, run };
+}
+
+/**
+ * A process of `bits` that runs a program at a time (`run`), its data as `away` says as it
+ * starts and the code translated before its first instruction; with null, interpreted.
+ *
+ * @param {32 | 64} bits @param {Case[]} cases @param {Away} away
+ * @param {boolean} [oneRun]  its memory in one run (`flatSpace`), the RAM once short, from
+ *     when a frame of it may be away
+ */
+async function processOf(bits, cases, away, oneRun = false){
+    const { h, frames, pageFile, run } = await hostOf(bits, cases, away !== null, oneRun);
     return async(/** @type {Case} */ { name, at, calls })=>{
         for (const [base, span] of [[FROM, 2 * SPAN], [TO, SPAN]])
         {
             h.unback(base, base + span);
+            if (oneRun)
+            {
+                // No file is mapped into a run: its bytes are written as it is loaded.
+                assert.ok(h.back(base, base + span));
+                for (let part = base; part < base + span; part += FRAME)
+                {
+                    const bytes = new Uint8Array(FRAME);
+                    source.fill(part / FRAME, bytes);
+                    h.writePhysical(part, bytes);
+                }
+                continue;
+            }
             assert.ok(h.source(base, base + span, source));
             // A byte written as it was: the frame the program's own, in memory.
             const touch = away === 'in its file' ? 0 : span;
@@ -341,27 +399,77 @@ async function processOf(bits, cases, away){
 
 for (const bits of /** @type {const} */ ([32, 64]))
 {
-    for (const away of /** @type {const} */ (['in its file', 'paged out', 'trimmed']))
+    for (const [away, oneRun] of /** @type {['in its file' | 'paged out' | 'trimmed', boolean][]} */ ([
+        ['in its file', false], ['paged out', false], ['trimmed', false],
+        // Nothing of a run is filled late, nor trimmed for being idle.
+        ...bits === 32 ? [['paged out', true]] : []]))
     {
-        test(`${bits}-bit code run on data ${away} leaves what it leaves on data in memory`,
-            async()=>{
-                const cases = casesOf(bits);
-                const inMemory = await processOf(bits, cases, null);
-                const elsewhere = await processOf(bits, cases, away);
-                /** @type {string[]} */
-                const wrong = [];
-                for (const one of cases)
+        test(`${bits}-bit code run on data ${away} leaves what it leaves on data in memory`
+            + `${oneRun ? ', in one run' : ''}`,
+        async()=>{
+            const cases = casesOf(bits);
+            const inMemory = await processOf(bits, cases, null);
+            const elsewhere = await processOf(bits, cases, away, oneRun);
+            /** @type {string[]} */
+            const wrong = [];
+            for (const one of cases)
+            {
+                const expected = await inMemory(one);
+                const found = await elsewhere(one);
+                const at = found.data.findIndex((byte, i)=>byte !== expected.data[i]);
+                if (at >= 0 || String(found.registers) !== String(expected.registers))
                 {
-                    const expected = await inMemory(one);
-                    const found = await elsewhere(one);
-                    const at = found.data.findIndex((byte, i)=>byte !== expected.data[i]);
-                    if (at >= 0 || String(found.registers) !== String(expected.registers))
-                    {
-                        wrong.push(`${one.name}: ${at < 0 ? `registers ${found.registers}, not ${
-                            expected.registers}` : `byte ${at.toString(16)}`}`);
-                    }
+                    wrong.push(`${one.name}: ${at < 0 ? `registers ${found.registers}, not ${
+                        expected.registers}` : `byte ${at.toString(16)}`}`);
                 }
-                assert.deepEqual(wrong, []);
-            });
+            }
+            assert.deepEqual(wrong, []);
+        });
     }
+}
+
+for (const [bits, oneRun] of /** @type {[32 | 64, boolean][]} */ ([[32, false], [32, true],
+    [64, false]]))
+{
+    test(`a ${bits}-bit program's stack in memory of its own is paged out between two pushes and`
+        + ` comes back${oneRun ? ', in one run' : ''}`, async()=>{
+        const top = FROM + 0x8000;
+        const long = bits === 64;
+        // mov ecx, k; push rcx for k from 1 to 8 - and the sum of what is popped again. No
+        // loop, whose window is tested ahead of its turns.
+        const turns = [1, 2, 3, 4, 5, 6, 7, 8];
+        const push = [...turns.flatMap(k=>[...mov(ECX, k), 0x51]), HLT];
+        const pop = [0x31, 0xc0, ...turns.flatMap(()=>[0x5a, 0x01, 0xd0]), HLT];
+        const cases = [push, pop].map((code, k)=>({ at: CODE + k * CODE_ROOM, code }));
+        const { h, frames, pageFile } = await hostOf(bits, cases, true, oneRun);
+        assert.ok(h.back(FROM, FROM + FRAME));
+        h.writePhysical(FROM, new Uint8Array(FRAME));
+        /** @param {number} at */
+        const resume = async at=>{
+            pageFile.out.clear();
+            frames.evictNow(FROM, FRAME);
+            frames.settle();
+            assert.equal(pageFile.out.size, 1, 'the stack put out');
+            h.cork().noteHot(at);
+            await h.cork().translatePending();
+            assert.ok(h.cork().entryOf(at) >= 0, 'translated before it runs');
+            h.writeReg32('eip', at);
+            for (let slice = 0, done = false; !done && slice < 2000; slice++)
+            {
+                h.runSlice(100_000);
+                assert.equal(h.fault(), null);
+                done = h.halted();
+            }
+        };
+        h.writeReg32('esp', top);
+        await resume(cases[0].at);
+        assert.equal(h.readReg32('esp'), top - 8 * (long ? 8 : 4));
+        await resume(cases[1].at);
+        assert.equal(h.readReg32('eax'), 36, 'what was pushed');
+        assert.equal(h.readReg32('esp'), top);
+        // Pushed again where nothing was read first.
+        h.writePhysical(FROM, new Uint8Array(FRAME));
+        await resume(cases[0].at);
+        assert.equal(h.readPhysical(top - (long ? 8 : 4), 1)[0], 1);
+    });
 }

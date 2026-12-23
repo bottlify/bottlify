@@ -1,0 +1,53 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * An executor of `page-races.itest.js`: a loop over the page the process holds, puts out and
+ * brings back meanwhile, until told to stop, a fault or a halt.
+ */
+
+import { parentPort } from 'node:worker_threads';
+import { joined } from '@bottlify/cellar';
+import { testAccount } from '../testing.fixture.js';
+import { createCorkHost } from './cork-host.js';
+import { keptIn } from './kept-frame.fixture.js';
+
+const port = /** @type {import('node:worker_threads').MessagePort} */ (parentPort);
+const run = await joined();
+const { engineUrl, config, code, stop, kept, tier } = run.extra;
+const engine = await import(engineUrl);
+await engine.loadInterpreter();
+const host = createCorkHost({ ...config, engine, memoryBudget: testAccount(), run,
+    pageFile: keptIn(kept) });
+if (tier === 'translated')
+{
+    host.cork().noteHot(code, 0);
+    while (await host.cork().translatePending() > 0)
+    {
+        // Every start the first region leaves for.
+    }
+}
+else
+{
+    // The translator is busy: the loop stays interpreted.
+    host.cork().translatePending = ()=>new Promise(()=>{});
+}
+// The hold ends by itself, so an access there is one to make again.
+let held = 0;
+host.onHeldPage(()=>{
+    held++;
+    return true;
+});
+const word = new Int32Array(stop);
+port.postMessage('ready');
+let slices = 0;
+host.writeReg32('eip', code);
+while (Atomics.load(word, 0) === 0 && host.fault() === null && host.readReg32('esi') !== 1)
+{
+    host.runSlice(2000);
+    slices++;
+}
+port.postMessage({ slices, held, fault: host.fault(), differs: host.readReg32('esi') === 1 });

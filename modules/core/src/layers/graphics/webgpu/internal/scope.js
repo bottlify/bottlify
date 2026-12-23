@@ -19,14 +19,40 @@ export class Cuts {
         /** The bytes let go of or renamed so far, each held until what may read it is
          * submitted. */
         this.aside = 0;
-        /** The recordings not submitted yet, each cut with its number in the scope around,
-         * -1 while it is open. @type {Map<number, number>} */
-        this.waiting = new Map();
+        /** The recordings not submitted yet, few at a time, the first `out` of each list: one's
+         * number, and its cut's in the scope around, -1 while it is open. The lists are never
+         * shortened, which would give their room back to be made again. @type {number[]} */
+        this.waiting = [];
+        /** @type {number[]} */
+        this.outers = [];
+        this.out = 0;
         /** The last two submitted cuts that ended a frame shown. Any cut counts as one while
          * the owner has shown none. */
         this.before = -1;
         this.last = -1;
         this.shows = false;
+        /** What the owner's end left to do once no cut waits. @type {(() => void) | null} */
+        this.atEnd = null;
+    }
+
+    /**
+     * The owner has ended (`giveBack`): `then` runs once every frame it cut is submitted,
+     * now where none waits. What those frames read on the processor lasts until then.
+     *
+     * @param {() => void} then
+     */
+    whenSubmitted(then){
+        this.atEnd = then;
+        this.finish();
+    }
+
+    finish(){
+        const then = this.atEnd;
+        if (then !== null && this.out === 0)
+        {
+            this.atEnd = null;
+            then();
+        }
     }
 
     /**
@@ -37,33 +63,67 @@ export class Cuts {
      * @returns {number} the number its cut will have
      */
     open(){
-        if (this.waiting.has(this.presents))
+        if (this.placeOf(this.presents) >= 0)
         {
             this.presents++;
         }
-        this.waiting.set(this.presents, -1);
+        this.put(this.presents, -1);
         return this.presents;
     }
 
     /** @param {number} [cut]  the recording cut, if it was opened @returns {number} */
     mark(cut = this.open()){
-        this.waiting.set(cut, this.outer?.mark() ?? 0);
+        const outer = this.outer?.mark() ?? 0;
+        const at = this.placeOf(cut);
+        if (at < 0)
+        {
+            this.put(cut, outer);
+        }
+        else
+        {
+            this.outers[at] = outer;
+        }
         this.presents++;
         return cut;
     }
 
     /** The cuts made and not submitted. @returns {number[]} */
     get cuts(){
-        return [...this.waiting].filter(([, outer])=>outer >= 0).map(([cut])=>cut);
+        return this.waiting.filter((_, at)=>at < this.out && this.outers[at] >= 0);
+    }
+
+    /** Where a recording not submitted is in the lists, or -1. @param {number} cut */
+    placeOf(cut){
+        for (let at = 0; at < this.out; at++)
+        {
+            if (this.waiting[at] === cut)
+            {
+                return at;
+            }
+        }
+        return -1;
+    }
+
+    /** @param {number} cut @param {number} outer */
+    put(cut, outer){
+        this.waiting[this.out] = cut;
+        this.outers[this.out++] = outer;
+    }
+
+    /** @param {number} at */
+    drop(at){
+        this.out--;
+        this.waiting[at] = this.waiting[this.out];
+        this.outers[at] = this.outers[this.out];
     }
 
     /** The recordings open are never cut: their owner ends. */
     abandon(){
-        for (const [cut, outer] of this.waiting)
+        for (let at = this.out - 1; at >= 0; at--)
         {
-            if (outer < 0)
+            if (this.outers[at] < 0)
             {
-                this.waiting.delete(cut);
+                this.drop(at);
             }
         }
         this.count();
@@ -75,12 +135,13 @@ export class Cuts {
      * @param {number} cut @param {boolean} shown  whether its frame was presented
      */
     submitted(cut, shown){
-        const outer = this.waiting.get(cut);
-        if (outer === undefined)
+        const at = this.placeOf(cut);
+        if (at < 0)
         {
             return;
         }
-        this.waiting.delete(cut);
+        const outer = this.outers[at];
+        this.drop(at);
         this.outer?.submitted(outer, shown);
         this.shows ||= shown;
         if (shown || !this.shows)
@@ -91,14 +152,33 @@ export class Cuts {
         this.count();
     }
 
+    /** Every cut made, submitted now, the earliest first, with no frame of theirs shown. */
+    submittedAll(){
+        for (;;)
+        {
+            let first = -1;
+            for (let at = 0; at < this.out; at++)
+            {
+                first = this.outers[at] >= 0 && (first < 0 || this.waiting[at] < first)
+                    ? this.waiting[at] : first;
+            }
+            if (first < 0)
+            {
+                return;
+            }
+            this.submitted(first, false);
+        }
+    }
+
     /** Counts up to the lowest still waiting. */
     count(){
         let lowest = this.presents;
-        for (const waiting of this.waiting.keys())
+        for (let at = 0; at < this.out; at++)
         {
-            lowest = Math.min(lowest, waiting);
+            lowest = Math.min(lowest, this.waiting[at]);
         }
         this.submits = Math.max(this.submits, lowest);
+        this.finish();
     }
 }
 

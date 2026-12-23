@@ -9,15 +9,12 @@
  * Vista's file dialogs as COM objects, which a newer program's save and load
  * screens and its launcher make in place of GetOpenFileName.
  *
- * The object keeps everything a program sets on it and reads back - the
- * options, the file types and which is chosen, the file name, the title and
- * labels, the default extension, the event sinks it is advised of - and
- * answers Show as GetOpenFileName answers here: nobody is in front of it, so
- * the dialog is dismissed without a choice (HRESULT_FROM_WIN32(ERROR_CANCELLED)),
- * which every caller handles, and there is no result to get.
+ * The object keeps everything a program sets on it and reads back; Show, the
+ * events and the results are in item-dialog.js.
  */
 
 import { canonicalGuid } from '../../../system/guid.js';
+import { partsOf } from '../../../system/signature.js';
 import { wholeAddress } from '../common/pointers.js';
 
 const S_OK = 0;
@@ -26,8 +23,9 @@ const E_INVALIDARG = 0x80070057 | 0;
 const E_POINTER = 0x80004003 | 0;
 const E_UNEXPECTED = 0x8000ffff | 0;
 const E_OUTOFMEMORY = 0x8007000e | 0;
-/** HRESULT_FROM_WIN32(ERROR_CANCELLED): the dialog dismissed without a choice. */
-const HRESULT_CANCELLED = 0x800704c7 | 0;
+
+/** Where comdlg32's code keeps what stands behind these tables (item-dialog.js). */
+export const ITEM_DIALOGS = Symbol('itemDialogs');
 
 export const CLSID_FILE_OPEN_DIALOG = '{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}';
 export const CLSID_FILE_SAVE_DIALOG = '{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}';
@@ -70,6 +68,10 @@ export const SAVE_OPTIONS = FOS_OVERWRITEPROMPT | FOS_NOREADONLYRETURN | FOS_PAT
 const UNDEFINED_OPTIONS = 0x00000001 | 0x00000010 | 0x00000400 | 0x00080000 | 0x00400000
     | 0x00800000 | 0x01000000 | 0x04000000 | 0x08000000;
 
+/** IUnknown's slots, as a site's are called. */
+const SLOT_QUERY_INTERFACE = 0;
+const SLOT_ADD_REF = 1;
+const SLOT_RELEASE = 2;
 /** How long a dialog's strings may be, in characters. */
 const MAX_TEXT = 32767;
 
@@ -78,9 +80,12 @@ const MAX_TEXT = 32767;
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  CoTaskMemAlloc: what the caller frees.
  * @property {(api: string, detail: string) => void} [divergence]
- * @property {(object: any, interfaceId: string) => number} [publish]
- *           The guest pointer of one of an object's interfaces, as QueryService
- *           hands one out.
+ * @property {(object: number, slot: number, args: number[], thread?: unknown)
+ *     => Promise<number>} callMethod
+ *     a method of the program's object, on the thread named or the one calling
+ * @property {(object: any, interfaceId: string) => number} [publish]  one of an object's pointers
+ * @property {(use: (items: any) => any) => any} [behind]  item-dialog.js, once it is here
+ * @property {() => unknown} [callerThread]
  */
 
 /**
@@ -91,7 +96,15 @@ const MAX_TEXT = 32767;
  */
 export function registerFileDialogClasses(registry, host){
     const { guest } = host;
-    let told = false;
+    /**
+     * What stands behind the tables, once its code is here, asked for the thread calling.
+     *
+     * @param {(items: any, thread: unknown) => any} use
+     */
+    const behind = use=>{
+        const thread = host.callerThread?.();
+        return host.behind?.(items=>use(items, thread)) ?? E_FAIL;
+    };
     /** COMDLG_FILTERSPEC: a name and a pattern, two wide strings' pointers. */
     const FILTERSPEC_SIZE = 2 * guest.pointerSize;
     /**
@@ -110,50 +123,47 @@ export function registerFileDialogClasses(registry, host){
     };
 
     /**
+     * `common` is IFileDialog's own table; `methods` the open or save dialog's, which begins
+     * with it.
+     *
      * @param {boolean} save
-     * @returns {import('../ole32/objects.js').ComMethod[]}
+     * @returns {Record<'common' | 'methods', import('../ole32/objects.js').ComMethod[]>}
      */
     const dialogMethods = save=>{
-        /** @type {[string, number, (state: any, args: number[]) => number][]} */
+        /**
+         * @type {[string, (state: any, args: number[], object: any)
+         *     => number | Promise<number>][]}
+         */
         const slots = [
             // IModalWindow
-            ['Show', 1, ()=>{
-                if (!told)
-                {
-                    told = true;
-                    host.divergence?.(save ? 'IFileSaveDialog::Show' : 'IFileOpenDialog::Show',
-                        'nobody answers the dialog: it is dismissed without a choice');
-                }
-                return HRESULT_CANCELLED;
-            }],
+            ['HRESULT Show(HWND hwndOwner)', (state, [owner], object)=>behind((items, thread)=>
+                items.show(state, owner, ()=>host.publish?.(object, IID_IFILEDIALOG) ?? 0,
+                    thread))],
             // IFileDialog
-            ['SetFileTypes', 2, (state, [types, specs])=>{
-                if (state.types !== null)
-                {
-                    return E_UNEXPECTED;
-                }
+            ['HRESULT SetFileTypes(UINT cFileTypes, const COMDLG_FILTERSPEC *rgFilterSpec)',
+                (state, [types, specs])=>{
                 // Set once: none given leaves them unset, a second set is refused.
-                if (specs >>> 0 === 0)
-                {
-                    return E_INVALIDARG;
-                }
-                if (state.types !== null)
-                {
-                    return E_UNEXPECTED;
-                }
-                if (types >>> 0 === 0)
-                {
-                    return S_OK;
-                }
-                state.types = Array.from({ length: types >>> 0 }, (_, i)=>({
-                    name: guest.optionalText(guest.ptr(specs + i * FILTERSPEC_SIZE), true,
-                        MAX_TEXT * 2) ?? '',
-                    spec: guest.optionalText(guest.ptr(specs + i * FILTERSPEC_SIZE
+                    if (specs === 0)
+                    {
+                        return E_INVALIDARG;
+                    }
+                    if (state.types !== null)
+                    {
+                        return E_UNEXPECTED;
+                    }
+                    if (types >>> 0 === 0)
+                    {
+                        return S_OK;
+                    }
+                    state.types = Array.from({ length: types >>> 0 }, (_, i)=>({
+                        name: guest.optionalText(guest.ptr(specs + i * FILTERSPEC_SIZE), true,
+                            MAX_TEXT * 2) ?? '',
+                        spec: guest.optionalText(guest.ptr(specs + i * FILTERSPEC_SIZE
                         + guest.pointerSize), true, MAX_TEXT * 2) ?? '',
-                }));
-                return S_OK;
-            }],
-            ['SetFileTypeIndex', 1, (state, [index])=>{
+                    }));
+                    return S_OK;
+                }],
+            ['HRESULT SetFileTypeIndex(UINT iFileType)', (state, [index])=>{
                 // One-based, held within the types there are; none set is E_FAIL.
                 if (state.types === null)
                 {
@@ -162,8 +172,8 @@ export function registerFileDialogClasses(registry, host){
                 state.typeIndex = Math.max(1, Math.min(index >>> 0, state.types.length));
                 return S_OK;
             }],
-            ['GetFileTypeIndex', 1, (state, [out])=>{
-                if (out >>> 0 === 0)
+            ['HRESULT GetFileTypeIndex(UINT *piFileType)', (state, [out])=>{
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
@@ -171,19 +181,24 @@ export function registerFileDialogClasses(registry, host){
                 guest.set32(out, state.typeIndex);
                 return S_OK;
             }],
-            ['Advise', 2, (state, [sink, cookie])=>{
-                if (sink >>> 0 === 0 || cookie >>> 0 === 0)
+            ['HRESULT Advise(IFileDialogEvents *pfde, DWORD *pdwCookie)', (state, [sink, cookie])=>{
+                if (sink === 0 || cookie === 0)
                 {
                     return E_INVALIDARG;
                 }
                 const next = ++state.cookies;
-                state.sinks.set(next, sink >>> 0);
+                state.sinks.set(next, sink);
                 guest.set32(cookie, next);
-                return S_OK;
+                return behind((items, thread)=>items.hold(sink, thread));
             }],
-            ['Unadvise', 1, (state, [cookie])=>(state.sinks.delete(cookie >>> 0)
-                ? S_OK : E_INVALIDARG)],
-            ['SetOptions', 1, (state, [options])=>{
+            ['HRESULT Unadvise(DWORD dwCookie)',
+                (state, [cookie])=>{
+                    const sink = state.sinks.get(cookie >>> 0);
+                    state.sinks.delete(cookie >>> 0);
+                    return sink === undefined ? E_INVALIDARG
+                        : behind((items, thread)=>items.letGo(sink, thread));
+                }],
+            ['HRESULT SetOptions(FILEOPENDIALOGOPTIONS fos)', (state, [options])=>{
                 // A bit FILEOPENDIALOGOPTIONS does not define is refused, and the
                 // options stay as they were.
                 if ((options & UNDEFINED_OPTIONS) !== 0)
@@ -193,40 +208,52 @@ export function registerFileDialogClasses(registry, host){
                 state.options = options >>> 0;
                 return S_OK;
             }],
-            ['GetOptions', 1, (state, [out])=>{
-                if (out >>> 0 === 0)
+            ['HRESULT GetOptions(FILEOPENDIALOGOPTIONS *pfos)', (state, [out])=>{
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.set32(out, state.options);
                 return S_OK;
             }],
-            ['SetDefaultFolder', 1, (_state, [item])=>(item >>> 0 === 0 ? E_INVALIDARG : S_OK)],
-            ['SetFolder', 1, ()=>S_OK],
-            ['GetFolder', 1, (_state, [out])=>{
-                if (out >>> 0 === 0)
+            ['HRESULT SetDefaultFolder(IShellItem *psi)',
+                (state, [item])=>(item === 0 ? E_INVALIDARG : behind((items, thread)=>
+                    items.keepFolder(state, 'defaultFolder', item, thread)))],
+            ['HRESULT SetFolder(IShellItem *psi)', (state, [item])=>behind((items, thread)=>
+                items.keepFolder(state, 'folder', item, thread))],
+            ['HRESULT GetFolder(IShellItem **ppsi)', (state, [out])=>{
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                return E_FAIL;
+                return behind(items=>items.folder(state, out));
             }],
-            ['GetCurrentSelection', 1, (_state, [out])=>{
-                if (out >>> 0 === 0)
+            ['HRESULT GetCurrentSelection(IShellItem **ppsi)', (state, [out])=>{
+                if (out === 0)
                 {
                     return E_INVALIDARG;
                 }
                 guest.setPtr(out, 0);
-                return E_FAIL;
+                return behind(items=>items.selection(state, out));
             }],
-            ['SetFileName', 1, (state, [name])=>{
+            ['HRESULT SetFileName(LPCWSTR pszName)', (state, [name])=>{
                 state.fileName = guest.optionalText(name, true, MAX_TEXT * 2) ?? '';
-                return S_OK;
+                return state.standing ? state.standing.setName(state.fileName).then(()=>S_OK)
+                    : S_OK;
             }],
-            ['GetFileName', 1, (state, [out])=>{
-                if (out >>> 0 === 0)
+            ['HRESULT GetFileName(LPWSTR *pszName)', (state, [out])=>{
+                if (out === 0)
                 {
                     return E_INVALIDARG;
+                }
+                if (state.standing)
+                {
+                    return state.standing.name().then((/** @type {string} */ text)=>{
+                        const typed = taskString(text);
+                        guest.setPtr(out, typed);
+                        return typed === 0 ? E_OUTOFMEMORY : S_OK;
+                    });
                 }
                 if (state.fileName === null)
                 {
@@ -237,76 +264,83 @@ export function registerFileDialogClasses(registry, host){
                 guest.setPtr(out, at);
                 return at === 0 ? E_OUTOFMEMORY : S_OK;
             }],
-            ['SetTitle', 1, (state, [text])=>{
+            ['HRESULT SetTitle(LPCWSTR pszTitle)', (state, [text])=>{
                 state.title = guest.optionalText(text, true, MAX_TEXT * 2) ?? '';
                 return S_OK;
             }],
-            ['SetOkButtonLabel', 1, (state, [text])=>{
+            ['HRESULT SetOkButtonLabel(LPCWSTR pszText)', (state, [text])=>{
                 state.okLabel = guest.optionalText(text, true, MAX_TEXT * 2) ?? '';
                 return S_OK;
             }],
-            ['SetFileNameLabel', 1, (state, [text])=>{
+            ['HRESULT SetFileNameLabel(LPCWSTR pszLabel)', (state, [text])=>{
                 state.nameLabel = guest.optionalText(text, true, MAX_TEXT * 2) ?? '';
                 return S_OK;
             }],
-            ['GetResult', 1, (_state, [out])=>(out >>> 0 === 0 ? E_INVALIDARG
-                // Nothing was chosen: the dialog was never answered, and the
-                // pointer is left as it was.
-                : E_UNEXPECTED)],
-            ['AddPlace', 2, (_state, [item])=>(item >>> 0 === 0 ? E_INVALIDARG : S_OK)],
-            ['SetDefaultExtension', 1, (state, [text])=>{
+            ['HRESULT GetResult(IShellItem **ppsi)',
+                (state, [out])=>behind(items=>items.result(state, out))],
+            ['HRESULT AddPlace(IShellItem *psi, FDAP fdap)',
+                (_state, [item])=>(item === 0 ? E_INVALIDARG : S_OK)],
+            ['HRESULT SetDefaultExtension(LPCWSTR pszDefaultExtension)', (state, [text])=>{
                 state.extension = guest.optionalText(text, true, MAX_TEXT * 2) ?? '';
                 return S_OK;
             }],
-            ['Close', 1, ()=>S_OK],
-            ['SetClientGuid', 1, (state, [guid])=>{
-                if (guid >>> 0 === 0)
+            ['HRESULT Close(HRESULT hr)',
+                state=>state.standing?.close().then(()=>S_OK) ?? S_OK],
+            ['HRESULT SetClientGuid(REFGUID guid)', (state, [guid])=>{
+                if (guid === 0)
                 {
                     return E_INVALIDARG;
                 }
                 state.client = guest.guid(guid);
                 return S_OK;
             }],
-            ['ClearClientData', 0, state=>(state.client !== null ? S_OK : E_FAIL)],
-            ['SetFilter', 1, ()=>S_OK],
+            ['HRESULT ClearClientData(void)', state=>(state.client !== null ? S_OK : E_FAIL)],
+            ['HRESULT SetFilter(IShellItemFilter *pFilter)', ()=>S_OK],
         ];
         const tail = save
             ? /** @type {typeof slots} */ ([
-                ['SetSaveAsItem', 1, (_state, [item])=>(item >>> 0 === 0 ? E_INVALIDARG : S_OK)],
-                ['SetProperties', 1, ()=>S_OK],
-                ['SetCollectedProperties', 2, ()=>S_OK],
-                ['GetProperties', 1, (_state, [out])=>{
-                    if (out >>> 0 !== 0)
+                ['HRESULT SetSaveAsItem(IShellItem *psi)',
+                    (state, [item])=>(item === 0 ? E_INVALIDARG : behind((items, thread)=>
+                        items.saveAs(state, item, thread)))],
+                ['HRESULT SetProperties(IPropertyStore *pStore)', ()=>S_OK],
+                ['HRESULT SetCollectedProperties(IPropertyDescriptionList *pList, BOOL '
+                    + 'fAppendDefault)', ()=>S_OK],
+                ['HRESULT GetProperties(IPropertyStore **ppStore)', (_state, [out])=>{
+                    if (out !== 0)
                     {
                         guest.setPtr(out, 0);
                     }
                     return E_UNEXPECTED;
                 }],
-                ['ApplyProperties', 4, ()=>E_UNEXPECTED],
+                ['HRESULT ApplyProperties(IShellItem *psi, IPropertyStore *pStore, HWND hwnd, '
+                    + 'IFileOperationProgressSink *pSink)', ()=>E_UNEXPECTED],
             ])
             : /** @type {typeof slots} */ ([
-                ['GetResults', 1, (_state, [out])=>{
-                    if (out >>> 0 === 0)
+                ['HRESULT GetResults(IShellItemArray **ppenum)', (state, [out])=>{
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
                     guest.setPtr(out, 0);
-                    return E_UNEXPECTED;
+                    return state.results === null ? E_UNEXPECTED
+                        : behind(items=>items.array(state.results, out));
                 }],
-                ['GetSelectedItems', 1, (_state, [out])=>{
-                    if (out >>> 0 === 0)
+                ['HRESULT GetSelectedItems(IShellItemArray **ppsai)', (state, [out])=>{
+                    if (out === 0)
                     {
                         return E_POINTER;
                     }
                     guest.setPtr(out, 0);
-                    return E_FAIL;
+                    return state.standing
+                        ? behind(items=>items.array(state.standing.picked(), out)) : E_FAIL;
                 }],
             ]);
-        return [...slots, ...tail].map(([name, words, invoke])=>({
-            name, argBytes: 4 + words * 4,
+        const methods = [...slots, ...tail].map(([sig, invoke])=>({
+            sig, name: partsOf(sig).name,
             invoke: (/** @type {any} */ object, /** @type {number[]} */ args)=>
-                invoke(object.state, args),
+                invoke(object.state, args, object),
         }));
+        return { common: methods.slice(0, slots.length), methods };
     };
 
     /**
@@ -316,8 +350,8 @@ export function registerFileDialogClasses(registry, host){
      * @type {import('../ole32/objects.js').ComMethod[]}
      */
     const customize = (()=>{
-        /** @param {string} name @param {number} words @param {(controls: Map<number, any>, args: number[]) => number} act */
-        const slot = (name, words, act)=>({ name, argBytes: 4 + words * 4,
+        /** @param {string} sig @param {(controls: Map<number, any>, args: number[]) => number} act */
+        const slot = (sig, act)=>({ sig, name: partsOf(sig).name,
             invoke: (/** @type {any} */ object, /** @type {number[]} */ args)=>
                 act(object.state.controls, args) });
         /** @param {string} kind @param {number} words */
@@ -339,67 +373,76 @@ export function registerFileDialogClasses(registry, host){
             return control ? act(control, args) : E_INVALIDARG;
         };
         return [
-            slot('EnableOpenDropDown', 1, add('dropdown', 1)),
-            slot('AddMenu', 2, add('menu', 2)),
-            slot('AddPushButton', 2, add('button', 2)),
-            slot('AddComboBox', 1, add('combo', 1)),
-            slot('AddRadioButtonList', 1, add('radio', 1)),
-            slot('AddCheckButton', 3, (controls, args)=>{
-                const answer = add('check', 2)(controls, args);
-                if (answer === S_OK)
-                {
-                    controls.get(args[0] >>> 0).checked = args[2] ? 1 : 0;
-                }
-                return answer;
-            }),
-            slot('AddEditBox', 2, add('edit', 2)),
-            slot('AddSeparator', 1, add('separator', 1)),
-            slot('AddText', 2, add('text', 2)),
-            slot('SetControlLabel', 2, on((control, [, label])=>{
-                control.text = guest.optionalText(label, true, MAX_TEXT * 2) ?? '';
-                return S_OK;
-            })),
-            slot('GetControlState', 2, on((control, [, out])=>{
-                guest.set32(out, control.state);
-                return S_OK;
-            })),
-            slot('SetControlState', 2, on((control, [, value])=>{
-                control.state = value >>> 0;
-                return S_OK;
-            })),
-            slot('GetEditBoxText', 2, on((control, [, out])=>{
+            slot('HRESULT EnableOpenDropDown(DWORD dwIDCtl)', add('dropdown', 1)),
+            slot('HRESULT AddMenu(DWORD dwIDCtl, LPCWSTR pszLabel)', add('menu', 2)),
+            slot('HRESULT AddPushButton(DWORD dwIDCtl, LPCWSTR pszLabel)', add('button', 2)),
+            slot('HRESULT AddComboBox(DWORD dwIDCtl)', add('combo', 1)),
+            slot('HRESULT AddRadioButtonList(DWORD dwIDCtl)', add('radio', 1)),
+            slot('HRESULT AddCheckButton(DWORD dwIDCtl, LPCWSTR pszLabel, BOOL bChecked)',
+                (controls, args)=>{
+                    const answer = add('check', 2)(controls, args);
+                    if (answer === S_OK)
+                    {
+                        controls.get(args[0] >>> 0).checked = args[2] ? 1 : 0;
+                    }
+                    return answer;
+                }),
+            slot('HRESULT AddEditBox(DWORD dwIDCtl, LPCWSTR pszText)', add('edit', 2)),
+            slot('HRESULT AddSeparator(DWORD dwIDCtl)', add('separator', 1)),
+            slot('HRESULT AddText(DWORD dwIDCtl, LPCWSTR pszText)', add('text', 2)),
+            slot('HRESULT SetControlLabel(DWORD dwIDCtl, LPCWSTR pszLabel)',
+                on((control, [, label])=>{
+                    control.text = guest.optionalText(label, true, MAX_TEXT * 2) ?? '';
+                    return S_OK;
+                })),
+            slot('HRESULT GetControlState(DWORD dwIDCtl, CDCONTROLSTATEF *pdwState)',
+                on((control, [, out])=>{
+                    guest.set32(out, control.state);
+                    return S_OK;
+                })),
+            slot('HRESULT SetControlState(DWORD dwIDCtl, CDCONTROLSTATEF dwState)',
+                on((control, [, value])=>{
+                    control.state = value >>> 0;
+                    return S_OK;
+                })),
+            slot('HRESULT GetEditBoxText(DWORD dwIDCtl, WCHAR **ppszText)', on((control, [, out])=>{
                 const at = taskString(control.text);
                 guest.setPtr(out, at);
                 return at === 0 ? E_OUTOFMEMORY : S_OK;
             })),
-            slot('SetEditBoxText', 2, on((control, [, text])=>{
+            slot('HRESULT SetEditBoxText(DWORD dwIDCtl, LPCWSTR pszText)', on((control, [, text])=>{
                 control.text = guest.optionalText(text, true, MAX_TEXT * 2) ?? '';
                 return S_OK;
             })),
-            slot('GetCheckButtonState', 2, on((control, [, out])=>{
-                guest.set32(out, control.checked);
-                return S_OK;
-            })),
-            slot('SetCheckButtonState', 2, on((control, [, value])=>{
-                control.checked = value ? 1 : 0;
-                return S_OK;
-            })),
-            slot('AddControlItem', 3, on((control, [, item, label])=>{
-                if (control.items.has(item >>> 0))
-                {
-                    return E_INVALIDARG;
-                }
-                control.items.set(item >>> 0, { text: guest.optionalText(label, true,
-                    MAX_TEXT * 2) ?? '', state: 3 });
-                return S_OK;
-            })),
-            slot('RemoveControlItem', 2, on((control, [, item])=>
-                (control.items.delete(item >>> 0) ? S_OK : E_INVALIDARG))),
-            slot('RemoveAllControlItems', 1, on(control=>{
+            slot('HRESULT GetCheckButtonState(DWORD dwIDCtl, BOOL *pbChecked)',
+                on((control, [, out])=>{
+                    guest.set32(out, control.checked);
+                    return S_OK;
+                })),
+            slot('HRESULT SetCheckButtonState(DWORD dwIDCtl, BOOL bChecked)',
+                on((control, [, value])=>{
+                    control.checked = value ? 1 : 0;
+                    return S_OK;
+                })),
+            slot('HRESULT AddControlItem(DWORD dwIDCtl, DWORD dwIDItem, LPCWSTR pszLabel)',
+                on((control, [, item, label])=>{
+                    if (control.items.has(item >>> 0))
+                    {
+                        return E_INVALIDARG;
+                    }
+                    control.items.set(item >>> 0, { text: guest.optionalText(label, true,
+                        MAX_TEXT * 2) ?? '', state: 3 });
+                    return S_OK;
+                })),
+            slot('HRESULT RemoveControlItem(DWORD dwIDCtl, DWORD dwIDItem)',
+                on((control, [, item])=>
+                    (control.items.delete(item >>> 0) ? S_OK : E_INVALIDARG))),
+            slot('HRESULT RemoveAllControlItems(DWORD dwIDCtl)', on(control=>{
                 control.items.clear();
                 return S_OK;
             })),
-            slot('GetControlItemState', 3, on((control, [, item, out])=>{
+            slot('HRESULT GetControlItemState(DWORD dwIDCtl, DWORD dwIDItem, CDCONTROLSTATEF '
+                + '*pdwState)', on((control, [, item, out])=>{
                 const entry = control.items.get(item >>> 0);
                 if (!entry)
                 {
@@ -408,7 +451,8 @@ export function registerFileDialogClasses(registry, host){
                 guest.set32(out, entry.state);
                 return S_OK;
             })),
-            slot('SetControlItemState', 3, on((control, [, item, value])=>{
+            slot('HRESULT SetControlItemState(DWORD dwIDCtl, DWORD dwIDItem, CDCONTROLSTATEF '
+                + 'dwState)', on((control, [, item, value])=>{
                 const entry = control.items.get(item >>> 0);
                 if (!entry)
                 {
@@ -417,67 +461,89 @@ export function registerFileDialogClasses(registry, host){
                 entry.state = value >>> 0;
                 return S_OK;
             })),
-            slot('GetSelectedControlItem', 2, on((control, [, out])=>{
-                if (control.selected < 0)
-                {
-                    return E_FAIL;
-                }
-                guest.set32(out, control.selected);
-                return S_OK;
-            })),
-            slot('SetSelectedControlItem', 2, on((control, [, item])=>{
-                if (!control.items.has(item >>> 0))
-                {
-                    return E_INVALIDARG;
-                }
-                control.selected = item >>> 0;
-                return S_OK;
-            })),
-            slot('StartVisualGroup', 2, add('group', 2)),
-            slot('EndVisualGroup', 0, ()=>S_OK),
-            slot('MakeProminent', 1, on(()=>S_OK)),
-            slot('SetControlItemText', 3, on((control, [, item, label])=>{
-                const entry = control.items.get(item >>> 0);
-                if (!entry)
-                {
-                    return E_INVALIDARG;
-                }
-                entry.text = guest.optionalText(label, true, MAX_TEXT * 2) ?? '';
-                return S_OK;
-            })),
+            slot('HRESULT GetSelectedControlItem(DWORD dwIDCtl, DWORD *pdwIDItem)',
+                on((control, [, out])=>{
+                    if (control.selected < 0)
+                    {
+                        return E_FAIL;
+                    }
+                    guest.set32(out, control.selected);
+                    return S_OK;
+                })),
+            slot('HRESULT SetSelectedControlItem(DWORD dwIDCtl, DWORD dwIDItem)',
+                on((control, [, item])=>{
+                    if (!control.items.has(item >>> 0))
+                    {
+                        return E_INVALIDARG;
+                    }
+                    control.selected = item >>> 0;
+                    return S_OK;
+                })),
+            slot('HRESULT StartVisualGroup(DWORD dwIDCtl, LPCWSTR pszLabel)', add('group', 2)),
+            slot('HRESULT EndVisualGroup(void)', ()=>S_OK),
+            slot('HRESULT MakeProminent(DWORD dwIDCtl)', on(()=>S_OK)),
+            slot('HRESULT SetControlItemText(DWORD dwIDCtl, DWORD dwIDItem, LPCWSTR pszLabel)',
+                on((control, [, item, label])=>{
+                    const entry = control.items.get(item >>> 0);
+                    if (!entry)
+                    {
+                        return E_INVALIDARG;
+                    }
+                    entry.text = guest.optionalText(label, true, MAX_TEXT * 2) ?? '';
+                    return S_OK;
+                })),
         ];
     })();
-    /** IOleWindow: no window until the dialog is shown, and it never is. */
+    /** IOleWindow: the dialog's window while it is shown. */
     const oleWindow = [
-        { name: 'GetWindow', argBytes: 8, invoke: (/** @type {any} */ _object,
+        { sig: 'HRESULT GetWindow(HWND *phwnd)',
+            name: 'GetWindow', invoke: (/** @type {any} */ object,
             /** @type {number[]} */ [out])=>
-        {
-            if (out >>> 0 === 0)
             {
-                return E_INVALIDARG;
-            }
-            guest.setPtr(out, 0);
-            return S_OK;
-        } },
-        { name: 'ContextSensitiveHelp', argBytes: 8, invoke: ()=>S_OK },
+                if (out === 0)
+                {
+                    return E_INVALIDARG;
+                }
+                guest.setPtr(out, object.state.standing?.hwnd() ?? 0);
+                return S_OK;
+            } },
+        { sig: 'HRESULT ContextSensitiveHelp(BOOL fEnterMode)',
+            name: 'ContextSensitiveHelp', invoke: ()=>S_OK },
     ];
-    /** IObjectWithSite: a site kept and handed back. */
+    /**
+     * The site let go of, and `site` kept in its place, a reference of its own on it.
+     *
+     * @param {any} state @param {number} site
+     */
+    const keepSite = async(state, site)=>{
+        if (site !== 0)
+        {
+            await host.callMethod(site, SLOT_ADD_REF, []);
+        }
+        const before = state.site;
+        state.site = site;
+        if (before !== 0)
+        {
+            await host.callMethod(before, SLOT_RELEASE, []);
+        }
+    };
+    /** IObjectWithSite: a site kept, and handed back by the interface asked for. */
     const withSite = [
-        { name: 'SetSite', argBytes: 8, invoke: (/** @type {any} */ object,
-            /** @type {number[]} */ [site])=>
-        {
-            object.state.site = site >>> 0;
-            return S_OK;
-        } },
-        { name: 'GetSite', argBytes: 12, invoke: (/** @type {any} */ _object,
-            /** @type {number[]} */ [, out])=>
-        {
-            if (out >>> 0 !== 0)
-            {
+        { sig: 'HRESULT SetSite(IUnknown *pUnkSite)', name: 'SetSite',
+            invoke: async(/** @type {any} */ object, /** @type {number[]} */ [site])=>{
+                await keepSite(object.state, site);
+                return S_OK;
+            } },
+        { sig: 'HRESULT GetSite(REFIID riid, void **ppvSite)', name: 'GetSite',
+            invoke: (/** @type {any} */ object, /** @type {number[]} */ [iid, out])=>{
+                if (out === 0)
+                {
+                    return E_POINTER;
+                }
                 guest.setPtr(out, 0);
-            }
-            return E_FAIL;
-        } },
+                return object.state.site === 0 ? E_FAIL
+                    : host.callMethod(object.state.site, SLOT_QUERY_INTERFACE, [iid, out]);
+            } },
     ];
 
     /**
@@ -486,81 +552,111 @@ export function registerFileDialogClasses(registry, host){
      * E_NOTIMPL, as Windows 8 and later answer.
      */
     const services = [
-        { name: 'QueryService', argBytes: 16, invoke: (/** @type {any} */ object,
+        { sig: 'HRESULT QueryService(REFGUID guidService, REFIID riid, void **ppvObject)',
+            name: 'QueryService', invoke: (/** @type {any} */ object,
             /** @type {number[]} */ [service, wanted, out])=>
-        {
-            if (out >>> 0 === 0)
             {
-                return E_POINTER;
-            }
-            guest.setPtr(out, 0);
-            if (guidAt(service) !== canonicalGuid(SID_SEXPLORERBROWSERFRAME))
-            {
-                return E_NOTIMPL;
-            }
-            const asked = guidAt(wanted);
-            if (asked === null || !host.publish || !object.queryInterface(asked))
-            {
-                return E_NOINTERFACE;
-            }
-            guest.set32(out, host.publish(object, asked));
-            return S_OK;
-        } },
+                if (out === 0)
+                {
+                    return E_POINTER;
+                }
+                guest.setPtr(out, 0);
+                if (guidAt(service) !== canonicalGuid(SID_SEXPLORERBROWSERFRAME))
+                {
+                    return E_NOTIMPL;
+                }
+                const asked = guidAt(wanted);
+                if (asked === null || !host.publish || !object.queryInterface(asked))
+                {
+                    return E_NOINTERFACE;
+                }
+                guest.setPtr(out, host.publish(object, asked));
+                return S_OK;
+            } },
     ];
     /** @param {number} at @returns {string | null} */
-    const guidAt = at=>(at >>> 0 === 0 ? null : canonicalGuid(guest.guid(at)));
+    const guidAt = at=>(at === 0 ? null : canonicalGuid(guest.guid(at)));
     /**
      * IExplorerBrowserEvents: the dialog hears its browser's navigation; with
      * no browser shown, nothing is to be done about it.
      */
-    const browserEvents = ['OnNavigationPending', 'OnViewCreated', 'OnNavigationComplete',
-        'OnNavigationFailed'].map(name=>({ name, argBytes: 8, invoke: ()=>S_OK }));
+    const browserEvents = [
+        'HRESULT OnNavigationPending(LPCITEMIDLIST pidlFolder)',
+        'HRESULT OnViewCreated(IShellView *psv)',
+        'HRESULT OnNavigationComplete(LPCITEMIDLIST pidlFolder)',
+        'HRESULT OnNavigationFailed(LPCITEMIDLIST pidlFolder)',
+    ].map(sig=>({ sig, name: partsOf(sig).name, invoke: ()=>S_OK }));
     /**
      * ICommDlgBrowser3, and the two it extends: what the view asks the dialog
      * - every object included, the default command and menu text the view's
      * own, no filter and no view flags.
      */
     const browser = [
-        { name: 'OnDefaultCommand', argBytes: 8, invoke: ()=>S_FALSE },
-        { name: 'OnStateChange', argBytes: 12, invoke: ()=>S_OK },
-        { name: 'IncludeObject', argBytes: 12, invoke: ()=>S_OK },
-        { name: 'Notify', argBytes: 12, invoke: ()=>S_OK },
-        { name: 'GetDefaultMenuText', argBytes: 16, invoke: ()=>S_FALSE },
-        { name: 'GetViewFlags', argBytes: 8, invoke: (/** @type {any} */ _object,
+        { sig: 'HRESULT OnDefaultCommand(IShellView *ppshv)',
+            name: 'OnDefaultCommand', invoke: ()=>S_FALSE },
+        { sig: 'HRESULT OnStateChange(IShellView *ppshv, ULONG uChange)',
+            name: 'OnStateChange', invoke: ()=>S_OK },
+        { sig: 'HRESULT IncludeObject(IShellView *ppshv, LPCITEMIDLIST pidl)',
+            name: 'IncludeObject', invoke: ()=>S_OK },
+        { sig: 'HRESULT Notify(IShellView *ppshv, DWORD dwNotifyType)',
+            name: 'Notify', invoke: ()=>S_OK },
+        { sig: 'HRESULT GetDefaultMenuText(IShellView *ppshv, WCHAR *pszText, int cchMax)',
+            name: 'GetDefaultMenuText', invoke: ()=>S_FALSE },
+        { sig: 'HRESULT GetViewFlags(DWORD *pdwFlags)',
+            name: 'GetViewFlags', invoke: (/** @type {any} */ _object,
             /** @type {number[]} */ [flags])=>
-        {
-            if (flags >>> 0 === 0)
             {
-                return E_POINTER;
-            }
-            guest.set32(flags, 0);
-            return S_OK;
-        } },
-        { name: 'OnColumnClicked', argBytes: 12, invoke: ()=>S_OK },
-        { name: 'GetCurrentFilter', argBytes: 12, invoke: (/** @type {any} */ _object,
+                if (flags === 0)
+                {
+                    return E_POINTER;
+                }
+                guest.set32(flags, 0);
+                return S_OK;
+            } },
+        { sig: 'HRESULT OnColumnClicked(IShellView *ppshv, int iColumn)',
+            name: 'OnColumnClicked', invoke: ()=>S_OK },
+        { sig: 'HRESULT GetCurrentFilter(LPWSTR pszFileSpec, int cchFileSpec)',
+            name: 'GetCurrentFilter', invoke: (/** @type {any} */ _object,
             /** @type {number[]} */ [buffer, length])=>
-        {
-            if (buffer >>> 0 !== 0 && (length | 0) > 0)
             {
-                guest.set16(buffer, 0);
-            }
-            return S_OK;
-        } },
-        { name: 'OnPreViewCreated', argBytes: 8, invoke: ()=>S_OK },
+                if (buffer !== 0 && (length | 0) > 0)
+                {
+                    guest.set16(buffer, 0);
+                }
+                return S_OK;
+            } },
+        { sig: 'HRESULT OnPreViewCreated(IShellView *ppshv)',
+            name: 'OnPreViewCreated', invoke: ()=>S_OK },
     ];
 
     for (const save of [false, true])
     {
-        const methods = dialogMethods(save);
-        // IFileDialog's own slots, without the open or save dialog's at the end.
-        const common = methods.slice(0, 23);
+        const { common, methods } = dialogMethods(save);
         /** IFileDialog2: IFileDialog's, then a cancel button's label and a navigation root. */
         const second = [...common,
-            { name: 'SetCancelButtonLabel', argBytes: 8, invoke: ()=>S_OK },
-            { name: 'SetNavigationRoot', argBytes: 8, invoke: (/** @type {any} */ _object,
-                /** @type {number[]} */ [item])=>(item >>> 0 === 0 ? E_INVALIDARG : S_OK) }];
-        registry.registerClass(save ? CLSID_FILE_SAVE_DIALOG : CLSID_FILE_OPEN_DIALOG, ()=>({
-            interfaces: [
+            { sig: 'HRESULT SetCancelButtonLabel(LPCWSTR pszLabel)',
+                name: 'SetCancelButtonLabel', invoke: ()=>S_OK },
+            { sig: 'HRESULT SetNavigationRoot(IShellItem *psi)',
+                name: 'SetNavigationRoot', invoke: (/** @type {any} */ _object,
+                /** @type {number[]} */ [item])=>(item === 0 ? E_INVALIDARG : S_OK) }];
+        registry.registerClass(save ? CLSID_FILE_SAVE_DIALOG : CLSID_FILE_OPEN_DIALOG, ()=>{
+            const state = { save, types: null, typeIndex: 0,
+                options: save ? SAVE_OPTIONS : OPEN_OPTIONS,
+                fileName: null, title: '', okLabel: '', nameLabel: '', extension: '',
+                client: null, sinks: new Map(), cookies: 0, controls: new Map(), site: 0,
+                folder: '', defaultFolder: '', results: null, standing: null };
+            /** What the dialog still holds goes with it: its site, and the sinks never unadvised. */
+            const lastRelease = async()=>{
+                const thread = host.callerThread?.();
+                const held = [...state.sinks.values()];
+                state.sinks.clear();
+                await (state.site === 0 ? 0 : keepSite(state, 0));
+                for (const sink of held)
+                {
+                    await host.callMethod(sink, SLOT_RELEASE, [], thread);
+                }
+            };
+            return { state, lastRelease, interfaces: [
                 { id: save ? IID_IFILESAVEDIALOG : IID_IFILEOPENDIALOG, methods },
                 { id: IID_IFILEDIALOG, methods: common },
                 { id: IID_IFILEDIALOG2, methods: second },
@@ -573,10 +669,7 @@ export function registerFileDialogClasses(registry, host){
                 { id: IID_IOLEWINDOW, methods: oleWindow },
                 { id: IID_IOBJECTWITHSITE, methods: withSite },
                 { id: IID_ISERVICEPROVIDER, methods: services },
-            ],
-            state: { save, types: null, typeIndex: 0, options: save ? SAVE_OPTIONS : OPEN_OPTIONS,
-                fileName: null, title: '', okLabel: '', nameLabel: '', extension: '',
-                client: null, sinks: new Map(), cookies: 0, controls: new Map(), site: 0 },
-        }));
+            ] };
+        });
     }
 }

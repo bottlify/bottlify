@@ -5,10 +5,12 @@
  */
 
 import { test } from 'node:test';
+import { markWorkerFrame, publishFigures } from '../figures.js';
 import assert from 'node:assert/strict';
 import { SAID_STRINGS, createReceiver, createSender } from './channel.js';
 import { createPlayer } from './replay.js';
-import { KIND, createRingMemory, openRingIn, openRingOut, placeRings } from './ring.js';
+import { FRAME, KIND, LAST_FRAME_COLUMNS, createRingMemory, openRingIn, openRingOut, placeRings }
+    from './ring.js';
 import { OP, WAIT, createReader } from './wire.js';
 import { ownRings } from './ring-fixtures.js';
 import { trackedRun } from '../../../system/byte-range.fixture.js';
@@ -59,7 +61,7 @@ function sender(gapMs){
         }
     };
     return {
-        made, timers, turn,
+        made, timers, turn, back,
         /** The batches sent so far, by their lengths. */
         get batches(){
             calls.drain();
@@ -144,6 +146,29 @@ test('turns closer than the gap are sent together, by the timer the first of the
     s.pass(5);
     s.turn();
     assert.equal(s.batches.length, 3, 'a turn past the gap goes at once again');
+});
+
+test('a long turn flushes at the fractional gap, even before its end', ()=>{
+    const s = sender(0.25);
+    s.pass(0.125);
+    s.turn();
+    s.pass(0.125);
+    const call = ()=>{
+        s.made.writer.u8(0x55);
+        s.made.called(WAIT.NONE, 'SetRenderState');
+    };
+    for (let k = 0; k < 64; k++)
+    {
+        call();
+    }
+    assert.deepEqual(s.batches, [2]);
+    s.pass(0.125);
+    for (let k = 0; k < 64; k++)
+    {
+        call();
+    }
+    assert.equal(s.batches.length, 2);
+    assert.ok(s.batches[1] > 128);
 });
 
 test('a call that waits for its answer goes at once, with what the turns before it left', ()=>{
@@ -251,9 +276,10 @@ test('the played side counts its batches\' time and says it with its diagnostics
 });
 
 test('every present carries what the played device and its thread did, unasked', async()=>{
-    // A live view reads these once a second through the log; nobody asks the
-    // worker for them, so they ride on the message a present sends anyway.
-    const figures = { draws: 30, gpuFrames: 1, gpuMs: 4, last: null };
+    const figures = { draws: 30, gpuFrames: 1, gpuMs: 4.25,
+        last: { index: 1, draws: 24, offscreenDraws: 7, offscreenTargets: 2, clears: 1,
+            clearColor: 0xff102030, viewportX: 2, viewportY: 3, viewportWidth: 128,
+            viewportHeight: 64, targetWidth: 320, targetHeight: 200 } };
     const played = {
         spent: (/** @type {any} */ _buffer, /** @type {() => void} */ give)=>give(),
         /** @param {ArrayBuffer} buffer @param {(call: any) => void} each */
@@ -264,19 +290,57 @@ test('every present carries what the played device and its thread did, unasked',
         play: ()=>undefined,
         figures: ()=>figures,
     };
-    const across = receiverOf(played);
-    across.batch();
-    await new Promise(resolve=>setImmediate(resolve));
-    across.hear();
-    const presented = across.said.find(message=>message.type === 'presented');
-    assert.deepEqual(presented.figures, figures);
-    assert.equal(presented.phases['batch-read'].count, 1);
-
-    const s = sender(0);
-    assert.equal(s.made.figures(), null, 'nothing presented yet: not measured, never zero');
-    s.tell(presented);
-    assert.deepEqual(s.made.figures(), figures);
-    assert.deepEqual(s.made.phases(), presented.phases);
+    const rings = { calls: createRingMemory({ capacity: 4096, align: 8 }),
+        replies: createRingMemory({ capacity: 4096, align: 8 }) };
+    const made = createSender({ rings, serve: false });
+    const across = createReceiver({ rings, played: /** @type {any} */ (played), serve: false,
+        times(write){
+            write(17);
+            write(3.125);
+            write(5.5);
+        } });
+    const counts = new Float64Array(9);
+    const last = new Float64Array(LAST_FRAME_COLUMNS.length);
+    let used = -1;
+    /** @param {Float64Array} into */
+    const table = into=>({
+        /** @param {number} _row @param {number} at @param {number} value */
+        set(_row, at, value){ into[at] = value; },
+        /** @param {number} n */
+        use(n){ used = n; },
+    });
+    const roots = [made];
+    const sample = publishFigures({
+        metrics: /** @type {any} */ ({
+            counters: ()=>table(counts),
+            table: ()=>table(last),
+        }),
+        intern: ()=>0, shown: ()=>null, figures: ()=>null, worker: ()=>roots,
+    });
+    const times = /** @type {Record<string, number>} */ ({});
+    const journal = {
+        /** @param {string} name @param {number} value */
+        note(name, value){ times[name] = value; },
+    };
+    sample();
+    assert.equal(used, 0);
+    assert.equal(counts[1], 0);
+    markWorkerFrame(roots);
+    made.writer.u8(OP.CALL);
+    made.called(WAIT.PACED, 'Present');
+    made.flush();
+    await across.playedThrough();
+    made.take();
+    sample();
+    assert.equal(used, 1);
+    assert.deepEqual([...last], LAST_FRAME_COLUMNS.map(key=>figures.last[key]));
+    assert.deepEqual([...counts.slice(1, 7)], [1, 30, 1, 4250000, 1, 1]);
+    markWorkerFrame(roots, journal);
+    assert.deepEqual(times, { gfxFrames: 17, gfxToQueueMs: 3, gfxGpuMs: 6,
+        gfxReplayMs: Math.round(made.phases()?.['batch-read'].ms ?? -1) });
+    markWorkerFrame(roots);
+    markWorkerFrame(roots, journal);
+    assert.deepEqual(times, { gfxFrames: 0, gfxToQueueMs: 0, gfxGpuMs: 0, gfxReplayMs: 0 });
 });
 
 test('the played side says how far its GPU ran behind with its diagnostics', ()=>{
@@ -313,6 +377,116 @@ test('the played side says how far its GPU ran behind with its diagnostics', ()=
     assert.equal(unbounded.made.latency(), null, 'a played side with no bound says none');
 });
 
+/**
+ * @param {ReturnType<typeof openRingOut>} replies
+ * @param {number} count
+ * @param {number} [flags]
+ * @param {number[]} [fields]
+ * @returns {void}
+ */
+const writePresent = (replies, count, flags = 0, fields = [])=>{
+    replies.writer.u32(count);
+    replies.writer.u32(flags);
+    for (const field of fields)
+    {
+        replies.writer.f64(field);
+    }
+    replies.publish(KIND.PRESENT, 0);
+};
+
+test('a present carries a count alone, phases, or phases and clocks before device totals', ()=>{
+    const { back, made } = sender(0);
+    const row = made.sample;
+    assert.ok(row);
+    made.called(WAIT.PACED, 'Present');
+    writePresent(back, 1);
+    made.take();
+    assert.equal(made.behind(), 0);
+    assert.equal(row[FRAME.BATCHES], -1);
+    made.called(WAIT.PACED, 'Present');
+    writePresent(back, 2, 1, [4, 5.25, 2.5, 6, 1, 21, 3, 0.125]);
+    made.take();
+    assert.deepEqual([...row.slice(0, 6)], [4, 5.25, 2.5, 6, 1, -1]);
+    assert.deepEqual([...row.slice(FRAME.DRAWS, FRAME.LAST)], [21, 3, 0.125, 0]);
+    const last = LAST_FRAME_COLUMNS.map((_, i)=>i + 11);
+    made.called(WAIT.PACED, 'Present');
+    writePresent(back, 3, 3, [5, 6.25, 3, 7, 2, 8, 2.5, 1.25, 33, 5, 3.5, ...last]);
+    made.take();
+    assert.deepEqual([...row.slice(0, 9)], [5, 6.25, 3, 7, 2, 8, 2.5, 1.25, 6.25]);
+    assert.deepEqual([...row.slice(FRAME.DRAWS)], [33, 5, 3.5, 1, ...last]);
+    assert.equal(made.behind(), 0);
+});
+
+test('a present still releases its caller when the run has no room for diagnostics', async t=>{
+    const run = await trackedRun();
+    t.after(()=>run.close());
+    const rings = ownRings({ calls: 4096, replies: 4096 });
+    const made = createSender({ rings, serve: false, framesAhead: 0, run: {
+        ...run,
+        place(_size, options){
+            assert.equal(options?.wait, false, 'a measurement cannot park the program');
+            return -1;
+        },
+    } });
+    t.after(()=>made.close());
+    const answer = made.called(WAIT.PACED, 'Present', 17);
+    assert.ok(answer instanceof Promise);
+    const back = openRingOut(rings.replies);
+    writePresent(back, 1, 3, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    made.take();
+    assert.equal(await answer, 17);
+    assert.equal(made.behind(), 0);
+    assert.equal(made.sample, null);
+    assert.equal(made.phases(), null);
+});
+
+test('a malformed present advances neither the count nor any of the sample', ()=>{
+    for (const [flags, words, reason] of /** @type {[number, number, string][]} */ ([
+        [-1, 0, 'a short present'], [2, 3, 'a short frame clock'], [4, 0, 'a short frame clock'],
+        [1, 4, 'a short frame clock'], [3, 7, 'a short frame clock'],
+        [1, 6, 'wrong size of device figures'], [3, 12, 'wrong size of device figures'],
+    ]))
+    {
+        const { back, made } = sender(0);
+        const row = made.sample;
+        assert.ok(row);
+        const before = row.slice();
+        if (flags < 0)
+        {
+            back.writer.u32(1);
+            back.publish(KIND.PRESENT, 0);
+        }
+        else
+        {
+            writePresent(back, 1, flags, Array(words).fill(11));
+        }
+        assert.throws(()=>made.take(), { name: 'RangeError', message: 'remote: ' + reason });
+        assert.equal(made.behind(), 0);
+        assert.deepEqual(row, before);
+    }
+});
+
+test('a present waits only once the played side owes more than its bound', async()=>{
+    const rings = {
+        calls: createRingMemory({ capacity: 1 << 16, align: 8 }),
+        replies: createRingMemory({ capacity: 1 << 16, align: 8 }) };
+    const sent = createSender({ rings, serve: false, framesAhead: 1 });
+    assert.equal(sent.called(WAIT.PACED, 'Present'), undefined);
+    const held = sent.called(WAIT.PACED, 'Present');
+    assert.ok(held instanceof Promise, 'the second present waits for the first');
+    let released = false;
+    held.then(()=>{
+        released = true;
+    });
+    await Promise.resolve();
+    assert.equal(released, false);
+    writePresent(openRingOut(rings.replies), 1);
+    sent.take();
+    await held;
+    assert.ok(released);
+    assert.equal(sent.sent().batches, 2, 'each present sends what was written before it');
+});
+
 test('a sender closed hands its owner nothing the played side said before it was read: the root has'
     + ' ended, its process with it', ()=>{
     const rings = { calls: createRingMemory({ capacity: 64 << 10, align: 8 }),
@@ -322,14 +496,12 @@ test('a sender closed hands its owner nothing the played side said before it was
     const made = createSender({ rings, serve: false, later: NONE, now: ()=>0, gapMs: 0,
         on: { presented: count=>played.push(count) } });
     const back = openRingOut(rings.replies, { strings: SAID_STRINGS });
-    back.writer.value({ type: 'presented', count: 1 }, NONE);
-    back.publish(KIND.VALUE, 0);
+    writePresent(back, 1);
     made.take();
     assert.deepEqual(played, [1], 'heard while open');
     // Said as the process ended, and in the ring when its machine went: a
     // frame played there is no frame of a process whose CPU is gone.
-    back.writer.value({ type: 'presented', count: 2 }, NONE);
-    back.publish(KIND.VALUE, 0);
+    writePresent(back, 2);
     made.close();
     made.take();
     assert.deepEqual(played, [1], 'not handed on once closed');
@@ -338,8 +510,8 @@ test('a sender closed hands its owner nothing the played side said before it was
 test('the sender counts everything the played side said back, by type', ()=>{
     const s = sender(0);
     assert.deepEqual(s.made.received(), {});
-    s.tell({ type: 'presented', count: 1 });
-    s.tell({ type: 'presented', count: 2 });
+    writePresent(s.back, 1);
+    writePresent(s.back, 2);
     s.tell({ type: 'counts', counts: [] });
     assert.deepEqual(s.made.received(), { presented: 2, counts: 1 });
 });
@@ -556,6 +728,40 @@ test('a sender closes its lender before its rings', async()=>{
     assert.throws(()=>lender.lend(0x1000, 0x4000), 'closed');
 });
 
+test('a process that ends waits until its last batch is played, and no longer than its limit',
+    async()=>{
+        for (const plays of [true, false])
+        {
+            const rings = ownRings();
+            /** @type {string[][]} */
+            const lost = [];
+            const sending = createSender({ rings, leaveMs: 50, on: {
+                divergence: (/** @type {any} */ api, /** @type {any} */ _detail,
+                    /** @type {any} */ severity)=>lost.push([api, severity]) } });
+            let gone = false;
+            sending.writer.u8(0x55);
+            sending.called(WAIT.NONE, 'Clear');
+            const finished = sending.finish().then(()=>{
+                gone = true;
+            });
+            let batches = 0;
+            const calls = openRingIn(rings.calls, kind=>{
+                batches += Number(kind === KIND.BATCH);
+            });
+            calls.drain();
+            assert.equal(batches, 1, 'sent at once, with the asking after it');
+            assert.equal(gone, false);
+            if (plays)
+            {
+                const back = openRingOut(rings.replies, { strings: SAID_STRINGS });
+                back.writer.value({ type: 'fenced', serial: 1 }, NONE);
+                back.publish(KIND.VALUE, 0);
+            }
+            await finished;
+            assert.deepEqual(lost, plays ? [] : [['graphics', 'loss']]);
+        }
+    });
+
 test('losing the graphics worker rejects a pending call and releases paced frames', {
     timeout: 3000,
 }, async t=>{
@@ -572,10 +778,10 @@ test('losing the graphics worker rejects a pending call and releases paced frame
     sent.writer.u8(1);
     const pending = sent.called(WAIT.ANSWER, 'GetData');
     sent.writer.u8(2);
-    const paced = sent.called(WAIT.PACED, 'Present');
+    const paced = sent.called(WAIT.PACED, 'Present', 7);
     run.identities.gone(identity.id);
     await assert.rejects(pending, /played device stopped/);
-    assert.equal(await paced, 0);
+    assert.equal(await paced, 7);
     assert.equal(sent.closed(), true);
 });
 
@@ -691,6 +897,17 @@ test('one stalled root queues only its reply suffix while another still presents
         } });
         return { receiver, sent };
     };
+    /** @param {ReturnType<typeof root>} side */
+    const present = async({ sent, receiver })=>{
+        sent.writer.u8(OP.CALL);
+        sent.writer.u32(0);
+        sent.writer.string('Present');
+        sent.writer.u8(0);
+        sent.writer.u8(0);
+        sent.called(WAIT.PACED, 'Present');
+        sent.flush();
+        await receiver.playedThrough();
+    };
     const slow = root();
     const fast = root(4096);
     const wait = t.mock.method(Atomics, 'wait', ()=>assert.fail('the graphics thread parked'));
@@ -699,17 +916,10 @@ test('one stalled root queues only its reply suffix while another still presents
     bytes.fill(33);
     for (let count = 1; count <= 12; count++)
     {
-        slow.receiver.post({ type: 'presented', count });
+        await present(slow);
     }
     assert.ok(run.count() > 0);
-    fast.sent.writer.u8(OP.CALL);
-    fast.sent.writer.u32(0);
-    fast.sent.writer.string('Present');
-    fast.sent.writer.u8(0);
-    fast.sent.writer.u8(0);
-    fast.sent.called(WAIT.PACED, 'Present');
-    fast.sent.flush();
-    await fast.receiver.playedThrough();
+    await present(fast);
     fast.sent.take();
     assert.deepEqual(presented, [1]);
     wait.mock.restore();
@@ -720,9 +930,9 @@ test('one stalled root queues only its reply suffix while another still presents
     }
     assert.deepEqual(read, [41, 1901, 17, 17]);
     assert.deepEqual(presented, [1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
-    slow.receiver.post({ type: 'presented', count: 13 });
+    await present(slow);
     slow.sent.take();
-    assert.equal(presented.at(-1), 13, 'the same dictionary works after the backlog');
+    assert.equal(presented.at(-1), 13, 'a new frame follows the backlog');
     // End the root during another multipart reply. The ring owner waits
     // for the pending async write before handing its places back.
     slow.receiver.writeBack(42, bytes);

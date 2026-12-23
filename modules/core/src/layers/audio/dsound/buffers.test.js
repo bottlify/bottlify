@@ -5,7 +5,9 @@
  */
 
 import { test } from 'node:test';
+import { createMemory } from '@bottlify/cellar';
 import assert from 'node:assert/strict';
+import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 import {
     createSoundBuffer, normaliseFormat,
     DSBSTATUS_PLAYING, DSBSTATUS_LOOPING, DSBPLAY_LOOPING,
@@ -40,6 +42,7 @@ const buffer = (options = {})=>{
     return {
         time,
         sound: createSoundBuffer({
+            run: options.run,
             bytes: options.bytes ?? SECOND,
             address: options.address ?? 0x40000000,
             format: FORMAT,
@@ -48,6 +51,20 @@ const buffer = (options = {})=>{
         }),
     };
 };
+
+/** @param {ReturnType<typeof createSoundBuffer>} sound */
+function drained(sound){
+    /** @type {{ from: number, bytes: number }[]} */
+    const parts = [];
+    sound.drainPlayed((_, from, first, wrap)=>{
+        parts.push({ from, bytes: first });
+        if (wrap)
+        {
+            parts.push({ from: 0, bytes: wrap });
+        }
+    });
+    return parts;
+}
 
 test('the frame size is derived from the format, not taken from the caller', ()=>{
     // A WAVEFORMATEX whose nBlockAlign disagrees with its channels and depth is
@@ -139,9 +156,20 @@ test('a frequency of zero means the format\'s own rate', ()=>{
     assert.equal(sound.frequency, FORMAT.sampleRate);
 });
 
+/** @param {ReturnType<typeof createSoundBuffer>} sound
+ * @param {number} from @param {number} count @param {number} flags */
+function lockedRanges(sound, from, count, flags){
+    /** @type {number[]} */
+    const out = [];
+    assert.ok(sound.lockRange(from, count, flags, out,
+        (into, p1, n1, p2, n2)=>into.push(p1, n1, p2, n2)));
+    return { first: { address: out[0], bytes: out[1] },
+        second: { address: out[2], bytes: out[3] } };
+}
+
 test('a lock that runs off the end comes back as two ranges', ()=>{
     const { sound } = buffer({ bytes: 4096, address: 0x40000000 });
-    const { first, second } = sound.lockRange(4000, 200, 0) ?? assert.fail();
+    const { first, second } = lockedRanges(sound, 4000, 200, 0);
     assert.deepEqual(first, { address: 0x40000000 + 4000, bytes: 96 });
     assert.deepEqual(second, { address: 0x40000000, bytes: 104 },
         'the remainder continues at the start, or the program writes off the end');
@@ -150,14 +178,14 @@ test('a lock that runs off the end comes back as two ranges', ()=>{
 
 test('a lock that fits comes back as one, with an empty second', ()=>{
     const { sound } = buffer({ bytes: 4096 });
-    const { first, second } = sound.lockRange(0, 100, 0) ?? assert.fail();
+    const { first, second } = lockedRanges(sound, 0, 100, 0);
     assert.equal(first.bytes, 100);
     assert.deepEqual(second, { address: 0, bytes: 0 });
 });
 
 test('DSBLOCK_ENTIREBUFFER locks a whole lap from the offset, wrapping', ()=>{
     const { sound } = buffer({ bytes: 4096, address: 0x40000000 });
-    assert.deepEqual(sound.lockRange(1234, 7, DSBLOCK_ENTIREBUFFER), {
+    assert.deepEqual(lockedRanges(sound, 1234, 7, DSBLOCK_ENTIREBUFFER), {
         first: { address: 0x40000000 + 1234, bytes: 4096 - 1234 },
         second: { address: 0x40000000, bytes: 1234 },
     });
@@ -168,21 +196,21 @@ test('DSBLOCK_FROMWRITECURSOR starts where the write cursor is', ()=>{
     sound.play(DSBPLAY_LOOPING);
     time.advance(10);
     const write = sound.cursors().write;
-    const { first } = sound.lockRange(0, 16, DSBLOCK_FROMWRITECURSOR) ?? assert.fail();
+    const { first } = lockedRanges(sound, 0, 16, DSBLOCK_FROMWRITECURSOR);
     assert.equal(first.address, 0x40000000 + write, 'the offset argument is ignored');
 });
 
 test('a lock of nothing, past the end, longer than the buffer or over a held one is refused', ()=>{
     const { sound } = buffer({ bytes: 4096 });
-    assert.equal(sound.lockRange(0, 4097, 0), null);
-    assert.equal(sound.lockRange(100, 0, 0), null);
-    assert.equal(sound.lockRange(4096, 8, 0), null);
+    assert.equal(sound.lockRange(0, 4097, 0), false);
+    assert.equal(sound.lockRange(100, 0, 0), false);
+    assert.equal(sound.lockRange(4096, 8, 0), false);
     assert.ok(sound.lockRange(0, 4096, 0));
-    assert.equal(sound.lockRange(0, 0, DSBLOCK_ENTIREBUFFER), null, 'over a range still held');
+    assert.equal(sound.lockRange(0, 0, DSBLOCK_ENTIREBUFFER), false, 'over a range still held');
     assert.equal(sound.unlock(), true);
     assert.ok(sound.lockRange(0, 1024, 0));
     assert.ok(sound.lockRange(1024, 1024, 0), 'locks side by side');
-    assert.equal(sound.lockRange(1000, 100, 0), null);
+    assert.equal(sound.lockRange(1000, 100, 0), false);
 });
 
 test('unlock reports what was held, and only once', ()=>{
@@ -197,17 +225,17 @@ test('unlock reports what was held, and only once', ()=>{
 test('each range of a wrapped lock is let go of by its own pointer', ()=>{
     const { sound } = buffer({ bytes: 4096, address: 0x40000000 });
     sound.lockRange(3000, 2000, 0);
-    assert.equal(sound.unlock([0x12345678]), false, 'a pointer the lock never handed out');
-    assert.equal(sound.unlock([0x40000000 + 3000]), true);
+    assert.equal(sound.unlock(0x12345678), false, 'a pointer the lock never handed out');
+    assert.equal(sound.unlock(0x40000000 + 3000), true);
     assert.equal(sound.locked, true, 'the range at the start is still held');
-    assert.equal(sound.unlock([0x40000000 + 3000]), false);
-    assert.equal(sound.unlock([0x40000000]), true);
+    assert.equal(sound.unlock(0x40000000 + 3000), false);
+    assert.equal(sound.unlock(0x40000000), true);
     assert.equal(sound.locked, false);
     assert.ok(sound.lockRange(0, 8, 0));
     // Handed a held range and then one that is not, the first is let go of.
     sound.lockRange(100, 8, 0);
-    assert.equal(sound.unlock([0x40000000 + 100, 0x12345678]), false);
-    assert.equal(sound.unlock([0x40000000]), true);
+    assert.equal(sound.unlock(0x40000000 + 100, 0x12345678), false);
+    assert.equal(sound.unlock(0x40000000), true);
     assert.equal(sound.locked, false);
 });
 
@@ -384,11 +412,11 @@ test('the bytes playback passed are read out, which is what makes it audible', (
     // only to the play cursor, every such turn was heard as a click.
     const lead = sound.cursors().write;
     assert.ok(lead > 0, 'the write cursor leads');
-    assert.deepEqual(sound.drainPlayed(), [{ from: 0, bytes: lead }], 'the lead, at once');
+    assert.deepEqual(drained(sound), [{ from: 0, bytes: lead }], 'the lead, at once');
     time.advance(250);
-    assert.deepEqual(sound.drainPlayed(), [{ from: lead, bytes: aligned(SECOND / 4) }],
+    assert.deepEqual(drained(sound), [{ from: lead, bytes: aligned(SECOND / 4) }],
         'then exactly what playback advanced by');
-    assert.deepEqual(sound.drainPlayed(), [], 'and it is not handed over twice');
+    assert.deepEqual(drained(sound), [], 'and it is not handed over twice');
     assert.equal(lead + aligned(SECOND / 4), sound.cursors().write, 'up to the write cursor');
 });
 
@@ -402,7 +430,7 @@ function coverage(sound){
     const counts = new Uint8Array(sound.bytes);
     return {
         drain(){
-            const ranges = sound.drainPlayed();
+            const ranges = drained(sound);
             for (const range of ranges)
             {
                 for (let at = range.from; at < range.from + range.bytes; at++)
@@ -487,7 +515,7 @@ test('a span that runs off the end comes back as the two ranges it is', ()=>{
     sound.drainPlayed();
 
     time.advance(200);
-    const ranges = sound.drainPlayed();
+    const ranges = drained(sound);
     assert.equal(ranges.length, 2);
     assert.equal(ranges[0].from + ranges[0].bytes, SECOND, 'the first runs to the end');
     assert.equal(ranges[1].from, 0, 'and the second continues at the start');
@@ -505,10 +533,10 @@ test('a buffer that ran to its end hands over its tail, not nothing', ()=>{
 
     time.advance(1000);
     assert.equal(sound.status() & DSBSTATUS_PLAYING, 0, 'it finished');
-    const [tail] = sound.drainPlayed();
+    const [tail] = drained(sound);
     assert.equal(tail.from, read, 'from where the read had got to');
     assert.equal(tail.from + tail.bytes, SECOND, 'the rest of the buffer');
-    assert.deepEqual(sound.drainPlayed(), [], 'and nothing more');
+    assert.deepEqual(drained(sound), [], 'and nothing more');
 });
 
 test('putting the cursor somewhere does not play everything in between', ()=>{
@@ -518,7 +546,7 @@ test('putting the cursor somewhere does not play everything in between', ()=>{
     sound.drainPlayed();
 
     sound.setCurrentPosition(aligned(SECOND * 0.75));
-    const [range] = sound.drainPlayed();
+    const [range] = drained(sound);
     assert.equal(range.from, aligned(SECOND * 0.75), 'only from the new position');
     assert.equal(range.from + range.bytes, sound.cursors().write, 'and only the lead');
 });
@@ -563,11 +591,11 @@ test('a one-shot that finishes before it is ever drained still hands over its so
     sound.play(0);
     time.advance(1500);
     assert.equal(sound.status() & DSBSTATUS_PLAYING, 0, 'it finished');
-    const ranges = sound.drainPlayed();
+    const ranges = drained(sound);
     assert.equal(ranges.length, 1);
     assert.equal(ranges[0].from, 0, 'from the beginning');
     assert.equal(ranges[0].bytes, SECOND, 'the whole buffer, once');
-    assert.deepEqual(sound.drainPlayed(), [], 'and not a second time');
+    assert.deepEqual(drained(sound), [], 'and not a second time');
 });
 
 test('a lap replayed because the refill was late is counted as stale', ()=>{
@@ -751,7 +779,7 @@ test('a buffer that says it is idle gives a visit nothing, whatever a program di
                     return;
                 }
                 seen[which].push(`${step} wake ${sound.drainNotifications().join(',')} play ${
-                    JSON.stringify(sound.drainPlayed())}`);
+                    JSON.stringify(drained(sound))}`);
             });
             const [one, other] = twins.map(({ sound })=>JSON.stringify({ ...sound.cursors(),
                 status: sound.status() }));
@@ -817,4 +845,89 @@ test('a device reporting its position in bursts shows a cursor that moves each m
         assert.equal(passedOver, 0, `${burst} ms bursts: no chunk passed over between two looks`);
         assert.ok(stood < 2000 * 0.95, `${burst} ms bursts: the cursor keeps moving (${stood})`);
     }
+});
+
+test('a stream locks and gives back both halves without allocating', async()=>{
+    const { sound } = buffer({ bytes: 4096 });
+    const made = await bytesPerCall(()=>{
+        sound.lockRange(4000, 200, 0);
+        sound.unlock();
+    });
+    assert.equal(sound.locked, false);
+    assert.ok(made < 16, `${made} bytes a wrapped lock and unlock`);
+});
+
+test('locks grow in Cellar, give back either half and release the placement', async t=>{
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    t.after(()=>run.close());
+    const place = t.mock.method(run, 'place');
+    const give = t.mock.method(run, 'give');
+    const { sound } = buffer({ bytes: 4096, run });
+    assert.ok(sound.lockRange(4000, 200, 0));
+    for (let i = 0; i < 10; i++)
+    {
+        assert.ok(sound.lockRange(104 + 128 * i, 128, 0));
+    }
+    assert.ok(sound.unlock(sound.address));
+    assert.ok(sound.lockRange(0, 104, 0), 'the wrap was returned first');
+    assert.equal(sound.lockRange(3999, 2, 0), false);
+    assert.ok(sound.unlock(sound.address + 4000, sound.address));
+    assert.ok(sound.unlock());
+    assert.equal(sound.locked, false);
+    assert.ok(place.mock.callCount() > 1);
+    sound.dispose();
+    sound.dispose();
+    assert.equal(give.mock.callCount(), place.mock.callCount());
+});
+
+test('the last stale drain keeps its preceding unlocks as the stream continues', ()=>{
+    const { sound, time } = buffer();
+    sound.play(DSBPLAY_LOOPING);
+    const fill = ()=>{
+        assert.ok(sound.lockRange(0, 4, 0));
+        assert.ok(sound.unlock());
+    };
+    for (let repeat = 0; repeat < 3; repeat++)
+    {
+        for (let i = 0; i < 28; i++)
+        {
+            fill();
+        }
+        time.advance(50);
+        sound.drainPlayed();
+        const before = sound.stale.trail;
+        assert.equal(before.length, 24);
+        assert.match(before[0], /^u:/);
+        assert.match(before[23], /^s:/);
+        for (let i = 0; i < 60; i++)
+        {
+            fill();
+        }
+        assert.deepEqual(sound.stale.trail, before);
+    }
+});
+
+test('a device drain checks both sides of the wrap without making mixer ranges', async()=>{
+    const { sound } = buffer({ bytes: 4096 });
+    const voice = { position: 0, laps: 0, playing: true, play(){}, wrote(){} };
+    sound.attachDevice(voice, ()=>{});
+    sound.play(DSBPLAY_LOOPING);
+    const step = ()=>{
+        const from = voice.position;
+        sound.lockRange(from, 124, 0);
+        sound.unlock();
+        voice.position = (from + 124) % sound.bytes;
+        if (voice.position < from)
+        {
+            voice.laps++;
+        }
+        sound.drainPlayed();
+    };
+    const made = await bytesPerCall(step);
+    assert.ok(voice.laps > 0);
+    assert.equal(sound.stale.bytes, 0);
+    voice.position = (voice.position + 12) % sound.bytes;
+    assert.deepEqual(drained(sound), []);
+    assert.equal(sound.stale.bytes, 12);
+    assert.ok(made < 24, `${made} bytes a refill and device drain`);
 });

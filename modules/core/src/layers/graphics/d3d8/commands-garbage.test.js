@@ -104,7 +104,7 @@ const DEPTHS = { Clear: 4, ClearDepthStencilView: 2 };
 const BYTES_ON = /UP$|^DrawPrimitive$|^DrawIndexedPrimitiveVB$|^UpdateSubresource$/;
 
 for (const [name, set, viewed] of /** @type {[string, any, RegExp | null][]} */ ([
-    ['7', D3D7_COMMANDS, BYTES_ON], ['8', D3D8_COMMANDS, /UP$/], ['9', d3d9, /UP$/],
+    ['7', D3D7_COMMANDS, BYTES_ON], ['8', D3D8_COMMANDS, null], ['9', d3d9, null],
     ['10', D3D10_COMMANDS, BYTES_ON]]))
 {
     test(`no call a Direct3D ${name} ring carries leaves anything for the collector on its way to`

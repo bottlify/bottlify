@@ -9,6 +9,7 @@
  * reading their import tables rather than by running them.
  *
  *   node tools/bundles/import-audit.mjs <path>... [--all] [--used] [--dynamic [--specs DIR]]
+ *       [--windows NAME]
  *   node tools/bundles/import-audit.mjs --fetch-specs DIR
  *
  * A path is a file, a directory (walked), a bundle (`.btl`) or a disc image
@@ -26,6 +27,8 @@
  * knowledge of the ABI kept locally, not code), a name a real library exports
  * and this build does not is listed too: what GetProcAddress will be asked for
  * and answer NULL to, which a program that does not check calls.
+ * `--windows NAME` asks the libraries of that Windows, as a bottle names one: a library exports
+ * what its version did, and a program made for a later one is told so here.
  * `--fetch-specs DIR` downloads those lists into DIR once; they are Wine's
  * files and are not kept in this repository.
  *
@@ -71,11 +74,13 @@ if (argv.includes('--fetch-specs'))
     process.exit(0);
 }
 const specsAt = argv.includes('--specs') ? argv[argv.indexOf('--specs') + 1] : null;
-const paths = argv.filter((arg, index)=>!arg.startsWith('--') && argv[index - 1] !== '--specs');
+const paths = argv.filter((arg, index)=>!arg.startsWith('--')
+    && !['--specs', '--windows'].includes(argv[index - 1]));
 if (paths.length === 0)
 {
     console.log('usage: node tools/bundles/import-audit.mjs'
-        + ' <file|directory|bundle.btl|disc.iso>... [--all] [--used] [--dynamic [--specs DIR]]');
+        + ' <file|directory|bundle.btl|disc.iso>... [--all] [--used] [--dynamic [--specs DIR]]'
+        + ' [--windows NAME]');
     process.exit(2);
 }
 
@@ -106,7 +111,9 @@ for (const image of /** @type {any[]} */ (images))
 // The system libraries are asked of the engine itself, as a program's loader
 // would find them -- a 64-bit image of a 64-bit process, whose libraries leave
 // out the exports that only run as i386 and have the ones only Win64 has.
+const windows = argv.includes('--windows') ? argv[argv.indexOf('--windows') + 1] : null;
 const apps = await Promise.all(/** @type {(32 | 64)[]} */ ([32, 64]).map(bits=>createApp({
+    ...windows ? { windows } : {},
     executable: buildExe({
         bits,
         imports: { 'KERNEL32.dll': ['ExitProcess'] },
@@ -148,7 +155,7 @@ for (const image of /** @type {any[]} */ (images))
             const provided = ownLibrary
                 ? (entry.name ? ownLibrary.names.has(entry.name)
                     : ownLibrary.ordinals.has(entry.ordinal))
-                : appOf(image).debug.exported(library.dll, entry.name ?? null,
+                : await appOf(image).debug.exported(library.dll, entry.name ?? null,
                     entry.ordinal ?? null);
             if (provided === null)
             {
@@ -274,7 +281,7 @@ if (argv.includes('--dynamic'))
             {
                 continue;
             }
-            if (appOf(image).debug.exported(text, '\u0000') === null)
+            if (await appOf(image).debug.exported(text, '\u0000') === null)
             {
                 unnamed.set(text, (unnamed.get(text) ?? new Set()).add(image.name));
                 continue;
@@ -293,7 +300,7 @@ if (argv.includes('--dynamic'))
                 {
                     continue;
                 }
-                const made = appOf(image).debug.exported(library, text);
+                const made = await appOf(image).debug.exported(library, text);
                 if (made === true)
                 {
                     note(dynamic, libraryKey(library), text, image.name);

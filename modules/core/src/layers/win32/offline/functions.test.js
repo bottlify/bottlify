@@ -77,6 +77,18 @@ test('the network is not alive, and that is not an error', ()=>{
     assert.deepEqual(errors, [0]);
 });
 
+test('no destination is reachable, and one not named is a wrong argument', ()=>{
+    const { host, errors } = setup();
+    const sens = createSensFunctions(host);
+    for (const name of /** @type {const} */ (['IsDestinationReachableA', 'IsDestinationReachableW']))
+    {
+        assert.equal(sens[name].handler([OUT, 0]), 0);
+        assert.equal(errors.at(-1), 0);
+        assert.equal(sens[name].handler([0, 0]), 0);
+        assert.equal(errors.at(-1), 87);
+    }
+});
+
 test('a window registered for session changes is kept, and none ever comes', ()=>{
     const fns = createSessionNotificationFunctions();
     assert.equal(argBytesOf(fns.WTSRegisterSessionNotification), 8);

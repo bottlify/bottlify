@@ -41,6 +41,10 @@ const KEPT_FORMATS = /** @type {Record<string, number>} */ ({
     rgba32float: 16,
 });
 
+/** GPUBufferUsage's two that let a program map a buffer. */
+const MAP_READ = 1;
+const MAP_WRITE = 2;
+
 /** The channels a half-float format has, red first. @type {Record<string, number>} */
 const HALF_CHANNELS = { r16float: 1, rg16float: 2, rgba16float: 4 };
 /** The channels a 32-bit float format has, red first. @type {Record<string, number>} */
@@ -288,7 +292,7 @@ const writesFace = face=>!!face && ((face.failOp !== undefined && face.failOp !=
  *           refusePipeline?: (descriptor: any) => string | null | undefined,
  *           occlusionSamples?: (index: number) => number,
  *           workDone?: boolean, features?: string[], pipelineDelayMs?: number,
- *           quiet?: boolean, limits?: Record<string, number>,
+ *           quiet?: boolean, empty?: boolean, limits?: Record<string, number>,
  *           programs?: Record<string, (draw: any) => void> }} [options]
  *        `occlusionSamples` is what the occlusion query at each slot of a query
  *        set resolves to, standing in for the rasteriser; zero when absent.
@@ -308,9 +312,13 @@ const writesFace = face=>!!face && ((face.failOp !== undefined && face.failOp !=
  *        run that measures the engine over it (`--fake-gpu`, the replay of a
  *        capture), where the log's copies and records were a third of the
  *        played side's time.
+ *        `empty` keeps no bytes either, but a buffer's while it is mapped: what a
+ *        texture and a buffer hold is a GPU's memory, and a run that measures the
+ *        tab would count it as the tab's. A read-back answers zeros.
  */
 export function createFakeDevice(options = {}){
     const quiet = options.quiet === true;
+    const empty = options.empty === true;
     /**
      * What a renderer asked of the device, counted however quiet: draws, bind
      * groups set, and what the queue was handed to copy.
@@ -380,6 +388,10 @@ export function createFakeDevice(options = {}){
      */
     const keepTexels = (texture, extent, bytesPerPixel)=>{
         texture.extent = { width: extent.width, height: extent.height };
+        if (empty)
+        {
+            return;
+        }
         texture.bytes = new Uint8Array(ownedBuffer(FAKE_TEXTURE,
             extent.width * extent.height * bytesPerPixel));
         texture.bytesPerPixel = bytesPerPixel;
@@ -466,6 +478,10 @@ export function createFakeDevice(options = {}){
                     + `${side.origin?.y ?? 0}`);
                 return;
             }
+        }
+        if (empty)
+        {
+            return;
         }
         /** @param {any} side */
         const rowOf = side=>{
@@ -989,9 +1005,13 @@ export function createFakeDevice(options = {}){
          */
         encoder.copyBufferToBuffer = (source, sourceOffset, destination, destinationOffset, size)=>{
             deferred.push(()=>{
-                if (!source.bytes || !destination.bytes)
+                if (source.destroyed || destination.destroyed)
                 {
                     refuse('copyBufferToBuffer: a destroyed buffer');
+                    return;
+                }
+                if (empty)
+                {
                     return;
                 }
                 destination.bytes.set(source.bytes.subarray(sourceOffset, sourceOffset + size),
@@ -1012,9 +1032,13 @@ export function createFakeDevice(options = {}){
         encoder.resolveQuerySet = (querySet, firstQuery, queryCount, destination, at)=>{
             const destinationOffset = at;
             deferred.push(()=>{
-                if (!destination.bytes)
+                if (destination.destroyed)
                 {
                     refuse('resolveQuerySet: a destroyed buffer');
+                    return;
+                }
+                if (empty)
+                {
                     return;
                 }
                 const view = new DataView(destination.bytes.buffer);
@@ -1066,8 +1090,10 @@ export function createFakeDevice(options = {}){
      * @param {any} descriptor
      */
     const createBuffer = descriptor=>{
-        const buffer = object('createBuffer',
-            { descriptor, bytes: new Uint8Array(ownedBuffer(FAKE_BUFFER, descriptor.size)) });
+        const mappable = (descriptor.usage & (MAP_READ | MAP_WRITE)) !== 0;
+        const buffer = object('createBuffer', { descriptor,
+            bytes: !empty || mappable || descriptor.mappedAtCreation
+                ? new Uint8Array(ownedBuffer(FAKE_BUFFER, descriptor.size)) : null });
         buffer.mapAsync = async()=>{
             calls.push({ op: 'mapAsync', buffer });
         };
@@ -1083,6 +1109,10 @@ export function createFakeDevice(options = {}){
                 {
                     // Initial staging bytes stay unchanged until submission.
                     calls.push({ op: 'unmap', buffer, size: descriptor.size, bytes: buffer.bytes });
+                }
+                if (empty && !mappable)
+                {
+                    buffer.bytes = null;
                 }
             }
         };

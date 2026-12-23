@@ -24,8 +24,11 @@
  * an address or a value of its size (UINT_PTR, WPARAM, SIZE_T), unsigned and
  * whole; `handle`, a handle or a LONG_PTR (HWND, LPARAM, LRESULT), held by
  * the engine as its low dword and sign-extended into a 64-bit field, so
- * HWND_TOPMOST is -1 whole; another layout, embedded; any of these with a
- * count, an array (a fixed string is `u8` or `u16` with its length). A field
+ * HWND_TOPMOST is -1 whole; `iptr`, a LONG_PTR whose number is the program's
+ * own (an item's lParam, a pointer that may be -1), signed and whole: a number,
+ * or a bigint where a number would drop its low bits; another
+ * layout, embedded; any of these with a count, an array (a fixed string is
+ * `u8` or `u16` with its length). A field
  * whose name is null takes its room and has no name: a reserved field, or
  * one no caller reads. A nested layout with no name is C's anonymous member:
  * its fields are named in the outer table at their offset there, as an
@@ -34,19 +37,20 @@
 
 /**
  * @typedef {'u8' | 'i8' | 'u16' | 'i16' | 'u32' | 'i32' | 'f32' | 'u64' | 'i64' | 'f64'
- *     | 'ptr' | 'handle'} Scalar
+ *     | 'ptr' | 'handle' | 'iptr'} Scalar
  * @typedef {readonly [string | null, Scalar | Layout]
  *     | readonly [string | null, Scalar | Layout, number]} Declared
  * @typedef {Readonly<Record<string, number>> & { readonly SIZE: number }} Table
  * @typedef {{ name: string, offset: number, kind: Scalar | 'struct', size: number,
- *     count: number }} Field
- *     One named field at a width: `size` one element's bytes, `count` 1 unless an array.
+ *     count: number, of?: Layout }} Field
+ *     One named field at a width: `size` one element's bytes, `count` 1 unless an array, `of`
+ *     an embedded structure's layout.
  * @typedef {import('./port.js').Port} Port
  */
 
-/** The bytes of each scalar kind; `ptr` and `handle` are the width's. */
+/** The bytes of each scalar kind; `ptr`, `handle` and `iptr` are the width's. */
 const BYTES = Object.freeze({ u8: 1, i8: 1, u16: 2, i16: 2, u32: 4, i32: 4, f32: 4,
-    u64: 8, i64: 8, f64: 8, ptr: 0, handle: 0 });
+    u64: 8, i64: 8, f64: 8, ptr: 0, handle: 0, iptr: 0 });
 
 /** @param {Scalar | Layout} kind @param {4 | 8} width */
 const sizeOfKind = (kind, width)=>(typeof kind === 'string'
@@ -113,8 +117,8 @@ function define(declared, { union = false, pack = 8 }){
             end = Math.max(end, offset + size * count);
             if (field !== null)
             {
-                name(field, offset, { kind: typeof kind === 'string' ? kind : 'struct', size,
-                    count });
+                name(field, offset, typeof kind === 'string' ? { kind, size, count }
+                    : { kind: 'struct', size, count, of: kind });
             }
             else if (typeof kind !== 'string')
             {
@@ -241,6 +245,11 @@ export function read(port, address, table, name){
         case 'i32': return port.i32(at);
         // The field's width, not the port's: a structure of the other width is read as laid out.
         case 'ptr': return size === 8 ? port.u32(at) + port.u32(at + 4) * 2 ** 32 : port.u32(at);
+        case 'iptr': {
+            const value = size === 8
+                ? port.u32(at) + port.i32(at + 4) * 2 ** 32 : port.i32(at);
+            return Number.isSafeInteger(value) ? value : port.i64(at);
+        }
         case 'f32': return port.f32(at);
         case 'f64': return port.f64(at);
         case 'u64': return port.u64(at);
@@ -276,11 +285,40 @@ export function write(port, address, table, name, value){
         case 'u16': case 'i16': port.set16(at, Number(value)); return;
         case 'u32': case 'i32': port.set32(at, Number(value)); return;
         case 'ptr': case 'handle': {
-            const number = Number(value);
+            // A carried parameter can have all 64 bits set independently.
+            if (typeof value === 'bigint')
+            {
+                if (size === 8)
+                {
+                    port.set64(at, kind === 'handle' && value >= 0x80000000n && value <= 0xffffffffn
+                        ? BigInt.asIntN(32, value) : value);
+                }
+                else
+                {
+                    port.set32(at, Number(BigInt.asUintN(32, value)));
+                }
+                return;
+            }
+            const number = value;
             port.set32(at, number < 0 ? number >>> 0 : number % 2 ** 32);
             if (size === 8)
             {
                 port.set32(at + 4, highOf(number, kind));
+            }
+            return;
+        }
+        case 'iptr': {
+            if (typeof value === 'bigint' && size === 8)
+            {
+                port.set64(at, value);
+                return;
+            }
+            const number = Number(value);
+            const high = Math.floor(number / 2 ** 32);
+            port.set32(at, number - high * 2 ** 32);
+            if (size === 8)
+            {
+                port.set32(at + 4, high);
             }
             return;
         }
@@ -295,6 +333,15 @@ export const POINT = struct([['x', 'i32'], ['y', 'i32']]);
 
 /** windef.h's RECT: left, top, right, bottom. */
 export const RECT = struct([['left', 'i32'], ['top', 'i32'], ['right', 'i32'], ['bottom', 'i32']]);
+
+/** WNDCLASSA's fields, which WNDCLASSEXA has between its cbSize and its hIconSm. */
+export const WNDCLASS_FIELDS = /** @type {const} */ ([
+    ['style', 'u32'], ['lpfnWndProc', 'ptr'], ['cbClsExtra', 'i32'], ['cbWndExtra', 'i32'],
+    ['hInstance', 'ptr'], ['hIcon', 'handle'], ['hCursor', 'handle'],
+    ['hbrBackground', 'handle'], ['lpszMenuName', 'ptr'], ['lpszClassName', 'ptr'],
+]);
+/** WNDCLASSA, the form RegisterClassA takes from a program and from a layer with a class. */
+export const WNDCLASSA = struct(WNDCLASS_FIELDS);
 
 /** guiddef.h's GUID: a DWORD, two WORDs and eight bytes, on a four-byte boundary. */
 export const GUID = struct([['Data1', 'u32'], ['Data2', 'u16'], ['Data3', 'u16'],

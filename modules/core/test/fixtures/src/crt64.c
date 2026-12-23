@@ -168,8 +168,9 @@ void mainCRTStartup(void)
     EnterCriticalSection(&section);
     check("the owner enters again", section.RecursionCount == 2
         && (DWORD_PTR)section.OwningThread == GetCurrentThreadId());
+    // From Server 2003 SP1 on LockCount says held and nobody waits, -2, however often held.
     check("a try by the owner takes it", TryEnterCriticalSection(&section) == 1
-        && section.RecursionCount == 3 && section.LockCount == 2);
+        && section.RecursionCount == 3 && section.LockCount == -2);
     LeaveCriticalSection(&section);
     LeaveCriticalSection(&section);
     LeaveCriticalSection(&section);

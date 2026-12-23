@@ -433,6 +433,9 @@ test('a resource\'s held bytes go back to the cache once nothing can reach it, a
         await new Promise(resolve=>setImmediate(resolve));
     }
     assert.equal(scratches.figures().held, 0, 'let go of once nothing reaches them');
+    // Kept for the next holds, and given back with the holder.
+    assert.equal(cache.keeper.under('scratch/').bodies, scratches.figures().spare.rooms);
+    scratches.releaseAll();
     cache.idle(1);
     assert.equal(cache.keeper.under('scratch/').bodies, 0);
     // And the holder going takes what is still held.

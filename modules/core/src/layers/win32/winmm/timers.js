@@ -5,6 +5,7 @@
  */
 
 import { createDeadlines } from '../../../system/deadlines.js';
+import { JOB_TRAP_BYTES, RUN, jobLoopCode, writeJob } from '../common/job-loop.js';
 
 /** SetThreadPriority's relative value for the highest priority there is. */
 const THREAD_PRIORITY_TIME_CRITICAL = 15;
@@ -18,8 +19,7 @@ const THREAD_PRIORITY_TIME_CRITICAL = 15;
  * thread's (`thread.js`): a loop of a few guest instructions asks the host for
  * the next routine to call, calls it, asks again. The difference is what the
  * asking trap does with nothing due: it blocks the thread with a deadline, the
- * earliest due time, and the kernel's clock wakes it there. A wake carries a
- * small number, not a record, so the loop tests what it got and asks again.
+ * earliest due time, and the kernel's clock wakes it there, to ask again.
  *
  * The event forms (`TIME_CALLBACK_EVENT_SET`/`_PULSE`) signal instead of
  * calling, so nothing of theirs needs the thread: the kernel's clock fires
@@ -29,23 +29,14 @@ const THREAD_PRIORITY_TIME_CRITICAL = 15;
  * of a hundred a second, and the speaker went short.
  */
 
-/** Guest-side layout of one delivery: the routine, then its five arguments. */
-const RECORD = {
-    ENTRY: 0,
-    ARGS: 4,
-    SIZE: 24,
-};
+/** LPTIMECALLBACK's: the timer, a message and dwUser, then two reserved. */
+const ARGUMENTS = 5;
 
 /** fuEvent bits: one shot or periodic, and how the timer is reported. */
 const TIME_PERIODIC = 0x0001;
 const TIME_CALLBACK_EVENT_SET = 0x0010;
 const TIME_CALLBACK_EVENT_PULSE = 0x0020;
 const CALLBACK_MASK = 0x0030;
-/** Below this, what the trap answered was a wake, not a record's address. */
-const LOWEST_RECORD = 0x1000;
-/** `cmp eax, imm32` with `LOWEST_RECORD`, as the loop's bytes carry it. */
-const CMP_LOWEST = [0x3d, LOWEST_RECORD & 0xff, LOWEST_RECORD >>> 8 & 0xff,
-    LOWEST_RECORD >>> 16 & 0xff, LOWEST_RECORD >>> 24 & 0xff];
 /** MMSYSERR_INVALPARAM: no such timer was ever made. */
 const MMSYSERR_INVALPARAM = 11;
 /** TIMERR_NOCANDO: the timer was made and is gone -- a one shot that has fired. */
@@ -59,91 +50,12 @@ const MAX_TIMERS = 16;
 export const MAX_PERIOD = 1000000;
 
 /**
- * The loop, as x86. `stub` is where the trap lives and `at` is where these
- * bytes will be, because the call to the stub is relative.
- *
- *     loop: call stub              ; EAX = a record, or a wake's own number
- *           cmp eax, 0x1000
- *           jb loop                ; nothing to call: ask again
- *           push dword [eax+20]    ; dw2
- *           push dword [eax+16]    ; dw1
- *           push dword [eax+12]    ; dwUser
- *           push dword [eax+8]     ; uMsg
- *           push dword [eax+4]     ; uTimerID
- *           call dword [eax]       ; stdcall: the routine pops its own arguments
- *           jmp loop
- *
- * @param {number} stub
- * @param {number} at
- * @returns {Uint8Array}
- */
-export function timerLoopCode(stub, at){
-    const relative = (stub - (at + 5)) | 0;
-    return new Uint8Array([
-        0xe8, relative & 0xff, relative >>> 8 & 0xff,
-        relative >>> 16 & 0xff, relative >>> 24 & 0xff,
-        ...CMP_LOWEST,
-        0x72, 0xf4,
-        0xff, 0x70, 0x14,
-        0xff, 0x70, 0x10,
-        0xff, 0x70, 0x0c,
-        0xff, 0x70, 0x08,
-        0xff, 0x70, 0x04,
-        0xff, 0x10,
-        0xeb, 0xe1,
-    ]);
-}
-
-/**
- * The same loop for an x86-64 process: the five arguments in its convention
- * (RCX, RDX, R8, R9 and the fifth above the callee's home space), the stack a
- * multiple of 16 at each call, every address below 4 GiB.
- *
- *           sub rsp, 0x38
- *     loop: call stub
- *           cmp eax, 0x1000
- *           jb loop
- *           mov ecx, [rax+4]       ; uTimerID
- *           mov edx, [rax+8]       ; uMsg
- *           mov r8d, [rax+12]      ; dwUser
- *           mov r9d, [rax+16]      ; dw1
- *           mov r10d, [rax+20]     ; dw2
- *           mov [rsp+0x20], r10
- *           mov eax, [rax]
- *           call rax
- *           jmp loop
- *
- * @param {number} stub
- * @param {number} at
- * @returns {Uint8Array}
- */
-export function longTimerLoopCode(stub, at){
-    const relative = (stub - (at + 9)) | 0;
-    return new Uint8Array([
-        0x48, 0x83, 0xec, 0x38,
-        0xe8, relative & 0xff, relative >>> 8 & 0xff,
-        relative >>> 16 & 0xff, relative >>> 24 & 0xff,
-        ...CMP_LOWEST,
-        0x72, 0xf4,
-        0x8b, 0x48, 0x04,
-        0x8b, 0x50, 0x08,
-        0x44, 0x8b, 0x40, 0x0c,
-        0x44, 0x8b, 0x48, 0x10,
-        0x44, 0x8b, 0x50, 0x14,
-        0x4c, 0x89, 0x54, 0x24, 0x20,
-        0x8b, 0x00,
-        0xff, 0xd0,
-        0xeb, 0xd7,
-    ]);
-}
-
-/**
  * @typedef {Object} TimerDeps
  * @property {(bytes: number) => number} allocate
  *           Guest memory the processor may execute and the host may write.
  * @property {import('../common/guest.js').Guest} guest
- * @property {(name: string, fn: { argBytes?: number, sig?: string, handler: () => any }) =>
- *     number} register
+ * @property {(name: string, fn: { argBytes?: number, sig?: string, handler: (args: number[]) =>
+ *     any }) => number} register
  *           Binds the loop's trap; answers the stub's guest address.
  * @property {(options: { entry: number, name: string }) => any} createThread
  * @property {() => any} currentThread
@@ -153,7 +65,9 @@ export function longTimerLoopCode(stub, at){
  *           the deadline, when the thread resumes with `result`.
  * @property {(thread: any, result: number) => boolean} wake
  * @property {(thread: any) => any} park
- * @property {() => number} now  Guest milliseconds.
+ * @property {() => number} now  Guest milliseconds, as last credited.
+ * @property {() => number} timeNow  `now` brought up to the host's clock: what a due time
+ *     is counted from.
  * @property {() => any} [clockTimer]  A timer the kernel's clock fires on the
  *           host (a waitable timer); with the two below, an event timer's.
  * @property {(timer: any, due: number, period: number,
@@ -161,7 +75,6 @@ export function longTimerLoopCode(stub, at){
  * @property {(timer: any) => void} [cancelClockTimer]
  * @property {(handle: number) => void} setEvent
  * @property {(handle: number) => void} pulseEvent
- * @property {boolean} [long]  The process is an x86-64 one: the loop in its convention.
  */
 
 /**
@@ -174,7 +87,7 @@ export function createTimerService(deps){
      * @property {number} due   guest ms
      * @property {number} period  0 for one shot
      * @property {number} target  the routine, or the event handle
-     * @property {number} user
+     * @property {number | bigint} user
      * @property {number} flags
      * @property {() => boolean} [when]  An event set only while this holds.
      * @property {number} slot  Its due time's id in `loop`, the loop's timers
@@ -279,10 +192,13 @@ export function createTimerService(deps){
     };
 
     /**
-     * What the loop's trap answers: a record to call, or a wake once something
+     * What the loop's trap answers: a routine to call, or a wake once something
      * is due (the loop asks again), or the parked token meanwhile.
+     *
+     * @param {number[]} args
      */
-    const fetch = ()=>{
+    const fetch = ([at])=>{
+        record = at >>> 0;
         const me = deps.currentThread();
         if (calling !== null)
         {
@@ -322,7 +238,7 @@ export function createTimerService(deps){
                 advance(timer);
                 continue;
             }
-            deps.guest.set32s(record + RECORD.ENTRY, [timer.target, timer.id, 0, timer.user, 0, 0]);
+            writeJob(deps.guest, record, ARGUMENTS, timer.target, [timer.id, 0, timer.user]);
             if (timer.period > 0)
             {
                 advance(timer);
@@ -333,16 +249,16 @@ export function createTimerService(deps){
                 loop.remove(timer.slot);
                 calling = timer;
             }
-            return record;
+            return RUN;
         }
     };
 
     const start = ()=>{
-        record = deps.allocate(RECORD.SIZE);
-        const stub = deps.register('<mm-timers>', { argBytes: 0, handler: fetch });
-        const code = deps.allocate(48);
-        deps.guest.setBytes(code, (deps.long ? longTimerLoopCode : timerLoopCode)(stub, code));
-        thread = deps.createThread({ entry: code, name: 'winmm-timer' });
+        const stub = deps.register('<mm-timers>', { argBytes: JOB_TRAP_BYTES, handler: fetch });
+        const code = jobLoopCode(stub, ARGUMENTS, deps.guest.pointerSize);
+        const entry = deps.allocate(code.length);
+        deps.guest.setBytes(entry, code);
+        thread = deps.createThread({ entry, name: 'winmm-timer' });
         // Windows runs the multimedia timer thread time-critical: a callback
         // that refills a sound buffer is due at its tick, not after whatever
         // else is running.
@@ -357,7 +273,7 @@ export function createTimerService(deps){
          * MMRESULT timeSetEvent(UINT uDelay, UINT uResolution, LPTIMECALLBACK lpTimeProc,
          *                       DWORD_PTR dwUser, UINT fuEvent)
          *
-         * @param {number} delay @param {number} target @param {number} user
+         * @param {number} delay @param {number} target @param {number | bigint} user
          * @param {number} flags
          * @param {() => boolean} [when]  for an event the engine sets, the host's own
          *     timer (WASAPI's): the event is set at a tick only while this holds
@@ -371,7 +287,7 @@ export function createTimerService(deps){
             const id = nextId++;
             /** @type {Timer} */
             const timer = {
-                id, due: deps.now() + delay, period: (flags & TIME_PERIODIC) ? delay : 0,
+                id, due: deps.timeNow() + delay, period: (flags & TIME_PERIODIC) ? delay : 0,
                 target, user, flags, when, slot: -1,
             };
             timers.set(id, timer);

@@ -31,7 +31,8 @@ export { VERSION as version } from './version.js';
 import { replaySlice } from './testing/differential.js';
 
 export {
-    ownLayout, executorLayout, executorBytes, sharedLayout, basesOf, pagesFor, layoutId, Tables,
+    ownLayout, executorLayout, executorBytes, sharedLayout, inRun, pageFlagsAt,
+    basesOf, pagesFor, layoutId, Tables,
     LOW_SPACE, SPACES, spaceBits, mmuBytes,
     tablesSize, blockFields, writeStackBounds, mmuAt, nullFrameOf,
     LOW_STATE, WRAP_SLACK, WRAP_WORD,
@@ -45,7 +46,7 @@ export {
     WASM_INTERPRETER_STATICS, WASM_INTERPRETER_STATICS_AT, HOT_SLOTS,
 } from './interp-wasm.js';
 export { eflagsOf, setEflags } from './emit/flags.js';
-export { SHARED_CODE_BYTES } from './runtime/shared-code.js';
+export { sharedCodeBytes } from './runtime/shared-code.js';
 export { sharedModulesOf } from './runtime/shared-modules.js';
 export { memory64 } from './wasm/features.js';
 export { snapshot, restore, compare } from './testing/snapshot.js';

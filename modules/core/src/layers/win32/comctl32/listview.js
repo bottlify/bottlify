@@ -31,15 +31,27 @@
  * first request for one says so.
  */
 
-import { WM_CREATE, WM_PAINT, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_KEYDOWN, WM_GETDLGCODE,
-    WM_SETFOCUS, WM_KILLFOCUS, DLGC_WANTARROWS, DLGC_WANTCHARS, after, pointOf }
+import { after } from '../common/after.js';
+import {
+    WM_CREATE, WM_PAINT, WM_PRINTCLIENT,
+    WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_KEYDOWN, WM_GETDLGCODE,
+    WM_SETFOCUS, WM_KILLFOCUS, WM_VSCROLL, WM_MOUSEWHEEL, DLGC_WANTARROWS, DLGC_WANTCHARS, pointOf,
+    scrolledBy, wheelRows }
     from '../user32/controls.js';
-import { notifyWindow } from './notify.js';
-import { LPSTR_TEXTCALLBACK, MAX_TEXT, readText, writeText } from './strings.js';
-import { HDITEM, HDM, HEADER_CLASS } from './header.js';
+import {
+    CCM_GETUNICODEFORMAT, CCM_SETUNICODEFORMAT, NF_REQUERY, NFR_ANSI, NFR_UNICODE, NMHDR,
+    WM_NOTIFYFORMAT, notifiesWide, notifyWindow, sendNotify,
+} from './notify.js';
+import {
+    HDITEM, LVCOLUMN, LVFINDINFO, LVHITTESTINFO, LVITEM, NMHEADER, NMITEMACTIVATE, NMLISTVIEW,
+    NMLVCUSTOMDRAW, NMLVDISPINFO, NMLVFINDITEM, NMLVKEYDOWN, NMLVODSTATECHANGE, fieldsIn,
+} from './structs.js';
+import { POINT, RECT } from '../../../system/layout.js';
+import { LPSTR_TEXTCALLBACK, readText, textPointer, writeText } from './strings.js';
+import { HDM, HEADER_CLASS } from './header.js';
 import { CCM_GETVERSION, CCM_SETVERSION, answerVersion } from './version.js';
 import { stableSort } from './stable-sort.js';
-import { wholeAddress } from '../common/pointers.js';
+import { messageAddress, messageWord, wholeAddress } from '../common/pointers.js';
 
 /** The class name a program creates the control by. */
 export const LISTVIEW_CLASS = 'SysListView32';
@@ -48,13 +60,9 @@ export const LISTVIEW_CLASS = 'SysListView32';
 export const LISTVIEW_ATOM = 0x801a;
 
 const WM_NOTIFY = 0x004e;
-const WM_NOTIFYFORMAT = 0x0055;
 const WM_SIZE = 0x0005;
 const WM_STYLECHANGED = 0x007d;
 const WM_DESTROY = 0x0002;
-const NF_QUERY = 3;
-const NF_REQUERY = 4;
-const NFR_UNICODE = 2;
 const WS_CHILD = 0x40000000;
 const WS_VISIBLE = 0x10000000;
 const HDS_HORZ = 0x0000;
@@ -72,6 +80,7 @@ export const LVS_SINGLESEL = 0x0004;
 const LVS_SORTASCENDING = 0x0010;
 const LVS_SORTDESCENDING = 0x0020;
 export const LVS_OWNERDATA = 0x1000;
+const LVS_NOSCROLL = 0x2000;
 const LVS_NOCOLUMNHEADER = 0x4000;
 const LVS_NOSORTHEADER = 0x8000;
 const LVS_EX_HEADERDRAGDROP = 0x0010;
@@ -121,12 +130,7 @@ export const LVM = Object.freeze({
     GETOUTLINECOLOR: LVM_FIRST + 176, SETOUTLINECOLOR: LVM_FIRST + 177,
     ISITEMVISIBLE: LVM_FIRST + 182, GETSELECTEDCOLUMN: LVM_FIRST + 174,
 });
-const CCM_SETUNICODEFORMAT = 0x2005;
-const CCM_GETUNICODEFORMAT = 0x2006;
 
-/** LVITEM, the same shape in both spellings: only the text differs. */
-export const LVITEM = Object.freeze({ mask: 0, iItem: 4, iSubItem: 8, state: 12, stateMask: 16,
-    pszText: 20, cchTextMax: 24, iImage: 28, lParam: 32, iIndent: 36, SIZE: 60 });
 export const LVIF_TEXT = 0x0001;
 const LVIF_IMAGE = 0x0002;
 export const LVIF_PARAM = 0x0004;
@@ -137,9 +141,6 @@ export const LVIS_FOCUSED = 0x0001;
 export const LVIS_SELECTED = 0x0002;
 const I_IMAGECALLBACK = -1;
 
-/** LVCOLUMN, the same shape in both spellings. */
-export const LVCOLUMN = Object.freeze({ mask: 0, fmt: 4, cx: 8, pszText: 12, cchTextMax: 16,
-    iSubItem: 20, iImage: 24, iOrder: 28, cxMin: 32, SIZE: 44 });
 const LVCF_FMT = 0x0001;
 export const LVCF_WIDTH = 0x0002;
 export const LVCF_TEXT = 0x0004;
@@ -150,6 +151,18 @@ const LVCF_MINWIDTH = 0x0040;
 const LVCFMT_JUSTIFYMASK = 0x0003;
 const LVSCW_AUTOSIZE = -1;
 const LVSCW_AUTOSIZE_USEHEADER = -2;
+
+/** The structure each message that points at one takes (`struct-messages.test.js`). */
+export const LISTVIEW_STRUCTURES = new Map([
+    [LVM.INSERTCOLUMNA, LVCOLUMN], [LVM.INSERTCOLUMNW, LVCOLUMN], [LVM.GETCOLUMNA, LVCOLUMN],
+    [LVM.GETCOLUMNW, LVCOLUMN], [LVM.SETCOLUMNA, LVCOLUMN], [LVM.SETCOLUMNW, LVCOLUMN],
+    [LVM.INSERTITEMA, LVITEM], [LVM.INSERTITEMW, LVITEM], [LVM.GETITEMA, LVITEM],
+    [LVM.GETITEMW, LVITEM], [LVM.SETITEMA, LVITEM], [LVM.SETITEMW, LVITEM],
+    [LVM.SETITEMSTATE, LVITEM], [LVM.GETITEMTEXTA, LVITEM], [LVM.GETITEMTEXTW, LVITEM],
+    [LVM.SETITEMTEXTA, LVITEM], [LVM.SETITEMTEXTW, LVITEM], [LVM.FINDITEMA, LVFINDINFO],
+    [LVM.FINDITEMW, LVFINDINFO], [LVM.GETITEMRECT, RECT], [LVM.GETSUBITEMRECT, RECT],
+    [LVM.GETITEMPOSITION, POINT], [LVM.SETITEMPOSITION32, POINT], [LVM.HITTEST, LVHITTESTINFO],
+    [LVM.SUBITEMHITTEST, LVHITTESTINFO], [LVM.GETORIGIN, POINT], [LVM.GETVIEWRECT, RECT]]);
 
 /** GETNEXTITEM's flags. */
 const LVNI_FOCUSED = 0x0001;
@@ -162,16 +175,14 @@ const LVNI_BELOW = 0x0200;
 const LVNI_TOLEFT = 0x0400;
 const LVNI_TORIGHT = 0x0800;
 
-/** LVFINDINFO: its flags, the string, lParam, a point and a direction. */
-const FINDINFO = Object.freeze({ flags: 0, psz: 4, lParam: 8 });
+/** LVFINDINFO's flags. */
 const LVFI_PARAM = 0x0001;
 const LVFI_STRING = 0x0002;
 const LVFI_SUBSTRING = 0x0004;
 const LVFI_PARTIAL = 0x0008;
 const LVFI_WRAP = 0x0020;
 
-/** LVHITTESTINFO: the point, the flags, the item, the subitem. */
-const HITTEST = Object.freeze({ x: 0, y: 4, flags: 8, iItem: 12, iSubItem: 16 });
+/** LVHITTESTINFO's flags. */
 const LVHT_NOWHERE = 0x0001;
 const LVHT_ONITEMICON = 0x0002;
 const LVHT_ONITEMLABEL = 0x0004;
@@ -187,43 +198,42 @@ const LVHT_ONITEM = LVHT_ONITEMICON | LVHT_ONITEMLABEL | LVHT_ONITEMSTATEICON;
 const LVIR_ICON = 1;
 const LVIR_LABEL = 2;
 
-/** The notifications, and NMLISTVIEW and NMLVDISPINFO after their NMHDR. */
+/** The notifications. */
 const LVN_ITEMCHANGING = -100;
 const LVN_ITEMCHANGED = -101;
 const LVN_INSERTITEM = -102;
 const LVN_DELETEITEM = -103;
 const LVN_DELETEALLITEMS = -104;
 const LVN_COLUMNCLICK = -108;
+const LVN_ITEMACTIVATE = -114;
+const LVN_KEYDOWN = -155;
+const NM_CLICK = -2;
+const NM_DBLCLK = -3;
+const NM_RETURN = -4;
+const NM_RCLICK = -5;
+const NM_RDBLCLK = -6;
+const NM_SETFOCUS = -7;
+const NM_KILLFOCUS = -8;
+const WM_RBUTTONDOWN = 0x0204;
+const WM_RBUTTONUP = 0x0205;
+const WM_RBUTTONDBLCLK = 0x0206;
+/** NMITEMACTIVATE's keys held. */
+const LVKF_ALT = 1, LVKF_CONTROL = 2, LVKF_SHIFT = 4;
 const LVN_GETDISPINFOA = -150;
 const LVN_GETDISPINFOW = -177;
 const LVN_ODFINDITEMA = -152;
 const LVN_ODFINDITEMW = -179;
 const LVN_ODSTATECHANGED = -115;
-/** NMLVODSTATECHANGE after its NMHDR: the range and its new and old states. */
-const ODSTATECHANGE = Object.freeze({ iFrom: 12, iTo: 16, uNewState: 20, uOldState: 24,
-    SIZE: 28 });
-const NMLISTVIEW = Object.freeze({ iItem: 12, iSubItem: 16, uNewState: 20, uOldState: 24,
-    uChanged: 28, x: 32, y: 36, lParam: 40, SIZE: 44 });
-const DISPINFO_ITEM = 12;
-const DISPINFO_SIZE = 12 + LVITEM.SIZE;
-/** NMLVFINDITEM after its NMHDR: where to start, then the LVFINDINFO. */
-const FINDITEM_START = 12;
-const FINDITEM_INFO = 16;
-const FINDITEM_SIZE = 16 + 24;
 /** What the header tells its parent and the list view passes on. */
 const HDN_ITEMCHANGEDA = -301;
 const HDN_ITEMCHANGEDW = -321;
 const HDN_ITEMCLICKA = -302;
 const HDN_ITEMCLICKW = -322;
-/** NMHEADER after its NMHDR: the item. */
-const NMHEADER_ITEM = 12;
 
 /** NM_CUSTOMDRAW: NMLVCUSTOMDRAW after its NMHDR, the stages, item states and answers. */
 const NM_CUSTOMDRAW = -12;
 /** SetBkMode's TRANSPARENT. */
 const TRANSPARENT = 1;
-const CUSTOMDRAW = Object.freeze({ dwDrawStage: 12, hdc: 16, rc: 20, dwItemSpec: 36,
-    uItemState: 40, lItemlParam: 44, clrText: 48, clrTextBk: 52, iSubItem: 56, SIZE: 104 });
 const CDDS_PREPAINT = 0x00001;
 const CDDS_POSTPAINT = 0x00002;
 const CDDS_ITEMPREPAINT = 0x10001;
@@ -239,6 +249,8 @@ const CDRF_NOTIFYSUBITEMDRAW = 0x20;
 /** Colours, and the one a colour of "none" reads back as. */
 const CLR_NONE = 0xffffffff;
 const CLR_DEFAULT = 0xff000000;
+/** The room a program is given for a text it answers LVN_GETDISPINFO with, in characters. */
+const DISPLAY_TEXT = 260;
 const COLOR_WINDOW = 5;
 const COLOR_WINDOWTEXT = 8;
 const COLOR_HIGHLIGHT = 13;
@@ -258,6 +270,10 @@ const DT_RIGHT = 0x0002;
 const DT_VCENTER = 0x0004;
 const DT_SINGLELINE = 0x0020;
 const DT_END_ELLIPSIS = 0x8000;
+const VK_RETURN = 0x0d;
+const VK_MENU = 0x12;
+const VK_PRIOR = 0x21;
+const VK_NEXT = 0x22;
 const VK_UP = 0x26;
 const VK_DOWN = 0x28;
 const VK_HOME = 0x24;
@@ -292,6 +308,13 @@ const VK_CONTROL = 0x11;
  */
 export function createListViewProcedure(host, tk, setBkMode){
     const { guest } = host;
+    const { get, put, getInts, getPoint, putPoint, getRect, putRect } = fieldsIn(guest);
+    const [ITEM, COLUMN, FIND, HIT, TOLD, DISPLAY, WANTED, RANGE, DRAWN, HEADER_ITEM, HEADER_TOLD,
+        HEADER, ACTIVATED, KEY] = [LVITEM, LVCOLUMN, LVFINDINFO, LVHITTESTINFO, NMLISTVIEW,
+        NMLVDISPINFO,
+        NMLVFINDITEM, NMLVODSTATECHANGE, NMLVCUSTOMDRAW, HDITEM, NMHEADER, NMHDR,
+        NMITEMACTIVATE, NMLVKEYDOWN]
+        .map(layout=>layout.at(guest.pointerSize));
     let toldEdit = false;
     /** @param {string} what */
     const notHere = what=>{
@@ -365,24 +388,8 @@ export function createListViewProcedure(host, tk, setBkMode){
      * @param {(block: number, answer: number) => T} [read]
      * @returns {number | T | Promise<number | T>}
      */
-    const notify = (record, code, size, fill, thread, read)=>{
-        const to = notifyWindow(record);
-        const block = to !== 0 ? host.allocate?.(size) ?? 0 : 0;
-        if (block === 0)
-        {
-            return 0;
-        }
-        guest.fill(block, 0, size);
-        guest.set32(block, record.hwnd);
-        guest.set32(block + 4, record.id);
-        guest.set32(block + 8, code);
-        fill(block);
-        return after(host.send(to, WM_NOTIFY, record.id, block, thread), answer=>{
-            const result = read ? read(block, answer) : answer;
-            host.release?.(block);
-            return result;
-        });
-    };
+    const notify = (record, code, size, fill, thread, read)=>sendNotify(host, record,
+        notifyWindow(record), code, size, thread, fill, read);
 
     /**
      * An NMLISTVIEW notification about one item.
@@ -392,15 +399,34 @@ export function createListViewProcedure(host, tk, setBkMode){
      *     lParam?: number }} what
      * @param {unknown} thread
      */
-    const tellItem = (record, code, index, what, thread)=>notify(record, code, NMLISTVIEW.SIZE,
+    const tellItem = (record, code, index, what, thread)=>notify(record, code, TOLD.SIZE,
         block=>{
-            guest.set32(block + NMLISTVIEW.iItem, index);
-            guest.set32(block + NMLISTVIEW.iSubItem, what.subItem ?? 0);
-            guest.set32(block + NMLISTVIEW.uNewState, what.newState ?? 0);
-            guest.set32(block + NMLISTVIEW.uOldState, what.oldState ?? 0);
-            guest.set32(block + NMLISTVIEW.uChanged, what.changed ?? 0);
-            guest.set32(block + NMLISTVIEW.lParam, what.lParam ?? 0);
+            put(block, TOLD, 'iItem', index);
+            put(block, TOLD, 'iSubItem', what.subItem ?? 0);
+            put(block, TOLD, 'uNewState', what.newState ?? 0);
+            put(block, TOLD, 'uOldState', what.oldState ?? 0);
+            put(block, TOLD, 'uChanged', what.changed ?? 0);
+            put(block, TOLD, 'lParam', what.lParam ?? 0);
         }, thread);
+
+    /**
+     * A click or an activation, told with where it was and the keys held.
+     *
+     * @param {any} record @param {number} code @param {number} index  -1 for no item.
+     * @param {number} lParam  The mouse message's point. @param {unknown} thread
+     */
+    const tellMouse = (record, code, index, lParam, thread)=>notify(record, code, ACTIVATED.SIZE,
+        block=>{
+            put(block, ACTIVATED, 'iItem', index);
+            putPoint(block + ACTIVATED.ptAction, pointOf(lParam));
+            put(block, ACTIVATED, 'uKeyFlags', (host.keyDown(VK_MENU) ? LVKF_ALT : 0)
+                | (host.keyDown(VK_CONTROL) ? LVKF_CONTROL : 0)
+                | (host.keyDown(VK_SHIFT) ? LVKF_SHIFT : 0));
+        }, thread);
+
+    /** @param {any} record @param {number} code @param {unknown} thread */
+    const tellPlain = (record, code, thread)=>notify(record, code, NMHDR.at(guest.pointerSize).SIZE,
+        ()=>{}, thread);
 
     /**
      * Asks the parent for what an item keeps as a callback: LVN_GETDISPINFO
@@ -420,34 +446,34 @@ export function createListViewProcedure(host, tk, setBkMode){
     const askDisplay = (record, index, subItem, mask, stateMask, thread, given)=>{
         const held = state(record);
         const wide = held.unicode;
-        const own = mask & LVIF_TEXT && !given?.buffer ? host.allocate?.(MAX_TEXT * 2) ?? 0 : 0;
+        const own = mask & LVIF_TEXT && !given?.buffer ? host.allocate?.(DISPLAY_TEXT * 2) ?? 0 : 0;
         const buffer = given?.buffer || own;
-        const room = given?.buffer ? given.room : MAX_TEXT;
+        const room = given?.buffer ? given.room : DISPLAY_TEXT;
         if (own !== 0)
         {
             guest.fill(own, 0, 2);
         }
         const item = ownerData(record) ? null : held.items[index];
-        const answer = notify(record, wide ? LVN_GETDISPINFOW : LVN_GETDISPINFOA, DISPINFO_SIZE,
+        const answer = notify(record, wide ? LVN_GETDISPINFOW : LVN_GETDISPINFOA, DISPLAY.SIZE,
             block=>{
-                const at = block + DISPINFO_ITEM;
-                guest.set32(at + LVITEM.mask, mask);
-                guest.set32(at + LVITEM.iItem, index);
-                guest.set32(at + LVITEM.iSubItem, subItem);
-                guest.set32(at + LVITEM.stateMask, stateMask);
-                guest.set32(at + LVITEM.pszText, buffer);
-                guest.set32(at + LVITEM.cchTextMax, buffer !== 0 ? room : 0);
-                guest.set32(at + LVITEM.lParam, item?.lParam ?? 0);
+                const at = block + DISPLAY.item;
+                put(at, ITEM, 'mask', mask);
+                put(at, ITEM, 'iItem', index);
+                put(at, ITEM, 'iSubItem', subItem);
+                put(at, ITEM, 'stateMask', stateMask);
+                put(at, ITEM, 'pszText', buffer);
+                put(at, ITEM, 'cchTextMax', buffer !== 0 ? room : 0);
+                put(at, ITEM, 'lParam', item?.lParam ?? 0);
             }, thread, block=>{
-                const at = block + DISPINFO_ITEM;
-                const pointer = guest.u32(at + LVITEM.pszText);
+                const at = block + DISPLAY.item;
+                const pointer = textPointer(get(at, ITEM, 'pszText'));
                 return {
                     text: mask & LVIF_TEXT && pointer !== 0 && pointer !== LPSTR_TEXTCALLBACK
                         ? readText(host, pointer, wide) : '',
-                    image: guest.u32(at + LVITEM.iImage) | 0,
-                    state: guest.u32(at + LVITEM.state) & stateMask,
-                    indent: guest.u32(at + LVITEM.iIndent) | 0,
-                    keep: (guest.u32(at + LVITEM.mask) & LVIF_DI_SETITEM) !== 0,
+                    image: get(at, ITEM, 'iImage'),
+                    state: get(at, ITEM, 'state') & stateMask,
+                    indent: get(at, ITEM, 'iIndent'),
+                    keep: (get(at, ITEM, 'mask') & LVIF_DI_SETITEM) !== 0,
                 };
             });
         return after(answer, got=>{
@@ -477,35 +503,35 @@ export function createListViewProcedure(host, tk, setBkMode){
             return 0;
         }
         const text = column.text ?? '';
-        const block = host.allocate?.(HDITEM.SIZE + (text.length + 1) * 2) ?? 0;
+        const block = host.allocate?.(HEADER_ITEM.SIZE + (text.length + 1) * 2) ?? 0;
         if (block === 0)
         {
             return 0;
         }
-        guest.fill(block, 0, HDITEM.SIZE);
+        guest.fill(block, 0, HEADER_ITEM.SIZE);
         let hdMask = 0;
         if (mask & LVCF_WIDTH)
         {
             hdMask |= 0x0001;
-            guest.set32(block + HDITEM.cxy, column.width ?? 0);
+            put(block, HEADER_ITEM, 'cxy', column.width ?? 0);
         }
         if (mask & LVCF_TEXT)
         {
             hdMask |= 0x0002;
-            writeText(host, block + HDITEM.SIZE, text, true, text.length + 1);
-            guest.set32(block + HDITEM.pszText, block + HDITEM.SIZE);
+            writeText(host, block + HEADER_ITEM.SIZE, text, true, text.length + 1);
+            put(block, HEADER_ITEM, 'pszText', block + HEADER_ITEM.SIZE);
         }
         if (mask & LVCF_FMT)
         {
             hdMask |= 0x0004;
-            guest.set32(block + HDITEM.fmt, (column.fmt ?? 0) & LVCFMT_JUSTIFYMASK | 0x4000);
+            put(block, HEADER_ITEM, 'fmt', (column.fmt ?? 0) & LVCFMT_JUSTIFYMASK | 0x4000);
         }
         if (mask & LVCF_ORDER)
         {
             hdMask |= 0x0080;
-            guest.set32(block + HDITEM.iOrder, column.order ?? 0);
+            put(block, HEADER_ITEM, 'iOrder', column.order ?? 0);
         }
-        guest.set32(block + HDITEM.mask, hdMask);
+        put(block, HEADER_ITEM, 'mask', hdMask);
         const wide = message === HDM.INSERTITEMA ? HDM.INSERTITEMW
             : message === HDM.SETITEMA ? HDM.SETITEMW : message;
         return after(host.send(held.header, wide, index, block, thread), answer=>{
@@ -533,7 +559,7 @@ export function createListViewProcedure(host, tk, setBkMode){
             return held.columns.map((/** @type {Column} */ _, /** @type {number} */ i)=>i);
         }
         return after(host.send(held.header, HDM.GETORDERARRAY, columns, block, thread), ()=>{
-            const order = Array.from({ length: columns }, (_, i)=>guest.u32(block + i * 4) | 0);
+            const order = getInts(block, columns);
             host.release?.(block);
             return order;
         });
@@ -553,6 +579,35 @@ export function createListViewProcedure(host, tk, setBkMode){
         host.endPaint(record, hdc);
         held.rowHeight = Math.max(font + LABEL_MARGIN, held.images[1] !== 0 ? SMALL_ICON_SIZE : 0);
         return held.rowHeight;
+    };
+
+    /** The rows a report shows whole. @param {any} record */
+    const pageRows = record=>Math.max(1, Math.floor((host.clientSize(record).height
+        - state(record).headerHeight) / rowHeight(record)));
+
+    /**
+     * Scrolls a report so its first row is `top`, as far as it goes.
+     *
+     * @param {any} record @param {number} top
+     */
+    const scrollRows = (record, top)=>{
+        const held = state(record);
+        const wanted = Math.max(0, Math.min(top, count(record) - pageRows(record)));
+        if (wanted !== held.top)
+        {
+            held.top = wanted;
+            host.invalidate(record);
+        }
+    };
+
+    /** Scrolls a report to where an item shows. @param {any} record @param {number} index */
+    const bringIn = (record, index)=>{
+        const { top } = state(record);
+        const page = pageRows(record);
+        if (view(record) === LVS_REPORT && (index < top || index >= top + page))
+        {
+            scrollRows(record, index < top ? index : index - page + 1);
+        }
     };
 
     /** The width of the report's columns together. @param {any} record */
@@ -754,7 +809,7 @@ export function createListViewProcedure(host, tk, setBkMode){
      * @param {number} info @param {boolean} wide
      */
     const textIn = (info, wide)=>{
-        const pointer = guest.u32(info + LVITEM.pszText);
+        const pointer = textPointer(get(info, ITEM, 'pszText'));
         return pointer === LPSTR_TEXTCALLBACK ? null
             : pointer === 0 ? '' : readText(host, pointer, wide);
     };
@@ -895,10 +950,10 @@ export function createListViewProcedure(host, tk, setBkMode){
         {
             held.selected.add(index);
         }
-        await notify(record, LVN_ODSTATECHANGED, ODSTATECHANGE.SIZE, block=>{
-            guest.set32(block + ODSTATECHANGE.iFrom, low);
-            guest.set32(block + ODSTATECHANGE.iTo, high);
-            guest.set32(block + ODSTATECHANGE.uNewState, LVIS_SELECTED);
+        await notify(record, LVN_ODSTATECHANGED, RANGE.SIZE, block=>{
+            put(block, RANGE, 'iFrom', low);
+            put(block, RANGE, 'iTo', high);
+            put(block, RANGE, 'uNewState', LVIS_SELECTED);
         }, thread);
         host.invalidate(record);
     };
@@ -923,9 +978,9 @@ export function createListViewProcedure(host, tk, setBkMode){
      */
     const setItem = async(record, info, wide, thread)=>{
         const held = state(record);
-        const index = guest.u32(info + LVITEM.iItem) | 0;
-        const subItem = guest.u32(info + LVITEM.iSubItem) | 0;
-        const mask = guest.u32(info + LVITEM.mask);
+        const index = get(info, ITEM, 'iItem');
+        const subItem = get(info, ITEM, 'iSubItem');
+        const mask = get(info, ITEM, 'mask');
         if (index < 0 || index >= count(record) || subItem < 0)
         {
             return 0;
@@ -935,8 +990,8 @@ export function createListViewProcedure(host, tk, setBkMode){
             // An owner-data list keeps nothing but its selection and focus.
             if (mask & LVIF_STATE && subItem === 0)
             {
-                await setState(record, index, guest.u32(info + LVITEM.state),
-                    guest.u32(info + LVITEM.stateMask), thread);
+                await setState(record, index, get(info, ITEM, 'state'),
+                    get(info, ITEM, 'stateMask'), thread);
             }
             return 1;
         }
@@ -947,16 +1002,16 @@ export function createListViewProcedure(host, tk, setBkMode){
             changed |= LVIF_TEXT;
         }
         if (mask & LVIF_IMAGE
-            && (item.images[subItem] ?? 0) !== (guest.u32(info + LVITEM.iImage) | 0))
+            && (item.images[subItem] ?? 0) !== (get(info, ITEM, 'iImage')))
         {
             changed |= LVIF_IMAGE;
         }
-        if (mask & LVIF_PARAM && subItem === 0 && item.lParam !== guest.u32(info + LVITEM.lParam))
+        if (mask & LVIF_PARAM && subItem === 0 && item.lParam !== get(info, ITEM, 'lParam'))
         {
             changed |= LVIF_PARAM;
         }
         if (mask & LVIF_INDENT && subItem === 0
-            && item.indent !== (guest.u32(info + LVITEM.iIndent) | 0))
+            && item.indent !== (get(info, ITEM, 'iIndent')))
         {
             changed |= LVIF_INDENT;
         }
@@ -975,15 +1030,15 @@ export function createListViewProcedure(host, tk, setBkMode){
             }
             if (changed & LVIF_IMAGE)
             {
-                item.images[subItem] = guest.u32(info + LVITEM.iImage) | 0;
+                item.images[subItem] = get(info, ITEM, 'iImage');
             }
             if (changed & LVIF_PARAM)
             {
-                item.lParam = guest.u32(info + LVITEM.lParam);
+                item.lParam = get(info, ITEM, 'lParam');
             }
             if (changed & LVIF_INDENT)
             {
-                item.indent = guest.u32(info + LVITEM.iIndent) | 0;
+                item.indent = get(info, ITEM, 'iIndent');
             }
             await tellItem(record, LVN_ITEMCHANGED, index, { subItem, changed,
                 lParam: item.lParam, oldState: item.state, newState: item.state }, thread);
@@ -991,11 +1046,44 @@ export function createListViewProcedure(host, tk, setBkMode){
         }
         if (mask & LVIF_STATE && subItem === 0)
         {
-            const done = await setState(record, index, guest.u32(info + LVITEM.state),
-                guest.u32(info + LVITEM.stateMask), thread);
+            const done = await setState(record, index, get(info, ITEM, 'state'),
+                get(info, ITEM, 'stateMask'), thread);
             return done ? 1 : 0;
         }
         return 1;
+    };
+
+    /**
+     * Whether a text is the parent's to say: a callback, any of a list whose
+     * data is its owner's, and a subitem of a column there is that was never
+     * given one (Wine's listview test_columns).
+     *
+     * @param {any} held @param {ListItem | null} item  null for an owner-data list's.
+     * @param {number} subItem
+     */
+    const textAsked = (held, item, subItem)=>item === null || item.texts[subItem] === null
+        || (item.texts[subItem] === undefined && subItem > 0 && subItem < held.columns.length);
+
+    /**
+     * An item's or a subitem's text to draw or measure.
+     *
+     * @param {any} record @param {number} index @param {number} subItem @param {unknown} thread
+     * @returns {string | Promise<string>}
+     */
+    const shownText = (record, index, subItem, thread)=>{
+        const held = state(record);
+        const item = ownerData(record) ? null : held.items[index];
+        if (!textAsked(held, item, subItem))
+        {
+            return item?.texts[subItem] ?? '';
+        }
+        return after(askDisplay(record, index, subItem, LVIF_TEXT, 0, thread), asked=>{
+            if (asked.keep && item !== null)
+            {
+                item.texts[subItem] = asked.text;
+            }
+            return asked.text;
+        });
     };
 
     /**
@@ -1006,18 +1094,18 @@ export function createListViewProcedure(host, tk, setBkMode){
      */
     const getItem = async(record, info, wide, thread)=>{
         const held = state(record);
-        const index = guest.u32(info + LVITEM.iItem) | 0;
-        const subItem = guest.u32(info + LVITEM.iSubItem) | 0;
-        const mask = guest.u32(info + LVITEM.mask);
+        const index = get(info, ITEM, 'iItem');
+        const subItem = get(info, ITEM, 'iSubItem');
+        const mask = get(info, ITEM, 'mask');
         if (index < 0 || index >= count(record) || subItem < 0)
         {
             return 0;
         }
         const item = ownerData(record) ? null : held.items[index];
-        const textCallback = mask & LVIF_TEXT && (item === null || item.texts[subItem] === null);
+        const textCallback = mask & LVIF_TEXT && textAsked(held, item, subItem);
         const imageCallback = mask & LVIF_IMAGE
             && (item === null || (item.images[subItem] ?? 0) === I_IMAGECALLBACK);
-        const stateMask = guest.u32(info + LVITEM.stateMask);
+        const stateMask = get(info, ITEM, 'stateMask');
         const stateCallback = mask & LVIF_STATE && subItem === 0
             ? (item === null ? stateMask & ~(LVIS_FOCUSED | LVIS_SELECTED)
                 : stateMask & held.callbackMask) : 0;
@@ -1026,8 +1114,8 @@ export function createListViewProcedure(host, tk, setBkMode){
             | (stateCallback ? LVIF_STATE : 0) | (indentCallback ? LVIF_INDENT : 0);
         const asked = askMask !== 0
             ? await askDisplay(record, index, subItem, askMask, stateCallback, thread,
-                textCallback ? { buffer: guest.u32(info + LVITEM.pszText),
-                    room: guest.u32(info + LVITEM.cchTextMax) | 0 } : undefined) : null;
+                textCallback ? { buffer: textPointer(get(info, ITEM, 'pszText')),
+                    room: get(info, ITEM, 'cchTextMax') } : undefined) : null;
         if (asked?.keep && item !== null)
         {
             if (textCallback)
@@ -1042,27 +1130,27 @@ export function createListViewProcedure(host, tk, setBkMode){
         if (mask & LVIF_TEXT)
         {
             const text = textCallback ? asked?.text ?? '' : item?.texts[subItem] ?? '';
-            writeText(host, guest.u32(info + LVITEM.pszText), text, wide,
-                guest.u32(info + LVITEM.cchTextMax) | 0);
+            writeText(host, textPointer(get(info, ITEM, 'pszText')), text, wide,
+                get(info, ITEM, 'cchTextMax'));
         }
         if (mask & LVIF_IMAGE)
         {
-            guest.set32(info + LVITEM.iImage, imageCallback ? asked?.image ?? 0
+            put(info, ITEM, 'iImage', imageCallback ? asked?.image ?? 0
                 : item?.images[subItem] ?? 0);
         }
         if (mask & LVIF_PARAM && subItem === 0)
         {
-            guest.set32(info + LVITEM.lParam, item?.lParam ?? 0);
+            put(info, ITEM, 'lParam', item?.lParam ?? 0);
         }
         if (mask & LVIF_INDENT && subItem === 0)
         {
-            guest.set32(info + LVITEM.iIndent, indentCallback ? asked?.indent ?? 0
+            put(info, ITEM, 'iIndent', indentCallback ? asked?.indent ?? 0
                 : item?.indent ?? 0);
         }
         if (mask & LVIF_STATE)
         {
             const own = subItem === 0 ? stateOf(record, index) & ~stateCallback : 0;
-            guest.set32(info + LVITEM.state, (own | (asked?.state ?? 0)) & stateMask);
+            put(info, ITEM, 'state', (own | (asked?.state ?? 0)) & stateMask);
         }
         return 1;
     };
@@ -1076,12 +1164,12 @@ export function createListViewProcedure(host, tk, setBkMode){
      */
     const insertItem = async(record, info, wide, thread)=>{
         const held = state(record);
-        if (ownerData(record) || info >>> 0 === 0 || (guest.u32(info + LVITEM.iSubItem) | 0) !== 0)
+        if (ownerData(record) || info === 0 || (get(info, ITEM, 'iSubItem')) !== 0)
         {
             return -1;
         }
-        const mask = guest.u32(info + LVITEM.mask);
-        let index = guest.u32(info + LVITEM.iItem) | 0;
+        const mask = get(info, ITEM, 'mask');
+        let index = get(info, ITEM, 'iItem');
         if (index < 0)
         {
             return -1;
@@ -1093,18 +1181,18 @@ export function createListViewProcedure(host, tk, setBkMode){
         }
         if (mask & LVIF_IMAGE)
         {
-            item.images[0] = guest.u32(info + LVITEM.iImage) | 0;
+            item.images[0] = get(info, ITEM, 'iImage');
         }
         if (mask & LVIF_PARAM)
         {
-            item.lParam = guest.u32(info + LVITEM.lParam);
+            item.lParam = get(info, ITEM, 'lParam');
         }
         if (mask & LVIF_INDENT)
         {
-            item.indent = guest.u32(info + LVITEM.iIndent) | 0;
+            item.indent = get(info, ITEM, 'iIndent');
         }
         const wanted = mask & LVIF_STATE
-            ? guest.u32(info + LVITEM.state) & guest.u32(info + LVITEM.stateMask) : 0;
+            ? get(info, ITEM, 'state') & get(info, ITEM, 'stateMask') : 0;
         index = Math.min(index, held.items.length);
         const sorting = record.style & (LVS_SORTASCENDING | LVS_SORTDESCENDING);
         if (sorting && item.texts[0] !== null)
@@ -1236,23 +1324,23 @@ export function createListViewProcedure(host, tk, setBkMode){
     const findItem = async(record, start, info, wide, thread)=>{
         const held = state(record);
         const total = count(record);
-        if (info >>> 0 === 0 || total === 0)
+        if (info === 0 || total === 0)
         {
             return -1;
         }
-        const flags = guest.u32(info + FINDINFO.flags);
+        const flags = get(info, FIND, 'flags');
         if (ownerData(record))
         {
             const answer = await notify(record, held.unicode ? LVN_ODFINDITEMW : LVN_ODFINDITEMA,
-                FINDITEM_SIZE, block=>{
-                    guest.set32(block + FINDITEM_START, start + 1);
-                    guest.copy(block + FINDITEM_INFO, info, 24);
+                WANTED.SIZE, block=>{
+                    put(block, WANTED, 'iStart', start + 1);
+                    guest.copy(block + WANTED.lvfi, info, FIND.SIZE);
                 }, thread);
             return answer | 0;
         }
-        const lParam = guest.u32(info + FINDINFO.lParam);
+        const lParam = get(info, FIND, 'lParam');
         const wanted = flags & (LVFI_STRING | LVFI_PARTIAL | LVFI_SUBSTRING)
-            ? readText(host, guest.u32(info + FINDINFO.psz), wide).toLowerCase() : null;
+            ? readText(host, get(info, FIND, 'psz'), wide).toLowerCase() : null;
         const first = start < -1 || start >= total ? 0 : start + 1;
         const order = Array.from({ length: total }, (_, i)=>(first + i) % total)
             .filter(index=>flags & LVFI_WRAP || index >= first);
@@ -1311,21 +1399,21 @@ export function createListViewProcedure(host, tk, setBkMode){
      */
     const insertColumn = async(record, index, info, wide, thread)=>{
         const held = state(record);
-        if (info >>> 0 === 0 || index < 0)
+        if (info === 0 || index < 0)
         {
             return -1;
         }
-        const mask = guest.u32(info + LVCOLUMN.mask);
+        const mask = get(info, COLUMN, 'mask');
         const at = Math.min(index, held.columns.length);
         /** @type {Column} */
         const column = {
-            fmt: mask & LVCF_FMT ? guest.u32(info + LVCOLUMN.fmt) : 0,
-            width: mask & LVCF_WIDTH ? guest.u32(info + LVCOLUMN.cx) | 0 : DEFAULT_COLUMN_WIDTH,
-            text: mask & LVCF_TEXT && guest.u32(info + LVCOLUMN.pszText) !== 0
-                ? readText(host, guest.u32(info + LVCOLUMN.pszText), wide) : '',
-            subItem: mask & LVCF_SUBITEM ? guest.u32(info + LVCOLUMN.iSubItem) | 0 : at,
-            image: mask & LVCF_IMAGE ? guest.u32(info + LVCOLUMN.iImage) | 0 : 0,
-            minWidth: mask & LVCF_MINWIDTH ? guest.u32(info + LVCOLUMN.cxMin) | 0 : 0,
+            fmt: mask & LVCF_FMT ? get(info, COLUMN, 'fmt') : 0,
+            width: mask & LVCF_WIDTH ? get(info, COLUMN, 'cx') : DEFAULT_COLUMN_WIDTH,
+            text: mask & LVCF_TEXT && textPointer(get(info, COLUMN, 'pszText')) !== 0
+                ? readText(host, textPointer(get(info, COLUMN, 'pszText')), wide) : '',
+            subItem: mask & LVCF_SUBITEM ? get(info, COLUMN, 'iSubItem') : at,
+            image: mask & LVCF_IMAGE ? get(info, COLUMN, 'iImage') : 0,
+            minWidth: mask & LVCF_MINWIDTH ? get(info, COLUMN, 'cxMin') : 0,
         };
         // The first column is always left aligned, whatever it asks.
         if (at === 0)
@@ -1335,7 +1423,7 @@ export function createListViewProcedure(host, tk, setBkMode){
         held.columns.splice(at, 0, column);
         await ensureHeader(record, thread);
         await headerItem(record, HDM.INSERTITEMW, at, LVCF_WIDTH | LVCF_TEXT | LVCF_FMT
-            | (mask & LVCF_ORDER), { ...column, order: guest.u32(info + LVCOLUMN.iOrder) | 0 },
+            | (mask & LVCF_ORDER), { ...column, order: get(info, COLUMN, 'iOrder') },
         thread);
         host.invalidate(record);
         return at;
@@ -1348,40 +1436,40 @@ export function createListViewProcedure(host, tk, setBkMode){
     const getColumn = async(record, index, info, wide, thread)=>{
         const held = state(record);
         const column = held.columns[index];
-        if (info >>> 0 === 0 || !column)
+        if (info === 0 || !column)
         {
             return 0;
         }
-        const mask = guest.u32(info + LVCOLUMN.mask);
+        const mask = get(info, COLUMN, 'mask');
         if (mask & LVCF_FMT)
         {
-            guest.set32(info + LVCOLUMN.fmt, column.fmt);
+            put(info, COLUMN, 'fmt', column.fmt);
         }
         if (mask & LVCF_WIDTH)
         {
-            guest.set32(info + LVCOLUMN.cx, column.width);
+            put(info, COLUMN, 'cx', column.width);
         }
         if (mask & LVCF_TEXT)
         {
-            writeText(host, guest.u32(info + LVCOLUMN.pszText), column.text, wide,
-                guest.u32(info + LVCOLUMN.cchTextMax) | 0);
+            writeText(host, textPointer(get(info, COLUMN, 'pszText')), column.text, wide,
+                get(info, COLUMN, 'cchTextMax'));
         }
         if (mask & LVCF_SUBITEM)
         {
-            guest.set32(info + LVCOLUMN.iSubItem, column.subItem);
+            put(info, COLUMN, 'iSubItem', column.subItem);
         }
         if (mask & LVCF_IMAGE)
         {
-            guest.set32(info + LVCOLUMN.iImage, column.image);
+            put(info, COLUMN, 'iImage', column.image);
         }
         if (mask & LVCF_ORDER)
         {
             const order = await columnOrder(record, thread);
-            guest.set32(info + LVCOLUMN.iOrder, order.indexOf(index));
+            put(info, COLUMN, 'iOrder', order.indexOf(index));
         }
         if (mask & LVCF_MINWIDTH)
         {
-            guest.set32(info + LVCOLUMN.cxMin, column.minWidth);
+            put(info, COLUMN, 'cxMin', column.minWidth);
         }
         return 1;
     };
@@ -1393,39 +1481,39 @@ export function createListViewProcedure(host, tk, setBkMode){
     const setColumn = async(record, index, info, wide, thread)=>{
         const held = state(record);
         const column = held.columns[index];
-        if (info >>> 0 === 0 || !column)
+        if (info === 0 || !column)
         {
             return 0;
         }
-        const mask = guest.u32(info + LVCOLUMN.mask);
+        const mask = get(info, COLUMN, 'mask');
         if (mask & LVCF_FMT)
         {
-            column.fmt = index === 0 ? guest.u32(info + LVCOLUMN.fmt) & ~LVCFMT_JUSTIFYMASK
-                : guest.u32(info + LVCOLUMN.fmt);
+            column.fmt = index === 0 ? get(info, COLUMN, 'fmt') & ~LVCFMT_JUSTIFYMASK
+                : get(info, COLUMN, 'fmt');
         }
         if (mask & LVCF_WIDTH)
         {
-            column.width = guest.u32(info + LVCOLUMN.cx) | 0;
+            column.width = get(info, COLUMN, 'cx');
         }
         if (mask & LVCF_TEXT)
         {
-            const pointer = guest.u32(info + LVCOLUMN.pszText);
+            const pointer = textPointer(get(info, COLUMN, 'pszText'));
             column.text = pointer === 0 ? '' : readText(host, pointer, wide);
         }
         if (mask & LVCF_SUBITEM)
         {
-            column.subItem = guest.u32(info + LVCOLUMN.iSubItem) | 0;
+            column.subItem = get(info, COLUMN, 'iSubItem');
         }
         if (mask & LVCF_IMAGE)
         {
-            column.image = guest.u32(info + LVCOLUMN.iImage) | 0;
+            column.image = get(info, COLUMN, 'iImage');
         }
         if (mask & LVCF_MINWIDTH)
         {
-            column.minWidth = guest.u32(info + LVCOLUMN.cxMin) | 0;
+            column.minWidth = get(info, COLUMN, 'cxMin');
         }
         await headerItem(record, HDM.SETITEMW, index, mask & (LVCF_WIDTH | LVCF_TEXT | LVCF_FMT
-            | LVCF_ORDER), { ...column, order: guest.u32(info + LVCOLUMN.iOrder) | 0 }, thread);
+            | LVCF_ORDER), { ...column, order: get(info, COLUMN, 'iOrder') }, thread);
         host.invalidate(record);
         return 1;
     };
@@ -1433,22 +1521,20 @@ export function createListViewProcedure(host, tk, setBkMode){
     /**
      * The width a column needs for its widest text, or its title's too.
      *
-     * @param {any} record @param {number} index @param {boolean} header
+     * @param {any} record @param {number} index @param {boolean} header @param {unknown} thread
      */
-    const autosize = (record, index, header)=>{
+    const autosize = async(record, index, header, thread)=>{
         const held = state(record);
         const { hdc } = host.contextOn(record);
         /** @param {string} text */
         const measure = text=>(hdc !== 0 && host.draw ? host.draw.measure(hdc, text).width
             : text.length * 7);
         let widest = 0;
-        if (!ownerData(record))
+        // An owner-data list may be any length: its rows are not asked for all at once.
+        for (let row = 0; !ownerData(record) && row < held.items.length; row++)
         {
-            for (const item of held.items)
-            {
-                widest = Math.max(widest, measure(item.texts[held.columns[index]?.subItem ?? index]
-                    ?? ''));
-            }
+            widest = Math.max(widest, measure(await shownText(record, row,
+                held.columns[index]?.subItem ?? index, thread)));
         }
         if (header)
         {
@@ -1483,8 +1569,8 @@ export function createListViewProcedure(host, tk, setBkMode){
         {
             return 0;
         }
-        column.width = width === LVSCW_AUTOSIZE ? autosize(record, index, false)
-            : width === LVSCW_AUTOSIZE_USEHEADER ? autosize(record, index, true) : width;
+        column.width = [LVSCW_AUTOSIZE, LVSCW_AUTOSIZE_USEHEADER].includes(width)
+            ? await autosize(record, index, width === LVSCW_AUTOSIZE_USEHEADER, thread) : width;
         await headerItem(record, HDM.SETITEMW, index, LVCF_WIDTH, column, thread);
         host.invalidate(record);
         return 1;
@@ -1502,17 +1588,16 @@ export function createListViewProcedure(host, tk, setBkMode){
      */
     const customDraw = (record, stage, hdc, box, what, thread)=>{
         const held = state(record);
-        return notify(record, NM_CUSTOMDRAW, CUSTOMDRAW.SIZE, block=>{
-            guest.set32(block + CUSTOMDRAW.dwDrawStage, stage);
-            guest.set32(block + CUSTOMDRAW.hdc, hdc);
-            [box.left, box.top, box.right, box.bottom]
-                .forEach((value, i)=>guest.set32(block + CUSTOMDRAW.rc + i * 4, value));
-            guest.set32(block + CUSTOMDRAW.dwItemSpec, what.index ?? 0);
-            guest.set32(block + CUSTOMDRAW.uItemState, what.itemState ?? 0);
-            guest.set32(block + CUSTOMDRAW.lItemlParam, what.lParam ?? 0);
-            guest.set32(block + CUSTOMDRAW.clrText, held.textColor);
-            guest.set32(block + CUSTOMDRAW.clrTextBk, held.textBackground);
-            guest.set32(block + CUSTOMDRAW.iSubItem, what.subItem ?? 0);
+        return notify(record, NM_CUSTOMDRAW, DRAWN.SIZE, block=>{
+            put(block, DRAWN, 'dwDrawStage', stage);
+            put(block, DRAWN, 'hdc', hdc);
+            putRect(block + DRAWN.rc, box);
+            put(block, DRAWN, 'dwItemSpec', what.index ?? 0);
+            put(block, DRAWN, 'uItemState', what.itemState ?? 0);
+            put(block, DRAWN, 'lItemlParam', what.lParam ?? 0);
+            put(block, DRAWN, 'clrText', held.textColor);
+            put(block, DRAWN, 'clrTextBk', held.textBackground);
+            put(block, DRAWN, 'iSubItem', what.subItem ?? 0);
         }, thread);
     };
 
@@ -1520,14 +1605,13 @@ export function createListViewProcedure(host, tk, setBkMode){
      * One item's label, and in report view its subitems, a selected item in
      * the highlight colours.
      *
-     * @param {any} record @param {number} hdc @param {number} index
+     * @param {any} record @param {number} hdc @param {number} index @param {unknown} thread
      */
-    const paintItem = (record, hdc, index)=>{
+    const paintItem = async(record, hdc, index, thread)=>{
         const held = state(record);
         const draw = /** @type {any} */ (host.draw);
         const report = view(record) === LVS_REPORT;
         const box = bounds(record, index);
-        const item = ownerData(record) ? null : held.items[index];
         const selected = (stateOf(record, index) & LVIS_SELECTED) !== 0;
         const label = itemRect(record, index, LVIR_LABEL);
         const textColor = selected ? host.sysColor(COLOR_HIGHLIGHTTEXT) : held.textColor;
@@ -1536,31 +1620,49 @@ export function createListViewProcedure(host, tk, setBkMode){
             draw.fill(hdc, report ? box : label, host.sysColor(COLOR_HIGHLIGHT));
         }
         const centred = view(record) === LVS_ICON ? DT_CENTER : DT_LEFT;
-        tk.drawText(hdc, item?.texts[0] ?? '', { left: label.left + LABEL_MARGIN,
-            top: label.top, right: label.right - LABEL_MARGIN, bottom: label.bottom },
+        const text = await shownText(record, index, 0, thread);
+        if (!selected && ![CLR_NONE, CLR_DEFAULT, held.background].includes(held.textBackground))
+        {
+            const width = draw.measure(hdc, text).width + 2 * LABEL_MARGIN;
+            draw.fill(hdc, { ...label, right: Math.min(label.right, label.left + width) },
+                held.textBackground);
+        }
+        tk.drawText(hdc, text, { left: label.left + LABEL_MARGIN, top: label.top,
+            right: label.right - LABEL_MARGIN, bottom: label.bottom },
         centred | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, textColor);
-        if (!report || item === null)
+        if (!report)
         {
             return;
         }
         let x = box.left;
-        held.columns.forEach((/** @type {Column} */ column, /** @type {number} */ c)=>{
+        for (const [c, column] of /** @type {Column[]} */ ([...held.columns]).entries())
+        {
             const left = x;
             x += Math.max(0, column.width);
             if (c === 0)
             {
-                return;
+                continue;
             }
             const align = (column.fmt & LVCFMT_JUSTIFYMASK) === 1 ? DT_RIGHT
                 : (column.fmt & LVCFMT_JUSTIFYMASK) === 2 ? DT_CENTER : DT_LEFT;
-            tk.drawText(hdc, item.texts[column.subItem] ?? '', { left: left + LABEL_MARGIN * 3,
-                top: box.top, right: x - LABEL_MARGIN * 3, bottom: box.bottom },
-            align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, textColor);
-        });
+            tk.drawText(hdc, await shownText(record, index, column.subItem, thread),
+                { left: left + LABEL_MARGIN * 3, top: box.top, right: x - LABEL_MARGIN * 3,
+                    bottom: box.bottom },
+                align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, textColor);
+        }
+    };
+
+    /** @param {any} record @param {number} hdc @param {any} rect */
+    const fillBackground = (record, hdc, rect)=>{
+        const { background } = state(record);
+        if (background !== CLR_NONE)
+        {
+            /** @type {any} */ (host.draw).fill(hdc, rect, background);
+        }
     };
 
     /**
-     * The background, then each visible item, the parent told of each stage
+     * Each visible item, the parent told of each stage
      * it asked to hear of (NM_CUSTOMDRAW): before the whole, before and
      * after each item and, in report view, each subitem, after the whole.
      *
@@ -1568,11 +1670,6 @@ export function createListViewProcedure(host, tk, setBkMode){
      */
     const paint = async(record, hdc, rect, thread)=>{
         const held = state(record);
-        const draw = /** @type {any} */ (host.draw);
-        if (held.background !== CLR_NONE)
-        {
-            draw.fill(hdc, rect, held.background);
-        }
         // The items are painted, and their custom draw told, with the
         // context's background mode TRANSPARENT, whatever the text's
         // background colour: the list fills a background itself (Wine's
@@ -1611,7 +1708,7 @@ export function createListViewProcedure(host, tk, setBkMode){
             }
             if (!(answer & CDRF_SKIPDEFAULT))
             {
-                paintItem(record, hdc, index);
+                await paintItem(record, hdc, index, thread);
             }
             if (answer & CDRF_NOTIFYPOSTPAINT)
             {
@@ -1671,13 +1768,84 @@ export function createListViewProcedure(host, tk, setBkMode){
     };
 
     /**
+     * Chooses an item and gives it the focus: it alone or, `extend`, all from the selection
+     * mark to it.
+     *
+     * @param {any} record @param {number} to @param {boolean} extend @param {unknown} thread
+     */
+    const selectTo = async(record, to, extend, thread)=>{
+        const held = state(record);
+        const anchor = extend && held.mark >= 0 ? held.mark : to;
+        const low = Math.min(anchor, to);
+        const high = Math.max(anchor, to);
+        if (ownerData(record))
+        {
+            await deselectOthers(record, high > low ? -1 : to, thread);
+            await (high > low ? selectRange(record, low, high, thread) : 0);
+        }
+        else
+        {
+            for (let other = 0; other < count(record); other++)
+            {
+                const inside = other >= low && other <= high;
+                if (other !== to && inside !== ((stateOf(record, other) & LVIS_SELECTED) !== 0))
+                {
+                    await setState(record, other, inside ? LVIS_SELECTED : 0, LVIS_SELECTED,
+                        thread);
+                }
+            }
+        }
+        await setState(record, to, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED,
+            thread);
+        held.mark = anchor;
+        bringIn(record, to);
+    };
+
+    /**
+     * A key: Enter activates, the others move the focus and choose what it lands on - with
+     * Shift all from the mark, with Ctrl nothing.
+     *
+     * @param {any} record @param {number} pressed @param {unknown} thread
+     * @returns {number | Promise<number>}
+     */
+    const pressKey = (record, pressed, thread)=>{
+        const total = count(record);
+        const from = focusedItem(record);
+        if (pressed === VK_RETURN)
+        {
+            return after(tellPlain(record, NM_RETURN, thread), ()=>after(from >= 0
+                && !record.destroyed ? tellMouse(record, LVN_ITEMACTIVATE, from, 0, thread) : 0,
+            ()=>0));
+        }
+        const page = pageRows(record);
+        const wanted = pressed === VK_DOWN ? from + 1 : pressed === VK_UP ? from - 1
+            : pressed === VK_NEXT ? from + page : pressed === VK_PRIOR ? from - page
+                : pressed === VK_HOME ? 0 : pressed === VK_END ? total - 1 : null;
+        const to = Math.max(0, Math.min(total - 1, wanted ?? 0));
+        if (wanted === null || total === 0 || to === from)
+        {
+            return 0;
+        }
+        const extend = host.keyDown(VK_SHIFT) && !(record.style & LVS_SINGLESEL);
+        if (host.keyDown(VK_CONTROL) && !extend)
+        {
+            return after(setState(record, to, LVIS_FOCUSED, LVIS_FOCUSED, thread), ()=>{
+                bringIn(record, to);
+                return 0;
+            });
+        }
+        return after(selectTo(record, to, extend, thread), ()=>0);
+    };
+
+    /**
      * @param {any} record
      * @param {import('../user32/controls.js').ControlMessage} message
      * @param {unknown} [thread]
      */
-    return (record, message, thread)=>{
+    const answerTo = (record, message, thread)=>{
         const held = state(record);
-        const { wParam, lParam } = message;
+        const { wParam } = message;
+        const lParam = messageAddress(message);
         const wide = [LVM.GETITEMW, LVM.SETITEMW, LVM.INSERTITEMW, LVM.FINDITEMW,
             LVM.GETSTRINGWIDTHW, LVM.GETCOLUMNW, LVM.SETCOLUMNW, LVM.INSERTCOLUMNW,
             LVM.GETITEMTEXTW, LVM.SETITEMTEXTW, LVM.GETISEARCHSTRINGW, LVM.EDITLABELW,
@@ -1685,10 +1853,8 @@ export function createListViewProcedure(host, tk, setBkMode){
         switch (message.message)
         {
             case WM_CREATE: {
-                const to = notifyWindow(record);
-                return after(to !== 0 ? host.send(to, WM_NOTIFYFORMAT, record.hwnd, NF_QUERY,
-                    thread) : NFR_UNICODE, answer=>{
-                    held.unicode = answer === NFR_UNICODE;
+                return after(notifiesWide(host, record, thread), told=>{
+                    held.unicode = told;
                     return after(view(record) === LVS_REPORT ? ensureHeader(record, thread) : 0,
                         ()=>tk.common(record, message, thread));
                 });
@@ -1697,35 +1863,33 @@ export function createListViewProcedure(host, tk, setBkMode){
                 // The header asks its parent, which is this: it hears wide.
                 if (lParam === NF_REQUERY)
                 {
-                    const to = notifyWindow(record);
-                    return after(to !== 0 ? host.send(to, WM_NOTIFYFORMAT, record.hwnd, NF_QUERY,
-                        thread) : NFR_UNICODE, answer=>{
-                        held.unicode = answer === NFR_UNICODE;
-                        return answer;
+                    return after(notifiesWide(host, record, thread), told=>{
+                        held.unicode = told;
+                        return told ? NFR_UNICODE : NFR_ANSI;
                     });
                 }
                 return NFR_UNICODE;
             case WM_NOTIFY: {
-                if (lParam >>> 0 === 0 || guest.u32(lParam) !== held.header)
+                if (lParam === 0 || get(lParam, HEADER, 'hwndFrom') !== held.header)
                 {
                     return 0;
                 }
-                const code = guest.u32(lParam + 8) | 0;
-                const column = guest.u32(lParam + NMHEADER_ITEM) | 0;
+                const code = get(lParam, HEADER, 'code');
+                const column = get(lParam, HEADER_TOLD, 'iItem');
                 if ((code === HDN_ITEMCHANGEDA || code === HDN_ITEMCHANGEDW)
                     && held.columns[column] && held.header !== 0)
                 {
                     // A divider dragged: the column takes the header's width.
-                    const block = host.allocate?.(HDITEM.SIZE) ?? 0;
+                    const block = host.allocate?.(HEADER_ITEM.SIZE) ?? 0;
                     if (block === 0)
                     {
                         return 0;
                     }
-                    guest.fill(block, 0, HDITEM.SIZE);
-                    guest.set32(block + HDITEM.mask, 0x0001);
+                    guest.fill(block, 0, HEADER_ITEM.SIZE);
+                    put(block, HEADER_ITEM, 'mask', 0x0001);
                     return after(host.send(held.header, HDM.GETITEMW, column, block, thread),
                         ()=>{
-                            held.columns[column].width = guest.u32(block + HDITEM.cxy) | 0;
+                            held.columns[column].width = get(block, HEADER_ITEM, 'cxy');
                             host.release?.(block);
                             host.invalidate(record);
                             return 0;
@@ -1743,10 +1907,25 @@ export function createListViewProcedure(host, tk, setBkMode){
                 return after(!ownerData(record) && held.items.length > 0
                     ? deleteAll(record, thread) : 0, ()=>tk.common(record, message, thread));
             case WM_ERASEBKGND:
+                if (message.wParam !== 0 && host.draw)
+                {
+                    fillBackground(record, message.wParam, { left: 0, top: 0,
+                        right: host.clientSize(record).width,
+                        bottom: host.clientSize(record).height });
+                }
                 return 1;
             case WM_PAINT:
-                return tk.painting(record, (/** @type {number} */ hdc, /** @type {any} */ rect)=>
-                    paint(record, hdc, rect, thread));
+            case WM_PRINTCLIENT:
+                return tk.painting(record, message, (/** @type {number} */ hdc,
+                    /** @type {any} */ rect)=>
+                {
+                    // Printed, its items alone: the background is WM_ERASEBKGND's.
+                    if (message.message === WM_PAINT)
+                    {
+                        fillBackground(record, hdc, rect);
+                    }
+                    return paint(record, hdc, rect, thread);
+                });
             case WM_SIZE:
             case WM_STYLECHANGED:
                 return after(view(record) === LVS_REPORT ? ensureHeader(record, thread) : 0,
@@ -1759,78 +1938,74 @@ export function createListViewProcedure(host, tk, setBkMode){
             case WM_SETFOCUS:
             case WM_KILLFOCUS:
                 host.invalidate(record);
+                return after(tellPlain(record, message.message === WM_SETFOCUS ? NM_SETFOCUS
+                    : NM_KILLFOCUS, thread), ()=>0);
+            case WM_VSCROLL:
+                scrollRows(record, held.top + scrolledBy(wParam, pageRows(record), held.top));
                 return 0;
-            case WM_LBUTTONDOWN: {
+            case WM_MOUSEWHEEL:
+                scrollRows(record, held.top + wheelRows(wParam));
+                return 0;
+            case WM_LBUTTONDOWN:
+            case WM_RBUTTONDOWN: {
                 const point = pointOf(lParam);
-                const hit = hitTest(record, point.x, point.y);
+                const { index } = hitTest(record, point.x, point.y);
+                held.pressed = message.message;
+                const [shift, control] = [VK_SHIFT, VK_CONTROL].map(key=>host.keyDown(key)
+                    && !(record.style & LVS_SINGLESEL));
                 return (async()=>{
                     await host.setFocus(record.hwnd, thread);
-                    if (hit.index < 0)
+                    if (index < 0)
+                    {
+                        await (shift || control ? 0 : deselectOthers(record, -1, thread));
+                        return 0;
+                    }
+                    // The right button on a chosen item leaves what is chosen for its menu.
+                    if (message.message === WM_RBUTTONDOWN
+                        && stateOf(record, index) & LVIS_SELECTED)
                     {
                         return 0;
                     }
-                    await deselectOthers(record, hit.index, thread);
-                    await setState(record, hit.index, LVIS_SELECTED | LVIS_FOCUSED,
+                    if (control && !shift)
+                    {
+                        await setState(record, index, LVIS_FOCUSED
+                            | ~stateOf(record, index) & LVIS_SELECTED,
                         LVIS_SELECTED | LVIS_FOCUSED, thread);
-                    held.mark = hit.index;
+                        held.mark = index;
+                        return 0;
+                    }
+                    await selectTo(record, index, shift, thread);
                     return 0;
                 })();
             }
-            case WM_KEYDOWN: {
-                const total = count(record);
-                const from = focusedItem(record);
-                const to = wParam === VK_DOWN ? Math.min(total - 1, from + 1)
-                    : wParam === VK_UP ? Math.max(0, from - 1)
-                        : wParam === VK_HOME ? 0 : wParam === VK_END ? total - 1 : -2;
-                if (to === -2 || total === 0 || to === from)
+            case WM_LBUTTONUP:
+            case WM_RBUTTONUP: {
+                // A click is told when the button goes up over the list it went down on.
+                const left = message.message === WM_LBUTTONUP;
+                const pressed = held.pressed;
+                held.pressed = 0;
+                if (pressed !== (left ? WM_LBUTTONDOWN : WM_RBUTTONDOWN))
                 {
                     return 0;
                 }
-                // Shift extends the selection from the mark to where the focus
-                // goes, Ctrl moves only the focus, and a plain arrow selects
-                // the one item it lands on - in a single-selection list the
-                // mark is always the item itself.
-                const extend = host.keyDown(VK_SHIFT) && !(record.style & LVS_SINGLESEL);
-                const focusOnly = host.keyDown(VK_CONTROL) && !extend;
-                return (async()=>{
-                    if (focusOnly)
-                    {
-                        await setState(record, to, LVIS_FOCUSED, LVIS_FOCUSED, thread);
-                        return 0;
-                    }
-                    const anchor = extend && held.mark >= 0 ? held.mark : to;
-                    const low = Math.min(anchor, to);
-                    const high = Math.max(anchor, to);
-                    if (ownerData(record))
-                    {
-                        await deselectOthers(record, -1, thread);
-                        if (high > low)
-                        {
-                            await selectRange(record, low, high, thread);
-                        }
-                        await setState(record, to, LVIS_SELECTED | LVIS_FOCUSED,
-                            LVIS_SELECTED | LVIS_FOCUSED, thread);
-                        held.mark = anchor;
-                        return 0;
-                    }
-                    for (let other = 0; other < total; other++)
-                    {
-                        const inside = other >= low && other <= high;
-                        if (!inside && stateOf(record, other) & LVIS_SELECTED)
-                        {
-                            await setState(record, other, 0, LVIS_SELECTED, thread);
-                        }
-                        else if (inside && other !== to)
-                        {
-                            await setState(record, other, LVIS_SELECTED, LVIS_SELECTED, thread);
-                        }
-                    }
-                    await setState(record, to, LVIS_SELECTED | LVIS_FOCUSED,
-                        LVIS_SELECTED | LVIS_FOCUSED, thread);
-                    held.mark = anchor;
-                    return 0;
-                })();
+                const point = pointOf(lParam);
+                return after(tellMouse(record, left ? NM_CLICK : NM_RCLICK,
+                    hitTest(record, point.x, point.y).index, lParam, thread), ()=>(left ? 0
+                    : tk.common(record, message, thread)));
             }
+            case WM_LBUTTONDBLCLK:
+            case WM_RBUTTONDBLCLK: {
+                const left = message.message === WM_LBUTTONDBLCLK;
+                const point = pointOf(lParam);
+                const { index } = hitTest(record, point.x, point.y);
+                return after(tellMouse(record, left ? NM_DBLCLK : NM_RDBLCLK, index, lParam,
+                    thread), ()=>after(left && index >= 0 && !record.destroyed
+                    ? tellMouse(record, LVN_ITEMACTIVATE, index, lParam, thread) : 0, ()=>0));
+            }
+            case WM_KEYDOWN:
+                return after(notify(record, LVN_KEYDOWN, KEY.SIZE,
+                    block=>put(block, KEY, 'wVKey', wParam & 0xffff), thread),
+                ()=>(record.destroyed ? 0 : pressKey(record, wParam & 0xffff, thread)));
             case LVM.GETITEMCOUNT:
                 return count(record);
             case LVM.SETITEMCOUNT:
@@ -1858,18 +2033,18 @@ export function createListViewProcedure(host, tk, setBkMode){
                 return deleteAll(record, thread);
             case LVM.GETITEMA:
             case LVM.GETITEMW:
-                return lParam >>> 0 === 0 ? 0 : getItem(record, lParam, wide, thread);
+                return lParam === 0 ? 0 : getItem(record, lParam, wide, thread);
             case LVM.SETITEMA:
             case LVM.SETITEMW:
-                return lParam >>> 0 === 0 ? 0 : setItem(record, lParam, wide, thread);
+                return lParam === 0 ? 0 : setItem(record, lParam, wide, thread);
             case LVM.SETITEMSTATE: {
-                if (lParam >>> 0 === 0)
+                if (lParam === 0)
                 {
                     return 0;
                 }
                 const index = wParam | 0;
-                const value = guest.u32(lParam + LVITEM.state);
-                const mask = guest.u32(lParam + LVITEM.stateMask);
+                const value = get(lParam, ITEM, 'state');
+                const mask = get(lParam, ITEM, 'stateMask');
                 if (index === -1)
                 {
                     // Deselecting all when none is selected does nothing; a
@@ -1946,21 +2121,21 @@ export function createListViewProcedure(host, tk, setBkMode){
             case LVM.GETITEMTEXTA:
             case LVM.GETITEMTEXTW: {
                 const index = wParam | 0;
-                if (lParam >>> 0 === 0 || index < 0 || index >= count(record))
+                if (lParam === 0 || index < 0 || index >= count(record))
                 {
                     return 0;
                 }
-                guest.set32(lParam + LVITEM.mask, LVIF_TEXT);
-                guest.set32(lParam + LVITEM.iItem, index);
+                put(lParam, ITEM, 'mask', LVIF_TEXT);
+                put(lParam, ITEM, 'iItem', index);
                 return getItem(record, lParam, wide, thread).then(()=>{
-                    const buffer = guest.u32(lParam + LVITEM.pszText);
+                    const buffer = textPointer(get(lParam, ITEM, 'pszText'));
                     return buffer === 0 ? 0 : readText(host, buffer, wide).length;
                 });
             }
             case LVM.SETITEMTEXTA:
             case LVM.SETITEMTEXTW: {
                 const index = wParam | 0;
-                if (lParam >>> 0 === 0 || index < 0 || index >= count(record))
+                if (lParam === 0 || index < 0 || index >= count(record))
                 {
                     return 0;
                 }
@@ -1968,8 +2143,8 @@ export function createListViewProcedure(host, tk, setBkMode){
                 {
                     return 0;
                 }
-                guest.set32(lParam + LVITEM.mask, LVIF_TEXT);
-                guest.set32(lParam + LVITEM.iItem, index);
+                put(lParam, ITEM, 'mask', LVIF_TEXT);
+                put(lParam, ITEM, 'iItem', index);
                 return setItem(record, lParam, wide, thread);
             }
             case LVM.GETNEXTITEM:
@@ -1998,22 +2173,22 @@ export function createListViewProcedure(host, tk, setBkMode){
             case LVM.GETCALLBACKMASK:
                 return held.callbackMask;
             case LVM.SORTITEMS:
-                return sortItems(record, lParam >>> 0, wParam >>> 0, false, thread);
+                return sortItems(record, lParam, messageWord(message), false, thread);
             case LVM.SORTITEMSEX:
-                return sortItems(record, lParam >>> 0, wParam >>> 0, true, thread);
+                return sortItems(record, lParam, messageWord(message), true, thread);
             case LVM.GETITEMRECT:
             case LVM.GETSUBITEMRECT: {
                 const index = wParam | 0;
-                if (lParam >>> 0 === 0 || index < 0 || index >= count(record))
+                if (lParam === 0 || index < 0 || index >= count(record))
                 {
                     return 0;
                 }
-                const portion = message.message === LVM.GETSUBITEMRECT ? guest.u32(lParam + 8)
-                    : guest.u32(lParam);
+                // The rectangle comes with the part asked for as its left side, and the
+                // subitem as its top.
+                const { left: portion, top: subItem } = getRect(lParam);
                 let box = itemRect(record, index, portion);
                 if (message.message === LVM.GETSUBITEMRECT)
                 {
-                    const subItem = guest.u32(lParam + 4) | 0;
                     if (view(record) !== LVS_REPORT || subItem < 0
                         || subItem >= Math.max(1, held.columns.length))
                     {
@@ -2029,19 +2204,17 @@ export function createListViewProcedure(host, tk, setBkMode){
                             + Math.max(0, held.columns[subItem].width), bottom: whole.bottom };
                     }
                 }
-                [box.left, box.top, box.right, box.bottom]
-                    .forEach((value, i)=>guest.set32(lParam + i * 4, value));
+                putRect(lParam, box);
                 return 1;
             }
             case LVM.GETITEMPOSITION: {
                 const index = wParam | 0;
-                if (lParam >>> 0 === 0 || index < 0 || index >= count(record))
+                if (lParam === 0 || index < 0 || index >= count(record))
                 {
                     return 0;
                 }
                 const box = bounds(record, index);
-                guest.set32(lParam, box.left);
-                guest.set32(lParam + 4, box.top);
+                putPoint(lParam, { x: box.left, y: box.top });
                 return 1;
             }
             case LVM.SETITEMPOSITION:
@@ -2053,7 +2226,7 @@ export function createListViewProcedure(host, tk, setBkMode){
                     return 0;
                 }
                 const point = message.message === LVM.SETITEMPOSITION ? pointOf(lParam)
-                    : { x: guest.u32(lParam) | 0, y: guest.u32(lParam + 4) | 0 };
+                    : getPoint(lParam);
                 held.items[index].position = { x: point.x + held.scroll.x,
                     y: point.y + held.scroll.y };
                 host.invalidate(record);
@@ -2061,26 +2234,25 @@ export function createListViewProcedure(host, tk, setBkMode){
             }
             case LVM.HITTEST:
             case LVM.SUBITEMHITTEST: {
-                if (lParam >>> 0 === 0)
+                if (lParam === 0)
                 {
                     return -1;
                 }
-                const x = guest.u32(lParam + HITTEST.x) | 0;
-                const y = guest.u32(lParam + HITTEST.y) | 0;
+                const { x, y } = getPoint(lParam + HIT.pt);
                 const sub = message.message === LVM.SUBITEMHITTEST;
                 const hit = sub && view(record) === LVS_REPORT ? subItemHitTest(record, x, y)
                     : { subItem: 0, ...hitTest(record, x, y) };
-                guest.set32(lParam + HITTEST.flags, hit.flags);
-                guest.set32(lParam + HITTEST.iItem, hit.index);
+                put(lParam, HIT, 'flags', hit.flags);
+                put(lParam, HIT, 'iItem', hit.index);
                 if (sub)
                 {
-                    guest.set32(lParam + HITTEST.iSubItem, hit.subItem);
+                    put(lParam, HIT, 'iSubItem', hit.subItem);
                 }
                 return hit.index;
             }
             case LVM.GETSTRINGWIDTHA:
             case LVM.GETSTRINGWIDTHW: {
-                if (lParam >>> 0 === 0)
+                if (lParam === 0)
                 {
                     return 0;
                 }
@@ -2134,14 +2306,14 @@ export function createListViewProcedure(host, tk, setBkMode){
             case LVM.SETCOLUMNWIDTH:
                 return setColumnWidth(record, wParam | 0, (lParam & 0xffff) << 16 >> 16, thread);
             case LVM.GETCOLUMNORDERARRAY: {
-                if (lParam >>> 0 === 0 || held.header === 0)
+                if (lParam === 0 || held.header === 0)
                 {
                     return 0;
                 }
                 return host.send(held.header, HDM.GETORDERARRAY, wParam, lParam, thread);
             }
             case LVM.SETCOLUMNORDERARRAY: {
-                if (lParam >>> 0 === 0 || held.header === 0)
+                if (lParam === 0 || held.header === 0)
                 {
                     return 0;
                 }
@@ -2224,21 +2396,7 @@ export function createListViewProcedure(host, tk, setBkMode){
                 {
                     return 0;
                 }
-                if (view(record) === LVS_REPORT)
-                {
-                    const size = host.clientSize(record);
-                    const page = Math.max(1, Math.floor((size.height - held.headerHeight)
-                        / rowHeight(record)));
-                    if (index < held.top)
-                    {
-                        held.top = index;
-                    }
-                    else if (index >= held.top + page)
-                    {
-                        held.top = index - page + 1;
-                    }
-                    host.invalidate(record);
-                }
+                bringIn(record, index);
                 return 1;
             }
             case LVM.SCROLL: {
@@ -2258,17 +2416,16 @@ export function createListViewProcedure(host, tk, setBkMode){
                 return 1;
             }
             case LVM.GETORIGIN: {
-                if (lParam >>> 0 === 0 || view(record) === LVS_REPORT
+                if (lParam === 0 || view(record) === LVS_REPORT
                     || view(record) === LVS_LIST)
                 {
                     return 0;
                 }
-                guest.set32(lParam, held.scroll.x);
-                guest.set32(lParam + 4, held.scroll.y);
+                putPoint(lParam, held.scroll);
                 return 1;
             }
             case LVM.GETVIEWRECT: {
-                if (lParam >>> 0 === 0)
+                if (lParam === 0)
                 {
                     return 0;
                 }
@@ -2280,7 +2437,7 @@ export function createListViewProcedure(host, tk, setBkMode){
                     right = Math.max(right, box.right);
                     bottom = Math.max(bottom, box.bottom);
                 }
-                [0, 0, right, bottom].forEach((value, i)=>guest.set32(lParam + i * 4, value));
+                putRect(lParam, { left: 0, top: 0, right, bottom });
                 return 1;
             }
             case LVM.GETITEMSPACING: {
@@ -2409,4 +2566,27 @@ export function createListViewProcedure(host, tk, setBkMode){
                 return tk.common(record, message, thread);
         }
     };
+
+    /**
+     * A report's vertical bar: there while it has more rows than show, and none of it with
+     * LVS_NOSCROLL. The header is as wide as what the bar leaves.
+     *
+     * @param {any} record @returns {number | Promise<number>}
+     */
+    const syncBar = record=>{
+        if (view(record) !== LVS_REPORT || (record.style & LVS_NOSCROLL) !== 0 || record.destroyed)
+        {
+            return 0;
+        }
+        const [total, page, before] = [count(record), pageRows(record), record.style];
+        tk.keepBar(record, total > page, { total, page, top: state(record).top });
+        return before === record.style ? 0 : placeHeader(record);
+    };
+
+    /**
+     * @param {any} record
+     * @param {import('../user32/controls.js').ControlMessage} message @param {unknown} [thread]
+     */
+    return (record, message, thread)=>after(answerTo(record, message, thread),
+        result=>after(syncBar(record), ()=>result));
 }

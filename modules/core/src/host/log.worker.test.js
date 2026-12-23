@@ -23,7 +23,7 @@ import { createJournal, Level } from '../layers/log/internal/journal.js';
 import { createLogModule } from '../layers/log/module.js';
 import { createMetrics } from '../layers/log/internal/metrics.js';
 import { testRun } from '../layers/log/testing.fixture.js';
-import { BUCKET_CAP, SAMPLE_COLUMNS, createSampleTable, creditSample }
+import { SAMPLE_TABLE, createSampleTable, creditSample }
     from '../layers/cpu/internal/samples.js';
 import { THREAD_COLUMNS } from '../layers/kernel/internal/threads.js';
 import { REGION_COLUMNS } from '../layers/memory/module.js';
@@ -197,8 +197,7 @@ test('a live view is answered by the keeper from what the layers published', asy
 
     const cpu = metrics.counters('cpu', ['running', 'instructions']);
     cpu.set(0, 1, 5_000_000);
-    const samples = createSampleTable(metrics.table('cpu', 'samples',
-        { rows: BUCKET_CAP, columns: SAMPLE_COLUMNS }));
+    const samples = createSampleTable(metrics.table('cpu', 'samples', SAMPLE_TABLE));
     creditSample(samples, 0x401000, 300);
     creditSample(samples, 0x402000, 900);
     creditSample(samples, 0x401010, 200);

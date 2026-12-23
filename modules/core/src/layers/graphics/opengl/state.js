@@ -78,17 +78,6 @@ const GEOMETRY_LIMITS = [
  */
 export const TEXTURE_UNITS = GLSL_LIMITS.combinedTextureImageUnits;
 
-/**
- * Whether a current value (a colour, a normal, a coordinate) already holds these, by
- * `Object.is` as a query reads them back: one set again unchanged is kept, not made anew,
- * as readers keep the list they were handed and a frame sets the same one per vertex.
- *
- * @param {readonly number[]} values @param {number} a @param {number} b @param {number} c
- * @param {number} [d]  absent for a value of three
- */
-export const holdsValues = (values, a, b, c, d)=>Object.is(values[0], a)
-    && Object.is(values[1], b) && Object.is(values[2], c) && Object.is(values[3], d);
-
 /** How many texture coordinate sets there are (GL_MAX_TEXTURE_COORDS). */
 export const TEXTURE_COORDS = GLSL_LIMITS.textureCoords;
 

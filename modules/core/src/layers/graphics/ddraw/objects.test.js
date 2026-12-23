@@ -37,12 +37,15 @@ import {
     DDERR_WRONGMODE,
     DDERR_SURFACENOTATTACHED,
     DDERR_NOTONMIPMAPSUBLEVEL,
+    DDERR_INVALIDPIXELFORMAT,
+    DDSD_ZBUFFERBITDEPTH,
     DDPCAPS_4BIT,
     DDPCAPS_8BIT,
     DDPCAPS_ALLOW256,
     DDPCAPS_PRIMARYSURFACE,
     DDPF_PALETTEINDEXED8,
     DDPF_RGB,
+    DDPF_ZBUFFER,
     DDSCAPS2_MIPMAPSUBLEVEL,
     DDSCAPS2_TEXTUREMANAGE,
     DDSCAPS_BACKBUFFER,
@@ -79,6 +82,9 @@ const HWND = 0x00010044;
 const SIZED = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT;
 
 /** A 32-bit RGB format, so the lock arithmetic has a real bytes-per-pixel. */
+/** Eight bits of palette index, which a palette is set on. */
+const INDEXED = Object.freeze({ size: 0x20, flags: DDPF_PALETTEINDEXED8 | DDPF_RGB, fourCC: 0,
+    bitCount: 8, redMask: 0, greenMask: 0, blueMask: 0, alphaMask: 0 });
 const RGB32 = Object.freeze({
     size: 0x20,
     flags: DDPF_RGB,
@@ -105,7 +111,7 @@ function withLevel(options = {}){
 /**
  * @param {ReturnType<typeof createDirectDraw>} ddraw
  * @param {{ caps?: number, caps2?: number, width?: number, height?: number,
- *   backBufferCount?: number, version?: 1 | 2 | 4 | 7 }} [options]
+ *   backBufferCount?: number, version?: 1 | 2 | 4 | 7, pixelFormat?: any }} [options]
  */
 function makeOffscreen(ddraw, options = {}){
     const request = {
@@ -116,7 +122,7 @@ function makeOffscreen(ddraw, options = {}){
         width: options.width ?? 64,
         height: options.height ?? 64,
         backBufferCount: options.backBufferCount ?? 0,
-        pixelFormat: RGB32,
+        pixelFormat: options.pixelFormat ?? RGB32,
     };
     const result = ddraw.createSurface(request, { version: options.version ?? 7 });
     assert.equal(result.hr, DD_OK, 'the fixture surface must have been created');
@@ -328,7 +334,7 @@ test('a missing cooperative level hides a malformed descriptor', ()=>{
 
 test('SetPalette raises the palette\'s count and leaves the surface alone', ()=>{
     const ddraw = withLevel();
-    const surface = makeOffscreen(ddraw);
+    const surface = makeOffscreen(ddraw, { pixelFormat: INDEXED });
     const created = ddraw.createPalette(DDPCAPS_8BIT | DDPCAPS_ALLOW256, []);
     const palette = /** @type {NonNullable<typeof created.palette>} */ (created.palette);
 
@@ -365,7 +371,8 @@ test('a surface with no palette says so instead of answering with nothing', ()=>
 });
 
 test('a palette on the primary surface reports that it is on the primary', ()=>{
-    const ddraw = withLevel();
+    const ddraw = withLevel({ level: DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN });
+    ddraw.setDisplayMode(640, 480, 8);
     const created = ddraw.createSurface({ flags: DDSD_CAPS, caps: DDSCAPS_PRIMARYSURFACE });
     const primary = /** @type {NonNullable<typeof created.surface>} */ (created.surface);
     const madePalette = ddraw.createPalette(DDPCAPS_8BIT | DDPCAPS_ALLOW256, []);
@@ -1066,7 +1073,7 @@ test('a surface with no size is refused, and a primary takes the screen\'s', ()=
 /**
  * @param {ReturnType<typeof createDirectDraw>} ddraw
  * @param {{ caps: number, width: number, height: number, count?: number,
- *   version?: 1 | 2 | 4 | 7 }} options
+ *   version?: 1 | 2 | 4 | 7, pixelFormat?: any }} options
  */
 function requestMips(ddraw, options){
     return ddraw.createSurface({
@@ -1075,7 +1082,7 @@ function requestMips(ddraw, options){
         width: options.width,
         height: options.height,
         mipMapCount: options.count ?? 0,
-        pixelFormat: RGB32,
+        pixelFormat: options.pixelFormat ?? RGB32,
     }, { version: options.version ?? 7 });
 }
 
@@ -1222,7 +1229,12 @@ test('a cube map is its six faces, the others attached to the first, each with i
     }
     assert.ok(faces.every(face=>levelsOf(face).length === 2), 'two levels on every face');
     assert.equal(new Set(faces.map(face=>face.buffer)).size, 6, 'six faces, six buffers');
-    assert.equal(root.enumAttachedSurfaces().length, 6, 'its level, then the five faces');
+    assert.equal(root.enumAttachedSurfaces().length, 6);
+    assert.deepEqual(root.enumAttachedSurfaces().slice(0, 5), faces.slice(1).reverse(),
+        'the faces, the last first, before its level');
+    // An enumeration's references, never given back by the program.
+    faces.slice(1).forEach(face=>face.addRef());
+    levelsOf(faces[2])[1].addRef();
     assert.equal(ddraw.surfaceCount, 12);
     assert.equal(root.release(), 0);
     assert.equal(ddraw.surfaceCount, 0, 'the faces and their levels go with the first');
@@ -1252,7 +1264,8 @@ test('before IDirectDraw7 a mip sublevel holds a palette and a colour key of its
     {
         const ddraw = withLevel({ version });
         const top = /** @type {any} */ (requestMips(ddraw,
-            { caps: MIPPED, width: 16, height: 16, version }).surface);
+            { caps: MIPPED, width: 16, height: 16, version,
+                pixelFormat: INDEXED }).surface);
         const [, level1] = levelsOf(top);
         const palette = /** @type {any} */ (ddraw.createPalette(DDPCAPS_8BIT | DDPCAPS_ALLOW256,
             new Array(256).fill(0)).palette);
@@ -1274,7 +1287,8 @@ test('a mip sublevel takes no palette, no colour key and no detaching of its own
     // Wine's ddraw7 test_palette_complex, test_ckey_complex and
     // test_device_load: DDERR_NOTONMIPMAPSUBLEVEL, and nothing attached.
     const ddraw = withLevel();
-    const top = /** @type {any} */ (requestMips(ddraw, { caps: MIPPED, width: 16, height: 16 })
+    const top = /** @type {any} */ (requestMips(ddraw, { caps: MIPPED, width: 16, height: 16,
+        pixelFormat: INDEXED })
         .surface);
     const [, level1] = levelsOf(top);
     const palette = /** @type {any} */ (ddraw.createPalette(DDPCAPS_8BIT | DDPCAPS_ALLOW256,
@@ -1754,6 +1768,7 @@ test('a new palette on the primary, or a new entry in it, is on the screen at on
     const presented = [];
     const ddraw = createDirectDraw({ version: 7, onPresent: surface=>presented.push(surface) });
     ddraw.setCooperativeLevel(HWND, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN);
+    ddraw.setDisplayMode(640, 480, 8);
     const created = ddraw.createSurface({ flags: DDSD_CAPS, caps: DDSCAPS_PRIMARYSURFACE });
     const primary = /** @type {NonNullable<typeof created.surface>} */ (created.surface);
     const made = ddraw.createPalette(DDPCAPS_8BIT | DDPCAPS_ALLOW256, []);
@@ -1768,7 +1783,7 @@ test('a new palette on the primary, or a new entry in it, is on the screen at on
     assert.equal(spare.setEntries(1, [0x00102030]), DD_OK);
     assert.equal(presented.length, 2, 'a palette on no primary changes nothing on the screen');
 
-    const offscreen = makeOffscreen(ddraw);
+    const offscreen = makeOffscreen(ddraw, { pixelFormat: INDEXED });
     assert.equal(offscreen.setPalette(spare), DD_OK);
     assert.equal(spare.setEntries(2, [0x00405060]), DD_OK);
     assert.equal(presented.length, 2, 'nor does one on a surface off the screen');
@@ -1980,8 +1995,8 @@ test('a palette of alphas is attached to a texture alone (test_palette_alpha)', 
     const made = ddraw.createPalette(DDPCAPS_8BIT | DDPCAPS_ALLOW256 | 0x400,
         new Array(256).fill(0));
     const palette = /** @type {any} */ (made.palette);
-    const texture = makeOffscreen(ddraw, { caps: DDSCAPS_TEXTURE });
-    const plain = makeOffscreen(ddraw);
+    const texture = makeOffscreen(ddraw, { caps: DDSCAPS_TEXTURE, pixelFormat: INDEXED });
+    const plain = makeOffscreen(ddraw, { pixelFormat: INDEXED });
     assert.equal(plain.setPalette(palette), 0x88760250, 'DDERR_INVALIDSURFACETYPE');
     assert.equal(texture.setPalette(palette), DD_OK);
     assert.equal(texture.release(), 0);
@@ -2121,4 +2136,42 @@ test('SetCooperativeLevel\'s flags are weighed before anything changes'
         'not while the screen is held through a window');
     assert.equal(ddraw.setCooperativeLevel(HWND, DDSCL_NORMAL), DD_OK);
     assert.deepEqual([ddraw.focusWindow, ddraw.deviceWindow], [0, 0], 'normal mode forgets both');
+});
+
+test('a palette is taken by a surface of indices alone, and keeps its ends unless asked', ()=>{
+    // Wine's dsurface PaletteTest.
+    const ddraw = withLevel();
+    const red = new Array(256).fill(0xff);
+    const palette = /** @type {any} */ (ddraw.createPalette(DDPCAPS_8BIT, red).palette);
+    const [BLACK, WHITE] = [0, 0x00ffffff];
+    const ends = ()=>[palette.entries[0], palette.entries[1], palette.entries[255]];
+    assert.deepEqual(ends(), [BLACK, 0xff, WHITE]);
+    assert.equal(palette.setEntries(0, red), DD_OK);
+    assert.deepEqual(ends(), [BLACK, 0xff, WHITE]);
+    const all = /** @type {any} */ (ddraw.createPalette(DDPCAPS_8BIT | DDPCAPS_ALLOW256, red)
+        .palette);
+    assert.deepEqual([all.entries[0], all.entries[255]], [0xff, 0xff]);
+
+    const direct = makeOffscreen(ddraw);
+    assert.equal(direct.setPalette(palette), DDERR_INVALIDPIXELFORMAT);
+    assert.equal(direct.getPalette().hr, DDERR_NOPALETTEATTACHED);
+    assert.equal(palette.refCount, 1);
+    assert.equal(makeOffscreen(ddraw, { pixelFormat: INDEXED }).setPalette(palette), DD_OK);
+});
+
+test('a depth buffer asked for by its bits is one of 16, 24 or 32, and a format named wins', ()=>{
+    // Wine's dsurface zbufferbitdepth_test.
+    const ddraw = withLevel();
+    const ask = (/** @type {number} */ bits, /** @type {any} */ pixelFormat)=>ddraw.createSurface({
+        flags: SIZED | DDSD_ZBUFFERBITDEPTH | (pixelFormat ? DDSD_PIXELFORMAT : 0),
+        caps: DDSCAPS_ZBUFFER, width: 16, height: 16, zBufferBitDepth: bits, pixelFormat,
+    }, { version: 1 });
+    assert.deepEqual([16, 24, 32, 15, 28, 40].map(bits=>ask(bits, undefined).hr),
+        [DD_OK, DD_OK, DD_OK, ...new Array(3).fill(DDERR_INVALIDPIXELFORMAT)]);
+    const sixteen = { size: 0x20, flags: DDPF_ZBUFFER, fourCC: 0, bitCount: 16, redMask: 0,
+        greenMask: 0xffff, blueMask: 0, alphaMask: 0 };
+    for (const bits of [24, 40])
+    {
+        assert.equal(ask(bits, sixteen).surface?.pixelFormat.bitCount, 16);
+    }
 });

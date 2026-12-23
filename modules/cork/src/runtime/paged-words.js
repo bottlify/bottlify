@@ -9,7 +9,7 @@
  * page a spare one of the run's memory, or an array of its own where none is to spare.
  */
 
-import { giveSpare, sharesPages, spareCount, takeSpare } from './spare-pages.js';
+import { placeSpare, sharesPages } from './spare-pages.js';
 
 /** The words of a page, and the shift and mask that find one. */
 export const PAGE_SHIFT = 14;
@@ -25,7 +25,7 @@ export function createPagedWords(run){
     const pages = [];
     /** One page more, of zeros. @returns {number} its number */
     const add = ()=>{
-        const at = sharesPages(run) && spareCount(run.pages) > 0 ? takeSpare(run, 1) : null;
+        const at = sharesPages(run) ? placeSpare(run, PAGE_BYTES) : null;
         return pages.push(at === null ? new Uint32Array(PAGE_WORDS)
             : new Uint32Array(/** @type {WorkspaceRun} */ (run).memory.buffer, at, PAGE_WORDS)
                 .fill(0)) - 1;
@@ -49,7 +49,7 @@ export function createPagedWords(run){
             {
                 if (!own(words))
                 {
-                    giveSpare(/** @type {WorkspaceRun} */ (run), words.byteOffset, PAGE_BYTES);
+                    /** @type {WorkspaceRun} */ (run).give(words.byteOffset);
                 }
             }
             run = null;

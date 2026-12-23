@@ -17,17 +17,16 @@
 
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
+import { bufferPort } from '../../../system/port.js';
+import { RAWINPUTDEVICE, RAWINPUTDEVICELIST, RAWINPUTHEADER, structIn } from './structs.js';
 
 const WM_INPUT = 0x00ff;
 const WM_KEYDOWN = 0x0100;
 const WM_KEYUP = 0x0101;
 
-/** A RAWINPUTDEVICE, and the RAWINPUTHEADER every report starts with. */
-const RAWINPUTDEVICE_SIZE = 12;
-const RAWINPUTHEADER_SIZE = 16;
-/** RAWINPUT for each device: the header and a RAWMOUSE or a RAWKEYBOARD. */
-const RAWINPUT_MOUSE_SIZE = RAWINPUTHEADER_SIZE + 24;
-const RAWINPUT_KEYBOARD_SIZE = RAWINPUTHEADER_SIZE + 16;
+/** What follows a report's RAWINPUTHEADER: a RAWMOUSE or a RAWKEYBOARD. */
+const RAWMOUSE_SIZE = 24;
+const RAWKEYBOARD_SIZE = 16;
 
 const RIDEV_REMOVE = 0x00000001;
 /** The four modes the second nibble holds: it is a number, not four bits. */
@@ -44,8 +43,6 @@ const RIM_INPUT = 0;
 const RIM_INPUTSINK = 1;
 const RIM_TYPEMOUSE = 0;
 const RIM_TYPEKEYBOARD = 1;
-/** Where a RAWINPUTHEADER keeps hDevice. */
-const HEADER_DEVICE = 8;
 const RI_KEY_BREAK = 0x0001;
 const RI_KEY_E0 = 0x0002;
 const RI_MOUSE_WHEEL = 0x0400;
@@ -88,7 +85,6 @@ const DEVICES = Object.freeze([
     { handle: 0x00010043, type: RIM_TYPEKEYBOARD,
         name: '\\\\?\\ACPI#PNP0303#4&1c2e7a6&0#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}' },
 ]);
-const RAWINPUTDEVICELIST_SIZE = 8;
 const RID_DEVICE_INFO_SIZE = 32;
 const RIDI_PREPARSEDDATA = 0x20000005;
 const RIDI_DEVICENAME = 0x20000007;
@@ -129,6 +125,8 @@ const RIDI_DEVICEINFO = 0x2000000b;
  */
 export function createRawInput({ host, isWindow, focus, foreground }){
     const { guest } = host;
+    const [DEVICE, HEADER, LISTED] = [RAWINPUTDEVICE, RAWINPUTHEADER, RAWINPUTDEVICELIST]
+        .map(layout=>structIn(guest, layout));
     /**
      * What is registered, by `page:usage`. A PAGEONLY registration is kept
      * under usage 0, which is what it names.
@@ -259,23 +257,21 @@ export function createRawInput({ host, isWindow, focus, foreground }){
      * A RAWINPUT: the header, naming the device the list has for its type,
      * then the device's own structure.
      *
-     * @param {number} type @param {number} size @param {number} wParam
+     * @param {number} type @param {number} body  The device's structure's size.
+     * @param {number} wParam
      */
-    const report = (type, size, wParam)=>{
-        const bytes = new Uint8Array(size);
-        const view = new DataView(bytes.buffer);
-        view.setUint32(0, type, true);
-        view.setUint32(4, size, true);
-        view.setUint32(HEADER_DEVICE, DEVICES.find(device=>device.type === type)?.handle ?? 0,
-            true);
-        view.setUint32(12, wParam, true);
-        return { bytes, view };
+    const report = (type, body, wParam)=>{
+        const bytes = new Uint8Array(HEADER.SIZE + body);
+        structIn(bufferPort(bytes, guest.pointerSize), RAWINPUTHEADER).put(0, { dwType: type,
+            dwSize: bytes.length, wParam,
+            hDevice: DEVICES.find(device=>device.type === type)?.handle ?? 0 });
+        return { bytes, view: new DataView(bytes.buffer) };
     };
 
     /** @param {RawInputEvent} event @param {number} wParam */
     const mouseReport = (event, wParam)=>{
-        const { bytes, view } = report(RIM_TYPEMOUSE, RAWINPUT_MOUSE_SIZE, wParam);
-        const at = RAWINPUTHEADER_SIZE;
+        const { bytes, view } = report(RIM_TYPEMOUSE, RAWMOUSE_SIZE, wParam);
+        const at = HEADER.SIZE;
         let buttons = 0;
         const transitions = event.button ? BUTTON_FLAGS[event.button] : undefined;
         if (transitions)
@@ -296,8 +292,8 @@ export function createRawInput({ host, isWindow, focus, foreground }){
 
     /** @param {RawInputEvent} event @param {number} wParam */
     const keyboardReport = (event, wParam)=>{
-        const { bytes, view } = report(RIM_TYPEKEYBOARD, RAWINPUT_KEYBOARD_SIZE, wParam);
-        const at = RAWINPUTHEADER_SIZE;
+        const { bytes, view } = report(RIM_TYPEKEYBOARD, RAWKEYBOARD_SIZE, wParam);
+        const at = HEADER.SIZE;
         view.setUint16(at, (event.scan ?? 0) & 0xffff, true);
         view.setUint16(at + 2, (event.down ? 0 : RI_KEY_BREAK)
             | (event.extended ? RI_KEY_E0 : 0), true);
@@ -346,10 +342,9 @@ export function createRawInput({ host, isWindow, focus, foreground }){
         const devices = [];
         for (let index = 0; index < count; index++)
         {
-            const at = array + index * RAWINPUTDEVICE_SIZE;
-            const pair = guest.u32(at);
-            const device = { page: pair & 0xffff, usage: pair >>> 16,
-                flags: guest.u32(at + 4), hwnd: guest.u32(at + 8) };
+            const at = array + index * DEVICE.SIZE;
+            const device = { page: DEVICE.get(at, 'usUsagePage'), usage: DEVICE.get(at, 'usUsage'),
+                flags: DEVICE.get(at, 'dwFlags'), hwnd: DEVICE.get(at, 'hwndTarget') };
             const removing = (device.flags & RIDEV_REMOVE) !== 0;
             const sink = (device.flags & (RIDEV_INPUTSINK | RIDEV_EXINPUTSINK)) !== 0;
             const pageOnly = (device.flags & RIDEV_MODE_MASK) === RIDEV_PAGEONLY;
@@ -390,7 +385,7 @@ export function createRawInput({ host, isWindow, focus, foreground }){
             /** @param {number[]} args */
             handler: ([array, count, size])=>{
                 if (wholeAddress(array) === 0 || (count >>> 0) === 0
-                    || (size >>> 0) !== RAWINPUTDEVICE_SIZE)
+                    || (size >>> 0) !== DEVICE.SIZE)
                 {
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
@@ -408,7 +403,7 @@ export function createRawInput({ host, isWindow, focus, foreground }){
                 + 'PUINT puiNumDevices, UINT cbSize)',
             /** @param {number[]} args */
             handler: ([array, countAt, size])=>{
-                if (wholeAddress(countAt) === 0 || (size >>> 0) !== RAWINPUTDEVICE_SIZE)
+                if (wholeAddress(countAt) === 0 || (size >>> 0) !== DEVICE.SIZE)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -429,9 +424,9 @@ export function createRawInput({ host, isWindow, focus, foreground }){
                     guest.set32s(countAt, [devices.length]);
                     return fail(ERROR_INSUFFICIENT_BUFFER);
                 }
-                devices.forEach((device, index)=>guest.set32s(
-                    wholeAddress(array) + index * RAWINPUTDEVICE_SIZE,
-                    [(device.usage << 16 | device.page) >>> 0, device.flags, device.hwnd]));
+                devices.forEach((device, index)=>DEVICE.put(
+                    wholeAddress(array) + index * DEVICE.SIZE, { usUsagePage: device.page,
+                        usUsage: device.usage, dwFlags: device.flags, hwndTarget: device.hwnd }));
                 return devices.length;
             },
         },
@@ -445,7 +440,7 @@ export function createRawInput({ host, isWindow, focus, foreground }){
                 + 'PUINT puiNumDevices, UINT cbSize)',
             /** @param {number[]} args */
             handler: ([list, countAt, size])=>{
-                if (wholeAddress(countAt) === 0 || (size >>> 0) !== RAWINPUTDEVICELIST_SIZE)
+                if (wholeAddress(countAt) === 0 || (size >>> 0) !== LISTED.SIZE)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -459,9 +454,9 @@ export function createRawInput({ host, isWindow, focus, foreground }){
                     guest.set32s(countAt, [DEVICES.length]);
                     return fail(ERROR_INSUFFICIENT_BUFFER);
                 }
-                DEVICES.forEach((device, index)=>guest.set32s(
-                    wholeAddress(list) + index * RAWINPUTDEVICELIST_SIZE, [device.handle,
-                        device.type]));
+                DEVICES.forEach((device, index)=>LISTED.put(
+                    wholeAddress(list) + index * LISTED.SIZE,
+                    { hDevice: device.handle, dwType: device.type }));
                 return DEVICES.length;
             },
         },
@@ -492,7 +487,7 @@ export function createRawInput({ host, isWindow, focus, foreground }){
         DefRawInputProc: {
             sig: 'LRESULT DefRawInputProc(PRAWINPUT *paRawInput, INT nInput, UINT cbSizeHeader)',
             /** @param {number[]} args */
-            handler: ([, , headerSize])=>((headerSize >>> 0) === RAWINPUTHEADER_SIZE ? 0 : FAILED),
+            handler: ([, , headerSize])=>((headerSize >>> 0) === HEADER.SIZE ? 0 : FAILED),
         },
 
         /**
@@ -505,7 +500,7 @@ export function createRawInput({ host, isWindow, focus, foreground }){
             sig: 'UINT GetRawInputBuffer(PRAWINPUT pData, PUINT pcbSize, UINT cbSizeHeader)',
             /** @param {number[]} args */
             handler: ([data, sizeAt, headerSize])=>{
-                if (wholeAddress(sizeAt) === 0 || (headerSize >>> 0) !== RAWINPUTHEADER_SIZE)
+                if (wholeAddress(sizeAt) === 0 || (headerSize >>> 0) !== HEADER.SIZE)
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
@@ -563,12 +558,12 @@ export function createRawInput({ host, isWindow, focus, foreground }){
                     return fail(ERROR_INVALID_HANDLE);
                 }
                 const whole = (command >>> 0) === RID_INPUT;
-                if ((headerSize >>> 0) !== RAWINPUTHEADER_SIZE || wholeAddress(sizeAt) === 0
+                if ((headerSize >>> 0) !== HEADER.SIZE || wholeAddress(sizeAt) === 0
                     || (!whole && (command >>> 0) !== RID_HEADER))
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const size = whole ? bytes.length : RAWINPUTHEADER_SIZE;
+                const size = whole ? bytes.length : HEADER.SIZE;
                 if (wholeAddress(data) === 0)
                 {
                     guest.set32s(sizeAt, [size]);

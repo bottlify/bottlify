@@ -57,7 +57,7 @@ import { createDebugFunctions } from './debug.js';
 import { createProcessFunctions } from './process.js';
 import { STATUS, toDosError } from './status.js';
 import { probed } from './probe.js';
-import { nativeNameOf } from '../kernel32/object-attributes.js';
+import { nativeNameOf, readObjectAttributes } from '../kernel32/object-attributes.js';
 import { blockLayouts, INTERACTIVE_SESSION } from '../kernel32/teb.js';
 import { REGISTRY_NATIVES, UNLOAD_KEY } from '../advapi32/functions.js';
 import { TOKEN_NATIVES, USER_SID_TEXT } from '../advapi32/tokens.js';
@@ -271,9 +271,6 @@ const alias = (table, names)=>Object.fromEntries(
 const PROCESS_ENTRIES = ['ResumeThread', 'OpenProcess', 'FindResourceExW', 'LoadResource',
     'SizeofResource', 'OpenThread', 'GetProcessId', 'GetThreadId'];
 
-/** Where a thread block keeps its process's block. */
-const TEB_PEB = 0x30;
-
 /** TEB.LastStatusValue: where the last status turned into an error is kept. */
 const LAST_STATUS = { 4: 0xbf4, 8: 0x1250 };
 /** The option bits NtOpenKeyEx knows: REG_OPTION_BACKUP_RESTORE and REG_OPTION_OPEN_LINK. */
@@ -319,7 +316,7 @@ function createUserInfoFunctions(kernel32, guest){
                 }
                 if (wholeAddress(value) !== 0 && info.value !== undefined)
                 {
-                    guest.set32(wholeAddress(value), info.value);
+                    guest.setPtr(wholeAddress(value), info.value);
                 }
                 if (wholeAddress(flags) !== 0)
                 {
@@ -589,27 +586,28 @@ export function createNtdllFunctions(host){
                 modules: ()=>{
                     const layout = blockLayouts(host.pointerSize);
                     const teb = host.teb() >>> 0;
-                    const peb = teb === 0 ? 0 : guest.u32(teb + layout.teb.PEB);
+                    const peb = teb === 0 ? 0 : guest.ptr(teb + layout.teb.PEB);
                     return [...loadOrder(guest, peb, layout)].map(entry=>{
                         const name = entry + layout.entry.FULL_DLL_NAME;
                         const units = guest.u16(name) >>> 1;
                         return {
-                            base: guest.u32(entry + layout.entry.DLL_BASE),
+                            base: guest.ptr(entry + layout.entry.DLL_BASE),
                             size: guest.u32(entry + layout.entry.SIZE_OF_IMAGE),
                             path: units === 0 ? ''
-                                : guest.wstr(guest.u32(name + 4), units * 2),
+                                : guest.wstr(guest.ptr(name + guest.pointerSize), units * 2),
                         };
                     });
                 },
                 heaps: ()=>{
                     const count = kernel32.GetProcessHeaps.handler([0, 0]) >>> 0;
-                    const list = allocate(count * 4);
+                    const list = allocate(count * guest.pointerSize);
                     if (list === 0)
                     {
                         return [];
                     }
                     kernel32.GetProcessHeaps.handler([count, list]);
-                    const heaps = Array.from({ length: count }, (_, at)=>guest.u32(list + at * 4));
+                    const heaps = Array.from({ length: count }, (_, at)=>
+                        guest.ptr(list + at * guest.pointerSize));
                     free(list);
                     return heaps;
                 },
@@ -860,13 +858,11 @@ export function createNtdllFunctions(host){
                     sig: 'NTSTATUS NtUnloadKey(POBJECT_ATTRIBUTES TargetKey)',
                     /** @param {number[]} args */
                     handler: ([attributes])=>{
-                        const name = wholeAddress(attributes) === 0 ? 0
-                            : guest.u32(wholeAddress(attributes) + 8);
-                        if (name === 0)
+                        const path = readObjectAttributes(guest, attributes)?.name ?? '';
+                        if (path === '')
                         {
                             return STATUS.INVALID_PARAMETER;
                         }
-                        const path = guest.text(guest.u32(name + 4), true, guest.u16(name), true);
                         const match = /^\\registry\\(machine|user)\\(.+)$/i.exec(path);
                         if (!match)
                         {
@@ -955,7 +951,7 @@ export function createNtdllFunctions(host){
                 const at = wholeAddress(out);
                 guest.set16(at, text.length * 2);
                 guest.set16(at + 2, (text.length + 1) * 2);
-                guest.set32(at + 4, buffer);
+                guest.setPtr(at + guest.pointerSize, buffer);
                 return STATUS.SUCCESS;
             },
         },
@@ -1009,7 +1005,7 @@ export function createNtdllFunctions(host){
                 {
                     return 0;
                 }
-                return guest.u32(teb + TEB_PEB);
+                return guest.ptr(teb + blockLayouts(guest.pointerSize).teb.PEB);
             },
         },
 

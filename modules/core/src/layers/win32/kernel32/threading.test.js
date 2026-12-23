@@ -253,7 +253,9 @@ function fakeKernel(handles = createHandleTable()){
             state.polls.push({ object, thread });
             return signalled(object) ? acquire(object, thread) : null;
         },
-        clock: { virtualTime: ()=>state.now, wallClock: ()=>state.now },
+        timeNow: ()=>state.now,
+        // As last credited: behind, and no deadline is counted from it.
+        clock: { virtualTime: ()=>state.now - 3, wallClock: ()=>state.now },
         /** @param {any} object @param {any} thread */
         releaseMutex(object, thread){
             state.released.push({ object, thread });
@@ -307,7 +309,8 @@ function setup(names, extra = {}, handles = createHandleTable()){
     const parked = [];
     // What a handler wrote, by address, so a test can read an out-parameter;
     // every name the test hands reads as its text, any other as the empty one.
-    const { guest, written, use } = recordingGuest({ names: names ?? {} });
+    const { guest, written, use } = recordingGuest({ names: names ?? {},
+        pointerSize: /** @type {any} */ (extra).pointerSize ?? 4 });
     /** @type {number[]} */
     const errors = [];
     /** @type {import('./threading.js').ThreadingHost} */
@@ -1377,12 +1380,13 @@ test('SwitchToThread stands aside for a ready thread and answers nonzero when it
         assert.equal(fns.SwitchToThread.handler(), PARKED);
         assert.deepEqual(parked, [current]);
         assert.deepEqual(kernel.state.blocked, [{ thread: current, reason: 'SwitchToThread',
-            timed: { deadline: 500, result: 1 } }], 'behind one of its own priority, no longer');
+            timed: { deadline: 500, result: 1, yields: true } }],
+        'behind one of its own priority, no longer');
 
         /** @type {any} */ (kernel).threads = ()=>[current, { state: 'ready', priority: -2 }];
         current.priority = 2;
         fns.SwitchToThread.handler();
-        assert.deepEqual(kernel.state.blocked[1].timed, { deadline: 501, result: 1 },
+        assert.deepEqual(kernel.state.blocked[1].timed, { deadline: 501, result: 1, yields: true },
             'a lower priority gets a moment of guest time, as the scheduler would pick the '
             + 'caller again at once');
     });
