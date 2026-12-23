@@ -461,8 +461,10 @@ flowchart TD
 - **Program Files (x86)**: on a 64-bit machine a 32-bit process's program folders are
   `Program Files (x86)` - SHGetFolderPath's, the `ProgramFiles` variable's, the Windows
   Installer's `ProgramFilesFolder` and the `ProgramFilesDir` its registry view reads - and both
-  widths' are named (`ProgramFiles(x86)`, `ProgramW6432`, CSIDL_PROGRAM_FILESX86,
-  `ProgramFilesDir (x86)`), as `shellFolders` lays them out for the process's width.
+  widths' are named (`ProgramFiles(x86)`, `ProgramW6432`, CSIDL_PROGRAM_FILESX86, DIRID 16426,
+  `ProgramFilesDir (x86)`), as `shellFolders` lays them out for the process's width. A child of
+  the other width gets its own width's in the block its parent hands it (`variablesOfWidth`), and
+  FOLDERID_ProgramFilesX64 is a 64-bit process's alone: a 32-bit one gets ERROR_FILE_NOT_FOUND.
 - **A custom action library of the other width** - a 64-bit one in a 32-bit installation, as the
   .NET Framework's x64 package has - runs as Windows Installer runs it: in a custom action server,
   `msiexec.exe -Embedding` of the library's width, which loads it and calls its entry while the
