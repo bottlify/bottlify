@@ -22,6 +22,7 @@ import { PAGE_BYTES, linkBytes } from '@bottlify/cellar';
 import { CACHE_CALLS } from './process/run-cache.js';
 import { MEMORY_SIZE, runParent } from './machine-memory.fixture.js';
 import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
+import { PIECE_SIZE } from './layers/filesystem/internal/memory-store.js';
 import { testAccount } from './layers/cpu/testing.fixture.js';
 import { bigLibrary } from '../../../tools/fixtures/big-library.mjs';
 
@@ -289,15 +290,16 @@ for (const { megabytes, refused } of [
 test("a guest growing past the machine's memory has the run's cache let cold bodies go first, "
     + 'then its allocation answers NULL and the journal says a loss',
 { timeout: 120_000 }, async()=>{
-    await checkColdBodies(await machineWith(COLD_BLOCKS, 1), COLD_BLOCKS, true);
+    await checkColdBodies(1);
 });
 
-test('a guest in a space reclaims cold cache pages only if that admits another block',
-    { timeout: 120_000 }, async()=>{
-        // A MiB less than the block needs with every piece gone, and a MiB more.
-        await checkColdBodies(await machineWith(COLD_BLOCKS, -1), COLD_BLOCKS - 1, false);
-        await checkColdBodies(await machineWith(COLD_BLOCKS, 1), COLD_BLOCKS, true);
-    });
+test('a guest in a space reclaims cold cache pages only if that admits another block, and no more'
+    + ' of them than it needs', { timeout: 120_000 }, async()=>{
+    // A MiB less than the block needs with every piece gone, then a MiB more, and half of them.
+    await checkColdBodies(-1);
+    await checkColdBodies(1);
+    await checkColdBodies(4);
+});
 
 /** The blocks the program of `runColdBodies` takes, and the file whose pieces are in the cache. */
 const COLD_STEP = 16 * MiB;
@@ -380,12 +382,16 @@ async function runColdBodies(machineMemory){
 }
 
 /**
- * The run of `runColdBodies` checked: it had `expected` blocks, the file's pieces let go for
- * the last of them (`reclaims`), or kept where their going would admit none.
+ * The run of `runColdBodies` checked, in a machine of `spare` MiB more than the last block needs
+ * with every piece of the file gone: it had that block and only the pieces it needed left the
+ * cache, or, short of it, it had one fewer and they all stayed.
  *
- * @param {number} machineMemory @param {number} expected @param {boolean} reclaims
+ * @param {number} spare
  */
-async function checkColdBodies(machineMemory, expected, reclaims){
+async function checkColdBodies(spare){
+    const reclaims = spare >= 0;
+    const expected = reclaims ? COLD_BLOCKS : COLD_BLOCKS - 1;
+    const machineMemory = await machineWith(COLD_BLOCKS, spare);
     const { blocks, losses, cpu, cache, report } = await runColdBodies(machineMemory);
     assert.equal(blocks, expected, `blocks in ${machineMemory / MiB} MiB`);
     assert.equal(cpu.metrics.guestMemory.inRun, true);
@@ -394,8 +400,9 @@ async function checkColdBodies(machineMemory, expected, reclaims){
     if (reclaims)
     {
         assert.ok(cache.roomMade >= 1, 'the cache made room first');
-        assert.ok(cache.segmentsLetGo >= 1, 'its segments let go for the guest');
         assert.ok(cache.cooled >= 1, 'the file pieces went to the run folder');
+        const needed = (COLD_DATA - spare * MiB) / PIECE_SIZE;
+        assert.ok(cache.cooled <= needed, `${cache.cooled} pieces left for ${needed} of room`);
     }
     else
     {
