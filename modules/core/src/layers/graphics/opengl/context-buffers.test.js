@@ -232,11 +232,11 @@ test('a store defined again holds what it is given, zeros where it is given noth
     const wholes = [];
     const bytes = new Uint8Array(0x10000).fill(5);
     let next = 0x8000;
-    /** @param {string} name @param {number} length @param {boolean} [whole] */
+    /** @param {string} name @param {number} length @param {boolean} [whole] @returns {any} */
     const holds = (name, length, whole)=>{
         const held = /** @type {any} */ (roomy.api).hold(name, length, whole);
-        const again = (/** @type {number} */ size, /** @type {number} */ was,
-            /** @type {boolean} */ all)=>{
+        /** @param {number} size @param {number} was @param {boolean} all */
+        const again = (size, was, all)=>{
             wholes.push(all);
             return held.again(size, was, all);
         };

@@ -288,11 +288,9 @@ export function createScratches(hold){
             return scratch;
         },
         /**
-         * Memory of `length` bytes, zero, kept until `release`: held in the
-         * cache under `name` (its pages, which the figures count, placed as
-         * the cache places any body). Every hold is one of its own, two of
-         * one name included. With `whole` it holds what it held: the caller writes all of
-         * it next.
+         * Memory of `length` bytes, zero - but with `whole`, whose caller writes all of it
+         * next - kept until `release`: held in the cache under `name`, as any body is placed.
+         * Every hold is one of its own, two of one name included.
          *
          * @param {string} name @param {number} length @param {boolean} [whole]
          * @returns {Held}
