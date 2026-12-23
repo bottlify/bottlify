@@ -438,6 +438,8 @@ export const SETTINGS = {
     mergeAfter: { kind: 'test', value: 1 << 16,
         doc: 'Transfers between two modules before they are merged on the translation worker'
             + ' (0: never).' },
+    absorb: { kind: 'test', value: true,
+        doc: 'A region with every entry of a running one takes them, and that one goes.' },
     checkedAfter: { kind: 'test', value: 4,
         doc: 'Failed x87 shape tests before a region is formed again without one.' },
     hashSlots: { kind: 'test', value: undefined, shown: '2^20',
