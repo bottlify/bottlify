@@ -7,7 +7,8 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join, posix, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { isMain } from '../../../tools/lib/common.mjs';
 
 /**
  * Publish gate: asserts the tarball npm would upload actually contains every
@@ -195,7 +196,7 @@ function main(){
     console.log(`package OK: ${files.length} files, ${(total / 1e6).toFixed(1)} MB unpacked`);
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url)
+if (isMain(import.meta.url))
 {
     main();
 }
