@@ -35,6 +35,21 @@ const jsonBytes = value=>utf8.encode(JSON.stringify(value ?? null,
     (_, one)=>(typeof one === 'function' || typeof one === 'bigint' ? undefined : one)));
 
 /**
+ * A root's options as a replay makes it: without its link to the run's cache, which is the
+ * run's own while it lives, and which a replay has no other end of.
+ * @param {any} made
+ */
+const withoutLink = made=>{
+    if (made?.options?.cacheLink === undefined)
+    {
+        return made;
+    }
+    const options = { ...made.options };
+    delete options.cacheLink;
+    return { ...made, options };
+};
+
+/**
  * @param {{ CompressionStream?: any }} [deps]  the compressor's maker, the
  *     global one where there is one
  */
@@ -70,6 +85,21 @@ export function createCapture(deps = {}){
     /** Why it stopped before its end, when something could not be written down. */
     let failed = '';
     const counts = { batches: 0, presents: 0, sent: 0, kept: 0 };
+    /** The capture whole, once asked for. @type {Promise<Uint8Array> | null} */
+    let finished = null;
+    const whole = async()=>{
+        await writer.close();
+        await drained;
+        const out = new Uint8Array(chunks.reduce((sum, chunk)=>sum + chunk.byteLength, 0));
+        let at = 0;
+        for (const chunk of chunks)
+        {
+            out.set(chunk, at);
+            at += chunk.byteLength;
+        }
+        chunks.length = 0;
+        return out;
+    };
 
     /** @param {number} kind @param {number} root @param {Uint8Array[]} parts */
     const put = (kind, root, parts)=>{
@@ -113,7 +143,7 @@ export function createCapture(deps = {}){
             readers.set(id, createReader({ ref: number=>number, service: ()=>null }));
             if (!stopped)
             {
-                put(CAPTURE.ROOT, id, [jsonBytes(made)]);
+                put(CAPTURE.ROOT, id, [jsonBytes(withoutLink(made))]);
             }
             return id;
         },
@@ -199,22 +229,15 @@ export function createCapture(deps = {}){
         counts: ()=>({ ...counts, stopped, left, failed }),
 
         /**
-         * Ends it, if not ended, and answers it whole: the gzip stream.
+         * Ends it, if not ended, and answers it whole, the gzip stream: the same to all
+         * who ask, as a person does in the run and the run's end does after.
          *
          * @returns {Promise<Uint8Array>}
          */
-        async finish(){
+        finish(){
             stopped = true;
-            await writer.close();
-            await drained;
-            const out = new Uint8Array(chunks.reduce((sum, chunk)=>sum + chunk.byteLength, 0));
-            let at = 0;
-            for (const chunk of chunks)
-            {
-                out.set(chunk, at);
-                at += chunk.byteLength;
-            }
-            return out;
+            finished ??= whole();
+            return finished;
         },
     };
 }
@@ -301,7 +324,9 @@ export async function* captureRecords(chunks){
         }
         else
         {
-            yield { kind, root, json: JSON.parse(decoder.decode(take(length))) };
+            // One written before `withoutLink` was has the link of a run that is over.
+            const json = JSON.parse(decoder.decode(take(length)));
+            yield { kind, root, json: kind === CAPTURE.ROOT ? withoutLink(json) : json };
         }
     }
 }
