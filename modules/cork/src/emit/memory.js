@@ -303,14 +303,18 @@ export function checkAccess(e, size, options = NO_OPTIONS){
         {
             windowTest(e, size, counted);
         }
-        if (e.layout.runBase !== undefined && e.frames === null && !stack)
+        if (e.layout.runBase !== undefined && e.frames === null)
         {
             // Nothing of the run is away, and past it lies memory of others': the null
-            // pointer's range and all outside the run leave, by one compare.
-            pastRun(e, size);
-            e.openAccessGuard('flagged', EMPTY);
-            faultHere(e, counted);
-            e.close();
+            // pointer's range and all outside the run leave, by one compare. A loose
+            // stack's read is tested no more than a pop or a push of it is.
+            if (!stack || e.context.looseStacks !== true)
+            {
+                pastRun(e, size);
+                e.openAccessGuard('flagged', EMPTY);
+                faultHere(e, counted);
+                e.close();
+            }
         }
         else if (e.frames === null || e.layout.wrap !== undefined)
         {

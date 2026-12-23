@@ -269,6 +269,8 @@ const EMITTED = {
     239: '6498a879e6ae2951',
     // Flat over a run, reads off one register share a look at its ends: the digest has none.
     240: '6498a879e6ae2951',
+    // And reads off a loose stack at none.
+    241: '6498a879e6ae2951',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */
