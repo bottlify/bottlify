@@ -21,6 +21,7 @@
  * most is here: the ring keeps their order, which a draw that waits needs.
  */
 
+import { wordsOf } from '../internal/buffer-words.js';
 import { ByteWindow, GuestSpan } from '../internal/guest-span.js';
 import { IDIRECT3DDEVICE8_SLOTS } from '../seam/vtables.js';
 import { DRAW, SHADOW } from '../seam/block.js';
@@ -216,31 +217,6 @@ export function commandWord(all, index){
         return all.at(index);
     }
     return index >= 0 && index < (all.length >>> 2) ? all.guest.u32(all.address + index * 4) : 0;
-}
-
-/**
- * Each buffer's words, as a played run reads them: kept no longer than the buffer.
- * @type {WeakMap<ArrayBufferLike, Uint32Array>}
- */
-const bufferWords = new WeakMap();
-
-/**
- * A buffer's one view of whole words, made the first time it is asked for:
- * a growable buffer's tracks its length.
- *
- * @param {ArrayBufferLike} buffer
- */
-function wordsOf(buffer){
-    let view = bufferWords.get(buffer);
-    if (view === undefined)
-    {
-        const growing = /** @type {any} */ (buffer).resizable
-            || /** @type {any} */ (buffer).growable;
-        view = growing ? new Uint32Array(buffer)
-            : new Uint32Array(buffer, 0, Math.floor(buffer.byteLength / 4));
-        bufferWords.set(buffer, view);
-    }
-    return view;
 }
 
 /**

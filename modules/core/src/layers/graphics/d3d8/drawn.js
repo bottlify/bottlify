@@ -6,6 +6,7 @@
 
 import { D3DFILL, D3DFMT_INDEX, D3DPT, D3DRS, D3DSHADE } from './constants.js';
 import { D3DPOOL } from '../d3d9/constants.js';
+import { widenGuestBounds } from '../internal/index-bounds.js';
 import { wroteSince } from '../opengl/kept-ranges.js';
 
 /** D3DUSAGE_DYNAMIC: a buffer the program may write while the GPU reads it. */
@@ -218,39 +219,8 @@ const SCAN_RATIO = 4;
  *     ranges?: IndexRanges | null }} IndexedRead
  */
 
-/**
- * Folds a piece of the indices into the scan, a byte at a time: an index split between
- * pieces carries the low bytes already seen. Read off the piece as it is, with no view of
- * whole indices made for it.
- *
- * @param {{ size: number, low: number, high: number, pending: number, seen: number }} scan
- * @param {number} offset @param {Uint8Array} part @param {number} [from] @param {number} [length]
- */
-function scanIndices(scan, offset, part, from = 0, length = part.length){
-    const mask = scan.size - 1;
-    let low = scan.low;
-    let high = scan.high;
-    let value = scan.pending;
-    for (let k = 0; k < length; k++)
-    {
-        const byte = (offset + k) & mask;
-        value |= part[from + k] << (8 * byte);
-        if (byte === mask)
-        {
-            low = Math.min(low, value >>> 0);
-            high = Math.max(high, value >>> 0);
-            value = 0;
-        }
-    }
-    scan.pending = value;
-    scan.low = low;
-    scan.high = high;
-    scan.seen += length;
-    return scan;
-}
-
-/** The scan `namedRange` folds the indices into, one for every draw. */
-const SCAN = { size: 2, low: Infinity, high: 0, pending: 0, seen: 0 };
+/** What `namedRange` reads the indices into, one for every draw. */
+const READ = { min: -1, max: 0 };
 /** What `namedRange` found, read before the next draw asks again. */
 const NAMED = { first: 0, count: 0 };
 
@@ -289,19 +259,16 @@ function namedRange(streams, count, indices, startIndex, indexCount, indexed){
         NAMED.count = kept.high - kept.low + 1;
         return true;
     }
-    SCAN.size = size;
-    SCAN.low = Infinity;
-    SCAN.high = 0;
-    SCAN.pending = 0;
-    SCAN.seen = 0;
-    const { low, high, seen } = indexed.guest.foldRuns(at, bytes, scanIndices, SCAN);
-    if (seen !== bytes)
+    READ.min = -1;
+    READ.max = 0;
+    widenGuestBounds(indexed.guest, at, size, indexCount, READ);
+    if (READ.min < 0)
     {
         return false;
     }
-    ranges?.keep(indices, at, bytes, low, high);
-    NAMED.first = indexed.base + low;
-    NAMED.count = high - low + 1;
+    ranges?.keep(indices, at, bytes, READ.min, READ.max);
+    NAMED.first = indexed.base + READ.min;
+    NAMED.count = READ.max - READ.min + 1;
     return true;
 }
 

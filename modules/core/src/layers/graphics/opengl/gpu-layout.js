@@ -30,8 +30,8 @@
  *   the indices reach and not by whatever the program allocated.
  */
 
-import { visitRecordRanges } from '../internal/guest-records.js';
 import { GuestSpan } from '../internal/guest-span.js';
+import { widenBounds, widenGuestBounds } from '../internal/index-bounds.js';
 import { GL } from './constants.js';
 import { componentBytes, effectiveStride } from './arrays.js';
 
@@ -830,37 +830,6 @@ export function geometryOrder(mode, count){
 }
 
 /**
- * The lowest and highest of `count` indices `size` bytes wide, read out of the bytes from
- * `from`, taken into `into` (a lowest below zero: none yet): little-endian whatever the
- * alignment, with no view made. The fields start as small integers, not 2^32 - 1, which
- * made every number read from them a double.
- *
- * @param {Uint8Array} bytes @param {number} from @param {number} size @param {number} count
- * @param {{ min: number, max: number }} into
- */
-const boundsOf = (bytes, from, size, count, into)=>{
-    let min = into.min;
-    let max = into.max;
-    const end = from + count * size;
-    for (let at = from; at < end; at += size)
-    {
-        const index = size === 4
-            ? (bytes[at] | bytes[at + 1] << 8 | bytes[at + 2] << 16 | bytes[at + 3] << 24) >>> 0
-            : size === 2 ? bytes[at] | bytes[at + 1] << 8 : bytes[at];
-        min = min < 0 || index < min ? index : min;
-        max = index > max ? index : max;
-    }
-    into.min = min;
-    into.max = max;
-};
-
-/** What `boundsOfRun` scans for: one scan at a time, as the runs come in order. */
-const BOUNDS_RUN = { size: 0, into: { min: -1, max: 0 } };
-/** @param {Uint8Array} part @param {number} at @param {number} run */
-const boundsOfRun = (part, at, run)=>boundsOf(part, at, BOUNDS_RUN.size, run / BOUNDS_RUN.size,
-    BOUNDS_RUN.into);
-
-/**
  * A recorded draw and a kept index buffer need only the bounds. Read whole
  * runs of indices in place, carrying a split word across a page boundary.
  * @param {import('../internal/guest-span.js').ByteSource} bytes
@@ -884,14 +853,11 @@ export function indexBounds(bytes, type, count, from = 0,
     bounds.format = size === 4 ? 'uint32' : 'uint16';
     if (bytes instanceof GuestSpan)
     {
-        BOUNDS_RUN.size = size;
-        BOUNDS_RUN.into = bounds;
-        visitRecordRanges(bytes.guest.foldRuns, bytes.address + from, count, size,
-            boundsOfRun);
+        widenGuestBounds(bytes.guest, bytes.address + from, size, count, bounds);
     }
     else
     {
-        boundsOf(bytes, from, size, count, bounds);
+        widenBounds(bytes, from, size, count, bounds);
     }
     bounds.min = bounds.min < 0 ? 0 : bounds.min;
     return bounds;
@@ -973,7 +939,7 @@ export function scanIndices(bytes, type, count, into = new ScannedIndices(), fro
     }
     into.min = -1;
     into.max = 0;
-    boundsOf(bytes, from, size, count, into);
+    widenBounds(bytes, from, size, count, into);
     into.min = into.min < 0 ? 0 : into.min;
     into.bytes = size > 1 ? bytes : null;
     into.from = from;
