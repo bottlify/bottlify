@@ -125,8 +125,9 @@ import { IDENTITY, StackFold, stackEffect } from './emit/x87-stack.js';
  * @property {number[]} [stops]          the addresses forming was told not to take in
  *                                       (`stops`), and the code it left out for never having
  *                                       run (`ran`): what a region formed again is told
- * @property {true} [moved]  formed with a cap met and code taken after it was left out
- *                                       (`ran`): what these stops form may be another
+ * @property {true} [moved]  formed with a cap met, and code taken after it was left out
+ *                                       (`ran`) or left out where the cap had cut a block
+ *                                       before it: what these stops form may be another
  * @property {{ bits: 32 | 64 }} [mode]  formed without records: the decoder's, to decode a
  *                                       block's again (`recorded`)
  */
@@ -3271,7 +3272,8 @@ function newForming(){
             sources: sourcesOf(bytesOf),
             refused: refused ?? NO_REFUSED,
             ...stopsKept ? { stops: stopsKept } : {},
-            ...late && (capped || blocks.length >= BLOCK_LIMIT) ? { moved: true } : {},
+            ...(capped || blocks.length >= BLOCK_LIMIT) && (late || blocks.some(({ exit, end })=>
+                exit.kind === 'cut' && stopsKept?.includes(end))) ? { moved: true } : {},
             ...based === undefined ? {} : { bases: [...based].sort((a, b)=>a[0] - b[0]) },
             ...records || mode === undefined ? {} : { mode },
         };
