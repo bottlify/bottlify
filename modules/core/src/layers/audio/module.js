@@ -320,20 +320,9 @@ export function createAudioModule(){
 
             /** @param {any} buffer @param {any} voice */
             const attachDevice = (buffer, voice)=>{
-                /**
-                 * @param {number} base @param {number} offset @param {Uint8Array} part
-                 */
-                const writePart = (base, offset, part)=>{
-                    voice.write(base + offset, part);
-                    return base;
-                };
                 /** @param {number} from @param {number} count */
-                const copy = (from, count)=>{
-                    if (count > 0)
-                    {
-                        guest.foldBytes(buffer.playbackAddress + from, count, writePart, from);
-                    }
-                };
+                const copy = (from, count)=>voice.writeMade(from, count, guest.snapshot,
+                    buffer.playbackAddress + from);
                 buffer.attachDevice(voice, copy);
                 voices++;
             };

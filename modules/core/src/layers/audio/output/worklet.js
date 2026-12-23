@@ -21,10 +21,13 @@
  */
 
 import { bufferReaching } from '@bottlify/cellar';
-import { mixBlock, playedTable, TABLE_BYTES } from './mix.js';
+import { mixBlock, playedTable, TABLE_BYTES, warmMixer } from './mix.js';
 import { deviceOf, ENTRY, HIGH } from './directory.js';
 
 /** @typedef {import('./mix.js').PlayedTable} PlayedTable */
+
+/** Bytes of the run's memory the mixer is warmed on, read and no more. */
+const WARMED_ON = 4096;
 
 class BottlifyOutput extends AudioWorkletProcessor {
     /** @param {any} options */
@@ -38,6 +41,7 @@ class BottlifyOutput extends AudioWorkletProcessor {
         this.block = new Float32Array(128 * 2);
         this.device = deviceOf(output);
         const { list, memory } = this.device;
+        warmMixer(new Uint8Array(bufferReaching(memory.ram, WARMED_ON), 0, WARMED_ON));
         this.fixed = memory.fixed ? playedTable(memory.fixed) : null;
         this.generation = -1;
         this.snapshot = new Int32Array(list.words);
