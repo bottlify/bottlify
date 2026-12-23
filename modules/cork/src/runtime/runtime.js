@@ -481,7 +481,7 @@ export function createCorkRuntime(env){
         /** A page of the run may be away: a read tests its page until `runWhole` is said again. */
         runHoled: ()=>rt.runHoled(),
         /** The host's space left its run (`inRun`): regions read the frame table from now on. */
-        runLeft: ()=>rt.framesMapped(),
+        runLeft: strayed=>rt.framesMapped(undefined, strayed),
         runTop,
         /** Whether translated reads test their pages now. */
         readsChecked: ()=>rt.readsChecked,

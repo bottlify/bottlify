@@ -69,7 +69,8 @@ import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
 import { diffLines, dumpMemory, followWorkers, memoryLines } from '../lib/memory-dump.mjs';
 import { fetchNativeHeap, nameNativeHeap, nativeHeapLines, startNativeHeap } from '../lib/native-heap.mjs';
 import { SYMBOLS_DIR } from '../lib/electron-sym/where.mjs';
-import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRelinked,
+import { describeBatchRooms, describeBuffers, describeFrameAudit, describeFrames, describeRun,
+    describeRelinked,
     describeLinks, describeModuleLives, describeProcesses, describeRunCache, describeStoreModules,
     describeCodeDrops, describeCodeMarks, describeStart,
     describeStoresOnCode, describeWriteWatch,
@@ -1028,6 +1029,7 @@ function describeCork(cork, say){
                     : `, first at frame 0x${at.frame.toString(16)} after ${at.retired}`
                         + ' instructions'});`
             + (cork.noRunFor ? ` one run asked for and not had: ${cork.noRunFor};` : '')
+            + (cork.runHomes ? ` ${describeRun(cork)};` : '')
             + ` reads ${cork.readSwitches ? 'tested' : 'untested'};`
             + ` stores through esp ${cork.looseStacks ? 'untested' : 'tested'}${
                 cork.stacksTestedFor ? `: ${cork.stacksTestedFor}` : ''}`);

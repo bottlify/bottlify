@@ -40,6 +40,7 @@ import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { framesPrefix } from './executor-channel.js';
 import { createPorts } from './ports.js';
+import { createRunStrays } from './run-strays.js';
 import { openTsc } from './tsc.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
@@ -105,12 +106,13 @@ const GATHER_MS = 1000;
 /** The vector a region leaves with before an instruction it would fault at or store into code
  * by (`HELD` in cork's emit/memory.js). */
 const LEFT_HELD = 1;
-/** What flat code may leave to the interpreter within `GATHER_MS` for accesses off its run,
- * in the interpreter's instructions, before its process goes to the frame table: a fifth of
- * the time, where the table's reads take a tenth. An exit and coming back count as so many. */
-const STRAYED_MOST = 2_000_000;
-const STRAY_EXIT = 8;
 const GATHERED_MOST = 4;
+/** Of the homes others have, the pieces a report names. */
+const LARGEST_KEPT = 8;
+/** Why a process's code leaves its run (`leftFor`): a host mapped a frame past it, unless this
+ * thread knows better; or the space is at its end. */
+const NOT_FOUND = 'its memory lies where it does not look';
+const SPACE_LEFT = 'the space gave its run up';
 
 /** The default x87 control word: double-extended precision, round to nearest. */
 const DEFAULT_CONTROL_WORD = 0x037f;
@@ -1192,6 +1194,24 @@ export function createCorkHost(config){
     /** Whether the space's frame has a page outside its run. @param {number} frame */
     const elsewhere = frame=>spaceRun !== null && !inRunNow(frame)
         && (ramWords[entryWord(frame)] & FRAME_AWAY) === 0;
+    /** The frames of the space's run on another page than their home, which go there as it
+     * comes free (Cellar's); a page shared lies where its owner has it. */
+    const strays = ()=>{
+        let away = 0;
+        eachStray(()=>{ away++; });
+        return away;
+    };
+    /** @param {(frame: number) => void} each */
+    const eachStray = each=>{
+        const end = Math.min(spaceFrames, (spaceRun?.bytes ?? 0) / 0x10000);
+        for (let frame = 0; frame < end; frame++)
+        {
+            if (elsewhere(frame) && frames?.kindOf(frame) === 'own')
+            {
+                each(frame);
+            }
+        }
+    };
     /** Whether flat code finds the space's frame in its run now. @param {number} frame */
     const inRunNow = frame=>{
         const entry = ramWords[entryWord(frame)];
@@ -2583,7 +2603,7 @@ export function createCorkHost(config){
             }
             else if (word === RUN_LEFT)
             {
-                leftFor = null;
+                leftFor = SPACE_LEFT;
                 runtime.runLeft?.();
             }
         }
@@ -2758,9 +2778,42 @@ export function createCorkHost(config){
             return ram[placed(address)];
         } }) : undefined;
 
-    /** Why this process's code left its run, where this thread found it; null as the space ends.
-     * @type {string | null} */
-    let leftFor = 'its memory lies where it does not look';
+    /** Why this process's code leaves its run, as far as this thread knows. */
+    let leftFor = NOT_FOUND;
+    /**
+     * How the frames of the run lie to their homes: those off them, of those the ones whose
+     * homes others have, in how many pieces and the largest, whose length and place tell whose
+     * they are; and what taking homes back from the run's cache cost since the space began
+     * (Cellar's counts).
+     */
+    const homesNow = ()=>{
+        /** @type {{ frame: number, length: number }[]} */
+        const pieces = [];
+        let kept = 0;
+        eachStray(frame=>{
+            if (!spacePages?.taken(spacePages.homesAt + frame))
+            {
+                return;
+            }
+            kept++;
+            const last = pieces.at(-1);
+            if (last !== undefined && last.frame + last.length === frame)
+            {
+                last.length++;
+                return;
+            }
+            pieces.push({ frame, length: 1 });
+        });
+        pieces.sort((a, b)=>b.length - a.length);
+        const { homeWaits = 0, homeWaitUs = 0, homeWaitMostUs = 0, wentHome = 0 } =
+            /** @type {Record<string, any>} */ (frames?.figures() ?? {});
+        return { strays: strays(), kept, pieces: pieces.length,
+            largest: pieces.slice(0, LARGEST_KEPT),
+            homeWaits, homeWaitUs, homeWaitMostUs, wentHome };
+    };
+    /** When its code left the run, in instructions, why, and how its frames lay then.
+     * @type {{ why: string, after: number } & ReturnType<typeof homesNow> | null} */
+    let runLeft = null;
     /** What every runtime of this host is made with: the image's code block's, and the
      * one below 4 GiB of a space (`lowLayout`) with its own layout. */
     const engineEnv = {
@@ -2810,9 +2863,20 @@ export function createCorkHost(config){
             trap: raiseTrap,
             rdtsc: readTsc,
         },
-        onFramesMapped: ()=>{
-            // Said by the process's own executor, which follows the others.
-            if (spaceRun !== null && executor === 0 && leftFor !== null)
+        onFramesMapped: (/** @type {boolean} */ strayed)=>{
+            if (spaceRun === null || runLeft !== null)
+            {
+                return;
+            }
+            if (strayed && leftFor === NOT_FOUND)
+            {
+                leftFor = 'another executor of it met too many accesses its run does not have';
+            }
+            fold();
+            runLeft = { why: leftFor, after: instructions.total, ...homesNow() };
+            // Said by the process's own executor, which follows the others; not of a space's
+            // end, when nothing of it runs.
+            if (executor === 0 && leftFor !== SPACE_LEFT)
             {
                 config.onRunLeft?.(`flat code gave way to the frame table: ${leftFor}`);
             }
@@ -3156,27 +3220,15 @@ export function createCorkHost(config){
         halted = true;
     };
 
-    /** What flat code left to the interpreter for such accesses, and when the first came. */
-    let strayed = 0;
-    let strayedSince = 0;
-    /** One more. Where they are many the program's memory lies much where flat code does not
-     * find it - past the run's last home, at a second address of a page - and its code reads
-     * the table from then on.
+    const runStrays = createRunStrays(now, strays);
+    /** An access flat code left to the interpreter.
      * @param {number} ran  the instructions the interpreter ran for it */
     const noteStray = ran=>{
-        if (strayed === 0)
+        const why = runStrays.note(ran);
+        if (why !== null)
         {
-            strayedSince = now();
-        }
-        strayed += STRAY_EXIT + ran;
-        if (strayed >= STRAYED_MOST)
-        {
-            strayed = 0;
-            if (now() - strayedSince < GATHER_MS)
-            {
-                leftFor = 'too many accesses within a second to memory it does not find';
-                runtime.runLeft?.();
-            }
+            leftFor = why;
+            runtime.runLeft?.(true);
         }
     };
     /**
@@ -4160,6 +4212,8 @@ export function createCorkHost(config){
             // Whether its memory lies in one run (`flatSpace`), and why not where it was asked.
             oneRun: spaceRun !== null,
             noRunFor,
+            // How its frames lie to their homes there, and when and why its code left it.
+            ...spaceRun === null ? {} : { runHomes: homesNow(), runLeft },
             translationMemory: translationMemory(),
             // Whether it runs in the run's one memory, its frames from the run's account.
             inRunMemory: spaced,

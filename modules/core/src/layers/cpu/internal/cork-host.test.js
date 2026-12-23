@@ -1546,7 +1546,59 @@ test('a program whose memory lies much off its run reads the frame table from th
     assert.ok(await left(0x410000, 800_000) < 400_000);
     assert.equal(h.corkDiagnostics().framesMapped, true);
     assert.ok(await left(0x410000, 100_000) < 100, 'found by the table');
+    const { runLeft } = h.corkDiagnostics();
+    assert.match(runLeft.why, /no place in its run/);
+    assert.ok(runLeft.after > 1_000_000 && runLeft.strays === 0, JSON.stringify(runLeft));
 });
+
+test('a program one frame of which another keeps from its home stays flat, and finds it once there',
+    async()=>{
+        // L: add eax, [ebx]; dec ecx; jnz L; hlt - by a clock of instructions: within a second.
+        const { h, run } = await flatHost([0x03, 0x03, 0x49, 0x75, 0xfb, 0xf4],
+            { clock: 'virtual' });
+        const { pages } = /** @type {any} */ (run);
+        const held = pages.takeHome(pages.homesAt + 0x50);
+        assert.ok(held !== null);
+        pages.placed(held.page);
+        assert.ok(h.back(0x500000, 0x510000));
+        h.writeU32Data(0x500000, 1);
+        /** @param {number} turns @returns {Promise<number>} the times it left the code */
+        const left = async turns=>{
+            const exits = ()=>{
+                const { fault, untranslated } = h.corkDiagnostics().exits;
+                return fault + untranslated;
+            };
+            const before = exits();
+            const registers = { eax: 0, ebx: 0x500000, ecx: turns, eip: 0x20000 };
+            for (const [name, value] of Object.entries(registers))
+            {
+                h.writeReg32(/** @type {'eax'} */ (name), value);
+            }
+            while (h.readReg32('ecx') !== 0)
+            {
+                h.runSlice(100_000);
+                h.cork().noteHot(0x20000, 0);
+                await h.cork().translatePending();
+            }
+            assert.equal(h.readReg32('eax'), turns);
+            return exits() - before;
+        };
+        // As much as sends a program whose memory has no home to the table.
+        assert.ok(await left(800_000) > 10_000, 'flat code does not find the frame there');
+        const away = h.corkDiagnostics();
+        assert.deepEqual([away.framesMapped, away.runLeft, away.runHomes.strays,
+            away.runHomes.largest], [false, null, 1, [{ frame: 0x50, length: 1 }]]);
+        pages.give(held.page);
+        for (let turn = 0; turn < 400 && h.corkDiagnostics().runHomes.wentHome === 0; turn++)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 5));
+            h.runSlice(1);
+        }
+        const home = h.corkDiagnostics();
+        assert.deepEqual([home.framesMapped, home.runHomes.strays, home.runHomes.wentHome],
+            [false, 0, 1]);
+        assert.ok(await left(100_000) < 100, 'found at home');
+    });
 
 /**
  * A loop of accesses drawn from `seed` to a page at its home, by esi, and at a second address,

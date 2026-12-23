@@ -365,6 +365,24 @@ export function describeFrameAudit(audit){
 }
 
 /**
+ * How a flat process stands to its one run: why its code left it and how its frames lay then,
+ * and how they lie now. The waits are of the homes the run's cache had to be moved out of.
+ * @param {{ runHomes: any, runLeft: any }} cork
+ */
+export function describeRun({ runHomes, runLeft }){
+    const homes = (/** @type {any} */ at)=>`${at.strays} frames off their homes,`
+        + ` ${at.kept} of them for what others have there${at.kept === 0 ? ''
+            : ` in ${at.pieces} pieces: ${at.largest.map((/** @type {any} */ one)=>
+                `${one.length} at 0x${(one.frame * 0x10000).toString(16)}`).join(', ')}`};`
+        + ` ${at.wentHome}`
+        + ` gone home before; homes waited for ${at.homeWaits} times,`
+        + ` ${(at.homeWaitUs / 1000).toFixed(1)} ms in all,`
+        + ` ${(at.homeWaitMostUs / 1000).toFixed(1)} at most`;
+    return (runLeft ? `its run left after ${runLeft.after} instructions: ${runLeft.why}`
+        + ` (then ${homes(runLeft)}); ` : 'its run kept; ') + `now ${homes(runHomes)}`;
+}
+
+/**
  * A run can cross kinds. Backing counts include pages since evicted.
  * @param {any} runs @param {any} [backing]
  */
