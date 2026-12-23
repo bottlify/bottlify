@@ -6,6 +6,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import '../../modules/cork/src/testing/workspace.preload.js';
 import { IMAGE_BASE, imageEntries } from './emit-corpus.mjs';
 
 test('a predicted indirect call queues its target once', ()=>{

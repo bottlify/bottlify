@@ -144,6 +144,12 @@ const WALK_LIMIT = 4096;
  * vcruntime140 take them from here.
  */
 export const UNIVERSAL_EH = Symbol('universal exception state');
+/**
+ * The key the table carries `(thread) => number` under, the translator
+ * `_set_se_translator` installed for a thread or zero: the 64-bit frame
+ * handlers (`eh64.js`) read what this one setter keeps.
+ */
+export const TRANSLATOR_OF = Symbol('structured exception translator');
 
 /**
  * A thread's exception state, as vcruntime's per-thread block keeps it: the
@@ -222,6 +228,11 @@ export function createCxxExceptions(host){
             threadless = at;
         }
         return at;
+    };
+    /** @param {any} thread @returns {number} its translator, zero for none */
+    const translatorOf = thread=>{
+        const at = blocks.get(thread);
+        return at === undefined ? 0 : ptr(at + THREAD.TRANSLATOR);
     };
     /** Exceptions thrown on the thread and not yet caught. @param {any} thread */
     const inFlight = thread=>guest.u32(threadData(thread) + THREAD.PROCESSING_THROW);
@@ -594,7 +605,7 @@ export function createCxxExceptions(host){
             && knownMagic(guest.u32(wholeAddress(record) + RECORD.INFORMATION));
         const state = stateOf(at);
 
-        const translator = ptr(threadData(thread) + THREAD.TRANSLATOR);
+        const translator = translatorOf(thread);
         if (!isCxx && translator !== 0)
         {
             // The program's translator turns a structured exception into a C++
@@ -743,6 +754,7 @@ export function createCxxExceptions(host){
                 // The C name the universal runtime gave the translator's setter.
                 _set_se_translator: setTranslator,
             },
+            [TRANSLATOR_OF]: translatorOf,
 
             /**
              * Reached from the compiler's stub for the frame, with the
@@ -849,9 +861,12 @@ export function createCxxExceptions(host){
 
             /**
              * msvcrt.dll exports this one under its C++ name only; the C name
-             * is a later runtime's, and an import by it never binds here.
+             * is a later runtime's, and an import by it never binds here. A
+             * 64-bit build decorates its pointer with an E.
              */
-            '?_set_se_translator@@YAP6AXIPAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z': signed(
+            [guest.pointerSize === 8
+                ? '?_set_se_translator@@YAP6AXIPEAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z'
+                : '?_set_se_translator@@YAP6AXIPAU_EXCEPTION_POINTERS@@@ZP6AXI0@Z@Z']: signed(
                 '_se_translator_function _set_se_translator(_se_translator_function)',
                 setTranslator),
 

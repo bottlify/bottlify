@@ -105,7 +105,7 @@
    "block copied (.slice)": 1
   },
   "src/layers/cpu/internal/stretch.js": {
-   "block into a JS array ([...])": 4,
+   "block into a JS array ([...])": 5,
    "block into block (.set)": 1
   },
   "src/layers/cpu/internal/translation-store.js": {
@@ -824,6 +824,9 @@
   "src/layers/win32/common/owned-bytes.js": {
    "guest -> unverified destination": 1
   },
+  "src/layers/win32/common/random.js": {
+   "block into block (.set)": 1
+  },
   "src/layers/win32/common/scan-windows.js": {
    "block copied (.slice)": 2,
    "block into block (.set)": 1
@@ -1236,7 +1239,7 @@
    "guest -> host, string": 1
   },
   "src/layers/win32/kernel32/seh64.js": {
-   "block copied (.slice)": 2,
+   "block copied (.slice)": 1,
    "block into block (.set)": 2,
    "guest -> host (readMemory)": 1,
    "guest -> unverified destination": 1,
