@@ -651,6 +651,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             }
             received.presented = (received.presented ?? 0) + 1;
             presented = words.getUint32(at, true);
+            lender?.played();
             letPass(presented);
             on.presented?.(presented);
         }
