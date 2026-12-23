@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runConfig } from './testing.fixture.js';
+import { runConfig } from '../run-config.fixture.js';
 import { assembleModules } from '../core.js';
 
 const ALL_LAYERS = [

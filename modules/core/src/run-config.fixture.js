@@ -4,9 +4,9 @@
  * See LICENSE for details
  */
 
-import { testPageFile } from '../process/page-file.fixture.js';
-import { roomy } from './cache/testing.fixture.js';
-import { testRun } from './log/testing.fixture.js';
+import { testPageFile } from './process/page-file.fixture.js';
+import { roomy } from './layers/cache/testing.fixture.js';
+import { testRun } from './layers/log/testing.fixture.js';
 
 /**
  * What every layer of a build needs of the run it is in, for a test or a page that assembles

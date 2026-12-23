@@ -7,7 +7,7 @@
 /** The engine's modules put together, none of it started. */
 const assembled = (async()=>{
     const [{ assembleModules }, { runConfig }] = await Promise.all([
-        import('../../src/core.js'), import('../../src/layers/testing.fixture.js')]);
+        import('../../src/core.js'), import('../../src/run-config.fixture.js')]);
     return assembleModules(await runConfig());
 })();
 
