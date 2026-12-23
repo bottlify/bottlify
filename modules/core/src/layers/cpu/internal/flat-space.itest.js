@@ -109,7 +109,7 @@ async function run({ code, table }, last, cork, hot = RAM){
     return { left, framesMapped, readSwitches };
 }
 
-const INTERPRETED = Object.freeze({ translate: false });
+const INTERPRETED = Object.freeze({ translate: false, flatSpace: false });
 
 for (const [name, cork, tested] of /** @type {[string, object, boolean][]} */ ([
     ['its reads compared with the run\'s ends', { flatSpace: true }, false],
@@ -127,7 +127,7 @@ for (const [name, cork, tested] of /** @type {[string, object, boolean][]} */ ([
             }
             const told = `seed ${seed}, ${last.name}`;
             const interpreted = await run(program, last, INTERPRETED);
-            const framed = await run(program, last, {});
+            const framed = await run(program, last, { flatSpace: false });
             // Every other one in a memory of 4 GiB: the run's places past 2 GiB, a negative
             // number to whatever takes one for signed, and the length none at 32 bits.
             const flat = await run(program, last, cork, seed % 2 === 0 ? 2 ** 31 : RAM);

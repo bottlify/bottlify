@@ -1,47 +1,43 @@
 {
  "on": {
   "cellar": "2.0.0",
-  "commit": "d164a7a33",
+  "commit": "d87466442",
   "node": "v24.22.3"
  },
  "scenarios": {
   "threads": {
    "engine": {
     "sites": {
-     "(anonymous) modules/core/src/app.js": 0.642,
-     "(no JS caller)": 1.1,
-     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 4.83,
-     "batchesOut modules/cork/src/runtime/translators.js": 0.1,
-     "cross modules/core/src/layers/bridge/internal/dispatch.js": 2.05,
-     "end modules/core/src/layers/log/internal/profiler.js": 0.108,
-     "enterRegion modules/cork/src/emit/region.js": 0.705,
-     "feedTranslator modules/core/src/layers/cpu/module.js": 0.107,
-     "freeTranslator modules/cork/src/runtime/translators.js": 0.155,
-     "handler modules/core/src/layers/win32/kernel32/threading.js": 1.3,
-     "immediate cellar/src/bell.js": 0.679,
-     "look modules/core/src/process/run-waits.js": 0.646,
-     "lookAsync cellar/src/bell.js": 0.877,
-     "relinkStep modules/cork/src/runtime/relink.js": 0.159,
-     "retiredEverywhere modules/core/src/layers/cpu/module.js": 0.475,
-     "run modules/core/src/process/controller.js": 1.44,
-     "sleptAsync cellar/src/bell.js": 3.58,
-     "store cellar/src/table.js": 0.345,
-     "takeDue modules/core/src/layers/cpu/internal/samples.js": 0.238,
-     "turn cellar/src/bell.js": 1.6,
-     "wait modules/core/src/layers/kernel/internal/sync.js": 1.51
+     "(anonymous) modules/core/src/app.js": 0.515,
+     "(no JS caller)": 0.861,
+     "argumentArray modules/core/src/layers/bridge/internal/dispatch.js": 3.04,
+     "batchesOut modules/cork/src/runtime/translators.js": 0.0827,
+     "cross modules/core/src/layers/bridge/internal/dispatch.js": 1.39,
+     "end modules/core/src/layers/log/internal/profiler.js": 0.0412,
+     "enterRegion modules/cork/src/emit/region.js": 0.422,
+     "feedTranslator modules/core/src/layers/cpu/module.js": 0.146,
+     "freeTranslator modules/cork/src/runtime/translators.js": 0.103,
+     "handler modules/core/src/layers/win32/kernel32/threading.js": 1.03,
+     "look modules/core/src/process/run-waits.js": 0.507,
+     "lookAsync cellar/src/bell.js": 0.659,
+     "measureRates modules/core/src/layers/bridge/internal/dispatch.js": 0.0384,
+     "relinkStep modules/cork/src/runtime/relink.js": 0.106,
+     "retiredEverywhere modules/core/src/layers/cpu/module.js": 0.519,
+     "run modules/core/src/process/controller.js": 0.989,
+     "sleepOver cellar/src/bell.js": 0.167,
+     "sleptAsync cellar/src/bell.js": 0.458,
+     "takeDue modules/core/src/layers/cpu/internal/samples.js": 0.24,
+     "turn cellar/src/bell.js": 0.955,
+     "wait modules/core/src/layers/kernel/internal/sync.js": 1.07
     },
-    "numbers": 127
+    "numbers": 99
    },
    "translator": {
-    "sites": {
-     "(no JS caller)": 0.0543
-    },
+    "sites": {},
     "numbers": 0
    },
    "executor": {
-    "sites": {
-     "(no JS caller)": 0.0548
-    },
+    "sites": {},
     "numbers": 0
    }
   },
