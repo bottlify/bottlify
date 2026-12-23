@@ -584,7 +584,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             await link.idleAsync(50, ()=>built.done() || link.closed());
             if (link.closed())
             {
-                built.fail(new Error(failed ?? 'it closed its link'));
+                // What it told ahead of its close is read first: that it was built, and why it
+                // failed since, which is then the loss of an executor there was.
+                link.pump();
+                built.done() || built.fail(new Error(failed ?? 'it closed its link'));
             }
         }
         await built.promise;
