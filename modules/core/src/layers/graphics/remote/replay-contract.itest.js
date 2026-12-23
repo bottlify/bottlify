@@ -127,6 +127,7 @@ async function guestMemory(lend){
         /** The program's store of `length` bytes at `address`, after the holds over it. @param {number} address @param {number} length */
         writing: (address, length)=>shared?.writing(address, length),
         watchWrites: shared?.watchWrites,
+        lastWrite: shared?.lastWrite,
         /** @param {number} bytes */
         allocate: bytes=>{
             const at = next;
@@ -223,7 +224,8 @@ async function rig(version, way, caps = {}){
     const services = {
         ...caps,
         ...(way.endsWith('watched') ? { watchWrites: everyPage }
-            : memory.watchWrites ? { watchWrites: memory.watchWrites } : {}),
+            : memory.watchWrites
+                ? { watchWrites: memory.watchWrites, lastWrite: memory.lastWrite } : {}),
         guest: memory.guest,
         allocate: memory.allocate,
         free: memory.free,

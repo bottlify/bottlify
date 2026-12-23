@@ -577,6 +577,9 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     => number[] } | null)} [watchWrites]
  *     Which pages of a range were written since a look: what a dynamic buffer
  *     uploads, compared against nothing. Absent where nothing can say.
+ * @property {(address: number, length: number) => number | null} [lastWrite]
+ *     The number of the last write to a range's pages, another after any.
+ * @property {import('../d3d8/drawn.js').IndexReads} [indexReads]  Counted into.
  * @property {(base: number, length: number) => void} [tookIn]
  *     Told the range of the program's memory the renderer has copied and reads no more
  *     during this call (`remote/in-place.js`).
@@ -674,7 +677,8 @@ export function createDirect3D9(options = {}){
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
-        watchWrites, tookIn, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
+        watchWrites, lastWrite, indexReads, tookIn,
+        keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
         ...caps
     } = options;
     /** @type {DeviceCaps} */
@@ -687,7 +691,8 @@ export function createDirect3D9(options = {}){
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
         drawsFrom, drawReads, playedFirst, leftStorage, rectangleBump, drawsNothing,
-        watchWrites, tookIn, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
+        watchWrites, lastWrite, indexReads, tookIn,
+        keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
     };
     if (backend && !guest)
     {
@@ -1183,11 +1188,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
     const count = createReferenceCount({ onLastRef: ()=>teardown() });
 
     /**
-     * The vertices each range of a static index buffer named, while none of its
-     * pages is written: an indexed draw from a dynamic buffer reads them to send
-     * only those (`drawn.js`).
+     * The vertices each range of an index buffer named, while none of its pages is written:
+     * an indexed draw from a dynamic buffer reads them to send only those (`drawn.js`).
      */
-    const indexRanges = services.drawsFrom ? createIndexRanges(services.watchWrites) : null;
+    const indexRanges = services.drawsFrom ? createIndexRanges(services.lastWrite,
+        services.indexReads) : null;
     /** What an indexed draw hands `drawn.js`, its base filled in for each; none without memory. */
     /** @type {import('../d3d8/drawn.js').IndexedRead | undefined} */
     const indexedRead = services.guest
