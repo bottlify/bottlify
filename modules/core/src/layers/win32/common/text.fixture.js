@@ -5,55 +5,32 @@
  */
 
 /**
- * What an A function and its W twin are compared by: the ANSI pages a process
- * may have, seeded texts, and what a page's text must be, reckoned a character
- * at a time and so apart from the codec under test.
+ * What an A function and its W twin are compared by: seeded texts, and what
+ * each width's text must be, reckoned a character at a time and so apart from
+ * the codec under test.
  */
 
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { roomy } from '../../cache/testing.fixture.js';
-import { codePages } from '../kernel32/codepages.js';
 import { encodeAnsi } from '../kernel32/locale.js';
-import { runTables } from './run-tables.js';
 import { createGuest } from './guest.js';
 import { accessorsOver } from './guest.fixture.js';
-
-const codePage = codePages(runTables(roomy.api.space('tables', { idle: 'stay' })));
-
-/** The pages compared: the machine's own, Japanese and Simplified Chinese. */
-export const PAGES = Object.freeze([1252, 932, 936]);
 
 /** Byte a buffer is filled with, to show what was written past its end. */
 export const UNTOUCHED = 0xcd;
 
 /**
- * A process's guest over `bytes`, its ANSI page `page`; `frames` part the
- * memory as physical frames do.
- *
- * @param {Uint8Array} bytes @param {number} page
- * @param {4 | 8} [pointerSize] @param {number[]} [frames]
- */
-export const guestOfPage = (bytes, page, pointerSize = 4, frames = [])=>createGuest(
-    accessorsOver(bytes, [], 0, 0, frames), pointerSize, undefined,
-    page === 1252 ? null : codePage(page));
-
-/** The bytes one UTF-16 unit is in a page. @param {number} page @param {string} unit */
-const bytesOf = (page, unit)=>[...page === 1252 ? encodeAnsi(unit)
-    : /** @type {import('../kernel32/codepages.js').CodePage} */ (codePage(page))
-        .encode(unit, 0, null).bytes];
-
-/**
  * A text's units at a width, whole characters alone, as many as `room` holds.
  *
- * @param {string} text @param {{ page: number, wide: boolean, room?: number }} at
+ * @param {string} text @param {{ wide: boolean, room?: number }} at
  * @returns {number[]}
  */
-export function unitsAt(text, { page, wide, room = Infinity }){
+export function unitsAt(text, { wide, room = Infinity }){
     /** @type {number[]} */
     const units = [];
     for (let at = 0; at < text.length; at++)
     {
-        const next = wide ? [text.charCodeAt(at)] : bytesOf(page, text[at]);
+        const next = wide ? [text.charCodeAt(at)] : [...encodeAnsi(text[at])];
         if (units.length + next.length > room)
         {
             break;
@@ -74,39 +51,36 @@ export function seeded(seed){
     };
 }
 
-/** Letters by what a page makes of them: ASCII, in the page, in no page, half a pair. */
-const LETTERS = Object.freeze({
-    1252: ['é', 'ß', '€', 'ÿ', '¼'],
-    932: ['日', '本', 'ｱ', '表', 'ソ', '、'],
-    936: ['中', '文', '丂', '国', '。'],
-});
+/** Letters of the ANSI page past ASCII. */
+const OWN = Object.freeze(['é', 'ß', '€', 'ÿ', '¼']);
+/** What a text is made of: ASCII, the page's own, one it lacks, half a pair. */
+const LETTERS = Object.freeze(['a', 'Z', '7', '\\', ' ', ...OWN, ...OWN, '\u0e01', '\ud83d',
+    '\ude00']);
 
 /**
  * Seeded texts: the empty one, a lone surrogate at an end and in the middle,
- * and texts of a page's own letters among ASCII and letters it lacks.
+ * and texts of the page's own letters among ASCII and letters it lacks.
  *
- * @param {number} page @param {number} count @param {number} [longest]
+ * @param {number} count @param {number} [longest]
  */
-export function textsOf(page, count, longest = 40){
-    const pick = seeded(page * 7919 + count);
-    const own = LETTERS[/** @type {keyof typeof LETTERS} */ (page)];
-    const all = ['a', 'Z', '7', '\\', ' ', ...own, ...own, '\u0e01', '\ud83d', '\ude00'];
-    return ['', '\ud83d', 'a\ude00b', `${own[0]}`, ...Array.from({ length: count }, ()=>
-        Array.from({ length: pick(longest) + 1 }, ()=>all[pick(all.length)]).join(''))];
+export function textsOf(count, longest = 40){
+    const pick = seeded(7919 + count);
+    return ['', '\ud83d', 'a\ude00b', OWN[0], ...Array.from({ length: count }, ()=>
+        Array.from({ length: pick(longest) + 1 }, ()=>LETTERS[pick(LETTERS.length)]).join(''))];
 }
 
 /**
- * One width of a library in a process whose ANSI page is `page`: its functions by base name, a
- * place for texts and buffers, and what a buffer holds told against the page's own units.
+ * One width of a library in a process: its functions by base name, a place for texts and
+ * buffers, and what a buffer holds told against the width's own units.
  *
  * @template H
- * @param {{ wide: boolean, page: number, size?: number,
+ * @param {{ wide: boolean, size?: number,
  *     make: (guest: import('./guest.js').Guest, bytes: Uint8Array) =>
  *         H & { fns: Record<string, any> } }} options
  */
-export function sideOf({ wide, page, size = 0x80000, make }){
+export function sideOf({ wide, size = 0x80000, make }){
     const bytes = new Uint8Array(size);
-    const guest = guestOfPage(bytes, page);
+    const guest = createGuest(accessorsOver(bytes));
     const text = wide ? guest.W : guest.A;
     const made = make(guest, bytes);
     let next = 0x20000;
@@ -117,7 +91,7 @@ export function sideOf({ wide, page, size = 0x80000, make }){
         return at;
     };
     return {
-        ...made, bytes, guest, text, wide, page,
+        ...made, bytes, guest, text, wide,
         /** @param {string} base @param {...number} args */
         call: (base, ...args)=>made.fns[`${base}${wide ? 'W' : 'A'}`].handler(args),
         /** What this width can hold of a text. @param {string} value */
@@ -147,7 +121,7 @@ export function sideOf({ wide, page, size = 0x80000, make }){
          * @param {number} at @param {string} value @param {number} room
          */
         holds: (at, value, room)=>{
-            const units = unitsAt(value, { page, wide, room: Math.max(room - 1, 0) });
+            const units = unitsAt(value, { wide, room: Math.max(room - 1, 0) });
             const written = room > 0 ? [...units, 0] : [];
             const all = Array.from(written, (_, i)=>(wide ? guest.u16(at + i * 2)
                 : guest.u8(at + i)));
@@ -162,26 +136,75 @@ export function sideOf({ wide, page, size = 0x80000, make }){
 
 /**
  * Whether the A and the W of each pair answer alike: `body` is run at each width over the same
- * seeded texts, in each page, and what it answers is compared.
+ * seeded texts, and what it answers is compared.
  *
  * @template S
- * @param {(options: { wide: boolean, page: number }) => S} side
+ * @param {(options: { wide: boolean }) => S} side
  * @param {(side: S, text: string, pick: (bound: number) => number) => any} body
- * @param {number} [count]  texts in each page beside the fixed ones
+ * @param {number} [count]  texts beside the fixed ones
  */
-export async function bothWidths(side, body, count = 6){
-    for (const page of PAGES)
+export async function bothWidths(side, body, count = 18){
+    for (const raw of textsOf(count, 24))
     {
-        for (const raw of textsOf(page, count, 24))
+        /** @type {any[]} */
+        const answers = [];
+        for (const wide of [false, true])
         {
-            /** @type {any[]} */
-            const answers = [];
-            for (const wide of [false, true])
-            {
-                answers.push(await body(side({ wide, page }), raw, seeded(raw.length + page)));
-            }
-            const [ansi, own] = answers;
-            assert.deepEqual(ansi, own, `page ${page}: ${JSON.stringify(raw)}`);
+            answers.push(await body(side({ wide }), raw, seeded(raw.length + 1)));
         }
+        const [ansi, own] = answers;
+        assert.deepEqual(ansi, own, JSON.stringify(raw));
     }
+}
+
+/**
+ * A library's gate: each pair whose signature carries text has a case, run at both widths over
+ * the seeded texts, and every pair answers null arguments alike.
+ *
+ * @template {{ fns: Record<string, any>, errors: number[], bytes: Uint8Array,
+ *     call: (base: string, ...args: number[]) => any }} S
+ * @param {(options: { wide: boolean }) => S} side
+ * @param {Record<string, (side: S, text: string, pick: (bound: number) => number) => any>} cases
+ * @param {number} least  the pairs the library has at least
+ */
+export function gatePairs(side, cases, least){
+    const { fns } = side({ wide: false });
+    /** @param {string} name */
+    const written = name=>fns[name].sig.replace(name, '');
+    const pairs = Object.keys(fns)
+        .filter(name=>name.endsWith('A') && fns[`${name.slice(0, -1)}W`]?.sig)
+        .map(name=>name.slice(0, -1));
+    test('every pair whose signature carries text has a case, and every case a pair', ()=>{
+        assert.ok(pairs.length >= least, `${pairs.length} pairs`);
+        assert.deepEqual(pairs.filter(base=>written(`${base}A`) !== written(`${base}W`)
+            && !cases[base]), []);
+        assert.deepEqual(Object.keys(cases).filter(base=>!pairs.includes(base)), []);
+    });
+    for (const [base, body] of Object.entries(cases))
+    {
+        test(`${base}: A and W alike over seeded texts`, ()=>bothWidths(side, body));
+    }
+    test('every pair answers null arguments alike', ()=>{
+        for (const base of pairs)
+        {
+            const answers = [false, true].map(wide=>{
+                const s = side({ wide });
+                const count = (s.fns[`${base}A`].sig.match(/,/g)?.length ?? 0) + 1;
+                const before = s.bytes.slice();
+                let answer;
+                try
+                {
+                    answer = s.call(base, ...new Array(count).fill(0));
+                    answer = typeof answer?.then === 'function' || answer?.parked ? 'waits'
+                        : answer;
+                }
+                catch (e){
+                    // The width of the access that faulted is its own.
+                    answer = String(/** @type {Error} */ (e).message).replace(/\(\d+ bytes.*/, '');
+                }
+                return [answer, s.errors, Buffer.compare(before, s.bytes)];
+            });
+            assert.deepEqual(answers[0], answers[1], base);
+        }
+    });
 }

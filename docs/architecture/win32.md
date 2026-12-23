@@ -155,8 +155,7 @@ process's ANSI page, and `guest.W`, UTF-16, the same calls on both
 terminator or a limit (cut there, a fault only where memory ends; `optional`, null for NULL), `counted` one of a count whole,
 `write` one cut to its room, terminated or, for a call that counts its output, not, and `length`,
 `fit`, `encode` and `decode` for a text not in memory yet. Every count is in the text's own units,
-bytes or words, so a double-byte page's length is right and no cut leaves half a character. A
-function with an A and a W form is given one of the two
+bytes or words. A function with an A and a W form is given one of the two
 ([a pair's declaration](arguments.md#a-pairs-declaration)). `text`, `setText`, `cstr`, `wstr`,
 `writeAnsi` and `writeWide` are the same two under the names of callers not yet given a width of
 their own, their read limits in bytes. `guid` and `setGuid` read and write a

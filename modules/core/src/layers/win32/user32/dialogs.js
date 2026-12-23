@@ -664,9 +664,8 @@ export function createDialogFunctions(options){
         const param = long ? lParamOf(initParam) : { lParam: lowDword(initParam), wide: undefined };
         const createParam = long ? BigInt.asUintN(64, BigInt(initParam)) : param.lParam;
         const thread = caller ?? host.callerThread?.();
-        const described = (template >>> 0) === 0
-            ? null
-            : parseTemplate(template >>> 0);
+        const described = wholeAddress(template) === 0 ? null
+            : parseTemplate(wholeAddress(template));
         if (!described)
         {
             return 0;

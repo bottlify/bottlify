@@ -5,15 +5,14 @@
  */
 
 /**
- * Every pair of user32, its A against its W: over seeded texts in pages 1252, 932 and 936 for
- * one whose signature carries text, over null arguments for all. A pair with text and no case
- * here fails.
+ * Every pair of user32, its A against its W: over seeded texts for one whose signature
+ * carries text, over null arguments for all. A pair with text and no case here fails.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { foldName } from '../../../system/text.js';
-import { bothWidths, sideOf } from '../common/text.fixture.js';
+import { bothWidths, gatePairs, sideOf } from '../common/text.fixture.js';
 import { createMessageQueue } from './messages.js';
 import { DEVMODE, DISPLAY_DEVICE, MONITORINFOEX } from './structs.js';
 import { createWindowFunctions } from './windows.js';
@@ -44,7 +43,7 @@ const volume = ()=>{
 /** The strings and resources the process's module has. @type {{ text: string }} */
 const module = { text: '' };
 
-/** user32 at one width. @param {{ wide: boolean, page: number }} at */
+/** user32 at one width. @param {{ wide: boolean }} at */
 const side = at=>sideOf({ ...at, make: (guest, bytes)=>{
     let heap = 0x60000;
     let handle = 4;
@@ -455,10 +454,6 @@ const CASES = {
             const plain = `${text.replace(/[^\x20-\x7e]/g, 'k')}éß`;
             const count = plain.length;
             const [oem, own] = [s.buffer(count + 1), s.buffer(count + 1)];
-            if (s.page !== 1252)
-            {
-                return null;
-            }
             s.text.write(own, plain);
             const [from, to] = base.startsWith('Oem') ? ['CharToOem', 'OemToChar'] : [
                 'CharToOem', 'OemToChar'];
@@ -564,53 +559,7 @@ const CASES = {
     WinHelp: s=>s.call('WinHelp', 0, 0, 0, 0),
 };
 
-/** The pairs of the table, and whether their signatures carry text. */
-const pairs = (()=>{
-    const { fns } = side({ wide: false, page: 1252 });
-    /** @param {string} name */
-    const written = name=>fns[name].sig.replace(name, '');
-    return Object.keys(fns).filter(name=>name.endsWith('A') && fns[`${name.slice(0, -1)}W`]?.sig)
-        .map(name=>({ base: name.slice(0, -1),
-            carries: written(name) !== written(`${name.slice(0, -1)}W`) }));
-})();
-
-test('every pair whose signature carries text has a case, and every case a pair', ()=>{
-    assert.ok(pairs.length >= 127, `${pairs.length} pairs`);
-    const missing = pairs.filter(({ base, carries })=>carries && !CASES[base]);
-    assert.deepEqual(missing.map(({ base })=>base), []);
-    const known = new Set(pairs.map(({ base })=>base));
-    assert.deepEqual(Object.keys(CASES).filter(base=>!known.has(base)), []);
-});
-
-for (const [base, body] of Object.entries(CASES))
-{
-    test(`${base}: A and W alike over seeded texts`, ()=>bothWidths(side, body));
-}
-
-test('every pair answers null arguments alike', async()=>{
-    for (const { base } of pairs)
-    {
-        /** @type {any[]} */
-        const answers = [];
-        for (const wide of [false, true])
-        {
-            const s = side({ wide, page: 1252 });
-            const count = (s.fns[`${base}A`].sig.match(/,/g)?.length ?? 0) + 1;
-            const before = s.bytes.slice();
-            let answer;
-            try
-            {
-                answer = s.call(base, ...new Array(count).fill(0));
-                answer = typeof answer === 'object' && answer !== null ? 'waits' : answer;
-            }
-            catch (e){
-                answer = String(/** @type {Error} */ (e).message).replace(/\(\d+ bytes.*/, '');
-            }
-            answers.push([answer, s.errors, Buffer.compare(before, s.bytes)]);
-        }
-        assert.deepEqual(answers[0], answers[1], base);
-    }
-});
+gatePairs(side, CASES, 127);
 
 test('a monitor\'s name and the wallpaper are written in the caller\'s text', ()=>bothWidths(side,
     (s, text)=>{

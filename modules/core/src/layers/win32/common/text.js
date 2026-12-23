@@ -10,39 +10,32 @@
  * guest's two: `guest.A`, the process's ANSI page, or `guest.W`, UTF-16.
  *
  * Limits, counts, rooms and lengths are in the text's own units, as the A or W
- * function's arguments are: a length is asked for (`length`), never taken from
- * the string, for a double-byte page's character may take two.
+ * function's arguments are.
  */
 
 import { readGuestText } from '../../../system/text.js';
-import { guestInput } from '../kernel32/byte-input.js';
-import { ANSI_PAGE, decodeAnsi, encodeAnsi, encodeAnsiInto } from '../kernel32/locale.js';
+import { decodeAnsi, encodeAnsi, encodeAnsiInto } from '../kernel32/locale.js';
 import { encodeUtf16Into, utf16, utf16z } from './utf16.js';
 
 /**
- * `optional` answers null for a NULL pointer, which `read` faults on; `counted`
- * takes a negative count for the string's end; `write` terminates within its
- * room and answers the units before that. `wide` is for where Windows itself
- * parts the two.
+ * Reading: `optional` answers null for a NULL pointer, which `read` faults on; `counted`
+ * takes a negative count for the string's end. `wide` is for where Windows parts the two.
  *
- * @typedef {{ wide: boolean, unit: 1 | 2,
- *     read: (address: number, limit?: number) => string,
+ * @typedef {{ wide: boolean, unit: 1 | 2, read: (address: number, limit?: number) => string,
  *     optional: (address: number, limit?: number) => string | null,
  *     counted: (address: number, count: number) => string,
  *     span: (address: number, limit?: number) => number } & TextForm} Text
  */
 
 /**
- * @typedef {Object} TextForm
- * @property {(text: string) => number} length
- * @property {(text: string, room: number) => number} fit  Units of it that `room` holds.
- * @property {(text: string, terminated?: boolean) => Uint8Array} encode
- * @property {(bytes: Uint8Array) => string} decode
- * @property {(address: number, text: string, room?: number, terminated?: boolean) => number} write
- * @property {(code: number) => string} char  The character a call passes by value.
- * @property {(unit: number) => boolean} lead  Whether the unit begins a character of two.
- * @property {(text: string, count: number) => Uint8Array} field  A structure's `TCHAR[count]`
- *     whole: the text cut to it with its terminator, zeros after.
+ * The rest: `fit` is the units a room holds; `write` terminates within its room and answers the
+ * units before that; `field` is a `TCHAR[count]`.
+ *
+ * @typedef {{ length: (text: string) => number, fit: (text: string, room: number) => number,
+ *     encode: (text: string, terminated?: boolean) => Uint8Array,
+ *     decode: (bytes: Uint8Array) => string, char: (code: number) => string,
+ *     field: (text: string, count: number) => Uint8Array,
+ *     write: Write }} TextForm
  */
 
 /**
@@ -51,7 +44,8 @@ import { encodeUtf16Into, utf16, utf16z } from './utf16.js';
  *     scanCString: (address: number, limit?: number) => { index: number },
  *     scanWideString: (address: number, limit?: number) => number }} TextMemory
  */
-/** @typedef {import('../kernel32/codepages.js').CodePage} CodePage */
+/** @typedef {(address: number, text: string, room?: number,
+ *     terminated?: boolean) => number} Write */
 
 /** Units a string is read to where its caller names no limit. */
 const DEFAULT_LIMIT = 4096;
@@ -75,7 +69,7 @@ const unterminated = e=>/** @type {{ code?: unknown }} */ (e)?.code === 'UNTERMI
  *     whole: (address: number, count: number) => string } & Omit<TextForm, 'field'>} one
  * @returns {Text}
  */
-function textOf({ wide, scan, whole, length, fit, encode, decode, write, char, lead }){
+function textOf({ wide, scan, whole, length, fit, encode, decode, write, char }){
     /** @type {Text['span']} */
     const span = (address, limit = DEFAULT_LIMIT)=>{
         try
@@ -99,7 +93,7 @@ function textOf({ wide, scan, whole, length, fit, encode, decode, write, char, l
             : whole(address, span(address, limit))),
         counted: (address, count)=>(count === 0 ? ''
             : whole(address, count < 0 ? span(address, WHOLE_UNITS) : count)),
-        length, fit, encode, decode, write, char, lead,
+        length, fit, encode, decode, write, char,
         field: (text, count)=>{
             const bytes = new Uint8Array(count * (wide ? 2 : 1));
             const stored = encode(text);
@@ -158,57 +152,16 @@ const unitForUnit = (memory, unit)=>({
 });
 
 /**
- * A double-byte page's text, encoded whole: which units are half a character
- * is known only from the first one on.
- *
- * @param {TextMemory} memory @param {CodePage} page
- * @returns {Omit<TextForm, 'field'>}
- */
-function pageText(memory, page){
-    /** @type {TextForm['encode']} */
-    const encode = (text, terminated = false)=>page.encode(terminated ? `${text}\0` : text, 0,
-        null).bytes;
-    return {
-        encode,
-        length: text=>encode(text).length,
-        fit: (text, room)=>{
-            const { bytes, fit } = page.encode(text, 0, null);
-            return bytes.length <= room ? bytes.length : fit(Math.max(room, 0));
-        },
-        decode: bytes=>/** @type {string} */ (page.decode(bytes, false)),
-        // A character of two bytes comes with its lead in the low one, as it lies in memory.
-        char: code=>/** @type {string} */ (page.decode(page.isLead(code & 0xff)
-            ? Uint8Array.of(code & 0xff, code >>> 8 & 0xff) : Uint8Array.of(code & 0xff), false)),
-        lead: byte=>page.isLead(byte),
-        write: (address, text, room = WHOLE_UNITS, terminated = true)=>{
-            if (room <= 0)
-            {
-                return 0;
-            }
-            const end = terminated ? 1 : 0;
-            const { bytes, fit } = page.encode(terminated ? `${text}\0` : text, 0, null);
-            const count = bytes.length <= room ? bytes.length - end : fit(room - end);
-            bytes.fill(0, count, count + end);
-            memory.writeBytes(address, bytes.subarray(0, count + end));
-            return count;
-        },
-    };
-}
-
-/**
  * The two texts of a process.
  *
  * @param {TextMemory} memory @param {import('../../../system/port.js').Port} port
- * @param {CodePage | null} [page]  The process's ANSI page where it is not
- *     the machine's own (`ANSI_PAGE`), which is carried without a table.
  * @returns {{ A: Text, W: Text }}
  */
-export function createTexts(memory, port, page = null){
+export function createTexts(memory, port){
     /** @param {number} address @param {number} limit */
     const scan = (address, limit)=>memory.scanCString(address, limit).index;
-    const own = page === null || page.id === ANSI_PAGE;
     return {
-        A: textOf(own ? {
+        A: textOf({
             wide: false,
             scan,
             whole: (address, count)=>
@@ -216,14 +169,7 @@ export function createTexts(memory, port, page = null){
             encode: (text, terminated = false)=>encodeAnsi(terminated ? `${text}\0` : text),
             decode: decodeAnsi,
             char: code=>decodeAnsi(Uint8Array.of(code & 0xff)),
-            lead: ()=>false,
             ...unitForUnit(memory, 1),
-        } : {
-            wide: false,
-            scan,
-            whole: (address, count)=>/** @type {string} */ (
-                page.decode(guestInput(port, address, count), false)),
-            ...pageText(memory, page),
         }),
         W: textOf({
             wide: true,
@@ -234,7 +180,6 @@ export function createTexts(memory, port, page = null){
             decode: bytes=>readGuestText((_at, _length, take, seed)=>take(seed, 0, bytes),
                 0, bytes.length, true),
             char: code=>String.fromCharCode(code & 0xffff),
-            lead: ()=>false,
             ...unitForUnit(memory, 2),
         }),
     };
@@ -252,39 +197,47 @@ const BOTH_TYPE = /\b(\w+)A\/W\b/g;
  * @param {'A' | 'W'} letter
  */
 export function signatureAt(sig, letter){
-    const w = letter === 'W' ? 'W' : '';
-    return sig.replace(/(\w+)(\s*\()/, `$1${letter}$2`)
-        .replace(TEXT_TYPE, (_all, pointer, kind, char)=>(char ? `${w}${char}`
-            : `${pointer}${w}${kind}`))
-        .replace(BOTH_TYPE, `$1${letter}`);
+    return typesAt(sig.replace(/(\w+)(\s*\()/, `$1${letter}$2`), letter);
 }
 
 /**
- * A table's entry that is a pair: `A` or `W` is how that width parts from it.
+ * The same with its name as it is: a COM method has one name in both its interfaces.
  *
- * @typedef {(args: number[] & { high?: number[] }, text: Text, frame?: any) => any} PairedHandler
- * @typedef {{ why: string, handler?: PairedHandler, [field: string]: any }} Difference
- * `bare`: Windows exports the base name too, which is the A function.
+ * @param {string} sig @param {'A' | 'W'} letter
+ */
+export function typesAt(sig, letter){
+    const w = letter === 'W' ? 'W' : '';
+    return sig.replace(TEXT_TYPE, (_all, pointer, kind, char)=>(char ? `${w}${char}`
+        : `${pointer}${w}${kind}`))
+        .replace(BOTH_TYPE, `$1${letter}`);
+}
+
+/** @typedef {(args: number[] & { high?: number[] }, text: Text,
+ *     frame?: any) => any} PairedHandler */
+/** @typedef {{ why: string, handler?: PairedHandler, [field: string]: any }} Difference */
+/** @typedef {{ sig: string, handler: (args: any, frame?: any) => any,
+ *     [field: string]: any }} WidthSpec */
+
+/**
+ * A table's entry that is a pair. `A` or `W` is how that width parts from it; `bare`, where
+ * Windows exports the base name too, whose function it is.
  *
- * @typedef {{ text: true, bare?: true, sig: string, handler: PairedHandler, A?: Difference,
+ * @typedef {{ text: true, bare?: 'A' | 'W', sig: string, handler: PairedHandler, A?: Difference,
  *     W?: Difference, [field: string]: any }} PairedSpec
- * @typedef {{ sig: string, handler: (args: any, frame?: any) => any,
- *     [field: string]: any }} WidthSpec
  */
 
 /** What an entry says of the pair itself, which neither export's spec has. */
 const FORM_FIELDS = ['text', 'bare', 'A', 'W', 'why'];
 
 /**
- * A library's table with each entry marked `text`, named by its base name, made
- * its A and its W: the handler takes the text of its width after the arguments.
+ * A library's table with each entry marked `text` made its A and its W, the handler given the
+ * text of its width after the arguments.
  *
  * @template {Record<string, PairedSpec | { text?: undefined, [field: string]: any }>} T
- * @param {{ A: Text, W: Text }} texts  the process's guest
- * @param {T} table
+ * @param {{ A: Text, W: Text }} texts @param {T} table
  * @returns {{ [K in keyof T as T[K] extends { text: true } ? `${K & string}A` | `${K & string}W`
- *     | (T[K] extends { bare: true } ? K : never) : K]:
- *     T[K] extends { text: true } ? WidthSpec : T[K] }}
+ *     | (T[K] extends { bare: string } ? K : never) : K]: T[K] extends { text: true }
+ *         ? WidthSpec : T[K] }}
  */
 export function paired(texts, table){
     /** @type {Record<string, any>} */
@@ -313,7 +266,7 @@ export function paired(texts, table){
         }
         if (entry.bare)
         {
-            all[name] = all[`${name}A`];
+            all[name] = all[`${name}${entry.bare}`];
         }
     }
     return /** @type {any} */ (all);

@@ -7,7 +7,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { paired, signatureAt } from './text.js';
-import { PAGES, UNTOUCHED, guestOfPage, seeded, textsOf, unitsAt } from './text.fixture.js';
+import { createGuest } from './guest.js';
+import { accessorsOver } from './guest.fixture.js';
+import { UNTOUCHED, seeded, textsOf, unitsAt } from './text.fixture.js';
 
 const SIZE = 0x8000;
 const AT = 0x1ff0;
@@ -16,91 +18,104 @@ const AT = 0x1ff0;
 const unitsIn = (bytes, at, unit, count)=>Array.from({ length: count }, (_, i)=>(unit === 1
     ? bytes[at + i] : bytes[at + i * 2] | bytes[at + i * 2 + 1] << 8));
 
-for (const page of PAGES)
-{
-    test(`page ${page}: A and W write, measure and read a text alike, at every room`, ()=>{
-        const pick = seeded(page);
-        for (const text of textsOf(page, 150))
-        {
-            // A frame ends inside the text, now and then inside a character.
-            const frames = [0x1000, AT + 1 + pick(20), 0x3000];
-            const bytes = new Uint8Array(SIZE);
-            const guest = guestOfPage(bytes, page, 4, frames);
-            for (const width of [guest.A, guest.W])
-            {
-                const { unit, wide } = width;
-                const whole = unitsAt(text, { page, wide });
-                assert.equal(width.length(text), whole.length);
-                for (const room of [0, 1, 2, whole.length, whole.length + 1, whole.length + 9,
-                    1 + pick(whole.length + 2)])
-                {
-                    bytes.fill(UNTOUCHED);
-                    const kept = unitsAt(text, { page, wide, room: Math.max(room - 1, 0) });
-                    const label = `${JSON.stringify(text)} ${wide ? 'W' : 'A'} room ${room}`;
-                    assert.equal(width.write(AT, text, room), kept.length, label);
-                    assert.deepEqual(unitsIn(bytes, AT, unit, kept.length), kept, label);
-                    const end = AT + (room > 0 ? kept.length + 1 : 0) * unit;
-                    assert.ok(room === 0 || unitsIn(bytes, AT, unit, kept.length + 1).at(-1) === 0);
-                    assert.ok(bytes.subarray(end).every(one=>one === UNTOUCHED), `${label} past`);
-                    assert.ok(bytes.subarray(0, AT).every(one=>one === UNTOUCHED));
-                    assert.equal(width.fit(text, room), unitsAt(text, { page, wide, room }).length);
-                }
-                width.write(AT, text);
-                const back = width.decode(Uint8Array.from(wide
-                    ? whole.flatMap(one=>[one & 0xff, one >>> 8]) : whole));
-                assert.equal(width.read(AT), back);
-                assert.equal(width.counted(AT, -1), back);
-                assert.equal(width.counted(AT, whole.length), back);
-                assert.equal(width.counted(AT, whole.length + 1), `${back}\0`);
-                assert.equal(width.span(AT), whole.length);
-                assert.equal(width.span(AT, 1), Math.min(whole.length, 1));
-                assert.deepEqual([...width.encode(text, true)], [...width.encode(text),
-                    ...new Array(unit).fill(0)]);
-                assert.equal(width.decode(width.encode(back)), wide ? text : back);
-            }
-        }
-    });
-}
-
-test('a null pointer reads as null, no units as an empty text, a long text whole', ()=>{
-    for (const page of PAGES)
+test('A and W write, measure and read a text alike, at every room', ()=>{
+    const pick = seeded(1252);
+    for (const text of textsOf(400))
     {
-        const guest = guestOfPage(new Uint8Array(0x20000), page);
+        // A frame ends inside the text, now and then inside a unit.
+        const frames = [0x1000, AT + 1 + pick(20), 0x3000];
+        const bytes = new Uint8Array(SIZE);
+        const guest = createGuest(accessorsOver(bytes, [], 0, 0, frames));
         for (const width of [guest.A, guest.W])
         {
-            assert.equal(width.optional(0), null);
-            assert.equal(width.optional(0x100), '');
-            assert.equal(width.counted(AT, 0), '');
-            const long = 'long text '.repeat(3000);
-            assert.equal(width.write(AT, long), long.length);
-            assert.equal(width.counted(AT, -1), long);
-            assert.equal(width.read(AT, 7), 'long te');
+            const { unit, wide } = width;
+            const whole = unitsAt(text, { wide });
+            assert.equal(width.length(text), whole.length);
+            for (const room of [0, 1, 2, whole.length, whole.length + 1, whole.length + 9,
+                1 + pick(whole.length + 2)])
+            {
+                bytes.fill(UNTOUCHED);
+                const kept = unitsAt(text, { wide, room: Math.max(room - 1, 0) });
+                const label = `${JSON.stringify(text)} ${wide ? 'W' : 'A'} room ${room}`;
+                assert.equal(width.write(AT, text, room), kept.length, label);
+                assert.deepEqual(unitsIn(bytes, AT, unit, kept.length), kept, label);
+                const end = AT + (room > 0 ? kept.length + 1 : 0) * unit;
+                assert.ok(room === 0 || unitsIn(bytes, AT, unit, kept.length + 1).at(-1) === 0);
+                assert.ok(bytes.subarray(end).every(one=>one === UNTOUCHED), `${label} past`);
+                assert.ok(bytes.subarray(0, AT).every(one=>one === UNTOUCHED));
+                assert.equal(width.fit(text, room), unitsAt(text, { wide, room }).length);
+            }
+            width.write(AT, text);
+            const back = width.decode(Uint8Array.from(wide
+                ? whole.flatMap(one=>[one & 0xff, one >>> 8]) : whole));
+            assert.equal(width.read(AT), back);
+            assert.equal(width.counted(AT, -1), back);
+            assert.equal(width.counted(AT, whole.length), back);
+            assert.equal(width.counted(AT, whole.length + 1), `${back}\0`);
+            assert.equal(width.span(AT), whole.length);
+            assert.equal(width.span(AT, 1), Math.min(whole.length, 1));
+            assert.deepEqual([...width.encode(text, true)], [...width.encode(text),
+                ...new Array(unit).fill(0)]);
+            assert.equal(width.decode(width.encode(back)), wide ? text : back);
+        }
+    }
+});
+
+test('a null pointer reads as null, no units as an empty text, a long text whole', ()=>{
+    const guest = createGuest(accessorsOver(new Uint8Array(0x20000)));
+    for (const width of [guest.A, guest.W])
+    {
+        assert.equal(width.optional(0), null);
+        assert.equal(width.optional(0x100), '');
+        assert.equal(width.counted(AT, 0), '');
+        const long = 'long text '.repeat(3000);
+        assert.equal(width.write(AT, long), long.length);
+        assert.equal(width.counted(AT, -1), long);
+        assert.equal(width.read(AT, 7), 'long te');
+    }
+});
+
+test('a text of any length is written whole or cut, across the conversion block\'s end', ()=>{
+    const [source] = textsOf(1, 9).slice(-1);
+    for (const length of [4095, 4096, 4097, 8191, 8192, 8193, 12288, 18000])
+    {
+        const value = source.repeat(Math.ceil(length / source.length)).slice(0, length);
+        for (const wide of [false, true])
+        {
+            const units = unitsAt(value, { wide });
+            for (const terminated of [true, false])
+            {
+                const end = terminated ? 1 : 0;
+                for (const room of [undefined, -1, 0, 1, 2, length - 1, length, length + 1, 4096,
+                    8192])
+                {
+                    const bytes = new Uint8Array(0xc000).fill(UNTOUCHED);
+                    const guest = createGuest(accessorsOver(bytes));
+                    const width = wide ? guest.W : guest.A;
+                    const most = room ?? length + 1;
+                    const kept = units.slice(0, Math.max(most - end, 0));
+                    const label = `${length} ${wide ? 'W' : 'A'} ${terminated} room ${room}`;
+                    assert.equal(width.write(AT, value, room, terminated), kept.length, label);
+                    const written = [...kept, ...terminated && most > 0 ? [0] : []];
+                    assert.deepEqual(unitsIn(bytes, AT, width.unit, written.length), written,
+                        label);
+                    assert.ok(bytes.subarray(AT + written.length * width.unit)
+                        .every(one=>one === UNTOUCHED), `${label} past`);
+                }
+            }
         }
     }
 });
 
 test('a text with no terminator is written to its room and nothing after it', ()=>{
-    for (const page of PAGES)
+    const bytes = new Uint8Array(SIZE).fill(UNTOUCHED);
+    const guest = createGuest(accessorsOver(bytes));
+    for (const width of [guest.A, guest.W])
     {
-        const bytes = new Uint8Array(SIZE).fill(UNTOUCHED);
-        const guest = guestOfPage(bytes, page);
-        for (const width of [guest.A, guest.W])
-        {
-            assert.equal(width.write(AT, 'abcd', 3, false), 3);
-            assert.equal(width.counted(AT, 3), 'abc');
-            assert.equal(bytes[AT + 3 * width.unit], UNTOUCHED);
-        }
+        assert.equal(width.write(AT, 'abcd', 3, false), 3);
+        assert.equal(width.counted(AT, 3), 'abc');
+        assert.equal(bytes[AT + 3 * width.unit], UNTOUCHED);
     }
-});
-
-test('page 932: a character whose second byte is a backslash is one character', ()=>{
-    const guest = guestOfPage(new Uint8Array(SIZE), 932);
-    // 0x835c and 0x955c: the letters a path split at bytes breaks on.
-    assert.deepEqual([...guest.A.encode('ソ表')], [0x83, 0x5c, 0x95, 0x5c]);
-    guest.A.write(AT, 'C:\\ソ表\\x');
-    assert.equal(guest.cstr(AT), 'C:\\ソ表\\x');
-    assert.equal(guest.A.write(AT, 'ソ表', 4), 2, 'half of the second is not written');
-    assert.equal(guest.cstr(AT), 'ソ');
 });
 
 test('a signature written once is each width\'s own', ()=>{
@@ -117,14 +132,14 @@ test('a signature written once is each width\'s own', ()=>{
 });
 
 test('an export declared once is its A and its W, each given its text', ()=>{
-    const { A, W } = guestOfPage(new Uint8Array(SIZE), 1252);
+    const { A, W } = createGuest(accessorsOver(new Uint8Array(SIZE)));
     const table = paired({ A, W }, {
         GetName: { text: true, sig: 'int GetName(LPTSTR out, int room)', addresses: [0],
             handler: ([out, room], text, frame)=>[out, room, text, frame] },
         CharType: { text: true, sig: 'BOOL CharType(TCHAR one)', handler: ()=>1,
             A: { why: 'the A form reads no lead byte', handler: ()=>0 } },
         GetTick: { sig: 'DWORD GetTick(void)', handler: ()=>7 },
-        lstrlen: { text: true, bare: true, sig: 'int lstrlen(LPCTSTR text)', handler: ()=>3 },
+        lstrlen: { text: true, bare: 'A', sig: 'int lstrlen(LPCTSTR text)', handler: ()=>3 },
     });
     assert.deepEqual(Object.keys(table), ['GetNameA', 'GetNameW', 'CharTypeA', 'CharTypeW',
         'GetTick', 'lstrlenA', 'lstrlenW', 'lstrlen']);

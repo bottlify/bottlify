@@ -55,7 +55,7 @@ import {
 } from './structs.js';
 import { textAs } from './unicode.js';
 import { HWND_BROADCAST, createWindowDirectory } from './directory.js';
-import { LOGFONT, logFontBytes, readLogFont } from '../gdi32/structs.js';
+import { LOGFONT, logFontBytes, logFontWith, readLogFont } from '../gdi32/structs.js';
 import { ANY_WINDOW, threadIdOf } from './messages.js';
 import { DISPLAY_DEVICE_NAME, VIDEO_ADAPTER_NAME } from '../devices.js';
 import { createRefusals } from '../common/refusal.js';
@@ -947,7 +947,7 @@ const NO_DDE = 'no DDE instance: DdeInitialize refuses, so none of its handles e
  * the last one starting before `current`, walked to from `start`.
  *
  * @param {import('../common/guest.js').Guest} memory
- * @param {{ unit: 1 | 2, lead: (unit: number) => boolean }} text
+ * @param {{ unit: 1 | 2, lead?: (unit: number) => boolean }} text
  * @param {number} start @param {number} current
  */
 const characterBefore = (memory, { unit, lead }, start, current)=>{
@@ -955,7 +955,7 @@ const characterBefore = (memory, { unit, lead }, start, current)=>{
     {
         return current;
     }
-    if (!lead(0x81))
+    if (!lead)
     {
         return current - unit;
     }
@@ -1100,7 +1100,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         }
         verifyGuestRange(guest, at, count * text.unit);
         verifyGuestRange(guest, at, count * text.unit, 'write');
-        if (text.unit === 1 && !text.lead(0x81))
+        if (text.unit === 1)
         {
             // A byte a character: changed in the memory itself.
             guest.writeInto(at, count, out=>{
@@ -1113,13 +1113,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         }
         for (let done = 0; done < count;)
         {
-            let piece = Math.min(count - done, CASE_PIECE);
-            // A piece ends between characters.
-            const end = at + (done + piece) * text.unit;
-            if (piece < count - done && text.lead(0x81))
-            {
-                piece -= end - characterBefore(guest, text, at + done, end + 1);
-            }
+            const piece = Math.min(count - done, CASE_PIECE);
             const place = at + done * text.unit;
             text.write(place, inCase(text.counted(place, piece), upper, text), piece, false);
             done += piece;
@@ -1404,11 +1398,11 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
     /**
      * The character after the one at `at`, or `at` where the string ends.
      *
-     * @param {number} at @param {{ unit: 1 | 2, lead: (unit: number) => boolean }} text
+     * @param {number} at @param {{ unit: 1 | 2, lead?: (unit: number) => boolean }} text
      */
     const characterAfter = (at, { unit, lead })=>{
         const first = at === 0 ? 0 : unit === 2 ? guest.u16(at) : guest.u8(at);
-        return first === 0 ? at : at + (lead(first) && guest.u8(at + 1) !== 0 ? 2 : unit);
+        return first === 0 ? at : at + (lead?.(first) && guest.u8(at + 1) !== 0 ? 2 : unit);
     };
 
     /**
@@ -3126,7 +3120,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         read: found=>{
             if (found.type === REG_BINARY && found.data.length >= LOGFONT.sizeOf(4, 2))
             {
-                iconFont = readLogFont(bufferPort(found.data), 0, guest.W);
+                const { lfFaceName, SIZE } = LOGFONT.at(4, 2);
+                iconFont = logFontWith(bufferPort(found.data), 0,
+                    guest.W.decode(found.data.subarray(lfFaceName, SIZE)).split('\0', 1)[0]);
             }
         } };
     // Windows keeps the work area in no profile: a set is the session's.

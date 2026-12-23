@@ -9615,7 +9615,7 @@ export function createWindowFunctions(host){
          */
         BroadcastSystemMessage: {
             text: true,
-            bare: true,
+            bare: 'A',
             sig: 'long BroadcastSystemMessage(DWORD flags, LPDWORD lpdwRecipients, UINT '
                 + 'uiMessage, WPARAM wParam, LPARAM lParam)',
             handler: (args, text)=>broadcastSystem(args, text.wide),

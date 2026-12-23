@@ -83,8 +83,12 @@ export function placesIn(texts){
             if (ts.isPropertyAssignment(node) || ts.isMethodDeclaration(node))
             {
                 const key = node.name;
-                if ((ts.isIdentifier(key) || ts.isStringLiteral(key))
-                    && /^[A-Za-z]\w*[a-z0-9][AW]$/.test(key.text) && !written.has(key.text))
+                // A message's two numbers are two messages.
+                const number = ts.isPropertyAssignment(node)
+                    && (ts.isNumericLiteral(node.initializer)
+                        || ts.isBinaryExpression(node.initializer));
+                if (!number && (ts.isIdentifier(key) || ts.isStringLiteral(key))
+                    && /^[A-Za-z]\w+[AW]$/.test(key.text) && !written.has(key.text))
                 {
                     written.set(key.text, { logic: hasLogic(node), line: lineOf(node) });
                 }

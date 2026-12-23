@@ -17,6 +17,8 @@ test('a pair is counted by both its keys, over a library\'s files, and one alone
     assert.deepEqual(counted(ansi, wide), { pairs: 1, bodies: 0, flags: 0, factories: 0 });
     assert.equal(counted(ansi).pairs, 0);
     assert.equal(counted('// LoadIconA: {}, LoadIconW: {}').pairs, 0);
+    assert.equal(counted('({ CreateDCA: {}, CreateDCW: {}, GETITEMA: 0x1005, GETITEMW: 7 })').pairs,
+        1, 'a base may end in a capital; two message numbers are two messages');
 });
 
 test('two bodies are a pair whose handlers both hold logic', ()=>{

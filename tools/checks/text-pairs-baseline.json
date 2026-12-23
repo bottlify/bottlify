@@ -66,7 +66,7 @@
   "factories": 0
  },
  "win32/cfgmgr32": {
-  "pairs": 0,
+  "pairs": 1,
   "bodies": 0,
   "flags": 1,
   "factories": 0
@@ -138,13 +138,13 @@
   "factories": 0
  },
  "win32/dsetup": {
-  "pairs": 3,
+  "pairs": 4,
   "bodies": 0,
   "flags": 1,
   "factories": 0
  },
  "win32/gdi32": {
-  "pairs": 36,
+  "pairs": 39,
   "bodies": 3,
   "flags": 12,
   "factories": 0
@@ -168,7 +168,7 @@
   "factories": 0
  },
  "win32/kernel32": {
-  "pairs": 164,
+  "pairs": 161,
   "bodies": 12,
   "flags": 94,
   "factories": 0
@@ -288,7 +288,7 @@
   "factories": 0
  },
  "win32/shlwapi": {
-  "pairs": 50,
+  "pairs": 51,
   "bodies": 3,
   "flags": 4,
   "factories": 4
@@ -312,7 +312,7 @@
   "factories": 0
  },
  "win32/winmm": {
-  "pairs": 20,
+  "pairs": 23,
   "bodies": 1,
   "flags": 11,
   "factories": 0

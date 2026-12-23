@@ -835,7 +835,7 @@
   },
   "src/layers/win32/common/text.js": {
    "block into block (.set)": 1,
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/crypt32/certificates.js": {
    "block copied (.slice)": 2,
@@ -1052,9 +1052,6 @@
   },
   "src/layers/win32/gdi32/structs.js": {
    "block into block (.set)": 1,
-   "guest -> host (readMemory)": 1,
-   "guest -> host, string": 1,
-   "guest read use": 1,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/gdiplus/codecs.js": {

@@ -219,10 +219,18 @@ export function readLogBrush(memory, address){
  * A LOGFONT of the text's form: the face name is a fixed field, NUL-padded
  * rather than NUL-terminated, and a name that fills it has no terminator.
  *
- * @param {StructMemory} memory @param {number} address @param {Text} text
+ * @param {StructMemory} guest @param {number} address @param {Text} text  the guest's
+ */
+export const readLogFont = (guest, address, text)=>
+    logFontWith(guest, address, text.read(address + LOGFONTA.lfFaceName, LF_FACESIZE));
+
+/**
+ * A LOGFONT's fields where they lie, with the face name read already.
+ *
+ * @param {StructMemory} memory @param {number} address @param {string} faceName
  * @returns {LogFontFields}
  */
-export function readLogFont(memory, address, text){
+export function logFontWith(memory, address, faceName){
     /** @param {number} at */
     const byte = at=>memory.u8(address + LOGFONTA.lfItalic + at);
     return {
@@ -239,8 +247,7 @@ export function readLogFont(memory, address, text){
         clipPrecision: byte(5),
         quality: byte(6),
         pitchAndFamily: byte(7),
-        faceName: text.decode(memory.snapshot(address + LOGFONTA.lfFaceName,
-            LF_FACESIZE * text.unit)).split('\0', 1)[0],
+        faceName,
     };
 }
 

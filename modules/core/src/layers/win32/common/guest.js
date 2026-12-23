@@ -90,14 +90,12 @@ export const WHOLE = 0x7ffffffe;
  * @param {GuestMemory} memory
  * @param {4 | 8} [pointerSize]
  * @param {(address: number, length: number) => boolean} [canWriteDirectly]
- * @param {import('../kernel32/codepages.js').CodePage | null} [page]  The
- *     process's ANSI page, where it is not the machine's own.
  * @returns {Guest}
  */
-export function createGuest(memory, pointerSize = 4, canWriteDirectly, page = null){
+export function createGuest(memory, pointerSize = 4, canWriteDirectly){
     const { writeBytes } = memory;
     const port = createPort(memory, pointerSize);
-    const { A, W } = createTexts(memory, port, page);
+    const { A, W } = createTexts(memory, port);
     /** A limit in bytes as the text's units: a wide string's odd last byte is none.
      * @param {import('./text.js').Text} at @param {number | undefined} limit */
     const units = (at, limit)=>(at === W && limit !== undefined ? Math.floor(limit / 2) : limit);
