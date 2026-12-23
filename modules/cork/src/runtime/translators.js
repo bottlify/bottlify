@@ -72,6 +72,10 @@ export function createTranslators(state){
     const translatorLoading = ()=>translators.some(one=>!one.ready)
         || (awaitingLend && translators.length === 0);
     const batchesOut = ()=>translators.some(one=>one.pending !== null);
+    /** Whether work that can wait has a translator to wait for: one here, or a pool's, which
+     * takes an idle one back and lends it again. */
+    const translatorComes = ()=>workerUrl !== null && !workerClosed
+        && (translators.length > 0 || settings.translators === 0);
     /**
      * Count entries covered through publication. A loop met while its module
      * compiles would otherwise be formed again by the next free worker.
@@ -538,6 +542,7 @@ export function createTranslators(state){
         freeTranslator,
         translatorReady,
         translatorLoading,
+        translatorComes,
         batchesOut,
         coveredOut,
         coverKeys,
