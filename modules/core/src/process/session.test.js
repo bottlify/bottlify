@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createEvents } from '../events.js';
 import { createFilesystemModule } from '../layers/filesystem/module.js';
 import { logHost } from '../layers/log/testing.fixture.js';
 import { testPageFile } from './page-file.fixture.js';
@@ -120,6 +121,33 @@ test('a store that throws is said, and neither holds the end nor the saves after
     assert.equal(asked, 2);
     assert.deepEqual(said.map(({ reason, error })=>[reason, error.message]),
         [['session-save', 'refused'], ['session-save', 'refused']]);
+    await module.dispose();
+});
+
+test('a listener that throws at a failed save stops none of the saves after it', async t=>{
+    /** @type {string[][]} */
+    const asked = [];
+    const { module, deps, write } = await volumeWith((session, changes)=>{
+        asked.push(changes.map(change=>change.path));
+        if (asked.length === 1)
+        {
+            throw new Error('refused');
+        }
+    });
+    const events = createEvents();
+    events.on('error', ()=>{
+        throw new Error('the listener\'s own');
+    });
+    const shown = t.mock.method(console, 'error', ()=>{});
+    const system = /** @type {any} */ ({});
+    for (const [at, path] of ['C:\\a.sav', 'C:\\b.sav', 'C:\\c.sav'].entries())
+    {
+        const { stopSaving } = await openSession({ ...deps, events, system, inherited: at > 0 });
+        await write(path);
+        await stopSaving();
+    }
+    assert.deepEqual(asked, [['C:\\a.sav'], ['C:\\a.sav', 'C:\\b.sav'], ['C:\\c.sav']]);
+    assert.match(String(shown.mock.calls[0]?.arguments[0]), /the listener's own/);
     await module.dispose();
 });
 

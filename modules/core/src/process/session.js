@@ -130,8 +130,9 @@ export async function openSession(deps){
                 // The bottle's revision it was saved under rides with the hive.
                 registry: { ...registry.toJSON(), revision: options.bundle?.revision ?? 0 },
             }),
+            // One that throws past its own report, by a listener of the host's, stops no other.
             persist: (session, changes)=>(queue.saved = queue.saved.then(
-                ()=>saveOne(persist, session, changes))),
+                ()=>saveOne(persist, session, changes)).catch(e=>console.error(e))),
         });
         const pending = saver;
         /** @param {any[]} changes */
